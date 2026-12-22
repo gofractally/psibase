@@ -123,7 +123,7 @@ set(UI_PROJECTS
     system/AuthDelegate/ui:AuthDelegate_js
     user/Profiles/ui:Profiles_js
     user/Psi/ui:Psi_js
-    user/LuckyBlock/ui:LuckyBlock_js
+    user/PowerPlay/ui:PowerPlay_js
     user/Forum/ui:Forum_js
     user/Chat/ui:Chat_js
     user/Mail/ui:Mail_js
@@ -442,14 +442,14 @@ psibase_page_queries(Psi_js
     QUERIES ${PSI_DIR}/ui/src/queries
     OUT ${PSI_DIR}/ui/src/generated
 )
-# LuckyBlock's page: its two live queries (packages/user/LuckyBlock/ui/src/queries),
-# prepared the same way against the schema LuckyBlock's client plugin publishes.
-set(LUCKYBLOCK_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/LuckyBlock)
-psibase_page_queries(LuckyBlock_js
-    SCHEMA ${LUCKYBLOCK_DIR}/client-plugin/api/schema.bin
-    SDL ${LUCKYBLOCK_DIR}/client-plugin/api/schema.graphql
-    QUERIES ${LUCKYBLOCK_DIR}/ui/src/queries
-    OUT ${LUCKYBLOCK_DIR}/ui/src/generated
+# PowerPlay's page: its two live queries (packages/user/PowerPlay/ui/src/queries),
+# prepared the same way against the schema PowerPlay's client plugin publishes.
+set(POWERPLAY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/PowerPlay)
+psibase_page_queries(PowerPlay_js
+    SCHEMA ${POWERPLAY_DIR}/client-plugin/api/schema.bin
+    SDL ${POWERPLAY_DIR}/client-plugin/api/schema.graphql
+    QUERIES ${POWERPLAY_DIR}/ui/src/queries
+    OUT ${POWERPLAY_DIR}/ui/src/generated
 )
 
 # The example and test of the step above (tools/page-queries-example): a

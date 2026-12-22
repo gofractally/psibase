@@ -437,16 +437,16 @@ add_test(
 )
 set_tests_properties(Psi-ui-tests PROPERTIES TIMEOUT 600)
 
-# LuckyBlock's page (packages/user/LuckyBlock/ui): its unit tests. They read the page's prepared queries
+# PowerPlay's page (packages/user/PowerPlay/ui): its unit tests. They read the page's prepared queries
 # (ui/src/generated), which the page's build writes, and the page's miner as built (client-plugin/dist/miner.wasm:
-# the tries of a run are compared with the round's program run by itself): build `LuckyBlock_js` and
+# the tries of a run are compared with the round's program run by itself): build `PowerPlay_js` and
 # `ClientPlugins` first.
 add_test(
-    NAME LuckyBlock-ui-tests
+    NAME PowerPlay-ui-tests
     COMMAND ${CMAKE_COMMAND} -E env YARN_ENABLE_NETWORK=0 yarn vitest run
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/LuckyBlock/ui
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../packages/user/PowerPlay/ui
 )
-set_tests_properties(LuckyBlock-ui-tests PROPERTIES TIMEOUT 600)
+set_tests_properties(PowerPlay-ui-tests PROPERTIES TIMEOUT 600)
 
 # The Supervisor's page (packages/user/Supervisor/ui): its whole unit-test suite, in the same form. The two
 # files that need built modules (live-wasm, live-node) skip themselves here; Supervisor-live-wasm-test below
@@ -593,10 +593,10 @@ add_client_plugin_tests(Nft nft-client-plugin)
 # declarations the service shares with it (core: the calendar, the shares, a bond's name, what rolls over), and
 # its terminal view as text, its prepared queries answered by the plugin itself behind the same played host.
 add_client_plugin_tests(Psi psi-core psi-client-plugin psi-client-api psi-cli-view)
-# LuckyBlock's (packages/user/LuckyBlock): the plugin's live query and intents with a played host, the rules the
+# PowerPlay's (packages/user/PowerPlay): the plugin's live query and intents with a played host, the rules the
 # service shares with it (core), the round's program against its reference (generator), and the page's miner
 # against the rules.
-add_client_plugin_tests(LuckyBlock luckyblock-core luckyblock-generator luckyblock-client-plugin luckyblock-client-api luckyblock-miner)
+add_client_plugin_tests(PowerPlay powerplay-core powerplay-generator powerplay-client-plugin powerplay-client-api powerplay-miner)
 add_client_plugin_tests(Relay relay-client-plugin)
 add_client_plugin_tests(Teams teams-client-plugin teams-client-api)
 add_client_plugin_tests(UnionVote union-vote-client-plugin)

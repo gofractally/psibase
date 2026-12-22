@@ -700,7 +700,7 @@ ExternalProject_Add(VerifyP384Signer
 # Each app's `/client/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail KeyRoots:key-roots KeyNotes/notes-x:notes-x KeyNotes/notes-y:notes-y Psi:psi LuckyBlock:luckyblock ../system/Accounts:accounts)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail KeyRoots:key-roots KeyNotes/notes-x:notes-x KeyNotes/notes-y:notes-y Psi:psi PowerPlay:powerplay ../system/Accounts:accounts)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -757,11 +757,11 @@ set(CLI_HOST_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/host/dist/cli-ho
 # gofractally/psibase#2506): a module that imports nothing, which the page's
 # background threads load. It goes beside the app's client plugin.
 set(MINING_MINER_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Mining/client-plugin/dist/miner.wasm)
-# LuckyBlock's page's miner, `minewasm`'s `/miner.wasm` (packages/user/LuckyBlock/miner):
+# PowerPlay's page's miner, `pwp`'s `/miner.wasm` (packages/user/PowerPlay/miner):
 # it makes a round's program in the browser and runs the tries. A module that
 # imports only the round's program's two functions, which the page's background
 # thread gives it. It goes beside the app's client plugin.
-set(LUCKYBLOCK_MINER_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/LuckyBlock/client-plugin/dist/miner.wasm)
+set(POWERPLAY_MINER_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/PowerPlay/client-plugin/dist/miner.wasm)
 # Key notes' terminal view (packages/user/KeyNotes/cli-view): one module,
 # the `/cli/cli.wasm` of both of its apps, notes-x and notes-y.
 set(KEY_NOTES_CLI_VIEW_FILES
@@ -786,12 +786,12 @@ ExternalProject_Add(ClientPlugins
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/cli_host.wasm ${CLI_HOST_FILE}
     COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p mining-miner
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/mining_miner.wasm ${MINING_MINER_FILE}
-    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p luckyblock-miner
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/luckyblock_miner.wasm ${LUCKYBLOCK_MINER_FILE}
+    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p powerplay-miner
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/powerplay_miner.wasm ${POWERPLAY_MINER_FILE}
     COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p key-notes-cli-view
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/key_notes_cli_view.wasm ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/KeyNotes/notes-x/client-plugin/dist/cli/cli.wasm
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/key_notes_cli_view.wasm ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/KeyNotes/notes-y/client-plugin/dist/cli/cli.wasm
-    BUILD_BYPRODUCTS    ${MINING_MINER_FILE} ${LUCKYBLOCK_MINER_FILE} ${KEY_NOTES_CLI_VIEW_FILES} ${CLIENT_PLUGIN_FILES} ${CONTACTS_CLI_VIEW_FILE} ${WWW_CLIENT_PLUGIN_FILE} ${WWW_CLI_VIEW_FILE} ${IPFS_CLI_VIEW_FILE} ${CLI_VIEW_FILES} ${CLI_HOST_FILE}
+    BUILD_BYPRODUCTS    ${MINING_MINER_FILE} ${POWERPLAY_MINER_FILE} ${KEY_NOTES_CLI_VIEW_FILES} ${CLIENT_PLUGIN_FILES} ${CONTACTS_CLI_VIEW_FILE} ${WWW_CLIENT_PLUGIN_FILE} ${WWW_CLI_VIEW_FILE} ${IPFS_CLI_VIEW_FILE} ${CLI_VIEW_FILES} ${CLI_HOST_FILE}
     BUILD_ALWAYS        1
     INSTALL_COMMAND     ""
 )
@@ -1333,20 +1333,20 @@ cargo_psibase_package(
 # (as for the Bridge above).
 add_dependencies(Psi_ext ClientPlugins)
 
-# LuckyBlock (gofractally/psibase#3116): mining in the browser with a program
-# that changes every round. The `minewasm` service and its query service, with
+# PowerPlay (gofractally/psibase#3116): mining in the browser with a program
+# that changes every round. The `pwp` service and its query service, with
 # its client plugin, the page's miner, its page (a view of the plugin:
-# packages/user/LuckyBlock/ui) and its store listing as its site's files. In
+# packages/user/PowerPlay/ui) and its store listing as its site's files. In
 # the package index; in no default set.
 cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/LuckyBlock.psi
-    PATH packages/user/LuckyBlock
+    OUTPUT ${SERVICE_DIR}/PowerPlay.psi
+    PATH packages/user/PowerPlay
     TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${LuckyBlock_js_DEP} ClientPlugins
+    DEPENDS ${PowerPlay_js_DEP} ClientPlugins
 )
 # The package takes `/client/client-plugin.wasm` and `/miner.wasm` from
-# LuckyBlock/client-plugin/dist (as for the Bridge above).
-add_dependencies(LuckyBlock_ext ClientPlugins)
+# PowerPlay/client-plugin/dist (as for the Bridge above).
+add_dependencies(PowerPlay_ext ClientPlugins)
 
 # Example and test issuer services for the token ledger's issuer overrides (proxied
 # tokens): in the package index, so that a test chain can install them
@@ -2673,7 +2673,7 @@ endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
-    Docs DiffAdjust DynLd Events EventsService Evaluations Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests LuckyBlock Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Psi Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
+    Docs DiffAdjust DynLd Events EventsService Evaluations Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions PowerPlay Producers Profiles Psi Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
     Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Activity Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
@@ -2741,7 +2741,7 @@ install(
           ${SERVICE_DIR}/Producers.psi
           ${SERVICE_DIR}/Profiles.psi
           ${SERVICE_DIR}/Psi.psi
-          ${SERVICE_DIR}/LuckyBlock.psi
+          ${SERVICE_DIR}/PowerPlay.psi
           ${SERVICE_DIR}/Forum.psi
           ${SERVICE_DIR}/Chat.psi
           ${SERVICE_DIR}/Teams.psi

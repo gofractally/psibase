@@ -1,0 +1,365 @@
+// live.mjs: POWER PLAY FROM THE STORE TO A PAID WIN, as a new person, in one browser engine.
+//
+//   1. a new person signs up by the host's invitation in a headless browser and is in Home;
+//   2. THE STORE: a link to the app (`/@pwp/`) brings up the store's page of it: its name, its line and its
+//      icon, drawn (the picture loaded). The store lists ONE app of this package. "Add app", and the page is in
+//      Home's frame;
+//   3. THE PAGE: its reels and lever are drawn; it says it is live, and Rewards says what a round shares and
+//      how often, in the network's token;
+//   4. MINING: Auto pull, every spin's line read as it ends, until twelve spins are made and three found a
+//      proof. A PROOF IS AN OCCASIONAL FIND (some spins have one, not all); IT LANDS A MATCH ON THE
+//      REELS AND PAYS POINTS (what the machine says it found and what the reels show are one thing), and says
+//      its size (how many times it beats the round's target: its shares); POINTS ADD UP (the meter is the sum
+//      of what the spins said). "Send now"; the page says they are taken, at
+//      the sizes the spins said; Rewards says the person's shares of the round as the chain has them, the
+//      round's target, and what they are worth as the round stands;
+//   5. a phone's width: nothing of the page is wider than the window.
+// WITH WALK_LATER=1 (a round takes wins through the window after its own, so up to fourteen minutes more):
+//   6. the round closes: Collect can be pressed by itself (nothing loaded again); pressed, nothing is left
+//      earned or in open rounds, and what the Wallet's own page then says of the account is printed.
+// WITH STORE_SHOTS=<dir> the store's three pictures of the app are taken on the way (the page as Home shows it,
+// without Home's own bar, 1280 x 800, each at most 262,144 bytes): the machine at rest, a proof found,
+// and Rewards. They go in `listing/appstore/img/screenshot-<n>.jpg`.
+// A question of Home's (its sheet) is answered only once Home lets a press through to it (`#ask` without `hold`).
+// The last line is "<n> ok, <m> FAIL"; the exit code is 0 only with no FAIL.
+// NOT WALKED HERE: two people in one round (the share falling as another wins); the page while the node sends no
+// changes; a win sent and not answered; WebKit's own passkey. WebKit is Playwright's WebKit: NOT Safari.
+//
+//   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory>
+//   [WALK_BROWSER=webkit] [SHOTS=<dir>] [STORE_SHOTS=<dir>] [WALK_LATER=1] [WALK_NAME=<a free account name>]
+//   [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>] [CHROME=<Chromium's executable>]
+//       node live.mjs <https-port>
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+import { createRequire } from "node:module";
+import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
+import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
+
+const lacking = ["PSIBASE_HOST", "PSIBASE_CA"].filter((name) => !process.env[name]);
+if (!/^\d+$/.test(process.argv[2] ?? "") || lacking.length) {
+    console.error(`not started: ${lacking.length ? `not set: ${lacking.join(", ")}` : "the first argument is the chain's https port"} (see the top of this file)`);
+    process.exit(2);
+}
+const APP = "pwp";
+const ENGINE = process.env.WALK_BROWSER === "webkit" ? "webkit" : "chromium";
+const VW = 1440, VH = 900;
+const port = process.argv[2];
+const host = process.env.PSIBASE_HOST, ca = process.env.PSIBASE_CA, root = `${host}:${port}`, T = 60000;
+const shots = process.env.SHOTS, storeShots = process.env.STORE_SHOTS;
+for (const dir of [shots, storeShots]) if (dir) fs.mkdirSync(dir, { recursive: true });
+const pw = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : path.join(process.cwd(), "/"))("playwright-core");
+const words = (t) => (t ?? "").replace(/\s+/g, " ").trim();
+const letters = (n) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
+const NAME = process.env.WALK_NAME || `l${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
+const HOME = `https://home.${root}`;
+const say = (...a) => console.log(...a);
+let ok = 0, failed = 0;
+const check = (what, good, detail = "") => {
+    if (good) ok += 1; else failed += 1;
+    say(`   ${good ? "ok  " : "FAIL"} ${what}${detail ? `: ${detail}` : ""}`);
+};
+const exe = process.env.CHROME ?? path.join(process.env.HOME, "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
+const key = execFileSync("openssl", ["x509", "-in", path.join(ca, `${host}.pem`), "-pubkey", "-noout"]);
+const der = execFileSync("openssl", ["pkey", "-pubin", "-outform", "der"], { input: key });
+let browser, context;
+if (ENGINE === "webkit") {
+    browser = await pw.webkit.launch({ headless: true });
+    context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: VW, height: VH } });
+    await firstContact(context, "webkit");
+} else {
+    browser = await pw.chromium.launch({ executablePath: exe, headless: true, args: [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, "--disable-features=LocalNetworkAccessChecks", `--host-resolver-rules=MAP ${host} 127.0.0.1, MAP *.${host} 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`] });
+    context = await browser.newContext({ viewport: { width: VW, height: VH } });
+}
+await softPasskeys(context, { prf: true });
+let page = await context.newPage();
+let opened;
+context.on("page", (p) => void (opened = p));
+const hostOf = (p) => { try { return new URL(p.url()).host; } catch { return ""; } };
+const stop = async (code) => { await browser.close().catch(() => {}); process.exit(code); };
+let home;
+const until = async (what, fn, ms = T, every = 150) => { for (const end = Date.now() + ms; ; ) { const got = await fn().catch(() => undefined); if (got) return got; if (Date.now() > end) { say(`WALK STOPPED: ${what}: not in ${ms / 1000} s`); if (shots && home) await home.screenshot({ path: path.join(shots, "stopped.png") }).catch(() => {}); say(`${ok} ok, ${failed + 1} FAIL`); await stop(1); } await new Promise((r) => setTimeout(r, every)); } };
+
+// 1. a new account, in the browser
+await page.goto(`${HOME}/`);
+await page.getByText("Sign up / Sign in", { exact: true }).first().click();
+await page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
+await page.click("#view-welcome:not([hidden]) #start-providers button >> nth=0");
+await page.waitForURL((u) => u.host === `x-signup.${root}`, { timeout: T });
+await page.click("#providers button >> nth=0");
+await page.waitForURL((u) => u.host === `invite.${root}` && u.pathname.startsWith("/i/"), { timeout: T });
+await page.fill("form #handle", NAME);
+await page.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), NAME, { timeout: T });
+await page.click('form button[type="submit"]');
+home = await until("Home as the new account", async () => {
+    for (const p of context.pages()) if (!p.isClosed() && hostOf(p) === `home.${root}` && (await p.evaluate(() => window.__home?.account)) === NAME) return p;
+    const v = opened && !opened.isClosed() && hostOf(opened) === `vault.${root}` ? opened : undefined;
+    if (v && (await v.locator("#act:not([hidden])").isVisible().catch(() => false))) await v.click("#act").catch(() => {});
+    else if (v && (await v.locator("#fb-keep:not([hidden]) #fb-kept").isVisible().catch(() => false))) await v.click("#fb-kept").catch(() => {});
+}, 150000);
+// (What the page's console and the browser say against it, from here on.)
+const problems = [];
+home.on("console", (m) => { if (m.type() === "error" && new RegExp(`${APP}\\.`).test(m.location()?.url ?? "")) problems.push(`console: ${m.text().slice(0, 300)}`); else if (/Content Security Policy/i.test(m.text()) && new RegExp(`${APP}\\.`).test(`${m.location()?.url} ${m.text()}`)) problems.push(`policy: ${m.text().slice(0, 300)}`); });
+home.on("pageerror", (e) => problems.push(`pageerror: ${e.message.slice(0, 300)}`));
+// (What the page asks for that is not of this network.)
+const outside = [];
+context.on("request", (r) => { try { const u = new URL(r.url()); if (/^https?:$/.test(u.protocol) && u.host !== root && !u.host.endsWith(`.${root}`)) outside.push(r.url().slice(0, 120)); } catch { /* not an address */ } });
+say(`1. ${NAME} signed up in the browser (${ENGINE} ${VW}x${VH})`);
+
+// 2. the store's page of the app, "Add app", the page in Home's frame
+const appFrame = () => home.frames().find((f) => { try { const u = new URL(f.url()); return u.host === `${APP}.${root}` && u.pathname === "/"; } catch { return false; } });
+await home.bringToFront();
+await home.goto(`${HOME}/@${APP}/`);
+const added = await until("PowerPlay's page in Home's frame, or the store's page of it", async () => {
+    if (appFrame()) return { at: "Home opened the page at once" };
+    const store = home.frames().find((f) => hostOf(f) === `appstore.${root}`);
+    if (store && (await store.locator("button:has-text('Add app')").isVisible().catch(() => false))) {
+        // (Its pictures are given a moment to load before they are looked at.)
+        await home.waitForTimeout(2500);
+        const card = words(await store.locator("main, body").first().innerText());
+        // (The icon as the store draws it: a picture from the store's own host, loaded.)
+        const icons = await store.evaluate((app) => [...document.querySelectorAll("img")].filter((img) => img.src.includes(`/listing/${app}/icon`)).map((img) => ({ src: img.src, drawn: img.complete && img.naturalWidth > 0 })), APP);
+        const shot = await store.evaluate((app) => [...document.querySelectorAll("img")].some((img) => img.src.includes(`/listing/${app}/shot/`) && img.complete && img.naturalWidth > 0), APP);
+        if (shots) await home.screenshot({ path: path.join(shots, "store.png") });
+        await store.locator("button:has-text('Add app')").click();
+        return { at: "the store's page", card, icons, shot };
+    }
+});
+say(`2. THE STORE (${added.at})`);
+if (added.card !== undefined) {
+    check("the store's page names the app and says its line", added.card.includes("PoWer Play") && added.card.includes("Wasm mining that secures the network and rewards faster wasm compilers and runtimes."), added.card.slice(0, 140));
+    check("its icon is drawn there", added.icons.length > 0 && added.icons.every((icon) => icon.drawn), JSON.stringify(added.icons).slice(0, 200));
+    check("a screenshot of it is drawn there", added.shot);
+}
+for (const end = Date.now() + 15000; !appFrame() && Date.now() < end; ) await home.waitForTimeout(250);
+if (!appFrame()) await home.goto(`${HOME}/@${APP}/`);
+const view = await until("PowerPlay's page in Home's frame", async () => appFrame());
+await until("the machine, ready", async () => view.locator("#start:not([disabled])").isVisible(), 90000);
+// (The store's pictures: the app's frame alone, made 1280 x 800 by the window's size, as a JPEG that fits.)
+const frameBox = async () => (await view.frameElement()).boundingBox();
+if (storeShots) {
+    await home.setViewportSize({ width: 1280, height: 800 + Math.round((await frameBox()).y) });
+    await home.waitForTimeout(800);
+}
+const storeShot = async (n) => {
+    if (!storeShots) return;
+    const clip = await frameBox();
+    let picture;
+    for (const quality of [88, 82, 76, 70, 64]) {
+        picture = await home.screenshot({ type: "jpeg", quality, clip });
+        if (picture.length <= 262144) break;
+    }
+    fs.writeFileSync(path.join(storeShots, `screenshot-${n}.jpg`), picture);
+    check(`the store's picture ${n} is 1280 x 800 and fits`, Math.round(clip.width) === 1280 && Math.round(clip.height) === 800 && picture.length <= 262144, `${Math.round(clip.width)} x ${Math.round(clip.height)}, ${picture.length.toLocaleString()} bytes`);
+};
+// (A screenshot's dots. Playwright writes 8-bit RGB or RGBA, not interlaced.)
+const dots = (png) => {
+    let width = 0, height = 0, channels = 0;
+    const parts = [];
+    for (let at = 8; at < png.length; ) {
+        const size = png.readUInt32BE(at), kind = png.toString("latin1", at + 4, at + 8), body = png.subarray(at + 8, at + 8 + size);
+        if (kind === "IHDR") { width = body.readUInt32BE(0); height = body.readUInt32BE(4); channels = body[9] === 6 ? 4 : 3; }
+        if (kind === "IDAT") parts.push(body);
+        at += 12 + size;
+    }
+    const raw = zlib.inflateSync(Buffer.concat(parts)), line = width * channels, out = Buffer.alloc(height * line);
+    for (let y = 0; y < height; ++y) {
+        const filter = raw[y * (line + 1)];
+        for (let x = 0; x < line; ++x) {
+            const a = x >= channels ? out[y * line + x - channels] : 0, b = y ? out[(y - 1) * line + x] : 0, c = x >= channels && y ? out[(y - 1) * line + x - channels] : 0;
+            const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+            out[y * line + x] = raw[y * (line + 1) + 1 + x] + [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][filter];
+        }
+    }
+    return { out, channels, count: width * height };
+};
+// (How many dots in a hundred differ clearly between two screenshots of one place: by more than 24 of 255.)
+const changed = (one, other) => {
+    const a = dots(one), b = dots(other);
+    let n = 0;
+    for (let i = 0; i < a.count; ++i) for (let k = 0; k < 3; ++k) if (Math.abs(a.out[i * a.channels + k] - b.out[i * b.channels + k]) > 24) { n += 1; break; }
+    return 100 * n / a.count;
+};
+// (The reels and the lever are drawn by the page on a canvas over the cabinet's picture. Where they stand, a
+// good part of what is seen changes when the canvas is hidden, and comes back the same with it. The place is
+// given in the cabinet's own 1672 x 941.)
+const drawnAt = async ([x, y, w, h], least) => {
+    const canvas = view.locator(".scene canvas");
+    const box = await canvas.boundingBox();
+    const clip = { x: box.x + x / 1672 * box.width, y: box.y + y / 941 * box.height, width: w / 1672 * box.width, height: h / 941 * box.height };
+    const seen = await home.screenshot({ clip });
+    await canvas.evaluate((c) => { c.style.visibility = "hidden"; });
+    const bare = await home.screenshot({ clip });
+    await canvas.evaluate((c) => { c.style.visibility = ""; });
+    const again = await home.screenshot({ clip });
+    const gone = changed(seen, bare), moved = changed(seen, again);
+    return { drawn: gone >= least && moved < 1, detail: `${gone.toFixed(1)}% of the place is the canvas's (at least ${least}% wanted)${moved < 1 ? "" : `; ${moved.toFixed(1)}% of it changes by itself`}` };
+};
+const direct = await view.evaluate(() => !!document.createElement("canvas").getContext("webgl2"));
+const reels = await drawnAt([540, 327, 583, 253], 30), lever = await drawnAt([1249, 230, 160, 470], 30);
+check("the reels are drawn", reels.drawn, `${reels.detail}; ${direct ? "by WebGL2" : "by the 2D drawing (this browser has no WebGL2)"}`);
+check("the lever is drawn", lever.drawn, lever.detail);
+
+// 3. the page says it is live, and what a round shares
+const mode = async () => words(await view.locator(".mode").innerText()).toLowerCase();
+for (const end = Date.now() + 30000; (await mode()) !== "live" && Date.now() < end; ) await home.waitForTimeout(250);
+check("the page says it is live", (await mode()) === "live", await mode());
+await storeShot(1);
+const panel = async (name) => {
+    await view.getByRole("button", { name }).first().click();
+    await view.locator("dialog[open] article").waitFor({ timeout: T });
+};
+const closePanel = async () => { await view.locator("dialog[open] .close").click(); await view.locator("dialog[open]").waitFor({ state: "detached", timeout: 5000 }).catch(() => {}); };
+const figures = async () => Object.fromEntries(await view.locator("dialog[open] dl.proof").evaluate((list) => { const out = []; for (const dt of list.querySelectorAll("dt")) out.push([dt.textContent.trim(), dt.nextElementSibling?.textContent.trim() ?? ""]); return out; }).catch(() => []));
+const amountOf = (text) => Number((/([\d,]+(?:\.\d+)?)/.exec(text ?? "")?.[1] ?? "NaN").replaceAll(",", ""));
+await panel("Rewards");
+const first = await until("Rewards, with what a round shares", async () => { const f = await figures(); return f["Each round"] && f["Earned"] !== "…" ? f : undefined; }, 30000);
+const coin = (/[\d.,]+\s+(\S+)/.exec(first["Each round"]) ?? [])[1] ?? "";
+check("Rewards says what a round shares, how often, in the network's token", amountOf(first["Each round"]) > 0 && /every 7 minutes/.test(first["Each round"]) && coin !== "" && coin !== "tokens", first["Each round"]);
+check("nothing is earned yet", amountOf(first["Earned"]) === 0 && amountOf(first["In open rounds"]) === 0, `Earned ${first["Earned"]}; In open rounds ${first["In open rounds"]}`);
+if (shots) await home.screenshot({ path: path.join(shots, "rewards-before.png") });
+await closePanel();
+say(`3. THE PAGE under Home: ${await mode()}; a round shares ${first["Each round"]}`);
+
+// 4. mining: Auto pull, every spin read as it ends, until twelve spins are made, three of them found a
+// proof, and the last one did (sixty at most)
+// (Home's question, where it asks one: answered only once it lets a press through.)
+const answerHome = async () => {
+    const ask = home.locator("#ask:not(.hold)");
+    if (!(await ask.isVisible().catch(() => false))) return false;
+    const yes = ask.locator("button").filter({ hasText: /approve|allow|yes|continue|confirm/i }).first();
+    if (await yes.isVisible().catch(() => false)) { await yes.click().catch(() => {}); return true; }
+    return false;
+};
+const line = async () => words(await view.locator(".batch-line").first().innerText().catch(() => ""));
+// (A figure with at most four decimal places, as a whole number of ten-thousandths: points and shares are both.)
+const units = (text) => { const [whole, part = ""] = (text ?? "").replaceAll(",", "").split("."); return /^\d+$/.test(whole) && /^\d{0,4}$/.test(part) ? Number(whole) * 10000 + Number(part.padEnd(4, "0")) : NaN; };
+const figure = (n) => `${Math.floor(n / 10000).toLocaleString("en-US")}${n % 10000 ? "." + String(n % 10000).padStart(4, "0").replace(/0+$/, "") : ""}`;
+// (The points meter's settled figure: its label, not the digits that roll.)
+const meter = async () => units((/([\d,.]+)\s*$/.exec((await view.locator(".meter .counter").getAttribute("aria-label")) ?? "") ?? [])[1]);
+// (What a spin's line says it won.)
+const read = (message) => {
+    const points = /^\+([\d,.]+) points/.exec(message), proofs = /(?:(\d+) proofs of work|Proof of work)\s+·\s+([\d,.]+) shares?/.exec(message);
+    return { message, points: points ? units(points[1]) : 0, proofs: proofs ? Number(proofs[1] ?? 1) : 0, shares: proofs ? units(proofs[2]) : 0 };
+};
+const began = Date.now();
+await view.locator(".switch").click();
+await view.locator("#start").click();
+let asked = 0, between = true, overlay = "", foundAfter = 0;
+const spins = [];
+const enough = () => spins.length >= 12 && spins.filter((spin) => spin.proofs).length >= 3 && spins.at(-1).proofs > 0;
+await until("twelve spins, three with a proof, the last with one (sixty spins at most)", async () => {
+    if (await answerHome()) asked += 1;
+    const message = words(await view.locator(".message span").innerText());
+    if (/…$|^Spin |^Pull /.test(message)) { between = true; return false; }
+    if (!between) return false;
+    between = false;
+    const spin = read(message);
+    spins.push(spin);
+    if (spin.proofs && !overlay) {
+        // (The first proof: what the machine says over the reels, and the store's picture of it.)
+        await home.waitForTimeout(450);
+        overlay = words(await view.locator(".award").innerText().catch(() => ""));
+        foundAfter = spins.length;
+        if (shots) await home.screenshot({ path: path.join(shots, "proof.png") });
+        await storeShot(2);
+    }
+    if (spins.length >= 60 && !enough()) { say(`   the spins: ${spins.map((s) => s.message).join(" | ")}`); return false; }
+    return enough();
+}, 9 * 60000, 100);
+// (Auto pull off: the spin under way ends and is read too.)
+await view.locator(".switch").click();
+await until("the spin to end", async () => view.locator("#start").isVisible(), 20000);
+const last = words(await view.locator(".message span").innerText());
+if (!/…$|^Spin |^Pull /.test(last) && last !== spins.at(-1).message) spins.push(read(last));
+const tries = words(await view.locator(".readout strong").nth(0).innerText());
+const rate = words(await view.locator(".readout strong").nth(1).innerText());
+const proven = spins.filter((spin) => spin.proofs), paying = spins.filter((spin) => spin.points);
+const found = proven.reduce((sum, spin) => sum + spin.proofs, 0), sharesFound = proven.reduce((sum, spin) => sum + spin.shares, 0), pointsWon = paying.reduce((sum, spin) => sum + spin.points, 0);
+say(`   ${spins.length} spins in ${((Date.now() - began) / 1000).toFixed(0)} s (last ${tries} tries at ${rate}): ${proven.length} with a proof, ${paying.length} paid points`);
+for (const spin of proven) say(`      "${spin.message}"`);
+check("a proof is an occasional find, not every spin's", proven.length >= 3 && proven.length < spins.length, `${proven.length} of ${spins.length} spins; the first at spin ${foundAfter}`);
+check("a proof says its size: how many times it beats the target", proven.every((spin) => spin.shares >= 10000 * spin.proofs) && /PROOF OF WORK [\d,.]+× \+[\d,.]+ pts/.test(overlay), `over the reels: "${overlay}"; sizes ${proven.map((spin) => figure(spin.shares)).join(", ")}`);
+// (The last spin found one. What it landed on the reels is in Spin details.)
+const hitRate = words(await view.locator(".readout strong").nth(2).innerText());
+await panel("Spin details");
+const spun = await figures();
+const head = words(await view.locator("dialog[open] .notice").first().innerText());
+const landed = (/points · (\w+) · (\w+) · (\w+)/.exec(head) ?? []).slice(1);
+const sizes = (await view.locator("dialog[open] .winners div strong").allTextContents()).map(words);
+await closePanel();
+check("every proof landed a match on the reels and paid points", proven.every((spin) => spin.points > 0) && landed.length === 3 && new Set(landed).size < 3 && amountOf(spun["Award"]) > 0, `the last: ${landed.join(" · ")}, ${spun["Award"]}; "${head}"; each find: ${sizes.join(", ")}`);
+const lastTries = amountOf(spun["Tries"]), lastBits = amountOf(spun["Round’s target"]);
+const likely = Math.max(44964 / 373248, 1 - (1 - 2 ** -lastBits) ** lastTries);
+check("the hit rate shown counts proofs", hitRate === (likely * 100).toFixed(2) + "%" && likely > 0.1205, `${hitRate} for ${lastTries.toLocaleString("en-US")} tries at ${lastBits} bits`);
+await home.waitForTimeout(500);
+const metered = await meter();
+check("points add up on the meter", pointsWon > 0 && metered === pointsWon, `the meter says ${figure(metered)}; the ${paying.length} paying spins said ${paying.map((spin) => figure(spin.points)).join(" + ")} = ${figure(pointsWon)} (${paying.filter((spin) => spin.proofs).length} of them with a proof)`);
+// (What waits is sent by a press; what was a minute old went by itself.)
+let pressed = false;
+if (/waiting/.test(await line()) && !/Sending/.test(await line())) {
+    if (shots) await home.screenshot({ path: path.join(shots, "waiting.png") });
+    const send = view.locator(".batch-line button", { hasText: /Send now|Send again/ });
+    await until("Send now, able to be pressed", async () => send.isEnabled(), 20000);
+    await send.click();
+    pressed = true;
+}
+const sent = Date.now();
+const taken = await until("the page to say the proofs are taken", async () => { if (await answerHome()) asked += 1; const said = await line(); if (/taken/.test(said) && !/waiting/.test(said)) return said; }, 60000, 200);
+const took = /([\d,.]+) shares? taken · ([\d,]+) proofs?/.exec(taken) ?? [];
+check("the network took them, at the sizes the spins said", units(took[1]) === sharesFound && Number(took[2]) === found, `"${taken}" ${pressed ? `${((Date.now() - sent) / 1000).toFixed(1)} s after the press` : "sent by the page itself, nothing pressed"}; the spins said ${found} proof(s), ${figure(sharesFound)} shares; Home asked ${asked} time(s)`);
+await panel("Rewards");
+const after = await until("Rewards, with a share of the open round", async () => { const f = await figures(); return amountOf(f["In open rounds"]) > 0 ? f : undefined; }, 30000);
+check("Rewards says what they are worth as the round stands", amountOf(after["In open rounds"]) > 0 && after["In open rounds"].includes(coin), `In open rounds ${after["In open rounds"]}`);
+// (The chain's own figure of the person's shares in the round shown. Where every proof of this walk is
+// in that round, it is the sum of the sizes the spins said: the chain weighs a find as the page does.)
+const [, mine, all] = /([\d,.]+) of ([\d,.]+) this round/.exec(after["Your shares"] ?? "") ?? [];
+const inRound = Number((/([\d,]+) proofs?/.exec(after["This round"] ?? "") ?? [])[1]);
+const bits = Number((/target (\d+) bits/.exec(after["This round"] ?? "") ?? [])[1]);
+check("Rewards says the person's shares of the round, and the round's target", units(mine) > 0 && units(mine) <= units(all) && bits >= 14 && (inRound !== found || units(mine) === sharesFound), `Your shares ${after["Your shares"] ?? "-"}; This round: ${after["This round"] ?? "-"}${inRound === found ? "; all of this walk's are in it, and the chain's figure is the spins' sum" : "; this walk's are in two rounds"}`);
+check("Collect waits for the round to close", await view.locator("dialog[open] .claim").isDisabled());
+if (shots) await home.screenshot({ path: path.join(shots, "rewards-after.png") });
+await storeShot(3);
+await closePanel();
+say(`4. MINING: ${taken}; in open rounds ${after["In open rounds"]}`);
+
+// 5. a phone's width
+await home.setViewportSize({ width: 390, height: 844 });
+await home.waitForTimeout(600);
+const wide = await view.evaluate(() => ({ over: document.documentElement.scrollWidth - document.documentElement.clientWidth, width: document.documentElement.clientWidth }));
+check("at a phone's width nothing is wider than the window", wide.over <= 0, `${wide.width} wide, ${wide.over} over`);
+if (shots) await home.screenshot({ path: path.join(shots, "phone.png") });
+await home.setViewportSize({ width: VW, height: VH });
+say(`5. a phone's width: the page is ${wide.width} wide`);
+
+// 6. the round closes; Collect
+if (process.env.WALK_LATER === "1") {
+    await panel("Rewards");
+    const claim = view.locator("dialog[open] .claim");
+    const waitFrom = Date.now();
+    say("6. waiting for the round to close (up to fifteen minutes; nothing is pressed or loaded again)...");
+    await until("Collect, able to be pressed by itself", async () => claim.isEnabled(), 16 * 60000, 2000);
+    const waited = ((Date.now() - waitFrom) / 60000).toFixed(1);
+    const before = await figures();
+    await claim.click();
+    const paid = await until("nothing left earned or in open rounds", async () => { if (await answerHome()) asked += 1; const f = await figures(); return amountOf(f["Earned"]) === 0 && amountOf(f["In open rounds"]) === 0 && !(await claim.isEnabled()) ? f : undefined; }, 60000, 250);
+    check("Collect could be pressed once the round closed, by itself", true, `after ${waited} min; it showed Earned ${before["Earned"]}, In open rounds ${before["In open rounds"]}`);
+    check("collected: nothing is left earned or in open rounds", amountOf(paid["Earned"]) === 0 && amountOf(paid["In open rounds"]) === 0, `Earned ${paid["Earned"]}; In open rounds ${paid["In open rounds"]}`);
+    const alert = words(await view.locator("dialog[open] [role=alert]").innerText().catch(() => ""));
+    check("no refusal is said", alert === "", alert);
+    if (shots) await home.screenshot({ path: path.join(shots, "collected.png") });
+    await closePanel();
+    // (What the Wallet's own page then says of the account: printed, for a person to read.)
+    await home.goto(`${HOME}/@tokens/`);
+    const wallet = await until("the Wallet's page in Home", async () => home.frames().find((f) => hostOf(f) === `tokens.${root}`), 30000);
+    await home.waitForTimeout(4000);
+    say(`   the Wallet's page says: "${words(await wallet.locator("body").innerText().catch(() => "")).slice(0, 400)}"`);
+    if (shots) await home.screenshot({ path: path.join(shots, "wallet.png") });
+}
+
+check("the page asked for nothing outside the network", outside.length === 0, [...new Set(outside)].join(" "));
+check("nothing failed on the page's console", problems.length === 0, problems.join(" | "));
+say(`${ok} ok, ${failed} FAIL`);
+await stop(failed ? 1 : 0);

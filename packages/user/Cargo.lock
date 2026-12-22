@@ -3226,63 +3226,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
 
 [[package]]
-name = "luckyblock-client-api"
-version = "0.29.0"
-dependencies = [
- "psibase_client_plugin",
- "psio",
-]
-
-[[package]]
-name = "luckyblock-client-plugin"
-version = "0.29.0"
-dependencies = [
- "event-wire",
- "luckyblock-client-api",
- "luckyblock-core",
- "psibase",
- "psibase_client_plugin",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "luckyblock-core"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase-user-workspace-hack",
- "psio",
- "serde",
-]
-
-[[package]]
-name = "luckyblock-generator"
-version = "0.29.0"
-dependencies = [
- "wasm-encoder",
- "wasmparser",
-]
-
-[[package]]
-name = "luckyblock-miner"
-version = "0.29.0"
-dependencies = [
- "luckyblock-core",
- "luckyblock-generator",
-]
-
-[[package]]
-name = "luckyblock-pkg"
-version = "0.29.0"
-dependencies = [
- "minewasm",
- "psibase-user-workspace-hack",
- "r-minewasm",
-]
-
-[[package]]
 name = "mac"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3485,24 +3428,6 @@ checksum = "f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e"
 dependencies = [
  "mime",
  "unicase",
-]
-
-[[package]]
-name = "minewasm"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "luckyblock-core",
- "luckyblock-generator",
- "luckyblock-pkg",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_macros",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
- "tokens",
 ]
 
 [[package]]
@@ -4091,6 +4016,63 @@ dependencies = [
 ]
 
 [[package]]
+name = "powerplay-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "powerplay-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "event-wire",
+ "powerplay-client-api",
+ "powerplay-core",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "powerplay-core"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psio",
+ "serde",
+]
+
+[[package]]
+name = "powerplay-generator"
+version = "0.29.0"
+dependencies = [
+ "wasm-encoder",
+ "wasmparser",
+]
+
+[[package]]
+name = "powerplay-miner"
+version = "0.29.0"
+dependencies = [
+ "powerplay-core",
+ "powerplay-generator",
+]
+
+[[package]]
+name = "powerplay-pkg"
+version = "0.29.0"
+dependencies = [
+ "psibase-user-workspace-hack",
+ "pwp",
+ "r-pwp",
+]
+
+[[package]]
 name = "ppv-lite86"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4643,6 +4625,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
 
 [[package]]
+name = "pwp"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "powerplay-core",
+ "powerplay-generator",
+ "powerplay-pkg",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+ "tokens",
+]
+
+[[package]]
 name = "quinn"
 version = "0.11.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4930,19 +4930,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "r-minewasm"
-version = "0.29.0"
-dependencies = [
- "minewasm",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "r-mining"
 version = "0.29.0"
 dependencies = [
@@ -5023,6 +5010,19 @@ dependencies = [
  "serde",
  "serde_json",
  "tokens-terms",
+]
+
+[[package]]
+name = "r-pwp"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "pwp",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
