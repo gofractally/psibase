@@ -12,7 +12,7 @@ import { Activity, CircleHelp, Cpu, Gem, ReceiptText, Target, Trophy, Volume2, V
 
 import { useMachine } from "@/hooks/use-machine";
 import type { PowerPlayPlugin } from "@/lib/plugin";
-import { amount, inRounds, readyNow, span } from "@/lib/rounds";
+import { amount, collectedEver, notCollected, readyNow, span } from "@/lib/rounds";
 import { MachineAudio } from "@/machine/audio";
 import { Cabinet } from "@/machine/cabinet";
 import cube from "@/machine/cube.svg";
@@ -94,7 +94,8 @@ function Earnings({ m }: { m: Miner }) {
     const { me, state } = m;
     if (!state) return <p role="status">{m.started ? "Reading the network…" : "Mining has not been started on this network."}</p>;
     const round = m.rounds.find((r) => !!r);
-    const total = (me && me.earned && me.token === state.token ? me.earned : 0n) + inRounds(me ?? undefined, state.token);
+    const total = notCollected(me ?? undefined, state.token);
+    const collected = collectedEver(me ?? undefined, state.token);
     return <>
         <dl className="proof">
             <dt title="Your share of every round you found a proof in and have not collected yet, as the rounds stand. A round's pot is shared among its proofs by size.">Not yet collected</dt>
@@ -105,6 +106,10 @@ function Earnings({ m }: { m: Miner }) {
                 <dt title="A round takes proofs through the window after its own, and can be collected from then. The network decides when it has closed.">Next round closes</dt>
                 <dd>{timeOfDay(m.closes)}</dd>
             </>}
+            <dt title="Everything Collect has paid this account, as the network keeps it.">Collected so far</dt>
+            <dd>{me ? paid(m, collected, state.token) : "…"}</dd>
+            <dt title="Collected so far, plus what is not yet collected.">Lifetime earnings</dt>
+            <dd>{me ? (total ? "≈ " : "") + paid(m, collected + total, state.token) : "…"}</dd>
             <dt>Each round</dt><dd>{paid(m, state.pot, state.token)} every {minutes(state.windowSeconds)}</dd>
             {round && <>
                 <dt title={SHARES_ARE}>Your shares</dt>
@@ -210,7 +215,8 @@ function Waiting({ m }: { m: Miner }) {
 function Purse({ m, more }: { m: Miner; more: () => void }) {
     const { me, state } = m;
     if (m.inPractice || !m.account || !me || !state) return null;
-    const mine = (me.earned && me.token !== state.token ? 0n : me.earned) + inRounds(me, state.token);
+    const mine = notCollected(me, state.token);
+    const lifetime = collectedEver(me, state.token) + mine;
     const now = readyNow(me, state.token);
     // (How long a proof takes to find, on average: one try in 2^target is one, at the tries a second this
     // device last made.)
@@ -223,6 +229,7 @@ function Purse({ m, more }: { m: Miner; more: () => void }) {
         <span>{now > 0n ? `≈ ${paid(m, now, state.token)} ready · next ` : ""}round closes {timeOfDay(m.closes)}</span>;
     return <div className="batch-line purse">
         <div><strong title="What your proofs are worth as the rounds stand, not yet collected. A round's pot is shared among its proofs by size: it falls as others find proofs, and grows by a round's share for each new round you find one in.">Not yet collected: ≈ {paid(m, mine, state.token)}</strong>
+            <span className="pace" title="Everything this account has earned mining here: what Collect has paid so far, plus what is not yet collected.">lifetime {mine ? "≈ " : ""}{paid(m, lifetime, state.token)}</span>
             {every !== undefined && target !== undefined && <span className="pace" title={`At the round's target of ${target} bits one try in ${(2 ** target).toLocaleString("en-US")} is a proof. At ${Math.round(m.rate).toLocaleString("en-US")} tries a second that is one about every ${span(every)} of mining, on average.`}>next proof ≈ {span(every)}</span>}
             {note}</div>
         <button className="claim" disabled={!m.canCollect || m.collecting} onClick={() => void m.collect()}>{m.collecting ? "Collecting…" : "Collect"}</button>

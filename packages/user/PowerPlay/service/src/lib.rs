@@ -36,8 +36,10 @@
 //! until it is closed and every account's share of it is credited (a
 //! round nobody won in goes when the round after the next is opened). A
 //! row an account in a round, until credited. A row an account with
-//! something earned and not claimed. Nothing is kept of an account
-//! between rounds, and nothing of a round that is paid.
+//! something earned and not claimed. Nothing of a round that is paid.
+//! Of an account between rounds, ONE ROW A TOKEN IT WAS EVER PAID IN:
+//! all it was paid of that token (`Paid`), which the account sees as its
+//! lifetime earnings. That row stays.
 #![allow(non_snake_case)]
 
 #[cfg(test)]
@@ -193,6 +195,35 @@ pub mod tables {
         #[primary_key]
         pub token: u32,
         pub amount: u64,
+    }
+
+    /// ALL AN ACCOUNT HAS EVER BEEN PAID OF ONE TOKEN: its lifetime
+    /// earnings as far as they are paid out. No row before its first
+    /// payment; the row stays.
+    #[table(name = "PaidTable", index = 5)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Paid {
+        pub account: AccountNumber,
+        pub token: u32,
+        /// In the token's smallest units.
+        pub amount: u64,
+    }
+    impl Paid {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u32) {
+            (self.account, self.token)
+        }
     }
 }
 
@@ -661,7 +692,7 @@ pub mod service {
     /// PAYS THE SENDER ALL IT HAS EARNED, in one transfer. Answers the
     /// amount.
     ///
-    /// Emits `Earned` with no amount (to the sender).
+    /// Emits `Paid` (to the sender).
     ///
     /// Refused: "you have nothing earned to claim".
     #[action]
@@ -682,8 +713,8 @@ pub mod service {
     /// The sender needs no clock: the chain decides which of its rounds
     /// are closed. A round that still takes wins is left as it is.
     ///
-    /// Emits what `credit` does for each round, then `Earned` with no
-    /// amount (to the sender) where something was paid.
+    /// Emits what `credit` does for each round, then `Paid` (to the
+    /// sender) where something was paid.
     ///
     /// Refused: "none of your rounds has closed yet" (nothing was
     /// earned and no round of the sender's is closed); and `credit`'s
@@ -721,8 +752,9 @@ pub mod service {
         }
     }
 
-    /// Pays `account` all it has earned, in one transfer, and says so to
-    /// it. None: it has nothing earned.
+    /// Pays `account` all it has earned, in one transfer, adds it to all
+    /// it was ever paid of that token, and says both to it (`Paid`).
+    /// None: it has nothing earned.
     fn pay_earned(account: AccountNumber) -> Option<u64> {
         let earned = EarnedTable::new();
         let row = earned.get_index_pk().get(&account)?;
@@ -745,10 +777,21 @@ pub mod service {
             psibase::services::tokens::TransferFlags::NONE,
             psibase::services::tokens::Terms::NONE,
         );
-        PowerPlayUi::Earned {
+        let paid = PaidTable::new();
+        let mut ever = paid
+            .get_index_pk()
+            .get(&(account, row.token))
+            .unwrap_or(Paid {
+                account,
+                token: row.token,
+                amount: 0,
+            });
+        ever.amount += row.amount;
+        paid.put(&ever).unwrap();
+        PowerPlayUi::Paid {
             account,
             token: row.token,
-            amount: 0,
+            paid: ever.amount,
         }
         .emit(&[account]);
         Some(row.amount)

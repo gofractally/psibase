@@ -30,8 +30,9 @@ type Query {
   latest: [Round]!
   """
   The signed-in person's own: what they have earned and is not yet
-  paid, and what they hold in rounds not yet credited to them. It
-  fails with `not-signed-in` if nobody is signed in.
+  paid, what they hold in rounds not yet credited to them, and all
+  they were ever paid. It fails with `not-signed-in` if nobody is
+  signed in.
   """
   me: Mine
 }
@@ -163,6 +164,12 @@ type Mine {
   "What was credited to the person and is not yet paid to them."
   earned: UInt64!
   """
+  All the person has ever been paid, a row a token, the lowest
+  token first: the first 8 of them. What is earned or held and not
+  yet paid is not in it.
+  """
+  paid: [Paid!]!
+  """
   What the person holds in rounds not yet credited, oldest round
   first: the first 32 of them.
   """
@@ -177,4 +184,14 @@ type Mine {
   said so. Derived.
   """
   collecting: Boolean!
+}
+
+"""
+All the person has ever been paid of one token: their lifetime
+earnings as far as they are paid out. From the service.
+"""
+type Paid {
+  token: Int!
+  "In the token's smallest units."
+  amount: UInt64!
 }

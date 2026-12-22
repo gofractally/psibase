@@ -34,6 +34,8 @@ pub const MAX_ROUNDS: usize = 16;
 /// The most rounds `me.rounds` lists: the oldest the person holds
 /// something in.
 pub const MAX_HELD: usize = 32;
+/// The most tokens `me.paid` lists: the lowest of them.
+pub const MAX_PAID: usize = 8;
 
 /// Nobody is signed in.
 pub const NOT_SIGNED_IN: &str = "not-signed-in";
@@ -136,6 +138,17 @@ pub struct Round {
     pub mine: Option<Stake>,
 }
 
+/// All the person has ever been paid of one token: their lifetime
+/// earnings as far as they are paid out. From the service.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject,
+)]
+pub struct Paid {
+    pub token: u32,
+    /// In the token's smallest units.
+    pub amount: u64,
+}
+
 /// The signed-in person's own. From the service, but `account`,
 /// `number` and `collecting`.
 #[derive(
@@ -151,6 +164,10 @@ pub struct Mine {
     pub token: u32,
     /// What was credited to the person and is not yet paid to them.
     pub earned: u64,
+    /// All the person has ever been paid, a row a token, the lowest
+    /// token first: the first 8 of them. What is earned or held and not
+    /// yet paid is not in it.
+    pub paid: Vec<Paid>,
     /// What the person holds in rounds not yet credited, oldest round
     /// first: the first 32 of them.
     pub rounds: Vec<Stake>,

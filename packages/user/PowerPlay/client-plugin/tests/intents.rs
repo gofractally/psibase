@@ -237,10 +237,10 @@ fn collecting_asks_the_chain_which_rounds_are_closed_and_reads_no_clock() {
                 amount: 500 + POT / 2,
             },
             gone(997),
-            PowerPlayUi::Earned {
+            PowerPlayUi::Paid {
                 account: account("alice"),
                 token: TOKEN,
-                amount: 0,
+                paid: 500 + POT / 2,
             },
         ],
     );

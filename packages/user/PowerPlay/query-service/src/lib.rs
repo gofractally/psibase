@@ -4,9 +4,10 @@
 //! `POST /pql`, `GET /pql-schema`). No query text is parsed here.
 //!
 //! WHO IS ANSWERED. What mining runs by and the rounds: anybody. What an
-//! account holds in rounds and what it has earned (`held`, `earned`):
-//! the account itself, signed in to this app, and nobody else; that is
-//! who the service's events of them are sent to. A hash is bytes.
+//! account holds in rounds, what it has earned and what it was ever paid
+//! (`held`, `earned`, `paid`): the account itself, signed in to this
+//! app, and nobody else; that is who the service's events of them are
+//! sent to. A hash is bytes.
 //!
 //! A REQUEST ANOTHER APP'S PAGE PASSED ON (`/proxy/pwp/...` at that
 //! app's host) HAS NO USER: the node's HTTP service hands it on as nobody
@@ -24,14 +25,16 @@
 //! change.
 //!
 //! EVERY ANSWER IS BOUNDED: at most [`MAX_ROUNDS`] rounds (or what an
-//! account holds in as many), and a page of what an account holds is at
-//! most [`MAX_HELD`] rows.
+//! account holds in as many), a page of what an account holds is at
+//! most [`MAX_HELD`] rows, and what it was paid at most [`MAX_PAID`]
+//! tokens.
 
 /// The folder of the app's files that holds its pages.
 pub const SITE_FOLDER: &str = "site";
 
 pub const MAX_ROUNDS: usize = 16;
 pub const MAX_HELD: usize = 32;
+pub const MAX_PAID: usize = 8;
 
 pub const NOT_YOURS: &str = "this is answered to the account itself, signed in to PoWer Play";
 pub const TOO_MANY: &str = "at most 16 rounds are read in one query";
@@ -39,7 +42,7 @@ pub const TOO_MANY: &str = "at most 16 rounds are read in one query";
 #[psibase::service(name = "pwp+1", query = "Query")]
 #[allow(non_snake_case)]
 mod service {
-    use crate::{MAX_HELD, MAX_ROUNDS};
+    use crate::{MAX_HELD, MAX_PAID, MAX_ROUNDS};
     use psibase::services::http_server;
     use psibase::services::tokens::Wrapper as Tokens;
     use psibase::*;
@@ -99,6 +102,13 @@ mod service {
     /// What an account has earned and not claimed. No amount: nothing.
     #[derive(psio::GraphqlObject)]
     struct Earned {
+        token: u32,
+        amount: u64,
+    }
+
+    /// All an account has ever been paid of one token.
+    #[derive(psio::GraphqlObject)]
+    struct Paid {
         token: u32,
         amount: u64,
     }
@@ -227,7 +237,8 @@ mod service {
         }
 
         /// What an account has earned and not claimed. To the account
-        /// itself. Changed by `credit` and `claim` (event `Earned`).
+        /// itself. Changed by `credit` (event `Earned`) and by `claim`
+        /// and `collect` (event `Paid`).
         fn earned(&self, account: AccountNumber) -> Result<Earned, String> {
             self.own(account)?;
             Ok(tables::EarnedTable::with_service(PWP)
@@ -243,6 +254,22 @@ mod service {
                         amount: row.amount,
                     },
                 ))
+        }
+
+        /// All an account has ever been paid, a row a token, the lowest
+        /// token first: at most 8. To the account itself. Changed by
+        /// `claim` and `collect` (event `Paid`).
+        fn paid(&self, account: AccountNumber) -> Result<Vec<Paid>, String> {
+            self.own(account)?;
+            Ok(tables::PaidTable::with_service(PWP)
+                .get_index_pk()
+                .range((account, 0)..=(account, u32::MAX))
+                .take(MAX_PAID)
+                .map(|row| Paid {
+                    token: row.token,
+                    amount: row.amount,
+                })
+                .collect())
         }
     }
 

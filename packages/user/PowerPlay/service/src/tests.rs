@@ -103,6 +103,17 @@ impl T<'_> {
             .get(&account)
             .map_or(0, |row| row.amount)
     }
+    /// All the account was ever paid of a token.
+    fn paid_of(&self, account: AccountNumber, token: u32) -> u64 {
+        self.chain
+            .open::<_, PaidTable>()
+            .get_index_pk()
+            .get(&(account, token))
+            .map_or(0, |row| row.amount)
+    }
+    fn paid(&self, account: AccountNumber) -> u64 {
+        self.paid_of(account, self.token)
+    }
     fn owed(&self) -> u64 {
         self.chain
             .open::<_, OwedTable>()
@@ -442,20 +453,23 @@ fn a_win_is_checked_by_calling_the_rounds_program_and_paid_from_the_pot(
         t.claim(bob),
         Err("you have nothing earned to claim".to_string())
     );
+    // (Credited is not paid.)
+    assert_eq!(t.paid(alice), 0);
     assert_eq!(t.claim(alice), Ok(POT));
     assert_eq!(
         (t.balance(alice), t.balance(MINE)),
         (before.0 + POT, before.1 - POT)
     );
     assert_eq!((t.earned(alice), t.owed()), (0, 0));
+    assert_eq!((t.paid(alice), t.paid(bob)), (POT, 0));
     assert_eq!(
         t.said(),
         vec![(
             Some(vec![alice]),
-            PowerPlayUi::Earned {
+            PowerPlayUi::Paid {
                 account: alice,
                 token: t.token,
-                amount: 0,
+                paid: POT,
             }
         )]
     );
@@ -887,26 +901,35 @@ fn collect_pays_what_the_blocks_time_says_is_closed_and_nothing_before(
         pot: 0,
         total: 0,
     };
-    let earned = |amount| PowerPlayUi::Earned {
+    let earned = PowerPlayUi::Earned {
         account: alice,
         token: t.token,
-        amount,
+        amount: share_first,
+    };
+    let paid = PowerPlayUi::Paid {
+        account: alice,
+        token: t.token,
+        paid: share_first,
     };
     assert_eq!(
         t.said(),
         vec![
-            (Some(vec![alice]), earned(share_first)),
+            (Some(vec![alice]), earned),
             (Some(vec![alice]), gone),
-            (Some(vec![alice]), earned(0)),
+            (Some(vec![alice]), paid),
         ]
     );
+    assert_eq!(t.paid(alice), share_first);
     // Asked again at once: the second round still takes wins.
     assert_eq!(t.collect(alice), Err(NOT_CLOSED.to_string()));
     t.next_window();
     assert_eq!(t.collect(alice), Ok(POT));
     assert_eq!(t.held(w + 1, alice), None);
+    // All she was ever paid: both payments. Bob's: nothing yet.
+    assert_eq!((t.paid(alice), t.paid(bob)), (share_first + POT, 0));
     // Bob, who never asked, is paid his share of the first round whenever he does.
     assert_eq!(t.collect(bob), Ok(share(POT, his, mine + his)));
+    assert_eq!(t.paid(bob), share(POT, his, mine + his));
     assert_eq!(t.collect(bob), Err(NOT_CLOSED.to_string()));
     Ok(())
 }
@@ -977,6 +1000,11 @@ fn collect_takes_eight_rounds_at_a_time_and_one_token(
         POT
     );
     assert_eq!(t.collect(alice), Err(NOT_CLOSED.to_string()));
+    // All she was ever paid is kept a token.
+    assert_eq!(
+        (t.paid_of(alice, t.token), t.paid_of(alice, other)),
+        (9 * POT, POT)
+    );
     Ok(())
 }
 
@@ -1324,7 +1352,7 @@ fn the_queries_say_what_is_stored_and_an_accounts_own_to_it_alone(
     // An account's own.
     let own = |of: &str, after: &str| {
         format!(
-            r#"query {{ held(account: "{of}"{after}) {{ window weight next token pot total }} stakes(account: "{of}", windows: [{}, {w}]) {{ window weight next token pot total }} earned(account: "{of}") {{ token amount }} }}"#,
+            r#"query {{ held(account: "{of}"{after}) {{ window weight next token pot total }} stakes(account: "{of}", windows: [{}, {w}]) {{ window weight next token pot total }} earned(account: "{of}") {{ token amount }} paid(account: "{of}") {{ token amount }} }}"#,
             w + 1
         )
     };
@@ -1357,6 +1385,7 @@ fn the_queries_say_what_is_stored_and_an_accounts_own_to_it_alone(
         "{answer}"
     );
     assert_eq!(n(&answer["data"]["earned"]["amount"]), 0, "{answer}");
+    assert_eq!(answer["data"]["paid"], json!([]), "{answer}");
     // From the window after one: nothing more.
     let answer = t.ask_as(alice, &own("alice", &format!(", after: {w}")));
     assert_eq!(answer["data"]["held"], json!([]), "{answer}");
@@ -1377,12 +1406,12 @@ fn the_queries_say_what_is_stored_and_an_accounts_own_to_it_alone(
         let errors = answer["errors"]
             .as_array()
             .unwrap_or_else(|| panic!("{who} is answered: {answer}"));
-        assert_eq!(errors.len(), 3, "{who}: {answer}");
+        assert_eq!(errors.len(), 4, "{who}: {answer}");
         for error in errors {
             assert_eq!(error["message"], NOT_YOURS, "{who}: {answer}");
         }
         assert!(
-            ["held", "stakes", "earned"]
+            ["held", "stakes", "earned", "paid"]
                 .iter()
                 .all(|field| answer["data"][*field].is_null()),
             "{who}: {answer}"
@@ -1432,6 +1461,26 @@ fn the_queries_say_what_is_stored_and_an_accounts_own_to_it_alone(
             u64::from(t.token),
             share(POT, mine_weight, mine_weight + their_weight)
         ),
+        "{answer}"
+    );
+    // (Credited is not paid.)
+    assert_eq!(answer["data"]["paid"], json!([]), "{answer}");
+    // Paid: nothing is earned, and it is all she was ever paid.
+    assert_eq!(
+        t.claim(alice),
+        Ok(share(POT, mine_weight, mine_weight + their_weight))
+    );
+    let answer = t.ask_as(alice, &own("alice", ""));
+    assert_eq!(n(&answer["data"]["earned"]["amount"]), 0, "{answer}");
+    let paid = answer["data"]["paid"].as_array().expect("a list");
+    assert_eq!(
+        paid.iter()
+            .map(|row| (n(&row["token"]), n(&row["amount"])))
+            .collect::<Vec<_>>(),
+        vec![(
+            u64::from(t.token),
+            share(POT, mine_weight, mine_weight + their_weight)
+        )],
         "{answer}"
     );
     Ok(())

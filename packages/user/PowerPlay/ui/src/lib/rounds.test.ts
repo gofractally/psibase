@@ -4,7 +4,7 @@ import { SEND_EARLY_MS } from "@/miner/batch";
 import { fromHex } from "@/miner/bytes";
 import { SPIN_MS } from "@/miner/spin";
 
-import { amount, closes, collectable, firstNonce, inRounds, type Me, ready, readyNow, type Round, roundToMine, span, windowOf, workOf } from "./rounds";
+import { amount, closes, collectable, collectedEver, firstNonce, inRounds, type Me, notCollected, ready, readyNow, type Round, roundToMine, span, windowOf, workOf } from "./rounds";
 
 const round = (window: number, mine: Round["mine"] = null): Round => ({
     window,
@@ -20,7 +20,7 @@ const round = (window: number, mine: Round["mine"] = null): Round => ({
     closesAt: BigInt((window + 2) * 420),
     mine,
 });
-const me = (rounds: Me["rounds"] = [], earned = 0n): Me => ({ account: "alice", number: 0x0123_4567_89ab_cdefn, token: earned ? 3 : 0, earned, rounds, more: false, collecting: false });
+const me = (rounds: Me["rounds"] = [], earned = 0n, paid: Me["paid"] = []): Me => ({ account: "alice", number: 0x0123_4567_89ab_cdefn, token: earned ? 3 : 0, earned, paid, rounds, more: false, collecting: false });
 const held = (window: number, share: bigint, token = 3, closed = false) => ({ window, weight: 10_000n, token, share, sending: 0, closesAt: BigInt((window + 2) * 420), closed });
 
 describe("the window of a time", () => {
@@ -95,6 +95,18 @@ describe("what is the person's", () => {
         expect(readyNow(undefined, 3)).toBe(0n);
         expect(readyNow(me([held(1000, 9n, 3, true), held(1001, 4n), held(999, 100n, 8, true)], 5n), 3)).toBe(14n);
         expect(readyNow(me([held(1000, 9n)]), 3)).toBe(0n);
+    });
+    it("is not collected as far as it is earned or of any round of the person's, closed or not", () => {
+        expect(notCollected(undefined, 3)).toBe(0n);
+        expect(notCollected(me([held(1000, 9n, 3, true), held(1001, 4n), held(999, 100n, 8, true)], 5n), 3)).toBe(18n);
+        expect(notCollected(me([], 5n), 8)).toBe(0n);
+    });
+    it("was collected, ever, as the chain keeps it a token", () => {
+        expect(collectedEver(undefined, 3)).toBe(0n);
+        expect(collectedEver(me(), 3)).toBe(0n);
+        const paid = [{ token: 3, amount: 1_000n }, { token: 8, amount: 7n }];
+        expect(collectedEver(me([], 0n, paid), 3)).toBe(1_000n);
+        expect(collectedEver(me([held(1000, 9n)], 5n, paid), 8)).toBe(7n);
     });
     it("is summed in one token", () => {
         expect(inRounds(me([held(1000, 9n), held(1001, 4n), held(1002, 100n, 8)]), 3)).toBe(13n);

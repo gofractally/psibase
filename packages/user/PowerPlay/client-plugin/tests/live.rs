@@ -13,7 +13,7 @@ const STAKE: &str = "{ window weight next token share sending }";
 
 fn all() -> Prepared {
     Prepared::new(&format!(
-        "query($w: [Int!]!) {{ state {{ token label precision pot newest windowSeconds targetWins maxBatch }} rounds(windows: $w) {{ window seed difficulty program token pot weight wins best finder opensAt closesAt mine {STAKE} }} me {{ account number token earned rounds {STAKE} more collecting }} }}"
+        "query($w: [Int!]!) {{ state {{ token label precision pot newest windowSeconds targetWins maxBatch }} rounds(windows: $w) {{ window seed difficulty program token pot weight wins best finder opensAt closesAt mine {STAKE} }} me {{ account number token earned paid {{ token amount }} rounds {STAKE} more collecting }} }}"
     ))
 }
 
@@ -34,7 +34,7 @@ fn stake(window: u32, weight: u64, next: u64, share: u64) -> Value {
 }
 
 /// Rounds 999 and 1,000 open; in 999 alice holds 20,000 of 80,000 and
-/// bob the rest; alice has earned 1,234.
+/// bob the rest; alice has earned 1,234 and was paid 700 before.
 fn mined() -> Host {
     let mut host = Host::start();
     host.node.newest = 1000;
@@ -44,6 +44,7 @@ fn mined() -> Host {
     host.node.wins("bob", 999, 60_000, 9);
     host.node.rounds.get_mut(&999).unwrap().finder = "bob".into();
     host.node.earned.insert("alice".into(), (TOKEN, 1_234));
+    host.node.paid.insert("alice".into(), [(TOKEN, 700)].into());
     host
 }
 
@@ -91,6 +92,7 @@ fn what_a_query_selects_is_read_once_and_parts_of_it_are_answered_from_memory() 
         json!({
             // (A number above 2^53 is read as its digits.)
             "account": "alice", "number": account("alice").value.to_string(), "token": TOKEN, "earned": 1_234,
+            "paid": [{ "token": TOKEN, "amount": 700 }],
             "rounds": [mine], "more": false, "collecting": false,
         })
     );
@@ -103,12 +105,13 @@ fn what_a_query_selects_is_read_once_and_parts_of_it_are_answered_from_memory() 
     assert!(!host.reads[0].contains("alice"));
     assert!(host.reads[1].contains(r#"stakes(account: "alice", windows: [998, 999, 1000])"#));
     assert!(host.reads[1].contains(r#"held(account: "alice")"#));
+    assert!(host.reads[1].contains(r#"paid(account: "alice")"#));
     // ONE subscription, and no pause asked.
     assert_eq!((host.subscriptions.len(), host.pauses), (1, 0));
 
     // Queries that select parts of it send nothing to the node.
     for (text, values) in [
-        ("{ state { pot } me { earned } }", "{}"),
+        ("{ state { pot } me { earned paid { amount } } }", "{}"),
         (
             "query($w: [Int!]!) { rounds(windows: $w) { wins mine { weight } } }",
             r#"{"w":[999]}"#,
@@ -297,6 +300,11 @@ fn the_persons_own_events_change_what_they_hold_and_have_earned() {
             token: TOKEN,
             amount: 9,
         },
+        PowerPlayUi::Paid {
+            account: account("bob"),
+            token: TOKEN,
+            paid: 9,
+        },
     ]);
     assert_eq!(host.items(page).len(), 0);
 
@@ -325,17 +333,46 @@ fn the_persons_own_events_change_what_they_hold_and_have_earned() {
         (&data["me"]["token"], &data["me"]["earned"]),
         (&json!(TOKEN), &json!(1_234 + POT / 4))
     );
-    // Paid: nothing is earned, in no token.
-    host.next_block(vec![PowerPlayUi::Earned {
+    // (Credited is not paid: all she was ever paid is as it was read.)
+    let paid = |amount: u64| json!([{ "token": TOKEN, "amount": amount }]);
+    assert_eq!(data["me"]["paid"], paid(700));
+    // Paid: nothing is earned, in no token, and it is added to all she
+    // was ever paid.
+    host.next_block(vec![PowerPlayUi::Paid {
         account: account("alice"),
         token: TOKEN,
-        amount: 0,
+        paid: 700 + 1_234 + POT / 4,
     }]);
     let (_, data) = shown(&mut host, &query, page);
     assert_eq!(
         (&data["me"]["token"], &data["me"]["earned"]),
         (&json!(0), &json!(0))
     );
+    assert_eq!(data["me"]["paid"], paid(700 + 1_234 + POT / 4));
+    assert_eq!(host.reads.len(), reads, "{:?}", &host.reads[reads..]);
+
+    // Paid in more tokens than are listed: the lowest eight are held,
+    // as the service lists them, and nothing is read for it.
+    let query = Prepared::new("{ me { paid { token amount } } }");
+    let page = host.open(&query);
+    host.shown(page);
+    let tokens = |data: &Value| -> Vec<u64> {
+        data["me"]["paid"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["token"].as_u64().unwrap())
+            .collect()
+    };
+    let paid_in = |token: u32| PowerPlayUi::Paid {
+        account: account("alice"),
+        token,
+        paid: 5,
+    };
+    let lowest: Vec<u64> = (u64::from(TOKEN) + 1..u64::from(TOKEN) + 8).collect();
+    host.next_block((TOKEN + 1..TOKEN + 9).rev().map(paid_in).collect());
+    let (_, data) = shown(&mut host, &query, page);
+    assert_eq!(tokens(&data), [vec![u64::from(TOKEN)], lowest].concat());
     assert_eq!(host.reads.len(), reads, "{:?}", &host.reads[reads..]);
 }
 

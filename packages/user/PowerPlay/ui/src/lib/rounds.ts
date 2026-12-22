@@ -75,12 +75,24 @@ export const closes = (me: Me | undefined): number | undefined => {
 /** What the person's weight in rounds not yet credited is paid as the rounds stand, in the token `token`. */
 export const inRounds = (me: Me | undefined, token: number): bigint => (me?.rounds ?? []).reduce((sum, held) => (held.token === token ? sum + held.share : sum), 0n);
 
+/** What was credited to the person and is not yet paid, in the token `token`. */
+const earnedIn = (me: Me | undefined, token: number): bigint => (me && me.earned && me.token === token ? me.earned : 0n);
+
 /**
- * Of that, what the chain has said can be collected now, in the token `token`: what is earned already,
- * and the person's share of each round the chain has said closed.
+ * What the person has not collected yet, in the token `token`, as the rounds stand: what is earned and
+ * not paid, and their share of every round they hold something in.
+ */
+export const notCollected = (me: Me | undefined, token: number): bigint => earnedIn(me, token) + inRounds(me, token);
+
+/**
+ * Of that, what the chain has said can be collected now: what is earned already, and the person's share
+ * of each round the chain has said closed.
  */
 export const readyNow = (me: Me | undefined, token: number): bigint =>
-    (me && me.earned && me.token === token ? me.earned : 0n) + (me?.rounds ?? []).reduce((sum, held) => (held.closed && held.token === token ? sum + held.share : sum), 0n);
+    earnedIn(me, token) + (me?.rounds ?? []).reduce((sum, held) => (held.closed && held.token === token ? sum + held.share : sum), 0n);
+
+/** All the person was ever paid in the token `token`, as the chain keeps it: what Collect has brought so far. */
+export const collectedEver = (me: Me | undefined, token: number): bigint => me?.paid.find((row) => row.token === token)?.amount ?? 0n;
 
 /** An amount of a token in words: its units with the token's decimal places, and what the token is called. */
 export function amount(units: bigint, precision: number, label: string): string {

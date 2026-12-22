@@ -72,8 +72,8 @@ pub mod ui {
             total: u64,
         },
         /// WHAT `account` HAS EARNED AND NOT CLAIMED IS NOW `amount` of
-        /// `token` (its smallest units): 0 after its claim. To that
-        /// account only.
+        /// `token` (its smallest units), after a round was credited to
+        /// it. (`Paid` says when it is paid out.) To that account only.
         #[bit(3)]
         Earned {
             account: AccountNumber,
@@ -90,6 +90,16 @@ pub mod ui {
         /// Public.
         #[bit(5)]
         Gone { window: u32 },
+        /// `account` WAS PAID ALL IT HAD EARNED, which was of `token`:
+        /// nothing of it is earned and not claimed now, and `paid` is
+        /// all it has ever been paid of that token (its smallest units).
+        /// To that account only.
+        #[bit(6)]
+        Paid {
+            account: AccountNumber,
+            token: u32,
+            paid: u64,
+        },
     }
 }
 

@@ -9,7 +9,7 @@
 //! The person's own unconfirmed changes are laid over what is held, and
 //! the answer then says so ([`Root::pending`]).
 
-use crate::api::live::{self, Mine, Round, Stake, State};
+use crate::api::live::{self, Mine, Paid, Round, Stake, State};
 use crate::picture::{self, Change, Part, Reads};
 use powerplay_core::{closed, share, MAX_BATCH, TARGET_WINS, WINDOW_SECONDS};
 use std::cell::{Cell, RefCell};
@@ -167,8 +167,9 @@ impl Root {
     }
 
     /// The signed-in person's own: what they have earned and is not yet
-    /// paid, and what they hold in rounds not yet credited to them. It
-    /// fails with `not-signed-in` if nobody is signed in.
+    /// paid, what they hold in rounds not yet credited to them, and all
+    /// they were ever paid. It fails with `not-signed-in` if nobody is
+    /// signed in.
     fn me(&self) -> Result<Mine, String> {
         if self.user.is_empty() {
             return Err(live::NOT_SIGNED_IN.to_string());
@@ -198,6 +199,14 @@ impl Root {
             account: self.user.clone(),
             token: mine.token,
             earned: mine.earned,
+            paid: mine
+                .paid
+                .iter()
+                .map(|(token, amount)| Paid {
+                    token: *token,
+                    amount: *amount,
+                })
+                .collect(),
             rounds: windows
                 .into_iter()
                 .filter_map(|window| self.stake(window, mine.held.get(&window).copied()))

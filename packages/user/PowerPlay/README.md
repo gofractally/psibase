@@ -79,9 +79,11 @@ wins, `credit(window, account)` adds the account's share (the pot by its
 weight over all the weight) to the one amount kept for the account, and
 `claim` pays that amount in one transfer. `collect()` does both for its
 sender: it credits every round of theirs that is closed at the time of
-the block (eight at a time) and pays what is earned. The service pays
-from its own balance and mints nothing: whoever funds mining fills it. A
-share the balance does not cover waits until it does.
+the block (eight at a time) and pays what is earned. Each payment is
+added to all the account was ever paid of that token, which the page
+shows as its lifetime earnings. The service pays from its own balance
+and mints nothing: whoever funds mining fills it. A share the balance
+does not cover waits until it does.
 
 ## Time
 
@@ -109,13 +111,15 @@ not told a block's time (issue #3158 asks the host for that). So:
 ## What is stored, and what is told
 
 One row of state; a row a round until it is paid; a row an account in a
-round until credited; a row an account with something earned. No
-history events. The UI events: `Round` and `Total` to everybody, `Held`
-and `Earned` to the account, `Pot` and `Gone`.
+round until credited; a row an account with something earned; and one
+row that stays, an account and token it was ever paid in: all it was
+paid (its lifetime earnings are a figure in state, not a history). No
+history events. The UI events: `Round` and `Total` to everybody, `Held`,
+`Earned` and `Paid` to the account, `Pot` and `Gone`.
 
 The query service answers `state` and `rounds(windows)` to anybody, and
-`held`, `stakes(account, windows)` and `earned(account)` to the account
-itself only.
+`held`, `stakes(account, windows)`, `earned(account)` and
+`paid(account)` to the account itself only.
 
 ## The page
 

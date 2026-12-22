@@ -7,8 +7,8 @@
 //! IT IS HELD IN PARTS ([`Part`]), each read whole and each kept current
 //! by the service's events: what mining runs by; the round of one window;
 //! what the person holds in the round of one window; the person's own
-//! (what they have earned, and the oldest rounds they hold something
-//! in). A query selects parts; a part that is not held is read from the
+//! (what they have earned, all they were ever paid, and the oldest
+//! rounds they hold something in). A query selects parts; a part that is not held is read from the
 //! node, once, and from then on the events say every change of it
 //! (`powerplay_core::ui::PowerPlayUi`: each carries new values whole, so an
 //! event applied twice changes nothing).
@@ -57,6 +57,8 @@ use std::collections::{BTreeMap, BTreeSet};
 const READ_AT_ONCE: usize = live::MAX_ROUNDS;
 /// The most rounds held of the person's own: the query service's page.
 pub const MAX_HELD: usize = live::MAX_HELD;
+/// The most tokens held of what the person was paid: the query service's.
+pub const MAX_PAID: usize = live::MAX_PAID;
 
 /// A part of the picture: read whole, and kept current by its events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -67,8 +69,8 @@ pub enum Part {
     Round(u32),
     /// What the signed-in person holds in the round of a window.
     Stake(u32),
-    /// The signed-in person's own: what they have earned, and the oldest
-    /// rounds they hold something in.
+    /// The signed-in person's own: what they have earned, all they were
+    /// ever paid, and the oldest rounds they hold something in.
     Mine,
 }
 
@@ -139,6 +141,9 @@ pub struct Mine {
     /// By window: the oldest [`MAX_HELD`] rounds the person holds
     /// something in.
     pub held: BTreeMap<u32, Stake>,
+    /// By token: all the person was ever paid of it, for the lowest
+    /// [`MAX_PAID`] tokens.
+    pub paid: BTreeMap<u32, u64>,
 }
 
 /// What the person did here and the chain has not yet said.
@@ -643,12 +648,32 @@ impl State {
                     return false;
                 }
                 if self.open_to(Part::Mine, block) && self.mine_failed.is_none() {
-                    // (Nothing earned is in no token.)
-                    let said = if amount == 0 { (0, 0) } else { (token, amount) };
+                    let said = (token, amount);
                     if (self.mine.token, self.mine.earned) != said {
                         (self.mine.token, self.mine.earned) = said;
                         self.took(Part::Mine, block);
                     }
+                }
+                self.hear(block);
+                true
+            }
+            PowerPlayUi::Paid {
+                account,
+                token,
+                paid,
+            } => {
+                if !self.is_the_persons(account) {
+                    return false;
+                }
+                if self.open_to(Part::Mine, block) && self.mine_failed.is_none() {
+                    // (Nothing earned is in no token.)
+                    (self.mine.token, self.mine.earned) = (0, 0);
+                    self.mine.paid.insert(token, paid);
+                    // (The lowest tokens are held, as the service lists them.)
+                    while self.mine.paid.len() > MAX_PAID {
+                        self.mine.paid.pop_last();
+                    }
+                    self.took(Part::Mine, block);
                 }
                 self.hear(block);
                 true
@@ -747,7 +772,7 @@ fn text(parts: &[Part], user: &str) -> String {
     }
     if parts.contains(&Part::Mine) {
         query.push_str(&format!(
-            r#" held(account: "{user}") {STAKE} earned(account: "{user}") {{ token amount }}"#
+            r#" held(account: "{user}") {STAKE} earned(account: "{user}") {{ token amount }} paid(account: "{user}") {{ token amount }}"#
         ));
     }
     query.push_str(" }");
@@ -779,7 +804,7 @@ async fn read_node(parts: &[Part], user: &str) -> Result<bool> {
     // The person's own, refused (the session is not theirs): said as the
     // failure of what is theirs.
     let refused = own
-        && ["stakes", "held", "earned"]
+        && ["stakes", "held", "earned", "paid"]
             .iter()
             .any(|field| data.get(*field).is_some_and(serde_json::Value::is_null));
     let mine_failed = refused.then(|| {
@@ -881,6 +906,10 @@ async fn read_node(parts: &[Part], user: &str) -> Result<bool> {
                     s.mine.token = n(&data["earned"]["token"]) as u32;
                     s.mine.earned = amount;
                 }
+                s.mine.paid = rows(&data["paid"])
+                    .iter()
+                    .map(|row| (n(&row["token"]) as u32, n(&row["amount"])))
+                    .collect();
             }
         }
         // What is the person's own, as of this block: what the chain

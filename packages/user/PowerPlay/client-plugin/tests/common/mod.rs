@@ -74,6 +74,8 @@ pub struct Node {
     pub held: BTreeMap<String, BTreeMap<u32, (u64, u64)>>,
     /// account -> (token, amount).
     pub earned: BTreeMap<String, (u32, u64)>,
+    /// account -> token -> all it was ever paid.
+    pub paid: BTreeMap<String, BTreeMap<u32, u64>>,
     /// The node takes the session for nobody's: an account's own is refused.
     pub no_session: bool,
 }
@@ -350,6 +352,17 @@ impl Host {
         own("earned", &|account| {
             let (token, amount) = node.earned.get(account).copied().unwrap_or((0, 0));
             json!({ "token": token, "amount": amount })
+        });
+        own("paid", &|account| {
+            node.paid
+                .get(account)
+                .map(|paid| {
+                    paid.iter()
+                        .take(8)
+                        .map(|(token, amount)| json!({ "token": token, "amount": amount }))
+                        .collect()
+                })
+                .unwrap_or_else(|| json!([]))
         });
         let mut answer = json!({ "data": data });
         if !errors.is_empty() {
