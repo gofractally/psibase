@@ -3325,8 +3325,9 @@ fn another_account_at_each_wait(
             "{what}: after {wait} ({at})"
         );
         // NOR IS ANYTHING SAID OF A NODE IN HIS NAME. He names the same
-        // two nodes as his own (the app names none on this network, so
-        // his lists are empty until he does): neither was asked by him,
+        // two nodes as his own (on the test network the app names none,
+        // so his lists are empty until he does; on Ethereum itself the
+        // app's own are listed beside them): no node was asked by him,
         // and the node her call was asking when he signed in is not his
         // node "not answering".
         rig.host.own(OWN).unwrap();
@@ -3336,11 +3337,16 @@ fn another_account_at_each_wait(
         let mut nodes = Shown::open(&mut rig.host, 2_900 + at as u64, NODES_SAID_QUERY);
         let now = nodes.now(&mut rig.host);
         assert_eq!(now["errors"], json!(null), "{what}: {now}");
-        for list in ["servers", "beacons"] {
+        for (list, own) in [("servers", OWN), ("beacons", OWN_BEACON)] {
             let listed = now["data"][list]["servers"]
                 .as_array()
                 .unwrap_or_else(|| panic!("{what}: no list of {list}: {now}"));
-            assert_eq!(listed.len(), 1, "{what}: his own node of {list}: {now}");
+            let own = own.trim_start_matches("https://");
+            assert_eq!(
+                listed.iter().filter(|node| node["address"] == own).count(),
+                1,
+                "{what}: his own node of {list}, {own}: {now}"
+            );
             for node in listed {
                 assert_eq!(
                     (&node["answering"], &node["said"]),
