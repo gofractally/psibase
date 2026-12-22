@@ -952,6 +952,17 @@ describe("an amount with its decimal places, by the schema: its decimal number",
         for (const bad of ['{"quantity":{"value":125000},"precision":4}', "125000"])
             for (const format of ["ijson", "json"] as const) expect(() => priced.jsonToPssz(spelled(bad), format), `${format}: ${bad}`).toThrow();
     });
+    // A ninth place in TEXT is refused by the handler itself, before ten is raised to the number of places
+    // (a text with very many digits after the point costs nothing), and so in the words every text that
+    // is no value gets, which the node's text door says too. Without that refusal the table's `check`
+    // would refuse nine places in the invariant's words after the work, and three hundred in others still.
+    // The invariant's words are for BYTES (the next test).
+    it("a ninth place in text is refused as text, whatever the number of places", () => {
+        const NOT_A_VALUE = "json: text is not a value of the custom type";
+        for (const bad of ["0.123456789", `0.${"0".repeat(300)}`, `1.${"5".repeat(100_000)}`, "-1"])
+            for (const format of ["ijson", "json"] as const)
+                expect(() => priced.jsonToPssz(spelled(`"${bad}"`), format), `${format}: ${bad.slice(0, 24)}`).toThrow(NOT_A_VALUE);
+    });
     it("more places than 8 are no decimal: the bytes are refused in the words of the type's own invariant", () => {
         expect(JSON.parse(priced.psszToJson(fromHex(withPrice(decimal(15n, 8))))).price).toBe("0.00000015");
         for (const format of ["ijson", "json"] as const)

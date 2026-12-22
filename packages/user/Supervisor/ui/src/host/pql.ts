@@ -82,9 +82,8 @@ const digits = (what: string): psio.PsszCustomHandler => ({
 // 1250 at 2; "0.0005" is 5 at 4; "7" is 7 at 0).
 // Read: digits with at most one point and at least one digit. The digits after the point ARE the precision
 // ("12.5" and "12.50" are two values), at most 8 of them. A missing whole part (".5"), a trailing point
-// ("5.") and leading zeros are read, as Rust reads them; a sign, a space and an exponent are no value.
-// (Nor are a ninth place and a quantity above 2^64 - 1: the first is refused by the `check` of the table's
-// entry, which every value read or written passes, the second where the quantity is packed.)
+// ("5.") and leading zeros are read, as Rust reads them; a sign, a space, an exponent and a ninth place
+// are no value. (Nor is a quantity above 2^64 - 1: it is refused where the quantity is packed.)
 const DECIMAL_PLACES_MOST = 8;
 const DECIMAL_TEXT = /^[0-9]*(\.[0-9]*)?$/;
 /** The words of `Precision`'s own invariant, in Rust and in C++. */
@@ -104,6 +103,11 @@ const decimalText = (value: unknown): string => {
 const decimalOf = (text: string): { quantity: { value: bigint }; precision: number } => {
     if (!DECIMAL_TEXT.test(text) || !/[0-9]/.test(text)) throw new Error(`"${text}" is not a decimal number`);
     const [whole, fraction = ""] = text.split(".");
+    // Refused HERE, before ten is raised to the number of places: a text with a million digits after the
+    // point costs nothing. (The table's `check` would refuse the value too, after that work. What a reader
+    // is told is the same as for any text that is no value: psio says its own sentence for whatever a
+    // `fromText` throws.)
+    if (fraction.length > DECIMAL_PLACES_MOST) throw new Error(placesOutOfRange(BigInt(fraction.length)));
     const quantity = BigInt(whole || "0") * 10n ** BigInt(fraction.length) + BigInt(fraction || "0");
     return { quantity: { value: quantity }, precision: fraction.length };
 };
