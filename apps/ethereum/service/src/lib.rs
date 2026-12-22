@@ -61,6 +61,13 @@ pub const HELD_SETTINGS: tokens::Terms =
 /// the token is called `eth` (a name that is its issuer's account name is
 /// shown alone).
 pub const TOKEN_NAME: &str = "eth";
+/// What the bridge gives up for every token it creates: all three of an
+/// issuer's rights over what others hold. It can neither take a token
+/// back, freeze it nor cancel it, as psi's issuer cannot; an exchange lists
+/// only such a token. It still mints and burns, which is the bridge's work.
+pub const GIVEN_UP: tokens::TokenSettings = tokens::TokenSettings::UNRECALLABLE
+    .with(tokens::TokenSettings::UNFREEZABLE)
+    .with(tokens::TokenSettings::UNCANCELLABLE);
 /// The decimals of ETH, and the places its units have here (one is 10 gwei).
 pub const ETH_DECIMALS: u8 = 18;
 pub const ETH_PLACES: u8 = 8;
@@ -982,13 +989,14 @@ pub mod service {
         }
         let t = Tokens::call();
         // The bridge is the token's issuer, for good: it creates it, with
-        // its name. Unrecallable; it routes nothing of the token to
-        // itself; nobody but the bridge puts the token into the bridge's
-        // own balance; and the escrow it holds for each account.
+        // its name, and with every right over what others hold given up
+        // (`GIVEN_UP`). It routes nothing of the token to itself; nobody
+        // but the bridge puts the token into the bridge's own balance; and
+        // the escrow it holds for each account.
         let token = t.createNamed(
             ETH_PLACES.try_into().unwrap(),
             u64::MAX.into(),
-            tokens::TokenSettings::UNRECALLABLE,
+            GIVEN_UP,
             tokens::Proxies::NONE,
             psibase::services::token_types::TokenName::from_exact(TOKEN_NAME).unwrap(),
         );
@@ -1044,7 +1052,7 @@ pub mod service {
         let token = t.createWith(
             r.places.try_into().unwrap(),
             u64::MAX.into(),
-            tokens::TokenSettings::UNRECALLABLE,
+            GIVEN_UP,
             tokens::Proxies::NONE,
         );
         t.setState(token, tokens::STATE_REJECT);

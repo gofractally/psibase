@@ -654,9 +654,11 @@ fn scenario(chain: &Chain, f: &Value, after: &mut dyn FnMut(Step)) -> Result<Sce
         (token_row(eth).issuer, token_row(eth).precision),
         (account!("eth"), 8)
     );
-    assert!(token_row(eth)
-        .flags
-        .has(tokens::TokenSettings::UNRECALLABLE));
+    // Not to be taken back, frozen or cancelled by the bridge.
+    let every_issuer_right = tokens::TokenSettings::UNRECALLABLE
+        .with(tokens::TokenSettings::UNFREEZABLE)
+        .with(tokens::TokenSettings::UNCANCELLABLE);
+    assert!(token_row(eth).flags.has(every_issuer_right));
 
     // Each coin's registration was proven in the vault's block 1, which
     // the relay holds from its checkpoint. Anyone proves it.
@@ -688,11 +690,11 @@ fn scenario(chain: &Chain, f: &Value, after: &mut dyn FnMut(Step)) -> Result<Sce
             }
         );
         // The coin's token is the bridge's, with the coin's places, not to
-        // be taken back, and WITHOUT A NAME: the bridge gave it none, and
-        // read none from the coin's contract.
+        // be taken back, frozen or cancelled, and WITHOUT A NAME: the
+        // bridge gave it none, and read none from the coin's contract.
         let row = token_row(token);
         assert_eq!((row.issuer, row.precision), (account!("eth"), places));
-        assert!(row.flags.has(tokens::TokenSettings::UNRECALLABLE));
+        assert!(row.flags.has(every_issuer_right));
         assert!(Tokens::push_from(chain, alice)
             .getName(token)
             .get()?
