@@ -40,7 +40,7 @@ use api::{ApiHandler, Profile, Words};
 use picture::{Change, PictureChange, Reads};
 use psibase::AccountNumber;
 use psibase_client_plugin::{
-    self as pcp, envelope, host, kind, live::Live, table, Batch, Error, Page, Result, Table,
+    self as pcp, envelope, host, kind, live::Live, table, Batch, Error, Page, Remote, Result, Table,
 };
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use query::{Caller, Decisions};
@@ -271,8 +271,29 @@ async fn decisions() -> Result<Decisions> {
 
 struct Profiles;
 
-/// The most bytes of a picture (the service's `MAX_AVATAR_SIZE`).
+/// The most bytes of a picture: this app's own limit, well inside the room
+/// the Files app gives Profiles in a person's files (the service states no
+/// size: what the person lets this app keep there is the bound).
 const MAX_PICTURE: usize = 100 * 1024;
+
+/// What a person is told of a file that is none of the four kinds of
+/// picture.
+const NOT_A_PICTURE: &str =
+    "That file is not a picture: a picture is a PNG, JPEG, WebP or GIF image.";
+
+/// What a person is told where they have said that Profiles may keep
+/// nothing in their files (the Files app then refuses and does not ask
+/// again): what is in the way, and the way to change it, in the words of
+/// the Files page.
+const FILES_NOT_ALLOWED: &str = "Profiles is not allowed to keep a picture in your files. Open Files, find profiles under Apps and press Allow again, then choose your picture once more.";
+
+/// The Files app's plugin, asked for this app's folder in the user's OWN
+/// files (`apps/profiles/`), where the picture is the one file
+/// [`profiles_core::PICTURE_FILE`]. (It may first have to ask the user
+/// whether Profiles may keep a file for them: no time of the plugin's.)
+fn files() -> ipfs_client_api::apps::api::Proxy<Remote> {
+    ipfs_client_api::apps::api::Proxy(Remote::new(ipfs_client_api::SERVICE).timeout(0))
+}
 
 fn own_view() -> bool {
     host::origin() == host::service() && envelope::is_view(&host::sender())
@@ -530,22 +551,66 @@ async fn allowed(app: &str, origin: &str, account: &str, why: Option<&str>) -> R
     ))
 }
 
-/// The user's own picture, set: one transaction of the service's
-/// `uploadAvatar`. Its id. What is not one of the four kinds of picture, is
-/// empty or is over the size is refused before anything is sent.
+/// THE USER'S OWN PICTURE, SET: ONE TRANSACTION THE USER MAKES, of two
+/// apps' actions. The picture is a file of the user's own files, so the
+/// Files app's plugin writes it (`app_write_into`: the file `picture` of
+/// this app's folder there, in place of the one before), into the
+/// transaction this plugin opened; then this app's own `setAvatar()` says
+/// "the file there is my picture". Both are applied or neither: a picture
+/// that the profile does not show is never stored, and the profile never
+/// names a file that is not there. Its id.
+///
+/// THAT IT IS A PICTURE IS CHECKED HERE FIRST: the bytes begin as one of
+/// the four kinds does, whatever the caller says they are. What is none of
+/// them, is empty or is over the size is refused before anything is asked
+/// of anybody. (The service reads how the stored file begins too, in the
+/// transaction, by the same rule: only somebody who does not use this
+/// plugin is refused there.)
+///
+/// Where the Files app does not write (the user has not let Profiles keep
+/// files, or is being asked), nothing is sent and nothing is held as
+/// changed.
 async fn put_picture(user: &str, image: Vec<u8>, content_type: String) -> Result<String> {
-    let Some(kind) = psibase::image_content_type::parse(&content_type) else {
+    if psibase::image_content_type::parse(&content_type).is_none() {
         return Err(Error::new("a picture is a PNG, JPEG, WebP or GIF image"));
-    };
+    }
     if image.is_empty() || image.len() > MAX_PICTURE {
         return Err(Error::new("a picture is at most 100 KiB"));
     }
-    let mut transaction = host::transaction();
-    // The service's `uploadAvatar(image, contentType)`.
-    transaction.add("uploadAvatar", psio::to_pssz(&(image.clone(), kind)));
+    let Some(content_type) = profiles_core::picture_type(&image) else {
+        return Err(Error::new(NOT_A_PICTURE));
+    };
+    let transaction = host::open_transaction().await?;
+    // The file first: nothing of this app's is in the transaction, and
+    // nothing is held as changed, until the Files app has taken the write.
+    let wrote = files()
+        .app_write_into(
+            transaction.handle(),
+            profiles_core::PICTURE_FILE.to_string(),
+            image.clone(),
+        )
+        .await;
+    if let Err(error) = wrote {
+        let _ = transaction.drop().await;
+        // The user said no to the Files app (now, or before: it then does
+        // not ask again): this app's own sentence, which says what is in
+        // the way and how to change it. (Any other failure is the Files
+        // app's to word: where it is asking the user now, the host reads
+        // its own words to lead there.)
+        return Err(if error.kind() == kind::DECLINED {
+            Error::new(FILES_NOT_ALLOWED)
+        } else {
+            error
+        });
+    }
+    // The service's `setAvatar()`: it takes no id, and finds the file itself.
+    if let Err(error) = transaction.add("setAvatar", psio::to_pssz(&())).await {
+        let _ = transaction.drop().await;
+        return Err(error);
+    }
     let change = picture::begin(Change {
         picture: Some(PictureChange::Set {
-            content_type,
+            content_type: content_type.to_string(),
             image,
         }),
         ..Change::default()
@@ -559,6 +624,57 @@ async fn put_picture(user: &str, image: Vec<u8>, content_type: String) -> Result
     };
     // What is held of the user now has a picture, at the one address
     // the service serves it from; the rest is as it was.
+    picture::confirm(change, user, applied.block.clone());
+    Ok(applied.id)
+}
+
+/// THE USER'S OWN PICTURE, TAKEN DOWN: ONE TRANSACTION, and one that can
+/// always be made. This app's own `removeAvatar()` is what takes it down
+/// (the profile then has no picture, whatever is in the user's files).
+/// The file goes with it, in the same transaction, only WHERE THE FILES
+/// APP CAN TAKE IT OUT: it is still there, and the user still lets
+/// Profiles change its folder. Otherwise the file is left as it is (it is
+/// the user's, and theirs to delete in Files) and the picture is taken
+/// down all the same. Its id.
+async fn drop_picture(user: &str) -> Result<String> {
+    let transaction = host::open_transaction().await?;
+    let added = async {
+        let there = files()
+            .app_id_of(user.to_string(), profiles_core::PICTURE_FILE.to_string())
+            .await?
+            .is_some();
+        if there
+            && files()
+                .app_usage(ipfs_client_api::apps::tier::FILES)
+                .await?
+                .granted
+        {
+            files()
+                .app_remove_from(
+                    transaction.handle(),
+                    profiles_core::PICTURE_FILE.to_string(),
+                )
+                .await?;
+        }
+        // The service's `removeAvatar()`.
+        transaction.add("removeAvatar", psio::to_pssz(&())).await
+    }
+    .await;
+    if let Err(error) = added {
+        let _ = transaction.drop().await;
+        return Err(error);
+    }
+    let change = picture::begin(Change {
+        picture: Some(PictureChange::Removed),
+        ..Change::default()
+    });
+    let applied = match transaction.submit().await {
+        Ok(applied) => applied,
+        Err(error) => {
+            picture::drop_change(change);
+            return Err(error);
+        }
+    };
     picture::confirm(change, user, applied.block.clone());
     Ok(applied.id)
 }
@@ -785,10 +901,8 @@ impl ApiHandler for Profiles {
         }
         // (What the host gave is held to what it said the file is.)
         image.truncate(file.size as usize);
-        let Some(content_type) = api::picture_type(&image) else {
-            return Err(Error::new(
-                "That file is not a picture: a picture is a PNG, JPEG, WebP or GIF image.",
-            ));
+        let Some(content_type) = profiles_core::picture_type(&image) else {
+            return Err(Error::new(NOT_A_PICTURE));
         };
         put_picture(&user, image, content_type.to_string()).await?;
         Ok(true)
@@ -797,22 +911,7 @@ impl ApiHandler for Profiles {
     async fn remove_picture(&self) -> Result<String> {
         own_view_only()?;
         let user = signed_in()?;
-        let mut transaction = host::transaction();
-        // The service's `removeAvatar()`.
-        transaction.add("removeAvatar", psio::to_pssz(&()));
-        let change = picture::begin(Change {
-            picture: Some(PictureChange::Removed),
-            ..Change::default()
-        });
-        let applied = match transaction.submit().await {
-            Ok(applied) => applied,
-            Err(error) => {
-                picture::drop_change(change);
-                return Err(error);
-            }
-        };
-        picture::confirm(change, &user, applied.block.clone());
-        Ok(applied.id)
+        drop_picture(&user).await
     }
 
     async fn provider(&self, account: String) -> Result<String> {

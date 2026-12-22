@@ -16,6 +16,10 @@ psibase.workspace = true
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
 profiles-client-api = { path = "api", version = "0.29.0" }
 profiles-core = { path = "../core", version = "0.29.0" }
+# The Files app's client plugin: a picture is written into, and taken out of,
+# this app's folder in the person's own files, in the transaction this plugin
+# opens for `setAvatar` / `removeAvatar`.
+ipfs-client-api = { path = "../../Ipfs/client-plugin/api", version = "0.29.0" }
 # The body of an event as a subscriber is sent it.
 event-wire = { path = "../../EventWire", version = "0.29.0" }
 serde.workspace = true

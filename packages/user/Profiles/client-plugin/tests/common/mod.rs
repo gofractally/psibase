@@ -1,6 +1,8 @@
 //! The host the Profiles plugin's tests play: the plugin's persistent
 //! tables, a node that answers what the plugin reads of the profiles
-//! service, the subscription to the service's events, transactions, and
+//! service, the subscription to the service's events, transactions (the
+//! plugin's own, and those it opens for the Files app's plugin to add to),
+//! the Files app's plugin for this app's folder in the user's files, and
 //! what the plugin sent to its views. No node and no broker.
 #![allow(dead_code)]
 
@@ -15,6 +17,34 @@ use psibase_client_plugin::store::Store;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const VIEW: &str = "profiles/view";
+/// The Files app, whose plugin the Profiles plugin asks for the picture's file.
+pub const FILES: &str = "ipfs";
+
+/// THE FILES APP'S PLUGIN, PLAYED, with what the chain keeps for it: this
+/// app's folder in the user's own files (`apps/profiles/`), which holds at
+/// most the one file `picture`. It adds its actions to a transaction the
+/// Profiles plugin opened, as the real one does, and what they do to the
+/// file happens when (and only when) that transaction is applied.
+#[derive(Default)]
+pub struct Files {
+    /// The file `picture` as the chain has it now; none: it is not there.
+    pub picture: Option<Vec<u8>>,
+    /// The user ended Profiles' place in their files: the Files app
+    /// neither writes nor removes anything for it.
+    pub ended: bool,
+    /// ...and said no when the Files app asked: it does not ask again.
+    /// (Ended and not declined: a write makes it ask, `needs-user`.)
+    pub declined: bool,
+    /// Every call the plugin made of the Files app's plugin, by method.
+    pub asked: Vec<String>,
+}
+
+/// What an action of the Files app does to the file when its transaction
+/// is applied.
+enum FileStep {
+    Write(Vec<u8>),
+    Remove,
+}
 
 /// The text the node keeps an account's rows under: the text of its
 /// NUMBER. The service reads an account by its number, whichever of its
@@ -48,12 +78,26 @@ pub struct Host {
     pub reads: Vec<String>,
     /// Every transaction the plugin had the host submit (answered or held).
     pub submitted: Vec<Vec<Action>>,
+    /// Whose each action of each of those transactions is (the service).
+    pub services: Vec<Vec<String>>,
+    /// The Files app's plugin, played.
+    pub files: Files,
+    /// The transactions the plugin opened and has neither submitted nor
+    /// dropped: each action with its service.
+    txs: BTreeMap<u64, Vec<(String, Action)>>,
+    /// What the Files app's actions of an open transaction do to the file.
+    tx_files: BTreeMap<u64, Vec<FileStep>>,
+    next_tx: u64,
+    /// How many transactions the plugin opened and dropped.
+    pub dropped: usize,
     /// Reads of the node are not answered until `answer_reads`.
     pub hold_reads: bool,
     held_reads: Vec<(u64, String)>,
     /// Transactions are not answered until `applied` or `refused`.
     pub hold_transactions: bool,
     held: Vec<u64>,
+    /// What the Files app's actions of the held transactions do when applied.
+    held_files: Vec<Vec<FileStep>>,
     /// What the plugin told its views (an event of the plugin's), by name:
     /// it has none, and nothing is ever here.
     pub events: Vec<String>,
@@ -186,6 +230,10 @@ impl Host {
                 if envelope.to == VIEWS {
                     self.events.push(envelope.method.clone());
                 }
+                if envelope.to == FILES && envelope.request != 0 {
+                    self.files_call(envelope);
+                    continue;
+                }
                 if envelope.to != HOST || envelope.request == 0 {
                     continue;
                 }
@@ -223,6 +271,8 @@ impl Host {
                     }
                     "submit" => {
                         let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
+                        self.services
+                            .push(vec!["profiles".to_string(); a.actions.len()]);
                         self.submitted.push(a.actions);
                         if self.hold_transactions {
                             self.held.push(envelope.request);
@@ -233,6 +283,66 @@ impl Host {
                             id: "cd".repeat(32),
                             block: self.stamp(),
                         })
+                    }
+                    "tx_open" => {
+                        self.next_tx += 1;
+                        self.txs.insert(self.next_tx, Vec::new());
+                        psio::to_pssz(&self.next_tx)
+                    }
+                    "tx_add" => {
+                        let a: args::tx_add = psio::from_pssz(&envelope.body).unwrap();
+                        self.txs
+                            .get_mut(&a.handle)
+                            .expect("an open transaction")
+                            .extend(
+                                a.actions
+                                    .into_iter()
+                                    .map(|action| ("profiles".to_string(), action)),
+                            );
+                        Vec::new()
+                    }
+                    "tx_submit" => {
+                        let a: args::tx_submit = psio::from_pssz(&envelope.body).unwrap();
+                        let steps = self.txs.remove(&a.handle).expect("an open transaction");
+                        let (services, actions) = steps.into_iter().unzip();
+                        self.services.push(services);
+                        self.submitted.push(actions);
+                        let files = self.tx_files.remove(&a.handle).unwrap_or_default();
+                        // THE CHAIN REFUSES THE WHOLE TRANSACTION where the
+                        // Files app's action takes out a file that is not
+                        // there (its service's "nothing is at that path").
+                        if files.iter().any(|step| matches!(step, FileStep::Remove))
+                            && self.files.picture.is_none()
+                        {
+                            broker::reply(
+                                plugin,
+                                envelope.request,
+                                ERROR,
+                                psio::to_pssz(&psibase_client_plugin::failure(
+                                    psibase_client_plugin::kind::CHAIN,
+                                    "nothing is at that path",
+                                )),
+                            );
+                            continue;
+                        }
+                        if self.hold_transactions {
+                            self.held_files.push(files);
+                            self.held.push(envelope.request);
+                            continue;
+                        }
+                        self.apply_files(files);
+                        self.node.block += 1;
+                        psio::to_pssz(&Applied {
+                            id: "cd".repeat(32),
+                            block: self.stamp(),
+                        })
+                    }
+                    "tx_drop" => {
+                        let a: args::tx_drop = psio::from_pssz(&envelope.body).unwrap();
+                        self.txs.remove(&a.handle).expect("an open transaction");
+                        self.tx_files.remove(&a.handle);
+                        self.dropped += 1;
+                        Vec::new()
                     }
                     "pick_files" => {
                         let a: args::pick_files = psio::from_pssz(&envelope.body).unwrap();
@@ -299,6 +409,117 @@ impl Host {
         panic!("the plugin never came to rest");
     }
 
+    /// What the Files app's actions of an applied transaction did to the file.
+    fn apply_files(&mut self, steps: Vec<FileStep>) {
+        for step in steps {
+            self.files.picture = match step {
+                FileStep::Write(bytes) => Some(bytes),
+                FileStep::Remove => None,
+            };
+        }
+    }
+
+    /// One call of the Files app's plugin, answered as that plugin does
+    /// for the app that calls (here always Profiles).
+    fn files_call(&mut self, envelope: Envelope) {
+        use ipfs_client_api::apps::{id_of, Usage};
+        use psibase_client_plugin::{failure, kind, Error};
+        self.files.asked.push(envelope.method.clone());
+        let ended = self.files.ended;
+        let answer: Result<Vec<u8>, String> = match envelope.method.as_str() {
+            "app_usage" => Ok(psio::to_pssz(&Usage {
+                granted: !ended,
+                quota: if ended { 0 } else { 262_144 },
+                used: self.files.picture.as_ref().map_or(0, |p| p.len() as u64),
+            })),
+            "app_id_of" => {
+                let (account, path): (String, String) = psio::from_pssz(&envelope.body).unwrap();
+                assert_eq!(
+                    (account.as_str(), path.as_str()),
+                    (rt::user().as_str(), "picture"),
+                    "the picture is the user's own file `picture`"
+                );
+                Ok(psio::to_pssz(
+                    &self.files.picture.as_ref().map(|bytes| id_of(bytes)),
+                ))
+            }
+            "app_write_into" => {
+                let (tx, path, bytes): (u64, String, Vec<u8>) =
+                    psio::from_pssz(&envelope.body).unwrap();
+                if ended && self.files.declined {
+                    Err(failure(
+                        kind::DECLINED,
+                        "you did not let profiles keep files for you",
+                    ))
+                } else if ended {
+                    Err(Error::needs_user(
+                        FILES,
+                        "grant-profiles",
+                        "whether profiles may keep files for you is yours to decide, in Files",
+                    )
+                    .message()
+                    .to_string())
+                } else {
+                    let id = id_of(&bytes);
+                    // (Its two actions: the bytes, then the path that names them.)
+                    self.txs
+                        .get_mut(&tx)
+                        .expect("a transaction the plugin opened")
+                        .extend([
+                            (
+                                FILES.to_string(),
+                                Action {
+                                    method: "putChunks".to_string(),
+                                    data: bytes.clone(),
+                                },
+                            ),
+                            (
+                                FILES.to_string(),
+                                Action {
+                                    method: "setAppPath".to_string(),
+                                    data: psio::to_pssz(&(path, id.to_vec())),
+                                },
+                            ),
+                        ]);
+                    self.tx_files
+                        .entry(tx)
+                        .or_default()
+                        .push(FileStep::Write(bytes));
+                    Ok(psio::to_pssz(&id))
+                }
+            }
+            "app_remove_from" => {
+                let (tx, path): (u64, String) = psio::from_pssz(&envelope.body).unwrap();
+                if ended {
+                    Err("that app has no grant to store in your files".to_string())
+                } else {
+                    self.txs
+                        .get_mut(&tx)
+                        .expect("a transaction the plugin opened")
+                        .push((
+                            FILES.to_string(),
+                            Action {
+                                method: "setAppPath".to_string(),
+                                data: psio::to_pssz(&(path, Vec::<u8>::new())),
+                            },
+                        ));
+                    self.tx_files.entry(tx).or_default().push(FileStep::Remove);
+                    Ok(Vec::new())
+                }
+            }
+            other => panic!("the plugin asked the Files app for {other}"),
+        };
+        match answer {
+            Ok(body) => broker::reply(plugin, envelope.request, OK, body),
+            Err(text) => broker::reply(plugin, envelope.request, ERROR, psio::to_pssz(&text)),
+        }
+    }
+
+    /// The transactions the plugin opened and has neither submitted nor dropped.
+    pub fn open_transactions(&self) -> usize {
+        self.txs.len()
+    }
+
     /// The reads that were held are answered, with what the node has now.
     pub fn answer_reads(&mut self) {
         for (request, query) in std::mem::take(&mut self.held_reads) {
@@ -330,6 +551,9 @@ impl Host {
 
     /// The transactions that were held are applied, in the node's next block.
     pub fn applied(&mut self) {
+        for steps in std::mem::take(&mut self.held_files) {
+            self.apply_files(steps);
+        }
         for request in std::mem::take(&mut self.held) {
             self.node.block += 1;
             let body = psio::to_pssz(&Applied {
@@ -343,6 +567,7 @@ impl Host {
 
     /// The transactions that were held are refused.
     pub fn refused(&mut self, why: &str) {
+        self.held_files.clear();
         for request in std::mem::take(&mut self.held) {
             broker::reply(plugin, request, ERROR, psio::to_pssz(&why.to_string()));
         }

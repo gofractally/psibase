@@ -305,6 +305,21 @@ describe("your picture", () => {
         expect([p.dummy.calls, p.picture(), p.words("choose-picture")]).toEqual([["removePicture"], null, "Add a picture"]);
     });
 
+    // The picture is a file of the person's own files: changed there, its address no longer serves it until the
+    // person chooses a picture again. The page hears of that only as a picture that does not load.
+    it("a picture that does not load is drawn as none is, can still be changed or taken away, and another is tried", async () => {
+        const p = open({ mine: { ...ALICE, picture: "/avatar/alice", pictureBlock: 7 }, pick: async () => PICTURE });
+        expect(p.picture()).toBe("/avatar/alice?v=7");
+        p.at("face").querySelector("img")!.dispatchEvent(new Event("error"));
+        expect([p.picture(), p.root.querySelector("#letter")?.textContent]).toEqual([null, "A"]);
+        expect([p.words("choose-picture"), p.can("choose-picture"), p.can("remove-picture")]).toEqual(["Change picture", true, true]);
+        p.press("choose-picture");
+        await settled();
+        p.dummy.confirm();
+        await settled();
+        expect(p.picture()).toBe("/avatar/alice?v=101");
+    });
+
     // An account whose name does not fit an account number is written as the text of its number, `#` and thirteen
     // characters (gofractally/psibase#2718): where its picture is, is said with that text.
     it("the picture of a person whose name is hashed is shown from an address the node is asked for whole", () => {

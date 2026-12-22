@@ -301,6 +301,21 @@ mod tests {
         assert_eq!((his.status, &his.body[..]), (200, GIF));
         let hers = asked(&chain, "/avatar/alice", &[]);
         assert_eq!((hers.status, &hers.body[..]), (200, PNG));
+        // An account whose name does not fit its number is written as the
+        // text of the number (`#` and thirteen characters): its picture is
+        // at that text, written into the address as an address is (`%23`).
+        let long: psibase::AccountName = "tkbznonku".parse().unwrap();
+        let dave = long.number();
+        assert!(dave.is_hashed());
+        chain.new_account(long)?;
+        kept(&chain, dave, JPEG);
+        crate::Wrapper::push_from(&chain, dave).setAvatar().get()?;
+        settle(&chain);
+        let path = format!("/avatar/{dave}");
+        assert_eq!(said(&chain, "tkbznonku"), path.as_str());
+        let theirs = asked(&chain, &path.replace('#', "%23"), &[]);
+        assert_eq!((theirs.status, &theirs.body[..]), (200, JPEG));
+
         // (The address is the account's name and nothing more; a query on it is no part of the name.)
         assert_eq!(asked(&chain, "/avatar/alice?v=7", &[]).status, 200);
         for target in ["/avatar/", "/avatar/alice/x", "/avatar/Not%20An%20Account"] {

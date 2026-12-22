@@ -70,6 +70,8 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
     const typedBefore = new Set<HTMLElement>();
     /** The address the unsaved picture is shown from, made of its bytes: released when another takes its place. */
     let bytesUrl = "";
+    /** The picture's address that did not load (the file is no longer the one the profile names): not drawn again. Another address is tried. */
+    let unloaded = "";
 
     // ------------------------------------------------------------ who
 
@@ -130,12 +132,18 @@ export const mount = (root: ParentNode, hooks: ProfilesHooks) => {
         $("pending").hidden = !pending;
         $("not-followed").hidden = followed;
         const face = $("face");
-        const src = shown?.unsavedPicture ? bytesUrl : shown?.picture ? hooks.pictureSrc(shown.picture, shown.pictureBlock) : "";
+        const address = shown?.unsavedPicture ? bytesUrl : shown?.picture ? hooks.pictureSrc(shown.picture, shown.pictureBlock) : "";
+        // (An address that did not load is drawn as no picture is: the letter. The profile still names a picture, so the buttons stay.)
+        const src = address === unloaded ? "" : address;
         const drawn = face.querySelector("img");
         if (src) {
             if (drawn?.getAttribute("src") !== src) {
                 const image = el("img");
                 image.alt = "";
+                image.addEventListener("error", () => {
+                    unloaded = src;
+                    drawCard();
+                });
                 image.src = src;
                 face.replaceChildren(image);
             }
