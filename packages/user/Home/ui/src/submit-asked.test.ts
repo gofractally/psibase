@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-// (THE OTHER SIDE, as it is in the tree: the supervisor's frame's own asker, and its rule for where a transaction
-// goes. What Home answers is fed to them, so that what an answer leads to is run and not read.)
-import { whereItGoes } from "../../../Supervisor/ui/src/host/acting";
-import { ROLE_ASK_MS, ROLE_DONE_MS, type RoleDoors, type RoleSubmitted, callAnswer, submitInRole } from "../../../Supervisor/ui/src/host/roles-submit";
+// (THE OTHER SIDE, as it is in the tree: the supervisor's frame's own asker, and its own reading of the answer: what
+// is signed with the person's key, and how the page's call ends. What Home answers is fed to them, so that what an
+// answer leads to is run and not read.)
+import { ROLE_ASK_MS, ROLE_DONE_MS, type RoleDoors, type RoleSubmitted, sendOrHand, submitInRole } from "../../../Supervisor/ui/src/host/roles-submit";
 import { HELD_CONFIRMING, sendHold } from "./roles-core";
-import { ROLES_SUBMIT, ROLES_SUBMIT_REPLY, type SubmitAt, notAsYourself, submitAsked } from "./submit-asked";
+import { NOT_OPENED_HERE, ROLES_SUBMIT, ROLES_SUBMIT_REPLY, type SubmitAt, notAsYourself, submitAsked } from "./submit-asked";
 
 const SUPERVISOR = "https://supervisor.example.test";
 const STORE = "appstore";
@@ -42,12 +42,8 @@ const dock = (state: { held?: string | null; acting?: string | null } = {}) => {
 const asks = (app: unknown, more: object = {}) => ({ type: ROLES_SUBMIT, id: "q1", app, user: "alice", actions: [{ service: STORE, method: "add", data: "01" }], ...more });
 const NO_ROLE = { message: { type: ROLES_SUBMIT_REPLY, id: "q1", role: false }, origin: SUPERVISOR };
 
-/**
- * THE SUPERVISOR'S FRAME'S OWN ASKER (its `submitInRole`), with the dock played by Home's listener: what it posts is
- * heard by `submitAsked` as from `from`, and what Home posts back is heard by it. `timers`: each wait it set, with
- * whether it was stopped; `run` lets one run out.
- */
-const supervisorAsks = async (d: ReturnType<typeof dock>, from: ReturnType<typeof windowOf>, app: string, runOut: boolean) => {
+/** The supervisor's frame's way to the dock, with the dock played by Home's listener: what it posts is heard by `submitAsked` as from `from`, and what Home posts back is heard by it. `timers`: each wait it set, with whether it was stopped. */
+const wayTo = (d: ReturnType<typeof dock>, from: ReturnType<typeof windowOf>) => {
     const timers: { then(): void; ms: number; stopped: boolean }[] = [];
     let hears: ((data: unknown) => void) | undefined;
     let passed = 0;
@@ -69,6 +65,14 @@ const supervisorAsks = async (d: ReturnType<typeof dock>, from: ReturnType<typeo
             return () => void (timer.stopped = true);
         },
     };
+    return { doors, timers };
+};
+/**
+ * THE SUPERVISOR'S FRAME'S OWN ASKER (its `submitInRole`), with the dock played by Home's listener. `before`: what it
+ * had heard in the turn it asked; `runOut`: every wait still running is then let run out.
+ */
+const supervisorAsks = async (d: ReturnType<typeof dock>, from: ReturnType<typeof windowOf>, app: string, runOut: boolean) => {
+    const { doors, timers } = wayTo(d, from);
     let said: RoleSubmitted | undefined;
     void submitInRole(doors, app, "alice", [{ service: app, method: "add", data: Uint8Array.of(1) }]).then((answer) => (said = answer));
     await Promise.resolve();
@@ -77,8 +81,28 @@ const supervisorAsks = async (d: ReturnType<typeof dock>, from: ReturnType<typeo
     await Promise.resolve();
     return { before, said, timers };
 };
-/** What the frame makes of the dock's word (Supervisor ui/src/host-entry.ts, `submit`: `answered ? role : undefined`). */
-const dockSays = (said: RoleSubmitted | undefined) => (said?.answered ? said.role : undefined);
+/** What the key store answers a transaction it signed and sent. */
+const APPLIED = { block: 7, floor: 7 };
+/**
+ * A PAGE'S SEND, AS THE SUPERVISOR'S FRAME READS THE DOCK'S ANSWER (its `sendOrHand`), with the dock played by Home's
+ * listener. `told`: the account the plugin that made the send was told; none: the person. `signed`: how many times
+ * the person's key signed; `ended`: how the page's call ended. Every wait the dock left running is let run out first.
+ */
+const supervisorSends = async (d: ReturnType<typeof dock>, from: ReturnType<typeof windowOf>, app: string, told?: string) => {
+    const { doors, timers } = wayTo(d, from);
+    const call: { signed: number; ended?: { block: number; floor: number } | { failed: string } } = { signed: 0 };
+    void sendOrHand({ app, doors }, told, "alice", { actions: [{ service: app, method: "add", data: Uint8Array.of(1) }], fuel: 0 }, async () => (++call.signed, APPLIED)).then(
+        (applied) => (call.ended = applied),
+        (e: Error) => (call.ended = { failed: e.message }),
+    );
+    await new Promise<void>((go) => setTimeout(go, 0));
+    const waited = timers.filter((timer) => !timer.stopped).map((timer) => timer.ms);
+    for (const timer of timers) if (!timer.stopped) timer.then();
+    await new Promise<void>((go) => setTimeout(go, 0));
+    return { ...call, waited };
+};
+/** What the supervisor's frame answers a page's call when the dock did not answer its question (its kind, then its one sentence). */
+const NO_ANSWER = "no-answer: Home did not say who you are acting as: nothing was sent";
 
 describe("the supervisor's frame asks whether a role is in use: an app that has no frame under the dock", () => {
     it("is answered at once, by the dock's own frame's asking: no role", () => {
@@ -88,7 +112,7 @@ describe("the supervisor's frame asks whether a role is in use: an app that has 
         expect(d.own.posted).toEqual([NO_ROLE]);
         expect(went).toBeUndefined();
     });
-    it("the supervisor's own asker hears it before its wait is over, and the transaction goes where it goes when nobody answers", async () => {
+    it("the supervisor's own asker hears it before its wait is over: what a plugin made with no role told is signed as the person, with no wait; what one made as a role is not", async () => {
         const d = dock();
         const { before, said, timers } = await supervisorAsks(d, d.own, STORE, false);
         expect(before).toEqual({ role: false, answered: true });
@@ -96,11 +120,12 @@ describe("the supervisor's frame asks whether a role is in use: an app that has 
         // (Its one wait, three seconds, was stopped and never ran out.)
         expect(timers).toEqual([expect.objectContaining({ ms: ROLE_ASK_MS, stopped: true })]);
         expect(ROLE_ASK_MS).toBe(3000);
-        // WHERE IT GOES: for a plugin that was told no role, signed as the person; for one that was told a role,
-        // nowhere. Both as with no answer at all.
-        expect(whereItGoes(false, dockSays(said))).toBe("sign");
-        expect(whereItGoes(true, dockSays(said))).toBe("nothing");
-        for (const told of [false, true]) expect(whereItGoes(told, dockSays(said))).toBe(whereItGoes(told, undefined));
+        // WHERE IT GOES, by the frame's own reading of the answer: for a plugin that was told no role, signed once
+        // with the person's key; for one that was told a role, nowhere. Neither waits.
+        const own = dock();
+        expect(await supervisorSends(own, own.own, STORE)).toEqual({ signed: 1, ended: APPLIED, waited: [] });
+        const role = dock();
+        expect(await supervisorSends(role, role.own, STORE, "team")).toEqual({ signed: 0, ended: { failed: "Nothing was sent: this was made for an account you act as, and the dock did not take it" }, waited: [] });
     });
     it("WHILE A SEND IS HELD it is refused at once in the hold's words, exactly as an app that has a frame is: both holds, a role in use or not", () => {
         // (Both things that hold a send, by the dock's own rule: a stack the frame has not confirmed, and a role that was left with its notice not acknowledged.)
@@ -125,11 +150,13 @@ describe("the supervisor's frame asks whether a role is in use: an app that has 
             expect(said).toEqual(before);
             // (Its three seconds were stopped by the answer; and the wait for the end of an unwinding, set by "a role", was stopped by "done". Neither ran out.)
             expect(timers).toEqual([expect.objectContaining({ ms: ROLE_ASK_MS, stopped: true }), expect.objectContaining({ ms: ROLE_DONE_MS, stopped: true })]);
-            // WHERE IT GOES: never to the person's key. A plugin told no role: nothing (the frame's own words); one told a role: the dock's, whose words are the hold's.
-            expect(dockSays(said)).toBe(true);
-            expect(whereItGoes(false, dockSays(said))).toBe("nothing");
-            expect(whereItGoes(true, dockSays(said))).toBe("dock");
-            expect(callAnswer(said)).toEqual({ sent: false, message: held });
+            // WHERE IT GOES, by the frame's own reading of the answer: never to the person's key, and no wait runs.
+            // A plugin told no role: the page's call fails; one told a role: it fails in the dock's words, the hold's.
+            const none = dock({ held, acting: held === HELD_CONFIRMING ? "Team" : null });
+            const untold = await supervisorSends(none, none.own, STORE);
+            expect([untold.signed, "failed" in (untold.ended ?? {}), untold.waited]).toEqual([0, true, []]);
+            const role = dock({ held, acting: held === HELD_CONFIRMING ? "Team" : null });
+            expect(await supervisorSends(role, role.own, STORE, "team")).toEqual({ signed: 0, ended: { failed: held }, waited: [] });
         }
     });
     it("WHILE A ROLE IS IN USE it is refused at once, in words that name the account acted as", () => {
@@ -144,36 +171,56 @@ describe("the supervisor's frame asks whether a role is in use: an app that has 
         expect(before).toEqual({ role: true, answered: true, ok: false, words: notAsYourself("Larimer LLC") });
         expect(said).toEqual(before);
         expect(timers).toEqual([expect.objectContaining({ ms: ROLE_ASK_MS, stopped: true }), expect.objectContaining({ ms: ROLE_DONE_MS, stopped: true })]);
-        expect(dockSays(said)).toBe(true);
-        expect(whereItGoes(false, dockSays(said))).toBe("nothing");
-        expect(whereItGoes(true, dockSays(said))).toBe("dock");
-        // (For a plugin that was told the role, the frame ends the page's call with the dock's words: its own `callAnswer`.)
-        expect(callAnswer(said)).toEqual({ sent: false, message: notAsYourself("Larimer LLC") });
+        // (By the frame's own reading of the answer: for a plugin that was told the role, the page's call ends in the dock's words; for one told none it fails too. Nothing is signed, and no wait runs.)
+        const role = dock({ acting: "Larimer LLC" });
+        expect(await supervisorSends(role, role.own, STORE, "larimerllc")).toEqual({ signed: 0, ended: { failed: notAsYourself("Larimer LLC") }, waited: [] });
+        const none = dock({ acting: "Larimer LLC" });
+        const untold = await supervisorSends(none, none.own, STORE);
+        expect([untold.signed, "failed" in (untold.ended ?? {}), untold.waited]).toEqual([0, true, []]);
     });
-    it("IN NO STATE is the dock's own frame left without an answer for an app that has no frame: with none the frame would sign as the person after its wait", async () => {
-        // (What the frame does with no answer, by its own rule: this is what must not be reached.)
-        expect(whereItGoes(false, undefined)).toBe("sign");
+    it("IN NO STATE is the dock's own frame left without an answer for an app that has no frame; and the person's key signs only where nothing is held and no role is in use", async () => {
         for (const held of [null, HELD_CONFIRMING, sendHold("alice", [], true, "Team")]) {
             for (const acting of [null, "Team"]) {
                 const d = dock({ held, acting });
                 const { before, timers } = await supervisorAsks(d, d.own, STORE, false);
                 expect(before?.answered).toBe(true);
                 expect(timers.every((timer) => timer.stopped)).toBe(true);
-                // (Signed with the person's key only where nothing is held and no role is in use.)
-                expect(whereItGoes(false, dockSays(before)) === "sign").toBe(held === null && acting === null);
+                // (By the frame's own reading of the answer, for a plugin that was told no role.)
+                const again = dock({ held, acting });
+                expect((await supervisorSends(again, again.own, STORE)).signed).toBe(held === null && acting === null ? 1 : 0);
             }
         }
     });
-    it("is answered nothing where the window that asks is not the dock's own frame, whatever is held or in use; or the app named is none", () => {
+    it("A WINDOW THAT IS NEITHER THE DOCK'S OWN FRAME NOR THE FRAME UNDER THE NAMED APP'S SLOT IS REFUSED IN WORDS, at once, whatever is held or in use: it is not left without an answer", () => {
         for (const state of [{}, { held: HELD_CONFIRMING }, { acting: "Team" }]) {
             const d = dock(state);
-            // (A frame of the supervisor's origin inside an app's page, or anywhere else, has no app without a frame to ask for.)
+            // (A frame of the supervisor's origin inside another app's page, or anywhere else under the dock.)
             for (const from of [d.ofShown, d.stray]) {
-                expect(submitAsked({ data: asks(STORE), origin: SUPERVISOR, source: from }, d.at)).toBeUndefined();
-                expect(from.posted).toEqual([]);
+                submitAsked({ data: asks(STORE), origin: SUPERVISOR, source: from }, d.at);
+                expect(from.posted).toEqual([{ message: { type: ROLES_SUBMIT_REPLY, id: "q1", role: true, done: true, ok: false, words: "Nothing was sent: this page was not opened by Home" }, origin: SUPERVISOR }]);
             }
+        }
+    });
+    it("such a window's send: the supervisor's frame signs NOTHING and waits for nothing, whatever the plugin was told; where it was told a role the page's call ends in the dock's words", async () => {
+        for (const state of [{}, { held: HELD_CONFIRMING }, { acting: "Team" }]) {
+            const none = dock(state);
+            const untold = await supervisorSends(none, none.stray, STORE);
+            expect([untold.signed, "failed" in (untold.ended ?? {}), untold.waited]).toEqual([0, true, []]);
+            const role = dock(state);
+            expect(await supervisorSends(role, role.stray, STORE, "team")).toEqual({ signed: 0, ended: { failed: NOT_OPENED_HERE }, waited: [] });
+        }
+    });
+    it("A QUESTION THAT NAMES NO APP is answered nothing, whatever is held or in use: there is nothing to answer to", () => {
+        for (const state of [{}, { held: HELD_CONFIRMING }, { acting: "Team" }]) {
+            const d = dock(state);
             for (const app of [undefined, 7, "", "Not An App", { app: STORE }]) expect(submitAsked({ data: asks(app), origin: SUPERVISOR, source: d.own }, d.at)).toBeUndefined();
             expect(d.own.posted).toEqual([]);
+        }
+    });
+    it("NO ANSWER NEVER MEANS SIGN: where the dock answers nothing, the supervisor's frame waits its one wait, signs NOTHING, whatever the plugin was told, and the page's call fails with its one sentence", async () => {
+        for (const told of [undefined, "team"]) {
+            const d = dock();
+            expect(await supervisorSends(d, d.own, "Not An App", told)).toEqual({ signed: 0, ended: { failed: NO_ANSWER }, waited: [ROLE_ASK_MS] });
         }
     });
 });
@@ -196,10 +243,10 @@ describe("the supervisor's frame asks whether a role is in use: who is heard", (
         }
         expect(d.own.posted).toEqual([]);
     });
-    it("for an app that has a frame, a window that is neither the dock's own frame nor a frame of that app's slot gets nothing", () => {
+    it("for an app that has a frame, a window that is neither the dock's own frame nor a frame of that app's slot is refused in the same words, and its question is not handed on to the stack", () => {
         const d = dock({ acting: "Team" });
         expect(submitAsked({ data: asks(SHOWN), origin: SUPERVISOR, source: d.stray }, d.at)).toBeUndefined();
-        expect(d.stray.posted).toEqual([]);
+        expect(d.stray.posted).toEqual([{ message: { type: ROLES_SUBMIT_REPLY, id: "q1", role: true, done: true, ok: false, words: NOT_OPENED_HERE }, origin: SUPERVISOR }]);
     });
 });
 

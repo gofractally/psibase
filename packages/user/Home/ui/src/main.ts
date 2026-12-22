@@ -4358,9 +4358,10 @@ window.addEventListener("message", (event: MessageEvent) => {
 // THE SUPERVISOR'S FRAME ASKS, before it signs what an app's plugin sends: is a role in use? None: it signs as it
 // always did. One: the send is the dock's to unwind, and the frame holds the app's call until it is over. Heard only
 // from a window of the supervisor's own origin. WHO MAY ASK, AND WHAT IS ANSWERED BEFORE THE STACK IS READ, is
-// submit-asked.ts (a send that is held; no role in use; and the dock's own frame asking for an app that has no frame
-// under the dock, which is always answered at once, and refused while a role is in use): from there on only the
-// question of an app that has a frame, while a role is in use.
+// submit-asked.ts (a window that may not ask, which is refused in words; a send that is held; no role in use; and
+// the dock's own frame asking for an app that has no frame under the dock, which is refused while a role is in use):
+// from there on only the question of an app that has a frame, while a role is in use. EVERY WELL-FORMED QUESTION IS
+// ANSWERED, there or below: the frame signs nothing where it is not answered, and its page's call fails.
 window.addEventListener("message", (event: MessageEvent) => {
     const m = submitAsked(event, {
         supervisor: () => originOf("supervisor", here),
@@ -4370,9 +4371,11 @@ window.addEventListener("message", (event: MessageEvent) => {
         held: () => sendHold(who, rolePath.map((step) => step.account), roleConfirmed, roleLeft ? roleLeft.name : null),
         acting: () => (who && rolePath.length ? roles.nameOf(rolePath[rolePath.length - 1].account) : null),
     });
-    // (Somebody is signed in wherever a role is in use: the stack is theirs.)
-    if (!m || !who) return;
+    if (!m) return;
     const back = m.back;
+    // (Somebody is signed in wherever a role is in use: the stack is theirs. Were nobody, the question is answered
+    // all the same, and nothing is sent.)
+    if (!who) return back({ role: true, done: true, ok: false, words: "The account you act as is still being confirmed. Try again in a moment" });
     // THE RUNG IT UNWINDS FROM is the dock's own reading of the stack for this app; the account the frame says the
     // plugin was told (`as`) must be that one, or nothing is sent.
     const word = roleWordFor(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, m.app);
