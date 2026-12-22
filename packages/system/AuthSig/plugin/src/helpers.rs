@@ -142,6 +142,16 @@ pub fn proof_caller(sender: &str) -> Option<ProofCaller> {
     }
 }
 
+/// WHO THIS PLUGIN'S OWN `sign` (`keyvault`: any hash, any key the device's
+/// key store keeps) LETS THROUGH WITHOUT THE PERSON'S STANDING LEAVE: the
+/// transact plugin and nobody else. THE SHARED-ACCOUNT PLUGIN IS NOT AMONG
+/// THEM: it is given a proof through `proof_of` and no other signature.
+/// Anybody not named here is held to the trust the person gave that caller
+/// (`define_trust!`: `sign` is of the level High).
+pub fn sign_unasked() -> Vec<String> {
+    vec![psibase::services::transact::SERVICE.to_string()]
+}
+
 /// What the proof's hook asks outside itself, so that a test can play it.
 pub trait ProofHost: crate::signer::Keys {
     /// The host's stamp of the plugin that calls.
@@ -415,6 +425,15 @@ mod tests {
             assert_eq!(host.reads, Vec::<String>::new());
             assert_eq!(host.signed, vec![]);
         }
+    }
+
+    // FAULT: the shared-account plugin (or anybody but the transact plugin)
+    // is let through this plugin's own `sign` without the person's leave:
+    // it could then have ANY key of the device's store sign ANY hash, past
+    // everything `proof_of` holds it to.
+    #[test]
+    fn the_plugins_own_sign_lets_nobody_but_the_transact_plugin_through_unasked() {
+        assert_eq!(sign_unasked(), ["transact"]);
     }
 
     // FAULT: the transact plugin's own ask is changed by any of this: it

@@ -121,6 +121,10 @@ impl ProofHost for Chain {
         AuthSig::sign(hash, public_key)
     }
 
+    // Straight to the host's key store, where the transact plugin's ask goes
+    // through `AuthSig::sign`: that one lets only the transact plugin through
+    // and would put the trust question to the person for this caller.
+    // NEITHER ROAD IS REACHED BUT THROUGH `helpers::proof_of`.
     fn sign_for_member(&mut self, hash: Vec<u8>, public_key: Vec<u8>) -> Result<Vec<u8>, Error> {
         HostCrypto::sign(&hash, &public_key)
     }
@@ -151,7 +155,7 @@ impl KeyVault for AuthSig {
     }
 
     fn sign(hashed_message: Vec<u8>, public_key: Vec<u8>) -> Result<Vec<u8>, HostTypes::Error> {
-        assert_authorized_with_whitelist(FunctionName::sign, vec!["transact".into()])?;
+        assert_authorized_with_whitelist(FunctionName::sign, sign_unasked())?;
         HostCrypto::sign(&hashed_message, &public_key)
     }
 
