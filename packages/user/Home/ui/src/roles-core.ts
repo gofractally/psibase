@@ -470,6 +470,19 @@ export const REFUSED = "refused";
 export const isRefusal = (failure: unknown): boolean => (failure as { code?: unknown } | null)?.code === REFUSED;
 /** A failure of the frame's as the dock's carrier gives it on: its words, with its code where it said one. */
 export const failureOf = (message: unknown, code: unknown, otherwise: string): Error => Object.assign(new Error(typeof message === "string" ? message.slice(0, 300) : otherwise), typeof code === "string" ? { code: code.slice(0, 32) } : {});
+/**
+ * THE CODE OF THE FRAME'S ANSWER where a send AS AN ACCOUNT THE PERSON ENTERED was refused by the node because that
+ * account, which pays for what is sent as it, has no fuel (Supervisor host/roles-wire.ts `OUT_OF_FUEL`).
+ */
+export const OUT_OF_FUEL = "out-of-fuel";
+/**
+ * THE DOCK'S PLAIN LINE FOR A SEND IN A ROLE THAT WAS NOT SENT: the window's title, over the way to the page of the
+ * account in use. THE NODE'S WORDS ARE NEVER SHOWN AND NEVER READ HERE: the dock goes by the frame's code, and by
+ * nothing in a failure's text. `OUT_OF_FUEL`: `sender`, the account that sent it (on the direct road the account in
+ * use itself), pays for it and has no fuel. Anything else: that it was not sent as `account`, and no more.
+ */
+export const notSentWords = (failure: unknown, account: string, sender: string, nameOf: (account: string) => string): string =>
+    (failure as { code?: unknown } | null | undefined)?.code === OUT_OF_FUEL ? `It was not sent: ${nameOf(sender)} is out of fuel` : `It was not sent as ${nameOf(account)}`;
 /** The dock's small notice while the role in use cannot be confirmed: said once that has lasted (`saysUnread`). */
 export const cantConfirmWords = (name: string): string => `Can't confirm ${name} just now`;
 /** What a send is answered meanwhile. */

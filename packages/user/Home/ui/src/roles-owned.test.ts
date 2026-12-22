@@ -2,8 +2,8 @@
 // Each test names the fault it was written against.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { MAX_SHOWN_BYTES, MORE_WORDS, approvalOf, entered, enteredFrom, heldAsPerson, keysAfterApproval, keysToSign, mustApprove, ranOrWaits, relayAnswer, relayAnswerAsked, relayOn, relaySend, relayStart, roleRowLabel, roleRowWords, rowsListed, type Entered, type Relay, type WorkingState } from "./roles-core";
-import { approvalBody } from "./approvals";
+import { MAX_SHOWN_BYTES, MORE_WORDS, OUT_OF_FUEL, approvalOf, entered, enteredFrom, failureOf, heldAsPerson, keysAfterApproval, keysToSign, mustApprove, notSentWords, ranOrWaits, relayAnswer, relayAnswerAsked, relayOn, relaySend, relayStart, roleRowLabel, roleRowWords, rowsListed, type Entered, type Relay, type WorkingState } from "./roles-core";
+import { approvalBody, refusedPlainly } from "./approvals";
 import { hooksLive } from "./hooks-live";
 import { type Action, connectRoles, connectRolesSend, roles } from "./roles-hooks";
 
@@ -297,6 +297,79 @@ describe("5. a list that was cut off, and the order of the rows", () => {
         expect((await roles.rolesOf("alice")).some((r) => r.more)).toBe(false);
         connectRoles(registry(async () => [{ ...base, account: "shop-2026", more: null }]), () => "alice");
         expect((await roles.rolesOf("alice"))[0].more).toBeUndefined();
+    });
+});
+
+// A SHARED ACCOUNT WHERE ONE MEMBER'S APPROVAL IS ENOUGH (gofractally/psibase#3031): its service answers that member's
+// own key, and the dock sends as the account, as it does for an account the person owns. Nothing here asks whether the
+// account is owned.
+describe("6. a shared account that takes one member's approval is sent as the account, in one press", () => {
+    // (Entered as any shared account is: a member who approves; not owned by anybody.)
+    const acme: Entered = { account: "acme", name: "Acme", level: "approve" };
+    const asAcme = relayStart("alice", [acme], asked) as Relay;
+    const byAcme = asked.map((a) => ({ ...a, sender: "acme" }));
+    it("ONE send, every action sent by the account as its app asked for it; the one press is the dock's own sheet, which says the account sends and speaks of no proposal", () => {
+        expect(relaySend(asAcme)).toEqual({ account: "acme", actions: byAcme });
+        // (No layer showed a page: the dock's own sheet is due, once.)
+        expect(mustApprove(asAcme, { shown: [], pageUp: false, approved: false })).toBe(true);
+        expect(mustApprove(asAcme, { shown: [], pageUp: false, approved: true })).toBe(false);
+        const sheet = approvalOf(asAcme, (account) => (account === "acme" ? "Acme" : account));
+        expect([sheet.title, sheet.sender, sheet.says]).toEqual(["As Acme", "Sent by Acme", "Approve signs the actions below on this device."]);
+    });
+    it("the key that counts is the member's own sign-in key, as the member's own service says it; another member's key signs nothing", async () => {
+        const own = { service: "auth-sig", answer: { kind: "keys", keys: [{ service: "verify-sig", data: "aa" }], needed: 1 } };
+        connectRolesSend(() => Promise.resolve(own));
+        const mine = await roles.vaultHolds(["verify-sig:aa"], "acme", "alice", byAcme);
+        expect(keysToSign({ keys: ["verify-sig:aa"], needed: 1 }, mine)).toEqual(["verify-sig:aa"]);
+        // (The account's service answered ANOTHER member's key: not held, nothing is signed.)
+        const others = await roles.vaultHolds(["verify-sig:bb"], "acme", "alice", byAcme);
+        expect(keysToSign({ keys: ["verify-sig:bb"], needed: 1 }, others)).toBeUndefined();
+    });
+    it("the app is told “sent”, and nobody is asked afterwards whether anything waits: nothing can", async () => {
+        const heard: string[] = [];
+        expect(await relayAnswerAsked(asAcme, (account) => (heard.push(account), Promise.resolve("deciding" as WorkingState)))).toBe("sent");
+        expect(heard).toEqual([]);
+    });
+    it("WHERE SEVERAL MUST APPROVE its service answers its own action for the person instead: the person sends that, and it is a proposal", () => {
+        const proposed = relayOn(asAcme, [act("auth-multi", "propose", "ffee")]) as Relay;
+        expect(relaySend(proposed)).toEqual({ account: "acme", actions: [{ sender: "alice", service: "auth-multi", method: "propose", data: "ffee" }] });
+        expect(relayAnswer(proposed)).toBe("proposed");
+    });
+});
+
+// A SEND AS THE ACCOUNT IN USE THAT WAS NOT SENT (gofractally/psibase#3031): the account pays for what is sent as it.
+// The dock says why only where the supervisor's frame gave the failure the code for it; it reads nobody's words.
+describe("7. a send in a role that was not sent", () => {
+    const names = (account: string) => (account === "shop-2026" ? "The Shop" : account === "kiosk-777" ? "The Kiosk" : account);
+    const dry = failureOf("roles: shop-2026 is out of fuel", OUT_OF_FUEL, "not said");
+    it("OUT OF FUEL, by the frame's code: the dock's plain line says the account that sent it is out of fuel", () => {
+        expect(notSentWords(dry, "shop-2026", "shop-2026", names)).toBe("It was not sent: The Shop is out of fuel");
+        // (Where an account between sent for the account in use, the one that pays is the one that sent.)
+        expect(notSentWords(dry, "kiosk-777", "shop-2026", names)).toBe("It was not sent: The Shop is out of fuel");
+    });
+    it("ANY OTHER FAILURE: that it was not sent as the account, and no more. The node's words, or words like the code's, with no code are no mark", () => {
+        const others = [
+            new Error("shop-2026 has insufficient resource balance"),
+            new Error("roles: shop-2026 is out of fuel"),
+            new Error("out-of-fuel: shop-2026 is out of fuel"),
+            new Error("out-of-fuel"),
+            failureOf("shop-2026 is out of fuel", "refused", "not said"),
+            failureOf("out-of-fuel", "unread", "not said"),
+            failureOf("x", "out-of-fuel ", "not said"),
+            Object.assign(new Error("x"), { code: 7 }),
+            "out-of-fuel",
+            undefined,
+            null,
+        ];
+        for (const failure of others) expect(notSentWords(failure, "shop-2026", "shop-2026", names), String((failure as Error)?.message ?? failure)).toBe("It was not sent as The Shop");
+    });
+    it("the hook gives the frame's failure on as it came, its code with it, and the window's title is that line", async () => {
+        connectRolesSend(() => Promise.reject(dry));
+        const failed = await roles.sign("alice", asShop, ["verify-sig:aa"], "shop-2026").then(
+            () => undefined,
+            (e: unknown) => e,
+        );
+        expect(refusedPlainly(notSentWords(failed, "shop-2026", "shop-2026", names))).toEqual({ title: "It was not sent: The Shop is out of fuel", told: "It was not sent: The Shop is out of fuel" });
     });
 });
 

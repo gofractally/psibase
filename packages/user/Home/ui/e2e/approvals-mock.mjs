@@ -143,6 +143,17 @@ const refused = async ({ page, check }) => {
     check(inSight(text) && setApart(text), "the reason is set apart as somebody else's: a rule down its left edge and a ground of its own", text);
     check(inSight(close), "Close is in sight", close);
 };
+/** A send as the account in use that the node refused because that account, which pays for it, is out of fuel (issue 3031). */
+const outOfFuel = async ({ page, check }) => {
+    const [title, close, toPage] = [await drawn(page, "#ask-app"), await drawn(page, "#ask-role-close"), await drawn(page, "#ask-role-page")];
+    check(inSight(title) && /^It was not sent: .+ is out of fuel$/.test(title.text), "the title is the dock's plain line of why it was not sent, in sight", title);
+    check(!!title && !/insufficient|resource balance|out-of-fuel|roles:/.test(title.text), "nothing of the node's words, or of the host's code, is in the title", title?.text);
+    check((await page.locator("#ask-said").count()) === 0, "the line is the dock's own: nobody's reason is quoted under it");
+    const named = title?.text.replace(/^It was not sent: | is out of fuel$/g, "");
+    check(inSight(toPage) && toPage.text === `See ${named}'s page`, "the way to the page of the account that is out of fuel is in sight, and names that account", { toPage, named });
+    check(inSight(close), "Close is in sight", close);
+    check((await page.locator("#ask-role-foot .press:not(.quiet)").count()) === 1, "one press of the two is the primary one");
+};
 
 let browser;
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, async () => (await browser?.close().catch(() => {}), process.exit(130)));
@@ -157,6 +168,7 @@ try {
         ["a send in a role, the dock's sheet, an account between sends for it", "#role-approve-rung", sheet(/^Sent by (?!you,).+, for .+$/, true)],
         ["a send in a role, a layer's page", "#role-layer", layer],
         ["a send in a role, refused", "#role-refused", refused],
+        ["a send as the account in use, not sent: the account is out of fuel", "#role-out-of-fuel", outOfFuel],
     ]) {
         await part(browser, `1280, ${name}`, { ...desk, state }, steps);
         await part(browser, `390 dark, ${name}`, { ...phone, state }, steps);

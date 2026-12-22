@@ -14,9 +14,11 @@
 //                          through another, and that one's service answered keys)
 //   #role-layer      a send in a role: the page of the account's own sign-in service is up
 //   #role-refused    a send in a role that the account's service refused, with the reason it gave
-import { approvalBody, hostQuestion, layerWords, refusalSaid, refusedBy } from "./approvals";
+//   #role-out-of-fuel      a send as the account in use that the node refused because that account, which pays for
+//                          it, is out of fuel: the dock's plain line, and the way to the account's page
+import { approvalBody, hostQuestion, layerWords, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import { namedApp } from "./arrive";
-import { type Entered, type Relay, approvalOf, pathWords, relayOn, relayStart, stripOf } from "./roles-core";
+import { type Entered, type Relay, OUT_OF_FUEL, approvalOf, notSentWords, pathWords, relayOn, relayStart, stripOf } from "./roles-core";
 import "./roles.css";
 
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string>, ...kids: (Node | string)[]) => HTMLElementTagNameMap[K];
@@ -31,7 +33,7 @@ const LAYER_PAGE = `<!doctype html><meta name="color-scheme" content="dark light
 export const approvalsState = (hash: string, el: El, mark: (account: string, label: string) => Node): void => {
     document.getElementById("bar")?.remove();
     document.getElementById("ask")?.remove();
-    const [, word, long] = /^#(host-ask|role-approve|role-approve-person|role-approve-rung|role-layer|role-refused)(-long)?$/.exec(hash) ?? [];
+    const [, word, long] = /^#(host-ask|role-approve|role-approve-person|role-approve-rung|role-layer|role-refused|role-out-of-fuel)(-long)?$/.exec(hash) ?? [];
     if (!word) return;
     /** The dock's own sheet is up: on which road (who sends what "Approve" signs). */
     const road = word === "role-approve" ? "account" : word === "role-approve-person" ? "person" : word === "role-approve-rung" ? "rung" : undefined;
@@ -56,7 +58,13 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
     const path = pathWords("alice", entered);
     const askedBy = `${path} · asked by ${namedApp(asker.app, asker.name)}`;
     const sheet = approvalOf(relay, nameOf);
-    const refused = word === "role-refused" ? refusedBy(account, long ? LONG_REASON : "Not on a Sunday", "page") : undefined;
+    // (OUT OF FUEL: what the frame's failure with that code is made into, as main.ts makes it; the account in use itself sent.)
+    const refused =
+        word === "role-refused"
+            ? refusedBy(account, long ? LONG_REASON : "Not on a Sunday", "page")
+            : word === "role-out-of-fuel"
+              ? refusedPlainly(notSentWords({ code: OUT_OF_FUEL }, shop.account, shop.account, nameOf))
+              : undefined;
     const layer = word === "role-layer" ? layerWords({ service: "auth-sig", name: "Auth Sig", forWhom: account, asker, path }) : undefined;
     const row = el("div", { class: "row" });
     if (road) row.append(el("button", { class: "press", type: "button", id: "ask-role-approve" }, sheet.approve));
