@@ -37,6 +37,8 @@ export { CHUNK, FileId, LINKS, cidBytes, cidFromText, cidText, fileCid, fileTop,
 export { raiseReadFloor, readFloor, atLeast } from "./read-floor";
 // A field that takes an account's name and is nobody's sign-in: what it says to a browser and a password manager (quiet-field.ts).
 export { type FieldWords, leaveField, quietField, quietProps } from "./quiet-field";
+// What is typed into a field where a new account's name is chosen: kept to what a name may be as it is typed, by the facts of the rule a page hands over, the caret left where the person is (typed-name.ts).
+export { type NameRule, type TypedField, type TypedRule, cleanName, keepTyped } from "./typed-name";
 // An app's badge, read: what its plugin says waits for the person, held to the one form; Home's part for one app's channel (badge.ts; a stand-in for Home, for an app's tests, is badge-stand-in.ts, by its path).
 export { type AppNotice, type Badge, type BadgeChannel, type BadgeFollower, type BadgeNotice, type BadgePicture, type BadgeRead, type BadgeRefusal, BADGE_CHANGED, BADGE_LINE_MAX, BADGE_METHOD, BADGE_NOTICES_MAX, BADGE_PATH_MAX, badgePathAllowed, followBadge, mergeNotices, placeOf, readBadge } from "./badge";
 // An account's name as its number and back (psibase::AccountNumber). A page that must not depend on the chain's copy of this library imports the file by its path.
