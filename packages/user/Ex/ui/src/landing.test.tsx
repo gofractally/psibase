@@ -579,6 +579,23 @@ describe("the list of markets could not be read", () => {
         expect(doc.querySelectorAll("#landing #markets .card").length).toBeGreaterThan(3);
     });
 
+    it("on a narrow window it is said in the pitch, directly after the sentence and before the promises' place in what is pressed, once, and no markets' heading is drawn with nothing under it; Refresh brings the markets and the way into trading", async () => {
+        // (a window 700 px wide or less, as the page asks its device)
+        vi.stubGlobal("matchMedia", (query: string) => ({ matches: /max-width:\s*700px/.test(query), addEventListener: () => undefined, removeEventListener: () => undefined }));
+        try {
+            const { doc } = await open("?tick=off&markets=failed");
+            expect(mark(doc)).toEqual(["Not available", "Refresh"]);
+            expect([doc.querySelectorAll("#unlisted").length, doc.querySelector("#pitch .acts")?.firstElementChild?.id, doc.getElementById("markets"), doc.getElementById("markets-h")]).toEqual([1, "unlisted", null, null]);
+            expect(buttons(doc)).toEqual([]);
+            expect(doc.querySelector("#landing")?.textContent).not.toMatch(/Top markets|No markets|New market|All markets/);
+            await press(doc.querySelector("#relist"));
+            expect([doc.querySelector("#unlisted"), doc.querySelector("#pitch .acts")?.firstElementChild?.id]).toEqual([null, "trade"]);
+            expect(doc.querySelectorAll("#landing #markets .card").length).toBeGreaterThan(3);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it("at the address of the markets and of a market it is said under the bar, with nothing else of a market; Refresh leads to the place the address names", async () => {
         for (const [address, place] of [["?tick=off&markets=failed#markets", /^markets: /], ["?tick=off&markets=failed#market=2", /^market: ./]] as const) {
             const { doc } = await open(address);

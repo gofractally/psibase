@@ -23,7 +23,9 @@
 //     on a wide window, under it, the top markets' heading and one whole row of their cards, in that same frame);
 //     New market on a network whose list was answered and is empty, where it opens the sheet, with "No
 //     markets" and no second button under it; Sign in for nobody signed in, whatever the list says; and while it is
-//     not known who is signed in (the mock's ?session=late) the page stands as in "early", with no Sign in;
+//     not known who is signed in (the mock's ?session=late) the page stands as in "early", with no Sign in; and
+//     where the list could not be read, Not available with its Refresh is whole in that frame: where the cards would
+//     be on a wide window, directly under the pitch's sentence on a narrow one;
 //   - "fits": NOTHING IS WIDER THAN THE WINDOW on the landing page, the list of all markets, the docs' contents and
 //     every page of the docs: the page does not scroll sideways, no panel, table or drawing reaches past the window,
 //     and nothing of the landing page or the docs is cut off at the edge of the box it is in, or behind a box's own
@@ -249,6 +251,12 @@ async function walk(engine, [width, height], device) {
                         stand: [...document.querySelectorAll("#app .primary, #app .first")].filter(seen).map((b) => { const r = b.getBoundingClientRect(); return { id: b.id, says: b.textContent, is: b.tagName, off: b.getAttribute("aria-disabled"), whole: whole(b), box: [r.left, r.top, r.right, r.bottom].map(Math.round), first: b === document.querySelector("#pitch .acts").firstElementChild }; }),
                         scrolled: scrollY, high: innerHeight, section: !!document.getElementById("markets"), outlines, cards: document.querySelectorAll("#landing .card").length,
                         none: words("#landing #markets #nomarkets"), under: document.querySelectorAll("#landing #markets button").length, said: document.querySelector("#landing").innerText,
+                        // (the list not read: its mark, where it stands, and whether it and its Refresh are whole in the frame)
+                        mark: (() => {
+                            const m = document.querySelector("#unlisted"), box = m?.getBoundingClientRect(), lead = document.querySelector("#pitch .lead")?.getBoundingClientRect(), promises = document.querySelector("#pitch .promises")?.getBoundingClientRect(); // prettier-ignore
+                            if (!m || !seen(m)) return null;
+                            return { says: [words("#unlisted .badge"), words("#unlisted button")], whole: whole(m) && whole(m.querySelector("button")), box: [Math.round(box.top), Math.round(box.bottom)], marks: document.querySelectorAll("#unlisted").length, inPitch: !!m.closest("#pitch"), underSentence: !!lead && !!promises && box.top >= lead.bottom - 1 && box.bottom <= promises.top + 1, heading: !!document.getElementById("markets-h") };
+                        })(),
                         // (the first row of the top markets' cards, and their heading: where they stand in the frame)
                         row: (() => {
                             const boxes = [...document.querySelectorAll("#landing #markets .card")].filter(seen).map((c) => c.getBoundingClientRect()), top = Math.min(...boxes.map((r) => r.top)), first = boxes.filter((r) => r.top < top + 2); // prettier-ignore
@@ -289,6 +297,18 @@ async function walk(engine, [width, height], device) {
                     s = await screen(query);
                     check("the one button is Sign in, where Start trading stands, whole in view", one(s, "signin", "Sign in", "BUTTON"), JSON.stringify(s.stand) + ` in ${s.high}`);
                     check("nothing of a market is drawn or said: no section, no outline, no card, no word of it", !s.section && s.outlines === 0 && s.cards === 0 && !/Top markets|All markets|No markets|New market|Not available/.test(s.said), JSON.stringify({ section: s.section, outlines: s.outlines, cards: s.cards }));
+                }
+
+                // THE LIST NOT READ: "Not available" with Refresh is on the first screen, whole. A wide window says it where
+                // the cards would be; a narrow one directly under the pitch's sentence, before the promises, and has no
+                // markets' heading with nothing under it. No button stands out, and it is said once.
+                at(first + "the list not read");
+                s = await screen("markets=failed");
+                check("Not available and its Refresh are whole in view, with nothing scrolled, and no button stands out", !!s.mark && s.mark.says.join("|") === "Not available|Refresh" && s.mark.whole && s.mark.marks === 1 && s.stand.length === 0 && s.scrolled === 0, JSON.stringify(s.mark) + ` in ${s.high}`);
+                check(width > 700 ? "it is said where the cards would be, under the markets' heading" : "it is said under the pitch's sentence, before the promises, and no markets' heading is drawn", !!s.mark && (width > 700 ? !s.mark.inPitch && s.mark.heading : s.mark.inPitch && s.mark.underSentence && !s.mark.heading), JSON.stringify(s.mark));
+                if (await press(page, "#relist", "Refresh")) {
+                    const came = await page.waitForSelector("#landing #markets .card", { timeout: 4000 }).then(() => true, () => false); // prettier-ignore
+                    check("Refresh pressed, the markets are there and the way into trading is the one button", came && (await page.locator("#unlisted").count()) === 0 && (await page.locator("#pitch .acts #trade").count()) === 1);
                 }
 
                 at(first + "not known yet who is signed in");
@@ -583,7 +603,7 @@ async function walk(engine, [width, height], device) {
                     const seen = (e) => !!e && e.getClientRects().length > 0;
                     const mark = document.querySelector("#unlisted");
                     return {
-                        mark: seen(mark) ? [mark.querySelector(".badge")?.textContent ?? null, mark.querySelector("button")?.textContent ?? null] : null, inMarkets: !!mark?.closest("#landing #markets"), underBar: mark?.previousElementSibling?.id === "top",
+                        mark: seen(mark) ? [mark.querySelector(".badge")?.textContent ?? null, mark.querySelector("button")?.textContent ?? null] : null, inMarkets: !!mark?.closest("#landing #markets"), inPitch: !!mark?.closest("#landing #pitch"), underBar: mark?.previousElementSibling?.id === "top",
                         stand: [...document.querySelectorAll("#app .primary, #app .first")].filter(seen).map((b) => b.textContent), outlines: document.querySelectorAll("#groups[aria-busy] i").length,
                         cards: document.querySelectorAll("#app .card, #app .trow").length, strip: !!document.querySelector("#strip"), said: document.querySelector("#app").innerText,
                     }; // prettier-ignore
@@ -594,10 +614,12 @@ async function walk(engine, [width, height], device) {
             await anew(page, "markets=failed");
             await page.waitForSelector("#unlisted", { timeout: 5000 }).catch(() => undefined);
             let u = await read();
-            check("it is said where the cards would be: Not available, with Refresh", !!u.mark && u.mark[0] === "Not available" && u.mark[1] === "Refresh" && u.inMarkets, JSON.stringify(u.mark));
+            // (a wide window: where the cards would be; a narrow one: in the pitch, on its first screen, and then no markets' section. Part "first" measures where.)
+            const wide = width > 700;
+            check(`it is said ${wide ? "where the cards would be" : "in the pitch"}: Not available, with Refresh`, !!u.mark && u.mark[0] === "Not available" && u.mark[1] === "Refresh" && (wide ? u.inMarkets : u.inPitch), JSON.stringify([u.mark, u.inMarkets, u.inPitch]));
             check("and never as a network with no market: no outline, no card, no button that stands out, no word of either", u.outlines === 0 && u.cards === 0 && u.stand.length === 0 && !NOT.test(u.said), JSON.stringify({ outlines: u.outlines, cards: u.cards, stand: u.stand, said: (u.said.match(NOT) ?? [])[0] ?? "" }));
-            const whole = await page.evaluate((ids) => ids.every((id) => document.getElementById(id)?.getClientRects().length), SECTIONS);
-            check("the rest of the landing page is whole", LANDING.test(await placeOf(page)) && whole, await placeOf(page));
+            const whole = await page.evaluate((ids) => ids.filter((id) => document.getElementById(id)?.getClientRects().length).join(","), SECTIONS);
+            check("the rest of the landing page is whole", LANDING.test(await placeOf(page)) && whole === SECTIONS.filter((id) => wide || id !== "markets").join(","), `${await placeOf(page)}: ${whole}`);
             if (await press(page, "#relist", "Refresh")) {
                 const came = await page.waitForSelector("#landing #markets .card", { timeout: 4000 }).then(() => true, () => false); // prettier-ignore
                 u = await read();

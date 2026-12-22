@@ -115,6 +115,8 @@
   #pitch .lead{font-size:16px}
   #pitch .promises{order:1;grid-template-columns:minmax(0,1fr);margin-top:20px}
   #pitch .acts .primary{width:100%;justify-content:center}
+  /* (the list of markets not read: its mark stands here on a phone, a line of the pitch and no box of its own) */
+  #pitch .acts #unlisted{flex:1 0 100%;padding:0;border:0;background:none}
   #landing .shead{padding:16px 12px 8px}
   /* (a phone shows the four first shelves of the top markets; "All markets" has the rest) */
   #landing #markets .group:nth-child(n+5){display:none}

@@ -15,7 +15,7 @@ import { timesText } from "../docs/say";
 import { useArrive } from "../lib/arrive";
 import { TESTED } from "../lib/example";
 import { type Favs, home, rowsOf, top } from "../lib/markets";
-import { useLive } from "../lib/use";
+import { useLive, useNarrow } from "../lib/use";
 import { type Front, usePage } from "../view";
 import "./landing.css";
 
@@ -163,6 +163,8 @@ const Points = ({ points }: { points: Point[] }) => <ul>{points.map(([k, says, p
 export default function Landing({ part, moves, favs, go, front }: { part: string | null; moves: number; favs: Favs; go: Go; front: Front }) {
     const page = usePage(), { markets } = page; // prettier-ignore
     useArrive(moves, "landing", part);
+    // (A LIST THAT COULD NOT BE READ is said on the first screen, with its Refresh: on a narrow window that is the pitch.)
+    const narrow = useNarrow(), unreadHere = front === "unread" && narrow; // prettier-ignore
     // THE ONE WAY INTO TRADING: the market traded the most (where nothing says which, the first one made).
     const stats = useLive("stats", home.market_stats ? () => home.market_stats!(100, null) : null);
     const first = top(rowsOf(markets, stats), false)[0]?.market.id;
@@ -182,11 +184,13 @@ export default function Landing({ part, moves, favs, go, front }: { part: string
                     {/* THE FIRST SCREEN'S ONE BUTTON, by what the page knows (`front`, app.tsx). Markets: into trading. Not known
                         yet: the way into trading stands in its place and cannot be pressed, so nothing moves when it can. A
                         network whose list was answered and is empty: its first market. Nobody signed in: the sign-in round,
-                        which comes back here. The list could not be read: none; the markets' place says so, with Refresh. */}
+                        which comes back here. The list could not be read: none; the markets' place says so, with Refresh,
+                        and on a narrow window, where that place is under the first screen, it is said here instead. */}
                     {front === "trade" && first !== undefined ? <Link id="trade" className="primary" to={{ at: "market", market: first, side: null }}>Start trading</Link>
                         : front === "coming" ? <a id="trade" className="primary" role="link" aria-disabled="true" aria-busy="true">Start trading</a>
                         : front === "empty" ? <button id="firstmarket" className="primary" onClick={() => page.open({ kind: "new" })}>New market</button>
-                        : front === "nobody" && <button id="signin" className="primary" onClick={() => hooks.sign_in()}>Sign in</button>}
+                        : front === "nobody" ? <button id="signin" className="primary" onClick={() => hooks.sign_in()}>Sign in</button>
+                        : unreadHere && <Unlisted />}
                     <Link className="quiet" to={{ at: "landing", part: "how" }}>How it works</Link>
                     <Link className="quiet" to={{ at: "landing", part: "limits" }}>Limits and fine print</Link>
                 </div>
@@ -195,7 +199,7 @@ export default function Landing({ part, moves, favs, go, front }: { part: string
             {/* THE MARKETS: not drawn at all for a visitor (nothing of a market is, with nobody signed in). Otherwise their
                 place is kept from the first picture: outlines until it is known, then the cards, or that the network has
                 none yet (the one thing to do about it is the button above), or that the list could not be read. */}
-            {front !== "nobody" && (
+            {front !== "nobody" && !unreadHere && (
                 <section id="markets" className="mkts" aria-labelledby="markets-h">
                     <div className="shead">
                         <h2 id="markets-h">Top markets</h2>
