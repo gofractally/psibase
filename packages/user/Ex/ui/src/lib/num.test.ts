@@ -1,0 +1,51 @@
+// An amount is read exactly, whatever its size.
+import { describe, expect, it } from "vitest";
+
+import { about, amount, fieldText, fixed, parseAmount, priceDecimals } from "./num";
+
+describe("an amount for reading", () => {
+    it("is exact past 2^53 of its smallest units: nothing of a 64-bit balance is lost", () => {
+        // 1,000,000,000,000.0001 at four decimals is 10^16 + 1 atoms; a number holds 10^16 and loses the 1.
+        expect(amount(10n ** 16n + 1n, 4)).toBe("1,000,000,000,000.0001");
+        expect(amount(18446744073709551615n, 4)).toBe("1,844,674,407,370,955.1615");
+        expect(amount(18446744073709551615n, 0)).toBe("18,446,744,073,709,551,615");
+        // What is typed and what a field is filled with were exact already: the three agree.
+        expect(parseAmount("1000000000000.0001", 4)).toBe(10n ** 16n + 1n);
+        expect(fieldText(10n ** 16n + 1n, 4)).toBe("1000000000000.0001");
+    });
+    it("is grouped, has at most the places asked for (rounded half up), and no trailing zeros", () => {
+        expect(amount(0n, 4)).toBe("0");
+        expect(amount(1000n, 4)).toBe("0.1");
+        expect(amount(12345678900n, 4)).toBe("1,234,567.89");
+        expect(amount(123449n, 4, 2)).toBe("12.34");
+        expect(amount(123450n, 4, 2)).toBe("12.35");
+        expect(amount(49n, 4, 2)).toBe("0");
+        expect(amount(50n, 4, 2)).toBe("0.01");
+        expect(amount(999999n, 4, 2)).toBe("100");
+        expect(amount(123456789n, 8, 6)).toBe("1.234568");
+        expect(amount(5n, 0, 4)).toBe("5");
+        expect(amount(-15000n, 4)).toBe("-1.5");
+    });
+    it("has its token's own places where none are asked for: the smallest unit of a token of eight is read", () => {
+        expect(amount(1n, 8)).toBe("0.00000001");
+        expect(amount(2250n, 8)).toBe("0.0000225");
+        expect(amount(1n, 4)).toBe("0.0001");
+    });
+});
+
+describe("a price, and a figure that is worked out", () => {
+    const written = (price: number) => fixed(price, priceDecimals(price));
+    it("a price has four digits that say something, however small it is; a dear one has fewer places, as before", () => {
+        // (One token of 4 places priced in one of 8 that is worth 100,000 of it: five places would make 0.00001 of all three.)
+        expect([0.00001234, 0.0000075, 0.000016].map(written)).toEqual(["0.00001234", "0.000007500", "0.00001600"]);
+        expect([0.004567, 0.0123456, 0.25, 0.999994].map(written)).toEqual(["0.004567", "0.01235", "0.25000", "0.99999"]);
+        expect([1.2344, 64062.5, 100].map(written)).toEqual(["1.234", "64,062.50", "100.00"]);
+        expect([priceDecimals(0), priceDecimals(1e-30)]).toEqual([5, 18]);
+    });
+    it("a worked-out figure has four digits that say something, never more places than its token nor fewer than asked", () => {
+        // (A pool's size in a token that is worth much: 0.6, not 1; fees of 0.0003, not 0.)
+        expect([about(0.6, 8), about(0.0003, 8, 2), about(0.00034567, 8, 2), about(20.345, 8)]).toEqual(["0.6", "0.0003", "0.0003457", "20.35"]);
+        expect([about(1234567.89, 4), about(1234.5678, 4, 2), about(0, 8, 2), about(-0.05, 8)]).toEqual(["1,234,568", "1,234.57", "0", "-0.05"]);
+        expect([about(0.00004, 4, 2), about(2.34567, 2)]).toEqual(["0", "2.35"]);
+    });
+});

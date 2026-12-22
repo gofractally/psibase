@@ -1,0 +1,8 @@
+{
+    "name": "Exchange",
+    "summary": "Buy and sell tokens, at the market's price or your own.",
+    "category": "money",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/Ex"
+    }
+}

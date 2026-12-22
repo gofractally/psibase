@@ -1,0 +1,1329 @@
+{
+  "v": 1,
+  "name": "cancel-all",
+  "rules": ["7b"],
+  "note": "Rule 7b: 34 orders of one account; cancelAll removes the 32 of lowest id and answers cancelled 32, more true (19 Dec: the answer says whether more of the sender's orders of the market remain beyond the last one it judged); again: 2, more false; again: `nothing done`. Another account's orders are not touched.",
+  "config": { "max_levels": 32, "min_take": "10000" },
+  "tokens": [
+    { "id": 1, "precision": 4, "listable": true },
+    { "id": 2, "precision": 4, "listable": true }
+  ],
+  "accounts": ["alice", "bob", "carol", "dave"],
+  "funds": [
+    { "account": "alice", "token": 1, "spot": "10000000000000" },
+    { "account": "alice", "token": 2, "spot": "10000000000000" },
+    { "account": "bob", "token": 1, "spot": "10000000000000" },
+    { "account": "bob", "token": 2, "spot": "10000000000000" },
+    { "account": "carol", "token": 1, "spot": "10000000000000" },
+    { "account": "carol", "token": 2, "spot": "10000000000000" },
+    { "account": "dave", "token": 1, "spot": "10000000000000" },
+    { "account": "dave", "token": 2, "spot": "10000000000000" }
+  ],
+  "steps": [
+    {
+      "time": 1000,
+      "sender": "alice",
+      "action": "createMarket",
+      "args": { "base": 1, "quote": 2, "baseAmount": "1000000000", "quoteAmount": "100000000000", "feePpm": 1000 },
+      "expect": {
+        "refused": null,
+        "result": 1,
+        "transfers": [
+          { "token": 1, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "1000000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1000000000", "q": "100000000000" } },
+          { "token": 2, "from": "ex.alice.16.0", "to": "ex.ex.18.1", "amount": "100000000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1000000000", "q": "100000000000" } },
+          { "token": 3, "from": "ex.ex.0.0", "to": "ex.alice.16.0", "amount": "1000000000", "memo": "Pool entry", "data": { "v": 1, "w": "enter", "mk": 1, "b": "1000000000", "q": "100000000000" } }
+        ],
+        "events": [
+          {
+            "name": "marketCreated",
+            "fields": [1, 1, 2, 1000, 3, 4, 0, 4, "", ""]
+          },
+          {
+            "name": "poolChanged",
+            "fields": [1, "1000000000", "100000000000", "1000000000", "0", "0", 1000]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1001,
+      "sender": "carol",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "700", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "1", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 700, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.carol.16.0", "to": "ex.ex.19.4298965692", "amount": "8750", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 700, "x": -3, "o": "1" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 700, -3, 0, "8750", "8750", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["carol", "1", 1, 0, 700, -3, 0, "8750", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1002,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "700", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "2", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 700, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965692", "amount": "8750", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 700, "x": -3, "o": "2" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 700, -3, 0, "17500", "17500", "0", true, "0", 2]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "2", 1, 0, 700, -3, 0, "8750", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1003,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "701", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "3", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 701, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965693", "amount": "8763", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 701, "x": -3, "o": "3" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 701, -3, 1, "8763", "8763", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "3", 1, 0, 701, -3, 1, "8763", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1004,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "702", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "4", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 702, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965694", "amount": "8775", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 702, "x": -3, "o": "4" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 702, -3, 2, "8775", "8775", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "4", 1, 0, 702, -3, 2, "8775", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1005,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "703", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "5", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 703, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965695", "amount": "8788", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 703, "x": -3, "o": "5" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 703, -3, 3, "8788", "8788", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "5", 1, 0, 703, -3, 3, "8788", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1006,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "704", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "6", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 704, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965696", "amount": "8800", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 704, "x": -3, "o": "6" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 704, -3, 4, "8800", "8800", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "6", 1, 0, 704, -3, 4, "8800", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1007,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "705", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "7", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 705, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965697", "amount": "8813", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 705, "x": -3, "o": "7" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 705, -3, 5, "8813", "8813", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "7", 1, 0, 705, -3, 5, "8813", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1008,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "706", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "8", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 706, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965698", "amount": "8825", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 706, "x": -3, "o": "8" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 706, -3, 6, "8825", "8825", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "8", 1, 0, 706, -3, 6, "8825", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1009,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "707", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "9", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 707, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965699", "amount": "8838", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 707, "x": -3, "o": "9" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 707, -3, 7, "8838", "8838", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "9", 1, 0, 707, -3, 7, "8838", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1010,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "708", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "10", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 708, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965700", "amount": "8850", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 708, "x": -3, "o": "10" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 708, -3, 8, "8850", "8850", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "10", 1, 0, 708, -3, 8, "8850", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1011,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "709", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "11", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 709, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965701", "amount": "8863", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 709, "x": -3, "o": "11" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 709, -3, 9, "8863", "8863", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "11", 1, 0, 709, -3, 9, "8863", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1012,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "710", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "12", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 710, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965702", "amount": "8875", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 710, "x": -3, "o": "12" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 710, -3, 10, "8875", "8875", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "12", 1, 0, 710, -3, 10, "8875", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1013,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "711", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "13", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 711, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965703", "amount": "8888", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 711, "x": -3, "o": "13" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 711, -3, 11, "8888", "8888", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "13", 1, 0, 711, -3, 11, "8888", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1014,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "712", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "14", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 712, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965704", "amount": "8900", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 712, "x": -3, "o": "14" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 712, -3, 12, "8900", "8900", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "14", 1, 0, 712, -3, 12, "8900", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1015,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "713", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "15", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 713, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965705", "amount": "8913", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 713, "x": -3, "o": "15" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 713, -3, 13, "8913", "8913", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "15", 1, 0, 713, -3, 13, "8913", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1016,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "714", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "16", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 714, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965706", "amount": "8925", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 714, "x": -3, "o": "16" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 714, -3, 14, "8925", "8925", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "16", 1, 0, 714, -3, 14, "8925", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1017,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "715", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "17", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 715, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965707", "amount": "8938", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 715, "x": -3, "o": "17" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 715, -3, 15, "8938", "8938", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "17", 1, 0, 715, -3, 15, "8938", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1018,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "716", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "18", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 716, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965708", "amount": "8950", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 716, "x": -3, "o": "18" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 716, -3, 16, "8950", "8950", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "18", 1, 0, 716, -3, 16, "8950", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1019,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "717", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "19", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 717, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965709", "amount": "8963", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 717, "x": -3, "o": "19" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 717, -3, 17, "8963", "8963", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "19", 1, 0, 717, -3, 17, "8963", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1020,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "718", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "20", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 718, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965710", "amount": "8975", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 718, "x": -3, "o": "20" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 718, -3, 18, "8975", "8975", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "20", 1, 0, 718, -3, 18, "8975", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1021,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "719", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "21", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 719, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965711", "amount": "8988", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 719, "x": -3, "o": "21" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 719, -3, 19, "8988", "8988", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "21", 1, 0, 719, -3, 19, "8988", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1022,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "720", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "22", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 720, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965712", "amount": "9000", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 720, "x": -3, "o": "22" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 720, -3, 20, "9000", "9000", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "22", 1, 0, 720, -3, 20, "9000", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1023,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "721", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "23", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 721, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965713", "amount": "9013", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 721, "x": -3, "o": "23" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 721, -3, 21, "9013", "9013", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "23", 1, 0, 721, -3, 21, "9013", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1024,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "722", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "24", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 722, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965714", "amount": "9025", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 722, "x": -3, "o": "24" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 722, -3, 22, "9025", "9025", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "24", 1, 0, 722, -3, 22, "9025", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1025,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "723", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "25", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 723, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965715", "amount": "9038", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 723, "x": -3, "o": "25" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 723, -3, 23, "9038", "9038", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "25", 1, 0, 723, -3, 23, "9038", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1026,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "724", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "26", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 724, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965716", "amount": "9050", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 724, "x": -3, "o": "26" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 724, -3, 24, "9050", "9050", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "26", 1, 0, 724, -3, 24, "9050", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1027,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "725", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "27", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 725, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965717", "amount": "9063", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 725, "x": -3, "o": "27" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 725, -3, 25, "9063", "9063", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "27", 1, 0, 725, -3, 25, "9063", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1028,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "726", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "28", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 726, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965718", "amount": "9075", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 726, "x": -3, "o": "28" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 726, -3, 26, "9075", "9075", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "28", 1, 0, 726, -3, 26, "9075", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1029,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "727", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "29", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 727, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965719", "amount": "9088", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 727, "x": -3, "o": "29" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 727, -3, 27, "9088", "9088", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "29", 1, 0, 727, -3, 27, "9088", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1030,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "728", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "30", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 728, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965720", "amount": "9100", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 728, "x": -3, "o": "30" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 728, -3, 28, "9100", "9100", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "30", 1, 0, 728, -3, 28, "9100", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1031,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "729", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "31", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 729, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965721", "amount": "9113", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 729, "x": -3, "o": "31" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 729, -3, 29, "9113", "9113", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "31", 1, 0, 729, -3, 29, "9113", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1032,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "730", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "32", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 730, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965722", "amount": "9125", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 730, "x": -3, "o": "32" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 730, -3, 30, "9125", "9125", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "32", 1, 0, 730, -3, 30, "9125", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1033,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "731", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "33", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 731, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965723", "amount": "9138", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 731, "x": -3, "o": "33" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 731, -3, 31, "9138", "9138", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "33", 1, 0, 731, -3, 31, "9138", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1034,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "732", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "34", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 732, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965724", "amount": "9150", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 732, "x": -3, "o": "34" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 732, -3, 32, "9150", "9150", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "34", 1, 0, 732, -3, 32, "9150", "0", 1, true]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1035,
+      "sender": "bob",
+      "action": "placeLimit",
+      "args": {
+        "order": { "market": 1, "mode": 0, "side": 0, "amount": "100", "limit": { "quote": "733", "base": "8" }, "kind": 1 }
+      },
+      "expect": {
+        "refused": null,
+        "result": { "order": "35", "base": "0", "quote": "0", "fee": "0", "restsAt": { "m": 733, "x": -3 }, "rested": "100", "returned": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.19.4298965725", "amount": "9163", "memo": "Order placed", "data": { "v": 1, "w": "place", "mk": 1, "s": 0, "m": 733, "x": -3, "o": "35" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 733, -3, 33, "9163", "9163", "0", true, "0", 1]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "35", 1, 0, 733, -3, 33, "9163", "0", 1, true]
+          }
+        ]
+      }
+    },
+    { "time": 1036, "sender": "bob", "action": "cancelAll", "args": { "market": 9 }, "expect": { "refused": "no market" } },
+    { "time": 1037, "sender": "dave", "action": "cancelAll", "args": { "market": 1 }, "expect": { "refused": "nothing done" } },
+    {
+      "time": 1038,
+      "sender": "bob",
+      "action": "cancelAll",
+      "args": { "market": 1 },
+      "expect": {
+        "refused": null,
+        "result": { "cancelled": 32, "more": true },
+        "transfers": [
+          { "token": 2, "from": "ex.ex.19.4298965692", "to": "ex.bob.16.0", "amount": "8750", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 700, "x": -3, "o": "2" } },
+          { "token": 2, "from": "ex.ex.19.4298965693", "to": "ex.bob.16.0", "amount": "8763", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 701, "x": -3, "o": "3" } },
+          { "token": 2, "from": "ex.ex.19.4298965694", "to": "ex.bob.16.0", "amount": "8775", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 702, "x": -3, "o": "4" } },
+          { "token": 2, "from": "ex.ex.19.4298965695", "to": "ex.bob.16.0", "amount": "8788", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 703, "x": -3, "o": "5" } },
+          { "token": 2, "from": "ex.ex.19.4298965696", "to": "ex.bob.16.0", "amount": "8800", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 704, "x": -3, "o": "6" } },
+          { "token": 2, "from": "ex.ex.19.4298965697", "to": "ex.bob.16.0", "amount": "8813", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 705, "x": -3, "o": "7" } },
+          { "token": 2, "from": "ex.ex.19.4298965698", "to": "ex.bob.16.0", "amount": "8825", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 706, "x": -3, "o": "8" } },
+          { "token": 2, "from": "ex.ex.19.4298965699", "to": "ex.bob.16.0", "amount": "8838", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 707, "x": -3, "o": "9" } },
+          { "token": 2, "from": "ex.ex.19.4298965700", "to": "ex.bob.16.0", "amount": "8850", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 708, "x": -3, "o": "10" } },
+          { "token": 2, "from": "ex.ex.19.4298965701", "to": "ex.bob.16.0", "amount": "8863", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 709, "x": -3, "o": "11" } },
+          { "token": 2, "from": "ex.ex.19.4298965702", "to": "ex.bob.16.0", "amount": "8875", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 710, "x": -3, "o": "12" } },
+          { "token": 2, "from": "ex.ex.19.4298965703", "to": "ex.bob.16.0", "amount": "8888", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 711, "x": -3, "o": "13" } },
+          { "token": 2, "from": "ex.ex.19.4298965704", "to": "ex.bob.16.0", "amount": "8900", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 712, "x": -3, "o": "14" } },
+          { "token": 2, "from": "ex.ex.19.4298965705", "to": "ex.bob.16.0", "amount": "8913", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 713, "x": -3, "o": "15" } },
+          { "token": 2, "from": "ex.ex.19.4298965706", "to": "ex.bob.16.0", "amount": "8925", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 714, "x": -3, "o": "16" } },
+          { "token": 2, "from": "ex.ex.19.4298965707", "to": "ex.bob.16.0", "amount": "8938", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 715, "x": -3, "o": "17" } },
+          { "token": 2, "from": "ex.ex.19.4298965708", "to": "ex.bob.16.0", "amount": "8950", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 716, "x": -3, "o": "18" } },
+          { "token": 2, "from": "ex.ex.19.4298965709", "to": "ex.bob.16.0", "amount": "8963", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 717, "x": -3, "o": "19" } },
+          { "token": 2, "from": "ex.ex.19.4298965710", "to": "ex.bob.16.0", "amount": "8975", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 718, "x": -3, "o": "20" } },
+          { "token": 2, "from": "ex.ex.19.4298965711", "to": "ex.bob.16.0", "amount": "8988", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 719, "x": -3, "o": "21" } },
+          { "token": 2, "from": "ex.ex.19.4298965712", "to": "ex.bob.16.0", "amount": "9000", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 720, "x": -3, "o": "22" } },
+          { "token": 2, "from": "ex.ex.19.4298965713", "to": "ex.bob.16.0", "amount": "9013", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 721, "x": -3, "o": "23" } },
+          { "token": 2, "from": "ex.ex.19.4298965714", "to": "ex.bob.16.0", "amount": "9025", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 722, "x": -3, "o": "24" } },
+          { "token": 2, "from": "ex.ex.19.4298965715", "to": "ex.bob.16.0", "amount": "9038", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 723, "x": -3, "o": "25" } },
+          { "token": 2, "from": "ex.ex.19.4298965716", "to": "ex.bob.16.0", "amount": "9050", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 724, "x": -3, "o": "26" } },
+          { "token": 2, "from": "ex.ex.19.4298965717", "to": "ex.bob.16.0", "amount": "9063", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 725, "x": -3, "o": "27" } },
+          { "token": 2, "from": "ex.ex.19.4298965718", "to": "ex.bob.16.0", "amount": "9075", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 726, "x": -3, "o": "28" } },
+          { "token": 2, "from": "ex.ex.19.4298965719", "to": "ex.bob.16.0", "amount": "9088", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 727, "x": -3, "o": "29" } },
+          { "token": 2, "from": "ex.ex.19.4298965720", "to": "ex.bob.16.0", "amount": "9100", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 728, "x": -3, "o": "30" } },
+          { "token": 2, "from": "ex.ex.19.4298965721", "to": "ex.bob.16.0", "amount": "9113", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 729, "x": -3, "o": "31" } },
+          { "token": 2, "from": "ex.ex.19.4298965722", "to": "ex.bob.16.0", "amount": "9125", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 730, "x": -3, "o": "32" } },
+          { "token": 2, "from": "ex.ex.19.4298965723", "to": "ex.bob.16.0", "amount": "9138", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 731, "x": -3, "o": "33" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 700, -3, 0, "8750", "8750", "0", true, "0", 1]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 701, -3, 1, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 702, -3, 2, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 703, -3, 3, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 704, -3, 4, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 705, -3, 5, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 706, -3, 6, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 707, -3, 7, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 708, -3, 8, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 709, -3, 9, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 710, -3, 10, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 711, -3, 11, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 712, -3, 12, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 713, -3, 13, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 714, -3, 14, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 715, -3, 15, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 716, -3, 16, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 717, -3, 17, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 718, -3, 18, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 719, -3, 19, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 720, -3, 20, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 721, -3, 21, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 722, -3, 22, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 723, -3, 23, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 724, -3, 24, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 725, -3, 25, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 726, -3, 26, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 727, -3, 27, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 728, -3, 28, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 729, -3, 29, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 730, -3, 30, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 731, -3, 31, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "2", 1, 0, 700, -3, 0, "8750", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "3", 1, 0, 701, -3, 1, "8763", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "4", 1, 0, 702, -3, 2, "8775", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "5", 1, 0, 703, -3, 3, "8788", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "6", 1, 0, 704, -3, 4, "8800", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "7", 1, 0, 705, -3, 5, "8813", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "8", 1, 0, 706, -3, 6, "8825", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "9", 1, 0, 707, -3, 7, "8838", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "10", 1, 0, 708, -3, 8, "8850", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "11", 1, 0, 709, -3, 9, "8863", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "12", 1, 0, 710, -3, 10, "8875", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "13", 1, 0, 711, -3, 11, "8888", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "14", 1, 0, 712, -3, 12, "8900", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "15", 1, 0, 713, -3, 13, "8913", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "16", 1, 0, 714, -3, 14, "8925", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "17", 1, 0, 715, -3, 15, "8938", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "18", 1, 0, 716, -3, 16, "8950", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "19", 1, 0, 717, -3, 17, "8963", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "20", 1, 0, 718, -3, 18, "8975", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "21", 1, 0, 719, -3, 19, "8988", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "22", 1, 0, 720, -3, 20, "9000", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "23", 1, 0, 721, -3, 21, "9013", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "24", 1, 0, 722, -3, 22, "9025", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "25", 1, 0, 723, -3, 23, "9038", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "26", 1, 0, 724, -3, 24, "9050", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "27", 1, 0, 725, -3, 25, "9063", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "28", 1, 0, 726, -3, 26, "9075", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "29", 1, 0, 727, -3, 27, "9088", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "30", 1, 0, 728, -3, 28, "9100", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "31", 1, 0, 729, -3, 29, "9113", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "32", 1, 0, 730, -3, 30, "9125", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "33", 1, 0, 731, -3, 31, "9138", "0", 1, false]
+          }
+        ]
+      }
+    },
+    {
+      "time": 1039,
+      "sender": "bob",
+      "action": "cancelAll",
+      "args": { "market": 1 },
+      "expect": {
+        "refused": null,
+        "result": { "cancelled": 2, "more": false },
+        "transfers": [
+          { "token": 2, "from": "ex.ex.19.4298965724", "to": "ex.bob.16.0", "amount": "9150", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 732, "x": -3, "o": "34" } },
+          { "token": 2, "from": "ex.ex.19.4298965725", "to": "ex.bob.16.0", "amount": "9163", "memo": "Order cancelled", "data": { "v": 1, "w": "cancel", "mk": 1, "s": 0, "m": 733, "x": -3, "o": "35" } }
+        ],
+        "events": [
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 732, -3, 32, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "levelChanged",
+            "fields": [1, 0, 733, -3, 33, "0", "0", "0", false, "0", 0]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "34", 1, 0, 732, -3, 32, "9150", "0", 1, false]
+          },
+          {
+            "name": "orderChanged",
+            "fields": ["bob", "35", 1, 0, 733, -3, 33, "9163", "0", 1, false]
+          }
+        ]
+      }
+    },
+    { "time": 1040, "sender": "bob", "action": "cancelAll", "args": { "market": 1 }, "expect": { "refused": "nothing done" } }
+  ],
+  "final": {
+    "rows": [
+      { "address": "ex.alice.16.0", "token": 1, "amount": "9999000000000", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 2, "amount": "9900000000000", "terms": 35 },
+      { "address": "ex.alice.16.0", "token": 3, "amount": "1000000000", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.carol.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.carol.16.0", "token": 2, "amount": "9999999991250", "terms": 35 },
+      { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.dave.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
+      { "address": "ex.ex.18.1", "token": 1, "amount": "1000000000", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "100000000000", "terms": 33 },
+      { "address": "ex.ex.19.4298965692", "token": 2, "amount": "8750", "terms": 1 }
+    ],
+    "queries": [
+      {
+        "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
+        "answer": {
+          "public": {
+            "market": { "pool": { "base": "1000000000", "quote": "100000000000", "feeBase": "0", "feeQuote": "0", "shares": "1000000000", "product": "100000000000000000000" } }
+          }
+        }
+      },
+      {
+        "query": "public { market(id: 1) { last { m x } } }",
+        "answer": {
+          "public": { "market": { "last": null } }
+        }
+      },
+      {
+        "query": "public { book(market: 1, side: BUY) { edges { node { side price { m x } generation remaining shares acc } } } }",
+        "answer": {
+          "public": {
+            "book": {
+              "edges": [
+                {
+                  "node": { "side": "BUY", "price": { "m": 700, "x": -3 }, "generation": 0, "remaining": "8750", "shares": "8750", "acc": "0" }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "query": "public { audit(market: 1) { summed { base quote } unclaimed { base quote } held { base quote } complete } }",
+        "answer": {
+          "public": {
+            "audit": { "summed": { "base": "0", "quote": "0" }, "unclaimed": { "base": "0", "quote": "0" }, "held": { "base": "0", "quote": "0" }, "complete": true }
+          }
+        }
+      },
+      {
+        "query": "me(user: \"carol\") { orders { edges { node { id market side kind price { m x } generation shares acc0 remaining claimable open } } } }",
+        "answer": {
+          "me": {
+            "orders": {
+              "edges": [
+                {
+                  "node": { "id": "1", "market": 1, "side": "BUY", "kind": "POST_ONLY", "price": { "m": 700, "x": -3 }, "generation": 0, "shares": "8750", "acc0": "0", "remaining": "8750", "claimable": "0", "open": true }
+                }
+              ]
+            }
+          }
+        }
+      }
+    ]
+  }
+}

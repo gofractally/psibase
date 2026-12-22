@@ -1,0 +1,766 @@
+// @vitest-environment happy-dom
+// The page over the dummy hooks, in a DOM without a browser: what is on it
+// with the `stage2` switch off and on, and that a typed price is answered
+// with where it rests. (The walk, e2e/ex-mock.mjs, presses the real thing.)
+import { act } from "react";
+import { type Root, createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { Dummy } from "./hooks-dummy";
+import { first } from "./lib/history";
+
+// THE DEVICE'S ZONE here is one where neither the hour nor the day is UTC's (+14 h): a time shown or read as UTC's is seen.
+vi.hoisted(() => void (process.env.TZ = "Pacific/Kiritimati"));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+type Happy = { happyDOM: { setURL(url: string): void } };
+
+let root: Root | null = null;
+async function page(query: string) {
+    (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&" + query);
+    vi.resetModules();
+    const { App } = await import("./app");
+    document.body.innerHTML = '<div id="root"></div>';
+    root = createRoot(document.getElementById("root")!);
+    await act(async () => root!.render(<App />));
+    return document;
+}
+afterEach(async () => {
+    await act(async () => root?.unmount());
+    (globalThis as { exMock?: { stop(): void } }).exMock?.stop();
+    root = null;
+});
+const texts = (doc: Document, selector: string) => [...doc.querySelectorAll(selector)].map((e) => e.textContent?.replace(/\d+$/, "").trim());
+/** The numbers a person reads in a time, whatever the device's words between them. */
+const numbers = (text: string | null | undefined) => ((text ?? "").match(/\d+/g) ?? []).map(Number).sort((a, b) => a - b);
+const type = async (input: HTMLInputElement, text: string) => {
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+        set.call(input, text);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+};
+
+describe("the page", () => {
+    it("stage 1: spot, the pool and its shares; nothing of margin, lending or stops", async () => {
+        const doc = await page("");
+        expect(doc.querySelector("#pair")?.textContent).toBe("BTC/USD");
+        expect(texts(doc, "#mode button")).toEqual(["Price", "Depth", "Pool"]);
+        expect(texts(doc, ".types button")).toEqual(["Limit", "Market"]);
+        expect(texts(doc, "#kind option")).toEqual(["Standard", "Post only"]);
+        expect(texts(doc, "#atabs button")).toEqual(["Open orders", "Balances", "History", "Pool"]);
+        expect(doc.querySelector("#modes")).toBeNull();
+        expect(doc.querySelector("#marginbox")).toBeNull();
+        expect((doc.querySelector("#expires") as HTMLSelectElement).value).toBe("none");
+        expect((doc.querySelector("#expires") as HTMLSelectElement).selectedOptions[0]?.textContent).toBe("Until cancelled");
+        expect(doc.querySelectorAll("#acct tr[data-mark]").length).toBe(4);
+        expect(doc.querySelector("#go")?.textContent).toBe("Buy BTC");
+    });
+    it("the one switch on: margin, lending, stops and the rate are there", async () => {
+        const doc = await page("stage2=on");
+        expect(texts(doc, "#mode button")).toEqual(["Price", "Depth", "Rate", "Pool"]);
+        expect(texts(doc, ".types button")).toEqual(["Limit", "Market", "Stop"]);
+        expect(texts(doc, "#kind option")).toEqual(["Standard", "Post only", "Lend"]);
+        expect(texts(doc, "#atabs button")).toEqual(["Open orders", "Balances", "Lending", "History", "Pool"]);
+        expect(texts(doc, "#modes button")).toEqual(["Spot", "Margin"]);
+        expect(doc.querySelectorAll("#acct tr[data-stop]").length).toBe(1);
+    });
+    it("any price typed is made a number as it is typed and answered with where it rests", async () => {
+        const doc = await page("");
+        const price = doc.querySelector("#price") as HTMLInputElement;
+        await type(price, "63,900.12349x");
+        expect(price.value).toBe("63900.1234");
+        expect(doc.querySelector("#rests")?.textContent).toBe("63,828.125");
+        await type(doc.querySelector("#amount") as HTMLInputElement, "0.001");
+        expect(doc.querySelector("#msg")?.textContent).toBe("Minimum 0.001224 BTC at this price");
+        await type(doc.querySelector("#amount") as HTMLInputElement, "0.01");
+        expect(doc.querySelector("#msg")?.textContent).toBe("");
+        expect(doc.querySelector("#est")?.textContent).toBe("638.2813 USD");
+    });
+    it("a market order is held by the exchange's least alone, and the form says that figure: what a limit order's minimum would refuse is sold; under the least, the minimum of the token paid with is said and nothing is sent", async () => {
+        const doc = await page("");
+        const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
+        const until = async (done: () => boolean) => {
+            for (let i = 0; i < 300 && !done(); i++) await act(async () => new Promise((r) => setTimeout(r, 10)));
+        };
+        const press = (selector: string) => act(async () => (doc.querySelector(selector) as HTMLButtonElement).click());
+        const said = (selector: string) => doc.querySelector(selector)?.textContent ?? "";
+        const amount = doc.querySelector("#amount") as HTMLInputElement, btc = async () => (await first(mock.balances([3])))[0].spot; // prettier-ignore
+        // 0.0005 BTC: A LIMIT ORDER of it is under the minimum of its price (one grid position, some 0.0015 BTC), and the form says that minimum.
+        await press(".sides .s");
+        await type(amount, "0.0005");
+        await until(() => said("#msg") !== "");
+        expect(said("#msg")).toMatch(/^Minimum 0\.001\d+ BTC at this price$/);
+        // AT THE MARKET the exchange takes it (it hands over more than 0.0001 BTC): the form says nothing against it, and it is sold.
+        await press(".types button:nth-child(2)");
+        await until(() => /\d/.test(said("#est")));
+        expect(said("#msg")).toBe("");
+        const before = await btc();
+        await press("#go");
+        await until(() => said("#toast").startsWith("Sold") || said("#msg") !== "");
+        expect([said("#msg"), said("#toast")]).toEqual(["", "Sold 0.0005 BTC"]);
+        const paid = before - (await btc()); // (the amount and its fee)
+        expect([paid > 50_000n, paid < 50_100n]).toEqual([true, true]);
+        // 0.00005 BTC and its fee are under the least, 10,000 of BTC's smallest units: the figure is said while it is typed, and a press sends nothing.
+        await type(amount, "0.00005");
+        await until(() => said("#msg") !== "");
+        expect(said("#msg")).toBe("Minimum 0.0001 BTC");
+        const held = await btc();
+        await press("#go");
+        await until(() => !(doc.querySelector("#go") as HTMLButtonElement).disabled);
+        expect([said("#msg"), said("#toast").startsWith("Sold 0.00005"), await btc()]).toEqual(["Minimum 0.0001 BTC", false, held]);
+        // A PURCHASE PAYS IN USD: its least is one dollar (10,000 of USD's smallest units), said in USD.
+        await press(".sides .b");
+        await type(amount, "0.00001");
+        await until(() => said("#msg") !== "");
+        expect(said("#msg")).toBe("Minimum 1 USD");
+        await type(amount, "0.00002");
+        await until(() => /\d/.test(said("#est")));
+        expect([said("#msg"), /^≈ 1\.\d+ USD$/.test(said("#est"))]).toEqual(["", true]);
+    });
+    it("an order with a time says the app cancels it then, in the contract's words; the person withdraws that on the open order and the row asks", async () => {
+        const doc = await page("");
+        const when = (id: string) => doc.querySelector(`#acct [data-expires="${id}"]`) as HTMLButtonElement;
+        // (the dummy's order 9102 has a time and the person's permission; 9101 has no time)
+        // Its time is 21 Dec 2026 15:30 UTC: on this device, the 22nd at 5:30. The row says the device's.
+        expect(when("9102").textContent).toMatch(/^cancels at \D*\d.*while this app is open on one of your devices$/);
+        expect(numbers(when("9102").textContent)).toEqual([5, 22, 30]);
+        expect(numbers(when("9102").getAttribute("title"))).toEqual([5, 22, 30, 2026]);
+        expect(when("9101").textContent).toBe("Until cancelled");
+        await act(async () => when("9102").click());
+        const then = doc.querySelector("#e-then") as HTMLSelectElement;
+        expect([then.value, doc.querySelector("#e-while")?.textContent]).toEqual(["cancel", "while this app is open on one of your devices"]);
+        await act(async () => {
+            then.value = "ask";
+            then.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        expect(doc.querySelector("#e-while")).toBeNull();
+        await act(async () => (doc.querySelector("#dlg form") as HTMLFormElement).requestSubmit());
+        await act(async () => new Promise((r) => setTimeout(r, 0)));
+        expect(when("9102").textContent).toMatch(/^asks at \D*\d/);
+        expect(numbers(when("9102").textContent)).toEqual([5, 22, 30]);
+        // and given again, by the same sheet
+        await act(async () => when("9102").click());
+        expect((doc.querySelector("#e-then") as HTMLSelectElement).value).toBe("ask");
+    });
+    it("an order seen past its time is handed to the plugin in the page's own call, once, and on no timer", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        try {
+            // (the dummy's order 9107 is cancelled 2 s from now; 9101 asks 3 s from now)
+            const doc = await page("show=expiring");
+            const { hooks } = await import("#hooks");
+            const tick = vi.spyOn(hooks, "tick");
+            const when = (id: string) => doc.querySelector(`#acct [data-expires="${id}"]`);
+            // The page's one wake-up, at the earliest time: the order with the permission goes.
+            await act(async () => void (await vi.advanceTimersByTimeAsync(2_300)));
+            expect([tick.mock.calls.length, when("9107"), when("9101")?.textContent?.slice(0, 7)]).toEqual([1, null, "asks at"]);
+            // The next one: the other order is past its time, and the row asks. Seeing it due, the page calls once more.
+            await act(async () => void (await vi.advanceTimersByTimeAsync(1_300)));
+            expect(when("9101")?.textContent).toBe("Expired: cancel?");
+            expect(tick.mock.calls.length).toBe(3);
+            // Once for what it saw: not again when the orders change otherwise, and never by itself.
+            await act(async () => {
+                const cancelled = hooks.cancel(9110n);
+                await vi.advanceTimersByTimeAsync(1_000);
+                await cancelled;
+            });
+            expect([when("9110"), when("9101")?.textContent, tick.mock.calls.length]).toEqual([null, "Expired: cancel?", 3]);
+            await act(async () => void (await vi.advanceTimersByTimeAsync(600_000)));
+            expect(tick.mock.calls.length).toBe(3);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+    /** Cancel all, as the tests below press and read it. (The dummy does a thing a moment later: `pass` lets the moment go by.) */
+    const cancelAll = (doc: Document) => {
+        const pass = (make: () => unknown) =>
+            act(async () => {
+                make();
+                await vi.advanceTimersByTimeAsync(1_000);
+            });
+        const button = () => doc.querySelector("#cancelall") as HTMLButtonElement | null;
+        return {
+            pass,
+            button,
+            press: () => pass(() => button()!.click()),
+            rows: () => doc.querySelectorAll("#acct tr[data-mark]").length,
+            note: () => doc.querySelector("#cancelmore")?.textContent ?? null,
+            toast: () => doc.querySelector("#toast")?.textContent ?? null,
+        };
+    };
+    const MORE = "More orders are still open. Press Cancel all again.";
+    it("Cancel all with more orders than one press cancels says that more are still open and offers the same press again, of that market only", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        try {
+            const doc = await page("");
+            const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
+            const { parsePrice } = await import("./lib/price");
+            const { pass, press, button, rows, note, toast } = cancelAll(doc);
+            const market = async (id: number) => {
+                await act(async () => (doc.querySelector("#pick") as HTMLButtonElement).click());
+                await act(async () => (doc.querySelector(`button.row[data-mk="${id}"]`) as HTMLButtonElement).click());
+            };
+            // (the dummy's person has three orders of BTC/USD and one of another market) Thirty more of BTC/USD: 33 there.
+            for (let i = 0; i < 30; i++) await pass(() => mock.place_limit({ market: 1, mode: "SPOT", side: "BUY", amount: 1_000_000n, limit: parsePrice("60000", 8, 4, "BUY")!, kind: "STANDARD", expires: null, auto: false }));
+            expect([rows(), note()]).toEqual([34, null]);
+            // 32 go. ONE of the market's is left: the page says so, and the press is there for it.
+            await press();
+            expect([rows(), note(), toast(), button()?.textContent]).toEqual([2, MORE, "Orders cancelled, more are still open", "Cancel all BTC/USD"]);
+            // It is said of that market, and of no other.
+            await market(2);
+            expect([doc.querySelector("#pair")?.textContent === "BTC/USD", rows(), note()]).toEqual([false, 2, null]);
+            await market(1);
+            expect(note()).toBe(MORE);
+            // The same press again: none is left there, and nothing more is said.
+            await press();
+            expect([rows(), note(), toast(), button()]).toEqual([1, null, "Orders cancelled", null]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+    it("what Cancel all said stands while those orders are open and no longer: it goes with the next answer, and with the orders, and an order placed after does not bring it back", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        try {
+            const doc = await page("");
+            const { hooks } = await import("#hooks");
+            const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
+            const { parsePrice } = await import("./lib/price");
+            const { pass, press, rows, note, toast } = cancelAll(doc);
+            // THE ANSWER COMES BEFORE THE ORDERS MOVE (the plugin's receipt is before the service's event): played here by
+            // answers the dummy's orders do not follow.
+            const answer = vi.spyOn(hooks, "cancel_all");
+            answer.mockResolvedValueOnce({ state: "APPLIED", id: "a", refused: null, more: true });
+            await press();
+            expect([rows(), note(), toast()]).toEqual([4, MORE, "Orders cancelled, more are still open"]);
+            // The next answer says none is left: the note goes at once, before the list has moved.
+            answer.mockResolvedValueOnce({ state: "APPLIED", id: "b", refused: null, more: false });
+            await press();
+            expect([rows(), note(), toast()]).toEqual([4, null, "Orders cancelled"]);
+            // An answer that says nothing of it (the plugin could not read) says nothing.
+            answer.mockResolvedValueOnce({ state: "APPLIED", id: "c", refused: null });
+            await press();
+            expect([rows(), note(), toast()]).toEqual([4, null, "Orders cancelled"]);
+            // Said again; then the orders it was said of go one by one: with the last of them the note goes.
+            answer.mockResolvedValueOnce({ state: "APPLIED", id: "d", refused: null, more: true });
+            await press();
+            expect(note()).toBe(MORE);
+            for (const id of [9101n, 9102n]) await pass(() => mock.cancel(id));
+            expect([rows(), note()]).toEqual([2, MORE]);
+            await pass(() => mock.cancel(9107n));
+            expect([rows(), note()]).toEqual([1, null]);
+            // An order placed after is not one of those.
+            await pass(() => mock.place_limit({ market: 1, mode: "SPOT", side: "BUY", amount: 1_000_000n, limit: parsePrice("60000", 8, 4, "BUY")!, kind: "STANDARD", expires: null, auto: false }));
+            expect([rows(), note()]).toEqual([2, null]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+    it("the history says what the person paid: one line a trade, at the average of the match, never the tape's price; a payout is a line with no price", async () => {
+        const doc = await page("");
+        const { hooks } = await import("#hooks");
+        const { first, rowsOf } = await import("./lib/history");
+        const { prices } = await import("./view");
+        const { gridRatio } = await import("./lib/price");
+        // A buy order a little under the best offer: part of it trades, and the rest of it rests at its own price.
+        const market = (await first(hooks.market(1)))!;
+        const offer = gridRatio(market.best_ask!), limit = { quote: offer.quote * 9999n, base: offer.base * 10000n }; // prettier-ignore
+        await act(async () => void (await hooks.place_limit({ market: 1, mode: "SPOT", side: "BUY", amount: 30_000_000n, limit, kind: "STANDARD", expires: null, auto: false })));
+        const [line] = rowsOf(await first(hooks.history(null, null, null, 1, null)));
+        // ONE line of it: the trade, which names the order it left resting.
+        expect([line.what, line.order !== null, line.avg]).toEqual(["FILL", true, { quote: line.quote, base: line.base }]);
+        // (another trade after it: the market's last price is no longer that trade's own)
+        await act(async () => void (await hooks.take(1, "SELL", 20_000_000n, { quote: 1n, base: 1_000_000n }, 0n)));
+        // Proceeds of an order of hers, collected: a line of what was paid.
+        await act(async () => void (await hooks.claim(9102n)));
+        const [payout] = rowsOf(await first(hooks.history(null, ["PAYOUT"], null, 1, null)));
+        await act(async () => [...doc.querySelectorAll("#atabs button")].find((b) => b.textContent?.startsWith("History"))!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+        const row = doc.querySelector(`#hlines tr[data-seq="${line.seq}"]`)!;
+        const cell = row.querySelector("[data-price]")!;
+        const px = prices(market), after = (await first(hooks.market(1)))!; // prettier-ignore
+        // Her price: the average, by the one text function. (The tape's last price is another figure.)
+        const [average, reached] = [px.text(px.ratio(line.avg!)), px.text(px.ratio(after.last!))];
+        expect(average).not.toBe(reached);
+        expect(cell.textContent).toBe(average);
+        expect(row.textContent).toContain("Bought");
+        expect(row.querySelectorAll("td")[3].textContent).toBe(`${px.base(line.base!)} BTC`);
+        // The payout: what it is, what was paid, and no price of the person's.
+        const paid = doc.querySelector(`#hlines tr[data-seq="${payout.seq}"]`)!;
+        // (It names its order by the number the order's own row above has.)
+        expect([paid.getAttribute("data-what"), paid.querySelectorAll("td")[1].textContent, paid.querySelectorAll("td")[3].textContent, paid.querySelector("[data-price]")!.textContent]).toEqual(["PAYOUT", "Order paid out #9102", `${px.base(payout.base!)} BTC`, "—"]);
+        expect(doc.querySelector('#hresting tr[data-resting="9102"] td')!.textContent).toContain("#9102");
+        // The lines are newest first.
+        const shown = [...doc.querySelectorAll("#hlines tbody tr")].map((r) => BigInt(r.getAttribute("data-seq")!));
+        expect(shown.slice(0, 3).every((seq, i) => i === 0 || seq < shown[i - 1])).toBe(true);
+        expect(shown[0]).toBe(payout.seq);
+    });
+    it("a pool entered or left is a line of the history: what was pooled, of each token, and no price", async () => {
+        const doc = await page("atab=history");
+        const { hooks } = await import("#hooks");
+        const { first, rowsOf } = await import("./lib/history");
+        const { prices } = await import("./view");
+        const px = prices((await first(hooks.market(1)))!);
+        // An entry with one token (half of it is converted first), then an exit with some of the shares.
+        await act(async () => void (await hooks.enter_pool(1, 10_000_000n, 0n, 0n)));
+        await act(async () => void (await hooks.exit_pool(1, 100_000_000n, 0n, 0n)));
+        const [left] = rowsOf(await first(hooks.history(null, ["EXIT"], null, 1, null)));
+        const [entered] = rowsOf(await first(hooks.history(null, ["ENTER"], null, 1, null)));
+        expect([entered.base! > 0n && entered.base! < 10_000_000n, entered.quote! > 0n, left.base! > 0n, left.quote! > 0n]).toEqual([true, true, true, true]);
+        for (const [line, word] of [[entered, "Enter pool"], [left, "Exit pool"]] as const) {
+            const cells = doc.querySelector(`#hlines tr[data-seq="${line.seq}"]`)!.querySelectorAll("td");
+            expect([cells[1].textContent, cells[3].textContent, cells[4].textContent, cells[5].textContent]).toEqual([word, `${px.base(line.base!)} BTC + ${px.quote(line.quote!)} USD`, "—", "—"]);
+        }
+    });
+    it("the history's first group is the person's resting orders: of each what still rests and what is ready to collect, and nothing else", async () => {
+        const doc = await page("atab=history");
+        const { hooks } = await import("#hooks");
+        const { first } = await import("./lib/history");
+        const { prices, tokenLabel } = await import("./view");
+        const { amount } = await import("./lib/num");
+        const { baseFloor } = await import("./lib/price");
+        const markets = await first(hooks.markets(100, null));
+        const said = async () => {
+            const mine = await first(hooks.orders(null));
+            // (Newest first, as the Open orders tab lists them; an order in another market in that market's own figures.)
+            return mine.slice().reverse().map((o) => {
+                const m = markets.find((x) => x.id === o.market)!, px = prices(m), sell = o.side === "SELL", gets = sell ? m.quote : m.base; // prettier-ignore
+                const left = `${px.base(sell ? o.remaining : baseFloor(o.remaining, o.price))} ${tokenLabel(m.base, markets)}`;
+                return [String(o.id), left, o.claimable > 0n ? `${amount(o.claimable, gets.precision, 6)} ${tokenLabel(gets, markets)}` : "—"];
+            });
+        };
+        const cells = () => [...doc.querySelectorAll("#hresting tbody tr")].map((r) => [r.getAttribute("data-resting"), ...[...r.querySelectorAll("td")].slice(3).map((c) => c.textContent)]);
+        const before = await said();
+        // (The dummy's person: four orders rest; proceeds wait in 9102 and in no other.)
+        expect([before.length, before.filter((r) => r[2] !== "—").map((r) => r[0])]).toEqual([4, ["9102"]]);
+        expect(cells()).toEqual(before);
+        // Two figures an order and no more: no size, nothing of "filled".
+        expect(texts(doc, "#hresting thead th")).toEqual(["Open order", "Side", "Price", "Amount left", "To collect"]);
+        // The group is above the lines.
+        expect(doc.querySelector("#hresting")!.compareDocumentPosition(doc.querySelector("#hlines")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        // Collected: as much rests, nothing is to collect; what was paid is the order's line below.
+        await act(async () => void (await hooks.claim(9102n)));
+        const after = await said();
+        expect(after).toEqual(before.map((r) => (r[0] === "9102" ? [r[0], r[1], "—"] : r)));
+        expect(cells()).toEqual(after);
+        expect(doc.querySelector("#hlines tbody tr [data-order]")?.textContent).toBe("#9102");
+        // An order that is cancelled leaves the group.
+        await act(async () => void (await hooks.cancel(9102n)));
+        expect(cells().map((r) => r[0])).toEqual(before.map((r) => r[0]).filter((id) => id !== "9102"));
+    });
+    it("cancel all that pays proceeds is one line, Cancelled orders paid out; while the exchange has not said the person's last action the history is marked Not live, and Refresh reads it", async () => {
+        let doc = await page("atab=history");
+        let { hooks } = await import("#hooks");
+        const { first, rowsOf } = await import("./lib/history");
+        const { gridRatio } = await import("./lib/price");
+        const { prices } = await import("./view");
+        // (A sell order of hers at the best offer is bought into, with funds paid in for it: her orders in the market
+        // then have proceeds of both tokens waiting, the BTC of her buy order 9102 and the USD of this one.)
+        const market = (await first(hooks.market(1)))!, px = prices(market); // prettier-ignore
+        const best = (await first(hooks.book(1))).filter((l) => l.side === "SELL")[0].price;
+        await act(async () => void (await hooks.deposit(2, 820_000_000n, "SPOT", null, false)));
+        await act(async () => void (await hooks.place_limit({ market: 1, mode: "SPOT", side: "SELL", amount: 1_000_000n, limit: gridRatio(best), kind: "STANDARD", expires: null, auto: false })));
+        await act(async () => void (await hooks.take(1, "BUY", 100_000_000n, { quote: 1_000_000_000n, base: 1n }, 0n)));
+        expect((await first(hooks.orders(1))).filter((o) => o.claimable > 0n).map((o) => o.side).sort()).toEqual(["BUY", "SELL"]);
+        await act(async () => void (await hooks.cancel_all(1)));
+        const [line] = rowsOf(await first(hooks.history(null, null, null, 1, null)));
+        expect([line.what, line.order, line.base! > 0n, line.quote! > 0n]).toEqual(["PAYOUT", null, true, true]);
+        // ONE line, in its own words, with what was paid of each token; it names no order.
+        const told = doc.querySelector(`#hlines tr[data-seq="${line.seq}"]`)!;
+        expect([told.querySelectorAll("td")[1].textContent, told.querySelectorAll("td")[3].textContent, told.querySelector("[data-order]")]).toEqual(["Cancelled orders paid out", `${px.base(line.base!)} BTC + ${px.quote(line.quote!)} USD`, null]);
+        expect(doc.querySelector("#notlive")).toBeNull();
+        await act(async () => root?.unmount());
+
+        doc = await page("atab=history&index=behind");
+        ({ hooks } = await import("#hooks"));
+        const before = [...doc.querySelectorAll("#hlines tbody tr")].map((r) => r.getAttribute("data-seq"));
+        expect([doc.querySelector("#notlive"), before.length > 0]).toEqual([null, true]);
+        await act(async () => void (await hooks.take(1, "BUY", 100_000n, { quote: 1_000_000_000n, base: 1n }, 0n)));
+        // Her trade is done and its line is not here yet: the list says it is not live, and claims no more.
+        expect(doc.querySelector("#acct #notlive .badge.off")?.textContent).toBe("Not live");
+        expect([...doc.querySelectorAll("#hlines tbody tr")].map((r) => r.getAttribute("data-seq"))).toEqual(before);
+        expect(doc.querySelector("#unread")).toBeNull();
+        await act(async () => (doc.querySelector("#acct #reread") as HTMLButtonElement).click());
+        const after = [...doc.querySelectorAll("#hlines tbody tr")];
+        expect([doc.querySelector("#notlive"), after.length, after[0].getAttribute("data-what"), after.slice(1).map((r) => r.getAttribute("data-seq"))]).toEqual([null, before.length + 1, "FILL", before]);
+    });
+    it("a read of the person's lines that did not come leaves what was held, marked Not live; why is behind Details; Refresh reads it", async () => {
+        const doc = await page("atab=history&index=failed");
+        const { hooks } = await import("#hooks");
+        const { UNREAD_WORDS } = await import("./hooks-dummy");
+        const lines = () => [...doc.querySelectorAll("#hlines tbody tr")].map((r) => r.getAttribute("data-seq"));
+        const before = lines();
+        expect([doc.querySelector("#notlive"), before.length > 0, doc.querySelector("#detailtext")?.textContent?.includes("history could not be read")]).toEqual([null, true, false]);
+        await act(async () => void (await hooks.take(1, "BUY", 100_000n, { quote: 1_000_000_000n, base: 1n }, 0n)));
+        // What was held is shown still, and not as if it were all: "Not live", never "Not available", never "none".
+        expect([doc.querySelector("#acct #notlive .badge.off")?.textContent, doc.querySelector("#unread"), lines()]).toEqual(["Not live", null, before]);
+        // The words of whoever failed it are behind Details, and nowhere on the panel.
+        expect(doc.querySelector("#detailtext")?.textContent).toContain(`history could not be read: ${UNREAD_WORDS}`);
+        expect(doc.querySelector("#acct")?.textContent).not.toContain(UNREAD_WORDS);
+        await act(async () => (doc.querySelector("#acct #reread") as HTMLButtonElement).click());
+        expect([doc.querySelector("#notlive"), lines().length, doc.querySelector("#detailtext")?.textContent?.includes("history could not be read")]).toEqual([null, before.length + 1, false]);
+    });
+    it("placing with a time, or a stop, says in the form what the app will do then; a stop's row says it in the contract's words", async () => {
+        const doc = await page("stage2=on");
+        expect(doc.querySelector("#exp-does")).toBeNull();
+        const expires = doc.querySelector("#expires") as HTMLSelectElement;
+        await act(async () => {
+            expires.value = "3600";
+            expires.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        // (an hour from the dummy's start, 17 Dec 2026 14:30 UTC: on this device the 18th, 5:30)
+        expect(doc.querySelector("#exp-does")?.textContent).toMatch(/^cancels at \D*\d.* while this app is open on one of your devices$/);
+        expect(numbers(doc.querySelector("#exp-does")?.textContent)).toEqual([5, 18, 30, 2026]);
+        // (the dummy's stop s311: a sell stop of this device, armed)
+        expect(doc.querySelector('#acct [data-does="s311"]')?.textContent).toBe("sells when the price reaches 61,000.00while this app is open on this device");
+        await act(async () => (doc.querySelectorAll(".types button")[2] as HTMLButtonElement).click());
+        await type(doc.querySelector("#price") as HTMLInputElement, "61000");
+        // (the form opens on Buy)
+        expect(doc.querySelector("#stop-does")?.textContent).toBe("buys when the price reaches 61,000.00 while this app is open on this device");
+    });
+    it("a time is typed as the device has it and the order carries that time; no zone is named anywhere on the page but behind Details", async () => {
+        const doc = await page("");
+        const mock = (globalThis as unknown as { exMock: { place_limit(o: { expires: number | null }): Promise<unknown> } }).exMock;
+        const placed: (number | null)[] = [];
+        const place = mock.place_limit.bind(mock);
+        mock.place_limit = (o) => (placed.push(o.expires), place(o));
+        const expires = doc.querySelector("#expires") as HTMLSelectElement;
+        await act(async () => {
+            expires.value = "custom";
+            expires.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        const at = doc.querySelector("#expat") as HTMLInputElement;
+        // (a day from the dummy's start, 17 Dec 2026 14:30 UTC: on this device the 19th, 04:30)
+        expect(at.value).toBe("2026-12-19 04:30");
+        // Digits only are typed: the marks are put in. 25 Dec 08:00 on this device is 24 Dec 18:00 UTC.
+        await type(at, "202612250800");
+        expect(at.value).toBe("2026-12-25 08:00");
+        expect(numbers(doc.querySelector("#exp-does")?.textContent)).toEqual([0, 8, 25, 2026]);
+        await type(doc.querySelector("#price") as HTMLInputElement, "60000");
+        await type(doc.querySelector("#amount") as HTMLInputElement, "0.01");
+        const go = doc.querySelector("#go") as HTMLButtonElement;
+        await act(async () => go.click());
+        for (let i = 0; i < 200 && go.disabled; i++) await act(async () => new Promise((r) => setTimeout(r, 10)));
+        expect(placed).toEqual([Date.UTC(2026, 11, 24, 18, 0) / 1000]);
+        // The order's sheet has the same time in its field, as the device has it.
+        const row = [...doc.querySelectorAll("#acct [data-expires]")].find((b) => numbers(b.textContent).join() === "0,8,25") as HTMLButtonElement;
+        await act(async () => row.click());
+        expect((doc.querySelector("#e-expat") as HTMLInputElement).value).toBe("2026-12-25 08:00");
+        // NO ZONE IS NAMED: not in a word, not in a hint, anywhere but behind Details.
+        const said = [...doc.querySelectorAll("body *")].filter((e) => !e.closest("#details")).flatMap((e) => [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent ?? "").concat(e.getAttribute("title") ?? "", e.getAttribute("placeholder") ?? "", e.getAttribute("aria-label") ?? ""));
+        expect(said.filter((text) => /UTC|GMT/.test(text))).toEqual([]);
+        expect(doc.querySelector("#today")?.getAttribute("title")).toMatch(/^Since \D*\d/);
+        // (the service's day began 17 Dec 2026 00:00 UTC: on this device, the 17th at 2 in the afternoon)
+        expect(numbers(doc.querySelector("#today")?.getAttribute("title"))).toEqual([0, 2, 17]);
+    });
+    it("a press of Buy never does nothing: pressed before the plugin has read what is typed, the order typed is the one that leaves, or the form says why not", async () => {
+        const doc = await page("");
+        const { parsePrice } = await import("./lib/price");
+        const { first } = await import("./lib/history");
+        const { hooks } = await import("#hooks");
+        const { base: b, quote: q } = (await first(hooks.market(1)))!;
+        type Live<T> = (handler: (value: T) => void) => () => void;
+        type Sent = { market: number; side: string; amount: bigint; limit: { quote: bigint; base: bigint }; kind: string };
+        type Mock = { parse_price(...a: unknown[]): Live<unknown>; quote(...a: unknown[]): Live<unknown>; place_limit(o: Sent): Promise<unknown>; take(...a: unknown[]): Promise<unknown> };
+        const mock = (globalThis as unknown as { exMock: Mock }).exMock;
+        // THE PLUGIN ANSWERS A MOMENT AFTER IT IS ASKED, as a real one does: its reading of what is typed is not there at once.
+        const late = (ask: (...a: unknown[]) => Live<unknown>) => (...a: unknown[]): Live<unknown> => (handler) => {
+            let stop: (() => void) | null = null;
+            const timer = setTimeout(() => (stop = ask(...a)(handler)), 40);
+            return () => { clearTimeout(timer); stop?.(); }; // prettier-ignore
+        }; // prettier-ignore
+        mock.parse_price = late(mock.parse_price.bind(mock));
+        mock.quote = late(mock.quote.bind(mock));
+        const placed: Sent[] = [], taken: unknown[][] = []; // prettier-ignore
+        const place = mock.place_limit.bind(mock), take = mock.take.bind(mock); // prettier-ignore
+        mock.place_limit = (o) => (placed.push(o), place(o));
+        mock.take = (...a) => (taken.push(a), take(...a));
+        const go = doc.querySelector("#go") as HTMLButtonElement, msg = () => doc.querySelector("#msg")?.textContent; // prettier-ignore
+        // (Until the press is over: the button is not to be pressed while it is under way.)
+        const settle = async () => {
+            for (let i = 0; i < 200 && go.disabled; i++) await act(async () => new Promise((r) => setTimeout(r, 10)));
+        };
+        const rows = () => doc.querySelectorAll("#acct tr[data-mark]").length;
+        const before = rows();
+
+        // Typed and pressed in one go: the form has no "Rests at" yet.
+        await type(doc.querySelector("#price") as HTMLInputElement, "60000.5");
+        await type(doc.querySelector("#amount") as HTMLInputElement, "0.01");
+        expect(doc.querySelector("#rests")).toBeNull();
+        await act(async () => go.click());
+        expect([placed.length, go.disabled]).toEqual([0, true]);
+        await settle();
+        expect(msg()).toBe("");
+        expect(placed.map((o) => [o.market, o.side, o.amount, o.kind])).toEqual([[1, "BUY", 10n ** BigInt(b.precision - 2), "STANDARD"]]);
+        expect(placed[0].limit).toEqual(parsePrice("60000.5", b.precision, q.precision, "BUY"));
+        expect([rows() - before, go.disabled]).toEqual([1, false]);
+
+        // What the plugin answers to the order is looked at, though it came after the press: more than she has is said, and nothing leaves.
+        await type(doc.querySelector("#price") as HTMLInputElement, "60000.5");
+        await type(doc.querySelector("#amount") as HTMLInputElement, "900000");
+        await act(async () => go.click());
+        await settle();
+        expect([msg(), placed.length]).toEqual(["Not enough USD", 1]);
+
+        // A price that is none, the plugin says: the form says so. Nothing leaves.
+        await type(doc.querySelector("#price") as HTMLInputElement, "0");
+        await type(doc.querySelector("#amount") as HTMLInputElement, "0.01");
+        await act(async () => go.click());
+        await settle();
+        expect([msg(), placed.length]).toEqual(["Enter a price", 1]);
+
+        // A market order the same: pressed at once, it is sent at the worst price shown.
+        await act(async () => (doc.querySelectorAll(".types button")[1] as HTMLButtonElement).click());
+        await type(doc.querySelector("#amount") as HTMLInputElement, "0.01");
+        const worst = (doc.querySelector("#worst") as HTMLInputElement).value;
+        await act(async () => go.click());
+        await settle();
+        expect(msg()).toBe("");
+        expect(taken.map((a) => [a[0], a[1], a[2], a[3], a[4]])).toEqual([[1, "BUY", 10n ** BigInt(b.precision - 2), parsePrice(worst, b.precision, q.precision, "BUY"), 0n]]);
+    });
+    it("in a sheet, Show asks the wallet and what it answers is said in the sheet (the word at the foot of the page is under it); allowed, the figure is there to press", async () => {
+        const doc = await page("show=nowallet");
+        const mock = (globalThis as unknown as { exMock: { request_read(): Promise<unknown> } }).exMock;
+        const allowed = mock.request_read.bind(mock);
+        let asked = 0;
+        mock.request_read = () => (asked++, Promise.resolve({ state: "REFUSED", id: null, refused: "the wallet is closed" }));
+        await act(async () => (doc.querySelector('#atabs [data-atab="balances"]') as HTMLButtonElement).click());
+        await act(async () => (doc.querySelector('#acct tr[data-token="2"] [data-fund="deposit"]') as HTMLButtonElement).click());
+        await type(doc.querySelector("#d-amt") as HTMLInputElement, "12.5");
+        expect(doc.querySelector("#d-max")).toBeNull();
+        await act(async () => (doc.querySelector("#d-read") as HTMLButtonElement).click());
+        await act(async () => new Promise((r) => setTimeout(r, 0)));
+        expect([asked, doc.querySelector("#dlg #dmsg")?.textContent, doc.querySelectorAll("#dlg #dmsg button, #dlg #dmsg a").length]).toEqual([1, "The wallet is closed", 0]);
+        // Allowed: the sheet stands as it was, with what is in the wallet where "Show" was.
+        mock.request_read = allowed;
+        await act(async () => (doc.querySelector("#d-read") as HTMLButtonElement).click());
+        await act(async () => new Promise((r) => setTimeout(r, 0)));
+        expect([doc.querySelector("#d-read"), doc.querySelector("#dlg #dmsg")?.textContent, (doc.querySelector("#d-amt") as HTMLInputElement).value]).toEqual([null, "", "12.5"]);
+        expect(doc.querySelector("#d-max")?.textContent).toMatch(/USD$/);
+    });
+    it("a history that could not be read is marked Not available with the one way to ask again, and why is behind Details; an answer with no rows says none", async () => {
+        const { UNREAD_WORDS } = await import("./hooks-dummy");
+        let doc = await page("show=unread&atab=history");
+        const mock = (globalThis as unknown as { exMock: { refresh(): void } }).exMock;
+        expect(doc.querySelector("#acct #unread .badge.off")?.textContent).toBe("Not available");
+        expect(doc.querySelector("#acct")?.textContent).not.toContain("No history");
+        // (What the node said is plumbing: behind Details, and not on the panel.)
+        expect(doc.querySelector("#acct")?.textContent).not.toContain(UNREAD_WORDS);
+        expect(doc.querySelector("#detailtext")?.textContent).toContain(`history could not be read: ${UNREAD_WORDS}`);
+        const refresh = vi.spyOn(mock, "refresh");
+        await act(async () => (doc.querySelector("#acct #reread") as HTMLButtonElement).click());
+        expect(refresh).toHaveBeenCalledTimes(1);
+        await act(async () => root?.unmount());
+        // An answer that came, with no rows: none. Nothing of "not available", on the panel or behind Details.
+        doc = await page("show=empty&atab=history");
+        expect(doc.querySelector("#acct .empty")?.textContent).toBe("No history yet");
+        expect(doc.querySelector("#unread")).toBeNull();
+        expect(doc.querySelector("#detailtext")?.textContent).not.toContain("history could not be read");
+        await act(async () => root?.unmount());
+        // WAITING IS NOT "NONE": while the first answer is still out the panel says nothing. No words, no mark, no press.
+        doc = await page("show=waiting&atab=history");
+        expect(doc.querySelector("#atabs [data-atab=history]")?.getAttribute("aria-pressed")).toBe("true");
+        expect([doc.querySelector("#acct .empty")?.textContent, doc.querySelector("#acct")?.textContent]).toEqual(["", ""]);
+        expect([doc.querySelector("#unread"), doc.querySelector("#notlive"), doc.querySelector("#reread"), doc.querySelector("#hlines"), doc.querySelector("#hresting")]).toEqual([null, null, null, null, null]);
+    });
+    it("a network with no market yet says so, with the one thing to do: a new market signed in, Sign in otherwise", async () => {
+        let doc = await page("markets=none");
+        expect(doc.querySelector("#nomarkets .empty")?.textContent).toBe("No marketsNew market");
+        await act(async () => (doc.querySelector("#firstmarket") as HTMLButtonElement).click());
+        expect(doc.querySelector("#dlg h3")?.textContent).toBe("New market");
+        await act(async () => root?.unmount());
+        doc = await page("markets=none&show=signedout");
+        const mock = (globalThis as unknown as { exMock: { sign_in(): void } }).exMock;
+        const signIn = vi.spyOn(mock, "sign_in");
+        expect(doc.querySelector("#firstmarket")?.textContent).toBe("Sign in");
+        await act(async () => (doc.querySelector("#firstmarket") as HTMLButtonElement).click());
+        expect(signIn).toHaveBeenCalledTimes(1);
+        expect(doc.querySelector("#dlg")).toBeNull();
+    });
+    it("a new market while the wallet has not answered yet: nothing to fill in and nothing to press but Cancel", async () => {
+        const doc = await page("markets=none&show=nowallet");
+        const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
+        vi.spyOn(mock, "wallet_tokens").mockImplementation(() => () => {});
+        await act(async () => (doc.querySelector("#firstmarket") as HTMLButtonElement).click());
+        const primary = doc.querySelector("#dlg #ok") as HTMLButtonElement;
+        expect([doc.querySelector("#dlg h3")?.textContent, primary.disabled, doc.querySelector("#m-b"), doc.querySelector("#m-q"), doc.querySelector("#m-fee")]).toEqual(["New market", true, null, null, null]);
+    });
+    it("the first market of a network is made from the page: the person's tokens as the wallet lists them, paid in from the wallet with the market; three presses", async () => {
+        const doc = await page("markets=none&show=nowallet");
+        const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
+        const read = vi.spyOn(mock, "request_read"), make = vi.spyOn(mock, "create_market"), lists = vi.spyOn(mock, "wallet_tokens"); // prettier-ignore
+        const primary = () => doc.querySelector("#dlg #ok") as HTMLButtonElement;
+        const chosen = (id: string) => (doc.querySelector("#" + id) as HTMLSelectElement).value;
+        let presses = 0;
+        const press = async (button: HTMLButtonElement) => (presses++, await act(async () => button.click()));
+        const until = async (done: () => boolean) => {
+            for (let i = 0; i < 200 && !done(); i++) await act(async () => new Promise((r) => setTimeout(r, 10)));
+        };
+        // (The wallet's list is asked while a market is being made, and not before.)
+        expect(lists).not.toHaveBeenCalled();
+        await press(doc.querySelector("#firstmarket") as HTMLButtonElement);
+        expect(lists).toHaveBeenCalledTimes(1);
+        // Nothing at the exchange, and the wallet has not let this app read: the ONE thing to do is to show it.
+        expect([primary().textContent, primary().disabled, texts(doc, "#m-base option"), doc.querySelector("#m-b"), doc.querySelector("#d-read")]).toEqual(["Show wallet", false, [], null, null]);
+        await press(primary());
+        await until(() => primary()?.textContent === "Create");
+        expect(read).toHaveBeenCalledTimes(1);
+        // The sheet stands, now with the person's tokens as the wallet lists them, the first two chosen, and what there is of each.
+        expect([doc.querySelector("#dlg h3")?.textContent, texts(doc, "#m-base option"), chosen("m-base"), chosen("m-quote")]).toEqual(["New market", ["PSI", "USD", "BTC"], "1", "2"]);
+        expect([doc.querySelector("#m-bmax")?.textContent, doc.querySelector("#m-qmax")?.textContent]).toEqual(["50,000 PSI", "82,000 USD"]);
+        // More than there is: said, and nothing leaves. (A press that is refused; not one of the three.)
+        await type(doc.querySelector("#m-b") as HTMLInputElement, "50000.0001");
+        await type(doc.querySelector("#m-q") as HTMLInputElement, "250");
+        await act(async () => primary().click());
+        expect([doc.querySelector("#dlg #dmsg")?.textContent, make.mock.calls.length]).toEqual(["Not enough balance", 0]);
+        await type(doc.querySelector("#m-b") as HTMLInputElement, "1000");
+        await press(primary());
+        await until(() => !doc.querySelector("#dlg"));
+        expect(make.mock.calls).toEqual([[1, 2, 10_000_000n, 2_500_000n, 1000]]);
+        expect(presses).toBe(3);
+        // The market stands and is the one shown; what it took came out of the wallet, and nothing is left beside it.
+        await until(() => doc.querySelector("#pair")?.textContent === "PSI/USD");
+        expect(doc.querySelector("#pair")?.textContent).toBe("PSI/USD");
+        expect((await first(mock.balances([1, 2]))).map((b) => [b.wallet, b.spot])).toEqual([[490_000_000n, 0n], [817_500_000n, 0n]]); // prettier-ignore
+    });
+    it("a new market's tokens are the wallet's and the exchange's together, and what there is of one is both; a wallet not shown is offered beside what the exchange holds", async () => {
+        const open = async (query: string) => {
+            const doc = await page(query);
+            await act(async () => (doc.querySelector("#pick") as HTMLButtonElement).click());
+            await act(async () => (doc.querySelector("#newmk") as HTMLButtonElement).click());
+            return doc;
+        };
+        let doc = await open("");
+        // (What the exchange holds first, in its order: USD 25,000 there and 82,000 in the wallet.)
+        expect([doc.querySelector("#dlg #ok")?.textContent, (doc.querySelector("#m-base") as HTMLSelectElement).value, doc.querySelector("#m-bmax")?.textContent, doc.querySelector("#d-read")]).toEqual(["Create", "2", "107,000 USD", null]);
+        // An amount the exchange balance alone does not hold is taken: what it lacks comes from the wallet.
+        const made = vi.spyOn((globalThis as unknown as { exMock: Dummy }).exMock, "create_market");
+        await act(async () => {
+            const quote = doc.querySelector("#m-quote") as HTMLSelectElement;
+            quote.value = "1";
+            quote.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        await type(doc.querySelector("#m-b") as HTMLInputElement, "30000");
+        await type(doc.querySelector("#m-q") as HTMLInputElement, "100");
+        await act(async () => (doc.querySelector("#dlg #ok") as HTMLButtonElement).click());
+        expect([doc.querySelector("#dlg #dmsg")?.textContent, made.mock.calls]).toEqual(["", [[2, 1, 300_000_000n, 1_000_000n, 1000]]]);
+        await act(async () => root?.unmount());
+
+        // THE WALLET NOT SHOWN, but two tokens at the exchange: a market can be made of those, and Show is beside them.
+        doc = await open("show=nowallet");
+        const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
+        const read = vi.spyOn(mock, "request_read");
+        expect([doc.querySelector("#dlg #ok")?.textContent, doc.querySelector("#m-bmax")?.textContent, read.mock.calls.length]).toEqual(["Create", "25,000 USD", 0]);
+        await act(async () => (doc.querySelector("#d-read") as HTMLButtonElement).click());
+        await act(async () => new Promise((r) => setTimeout(r, 0)));
+        expect([read.mock.calls.length, doc.querySelector("#d-read"), doc.querySelector("#m-bmax")?.textContent, doc.querySelector("#dlg h3")?.textContent]).toEqual([1, null, "107,000 USD", "New market"]);
+    });
+    it("two tokens that differ in places and in worth (4 and 8; 0.0000075 of the second pays for one of the first): a price has the places that say it, an amount its own token's, to the last", async () => {
+        const doc = await page("");
+        const mock = (globalThis as unknown as { exMock: Dummy }).exMock;
+        const until = async (done: () => boolean) => {
+            for (let i = 0; i < 300 && !done(); i++) await act(async () => new Promise((r) => setTimeout(r, 10)));
+        };
+        const press = (selector: string) => act(async () => (doc.querySelector(selector) as HTMLButtonElement).click());
+        const choose = (id: string, value: string) => act(async () => {
+            const select = doc.querySelector("#" + id) as HTMLSelectElement;
+            select.value = value;
+            select.dispatchEvent(new Event("change", { bubbles: true }));
+        }); // prettier-ignore
+        const said = (selector: string) => doc.querySelector(selector)?.textContent ?? "";
+        // PSI has 4 places and BTC 8. A pool of 40,000 PSI and 0.3 BTC: one PSI is 0.0000075 BTC.
+        const make = async (quote: string, amount: string, fee: string, pair: string) => {
+            await press("#pick");
+            await press("#newmk");
+            await choose("m-base", "1");
+            await choose("m-quote", quote);
+            await type(doc.querySelector("#m-b") as HTMLInputElement, "20000");
+            await type(doc.querySelector("#m-q") as HTMLInputElement, amount);
+            await type(doc.querySelector("#m-fee") as HTMLInputElement, fee);
+            await press("#dlg #ok");
+            await until(() => !doc.querySelector("#dlg") && said("#pair") === pair && said("#feestat") === fee + "%");
+            expect([said("#pair"), said("#feestat")]).toEqual([pair, fee + "%"]);
+        };
+        await make("3", "0.15", "0.30", "PSI/BTC");
+        // THE PRICE: four digits that say something (five places would make 0.00001 of it), and the pool's size in BTC is not "0".
+        expect([said("#last"), said("#poolstat")]).toEqual(["0.000007500", "0.3 BTC"]);
+        // A PRICE IS TYPED WHOLE, and the form answers with where it rests.
+        await type(doc.querySelector("#price") as HTMLInputElement, "0.000007123");
+        expect((doc.querySelector("#price") as HTMLInputElement).value).toBe("0.000007123");
+        await until(() => !!doc.querySelector("#rests"));
+        expect(said("#rests")).toMatch(/^0\.0000071\d+$/);
+        // A BUY OF 3 PSI AT THE MARKET would pay 0.0000225 BTC: under the exchange's least (10,000 of BTC's smallest units, fee
+        // included). The form says that least, in BTC, while the amount is typed, and a press sends nothing.
+        const before = (await first(mock.balances([3])))[0].spot;
+        await press(".types button:nth-child(2)");
+        await type(doc.querySelector("#amount") as HTMLInputElement, "3");
+        await until(() => said("#msg") !== "");
+        expect(said("#msg")).toBe("Minimum 0.0001 BTC");
+        await press("#go");
+        await until(() => !(doc.querySelector("#go") as HTMLButtonElement).disabled);
+        expect([said("#msg"), said("#toast").startsWith("Bought"), (await first(mock.balances([3])))[0].spot]).toEqual(["Minimum 0.0001 BTC", false, before]);
+        // A BUY OF 30 PSI costs some 0.000226 BTC with its fee: what is left is read to the last place.
+        await type(doc.querySelector("#amount") as HTMLInputElement, "30");
+        await until(() => /\d/.test(said("#est")));
+        expect([said("#est"), said("#msg")]).toEqual([expect.stringMatching(/^≈ 0\.000226\d* BTC$/), ""]);
+        await press("#go");
+        await until(() => said("#toast").startsWith("Bought"));
+        const after = (await first(mock.balances([3])))[0].spot;
+        expect([said("#toast"), before - after > 22500n && before - after < 23000n]).toEqual(["Bought 30 PSI", true]);
+        await press('#atabs [data-atab="balances"]');
+        const written = (atoms: bigint) => `0.${String(atoms).padStart(8, "0").replace(/0+$/, "")}`;
+        await until(() => said('#acct tr[data-token="3"] [data-available]') === written(after));
+        expect(said('#acct tr[data-token="3"] [data-available]')).toBe(written(after));
+        expect(written(after).length).toBeGreaterThan(8);
+        // The person's shares are worth some 0.3 BTC (the pool's 0.15 and what the purchase paid, twice), which is not "0"; nor is the pool's size.
+        const made = (await first(mock.markets(100, null))).find((m) => m.base.id === 1 && m.quote.id === 3)!, pool = made.pool; // prettier-ignore
+        expect(said(`#acct tr[data-token="${made.share_token}"] [data-share-worth]`)).toBe("≈ 0.3005 BTC");
+        // LEAVING THE POOL with every share: what comes back, each amount in its own token's places.
+        await press('#atabs [data-atab="pool"]');
+        expect(said("#poolsize")).toBe("0.3005 BTC");
+        await press('[data-pool="leave"]');
+        await press("#x-max");
+        await until(() => /\d/.test(said("#x-out")));
+        const back = /^([\d,.]+) PSI \+ (0\.\d+) BTC$/.exec(said("#x-out"));
+        expect(back?.[2]).toBe(written(pool.quote + pool.fee_quote));
+        expect(written(pool.quote + pool.fee_quote)).toMatch(/^0\.1502\d*[1-9]$/);
+        await press("#dlg button.ghost");
+
+        // THE OTHER WAY ROUND IN PLACES: priced in USD (4 places) at 0.000015. The price still has its digits, and is typed with them.
+        await make("2", "0.3", "0.40", "PSI/USD");
+        expect(said("#last")).toBe("0.00001500");
+        await press(".types button:nth-child(1)");
+        // (The form's own price, where the person has typed none for this market: the market's, with its digits.)
+        expect((doc.querySelector("#price") as HTMLInputElement).value).toBe("0.000015");
+        await type(doc.querySelector("#price") as HTMLInputElement, "0.00001432");
+        expect((doc.querySelector("#price") as HTMLInputElement).value).toBe("0.00001432");
+        await until(() => !!doc.querySelector("#rests"));
+        expect(said("#rests")).toMatch(/^0\.0000143\d*$/);
+    });
+    // AN ACCOUNT IS A NUMBER (long account names, gofractally/psibase#2608): a name the coding does not hold is
+    // hashed, and the text of its number (`#` and 13 characters) is another text of the same account.
+    it("the person is one account under either text of its number: said by the other text, nothing of theirs is asked again; another account's is", async () => {
+        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off");
+        vi.resetModules();
+        const { hooks } = await import("#hooks");
+        let say: (session: { user: string | null }) => void = () => undefined;
+        hooks.session = (handler) => {
+            say = handler;
+            handler({ user: "tkbznonku" });
+            return () => undefined;
+        };
+        const opened = vi.spyOn(hooks, "orders");
+        const { App } = await import("./app");
+        document.body.innerHTML = '<div id="root"></div>';
+        root = createRoot(document.getElementById("root")!);
+        await act(async () => root!.render(<App />));
+        await act(async () => say({ user: "#lahl5g6q6hxia" }));
+        expect(opened.mock.calls.length).toBe(1);
+        await act(async () => say({ user: "bob" }));
+        expect(opened.mock.calls.length).toBe(2);
+    });
+    it("nobody signed in: the form offers Sign in and the account shows nothing of anybody", async () => {
+        const doc = await page("show=signedout");
+        expect(doc.querySelector("#go")?.textContent).toBe("Sign in");
+        expect(doc.querySelectorAll("#acct tr").length).toBe(0);
+        expect(doc.querySelector("#avail")?.textContent).toBe("—");
+    });
+});
