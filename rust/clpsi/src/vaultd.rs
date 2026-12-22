@@ -1410,6 +1410,30 @@ fn refusal_logged(why: &str) {
 // ---------------------------------------------------------------------
 // clpsi's side
 
+/// THE VAULTS OF TESTS THAT STAND FOR THEIR HOME'S VAULT PROCESS, by the
+/// home's path. Code under test makes its own client
+/// ([`VaultClient::new`]), and the vault process answers clpsi only: a
+/// test's program is not clpsi. Where a test's vault was told to
+/// ([`VaultClient::stands_for_its_home`]), a client made for that home
+/// asks it, in the test's thread. A home no test spoke for has no vault
+/// behind such a client, as before. By the home, so that tests run side
+/// by side do not meet.
+#[cfg(test)]
+static STAND_INS: std::sync::Mutex<
+    std::collections::BTreeMap<PathBuf, std::sync::Arc<std::sync::Mutex<Server>>>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// For as long as this is kept, a test's vault stands for its home's
+/// vault process ([`STAND_INS`]).
+#[cfg(test)]
+pub(crate) struct StandsIn(PathBuf);
+#[cfg(test)]
+impl Drop for StandsIn {
+    fn drop(&mut self) {
+        STAND_INS.lock().unwrap().remove(&self.0);
+    }
+}
+
 /// The channel to the vault process. Every call is one request and its
 /// answer; nothing of a key but its public half and signatures comes back
 /// (and, to `export`, the key the user asked to take out).
@@ -1427,8 +1451,17 @@ impl VaultClient {
         VaultClient {
             home: home.clone(),
             #[cfg(test)]
-            within: None,
+            within: STAND_INS.lock().unwrap().get(&home.0).cloned(),
         }
+    }
+    /// This test's vault ([`VaultClient::of_a_test`]) stands for its
+    /// home's vault process until what is returned is dropped: every
+    /// client made for that home meanwhile asks it ([`STAND_INS`]).
+    #[cfg(test)]
+    pub(crate) fn stands_for_its_home(&self) -> StandsIn {
+        let vault = self.within.clone().expect("a test's own vault");
+        STAND_INS.lock().unwrap().insert(self.home.0.clone(), vault);
+        StandsIn(self.home.0.clone())
     }
     #[cfg(test)]
     fn within(home: &Home, server: Server) -> VaultClient {

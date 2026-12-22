@@ -2534,6 +2534,76 @@ mod tests {
         );
     }
 
+    /// `sign_in` ITSELF, AS `clpsi login` AND A TERMINAL'S SWITCH RUN IT,
+    /// HANDS THE TOKEN IT REPLACES BACK ONCE THE NEW SIGN-IN STANDS. The
+    /// home holds alice's session of an earlier sign-in, and she signs in
+    /// again with her key on a node that gives another token. (The key is
+    /// in a vault of this test's own, which stands for the home's vault
+    /// process: `sign_in` makes its own client.) The node is asked, in
+    /// this order, which network it is, for the sign-in, and to retire
+    /// the OLD token; and while it is asked the last, the home's file
+    /// holds the new token already.
+    ///
+    /// FAULTS CAUGHT: the session written and the old token dropped (as
+    /// it was); the old token handed back before the new sign-in stands.
+    #[tokio::test]
+    async fn sign_in_hands_the_token_it_replaces_back_once_the_new_sign_in_stands() {
+        let (mut context, _home) = a_new_home("sign-in-over");
+        let vault = VaultClient::of_a_test(&context.home);
+        vault.generate("alice", "a passphrase").unwrap();
+        vault.unlock("alice", "a passphrase").unwrap();
+        // (A check of the stage: an unlocked key is asked for nothing, so
+        // no passphrase is looked for anywhere.)
+        assert!(vault.is_unlocked("alice"));
+        let _stands = vault.stands_for_its_home();
+        let stood = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (said, looked) = (stood.clone(), context.home.clone());
+        let (node, _, whole) = crate::node::tests::node_playing(move |line, _| {
+            let body = match line {
+                "GET /common/chainid HTTP/1.1" => format!("\"{}\"", "c0".repeat(32)),
+                "POST /login HTTP/1.1" => r#"{"access_token":"the-new-token"}"#.to_string(),
+                _ => {
+                    // (Whose token the home holds while the node is asked for more.)
+                    said.lock().unwrap().push(Session::load(&looked).token);
+                    "{}".to_string()
+                }
+            };
+            ("200 OK", String::new(), body.into_bytes())
+        })
+        .await;
+        let api = format!("http://{}/", node.root_authority());
+        alices_session(&api).save(&context.home).unwrap();
+        context.session = Session::load(&context.home);
+        context.args.api = api;
+        context.args.token = context.session.token.clone();
+        sign_in(&mut context, "alice", "alice").await.unwrap();
+        // Each request's first line, and the token the last one carried.
+        let whole = whole.lock().unwrap();
+        let text = |request: &Vec<u8>| String::from_utf8_lossy(request).to_string();
+        let asked: Vec<String> = whole
+            .iter()
+            .map(|request| text(request).lines().next().unwrap_or_default().to_string())
+            .collect();
+        let retired = whole.last().and_then(|request| {
+            text(request).lines().find_map(|header| {
+                let header = header.to_lowercase();
+                header.strip_prefix("authorization: ").map(str::to_string)
+            })
+        });
+        assert_eq!(
+            (asked.join(", "), retired.as_deref()),
+            (
+                "GET /common/chainid HTTP/1.1, POST /login HTTP/1.1, POST /logout HTTP/1.1"
+                    .to_string(),
+                Some("bearer alices-session")
+            )
+        );
+        assert_eq!(
+            stood.lock().unwrap().as_slice(),
+            [Some("the-new-token".to_string())]
+        );
+    }
+
     /// A SIGN-OUT HANDS THE SESSION'S TOKEN BACK TO THE NODE (`POST
     /// /logout` at transact, with it as the bearer), ONCE THE HOME HAS
     /// FORGOTTEN THE SESSION: while the node is asked, the home's session
