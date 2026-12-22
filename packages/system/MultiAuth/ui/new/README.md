@@ -34,7 +34,9 @@ its own, and it reads chain state by the plugin's live queries only.
 A visitor who arrives signed out is sent into the sign-in round and brought back to the address they asked for.
 The page draws nothing for nobody.
 
-The app's bare address (`/`, with no account in it) leads to the list (`../site/page-config.js`, `list`).
+Home's account menu leads here: its one row that makes an account, "＋ New account", opens `/new.html#new`
+(`packages/user/Home/ui/src/roles-hooks.ts`, `makeAccountWays`). The app's bare address (`/`, with no account in
+it) leads to the list (`../site/page-config.js`, `list`).
 
 ## Building and checking
 

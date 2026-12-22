@@ -3197,7 +3197,7 @@ const mePanel = (): (Node | string)[] => {
             row.way === "rule"
                 ? el("div", { class: "rule" })
                 : row.way === "make"
-                  ? // (An auth service's own page that makes an account, in the stage: `make-account`, below.)
+                  ? // (The page that makes an account, in the stage: `make-account`, below.)
                     el("button", { class: "item make", type: "button", id: row.id, "data-do": "make-account", "data-make": row.id }, row.label)
                 : row.way === "log-in"
                   ? el("button", { class: "item dim", type: "button", "data-do": "switch" }, row.label)
@@ -3560,8 +3560,9 @@ document.addEventListener("click", (event) => {
             return showRolePage();
         }
         case "make-account": {
-            // "＋ New account", "＋ New shared account": the auth service's own page that makes one, IN THE STAGE, asked
-            // for as any app's page is: `show` decides whether it may be framed (roles-hooks.ts `makeAccountWays`).
+            // "＋ New account": the page that makes one (the first page of the service of shared accounts, at its
+            // making form), IN THE STAGE, asked for as any app's page is: `show` decides whether it may be framed
+            // (roles-hooks.ts `makeAccountWays`).
             const make = makeAccountWays().find((row) => row.id === t.dataset.make);
             if (!who || !make) return;
             closePanel();
