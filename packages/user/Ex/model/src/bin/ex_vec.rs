@@ -5,10 +5,13 @@
 //!   ex-vec gen <dir>             write every vector of the scripts (src/scenarios.rs, scenarios2.rs) into <dir> and <dir>/stage2
 //!   ex-vec faults <dir>          apply each planted fault; report the families that still pass
 //!   ex-vec coverage <dir>        rules and refusal texts no vector covers; for stage 2, each with the vector that reaches it
+//!   ex-vec owes <file>           what each account owes and holds in margin after each step, as a person is told it (JSON, to the standard output)
 
+use ex_model::cover::forced_cover;
 use ex_model::fault::{Fault, Faults};
-use ex_model::{scenarios, vector};
-use serde_json::Value;
+use ex_model::{margin, math, scenarios, vector, Address, Model};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -43,10 +46,162 @@ fn read(p: &Path) -> Value {
     .unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
+/// A pool as the opening test reads it: base, quote, the kept product.
+type PoolNow = (u64, u64, u128);
+
+/// WHAT `account` OWES AND HOLDS in the margin account of market `id`, in
+/// the figures a person is told. None: it holds nothing there and owes
+/// nothing. Nothing is worked out here: each figure is one of the model's
+/// own functions, asked of the rows the model has.
+///
+/// `held`: the margin rows. Where something is owed: `amount`
+/// ([`margin::owed`], the interest up to the debt row's `time` in it),
+/// `collateral` (the margin row of the other token), `ratePpm` (the
+/// largest rate a year [`margin::per_year`] does not put above the stored
+/// one), `interestDay` ([`margin::interest`] of `amount` for 86,400
+/// seconds), `level` (the largest figure, in millionths, with which THE
+/// OPENING TEST, [`margin::opening_ok`], still holds: the rule holds where
+/// it is at or over the market's own) against the pool as it stands, and
+/// `levelBefore` against `before`, the pool as it stood before the step
+/// (what a preview of the step says); `at`, `inADay`, `dueAt`
+/// ([`forced_cover`] of [`Model::line_of`] at `time`; null: no price
+/// brings a cover).
+fn owes_in(m: &Model, account: &str, id: u32, before: Option<PoolNow>, time: u32) -> Option<Value> {
+    let mk = m.markets.get(&id)?;
+    let row = Address::margin(account, id);
+    let held = (
+        m.ledger.balance(&row, mk.base),
+        m.ledger.balance(&row, mk.quote),
+    );
+    let position = m.s2.margin.positions.get(&(account.to_string(), id));
+    let Some(p) = position else {
+        return (held != (0, 0))
+            .then(|| json!({ "held": [held.0.to_string(), held.1.to_string()], "owes": null }));
+    };
+    let d = m.s2.margin.debts.get(&(id, p.token))?;
+    let pp = m.s2.markets.get(&id)?.params.pos;
+    let base_owed = p.token == mk.base;
+    let amount = margin::owed(p.units, d.sd, d.shares);
+    let ratio = m.s2.margin.ratio(id, p.token, p.step, Faults::NONE);
+    let test = |pool: PoolNow, figure: u32| {
+        let pool = if base_owed {
+            margin::Pool {
+                xd: pool.0,
+                xc: pool.1,
+                k: pool.2,
+            }
+        } else {
+            margin::Pool {
+                xd: pool.1,
+                xc: pool.0,
+                k: pool.2,
+            }
+        };
+        let pos = margin::PositionParams {
+            open_margin_ppm: figure,
+            ..pp
+        };
+        margin::opening_ok(d.shares, d.sd, ratio, pool, mk.fee_ppm, &pos, Faults::NONE)
+    };
+    let level = |pool: PoolNow| math::largest(u32::MAX as u64, |figure| test(pool, figure as u32));
+    let now = (mk.x, mk.y, mk.k);
+    let line = m
+        .line_of(account, id)
+        .and_then(|(_, of)| forced_cover(&of, time, Faults::NONE));
+    let pair =
+        |p: ex_model::Pair| json!({ "base": p.base.to_string(), "quote": p.quote.to_string() });
+    Some(json!({
+        "held": [held.0.to_string(), held.1.to_string()],
+        "owes": {
+            "token": p.token,
+            "amount": amount.to_string(),
+            "collateral": (if base_owed { held.1 } else { held.0 }).to_string(),
+            "ratePpm": math::largest(u32::MAX as u64, |ppm| margin::per_year(ppm as u32) <= d.rate),
+            "interestDay": ((margin::interest(margin::fp(amount), d.rate, 86_400, Faults::NONE) >> margin::FP) as u64).to_string(),
+            "level": level(now),
+            "levelBefore": before.map(level),
+            "at": line.map(|l| pair(l.at)),
+            "inADay": line.map(|l| pair(l.in_a_day)),
+            "dueAt": line.and_then(|l| l.due_at),
+            "principal": p.principal.to_string(),
+            "cost": p.cost.to_string(),
+            "asOf": d.time,
+        },
+    }))
+}
+
+/// `owes`: a vector's steps played as `write` plays them (one block a
+/// step; in a stage 2 vector two steps with one `time` are one block),
+/// and after each what every account of the vector owes and holds in
+/// each market's margin account ([`owes_in`]). A step the model refuses
+/// changes nothing and says its text.
+fn owes(v: &Value) -> Result<Value, String> {
+    let mut m = vector::setup(v)?;
+    let stage2 = ex_model::vector2::is_stage2(v);
+    let names: Vec<&str> = v
+        .get("accounts")
+        .and_then(Value::as_array)
+        .ok_or("accounts")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let steps = v.get("steps").and_then(Value::as_array).ok_or("steps")?;
+    let (mut block, mut block_time) = (0u32, None);
+    let mut out = vec![];
+    for (i, step) in steps.iter().enumerate() {
+        let at = |what: &str| format!("step {i}: {what}");
+        let time = step
+            .get("time")
+            .and_then(Value::as_u64)
+            .and_then(|t| u32::try_from(t).ok())
+            .ok_or(at("time"))?;
+        let sender = step
+            .get("sender")
+            .and_then(Value::as_str)
+            .ok_or(at("sender"))?;
+        let name = step
+            .get("action")
+            .and_then(Value::as_str)
+            .ok_or(at("action"))?;
+        let act = vector::action(name, step.get("args").ok_or(at("args"))?).map_err(|t| at(&t))?;
+        if block_time != Some(time) || !stage2 {
+            block = if stage2 { block + 1 } else { i as u32 + 1 };
+            block_time = Some(time);
+        }
+        m.at_block(block);
+        let before: BTreeMap<u32, PoolNow> = m
+            .markets
+            .iter()
+            .map(|(id, k)| (*id, (k.x, k.y, k.k)))
+            .collect();
+        let refused = match m.step(time, sender, &act) {
+            Ok((next, _)) => {
+                m = next;
+                None
+            }
+            Err(text) => Some(text),
+        };
+        let mut accounts = serde_json::Map::new();
+        for account in &names {
+            let mut markets = serde_json::Map::new();
+            for id in m.markets.keys() {
+                if let Some(figures) = owes_in(&m, account, *id, before.get(id).copied(), time) {
+                    markets.insert(id.to_string(), figures);
+                }
+            }
+            if !markets.is_empty() {
+                accounts.insert(account.to_string(), Value::Object(markets));
+            }
+        }
+        out.push(json!({ "time": time, "refused": refused, "accounts": accounts }));
+    }
+    Ok(json!({ "steps": out }))
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some((mode, rest)) = args.split_first() else {
-        eprintln!("usage: ex-vec check|write|gen|faults|coverage <paths>");
+        eprintln!("usage: ex-vec check|write|gen|faults|coverage|owes <paths>");
         return ExitCode::from(2);
     };
     let mut bad = 0;
@@ -149,6 +304,17 @@ fn main() -> ExitCode {
                 println!("stage 2 {what}: {}", by.as_deref().unwrap_or("NOT COVERED"));
             }
             bad = missing.len();
+        }
+        "owes" => {
+            for p in files(rest) {
+                match owes(&read(&p)) {
+                    Ok(v) => println!("{v}"),
+                    Err(t) => {
+                        println!("FAIL {}: {t}", p.display());
+                        bad += 1;
+                    }
+                }
+            }
         }
         _ => {
             eprintln!("unknown mode {mode}");
