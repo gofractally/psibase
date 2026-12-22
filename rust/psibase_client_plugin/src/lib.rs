@@ -51,6 +51,7 @@ pub mod message_calls;
 pub mod names;
 pub mod page;
 pub mod rt;
+pub mod settings;
 pub mod stamp;
 pub mod store;
 pub mod table;
