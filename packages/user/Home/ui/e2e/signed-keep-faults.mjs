@@ -45,10 +45,10 @@ const NOTHING = "if (!shorter && !dates) return bytes ? `Today that would free $
 // ---- the dummy (hooks-dummy.ts) ----
 const AGAIN_OR_WRITE = "                if (more) afterAnswer(() => void putKeep(up.app, up.was, up.asked, more, true));\n                else data.keep = { ...up.asked };";
 // ---- the page (launcher-mock.tsx) ----
-const NOTED = "        noteSent();\n        // (What the supervisor holds once it has answered: noted again then.)\n        void said.then(noteSent);\n";
 
 const FAULTS = [
     // ---- who asks ----
+    { name: "the title bar keeps the name of the app that asked first", file: TSX, find: "const app = props.app(up.app);", put: "const app = props.app(((globalThis as { firstAsked?: string }).firstAsked ??= up.app));" },
     { name: "the title bar names the app by its account alone", file: TSX, find: `<b id="signed-ask-title">{app.name}</b>`, put: `<b id="signed-ask-title">{up.app}</b>` },
     { name: "the page hands the sheet the app's listing name, not the name Home gives it", file: MOCK, find: `under: under("keep"), app: (app) => ({ name: named(app), label: nameOf(app) })`, put: `under: under("keep"), app: (app) => ({ name: nameOf(app), label: nameOf(app) })` },
     { name: "the mark's letter is of the account", file: TSX, find: `name: app.label ?? up.app, about: ""`, put: `name: up.app, about: ""` },
@@ -69,6 +69,10 @@ const FAULTS = [
     { name: "the list of what changes is wider than the sheet", file: CSS, find: "#signed-keep-changes { display: grid; gap: 4px;", put: "#signed-keep-changes { display: grid; width: 720px; gap: 4px;" },
     { name: "the sheet is told the height of its own root, which has none, not the stage's", file: TSX, find: "const tall = () => into.style.setProperty(\"--signed-stage-h\", `${stage?.clientHeight ?? 0}px`);", put: "const tall = () => into.style.setProperty(\"--signed-stage-h\", `${into.clientHeight}px`);" },
     { name: "the two answers scroll away with the words", file: FRAME, find: "#signed-ask .row { position: sticky; bottom: 0; display: flex;", put: "#signed-ask .row { position: static; display: flex;" },
+    { name: "the two answers stand one under the other", file: FRAME, find: "#signed-ask .row { position: sticky; bottom: 0; display: flex; flex-wrap: wrap;", put: "#signed-ask .row { position: sticky; bottom: 0; display: flex; flex-direction: column;" },
+    { name: "on a narrow window an answer is 30 points tall", file: FRAME, find: `body[data-width="narrow"] #signed-ask .row .press { flex: 1; }`, put: `body[data-width="narrow"] #signed-ask .row .press { flex: 1; min-height: 30px; padding: 4px 16px; }` },
+    { name: "the sheet's dimmed ground ends above the stage's foot", file: FRAME, find: "height: var(--signed-stage-h, 100%);", put: "height: calc(var(--signed-stage-h, 100%) - 40px);" },
+    { name: "the sheet hangs a little under the bar's lower edge", file: FRAME, find: "#signed-ask { --signed-w: 520px; position: absolute; top: 0;", put: "#signed-ask { --signed-w: 520px; position: absolute; top: 12px;" },
     { name: "the page does not count this sheet among its sheets", file: MOCK, find: `const SHEET_ROOTS = ["bg-root", "signed-root", "signed-keep-root"];`, put: `const SHEET_ROOTS = ["bg-root", "signed-root"];` },
     // ---- the device's scheme ----
     { name: "the present value is as loud as the new one", file: CSS, find: "#signed-keep-changes span { color: var(--dim); }", put: "#signed-keep-changes span { color: inherit; }" },
@@ -89,8 +93,6 @@ const FAULTS = [
     { name: "closing is not taken before the moment", file: CORE, find: `if (press === "closed") return no();`, put: `if (press === "closed" && shown >= SIGNED_HOLD_MS) return no();` },
     { name: "a question that is over stays up", file: CORE, find: OVER, put: "" },
     { name: "the page's \"Ends\" does not end this question", file: MOCK, find: "            dummy.signedKeepOver(keepUp.ask);\n            return draw();", put: "            return draw();" },
-    { name: "the page notes nothing of what the supervisor was told", file: MOCK, find: NOTED, put: "" },
-    { name: "what the supervisor holds is noted before it has answered", file: MOCK, find: NOTED, put: "        noteSent();\n" },
     // ---- the question comes again ----
     { name: "where more would go the settings are written all the same", file: DUMMY, find: AGAIN_OR_WRITE, put: AGAIN_OR_WRITE.replace("if (more) afterAnswer", "if (more && !up) afterAnswer") },
     { name: "the question that is put again is not marked", file: DUMMY, find: AGAIN_OR_WRITE, put: AGAIN_OR_WRITE.replace("more, true)", "more, false)") },

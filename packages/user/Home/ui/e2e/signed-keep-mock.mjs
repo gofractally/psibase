@@ -377,6 +377,10 @@ async function comesAgain(t) {
     await whole(page);
     await pressOn(t, "#signed-keep-yes", `"${YES}"`);
     const came = await todayIs(page, MORE_TODAY);
+    // (The sheet with the new figures comes down anew. Its answer is pressed once it has come down, where a person can
+    // press it: not on its way, half under the stage's top edge. Should it never come down, the press that follows
+    // comes after the moment and says so.)
+    await upIs(page);
     const drawnDim = await dim(page);
     let said = await told(page);
     const kept = await holds(page);
@@ -489,12 +493,25 @@ async function shortWindow(t) {
     await upIs(page);
     const sizes = await page.evaluate((keep) => {
         const body = document.querySelector(`${keep} #signed-ask-body`);
-        return { scrolls: body.scrollHeight > body.clientHeight + 1, foot: body.getBoundingClientRect().bottom, stage: document.getElementById("stage").getBoundingClientRect().bottom, sideways: document.documentElement.scrollWidth > innerWidth || body.scrollWidth > body.clientWidth + 1 };
+        // (The words scroll inside the sheet: an answer that scrolled with them would be cut off at the sheet's foot, in
+        // part or wholly, while its middle may still be in the window. So each answer is held to the sheet's own edges.)
+        const edges = body.getBoundingClientRect();
+        const within = (id) => {
+            const box = document.getElementById(id).getBoundingClientRect();
+            return box.top >= edges.top - 0.5 && box.bottom <= edges.bottom + 0.5;
+        };
+        return {
+            scrolls: body.scrollHeight > body.clientHeight + 1,
+            foot: edges.bottom,
+            stage: document.getElementById("stage").getBoundingClientRect().bottom,
+            sideways: document.documentElement.scrollWidth > innerWidth || body.scrollWidth > body.clientWidth + 1,
+            answersWithin: within("signed-keep-yes") && within("signed-keep-no"),
+        };
     }, KEEP);
     const yes = await seen(t, "#signed-keep-yes", `"${YES}"`);
     const no = await seen(t, "#signed-keep-no", `"${NO}"`);
     const x = await seen(t, X, "the ×");
-    check(sizes.scrolls && sizes.foot <= sizes.stage + 0.5 && !sizes.sideways && Boolean(yes && no && x), `in a window too short for what the sheet says, its words scroll up and down and never sideways, and the ×, "${YES}" and "${NO}" stay whole in sight (${JSON.stringify(sizes)})`);
+    check(sizes.scrolls && sizes.foot <= sizes.stage + 0.5 && !sizes.sideways && sizes.answersWithin && Boolean(yes && no && x), `in a window too short for what the sheet says, its words scroll up and down and never sideways, and the ×, "${YES}" and "${NO}" stay whole in sight (${JSON.stringify(sizes)})`);
     await whole(page);
     await t.picture("short-window");
     await pressOn(t, "#signed-keep-yes", `"${YES}"`);
