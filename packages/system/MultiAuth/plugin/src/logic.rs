@@ -373,6 +373,12 @@ pub fn is_control(actions: &[Act]) -> bool {
                 .contains(&method_name(&a.method).as_str()))
             || (a.service == "accounts" && method_name(&a.method) == "setAuthServ")
             || (a.service == "transact" && method_name(&a.method) == "runAs")
+            // (Who owns an account under auth-delg: sent as an account this
+            // one owns, it is put to this account. By the method's number,
+            // as the service compares it: an app names it `setOwner`, the
+            // chain keeps it in small letters.)
+            || (a.service == "auth-delg"
+                && MethodNumber::from(a.method.as_str()) == MethodNumber::from("setOwner"))
     })
 }
 

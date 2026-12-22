@@ -211,11 +211,15 @@ fn a_change_of_control_needs_the_control_number() {
     let pay = act("larimerllc", "tokens", "credit", &[]);
     assert!(!is_control(&[pay.clone()]));
     assert_eq!(needed_for(&record, &[pay.clone()]), 2);
+    // (The last two: who owns an account this one owns, sent as this account, is put to this account's
+    // control rule by the service (`is_control_pattern`); as an app names the method, and as the chain keeps it.)
     for (service, method) in [
         ("auth-multi", "setRecord"),
         ("auth-multi", "setDefiner"),
         ("accounts", "setAuthServ"),
         ("transact", "runAs"),
+        ("auth-delg", "setOwner"),
+        ("auth-delg", "setowner"),
     ] {
         let change = act("larimerllc", service, method, &[]);
         assert!(
@@ -224,6 +228,13 @@ fn a_change_of_control_needs_the_control_number() {
         );
         assert_eq!(needed_for(&record, &[pay.clone(), change]), 3);
     }
+    // Another action of that service changes nothing about who controls this account.
+    assert!(!is_control(&[act(
+        "larimerllc",
+        "auth-delg",
+        "newAccount",
+        &[]
+    )]));
     // The same method name elsewhere changes nothing about control.
     assert!(!is_control(&[act(
         "larimerllc",
