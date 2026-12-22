@@ -27,6 +27,15 @@
 //! carry one byte more, 0x01 before the check, for the compressed public
 //! key: that form is known for a key too.)
 //!
+//! WHERE IT DIFFERS FROM `wif.rs`: AT THE ENDS OF A PASTED LINE. `wif.rs`
+//! takes ASCII white space off the ends and refuses anything else there (a
+//! no-break space at the end of a key is a wrong character, by its own
+//! vector). Here Unicode's white space and the characters of no width
+//! (U+200B to U+200F, U+2060, U+FEFF) are taken off the ends too, because a
+//! page or a message leaves them on what is copied out of it and a person
+//! cannot see the character they would be told is wrong. INSIDE the text
+//! every one of them is a wrong character, as in `wif.rs`.
+//!
 //! NOTHING HERE WRITES A KEY OR GIVES A KEY'S BYTES. [`secret_text`]
 //! writes only a byte that is a secret's line of the table, and
 //! [`secret_from_text`] reads only for one: asked for a key's byte, or for
