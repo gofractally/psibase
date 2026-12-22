@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Psibase Wasm proof of work experiment</title>
+  <style>
+    :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+    body { max-width: 760px; margin: 2rem auto; padding: 0 1rem; }
+    form { display: grid; gap: .8rem; }
+    label { display: grid; gap: .2rem; font-weight: 600; }
+    input, textarea, button { font: inherit; padding: .45rem .6rem; }
+    textarea { min-height: 5rem; }
+    .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: .8rem; }
+    .buttons { display: flex; gap: .6rem; flex-wrap: wrap; }
+    p.note { color: #666; }
+    pre { overflow-wrap: anywhere; white-space: pre-wrap; padding: 1rem; border: 1px solid #8886; border-radius: .4rem; }
+    #status { min-height: 1.5rem; }
+  </style>
+</head>
+<body>
+  <h1>Wasm proof of work experiment</h1>
+  <p>The worker starts only when you click <strong>Start</strong>. It first searches a cheap SHA-256 gate, then runs a deterministic seed-generated Wasm module for passing nonces, and checks a second hash over both output lanes and metered gas.</p>
+  <p class="note">This page uses a local 30-second round as a demonstration. A network must supply its own authoritative round and seed.</p>
+  <form id="puzzle-form">
+    <label>Network ID <input name="network" value="psibase-demo" required maxlength="128"></label>
+    <label>Recipient or topic <input name="recipient" value="demo-inbox" required maxlength="256"></label>
+    <label>Claim message <textarea name="message" required maxlength="4096">A sample message bound to this proof.</textarea></label>
+    <label>32-byte seed (lowercase hex) <input name="seedHex" required minlength="64" maxlength="64" pattern="[0-9a-f]{64}" spellcheck="false"></label>
+    <div class="buttons"><button type="button" id="new-seed">New demo seed</button></div>
+    <div class="row">
+      <label>30-second round index <input name="round" required inputmode="numeric" pattern="(0|[1-9][0-9]*)"></label>
+      <label>Gate zero bits (0 = every nonce runs Wasm) <input name="gateBits" type="number" min="0" max="12" value="0" required></label>
+      <label>Final zero bits <input name="finalBits" type="number" min="1" max="12" value="6" required></label>
+      <label>Maximum gate hashes <input name="maxAttempts" type="number" min="1" max="200000" value="25000" required></label>
+      <label>Time limit, milliseconds <input name="maxDurationMs" type="number" min="1" max="30000" value="15000" required></label>
+    </div>
+    <div class="buttons">
+      <button type="submit" id="start">Start</button>
+      <button type="button" id="cancel" disabled>Cancel</button>
+    </div>
+  </form>
+  <p id="status" role="status" aria-live="polite">Idle.</p>
+  <p id="metrics" aria-live="polite"></p>
+  <pre id="result" aria-label="Proof result"></pre>
+  <script type="module" src="./main.mjs"></script>
+</body>
+</html>

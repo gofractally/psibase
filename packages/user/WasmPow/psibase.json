@@ -1,0 +1,20 @@
+{
+    "account": "wasmpow",
+    "code": {
+        "server/service.wasm": "",
+        "server/query.wasm": "+1"
+    },
+    "site": {
+        "single-page": false,
+        "content-policy": "default-src 'self';script-src 'self' 'wasm-unsafe-eval';worker-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ tokens.{{root}}/icon/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}} tokens.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';"
+    },
+    "dependencies": {
+        "verify-wsm": { "reason": "Checks the WebAssembly proofs in each batch." },
+        "tokens": { "reason": "Issues POW rewards and transfers them to your account." },
+        "accounts": { "reason": "Identifies the account that submits work and claims rewards." },
+        "transact": { "reason": "Processes signed batches and claims." },
+        "ipfs": { "reason": "Stores the release folder and serves the app's files." },
+        "http": { "reason": "Routes requests for the game and its work and reward queries." },
+        "setcode": { "reason": "Installs the game and its query service when the app is deployed." }
+    }
+}

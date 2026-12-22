@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="LuckyBlock">
+<defs><linearGradient id="green" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#146249"/><stop offset="1" stop-color="#06271e"/></linearGradient></defs>
+<rect width="120" height="120" fill="url(#green)"/>
+<g fill="#ffda88" stroke="#ffda88" stroke-linejoin="round" stroke-width="4">
+<path d="M60 26 90 42 60 58 30 42Z"/>
+<path d="M27 50 55 65V94L27 78Z"/>
+<path d="M93 50 65 65V94L93 78Z"/>
+</g>
+<path d="M60 34 75 42 60 50 45 42Z" fill="#104a38"/>
+</svg>

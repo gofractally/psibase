@@ -1,0 +1,18 @@
+{
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
+    "esbuild": "^0.25.12",
+    "three": "^0.180.0"
+  },
+  "name": "luckyblock-coin-pusher",
+  "type": "module",
+  "scripts": {
+    "build": "sh build.sh",
+    "test": "node --test *.test.js"
+  },
+  "private": true,
+  "devDependencies": {
+    "playwright-core": "^1.56.1",
+    "prettier": "^3.6.2"
+  }
+}

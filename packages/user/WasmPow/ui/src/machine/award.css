@@ -1,0 +1,66 @@
+.award {
+    --hold: 2.4s;
+    position: absolute;
+    z-index: 1;
+    left: 50%;
+    top: 26.8%;
+    translate: -50% -50%;
+    width: max-content;
+    pointer-events: none;
+    background: var(--brass);
+    padding: .37cqw;
+    border-radius: 1.55cqw;
+    box-shadow: inset 0 .1cqw .12cqw #fffad8, 0 .22cqw .06cqw #713a09,
+        0 .35cqw .06cqw #f6bd5c, 0 .62cqw .6cqw #000c, 0 0 1.6cqw #ffbf43aa;
+    animation: award-in .38s cubic-bezier(.17,.8,.32,1.36), award-out .35s var(--hold) forwards;
+}
+.award-face {
+    display: flex;
+    gap: .9cqw;
+    align-items: center;
+    height: 5.72cqw;
+    padding-inline: 1.35cqw;
+    border-radius: 1.23cqw;
+    background: radial-gradient(ellipse at top, #74ffc959, transparent 60%),
+        linear-gradient(#164c33, #06301f 46%, #011a0e 54%, #0b4827);
+    box-shadow: inset 0 0 .42cqw .17cqw #000d, inset 0 0 0 .12cqw #482507, 0 .08cqw .05cqw #fff7bf;
+    color: #fff4cc;
+    font: 400 3.18cqw/1 "Alfa Slab One", Georgia, serif;
+    letter-spacing: .04em;
+    text-shadow: 0 .16cqw #7b4313, 0 .26cqw .12cqw #000, 0 0 .6cqw #ffc94388;
+    white-space: nowrap;
+}
+.award-face span {
+    font-size: 1.24em;
+    letter-spacing: 0;
+    background: linear-gradient(#fff, #fff5ad 46%, #ffbd37 53%, #fff5a5);
+    background-clip: text;
+    color: transparent;
+    text-shadow: none;
+    filter: drop-shadow(0 .17cqw #8c4205) drop-shadow(0 0 .36cqw #ffd25e77);
+}
+.award-face[data-wide="true"] { font-size: 2.72cqw }
+.award-face::before, .award-face::after {
+    content: "";
+    width: 1.75cqw;
+    height: 2.5cqw;
+    clip-path: polygon(50% 0, 64% 38%, 100% 50%, 64% 62%, 50% 100%, 36% 62%, 0 50%, 36% 38%);
+    background: radial-gradient(#fffde1 20%, #ffb12c 68%, #fffaab);
+}
+.award[data-tier="big"] { --hold: 3.4s }
+.award[data-tier="jackpot"] { --hold: 4.8s; filter: drop-shadow(0 0 1.3cqw #ffb616) }
+.award:not([data-tier="win"])::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: linear-gradient(112deg, transparent 40%, #fffabe8c 49%, transparent 55%) 120% / 260%;
+    animation: award-glint 1.5s .32s 2;
+}
+@keyframes award-in { from { transform: translateY(1cqw) scale(.36); opacity: 0 } }
+@keyframes award-out { to { opacity: 0 } }
+@keyframes award-glint { 65%,100% { background-position: -20% } }
+@media (prefers-reduced-motion: reduce) {
+    .award { animation: award-out .2s var(--hold) forwards }
+    .award::after { display: none }
+}

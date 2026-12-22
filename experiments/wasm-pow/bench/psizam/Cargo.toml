@@ -1,0 +1,21 @@
+[package]
+name = "wasmpow-psizam-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "wasmpow-psizam-bench"
+path = "main.rs"
+
+[dependencies]
+psizam = { path = "../../../../rust/node/psizam", features = ["engine"] }
+libc = "0.2"
+pow = { path = "../..", package = "psibase-wasm-pow-experiment" }
+
+# Match the native node's SHA-256 backend on ARM. Cargo unifies the feature
+# with Psizam's sha2 dependency.
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+sha2 = { version = "0.10", features = ["asm"] }

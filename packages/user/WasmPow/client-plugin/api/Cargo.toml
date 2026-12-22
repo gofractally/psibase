@@ -1,0 +1,11 @@
+[package]
+name = "wasmpow-client-api"
+description = "The WasmPow app client plugin interface"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }
+psio.workspace = true
