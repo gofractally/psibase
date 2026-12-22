@@ -11,6 +11,7 @@
     let shown = null; // what is shown in place of the list: { sentence, more?, detail?, leave? }
     let loading = false;
     let asking = false; // Home has its question up, and the reading waits on the person
+    let space = null; // what this device holds and the person's two settings (js/data.js `space`); null: not read
 
     const el = (tag, props, kids) => {
         const node = document.createElement(tag);
@@ -24,6 +25,8 @@
         for (const kid of [].concat(kids || [])) if (kid) node.append(kid);
         return node;
     };
+    /** Other words in a node that is there already: as text, in place of what it held. */
+    const reword = (node, text) => node.replaceChildren(document.createTextNode(text));
     const MARKS = { ok: "✓", wait: "…", no: "×", alert: "!" };
     const mark = (kind) => (kind ? el("span", { class: `mark ${kind}`, "aria-hidden": "true", text: MARKS[kind] }) : null);
 
@@ -103,6 +106,61 @@
                 more ? el("button", { class: "btn", type: "button", text: loading ? "Reading…" : "Earlier", disabled: loading, onclick: () => load(true) }) : el("span", { class: "s", text: "That is all of it." }),
                 el("button", { class: "btn quiet", type: "button", text: "Read again", disabled: loading, onclick: () => load(false) }),
             ]),
+            space ? el("p", { class: "s kept" }, [el("a", { href: "#/storage", text: ways.spaceOf(space, now).line }), tip("space")]) : null,
+        ]);
+    };
+
+    /**
+     * WHAT THIS DEVICE HOLDS, AND THE PERSON'S TWO SETTINGS: how long a transaction is kept, and how much space
+     * the records may use. A change is asked of the supervisor (js/data.js `keep`); one that can remove records
+     * is put to the person by Home first, and the screen says so before the press.
+     */
+    const storageView = () => {
+        const now = Date.now();
+        const back = el("a", { class: "back", href: "#/", text: "‹ Activity" });
+        if (!space) return el("section", { class: "one" }, [back, el("p", { class: "s", text: data && data.space ? "Reading…" : "This device does not say what it holds yet." })]);
+        const said = ways.spaceOf(space, now);
+        const pick = (id, label, choices, value) => {
+            const select = el("select", { id, class: "pick" }, choices.map(([v, name]) => el("option", { value: String(v), text: name, selected: v === value })));
+            return { select, row: el("div", { class: "kv" }, [el("dt", {}, [el("label", { for: id, text: label })]), el("dd", {}, [select])]) };
+        };
+        const keep = pick("keep-for", "Keep for", ways.keepChoices(space.keepDays), space.keepDays);
+        const quota = pick("use-at-most", "Use at most", ways.quotaChoices(space.quota), space.quota);
+        const note = el("p", { class: "s", role: "status" });
+        const save = el("button", { class: "btn", type: "button", text: "Save", disabled: true });
+        const chosen = () => ways.changeOf(space, Number(keep.select.value), Number(quota.select.value));
+        const weigh = () => {
+            const change = chosen();
+            save.disabled = change.same;
+            reword(note, change.sentence);
+        };
+        keep.select.addEventListener("change", weigh);
+        quota.select.addEventListener("change", weigh);
+        save.addEventListener("click", () => {
+            if (chosen().same) return;
+            save.disabled = true;
+            reword(note, "Saving…");
+            data.keep({ keepDays: Number(keep.select.value), quota: Number(quota.select.value) }, { asking: () => reword(note, "Home is asking you.") }).then(
+                (now2) => {
+                    space = now2;
+                    draw();
+                },
+                (error) => {
+                    reword(note, (error && error.shown && error.shown.sentence) || "The settings were not changed.");
+                    save.disabled = false;
+                },
+            );
+        });
+        return el("section", { class: "one" }, [
+            back,
+            el("div", { class: "hh" }, [el("h1", { text: "Kept on this device" }), tip("space")]),
+            el("p", { class: "used", text: said.used }),
+            // (The browser's own measure: this page writes no style, and a bar's length would be one.)
+            said.share === null ? null : el("meter", { class: "bar", min: "0", max: "1", value: said.share.toFixed(4), "aria-label": `${Math.round(said.share * 100)} percent of the space allowed`, text: said.used }),
+            el("dl", { class: "card" }, said.lines.map(([label, value]) => pair(label, value))),
+            el("h2", { text: "How long, and how much" }),
+            el("dl", { class: "card" }, [keep.row, quota.row]),
+            el("div", { class: "foot" }, [note, save]),
         ]);
     };
 
@@ -196,6 +254,7 @@
         ["how-device", "This browser only", ["The log is kept in this browser, by the network's supervisor, under your account. Another browser, or a phone, keeps its own.", "Signing out keeps it. \"Erase what this browser kept\" on the sign-in page removes it. The newest 5,000 rows are kept."]],
         ["how-read", "What an action says", ["Each action's arguments are read from the bytes that were sent, with the schema its service publishes on this network.", "That is the schema published today. A service may have published another since the transaction was sent, and the names shown are then today's.", "Where a service publishes none, or the bytes do not fit it, the bytes are shown as they are.", "A transaction of up to 1 MiB is written down whole. Of a larger one the material points are kept: every action, who sent it, and its arguments unless they are large. A large argument is kept as its size and its SHA-256, and the transaction's own id is always kept. Installed as an app, this browser keeps everything."]],
         ["how-bill", "What it was billed", ["The network tells the account that pays, once, as the block is made: how long the transaction ran, the bytes it added and removed, its size, and what that cost in fuel, counted in the fuel token's smallest unit.", "That bill names no transaction. This browser puts it on a row only when it is certain whose it is: one bill was heard for the block, and one transaction sent from here is in it. With more of either, the row says they were not told apart.", "A browser that was not listening has no bill, and the network keeps none unless the account asked it to."]],
+        ["how-space", "What is kept, and for how long", ["You choose how long a transaction is kept and how much space the records may use. Both are settings of this browser, for your account.", "When the space is used up, the oldest transactions that are held whole are cut down to their material points first. After that, and when a transaction is older than you chose, it is removed.", "What is removed leaves two things that are never removed: the first half of its id and the date it was sent. With them this browser can still tell a transaction it sent from one it did not."]],
         ["how-leave", "Who can read it", ["No app can read the log until you say so, this one included, and an app does not see even the rows it sent itself.", "Home asks you once, the first time an app wants to read it. After that the switch is in Home, under Settings, Apps: for one app and your account on this device, and you take it back in the same place."]],
     ];
     const howView = (at) => {
@@ -211,7 +270,7 @@
     const draw = () => {
         closeTips();
         const parts = location.hash.replace(/^#\/?/, "").split("/");
-        const view = parts[0] === "tx" && parts[2] ? rowView(Number(parts[1]), parts[2]) : parts[0] === "how" ? howView(parts[1]) : listView();
+        const view = parts[0] === "tx" && parts[2] ? rowView(Number(parts[1]), parts[2]) : parts[0] === "how" ? howView(parts[1]) : parts[0] === "storage" ? storageView() : listView();
         app.replaceChildren(view);
         app.setAttribute("aria-busy", String(loading && !rows.length && !shown));
     };
@@ -239,6 +298,7 @@
                 rows = earlier ? ways.earlier(rows, said.rows) : said.rows;
                 more = said.more;
                 shown = null;
+                if (!earlier) readSpace();
             },
             (error) => {
                 // (Earlier rows that could not be read leave what is shown as it is.)
@@ -250,6 +310,17 @@
             draw();
         });
     };
+
+    /** What this device holds, read after the rows and never before them (it is the same leave). Not read: the line is left out. */
+    const readSpace = () =>
+        data.space &&
+        data.space().then(
+            (said) => {
+                space = said;
+                draw();
+            },
+            () => undefined,
+        );
 
     const start = () => {
         if (data || !window.ActivityData) return;

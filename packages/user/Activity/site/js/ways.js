@@ -255,6 +255,62 @@
         };
     };
 
+    /** A size in bytes for a person: "812 bytes", "12.4 KiB", "3.0 MiB", "1.25 GiB". Never rounded up to the next unit's 1,024. */
+    const sizeOf = (bytes) => {
+        const n = Math.max(0, Math.trunc(Number(bytes) || 0));
+        if (n < 1024) return `${n} ${n === 1 ? "byte" : "bytes"}`;
+        const cut = (value, places) => (Math.floor(value * 10 ** places) / 10 ** places).toFixed(places);
+        if (n < 1024 ** 2) return `${cut(n / 1024, 1)} KiB`;
+        if (n < 1024 ** 3) return `${cut(n / 1024 ** 2, 1)} MiB`;
+        return `${cut(n / 1024 ** 3, 2)} GiB`;
+    };
+
+    /** How long a transaction is kept, and how much space the records may use: what the person can choose. 0: no limit. */
+    const KEEP_CHOICES = [[30, "30 days"], [90, "90 days"], [365, "1 year"], [0, "Always"]];
+    const QUOTA_CHOICES = [[64 * 1024 ** 2, "64 MiB"], [256 * 1024 ** 2, "256 MiB"], [1024 ** 3, "1 GiB"], [0, "No limit"]];
+    /** The choices with the one in force among them: a setting that is none of the list's is shown as what it is, never as its neighbour. */
+    const choicesWith = (choices, value, name) => (choices.some(([v]) => v === value) ? choices : choices.concat([[value, name(value)]]));
+    const keepChoices = (days) => choicesWith(KEEP_CHOICES, days, (d) => `${count(d)} ${d === 1 ? "day" : "days"}`);
+    const quotaChoices = (quota) => choicesWith(QUOTA_CHOICES, quota, sizeOf);
+
+    /**
+     * WHAT THIS DEVICE HOLDS (issue 3069), as the supervisor counts it:
+     *   bytes       the space the records use
+     *   whole, pruned, remembered   how many transactions are held at each depth: all the bytes; the material
+     *               points; the first half of the id and the date, which neither age nor the quota removes
+     *   oldest      when the oldest record that is more than remembered was sent (ms); 0: none
+     *   keepDays, quota   the person's two settings (0: no limit)
+     *   kept        the browser says it keeps this storage (the installed app)
+     * Answers the one line under the list, the bar's share (0 to 1; null with no quota) and the screen's lines.
+     */
+    const spaceOf = (space, now) => {
+        const held = space.whole + space.pruned;
+        const quota = space.quota > 0 ? space.quota : 0;
+        return {
+            line: `${sizeOf(space.bytes)} kept on this device`,
+            used: quota ? `${sizeOf(space.bytes)} of ${sizeOf(quota)}` : sizeOf(space.bytes),
+            share: quota ? Math.min(1, space.bytes / quota) : null,
+            lines: [
+                ["Whole", count(space.whole)],
+                ["Pruned", count(space.pruned)],
+                ["Hash and date only", count(space.remembered)],
+                ["Oldest", held && space.oldest ? timeOf(space.oldest, now) : "none"],
+                ["This browser", space.kept ? "keeps this storage" : "may clear this storage when it is short of space"],
+            ],
+        };
+    };
+
+    /**
+     * A CHANGE OF THE TWO SETTINGS, before it is asked for. `removes`: it can take something away (a shorter time, a
+     * smaller quota; 0 is no limit, so going TO 0 never removes), and Home puts that to the person first.
+     */
+    const changeOf = (space, keepDays, quota) => {
+        if (keepDays === space.keepDays && quota === space.quota) return { same: true, removes: false, sentence: "" };
+        const less = (next, was) => next !== was && next > 0 && (was === 0 || next < was);
+        const removes = less(keepDays, space.keepDays) || less(quota, space.quota);
+        return { same: false, removes, sentence: removes ? "This can remove records. Home asks you first. The hash and date of each stay." : "Nothing is removed by this." };
+    };
+
     /** What each "i" says: one sentence, and the part of "How this works" it links to. */
     const TIPS = {
         head: { text: "Each transaction is written here before it leaves this browser.", to: "how-kept" },
@@ -262,6 +318,7 @@
         notIn: { text: "The network said these were refused, failed or expired. That is its word too.", to: "how-word" },
         open: { text: "No block was named: still waiting, or no answer was recorded.", to: "how-open" },
         list: { text: "This browser only. Another browser or phone keeps a list of its own.", to: "how-device" },
+        space: { text: "What is removed for age or space leaves its hash and date, to tell what you sent.", to: "how-space" },
         read: { text: "Read with the schema the service publishes today. It may have published another since this was sent.", to: "how-read" },
         bill: { text: "Told once to the payer's device, as the block is made. A device not listening has no bill.", to: "how-bill" },
     };
@@ -269,7 +326,7 @@
     /** What the page says while Home has its question up. */
     const ASKING = { sentence: "Home is asking you.", more: "Activity reads nothing until you answer." };
 
-    const ways = { where, refusal, count, stateOf, titleOf, underOf, backgroundOf, pageOf, timeOf, tally, earlier, signedWith, clip, setOut, argumentsOf, keptOf, billOf, TIPS, ASKING, WAITED_MS };
+    const ways = { where, refusal, count, stateOf, titleOf, underOf, backgroundOf, pageOf, timeOf, tally, earlier, signedWith, clip, setOut, argumentsOf, keptOf, billOf, sizeOf, keepChoices, quotaChoices, spaceOf, changeOf, KEEP_CHOICES, QUOTA_CHOICES, TIPS, ASKING, WAITED_MS };
     if (typeof module === "object" && module.exports) module.exports = ways;
     else root.ActivityWays = ways;
 })(typeof window === "undefined" ? globalThis : window);

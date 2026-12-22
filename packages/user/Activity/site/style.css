@@ -247,6 +247,58 @@ a.li:hover {
     white-space: nowrap;
     max-width: 100%;
 }
+/* What this device holds: one line under the list, and a screen of its own with the two settings. */
+.kept {
+    margin-top: 10px;
+}
+.used {
+    font-size: 22px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    margin: 6px 0 8px;
+}
+.bar {
+    display: block;
+    width: 100%;
+    height: 6px;
+    margin-bottom: 14px;
+    border: 0;
+    border-radius: 3px;
+    background: var(--soft);
+    appearance: none;
+    -webkit-appearance: none;
+    -moz-appearance: none;
+}
+.bar::-webkit-meter-bar {
+    height: 6px;
+    border: 0;
+    border-radius: 3px;
+    background: var(--soft);
+}
+.bar::-webkit-meter-optimum-value,
+.bar::-webkit-meter-suboptimum-value,
+.bar::-webkit-meter-even-less-good-value {
+    border-radius: 3px;
+    background: var(--primary);
+}
+.bar::-moz-meter-bar {
+    border-radius: 3px;
+    background: var(--primary);
+}
+.pick {
+    font: inherit;
+    font-size: 14px;
+    min-height: 36px;
+    padding: 0 8px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--fg);
+    max-width: 100%;
+}
+.one .foot {
+    margin-top: 10px;
+}
 /* An action's arguments, under its line: the JSON as it was read, or the bytes, and one line that says which. */
 .li.flat:has(.args) {
     align-items: start;

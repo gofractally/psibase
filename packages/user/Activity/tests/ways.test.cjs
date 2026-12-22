@@ -251,6 +251,65 @@ test("the bill, none heard: said, never nought; and no block, no bill to speak o
     assert.equal(ways.billOf(row({ state: "not-in", answer: { at: NOW, status: 200, outcome: "failed", block: { number: 9, id: "cd" } }, billed: BILL })).key, "billed");
 });
 
+test("a size is never rounded up into the next unit, and one byte is a byte", () => {
+    for (const [bytes, said] of [[0, "0 bytes"], [1, "1 byte"], [1023, "1023 bytes"], [1024, "1.0 KiB"], [1535, "1.4 KiB"], [1024 ** 2 - 1, "1023.9 KiB"], [1024 ** 2, "1.0 MiB"], [13002547, "12.4 MiB"], [1024 ** 3 - 1, "1023.9 MiB"], [1024 ** 3, "1.00 GiB"], [1342177280, "1.25 GiB"], [-5, "0 bytes"], ["812", "812 bytes"], [undefined, "0 bytes"]])
+        assert.equal(ways.sizeOf(bytes), said, String(bytes));
+});
+
+const SPACE = { bytes: 13002547, whole: 1180, pruned: 3, remembered: 9412, oldest: NOW - 61 * 24 * 3600 * 1000, keepDays: 0, quota: 256 * 1024 ** 2, kept: false };
+
+test("what this device holds: the space against the quota, how many at each depth, the oldest", () => {
+    const said = ways.spaceOf(SPACE, NOW);
+    assert.equal(said.line, "12.4 MiB kept on this device");
+    assert.equal(said.used, "12.4 MiB of 256.0 MiB");
+    assert.equal(said.share, 13002547 / (256 * 1024 ** 2));
+    assert.deepEqual(said.lines, [["Whole", "1,180"], ["Pruned", "3"], ["Hash and date only", "9,412"], ["Oldest", ways.timeOf(SPACE.oldest, NOW)], ["This browser", "may clear this storage when it is short of space"]]);
+    // No quota: no share and no "of"; the installed app says the storage is kept.
+    const free = ways.spaceOf(Object.assign({}, SPACE, { quota: 0, kept: true }), NOW);
+    assert.equal(free.used, "12.4 MiB");
+    assert.equal(free.share, null);
+    assert.deepEqual(free.lines[4], ["This browser", "keeps this storage"]);
+    // Over the quota (a setting made smaller, not yet acted on) is a full bar, not a longer one.
+    assert.equal(ways.spaceOf(Object.assign({}, SPACE, { quota: 1024 }), NOW).share, 1);
+    // Nothing held beyond hash and date: no oldest, whatever the figure says.
+    assert.deepEqual(ways.spaceOf(Object.assign({}, SPACE, { whole: 0, pruned: 0 }), NOW).lines[3], ["Oldest", "none"]);
+    assert.deepEqual(ways.spaceOf(Object.assign({}, SPACE, { oldest: 0 }), NOW).lines[3], ["Oldest", "none"]);
+    // Only pruned ones are held: they have an oldest.
+    assert.notEqual(ways.spaceOf(Object.assign({}, SPACE, { whole: 0 }), NOW).lines[3][1], "none");
+});
+
+test("the choices: the list, and a setting that is not on it is shown as itself", () => {
+    assert.deepEqual(ways.keepChoices(0), [[30, "30 days"], [90, "90 days"], [365, "1 year"], [0, "Always"]]);
+    assert.deepEqual(ways.keepChoices(90), ways.KEEP_CHOICES);
+    assert.deepEqual(ways.keepChoices(7).slice(-1), [[7, "7 days"]]);
+    assert.deepEqual(ways.keepChoices(1).slice(-1), [[1, "1 day"]]);
+    assert.deepEqual(ways.keepChoices(1200).slice(-1), [[1200, "1,200 days"]]);
+    assert.deepEqual(ways.quotaChoices(0), [[64 * 1024 ** 2, "64 MiB"], [256 * 1024 ** 2, "256 MiB"], [1024 ** 3, "1 GiB"], [0, "No limit"]]);
+    assert.deepEqual(ways.quotaChoices(512 * 1024 ** 2).slice(-1), [[512 * 1024 ** 2, "512.0 MiB"]]);
+    assert.equal(ways.quotaChoices(64 * 1024 ** 2).length, 4);
+});
+
+test("a change of the settings: only one that can remove is put to the person, and no limit never removes", () => {
+    const from = (keepDays, quota) => Object.assign({}, SPACE, { keepDays, quota });
+    const M = 1024 ** 2;
+    assert.deepEqual(ways.changeOf(from(90, 256 * M), 90, 256 * M), { same: true, removes: false, sentence: "" });
+    const removes = { same: false, removes: true, sentence: "This can remove records. Home asks you first. The hash and date of each stay." };
+    const keeps = { same: false, removes: false, sentence: "Nothing is removed by this." };
+    // A shorter time, a smaller quota, a limit where there was none: each can remove.
+    assert.deepEqual(ways.changeOf(from(90, 256 * M), 30, 256 * M), removes);
+    assert.deepEqual(ways.changeOf(from(90, 256 * M), 90, 64 * M), removes);
+    assert.deepEqual(ways.changeOf(from(0, 256 * M), 365, 256 * M), removes);
+    assert.deepEqual(ways.changeOf(from(90, 0), 90, 1024 * M), removes);
+    // One of the two keeps more and the other less: it can remove.
+    assert.deepEqual(ways.changeOf(from(90, 256 * M), 365, 64 * M), removes);
+    assert.deepEqual(ways.changeOf(from(90, 256 * M), 30, 0), removes);
+    // A longer time, a larger quota, no limit: nothing is removed.
+    assert.deepEqual(ways.changeOf(from(90, 256 * M), 365, 256 * M), keeps);
+    assert.deepEqual(ways.changeOf(from(90, 256 * M), 0, 256 * M), keeps);
+    assert.deepEqual(ways.changeOf(from(90, 256 * M), 90, 1024 * M), keeps);
+    assert.deepEqual(ways.changeOf(from(90, 256 * M), 0, 0), keeps);
+});
+
 test("every i links to a part of the write-up that is there, and the write-up's numbers are the supervisor's", () => {
     const page = readFileSync(join(__dirname, "../site/js/app.js"), "utf8");
     const parts = [...page.matchAll(/\["(how-[a-z]+)", "/g)].map((m) => m[1]);

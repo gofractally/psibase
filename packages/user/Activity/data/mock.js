@@ -70,6 +70,20 @@
         return Object.assign({}, found, { bytes: state === "hostile" ? MARKUP : hex(240, found.at & 0xff), actions: found.actions.map((a, i) => Object.assign({}, a, { data: state === "hostile" ? MARKUP : hex(a.size, i + 3) })) });
     };
     Object.assign(all[8], { size: 1340112, pruned: true, actionCount: 2, actions: [{ sender: "alice", service: "tokens", method: "credit", size: 61 }, { sender: "alice", service: "sites", method: "storeSys", size: 1339800 }] });
+    // What this device holds and the person's two settings, made up; a change that can remove waits on "Home".
+    let held = { bytes: 13002547, whole: 1180, pruned: 3, remembered: 9412, oldest: now - 61 * 24 * 60 * min, keepDays: 0, quota: 256 * 1024 * 1024, kept: false };
+    const space = () => new Promise((resolve) => setTimeout(() => resolve(Object.assign({}, held)), 150));
+    const keep = (next, how) =>
+        new Promise((resolve, reject) => {
+            const change = ways.changeOf(held, next.keepDays, next.quota);
+            if (change.removes && how && how.asking) setTimeout(how.asking, 100);
+            setTimeout(() => {
+                if (state === "nokeep") return reject(Object.assign(new Error("no"), { shown: { sentence: "You said no: nothing was changed." } }));
+                // (A shorter time removes the older ones here, so the figures move as they would.)
+                held = Object.assign({}, held, next, next.keepDays && next.keepDays < 61 ? { whole: 412, remembered: held.remembered + held.whole - 412, bytes: 4100233, oldest: now - (next.keepDays - 1) * 24 * 60 * min } : {});
+                resolve(Object.assign({}, held));
+            }, change.removes ? 900 : 200);
+        });
     const refuse = (code, message) => Promise.reject(Object.assign(new Error(message), { shown: ways.refusal(code, message) }));
     let asked = false;
     const rows = (before, how) => {
@@ -91,6 +105,8 @@
         rows,
         row: (at, name) => Promise.resolve(one(all.concat(hostile).find((r) => r.at === at && r.name === name))),
         read,
+        space,
+        keep,
     };
     window.dispatchEvent(new Event("activity-data"));
 })();
