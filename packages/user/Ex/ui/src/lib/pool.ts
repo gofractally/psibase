@@ -231,6 +231,12 @@ export type Lent = { token: TokenId; amount: Quantity; part_ppm: number | null; 
 export const lentOut = (pool: Pool, tokens: { base: TokenId; quote: TokenId }, side: MarginMarket | null): Lent[] =>
     !side?.open ? [] : ([[side.quote, tokens.quote, pool.quote + pool.fee_quote], [side.base, tokens.base, pool.base + pool.fee_base]] as const).flatMap(([s, token, has]) =>
         s ? [{ token, amount: s.borrowed, part_ppm: has > 0n ? Number((s.borrowed * M) / has) : null, rate_ppm: s.rate_ppm }] : []); // prettier-ignore
+/**
+ * A line's part as it is written: per cent to two places, CUT, never more than is lent; "<0.01%" where something is
+ * lent and the cut would say none of the pool is. Null where the pool has none of the token.
+ */
+export const lentPart = (l: Lent): string | null =>
+    l.part_ppm === null ? null : l.amount > 0n && l.part_ppm < 100 ? "<0.01%" : (Math.floor(l.part_ppm / 100) / 100).toFixed(2) + "%";
 /** What borrowers pay on a line a day at its rate now: the amount times the year's rate, by 365, cut. */
 export const interestADay = (l: Lent): Quantity => (l.amount * BigInt(l.rate_ppm)) / (365n * M);
 

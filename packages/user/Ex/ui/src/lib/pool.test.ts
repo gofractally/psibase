@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Level, MarginMarket, Market, Pool, PoolPoint } from "../hooks";
-import { buyCost, buyRoom, carried, depthPoints, enter, fee, interestADay, isqrt, largest, lentOut, pairFill, poolBaseTo, poolEntry, sellLastRoom, sellProceeds, sellRoom, sharesWorth } from "./pool";
+import { buyCost, buyRoom, carried, depthPoints, enter, fee, interestADay, isqrt, largest, lentOut, lentPart, pairFill, poolBaseTo, poolEntry, sellLastRoom, sellProceeds, sellRoom, sharesWorth } from "./pool";
 import { compare, gridRatio } from "./price";
 import { take } from "./take";
 
@@ -451,6 +451,11 @@ describe("what a pool lends now", () => {
         expect([lentOut(lends, tokens, null), lentOut(lends, tokens, side({ open: false }))]).toEqual([[], []]);
         expect(lentOut(lends, tokens, side({ base: null })).map((l) => l.token)).toEqual([9]);
         expect(lentOut({ ...lends, quote: 0n, fee_quote: 0n }, tokens, side())[0].part_ppm).toBeNull();
+    });
+
+    it("the part as it is written: per cent to two places, cut and never rounded up; under a hundredth of a per cent of something lent it says so, and not that none is; nothing lent is 0.00%", () => {
+        const line = (amount: bigint, part_ppm: number | null) => lentPart({ token: 9, amount, part_ppm, rate_ppm: 50_000 });
+        expect([line(1n, 2_599), line(1n, 100), line(1n, 99), line(1n, 0), line(0n, 0), line(1n, 1_000_000), line(1n, null)]).toEqual(["0.25%", "0.01%", "<0.01%", "<0.01%", "0.00%", "100.00%", null]);
     });
 
     it("what borrowers pay a day at the rate now: what is owed times the year's rate, by 365, cut", () => {

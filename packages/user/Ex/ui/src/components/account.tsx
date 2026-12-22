@@ -5,7 +5,7 @@ import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, 
 import type { Balance, Entry, HistoryState, MarginMarket, Market, Order, OrderExtra, OrderId, Position, Quantity, Seq, Stop, TokenInfo } from "../hooks";
 import type { HistoryPage, HistoryPages } from "../lib/history";
 import { about, amount, dayText, pct, shortStamp, stamp, timeText, units } from "../lib/num";
-import { carried, interestADay, lentOut, poolSize, sharesWorth } from "../lib/pool";
+import { carried, interestADay, lentOut, lentPart, poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
 import { useLive, useSize } from "../lib/use";
 import { FORCED_COVER, NOT_AVAILABLE, type Pending, coverCharge, coverSold, expiryWords, loanLines, marginLine, prices, repaidAlone, stopWords, tokensAlike, usePage } from "../view";
@@ -574,7 +574,7 @@ function PoolTab(props: { market: Market; balances: Balance[]; punit: number; se
                 <div className="stat"><small>Fees 24h</small><b id="fees24">{about(day, most, fd)} {unit}</b></div>
                 <div className="stat"><small>Your part</small><b id="mypart">{lost ? "—" : <>{about(day * part, most, fd)} {unit}</>}</b></div>
                 {/* (TO WHOEVER LENDS: the pool is the lender. A line a token: how much of it is owed now, which part of what the pool has of it that
-                    is (two places, CUT: never more than is lent), and the rate borrowers pay on it; then what that pays a day, and the person's
+                    is (`lentPart`: cut, never more than is lent), and the rate borrowers pay on it; then what that pays a day, and the person's
                     part of it. Each figure has its tip.) */}
                 {lent.length > 0 && (
                     <>
@@ -585,7 +585,7 @@ function PoolTab(props: { market: Market; balances: Balance[]; punit: number; se
                                 return (
                                     <b key={l.token} data-lent={l.token === m.base.id ? "base" : "quote"}>
                                         <span data-part="amount" title="Borrowed from this pool now, with the interest so far">{about(units(l.amount, t.precision), t.precision)} <Tok t={t} m={m} /></span>
-                                        {l.part_ppm !== null && <>{" · "}<span data-part="part" title="The part of the pool's holding of this token that is lent out">{pct(Math.floor(l.part_ppm / 100) * 100)}</span></>}
+                                        {l.part_ppm !== null && <>{" · "}<span data-part="part" title="The part of the pool's holding of this token that is lent out">{lentPart(l)}</span></>}
                                         {" "}<span data-part="rate" className="apr" title="Borrowers pay this a year. It is added to the pool: every pool share earns its part">@ {pct(l.rate_ppm)} APR</span>
                                     </b>
                                 );
