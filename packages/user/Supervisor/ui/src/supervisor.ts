@@ -964,7 +964,11 @@ export class Supervisor implements AppInterface {
         // transaction of an account with a refill due was refused). Both
         // names are answered, and e2e/client-host.mjs holds it to a billed
         // chain.
-        if ((this.hostTx || this.roleCapture) && (service === "vserver" || service === "virtual-server") && intf === "transact" && method === "auto-fill-gas-tank")
+        //
+        // A SEND OF THE DOCK'S (`rolesSending`): the same answer. What leaves is exactly what the dock named, and
+        // a refill is an action nobody named, sent by whoever the transaction's plugin is told is signed in: in a
+        // send as an entered account, the ACCOUNT buying fuel by the person's setting (roles-send.test.ts).
+        if ((this.hostTx || this.roleCapture || this.rolesSending) && (service === "vserver" || service === "virtual-server") && intf === "transact" && method === "auto-fill-gas-tank")
             return undefined;
         // (IN A ROLE, `roleCapture`: an action a plugin adds is noted, as its own service's. It is still added, so that
         // the plugins go on as ever up to the signature, which is where it ends.)
