@@ -91,7 +91,7 @@ export interface RtcPlugin {
     on<K extends keyof Heard>(event: K, handler: (args: Heard[K]) => void): () => void;
 }
 
-/** The STUN and TURN servers a connection may try: `dock.peer.iceServers()`, and nothing else. Empty lists today (host candidates only). */
+/** The STUN and TURN servers a connection may try: `dock.peer.iceServers()`, and nothing else, asked as each connection is made. The dock gives empty lists today (host candidates only). */
 export type IceServers = { stun: string[]; turn: { urls: string | string[]; username: string; credential: string; expires: number }[] };
 
 // ------------------------------------------------ what the components have

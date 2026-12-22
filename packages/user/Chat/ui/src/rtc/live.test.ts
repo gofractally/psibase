@@ -120,6 +120,8 @@ const made = (more: { inDock?: boolean; noIntroducer?: boolean; ice?: IceServers
     const plugin = new FakePlugin("alice").dm(1, "bob").dm(2, "carol").group(3, "Trip", ["alice", "bob", "dave"]);
     const pcs: Pc[] = [];
     const asked: string[] = [];
+    /** How often the dock was asked for the servers. */
+    let iceAsked = 0;
     let periodic: { ms: number; work: () => unknown } | undefined;
     let leave: (() => void) | undefined;
     const rtc = liveRtc({
@@ -136,7 +138,11 @@ const made = (more: { inDock?: boolean; noIntroducer?: boolean; ice?: IceServers
                 if (is === "fail") throw new Error("the dock did not answer");
                 return is;
             },
-            iceServers: async () => more.ice ?? { stun: [], turn: [] },
+            // (What the dock has when it is asked: the test may change it between connections.)
+            iceServers: async () => {
+                iceAsked++;
+                return more.ice ?? { stun: [], turn: [] };
+            },
         },
         make: (config) => {
             const pc = new Pc(config);
@@ -152,7 +158,7 @@ const made = (more: { inDock?: boolean; noIntroducer?: boolean; ice?: IceServers
             return () => (leave = undefined);
         },
     });
-    return { plugin, rtc, pcs, asked, turn: () => periodic?.work(), period: () => periodic?.ms, leave: () => leave?.() };
+    return { plugin, rtc, pcs, asked, iceAsked: () => iceAsked, turn: () => periodic?.work(), period: () => periodic?.ms, leave: () => leave?.() };
 };
 
 /** A connection this side offers, brought to an open channel. */
@@ -267,6 +273,24 @@ describe("the rtc module that makes data channels", () => {
             await settle();
             expect(t.pcs[0].config).toEqual({ iceServers: [] });
         }
+    });
+
+    it("asks the dock for the servers as each connection is made, and not before: a later connection has what the dock gives then", async () => {
+        const dock: { ice: IceServers } = { ice: { stun: ["stun:host.example:3478"], turn: [{ urls: ["turn:host.example:3478"], username: "1797003600:alice.home", credential: "first", expires: 1_797_003_600 }] } };
+        const t = made(dock);
+        t.rtc.start(t.plugin, "alice");
+        await settle();
+        expect(t.iceAsked()).toBe(0);
+        t.plugin.emit("rtc_offer", { cid: "c1", account: "bob", device: "00".repeat(16) });
+        await settle();
+        expect(t.iceAsked()).toBe(1);
+        expect(t.pcs[0].config).toEqual({ iceServers: [{ urls: "stun:host.example:3478" }, { urls: ["turn:host.example:3478"], username: "1797003600:alice.home", credential: "first" }] });
+        // (Past the hour: the credential the dock handed out has ended, and it has another.)
+        dock.ice = { stun: [], turn: [{ urls: ["turn:host.example:3478"], username: "1797007200:alice.home", credential: "second", expires: 1_797_007_200 }] };
+        t.plugin.emit("rtc_offer", { cid: "c2", account: "carol", device: "00".repeat(16) });
+        await settle();
+        expect(t.iceAsked()).toBe(2);
+        expect(t.pcs[1].config).toEqual({ iceServers: [{ urls: ["turn:host.example:3478"], username: "1797007200:alice.home", credential: "second" }] });
     });
 
     it("makes an offer: one ordered channel, the candidates waited for, then `rtc_local` with them", async () => {

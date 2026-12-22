@@ -21,8 +21,12 @@
 // introducer is there (`intro_state`): in the dock, with somebody signed
 // in. Outside the dock it is not, and the plugin's one fallback (the
 // chain's signal) carries the offers and answers. The ICE servers are the
-// dock's word (`dock.peer.iceServers()`) and nobody else's: empty today, so
-// the candidates are this machine's own addresses.
+// dock's word (`dock.peer.iceServers()`) and nobody else's, ASKED AS EACH
+// CONNECTION IS MADE: what the relay of the person's own host gave (its
+// credential ends within the hour, and the dock hands out the one it
+// holds) and what the person configured themselves. The dock gives none
+// today (common-lib dock.ts says what of it is built), so the candidates are
+// this machine's own addresses.
 //
 // WHO IS HERE: for the accounts at the top of the list of conversations the
 // dock is asked now and then (`isPresent`, which only a contact's dock
@@ -319,7 +323,9 @@ export const liveRtc = (deps: LiveDeps): Rtc => {
                 () => true,
                 () => false,
             );
-            const ice = up.then((is) => (is ? deps.peer.iceServers() : { stun: [], turn: [] })).then(configOf, () => configOf({ stun: [], turn: [] }));
+            // (Asked for each connection, when it is made: none is asked for before, and none is kept here. Where the
+            // dock gives none, or does not answer: none, and a direct connection is tried.)
+            const ice = () => up.then((is) => (is ? deps.peer.iceServers() : { stun: [], turn: [] })).then(configOf, () => configOf({ stun: [], turn: [] }));
 
             // WHO IS HERE.
             let asked = -Infinity;
@@ -343,8 +349,8 @@ export const liveRtc = (deps: LiveDeps): Rtc => {
             };
 
             const stops = [
-                plugin.on("rtc_offer", ({ cid, account }) => void begin(plugin, ice, cid, account, null)),
-                plugin.on("rtc_answer", ({ cid, account, sdp }) => void begin(plugin, ice, cid, account, sdp)),
+                plugin.on("rtc_offer", ({ cid, account }) => void begin(plugin, ice(), cid, account, null)),
+                plugin.on("rtc_answer", ({ cid, account, sdp }) => void begin(plugin, ice(), cid, account, sdp)),
                 plugin.on("rtc_accept", ({ cid, sdp }) => {
                     const conn = conns.get(cid);
                     if (conn) conn.pc.setRemoteDescription({ type: "answer", sdp }).catch(() => end(plugin, conn, true));
