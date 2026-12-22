@@ -488,15 +488,19 @@ for (const engine of ENGINES) {
         // not cut. (The premise: the collateral is of as many tokens as the state says.) On a wide page also at 1101
         // wide, the narrowest window of three columns, where the pane and so the cells are at their least: there the
         // widest amount (`margin=wide`: a figure of eight places under a name longer than names are shown) is wider
-        // than its cell, AND THE NAME GIVES WAY, THE FIGURE NEVER.
+        // than its cell, AND THE NAME GIVES WAY, THE FIGURE NEVER. And with BOTH tokens by names longer than names are
+        // shown (`tokens=longest`) the two in the row's head give way in a narrow window: the row is no wider than its pane.
         // (What runs out of a cell is what is SEEN to: a name cut with "…" ends where it is cut.)
         if (part("position") && !keptOnly) {
             const WIDEST = "a short of dust, both tokens held, the widest amounts under long names";
-            for (const [state, query, tokens, long] of [["a long", "margin=long&atab=positions", 1, false], ["both tokens held", "margin=both&atab=positions", 2, false], ["both tokens held, long names", "margin=both&tokens=long&atab=positions", 2, true], ["a short", "margin=short&atab=positions", 1, false], ["a short, long names", "margin=short&tokens=long&atab=positions", 1, true], ["an order that waits", "margin=waiting&atab=positions", 1, false], [WIDEST, "margin=wide&atab=positions", 2, true]]) {
+            const LONGEST = "a long, both tokens by names longer than names are shown";
+            for (const [state, query, tokens, long] of [["a long", "margin=long&atab=positions", 1, false], ["both tokens held", "margin=both&atab=positions", 2, false], ["both tokens held, long names", "margin=both&tokens=long&atab=positions", 2, true], ["a short", "margin=short&atab=positions", 1, false], ["a short, long names", "margin=short&tokens=long&atab=positions", 1, true], ["an order that waits", "margin=waiting&atab=positions", 1, false], [WIDEST, "margin=wide&atab=positions", 2, true], [LONGEST, "margin=long&tokens=longest&atab=positions", 1, true]]) {
                 const page = await fresh(query, { tab: "account" });
                 await page.waitForSelector("#positions .pos [data-coll]");
                 await page.evaluate(() => document.fonts.ready.then(() => true));
-                for (const across of narrow ? [width] : [width, 1101]) {
+                // (the narrow window, and for the two long names a window 360 wide as well: names are measured a little narrower
+                // by one engine than by the other, and at 360 the two side by side are wider than the row in both)
+                for (const across of narrow ? (state === LONGEST ? [width, 360] : [width]) : [width, 1101]) {
                     if (across !== width) await page.setViewportSize({ width: across, height });
                     const at = across === width ? state : `${state}, ${across} wide`;
                     const read = await page.evaluate(() => {
@@ -558,9 +562,19 @@ for (const engine of ENGINES) {
                             if (shown(cell).some((b) => b.right > c.right + 0.5 || b.left < c.left - 0.5)) over.push(says(cell));
                         }
                         const held = [...row.querySelectorAll("[data-coll] .of")];
-                        return { split, outside, over, bare, cut, names, amounts, held: held.length, heldTokens: held.filter((of) => of.querySelector(".tok > .coin") && of.querySelector(".tok > .nm")).length, text: row.textContent.includes("ex.#"), scrolls: pane.scrollWidth - pane.clientWidth, cells: row.querySelectorAll(".pgrid .stat").length };
+                        // (the two names of the market in the row's head: is each cut with its dots?)
+                        const heads = [...row.querySelectorAll("header .pm .tok > .nm")], pair = heads.map((n) => n.scrollWidth > n.clientWidth && getComputedStyle(n).textOverflow === "ellipsis");
+                        // (... and how wide the two are side by side with each name as long as names are shown, against the room a row
+                        // has in its pane)
+                        const both = row.querySelector("header .pm .pair")?.getBoundingClientRect().width ?? 0;
+                        const pairNeeds = +heads.reduce((sum, n) => sum - n.getBoundingClientRect().width + Math.min(parseFloat(getComputedStyle(n).maxWidth) || Infinity, n.scrollWidth), both).toFixed(1), room = +(pane.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight)).toFixed(1);
+                        return { split, outside, over, bare, cut, names, pair, pairNeeds, room, amounts, held: held.length, heldTokens: held.filter((of) => of.querySelector(".tok > .coin") && of.querySelector(".tok > .nm")).length, text: row.textContent.includes("ex.#"), scrolls: pane.scrollWidth - pane.clientWidth, cells: row.querySelectorAll(".pgrid .stat").length };
                     });
                     ok(read.cells > 2 && read.held === tokens && read.heldTokens === tokens, `the position's row, ${at}: the walk's premise, collateral of ${tokens} token(s), each with its coin and its name`, read);
+                    // (THE MARKET'S TWO NAMES IN THE ROW'S HEAD, both longer than names are shown: side by side, each as long as names
+                    // are shown, they are wider than the row in a window 360 wide, and they give way there as names do, the row no
+                    // wider than its pane: the line "something reaches outside the row" below)
+                    if (state === LONGEST) ok(read.pair.length === 2 && read.pair.every((cut) => cut) && (across !== 360 || read.pairNeeds > read.room + 1), `the position's row, ${at}: the walk's premise, the market's two names in the row's head, each longer than names are shown and cut with "…"${across === 360 ? ", and the two as long as names are shown wider than the row" : ""}`, { cut: read.pair, needs: read.pairNeeds, room: read.room });
                     ok(read.over.length === 0, `the position's row, ${at}: a cell's figures run out of the cell`, read.over);
                     // AN AMOUNT WIDER THAN ITS CELL: THE NAME GIVES WAY, THE FIGURE NEVER. The name is cut with "…" to what room
                     // there is and ends within the cell, its token says it whole under the pointer (its title), and the

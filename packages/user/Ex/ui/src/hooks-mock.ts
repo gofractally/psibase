@@ -30,6 +30,8 @@
 //   ?tokens=long                                  the margin market's two tokens go by names at their limit (a short
 //                                                 name of 8 characters; a long label of the person's own, cut with
 //                                                 "…"): for the layout check
+//   ?tokens=longest                               both of them by labels of the person's own, each longer than names
+//                                                 are shown
 //   ?scheme=dark | light                          the person's setting; absent: Auto (the device's)
 //   ?tick=off | <milliseconds>                    the market stands still; or trades at that pace (once a second where
 //                                                 nothing is said; never faster than five times a second)
@@ -73,7 +75,7 @@ export const hooks = makeDummy({
     stage2: query.get("stage2") === "on",
     network: query.get("flags") === "network",
     margin,
-    tokens: query.get("tokens") === "long" ? "long" : undefined,
+    tokens: query.get("tokens") === "long" ? "long" : query.get("tokens") === "longest" ? "longest" : undefined,
     markets: query.get("markets") === "none" ? "none" : query.get("markets") === "alike" ? "alike" : query.get("markets") === "twin" ? "twin" : undefined,
     scheme: scheme === "dark" || scheme === "light" ? (scheme as Scheme) : "auto",
     delay: 250,

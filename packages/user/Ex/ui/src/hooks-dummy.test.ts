@@ -174,6 +174,13 @@ describe("the mock-up's margin account", () => {
         const s = dummy({ margin: "short" }), [short] = readRows(await now(s.positions(1))), plain = (await now(s.markets(100, null))).find((x) => x.id === 1)!; // prettier-ignore
         expect([short.held.base, short.held.quote, short.owes?.token, short.owes?.amount, plain.base.own_name, plain.quote.own_name]).toEqual([0n, 96_000_000n, 3, 10_000_000n, null, null]);
     });
+
+    it("`tokens: \"longest\"` gives both tokens of the margin market a label of the person's own, each longer than names are shown; `tokens: \"long\"` labels the quote token alone", async () => {
+        const named = async (options: DummyOptions) => { const m = (await now(dummy(options).markets(100, null))).find((x) => x.id === 1)!; return [m.base.own_name, m.quote.own_name]; }; // prettier-ignore
+        expect(await named({ margin: "long", tokens: "longest" })).toEqual(["My bitcoin savings account", "My dollar savings account"]);
+        expect(await named({ margin: "long", tokens: "long" })).toEqual([null, "My dollar savings"]);
+        expect(await named({ margin: "long" })).toEqual([null, null]);
+    });
 });
 const spot = async (d: Dummy, token: number) => readRows(await now(d.balances([token])))[0] as Balance;
 const BTC = 3, USD = 2; // prettier-ignore

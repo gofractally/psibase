@@ -136,7 +136,8 @@
 
 /* positions: a row for each market in which the person owes */
 #positions{display:grid}
-.pos{position:relative;display:grid;gap:10px;padding:12px 12px 10px;border-bottom:1px solid var(--line2)}
+/* (one column no wider than the pane: what a row holds gives way inside it, the row never grows past the window) */
+.pos{position:relative;display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:12px 12px 10px;border-bottom:1px solid var(--line2)}
 /* a close of the position is still being worked: a bar along the row's bottom edge, under its buttons (the item that
    was pressed; it takes no room and covers no press) */
 .pos .pwork{position:absolute;left:0;right:0;bottom:0;height:3px;overflow:hidden;pointer-events:none;background:color-mix(in srgb,var(--accent) 24%,transparent)}
@@ -145,7 +146,9 @@
 @media (prefers-reduced-motion:reduce){.pos .pwork::after{animation:none;width:100%}}
 .pos[data-standing=near]{box-shadow:inset 3px 0 0 var(--warn)}
 .pos header{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap}
-.pos .pm{font-size:16px}
+/* (the market's two names side by side: where both are longer than names are shown and the window is narrow, they give
+   way as names do) */
+.pos .pm{font-size:16px;min-width:0}
 .pos .psize{font-weight:550}
 .pos .sp{flex:1}
 .pos .ppl{display:flex;flex-direction:column;align-items:flex-end;line-height:1.2}

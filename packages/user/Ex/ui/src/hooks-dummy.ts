@@ -58,9 +58,10 @@ export type DummyOptions = {
      * "long": the margin market's two tokens go by names at their limit, so that no width, column or line of the page
      * is seen to depend on a name of three letters: the base token by a short name of 8 characters (the most a
      * market's maker may give), the quote token by a long label of the person's own (cut with "…" where it is too
-     * long for its place).
+     * long for its place). "longest": BOTH tokens by labels of the person's own that are longer than names are shown
+     * (each is cut wherever it stands, and a place that holds the two side by side is at its fullest).
      */
-    tokens?: "long";
+    tokens?: "long" | "longest";
     /**
      * "none": a network on which no market has been made yet (the person has tokens in the wallet, nothing at the exchange).
      * "alike": one market more, which reads as the first does (BTC/USD) and is not it: its dollar is the look-alike.
@@ -276,6 +277,10 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const tok = (id: TokenId) => tokens.find((t) => t.id === id)!;
     // (`tokens: "long"`: the margin market's quote token by a long label of the person's own; its base token's short name is at the limit, below)
     if (options.tokens === "long") tok(2).own_name = "My dollar savings";
+    if (options.tokens === "longest") {
+        Object.assign(tok(2), { own_name: "My dollar savings account" });
+        Object.assign(tok(3), { own_name: "My bitcoin savings account" });
+    }
     // (`margin: "wide"`: both of the margin market's tokens by labels of the person's own, the base token's longer than names are shown)
     if (options.margin === "wide") {
         Object.assign(tok(2), { own_name: "My dollar savings" });
