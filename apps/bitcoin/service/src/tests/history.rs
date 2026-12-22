@@ -1007,7 +1007,11 @@ fn a_newly_settled_batch_removes_at_most_32_rows_a_batchs_own_row_last(
     assert_eq!(batch_rows(&chain, made[2]), (2, 2, 1, 1));
     assert_eq!(request_ids(&chain), asked[2..], "its two requests went");
     audit_holds(&chain);
-    // The reads answer of a batch whose rows are partly gone.
+    // The reads answer of a batch whose rows are partly gone: it is being
+    // cleaned up (its own row and the mark; the test after the next holds
+    // that answer at every step).
+    let being_cleaned =
+        |id: u32| json!({"batch": batch_row(&chain, id).unwrap(), "cleaning": true});
     let (rows, _) = page(&chain, "/explorer/batches?status=1");
     assert_eq!(
         rows.iter()
@@ -1015,7 +1019,7 @@ fn a_newly_settled_batch_removes_at_most_32_rows_a_batchs_own_row_last(
             .collect::<Vec<_>>(),
         [json!(made[2]), json!(made[1])]
     );
-    assert!(!rows[1]["transaction"].is_null());
+    assert_eq!(rows[1], being_cleaned(made[1]));
 
     // `clean`, a row at a time: the nine receipts first (deposits come
     // before batches), then the second batch's revision, and its own row last.
@@ -1025,13 +1029,12 @@ fn a_newly_settled_batch_removes_at_most_32_rows_a_batchs_own_row_last(
     assert_eq!(batch_rows(&chain, made[1]), (0, 0, 1, 1));
     assert_eq!(clean(&chain, nobody, 1), 1);
     assert_eq!(batch_rows(&chain, made[1]), (0, 0, 0, 1));
-    // (Its own row alone: listed with no transaction, and not opened.)
+    // (Its own row alone: listed and opened as before, being cleaned up.)
     let (rows, _) = page(&chain, "/explorer/batches?status=1");
-    assert_eq!(rows[1]["batch"]["id"], json!(made[1]));
-    assert!(rows[1]["transaction"].is_null(), "{}", rows[1]);
+    assert_eq!(rows[1], being_cleaned(made[1]));
     assert_eq!(
         get(&chain, &format!("/explorer/batch?id={}", made[1])),
-        (400, json!({"error": "Unknown batch"}))
+        (200, being_cleaned(made[1]))
     );
     assert_eq!(get(&chain, "/explorer/withdrawals").0, 200);
     // (`/snapshot` is no longer a read of the query service: the path is
@@ -1176,6 +1179,257 @@ fn clean_removes_up_to_64_expired_rows_of_any_kind_for_anyone_and_says_how_many(
     bitcoin_goes_on(&chain, &mut world, later)?;
     coin.deposit(&chain, &world, 70)?;
     assert_eq!(deposit_ids(&chain), [coin.outpoint(70)]);
+    audit_holds(&chain);
+    Ok(())
+}
+
+// ---- a batch that is being cleaned up, as the reads answer it ---------------
+
+/// `/explorer/batch?id=`: the status and what is answered.
+fn batch_detail(chain: &Chain, id: u32) -> (u16, Value) {
+    get(chain, &format!("/explorer/batch?id={id}"))
+}
+/// The batch `id` as `/explorer/batches` lists it among the settled ones,
+/// if it does.
+fn batch_listed(chain: &Chain, id: u32) -> Option<Value> {
+    page(chain, "/explorer/batches?status=1&limit=10")
+        .0
+        .into_iter()
+        .find(|row| row["batch"]["id"] == json!(id))
+}
+/// The `batch` of the request `id`'s row of `/explorer/withdrawals`, if the
+/// request is listed.
+fn batch_of_request(chain: &Chain, id: u64) -> Option<Value> {
+    page(chain, "/explorer/withdrawals")
+        .0
+        .into_iter()
+        .find(|row| row["withdrawal"]["id"] == json!(id))
+        .map(|row| row["batch"].clone())
+}
+/// THE BATCH `id` IS ANSWERED AS BEING CLEANED UP: its own row and the mark,
+/// and nothing else (no transaction, no signing figure, no input), by the
+/// detail and by the list of batches; and, where `paid` names a request of it
+/// whose row is still there, as that request's `batch` in the list of
+/// requests.
+fn answered_as_being_cleaned(chain: &Chain, id: u32, paid: Option<u64>) {
+    let row = batch_row(chain, id).expect("the batch's own row is there");
+    let marked = json!({"batch": row, "cleaning": true});
+    assert_eq!(batch_detail(chain, id), (200, marked.clone()), "detail");
+    assert_eq!(batch_listed(chain, id), Some(marked.clone()), "the list");
+    if let Some(paid) = paid {
+        assert!(request(chain, paid).is_some(), "request {paid} is there");
+        assert_eq!(batch_of_request(chain, paid), Some(marked), "its request");
+    }
+}
+/// The batch `id` is answered whole, as one that is not expired is: the
+/// detail is `whole` to the letter, with every signer's figures (`inputs`
+/// asked for, signed, gathered), and no mark; the lists say `summary`.
+fn answered_whole(
+    chain: &Chain,
+    id: u32,
+    paid: u64,
+    inputs: u64,
+    whole: &(u16, Value),
+    summary: &Value,
+) {
+    let detail = batch_detail(chain, id);
+    assert_eq!(&detail, whole);
+    assert_eq!(detail.0, 200);
+    assert!(detail.1.get("cleaning").is_none(), "{}", detail.1);
+    assert_eq!(detail.1["transaction"]["input_count"], json!(inputs));
+    let providers = detail.1["providers"].as_array().expect("providers");
+    assert_eq!(providers.len(), 3);
+    for p in providers {
+        assert_eq!(
+            (&p["requested"], &p["signed"], &p["total"], &p["gathered"]),
+            (&json!(inputs), &json!(inputs), &json!(inputs), &json!(true)),
+            "{p}"
+        );
+    }
+    assert!(summary.get("cleaning").is_none(), "{summary}");
+    assert!(!summary["transaction"].is_null(), "{summary}");
+    assert_eq!(batch_listed(chain, id).as_ref(), Some(summary));
+    assert_eq!(batch_of_request(chain, paid).as_ref(), Some(summary));
+}
+
+/// A SETTLED BATCH PAST ITS 548 DAYS IS ANSWERED AS BEING CLEANED UP, FROM
+/// THE SECOND IT EXPIRES, whether or not a row of it has gone: nothing
+/// records that its clean-up began, and from that second any action may
+/// remove its rows. The detail and both lists answer its own row with
+/// `cleaning: true`, and no figure of its signing; "Unknown batch" is a batch
+/// whose own row is gone, and no other.
+///
+/// Two batches of 17 rows are followed here. Of the one, a newly settled
+/// batch removes the signing links and the signatures while its request's row
+/// stays (the request is still listed, with the batch marked); `clean` then
+/// takes the rest a row at a time. The other is taken by `clean` alone, a row
+/// at a time from its first to its last. (`clean` removes an expired request
+/// before a row of any batch, so only the first shows a request's `batch`
+/// while rows of the batch are gone.)
+///
+/// The faults this catches: a batch whose rows are partly gone answered
+/// "Unknown batch", or with zeros for signatures that were all there, or
+/// listed with no transaction and no word why; a batch marked a second
+/// before it expires, or not marked in the second it does; the mark
+/// depending on which of its rows are left; an outstanding batch marked.
+#[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
+fn a_settled_batch_past_its_548_days_is_answered_as_being_cleaned_until_its_own_row_goes(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut world = world(&chain)?;
+    set_up(&chain, &world)?;
+    let alice = world.alice;
+    let nobody = world.treasury;
+    let coin = paid(&chain, &mut world, alice, &[100_000; 13])?;
+    for vout in 0..13 {
+        coin.deposit(&chain, &world, vout)?;
+    }
+    // Two requests cancelled first: the finished requests a newly settled
+    // batch removes, in place of the batches' own.
+    let mut taken_back = vec![];
+    for n in 0..2 {
+        taken_back.push(cancelled(&chain, &world, alice, 20_000 + n)?);
+    }
+    // Three batches of four inputs each.
+    let mut asked = vec![];
+    let mut made = vec![];
+    for _ in 0..3 {
+        asked.push(withdraw(&chain, &world, alice, 350_000)?);
+        made.push(batch(&chain, &world)?);
+    }
+    let (first, second, third) = (made[0], made[1], made[2]);
+    // The first two are signed by all three and settled: 17 rows each.
+    for n in 0..2 {
+        let payment = signed(&chain, &world, made[n], &[0, 1, 2])?;
+        assert_eq!(payment.input.len(), 4);
+        let proof = confirmed(&chain, &mut world, &payment)?;
+        proof.complete(&chain, &world)?;
+        assert_eq!(batch_rows(&chain, made[n]), (12, 3, 1, 1));
+    }
+    // The third is signed by all three and paid on Bitcoin, to be proven later.
+    let payment = signed(&chain, &world, third, &[0, 1, 2])?;
+    let proof = confirmed(&chain, &mut world, &payment)?;
+    // What is answered of the second today, settled and not expired.
+    let whole = batch_detail(&chain, second);
+    let summary = batch_listed(&chain, second).expect("listed");
+    answered_whole(&chain, second, asked[1], 4, &whole, &summary);
+
+    // ONE SECOND BEFORE THE SECOND BATCH EXPIRES it is answered whole, as it
+    // was. The first, settled before it, expired some seconds ago: it is
+    // being cleaned, THOUGH NO ROW OF IT HAS GONE.
+    let expires = batch_row(&chain, second).unwrap().settled + HISTORY_SECONDS;
+    assert!(batch_row(&chain, first).unwrap().settled + HISTORY_SECONDS < expires);
+    at(&chain, expires - 600);
+    bitcoin_goes_on(&chain, &mut world, expires - 600)?;
+    at(&chain, expires - 1);
+    answered_whole(&chain, second, asked[1], 4, &whole, &summary);
+    assert_eq!(batch_rows(&chain, first), (12, 3, 1, 1));
+    answered_as_being_cleaned(&chain, first, Some(asked[0]));
+
+    // IN THE SECOND IT EXPIRES it is being cleaned, every row of it there.
+    at(&chain, expires);
+    assert_eq!(batch_rows(&chain, second), (12, 3, 1, 1));
+    answered_as_being_cleaned(&chain, second, Some(asked[1]));
+    // AN OUTSTANDING BATCH IS NEVER BEING CLEANED, however long ago it was
+    // made: the third, made more than 548 days ago, is answered whole.
+    let outstanding = batch_row(&chain, third).unwrap();
+    assert_eq!((outstanding.status, outstanding.settled), (0, 0));
+    assert!(outstanding.created + HISTORY_SECONDS < expires);
+    let detail = batch_detail(&chain, third);
+    assert_eq!(detail.0, 200);
+    assert!(detail.1.get("cleaning").is_none(), "{}", detail.1);
+    assert_eq!(detail.1["transaction"]["input_count"], json!(4));
+    let (rows, _) = page(&chain, "/explorer/batches");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["batch"], json!(outstanding));
+    assert!(rows[0].get("cleaning").is_none(), "{}", rows[0]);
+    assert_eq!(rows[0]["transaction"], detail.1["transaction"]);
+    assert_eq!(batch_of_request(&chain, asked[2]).as_ref(), Some(&rows[0]));
+
+    // THE THIRD IS SETTLED in that second, and removes 32 rows: the first
+    // batch whole, and of the second its signing links and its signatures.
+    // The two requests it removes are the cancelled ones: the batches' own
+    // requests stay.
+    proof.complete(&chain, &world)?;
+    assert_eq!(batch_rows(&chain, first), (0, 0, 0, 0));
+    assert_eq!(batch_rows(&chain, second), (0, 0, 1, 1));
+    assert_eq!(request_ids(&chain), asked);
+    // The second, its transaction still there and none of its signing: being
+    // cleaned, by the detail, the list, and its request's row.
+    answered_as_being_cleaned(&chain, second, Some(asked[1]));
+    // The first is gone: unknown, not listed, and its request has no batch.
+    let unknown = (400, json!({"error": "Unknown batch"}));
+    assert_eq!(batch_detail(&chain, first), unknown);
+    assert_eq!(batch_listed(&chain, first), None);
+    assert_eq!(batch_of_request(&chain, asked[0]), Some(Value::Null));
+    // The third, newly settled, is answered whole.
+    let third_whole = batch_detail(&chain, third);
+    let third_summary = batch_listed(&chain, third).expect("listed");
+    answered_whole(&chain, third, asked[2], 4, &third_whole, &third_summary);
+
+    // `clean`, A ROW AT A TIME. The 13 receipts go first, then the first
+    // batch's request: the second is answered the same after each.
+    for left in (0..13).rev() {
+        assert_eq!(clean(&chain, nobody, 1), 1);
+        assert_eq!(deposits(&chain).len(), left);
+        answered_as_being_cleaned(&chain, second, Some(asked[1]));
+    }
+    assert_eq!(clean(&chain, nobody, 1), 1);
+    assert_eq!(request_ids(&chain), asked[1..]);
+    answered_as_being_cleaned(&chain, second, Some(asked[1]));
+    // Its own request goes: no longer listed, and the batch as before.
+    assert_eq!(clean(&chain, nobody, 1), 1);
+    assert_eq!(request_ids(&chain), asked[2..]);
+    assert_eq!(batch_of_request(&chain, asked[1]), None);
+    answered_as_being_cleaned(&chain, second, None);
+    // Its transaction (its one revision) goes: its own row alone.
+    assert_eq!(clean(&chain, nobody, 1), 1);
+    assert_eq!(batch_rows(&chain, second), (0, 0, 0, 1));
+    answered_as_being_cleaned(&chain, second, None);
+    // ITS OWN ROW GOES: unknown, and not listed.
+    assert_eq!(clean(&chain, nobody, 1), 1);
+    assert_eq!(batch_rows(&chain, second), (0, 0, 0, 0));
+    assert_eq!(batch_detail(&chain, second), unknown);
+    assert_eq!(batch_listed(&chain, second), None);
+    assert_eq!(clean(&chain, nobody, 64), 0, "nothing else is expired");
+    answered_whole(&chain, third, asked[2], 4, &third_whole, &third_summary);
+
+    // THE THIRD, BY `clean` ALONE. (A read is answered at the second of the
+    // block being built, the one the action pushed next runs in.) One second
+    // before it expires it is answered whole, and the `clean` of that second
+    // removes nothing.
+    let expires = batch_row(&chain, third).unwrap().settled + HISTORY_SECONDS;
+    at(&chain, expires - 1);
+    answered_whole(&chain, third, asked[2], 4, &third_whole, &third_summary);
+    assert_eq!(clean(&chain, nobody, 64), 0);
+    // The block after that one is the second it expires: it is being
+    // cleaned, every row there,
+    assert_eq!(batch_rows(&chain, third), (12, 3, 1, 1));
+    answered_as_being_cleaned(&chain, third, Some(asked[2]));
+    // and the `clean` of that second removes. Its request goes first, then
+    // its 16 other rows, one at a time: twelve signing links, three
+    // signatures, its revision. After each it is being cleaned, with its own
+    // row, and never unknown.
+    assert_eq!(clean(&chain, nobody, 1), 1);
+    assert!(requests(&chain).is_empty());
+    assert_eq!(batch_of_request(&chain, asked[2]), None);
+    answered_as_being_cleaned(&chain, third, None);
+    for left in (0..16usize).rev() {
+        assert_eq!(clean(&chain, nobody, 1), 1);
+        let (links, signatures, revisions, own) = batch_rows(&chain, third);
+        assert_eq!((links + signatures + revisions, own), (left, 1));
+        answered_as_being_cleaned(&chain, third, None);
+    }
+    // Its own row, the last: unknown, and not listed.
+    assert_eq!(clean(&chain, nobody, 1), 1);
+    assert_eq!(batch_rows(&chain, third), (0, 0, 0, 0));
+    assert_eq!(batch_detail(&chain, third), unknown);
+    assert_eq!(batch_listed(&chain, third), None);
+    assert_eq!(
+        page(&chain, "/explorer/batches?status=all").0,
+        [] as [Value; 0]
+    );
+    assert_eq!(clean(&chain, nobody, 64), 0);
     audit_holds(&chain);
     Ok(())
 }
