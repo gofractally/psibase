@@ -101,7 +101,7 @@ import { brand } from "./brand";
 import { pwa } from "./pwa";
 // (The app store: what the dock makes of its answers. Who asks is below, "the store".)
 import { type DockApp, type StoreCard, DOCK_KEY, STORE_APP, categoryLabel, dockOf, keepDock, keptDock, namedOf, searchOf, storePage } from "./store";
-import { STORE_ROW, addParts, barsInStep, focusAt, focusBack, nameLine, storeAdds } from "./store-adds";
+import { STORE_ROW, addParts, barsInStep, focusAt, focusBack, nameLine, rowPress, storeAdds } from "./store-adds";
 
 /**
  * What each of the network's own apps is called: the one list every client reads (the landing page, the Terminal
@@ -1603,7 +1603,8 @@ const storeRow = (card: StoreCard) => {
     // (With no network nothing can be added: the press is not offered. The row stays, as last seen; an add that is
     // under way is still said. WHILE A ROLE IS IN USE the list adds nothing itself: "View" stands there, the way to
     // the app's page in the store, where adding as the role works. NO ROW CHANGES ITS HEIGHT OR ITS PLACE BECAUSE OF AN
-    // ADD: the row ends with one press of one width, and "Not added" stands after the app's name.)
+    // ADD: the row ends with one press of one width (`rowPress`, "Open" too), and "Not added" stands after the app's
+    // name.)
     const state = adds.of(card.account);
     const page = { href: address(STORE_APP, storePage(card.account)), app: STORE_APP, path: storePage(card.account) };
     const add = !mine && (!link.dark(STORE_APP) || state === "adding") ? addParts(el, card.account, name, state, adds.can() ? undefined : page) : undefined;
@@ -1617,7 +1618,7 @@ const storeRow = (card: StoreCard) => {
             mark(card.account, name),
             el("span", { class: "app-words" }, nameLine(el, name, add?.said), ...(card.line ? [el("small", {}, card.line)] : [])),
         ),
-        ...(mine ? [el("a", { class: "app-open", href: address(card.account, desk.routes[card.account] ?? "/"), "data-open": card.account, "aria-label": `Open ${name}` }, "Open")] : (add?.parts ?? [])),
+        ...(mine ? [rowPress(el, "a", { class: "app-open", href: address(card.account, desk.routes[card.account] ?? "/"), "data-open": card.account, "aria-label": `Open ${name}` }, "open")] : (add?.parts ?? [])),
     );
 };
 

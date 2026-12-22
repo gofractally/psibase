@@ -4,6 +4,9 @@
 // width, dark and light. And NO ROW MOVES OR GROWS BECAUSE OF AN ADD: each row's top, its height, the room of its
 // words and the box of its press are the same before the press, while the add is under way, and after ("Open", or
 // "Not added"). AN ADD UNDER WAY IS READ BY WHAT ITS PRESS IS CALLED ("Adding" and the app's name): no word says so.
+// And it is SAID ONCE to a screen reader: of the row's nodes one is called so, the press; the line is a drawing only.
+// That is read as Playwright reads the page by the ARIA rules (both engines), and in Chromium also from the browser's
+// own accessibility tree.
 //
 //   node e2e/store-adds-mock.mjs <chromium|webkit> [the page's file] [a folder for pictures | none]
 //
@@ -24,8 +27,8 @@
 // installed or downloaded); not set, it is looked for from the folder the walk is started in.
 //
 // WHAT THIS CANNOT SHOW: Home's own page on a network (the store's plugin, the supervisor, a transaction, how long an
-// add really takes, a role); a real finger; a screen reader's own words; real Safari: Playwright's WebKit is not
-// Safari.
+// add really takes, a role); a real finger; a screen reader's own words; WebKit's own accessibility tree (nothing
+// here can ask it for one); real Safari: Playwright's WebKit is not Safari.
 import { existsSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -155,10 +158,6 @@ const movedSince = (before, now) =>
               .filter(([was, is]) => !same(was, is))
               .map(([was, is]) => `${is.app}: ${["top", "tall", "words", "press"].filter((key) => was[key] !== is[key]).map((key) => `${key} ${was[key]} -> ${is[key]}`).join(", ") || `was ${was.app}`}`)
               .join("; ") || "none";
-/**
- * How far the word of each press of the list stands from the middle of its press, across and down, in pixels: the
- * presses that read one of `words`, and of each word the one that is furthest out.
- */
 /** THE RING of the add under way of `app`: how big it is drawn, whether it is inside its press, how far from the press's middle, whether it turns, and what word stands in the press with it. Null: no ring. */
 const ringOf = (page, app) =>
     page.evaluate((selector) => {
@@ -178,14 +177,21 @@ const ringOf = (page, app) =>
     }, row(app));
 /** A ring as a person is to see it: not of zero size and no bigger than a word, inside its press and in its middle, drawn, with no word beside it. */
 const ringRight = (ring) => !!ring && ring.size.every((n) => n >= 10 && n <= 28) && ring.inside && Math.max(...ring.off) <= 1 && ring.drawn && ring.word === "";
+/**
+ * How far the word of each press of the list stands from the middle of its press, across and down, in pixels: the
+ * presses that read one of `words`, and of each word the one that is furthest out.
+ */
 const offMiddle = (page, words) =>
     page.evaluate((words) => {
         const worst = {};
         for (const press of document.querySelectorAll("#store-list .app-open")) {
             const reads = press.textContent;
             if (!words.includes(reads)) continue;
+            // (The word the press shows: its own text. The words it holds unseen are not the word's place.)
+            const shown = [...press.childNodes].find((node) => node.nodeType === Node.TEXT_NODE);
+            if (!shown) continue;
             const range = document.createRange();
-            range.selectNodeContents(press);
+            range.selectNode(shown);
             const [word, box] = [range.getBoundingClientRect(), press.getBoundingClientRect()];
             const off = [(word.left + word.right - box.left - box.right) / 2, (word.top + word.bottom - box.top - box.bottom) / 2].map((n) => Math.round(Math.abs(n) * 10) / 10);
             if (!worst[reads] || Math.max(...off) > Math.max(...worst[reads])) worst[reads] = off;
@@ -193,6 +199,26 @@ const offMiddle = (page, words) =>
         return worst;
     }, words);
 const inMiddle = (off, words) => words.every((reads) => off[reads] && Math.max(...off[reads]) <= 1);
+/**
+ * WHAT A SCREEN READER IS GIVEN OF THE ROW OF `app`, by two readings.
+ * `named`, `bars`: as Playwright reads the page by the ARIA rules, in both engines: the row's nodes that have a role
+ * and a name, each `role "name"`; and how many of the row's nodes are progress bars.
+ * `own` (Chromium only; null elsewhere): the browser's own accessibility tree, asked of the browser: by which roles
+ * its nodes called `called` go, and how many progress bars the whole tree holds.
+ */
+const treeOf = async (page, app, called) => {
+    const lines = (await page.locator(row(app)).ariaSnapshot()).split("\n").map((line) => line.trim().replace(/^- '?/, ""));
+    const named = lines.map((line) => /^(\w+) "((?:[^"\\]|\\.)*)"/.exec(line)).filter(Boolean).map(([, role, name]) => `${role} "${name}"`);
+    const bars = lines.filter((line) => /^progressbar\b/.test(line)).length;
+    if (engine !== "chromium") return { named, bars, own: null };
+    const cdp = await page.context().newCDPSession(page);
+    try {
+        const nodes = (await cdp.send("Accessibility.getFullAXTree")).nodes.filter((node) => !node.ignored);
+        return { named, bars, own: { called: nodes.filter((node) => node.name?.value === called).map((node) => node.role?.value ?? ""), bars: nodes.filter((node) => node.role?.value === "progressbar").length } };
+    } finally {
+        await cdp.detach().catch(() => {});
+    }
+};
 /** What the mock notes of its store: the adds it was handed, in order; those it refused; those under way. */
 const noted = (page) => page.evaluate(() => JSON.parse(document.documentElement.dataset.adds ?? "{}"));
 const storeShown = (page) => until(page, () => !document.getElementById("store-screen").hidden && document.getElementById("mock-app").hidden && !!document.querySelector("#store-list .store-row"));
@@ -257,6 +283,8 @@ const threeAdds = async (t, page) => {
     if (!check(await t.toStore(), "the App Store's icon opens the store's list")) return;
     check(same(await rows(page, ADDABLE), Object.fromEntries(ADDABLE.map((app) => [app, ADD]))), `every app the person does not have has "Add", a press that is on, and no line`);
     const before = await places(page);
+    // (The progress bars the page has before any add: none is to come of one.)
+    const bars = (await treeOf(page, "names", "Adding Names")).own?.bars;
 
     // ---- the first: its row says so at once ----
     await t.add("names");
@@ -284,9 +312,14 @@ const threeAdds = async (t, page) => {
     check(!!form && form.wide[0] === form.wide[1] && form.under === 0, `the line runs the whole width of its row, at the row's lower edge (${JSON.stringify(form && { wide: form.wide, under: form.under })})`);
     const says = await page.evaluate((selector) => {
         const line = document.querySelector(`${selector} .add-bar`);
-        return line && { role: line.getAttribute("role"), name: line.getAttribute("aria-label"), amount: ["aria-valuenow", "aria-valuemin", "aria-valuemax", "aria-valuetext"].filter((one) => line.hasAttribute(one)), text: line.textContent, busy: line.closest("[data-store-app]").getAttribute("aria-busy") };
+        return line && { hidden: line.getAttribute("aria-hidden"), role: line.getAttribute("role"), name: line.getAttribute("aria-label"), amount: ["aria-valuenow", "aria-valuemin", "aria-valuemax", "aria-valuetext"].filter((one) => line.hasAttribute(one)), text: line.textContent, busy: line.closest("[data-store-app]").getAttribute("aria-busy") };
     }, row("names"));
-    check(same(says, { role: "progressbar", name: "Adding Names", amount: [], text: "", busy: "true" }), `the line is a progress bar called "Adding Names" that names no amount, and its row says it is busy (${JSON.stringify(says)})`);
+    check(same(says, { hidden: "true", role: null, name: null, amount: [], text: "", busy: "true" }), `the line is a drawing only: kept from a screen reader, with no role, no name, no amount and no words; its row says it is busy (${JSON.stringify(says)})`);
+    const tree = await treeOf(page, "names", "Adding Names");
+    check(
+        same(tree.named, [`button "Adding Names"`]) && tree.bars === 0 && (!tree.own || (same(tree.own.called, ["button"]) && tree.own.bars === bars)),
+        `TO A SCREEN READER THE ADD UNDER WAY IS SAID ONCE: of the row's nodes one is called "Adding Names", the press, none twice, and none is a progress bar (${JSON.stringify(tree)}; progress bars before the press: ${bars ?? "not asked"})`,
+    );
     const moved = await page.evaluate(async (selector) => {
         const part = document.querySelector(`${selector} .add-bar i`);
         if (!part) return false;
@@ -443,10 +476,10 @@ const still = async (t, page) => {
             await new Promise((done) => requestAnimationFrame(done));
             moved = Math.abs(part.getBoundingClientRect().left - from) > 0.5;
         }
-        return { moved, running: part.getAnimations().length, wide: [Math.round(part.getBoundingClientRect().width), Math.round(bar.getBoundingClientRect().width)], striped: getComputedStyle(part).backgroundImage.includes("gradient"), role: bar.getAttribute("role") };
+        return { moved, running: part.getAnimations().length, wide: [Math.round(part.getBoundingClientRect().width), Math.round(bar.getBoundingClientRect().width)], striped: getComputedStyle(part).backgroundImage.includes("gradient") };
     }, row("names"));
     check(Boolean(await lineSeen(t, "names")) && !!line && !line.moved && line.running === 0, `the row of an add under way has its line, and it does not move (${JSON.stringify(line)})`);
-    check(!!line && line.striped && line.wide[0] === line.wide[1] && line.role === "progressbar", "it is striped from end to end of the row, and is still a progress bar that names no amount");
+    check(!!line && line.striped && line.wide[0] === line.wide[1], "it is striped from end to end of the row");
     const ring = await ringOf(page, "names");
     check(ringRight(ring) && ring.turns === 0, `the ring is drawn in its press as ever, and stands still (${JSON.stringify(ring)})`);
     await t.picture("still");
@@ -483,6 +516,20 @@ const inRole = async (t, page) => {
     check(wide.view.length === 1 && same(wide.view, wide.open), `"View" is as wide as the "Open" of the rows of the person's own apps: the rows' presses have one width (${JSON.stringify(wide)})`);
     const off = await offMiddle(page, ["View", "Open"]);
     check(inMiddle(off, ["View", "Open"]), `and each has its word in its middle (${JSON.stringify(off)})`);
+    // (How much wider a press is than its word and its own padding: of all the presses, the least.)
+    const spare = await page.evaluate(() =>
+        Math.min(
+            ...[...document.querySelectorAll("#store-list .app-open")].map((press) => {
+                const shown = [...press.childNodes].find((node) => node.nodeType === Node.TEXT_NODE);
+                if (!shown) return Infinity;
+                const range = document.createRange();
+                range.selectNode(shown);
+                const style = getComputedStyle(press);
+                return press.getBoundingClientRect().width - range.getBoundingClientRect().width - ["paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"].reduce((sum, side) => sum + parseFloat(style[side]), 0);
+            }),
+        ),
+    );
+    check(Math.abs(spare) <= 0.5, `that width is the widest word's and its padding, no more: the words a press holds unseen stand one under the other (${Math.round(spare * 10) / 10} px to spare)`);
     await intoSight(t, `${row("names")} .app-open`);
     await pressOn(t, `${row("names")} .app-open`, `"View" beside Names`);
     check(await pageShown(page, "names"), `"View" beside Names opens Names' page in the store`);

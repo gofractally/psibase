@@ -23,10 +23,15 @@ const NOT_SENT = "refused.set(app, false);\n                deps.refused(app, no
 const VIEW = "view && !adding";
 const OFF = 'adding ? { "aria-disabled": "true", "aria-label": addingLabel(name) } : {';
 const RING = 'el("span", { class: "add-ring", "aria-hidden": "true" })';
-const SHOWN = `adding ? ${RING} : ADD_WORDS.add)`;
-const LINE = '...(adding ? [el("span", { class: "add-bar", role: "progressbar", "aria-label": addingLabel(name) }, el("i"))] : []),';
+/** What a press shows: the ring, or the word asked for. What the press beside an app the account does not have is asked to show. The words every press holds. */
+const SHOWN = `shows === "ring" ? ${RING} : PRESS_WORDS[shows]`;
+const ASKED = 'adding ? "ring" : "add")';
+const HELD = 'el("span", { class: "press-words", "aria-hidden": "true", "data-words": Object.values(PRESS_WORDS).join("\\n") })';
+/** The line: a drawing only. */
+const UNSAID = '"aria-hidden": "true"';
+const LINE = `...(adding ? [el("span", { class: "add-bar", ${UNSAID} }, el("i"))] : []),`;
 const BUSY = 'row: adding ? { "aria-busy": "true", "data-adding": "" } : {},';
-const MARK = '[el("span", { class: "add-not", id: notAddedId(app) }, ADD_WORDS.notAdded)]';
+const MARK = '[el("span", { class: "add-not", id: notAddedId(app) }, NOT_ADDED)]';
 const SAID = `said: not ? ${MARK} : [],`;
 const NAMED = 'el("span", { class: "app-named" }, el("b", {}, name), ...said)';
 const LINES = 'for (const line of Array.from(list.querySelectorAll(".add-bar i") as ArrayLike<{ style: { animationDelay: string } }>)) line.style.animationDelay = into;';
@@ -115,15 +120,15 @@ const FAULTS = [
     ["\"View\" leads to no page", 'href: view.href, "data-open": view.app, "data-path": view.path,', 'href: "#", "data-open": view.app, "data-path": "",'],
     ["\"View\" opens the app itself, which the account does not have, not its page in the store", '"data-open": view.app,', '"data-open": app,'],
     ["\"View\" has another address than the page it opens", "href: view.href,", "href: view.path,"],
-    ["\"View\" reads \"Add\"", "ADD_WORDS.view)", "ADD_WORDS.add)"],
+    ["\"View\" reads \"Add\"", '...described }, "view")', '...described }, "add")'],
     ["\"View\" is not called by its app's name", '"aria-label": `View ${name}`,', '"aria-label": "View",'],
-    ["\"View\" beside \"Not added\" is not described by it", "...described }, ADD_WORDS.view)", "}, ADD_WORDS.view)"],
+    ["\"View\" beside \"Not added\" is not described by it", '...described }, "view")', '}, "view")'],
     ["the word of the press that leads to the app's page is another", 'view: "View"', 'view: "Open"'],
     // ---- the row's parts ----
-    ["the press of an add under way still reads \"Add\"", SHOWN, "ADD_WORDS.add)"],
-    ["every press shows the ring, and no word", SHOWN, `${RING})`],
-    ["THE WORD IS BACK on the press of an add under way (as it was: wider than every word a press rests on)", SHOWN, 'adding ? "Adding…" : ADD_WORDS.add)'],
-    ["the ring stands beside the word \"Add\"", SHOWN, `...(adding ? [${RING}] : []), ADD_WORDS.add)`],
+    ["the press of an add under way still reads \"Add\"", ASKED, '"add")'],
+    ["every \"Add\" shows the ring, and no word", ASKED, '"ring")'],
+    ["THE WORD IS BACK on the press of an add under way (as it was: wider than every word a press rests on)", SHOWN, 'shows === "ring" ? "Adding…" : PRESS_WORDS[shows]'],
+    ["the ring stands beside the word \"Add\"", `${SHOWN},`, `...(shows === "ring" ? [${RING}, PRESS_WORDS.add] : [PRESS_WORDS[shows]]),`],
     ["the ring is read out to a screen reader", RING, 'el("span", { class: "add-ring" })'],
     ["the ring has something written in it", RING, 'el("span", { class: "add-ring", "aria-hidden": "true" }, "…")'],
     ["the press of an add under way is not off", OFF, 'adding ? { "aria-label": addingLabel(name) } : {'],
@@ -134,11 +139,15 @@ const FAULTS = [
     ["every \"Add\" is called \"Adding …\"", OFF, '{ "aria-label": addingLabel(name), ...(adding ? { "aria-disabled": "true" } : {}) } ?? {'],
     ["the press names no app", '"data-add": app,', '"data-add": "",'],
     ["\"Add\" is not called by its app's name", '"aria-label": `Add ${name} to your apps` }),', '"aria-label": "Add" }),'],
-    ["the line says an amount", LINE, LINE.replace('role: "progressbar",', 'role: "progressbar", "aria-valuenow": "50",')],
+    ["the line says an amount", LINE, LINE.replace(UNSAID, `${UNSAID}, "aria-valuenow": "50"`)],
     ["the line has an amount written in it", LINE, LINE.replace('el("i")', 'el("i", {}, "50%")')],
-    ["the line is not a progress bar to a screen reader", LINE, LINE.replace(' role: "progressbar",', "")],
-    ["the line has no name", LINE, LINE.replace(', "aria-label": addingLabel(name)', "")],
-    ["the line is named without its app", "`Adding ${name}`", '"Adding"'],
+    // ---- an add under way is said once ----
+    ["THE LINE IS NAMED AGAIN: a progress bar called as its press is (as it was: an add under way is said twice)", LINE, LINE.replace(UNSAID, 'role: "progressbar", "aria-label": addingLabel(name)')],
+    ["the line is called as its press is, though it is kept from a screen reader", LINE, LINE.replace(UNSAID, `${UNSAID}, "aria-label": addingLabel(name)`)],
+    ["the line is a progress bar again, with no name", LINE, LINE.replace(UNSAID, 'role: "progressbar"')],
+    ["the line is not kept from a screen reader", LINE, LINE.replace(`, ${UNSAID}`, "")],
+    ["the press of an add under way is kept from a screen reader: nothing says the add", OFF, 'adding ? { "aria-disabled": "true", "aria-hidden": "true", "aria-label": addingLabel(name) } : {'],
+    ["an add under way is called \"Adding\", without its app", "`Adding ${name}`", '"Adding"'],
     ["the line has no part that moves", LINE, LINE.replace(', el("i"))]', ")]")],
     ["the row's parts stand the other way round (the line before the press)", "        ],\n    };\n};", "        ].reverse(),\n    };\n};"],
     ["a row whose add was refused has a line", LINE, LINE.replace("...(adding ?", "...(adding || not ?")],
@@ -154,10 +163,23 @@ const FAULTS = [
     ["the line of the name leaves out what is said of the add", NAMED, NAMED.replace(", ...said", "")],
     ["what is said of the add stands before the name", NAMED, 'el("span", { class: "app-named" }, ...said, el("b", {}, name))'],
     ["the name's line is not of its own kind: nothing keeps it one line", NAMED, NAMED.replace('{ class: "app-named" }', "{}")],
-    ["\"Add\" beside \"Not added\" is not described by it", `...described }, ${SHOWN}`, `}, ${SHOWN}`],
-    ["\"Not added\" has another id than the one the press is described by", 'id: notAddedId(app) }, ADD_WORDS.notAdded)', 'id: `not-${app}` }, ADD_WORDS.notAdded)'],
-    ["a word for an add under way is kept among the row's words", 'ADD_WORDS = { add: "Add", ', 'ADD_WORDS = { add: "Add", adding: "Adding…", '],
-    ["the words of an add that was refused are others", 'notAdded: "Not added"', 'notAdded: "Failed"'],
+    ["\"Add\" beside \"Not added\" is not described by it", `...described }, ${ASKED}`, `}, ${ASKED}`],
+    ["\"Not added\" has another id than the one the press is described by", 'id: notAddedId(app) }, NOT_ADDED)', 'id: `not-${app}` }, NOT_ADDED)'],
+    ["a word for an add under way is kept among those a press rests on (and is laid in every press)", 'PRESS_WORDS = { add: "Add", ', 'PRESS_WORDS = { add: "Add", adding: "Adding…", '],
+    ["the words of an add that was refused are others", 'NOT_ADDED = "Not added"', 'NOT_ADDED = "Failed"'],
+    // ---- every press holds the words a press rests on ----
+    ["A PRESS HOLDS NO WORDS: it is as wide as what it shows (as it was before the width was kept)", `PRESS_WORDS[shows], ${HELD});`, "PRESS_WORDS[shows]);"],
+    ["the press that shows the ring holds no words", `PRESS_WORDS[shows], ${HELD});`, `PRESS_WORDS[shows], ...(shows === "ring" ? [] : [${HELD}]));`],
+    ["A WORD A PRESS RESTS ON IS NOT AMONG THOSE IT HOLDS (a changed word forgotten)", HELD, HELD.replace("Object.values(PRESS_WORDS)", "Object.values(PRESS_WORDS).slice(1)")],
+    ["a press holds a word that no press shows", HELD, HELD.replace("Object.values(PRESS_WORDS)", '[...Object.values(PRESS_WORDS), "Adding…"]')],
+    ["a press holds one of its words twice", HELD, HELD.replace("Object.values(PRESS_WORDS)", "[...Object.values(PRESS_WORDS), PRESS_WORDS.add]")],
+    ["the words a press holds stand side by side, not one under the other", HELD, HELD.replace('join("\\n")', 'join(" ")')],
+    ["the words a press holds are read out to a screen reader", HELD, HELD.replace(', "aria-hidden": "true"', "")],
+    ["the words a press holds are words of the press: it reads all of them", HELD, 'el("span", { class: "press-words", "aria-hidden": "true" }, Object.values(PRESS_WORDS).join("\\n"))'],
+    ["a press asked for \"Open\" or \"View\" shows \"Add\"", SHOWN, SHOWN.replace("PRESS_WORDS[shows]", "PRESS_WORDS.add")],
+    ["the word of the press beside an app the account has is another", 'open: "Open"', 'open: "Launch"'],
+    ["a press is a button whatever was asked for", "el(tag, attrs, shows", 'el("button" as K, attrs, shows'],
+    ["a press is made without what it was given", "el(tag, attrs, shows", "el(tag, {}, shows"],
     // ---- the lines in step ----
     ["every line starts from the left at every draw", LINES, LINES.replace("= into;", '= "0ms";')],
     ["only the first line is told where the clock is", LINES, LINES.replace(" as ArrayLike<{ style: { animationDelay: string } }>))", " as ArrayLike<{ style: { animationDelay: string } }>).slice(0, 1))")],

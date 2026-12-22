@@ -7,7 +7,7 @@ import { ASK_WAIT_MS, MESSAGE, REQUEST, carrier } from "./carry";
 import type { Receipt } from "./hooks";
 import { hooksDummy } from "./hooks-dummy";
 import { HELD_CONFIRMING, sendHold } from "./roles-core";
-import { ADD_BAR_MS, ADD_WORDS, type AddsDeps, ROLE_IN_USE, ROLE_IS_ANOTHER, STORE_ROW, addParts, addingLabel, barsInStep, focusAt, focusBack, nameLine, notAddedId, storeAdds } from "./store-adds";
+import { ADD_BAR_MS, type AddsDeps, NOT_ADDED, PRESS_WORDS, ROLE_IN_USE, ROLE_IS_ANOTHER, STORE_ROW, addParts, addingLabel, barsInStep, focusAt, focusBack, nameLine, notAddedId, rowPress, storeAdds } from "./store-adds";
 
 /** The moments that follow an answer, all of them. */
 const settled = async () => {
@@ -572,39 +572,54 @@ type Parts = { row: Record<string, string>; said: Made[]; parts: Made[] };
 const parts = (state: Parameters<typeof addParts>[3]) => addParts(el, "forum-hub2", "Meeting Hall", state) as unknown as Parts;
 const text = (node: Made | string): string => (typeof node === "string" ? node : node.kids.map(text).join(""));
 const BAR_SAYS_AN_AMOUNT = ["aria-valuenow", "aria-valuemin", "aria-valuemax", "aria-valuetext", "value", "max"];
+/** The words every press of a row holds unseen, whatever it shows: those a press rests on, a line each. */
+const HELD = { tag: "span", attrs: { class: "press-words", "aria-hidden": "true", "data-words": "Add\nOpen\nView" }, kids: [] };
+/** A node and all that is in it. */
+const within = (node: Made): Made[] => [node, ...node.kids.flatMap((kid) => (typeof kid === "string" ? [] : within(kid)))];
+/** By what a screen reader would call a node, or know it for: its name, its role, what names or describes it. */
+const SAYS = ["aria-label", "aria-labelledby", "title", "role", "alt"];
 
 describe("the end of the row of an app the account does not have", () => {
     it("no add under way: \"Add\", a press that names its app and is called by the app's name; the row says nothing", () => {
         const { row, parts: made } = parts(undefined);
         expect(row).toEqual({});
-        expect(made).toEqual([{ tag: "button", attrs: { class: "app-open app-add", type: "button", "data-add": "forum-hub2", "aria-label": "Add Meeting Hall to your apps" }, kids: ["Add"] }]);
+        expect(made).toEqual([{ tag: "button", attrs: { class: "app-open app-add", type: "button", "data-add": "forum-hub2", "aria-label": "Add Meeting Hall to your apps" }, kids: ["Add", HELD] }]);
     });
     it("an add under way: NO WORD stands on the press, a ring does, in the same press; it is off, and still names its app (the keyboard stays on it)", () => {
         const [press] = parts("adding").parts;
         expect([press.tag, press.attrs.class, press.attrs["aria-disabled"], press.attrs["data-add"], press.attrs.type]).toEqual(["button", "app-open app-add", "true", "forum-hub2", "button"]);
         // (The ring is a picture: it is not read out, and nothing is written in it.)
-        expect(press.kids).toEqual([{ tag: "span", attrs: { class: "add-ring", "aria-hidden": "true" }, kids: [] }]);
+        expect(press.kids).toEqual([{ tag: "span", attrs: { class: "add-ring", "aria-hidden": "true" }, kids: [] }, HELD]);
         expect(text(press)).toBe("");
         // (Not taken out of the Tab order.)
         expect(press.attrs.disabled).toBeUndefined();
     });
-    it("an add under way: the press is CALLED \"Adding\" and the app's name, as the line is: by that it is known where no word says so", () => {
-        const [press, bar] = parts("adding").parts;
+    it("an add under way: the press is CALLED \"Adding\" and the app's name: by that it is known where no word says so", () => {
+        const [press] = parts("adding").parts;
         expect(press.attrs["aria-label"]).toBe("Adding Meeting Hall");
-        expect(press.attrs["aria-label"]).toBe(bar.attrs["aria-label"]);
+        expect(addingLabel("Meeting Hall")).toBe("Adding Meeting Hall");
         // (And only then: "Add" is called by what it does.)
         expect(parts(undefined).parts[0].attrs["aria-label"]).toBe("Add Meeting Hall to your apps");
     });
+    it("AN ADD UNDER WAY IS SAID ONCE to a screen reader: of all its row holds, one thing is called \"Adding\" and the app's name, the press; nothing else has a name or a role, and nothing is called so twice", () => {
+        const { said: after, parts: made } = parts("adding");
+        const all = [...after, ...made].flatMap(within);
+        const says = all.filter((node) => SAYS.some((name) => node.attrs[name] !== undefined));
+        expect(says.map((node) => [node.tag, node.attrs.class, SAYS.filter((name) => node.attrs[name] !== undefined)])).toEqual([["button", "app-open app-add", ["aria-label"]]]);
+        expect(all.filter((node) => Object.values(node.attrs).includes("Adding Meeting Hall")).map((node) => node.tag)).toEqual(["button"]);
+        // (The press holds the keyboard, so it is the one that stays; it is not kept from a screen reader.)
+        expect(made[0].attrs["aria-hidden"]).toBeUndefined();
+    });
     it("no word of a row says that an add is under way (it would be wider than every word a press rests on)", () => {
-        expect(ADD_WORDS).toEqual({ add: "Add", notAdded: "Not added", view: "View" });
+        expect(PRESS_WORDS).toEqual({ add: "Add", open: "Open", view: "View" });
+        expect(NOT_ADDED).toBe("Not added");
         for (const state of [undefined, "adding", "not-added"] as const) expect(parts(state).parts.map(text).join("")).not.toMatch(/adding/i);
     });
-    it("an add under way: THE ROW HAS ITS LINE, a progress bar after the press, called \"Adding\" and the app's name, that names no amount", () => {
+    it("an add under way: THE ROW HAS ITS LINE after the press, A DRAWING ONLY: kept from a screen reader, with no role, no name and no amount", () => {
         const made = parts("adding").parts;
-        expect(made.map((node) => node.attrs.role ?? node.tag)).toEqual(["button", "progressbar"]);
+        expect(made.map((node) => [node.tag, node.attrs.class])).toEqual([["button", "app-open app-add"], ["span", "add-bar"]]);
         const bar = made[1];
-        expect(bar.attrs).toEqual({ class: "add-bar", role: "progressbar", "aria-label": "Adding Meeting Hall" });
-        expect(addingLabel("Meeting Hall")).toBe("Adding Meeting Hall");
+        expect(bar.attrs).toEqual({ class: "add-bar", "aria-hidden": "true" });
         for (const name of BAR_SAYS_AN_AMOUNT) expect(bar.attrs[name]).toBeUndefined();
         // (The part of it that moves: one, with nothing written in it.)
         expect(bar.kids).toEqual([{ tag: "i", attrs: {}, kids: [] }]);
@@ -628,7 +643,7 @@ describe("the end of the row of an app the account does not have", () => {
     it("WHILE A ROLE IS IN USE (the list cannot add itself): where \"Add\" would stand, \"View\" does, a link to the app's page in the store; NO \"Add\" IS DRAWN", () => {
         const { row, parts: made } = viewed(undefined);
         expect(row).toEqual({});
-        expect(made).toEqual([{ tag: "a", attrs: { class: "app-open", href: PAGE.href, "data-open": "appstore", "data-path": "/app/forum-hub2", "aria-label": "View Meeting Hall" }, kids: ["View"] }]);
+        expect(made).toEqual([{ tag: "a", attrs: { class: "app-open", href: PAGE.href, "data-open": "appstore", "data-path": "/app/forum-hub2", "aria-label": "View Meeting Hall" }, kids: ["View", HELD] }]);
         expect(made.some((node) => node.tag === "button" || node.attrs["data-add"] !== undefined || text(node) === "Add")).toBe(false);
     });
     it("while a role is in use, an add that is still under way is said as ever: the ring, off, and its line", () => {
@@ -643,7 +658,7 @@ describe("the end of the row of an app the account does not have", () => {
     });
     it("NO ROW CHANGES ITS PLACE FOR AN ADD: whatever is said, the row ends with ONE press (and the line, which lies along its edge); nothing stands beside the press to take the room of the row's words", () => {
         for (const made of [parts, viewed].flatMap((of) => ([undefined, "adding", "not-added"] as const).map((state) => of(state).parts))) {
-            expect(made.filter((node) => node.attrs.role !== "progressbar").map((node) => node.tag === "button" || node.tag === "a")).toEqual([true]);
+            expect(made.filter((node) => node.attrs.class !== "add-bar").map((node) => node.tag === "button" || node.tag === "a")).toEqual([true]);
             expect(made.some((node) => text(node) === "Not added")).toBe(false);
         }
     });
@@ -654,7 +669,47 @@ describe("the end of the row of an app the account does not have", () => {
         const ringed = (node: Made) => node.kids.some((kid) => typeof kid !== "string" && kid.attrs.class === "add-ring");
         for (const state of [undefined, "not-added"] as const) {
             const made = parts(state).parts;
-            expect(made.some((node) => node.attrs.role === "progressbar" || ringed(node) || (node.attrs["aria-label"] ?? "").startsWith("Adding") || node.attrs["aria-disabled"] !== undefined)).toBe(false);
+            expect(made.some((node) => node.attrs.class === "add-bar" || ringed(node) || (node.attrs["aria-label"] ?? "").startsWith("Adding") || node.attrs["aria-disabled"] !== undefined)).toBe(false);
+        }
+    });
+});
+
+describe("every press of a row holds the words a press rests on, so that it is as wide as the widest whatever it shows", () => {
+    const KINDS = Object.keys(PRESS_WORDS) as (keyof typeof PRESS_WORDS)[];
+    const press = (shows: Parameters<typeof rowPress>[3], attrs: Record<string, string> = { class: "app-open" }) => rowPress(el, "a", attrs, shows) as unknown as Made;
+    /** The words a press holds unseen, and what holds them. */
+    const held = (node: Made) => {
+        const holders = node.kids.filter((kid): kid is Made => typeof kid !== "string" && kid.attrs.class === "press-words");
+        return { holders, words: holders.flatMap((one) => (one.attrs["data-words"] ?? "").split("\n")) };
+    };
+    /** Every press a row can end with: those of an app the account does not have, in each state, with and without a role in use; and each word's own. */
+    const PAGE = { href: "https://appstore.example.test/app/forum-hub2", app: "appstore", path: "/app/forum-hub2" };
+    const every = (): Made[] => [
+        ...([undefined, PAGE] as const).flatMap((view) => ([undefined, "adding", "not-added"] as const).map((state) => (addParts(el, "forum-hub2", "Meeting Hall", state, view) as unknown as Parts).parts[0])),
+        ...KINDS.map((kind) => press(kind)),
+        press("ring"),
+    ];
+    it("a press shows the word asked for, one of those a press rests on (\"Open\" beside an app the account has), or the ring; and is the link or the button asked for, with what it was given", () => {
+        expect(KINDS.map((kind) => text(press(kind)))).toEqual(["Add", "Open", "View"]);
+        expect(press("open", { class: "app-open", href: "/", "data-open": "forum-hub2", "aria-label": "Open Meeting Hall" })).toEqual({ tag: "a", attrs: { class: "app-open", href: "/", "data-open": "forum-hub2", "aria-label": "Open Meeting Hall" }, kids: ["Open", HELD] });
+        expect(press("ring").kids).toEqual([{ tag: "span", attrs: { class: "add-ring", "aria-hidden": "true" }, kids: [] }, HELD]);
+        expect((rowPress(el, "button", { type: "button" }, "add") as unknown as Made).tag).toBe("button");
+    });
+    it("THE WORDS A PRESS HOLDS ARE EXACTLY THOSE A PRESS CAN SHOW, each once: every press a row can end with holds them all, whatever it shows, the ring too", () => {
+        // (What the presses can show is read off the presses themselves.)
+        const shown = [...new Set(every().map(text).filter((word) => word !== ""))].sort();
+        expect(shown).toEqual(["Add", "Open", "View"]);
+        for (const one of every()) {
+            expect(held(one).holders).toHaveLength(1);
+            expect([...held(one).words].sort()).toEqual(shown);
+        }
+    });
+    it("they are held unsaid: kept from a screen reader, and not as words of the press (what a press reads is the word it shows)", () => {
+        for (const one of every()) {
+            const [holder] = held(one).holders;
+            expect(holder.attrs["aria-hidden"]).toBe("true");
+            expect(holder.kids).toEqual([]);
+            expect(["", "Add", "Open", "View"]).toContain(text(one));
         }
     });
 });
