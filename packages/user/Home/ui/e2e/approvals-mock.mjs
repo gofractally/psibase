@@ -105,10 +105,18 @@ const host = async ({ page, check }) => {
     const ask = await drawn(page, "#host-ask");
     if (page.viewportSize().width <= 700) check(!!ask && !!yes && !!no && yes.top >= ask.bottom - 0.5 && no.top >= ask.bottom - 0.5 && Math.abs(yes.top - no.top) < 1, "on a phone the question has the bar's width to itself, and its two answers stand under it, side by side", { ask: ask?.bottom, yes: yes?.top, no: no?.top });
 };
-/** A send in a role: the dock's own sheet. */
-const sheet = async ({ page, check }) => {
-    const [says, named, line, approve, cancel] = [await drawn(page, "#ask-approve-says"), await drawn(page, "#ask-approve-named"), await drawn(page, "#ask-approve-list li:last-child .what"), await drawn(page, "#ask-role-approve"), await drawn(page, "#ask-role-close")];
-    check(inSight(says) && says.text.startsWith("Approve signs the actions below on this device and sends them as "), "the dock's own sentence says what Approve does, in sight", says);
+/**
+ * A send in a role: the dock's own sheet, on the road the state is of (issue 3031). `sends`: what the line of who
+ * sends reads like on that road; `waits`: whether what is asked can wait as a proposal there.
+ */
+const SIGNS = "Approve signs the actions below on this device.";
+const sheet = (sends, waits) => async ({ page, check }) => {
+    const [sender, says, named, line, approve, cancel] = [await drawn(page, "#ask-approve-sender"), await drawn(page, "#ask-approve-says"), await drawn(page, "#ask-approve-named"), await drawn(page, "#ask-approve-list li:last-child .what"), await drawn(page, "#ask-role-approve"), await drawn(page, "#ask-role-close")];
+    check(inSight(sender) && sends.test(sender.text), "the line of who sends is the road's own, in sight", sender);
+    check(inSight(says) && says.text.startsWith(SIGNS), "the dock's own sentence says what Approve does, in sight", says);
+    check(!!sender && !!says && sender.bottom <= says.top + 0.5, "the line of who sends stands over the dock's sentence", { sender: sender?.bottom, says: says?.top });
+    check(!!says && !/\bsends? them\b|\bsent\b/i.test(says.text), "who sends is said once: the dock's sentence does not say it again", says?.text);
+    check(!!says && (waits ? /^Approve signs the actions below on this device\. If .+ needs more approvals, they wait as a proposal\.$/.test(says.text) : says.text === SIGNS), waits ? "where another sends for the account, the sentence says that what is asked may wait as a proposal" : "where the account itself sends, nothing is said of a proposal: none can come of it", says?.text);
     check(inSight(named) && !!says && !!line && says.bottom <= named.top + 0.5 && named.bottom <= line.top + 0.5, "the sentence stands over the line that says whose naming follows, and that over the list", { says: says?.bottom, named, line: line?.top });
     check(inSight(line) && setApart(line), "an action's line is set apart as the app's own: a rule down its left edge and a ground of its own", line);
     check(!!line && !!says && !says.text.includes(line.text.split(" · ")[1] ?? "?"), "what the app named is not in the dock's sentence", { says: says?.text, line: line?.text });
@@ -144,7 +152,9 @@ try {
     const phone = { width: 390, height: 844, dark: true, touch: true };
     for (const [name, state, steps] of [
         ["a host for files", "#host-ask", host],
-        ["a send in a role, the dock's sheet", "#role-approve", sheet],
+        ["a send in a role, the dock's sheet, the account itself sends", "#role-approve", sheet(/^Sent by (?!you\b)[^,]+(?:, (?!for )[^,]+)*$/, false)],
+        ["a send in a role, the dock's sheet, the person sends for it", "#role-approve-person", sheet(/^Sent by you, for .+$/, true)],
+        ["a send in a role, the dock's sheet, an account between sends for it", "#role-approve-rung", sheet(/^Sent by (?!you,).+, for .+$/, true)],
         ["a send in a role, a layer's page", "#role-layer", layer],
         ["a send in a role, refused", "#role-refused", refused],
     ]) {

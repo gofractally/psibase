@@ -244,7 +244,7 @@ export interface ApprovalSheet {
     title: string;
     /** WHO SENDS the transaction that "Approve" signs: the account in use, or the person (what then goes out is that account's layers' own, a proposal). */
     sender: string;
-    /** THE DOCK'S OWN SENTENCE OF WHAT "Approve" DOES, over the list: who signs, where, as whom it is sent, and that it may wait. Nothing the app wrote is in it. */
+    /** THE DOCK'S OWN SENTENCE OF WHAT "Approve" DOES, over the list: who signs and where (WHO SENDS is the line's, and is not said again), and that it may wait ONLY WHERE IT CAN. Nothing the app wrote is in it. */
     says: string;
     /** The dock's own line over the list: whose naming the lines under it are. */
     named: string;
@@ -256,7 +256,14 @@ export interface ApprovalSheet {
 /**
  * WHAT THE SHEET SAYS: the account; WHO SENDS the transaction (the layer in turn: it is the one that answered
  * keys); THE DOCK'S OWN SENTENCE of what "Approve" does (issue 2701: the surface that
- * takes an approval says in its own fixed words what is approved); and every action of `handed[0]` (WHAT THE APP
+ * takes an approval says in its own fixed words what is approved); and the list of what the app asked for.
+ * NOTHING IS SAID TWICE, AND EVERY WORD IS TRUE OF THE ROAD TAKEN (issue 3031): who sends is the line's alone, and
+ * the sentence says that what is asked may wait as a proposal only where it can:
+ *   THE ACCOUNT IN USE ITSELF SENDS (`at` 0: its service answered keys, one person's approval being enough): what
+ *     the app asked for goes out as it is and runs; nothing can wait, and nothing is said of waiting.
+ *   THE PERSON, OR AN ACCOUNT BETWEEN, SENDS FOR IT: what goes out is an action of the service of the layer above,
+ *     and whether what the app asked for then runs or waits is that service's own word, known after the send.
+ * The list: every action of `handed[0]` (WHAT THE APP
  * ASKED FOR, never what a layer made of it), in order, each as "<service> · <method>", its argument behind
  * "Details": the size, and the bytes up to a bound. A line is the app's own naming (the method is any text it
  * chose): it is drawn set apart as the app's, under the dock's line that says so (approvals.ts `approvalBody`).
@@ -264,7 +271,7 @@ export interface ApprovalSheet {
 export const approvalOf = (relay: Relay, nameOf: (account: string) => string): ApprovalSheet => ({
     title: `As ${nameOf(relay.order[0])}`,
     sender: relay.at === 0 ? `Sent by ${nameOf(relay.order[0])}` : relay.at === relay.order.length - 1 ? `Sent by you, for ${nameOf(relay.order[0])}` : `Sent by ${nameOf(relay.order[relay.at])}, for ${nameOf(relay.order[0])}`,
-    says: `Approve signs the actions below on this device and sends them as ${nameOf(relay.order[0])}. If ${nameOf(relay.order[0])} needs more approvals, they wait as a proposal.`,
+    says: relay.at === 0 ? "Approve signs the actions below on this device." : `Approve signs the actions below on this device. If ${nameOf(relay.order[0])} needs more approvals, they wait as a proposal.`,
     named: "What the app asked to send, as it named it:",
     actions: (relay.handed[0] ?? []).map((action) => {
         const hex = typeof action.data === "string" && /^(?:[0-9a-f]{2})*$/i.test(action.data) ? action.data : undefined;

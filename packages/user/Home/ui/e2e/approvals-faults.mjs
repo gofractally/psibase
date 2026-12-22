@@ -11,6 +11,11 @@ const DOCK = "src/dock.css";
 const ROLES = "src/roles.css";
 const SAID = "src/background.css";
 const MOCK = "src/approvals-mock.ts";
+/** The sheet's words, road by road (roles-core.ts `approvalOf`). */
+const CORE = "src/roles-core.ts";
+const SENDER = '    el("p", { class: "said", id: "ask-approve-sender" }, sheet.sender),\n';
+const SAYS = '    el("p", { id: "ask-approve-says" }, sheet.says),\n';
+const SIGNS = 'says: relay.at === 0 ? "Approve signs the actions below on this device." : `Approve signs the actions below on this device. If ${nameOf(relay.order[0])} needs more approvals, they wait as a proposal.`,';
 const MEANS = 'el("small", { id: "host-means" }, `${ALLOWING_MEANS} ${HOST_WORDS.kept}`),';
 const WHY = "why: `What follows is @${at.service}'s own page. It asks for ${at.forWhom} about what ${namedApp(at.asker.app, at.asker.name)} wants to send · ${at.path}`,";
 const TITLE = "    const title = `Nothing was sent: ${name} said no`;";
@@ -27,6 +32,14 @@ const FAULTS = [
     { name: "the answers are pushed out of the window", file: DOCK, find: "#bar #host-means { display: block;", put: "#bar .press { position: relative; left: 100vw; }\n#bar #host-means { display: block;" },
     // ---- a send in a role: the dock's own sheet ----
     { name: "the dock's sentence of what Approve does is not drawn", file: MADE, find: `    el("p", { id: "ask-approve-says" }, sheet.says),\n`, put: "" },
+    // (Issue 3031: who sends is said once, by its line; a proposal is spoken of only where one can come of the send.)
+    { name: "the line of who sends is not drawn", file: MADE, find: SENDER, put: "" },
+    { name: "the line of who sends stands under the dock's sentence", file: MADE, find: `${SENDER}${SAYS}`, put: `${SAYS}${SENDER}` },
+    { name: "who sends is always said to be the account in use", file: CORE, find: "sender: relay.at === 0 ? `Sent by ${nameOf(relay.order[0])}` :", put: "sender: relay.at >= 0 ? `Sent by ${nameOf(relay.order[0])}` :" },
+    { name: "where the account itself sends, the sheet speaks of a proposal", file: CORE, find: SIGNS, put: SIGNS.replace('relay.at === 0 ? "Approve signs the actions below on this device." :', "relay.at < 0 ? \"\" :") },
+    { name: "where the account itself sends, the sentence says again who sends", file: CORE, find: SIGNS, put: SIGNS.replace('relay.at === 0 ? "Approve signs the actions below on this device." :', "relay.at === 0 ? `Approve signs the actions below on this device and sends them as ${nameOf(relay.order[0])}.` :") },
+    { name: "where another sends for the account, the sheet says nothing of a proposal", file: CORE, find: SIGNS, put: SIGNS.replace("relay.at === 0 ?", "relay.at >= 0 ?") },
+    { name: "where another sends for the account, the sentence says it is sent as the account", file: CORE, find: SIGNS, put: SIGNS.replace(": `Approve signs the actions below on this device. If", ": `Approve signs the actions below on this device and sends them as ${nameOf(relay.order[0])}. If") },
     { name: "the dock's sentence stands under the list", file: ROLES, find: "#ask-approve { width: 100%;", put: "#ask-approve { display: flex; flex-direction: column-reverse; width: 100%;" },
     { name: "the dock's sentence takes the whole window's height", file: ROLES, find: "#ask-approve-says { margin: 0; padding: 12px 16px 2px;", put: "#ask-approve-says { margin: 0; padding: 100vh 16px 2px;" },
     { name: "the list pushes Approve and Cancel out of the window", file: ROLES, find: "#ask-approve { width: 100%; max-height: min(46vh, 360px); overflow: auto;", put: "#ask-approve { width: 100%; min-height: 100vh; overflow: auto;" },
