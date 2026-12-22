@@ -1,7 +1,9 @@
 //! TEST TOOL. The node's door: JSON-RPC over plain HTTP on `127.0.0.1`,
 //! one request a connection, answered to any origin (a page of any address
-//! may ask; there is nothing here to keep from anybody). And the small
-//! client the two commands ask with.
+//! may ask; there is nothing here to keep from anybody). Where the node
+//! has a test beacon chain (`serve --beacon`), a GET of a light client's
+//! route is answered from it (`beacon`). And the small client the two
+//! commands ask with.
 use crate::{node::Node, rpc};
 use serde_json::{json, Value};
 use std::{
@@ -19,7 +21,7 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// Any origin may ask, with any header: the node holds nothing private.
 const CORS: &str = "Access-Control-Allow-Origin: *\r\n\
 Access-Control-Allow-Headers: *\r\n\
-Access-Control-Allow-Methods: POST, OPTIONS\r\n\
+Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
 Access-Control-Max-Age: 600\r\n";
 
 /// The time, in seconds.
@@ -51,8 +53,8 @@ fn answer(mut stream: TcpStream, node: &Mutex<Node>) -> std::io::Result<()> {
     stream.set_read_timeout(Some(PATIENCE))?;
     stream.set_write_timeout(Some(PATIENCE))?;
     let (status, kind, body) = match request(&mut stream) {
-        Ok((method, _)) if method == "OPTIONS" => ("204 No Content", "", vec![]),
-        Ok((method, body)) if method == "POST" => {
+        Ok((method, _, _)) if method == "OPTIONS" => ("204 No Content", "", vec![]),
+        Ok((method, _, body)) if method == "POST" => {
             let mut node = node.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             (
                 "200 OK",
@@ -60,11 +62,27 @@ fn answer(mut stream: TcpStream, node: &Mutex<Node>) -> std::io::Result<()> {
                 rpc::handle(&mut node, &body, now()),
             )
         }
-        Ok((method, _)) if method == "GET" => (
-            "200 OK",
-            "text/plain; charset=utf-8",
-            b"eth-devnode: a TEST TOOL. Ethereum's JSON-RPC is asked with POST.\n".to_vec(),
-        ),
+        Ok((method, target, _)) if method == "GET" => {
+            let mut node = node.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Node { chain, beacon, .. } = &mut *node;
+            // A light client's route, where the node has a test beacon
+            // chain; anything else is told what the node is.
+            let of_beacon = beacon
+                .as_mut()
+                .and_then(|beacon| beacon.answer(&chain.blocks, &target, now()));
+            match of_beacon {
+                Some((status, answer)) => (
+                    status,
+                    "application/json",
+                    serde_json::to_vec(&answer).expect("an answer is JSON"),
+                ),
+                None => (
+                    "200 OK",
+                    "text/plain; charset=utf-8",
+                    b"eth-devnode: a TEST TOOL. Ethereum's JSON-RPC is asked with POST.\n".to_vec(),
+                ),
+            }
+        }
         Ok(_) => ("405 Method Not Allowed", "", vec![]),
         Err(status) => (status, "", vec![]),
     };
@@ -78,8 +96,9 @@ fn answer(mut stream: TcpStream, node: &Mutex<Node>) -> std::io::Result<()> {
     stream.flush()
 }
 
-/// Reads one request: its method and its body. `Err`: the status to answer.
-fn request(stream: &mut TcpStream) -> Result<(String, Vec<u8>), &'static str> {
+/// Reads one request: its method, what it asks for (the path, with what
+/// follows a `?`) and its body. `Err`: the status to answer.
+fn request(stream: &mut TcpStream) -> Result<(String, String, Vec<u8>), &'static str> {
     const BAD: &str = "400 Bad Request";
     let mut bytes = vec![];
     let mut chunk = [0u8; 8192];
@@ -97,11 +116,9 @@ fn request(stream: &mut TcpStream) -> Result<(String, Vec<u8>), &'static str> {
     };
     let head = std::str::from_utf8(&bytes[..end]).map_err(|_| BAD)?;
     let mut lines = head.split("\r\n");
-    let method = lines
-        .next()
-        .and_then(|line| line.split(' ').next())
-        .ok_or(BAD)?
-        .to_string();
+    let mut first = lines.next().ok_or(BAD)?.split(' ');
+    let method = first.next().ok_or(BAD)?.to_string();
+    let target = first.next().ok_or(BAD)?.to_string();
     let mut length = None;
     for line in lines {
         let (name, value) = line.split_once(':').ok_or(BAD)?;
@@ -111,7 +128,7 @@ fn request(stream: &mut TcpStream) -> Result<(String, Vec<u8>), &'static str> {
     }
     let mut body = bytes[end + 4..].to_vec();
     if method != "POST" {
-        return Ok((method, vec![]));
+        return Ok((method, target, vec![]));
     }
     let length = length.ok_or("411 Length Required")?;
     if length > BODY {
@@ -124,18 +141,28 @@ fn request(stream: &mut TcpStream) -> Result<(String, Vec<u8>), &'static str> {
         }
     }
     body.truncate(length);
-    Ok((method, body))
+    Ok((method, target, body))
 }
 
 /// One HTTP request of the node at `127.0.0.1:port`: the answer's status
 /// line, its headers (lower case, one a line) and its body.
 pub fn ask(port: u16, method: &str, body: &[u8]) -> Result<(String, String, Vec<u8>), String> {
+    ask_at(port, method, "/", body)
+}
+
+/// The same, of `target`: a path, with what follows a `?`.
+pub fn ask_at(
+    port: u16,
+    method: &str,
+    target: &str,
+    body: &[u8],
+) -> Result<(String, String, Vec<u8>), String> {
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
         .map_err(|e| format!("the node at 127.0.0.1:{port} did not answer: {e}"))?;
     let broke = |e: std::io::Error| format!("the connection to the node broke: {e}");
     stream.set_read_timeout(Some(PATIENCE)).map_err(broke)?;
     let head = format!(
-        "{method} / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
+        "{method} {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
          Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );

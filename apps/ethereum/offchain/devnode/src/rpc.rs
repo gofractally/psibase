@@ -381,9 +381,12 @@ fn transaction(block: &Block, place: usize) -> Value {
     })
 }
 
-/// A block, each field read back from its header's own bytes: what the
-/// block's hash commits to is what is answered.
-fn block(block: &Block, full: bool) -> Value {
+/// The 17 fields of a block's header, read back from its own bytes (the
+/// bytes its hash is of), in the header's order: parentHash, sha3Uncles,
+/// miner, stateRoot, transactionsRoot, receiptsRoot, logsBloom,
+/// difficulty, number, gasLimit, gasUsed, timestamp, extraData, mixHash,
+/// nonce, baseFeePerGas, withdrawalsRoot.
+pub fn header_fields(block: &Block) -> Vec<&[u8]> {
     use alloy_rlp::Header;
     let mut header = &block.header[..];
     let mut rest = Header::decode_bytes(&mut header, true).expect("a header is a list");
@@ -392,6 +395,13 @@ fn block(block: &Block, full: bool) -> Value {
         fields.push(Header::decode_bytes(&mut rest, false).expect("a header's field"));
     }
     assert_eq!(fields.len(), 17, "a Shanghai header");
+    fields
+}
+
+/// A block, each field read back from its header's own bytes: what the
+/// block's hash commits to is what is answered.
+fn block(block: &Block, full: bool) -> Value {
+    let fields = header_fields(block);
     let n = |field: usize| quantity(U256::from_be_slice(fields[field]));
     let transactions: Vec<Value> = (0..block.transactions.len())
         .map(|place| match full {
