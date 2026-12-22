@@ -14,8 +14,20 @@ use crate::services::token_types::{Precision, Quantity, TokensError};
 /// For PSIO a decimal is the record of its two members in pSSZ and in a key,
 /// and its text is the decimal number ([`Display`](std::fmt::Display) writes
 /// it, [`FromStr`] reads it).
+///
+/// Two decimals are equal when their quantity AND their precision are:
+/// `12.50` (1250 at 2 places) is not equal to `12.5000` (125000 at 4).
+/// Nothing is normalised to compare; [`with_precision`](Self::with_precision)
+/// rescales first where the number is what is meant.
 #[derive(
-    psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::Key, psio::Serde,
+    Clone,
+    PartialEq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::Key,
+    psio::Serde,
 )]
 #[psio(custom = "Decimal")]
 pub struct Decimal {
@@ -23,6 +35,16 @@ pub struct Decimal {
     pub quantity: Quantity,
     /// How many of `quantity`'s digits are decimal places.
     pub precision: Precision,
+}
+
+impl Eq for Decimal {}
+
+/// The decimal number with its precision, `Decimal(12.5000, precision 4)`,
+/// and not the two members as stored.
+impl std::fmt::Debug for Decimal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Decimal({self}, precision {})", self.precision.value())
+    }
 }
 
 impl psio::json::TextForm for Decimal {
@@ -225,6 +247,40 @@ mod tests {
 
     fn prec(p: u8) -> Precision {
         p.try_into().unwrap()
+    }
+
+    /// Equal means the same quantity AND the same precision: the same
+    /// number at another precision is another decimal.
+    #[test]
+    fn equal_is_the_same_quantity_and_the_same_precision() {
+        assert_eq!(create_decimal(1250, 2), create_decimal(1250, 2));
+        // 12.50 and 12.5000: one number, two decimals.
+        assert_ne!(create_decimal(1250, 2), create_decimal(125000, 4));
+        assert_ne!(create_decimal(1250, 2), create_decimal(1251, 2));
+        // The same quantity at another precision.
+        assert_ne!(create_decimal(1250, 2), create_decimal(1250, 3));
+        assert_eq!(
+            create_decimal(1250, 2).with_precision(prec(4)).unwrap(),
+            create_decimal(125000, 4)
+        );
+        assert_eq!(create_decimal(7, 0).clone(), create_decimal(7, 0));
+    }
+
+    /// `{:?}` is the decimal number with its precision, not the members.
+    #[test]
+    fn debug_is_the_decimal_number_with_its_precision() {
+        assert_eq!(
+            format!("{:?}", create_decimal(125000, 4)),
+            "Decimal(12.5000, precision 4)"
+        );
+        assert_eq!(
+            format!("{:?}", create_decimal(7, 0)),
+            "Decimal(7, precision 0)"
+        );
+        assert_eq!(
+            format!("{:?}", create_decimal(5, 4)),
+            "Decimal(0.0005, precision 4)"
+        );
     }
 
     #[test]

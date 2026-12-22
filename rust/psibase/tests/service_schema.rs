@@ -469,9 +469,9 @@ fn a_token_name_and_a_content_id_are_their_texts_through_a_schema() {
 fn a_decimal_is_its_decimal_number_through_a_schema() {
     use psibase::services::token_types::{Decimal, Precision, Quantity};
 
-    // (`Decimal` has no equality of its own: two are the same when their
-    // bytes are.)
-    #[derive(psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText)]
+    #[derive(
+        Debug, PartialEq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText,
+    )]
     struct Priced {
         nothing: Decimal,
         small: Decimal,
@@ -494,10 +494,7 @@ fn a_decimal_is_its_decimal_number_through_a_schema() {
         r#"{"nothing":"0","small":"0.0005","price":"12.5000","most":"184467440737.09551615"}"#;
     let typed = psio::to_ijson(&value);
     assert_eq!(typed, TEXT);
-    assert_eq!(
-        psio::to_pssz(&psio::from_ijson::<Priced>(&typed).unwrap()),
-        psio::to_pssz(&value)
-    );
+    assert_eq!(psio::from_ijson::<Priced>(&typed).unwrap(), value);
     assert_eq!(psio::to_json(&value), typed);
 
     let (schema, root) = psio::pssz::schema_ir::schema_for::<Priced>().unwrap();
@@ -553,11 +550,7 @@ fn a_decimal_is_its_decimal_number_through_a_schema() {
     ] {
         let text = with(&format!(r#""{spelled}""#));
         let read = psio::from_ijson::<Priced>(&text).unwrap();
-        assert_eq!(
-            psio::to_pssz(&read.price),
-            psio::to_pssz(&decimal(quantity, places)),
-            "{spelled}"
-        );
+        assert_eq!(read.price, decimal(quantity, places), "{spelled}");
         assert_eq!(to_bytes(&text).unwrap(), psio::to_pssz(&read), "{spelled}");
     }
 
@@ -617,71 +610,82 @@ fn a_decimal_is_its_decimal_number_through_a_schema() {
     );
 }
 
+/// A service with an amount among the members of an event.
+mod shop {
+    #[psibase::service(name = "shop", dispatch = false)]
+    #[allow(unused_variables)]
+    pub mod service {
+        use psibase::services::token_types::Decimal;
+        use psibase::AccountNumber;
+
+        #[action]
+        fn init() {
+            unimplemented!()
+        }
+
+        #[event(history)]
+        fn sold(buyer: AccountNumber, price: Decimal) {}
+    }
+}
+
 /// AN AMOUNT AMONG AN EVENT'S MEMBERS is its decimal number too, wherever an
 /// event is read by its schema with the type table (the Events service and
 /// traces in C++, the terminal's host in Rust): one spelling of a decimal for
 /// every reader of the table.
 ///
-/// The argument list is the one the service macro makes of
-/// `sold(buyer: AccountNumber, price: Decimal)`: a record of the members, by
-/// [psibase::event_type]. (It is written out here because an event's record
-/// derives `Debug`, which `Decimal` does not have: no Rust service can
-/// declare this event today.) The C++ twin declares the event on a service
-/// and reads the same bytes through `psibase_types()`: "A Decimal among an
-/// event's members" in libraries/psibase/common/tests/rust_twins.cpp.
+/// THE FAULT this keeps out, besides the record in place of the number: no
+/// Rust service could declare such an event at all. An event's record
+/// derives `Debug` and `Clone`, and `Decimal` had neither.
+///
+/// The C++ twin declares the same event on a service and reads the same
+/// bytes through `psibase_types()`: "A Decimal among an event's members" in
+/// libraries/psibase/common/tests/rust_twins.cpp.
 #[test]
 fn a_decimal_among_an_events_members_is_its_decimal_number() {
     use psibase::services::token_types::{Decimal, Precision, Quantity};
+    use shop::service::{event_structs::history::sold, Wrapper};
 
-    #[allow(non_camel_case_types)]
-    #[derive(psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
-    struct sold {
-        buyer: AccountNumber,
-        price: Decimal,
-    }
-    let mut builder = psio::pssz::schema_ir::SchemaBuilder::new();
-    let event = psibase::event_type::<sold>(&mut builder, "public");
-    let types = builder.finish();
+    let schema = Wrapper::schema();
+    let event = &schema.history["sold"].r#type;
     let handlers = psibase::schema_handlers();
     let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
 
-    let bytes = psio::to_pssz(&sold {
+    let value = sold {
         buyer: "alice".parse().unwrap(),
         price: Decimal::new(Quantity::new(12_5000), Precision::new(4).unwrap()),
-    });
+    };
+    let bytes = psio::to_pssz(&value);
     assert_eq!(hex(&bytes), SOLD_PSSZ);
     const TEXT: &str = r#"{"buyer":"alice","price":"12.5000"}"#;
-    for json in [false, true] {
-        let (text, packed) = if json {
-            (
-                dynamic::pssz_to_json_with::<psio::Json>(&types, &event.r#type, &bytes, &handlers)
-                    .unwrap()
-                    .0,
-                dynamic::json_to_pssz_with::<psio::Json>(
-                    &types,
-                    &event.r#type,
-                    TEXT.as_bytes(),
-                    &handlers,
-                )
-                .unwrap(),
-            )
-        } else {
-            (
-                dynamic::pssz_to_json_with::<psio::IJson>(&types, &event.r#type, &bytes, &handlers)
-                    .unwrap()
-                    .0,
-                dynamic::json_to_pssz_with::<psio::IJson>(
-                    &types,
-                    &event.r#type,
-                    TEXT.as_bytes(),
-                    &handlers,
-                )
-                .unwrap(),
-            )
-        };
-        assert_eq!(text, TEXT);
-        assert_eq!(packed, bytes);
-    }
+    // Typed, the record writes the same text; and says what it holds.
+    assert_eq!(psio::to_ijson(&value), TEXT);
+    let said = format!("{:?}", value.clone());
+    assert!(
+        said.ends_with("price: Decimal(12.5000, precision 4) }"),
+        "{said}"
+    );
+    assert_eq!(
+        dynamic::pssz_to_json_with::<psio::IJson>(&schema.types, event, &bytes, &handlers)
+            .unwrap()
+            .0,
+        TEXT
+    );
+    assert_eq!(
+        dynamic::json_to_pssz_with::<psio::IJson>(&schema.types, event, TEXT.as_bytes(), &handlers)
+            .unwrap(),
+        bytes
+    );
+    assert_eq!(
+        dynamic::pssz_to_json_with::<psio::Json>(&schema.types, event, &bytes, &handlers)
+            .unwrap()
+            .0,
+        TEXT
+    );
+    assert_eq!(
+        dynamic::json_to_pssz_with::<psio::Json>(&schema.types, event, TEXT.as_bytes(), &handlers)
+            .unwrap(),
+        bytes
+    );
 }
 
 /// The bytes of the event above: the record's header and where its price
