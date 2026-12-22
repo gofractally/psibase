@@ -716,6 +716,16 @@ async function stage1(context, narrow, scheme, tag) {
     ok(called.join("/") === "BTC/USD", `the strip calls the market's two tokens "${called.join('" and "')}", not BTC and USD`);
     ok(pooled(await w.text("#x-out"), called) !== null, `the exit does not say what comes out of both tokens, each by its name in this market: "${await w.text("#x-out")}"`);
     ok(await oneLineEach("#x-out"), "the exit: an amount and its token stand on two lines");
+    // THE LEAST THE EXIT ACCEPTS, as entering says its own: the line right under what comes out, of each token just under
+    // it, each amount and its token one piece of one line, within the window.
+    const comes = pooled(await w.text("#x-out"), called);
+    const least = await page.evaluate(() => {
+        const next = document.querySelector("#x-out").closest("div").nextElementSibling, b = next?.querySelector("#x-least")?.getBoundingClientRect(); // prettier-ignore
+        return b ? { label: next.querySelector("span")?.textContent, inside: b.width > 0 && b.height > 0 && b.left >= -0.5 && b.top >= -0.5 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5 } : null;
+    });
+    const floor = least && pooled(await w.text("#x-least"), called);
+    ok(!!floor && least.label === "At least" && least.inside && [0, 1].every((i) => num(floor[i]) < num(comes[i]) && num(floor[i]) > num(comes[i]) * 0.99), `the exit does not say the least it accepts right under what comes out, of each token just under it, within the window: ${JSON.stringify(least)}, "${floor}" under "${comes}"`);
+    ok(!!floor && (await oneLineEach("#x-least")), "the exit's least: an amount and its token stand on two lines");
     await w.press("#ok");
     await w.toast("Exited pool");
     await w.until("one share fewer", async () => Math.abs((await shares()) - (s0 + get - 1)) < 0.0002);

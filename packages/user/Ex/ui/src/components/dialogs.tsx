@@ -186,14 +186,17 @@ function ExitPool({ id, close, balances }: Common & { id: number }) {
     // its part of the reserves, and of the fees kept beside them
     const w = sharesWorth(m.pool, shares), pot = sharesWorth({ base: m.pool.fee_base, quote: m.pool.fee_quote, shares: m.pool.shares }, shares); // prettier-ignore
     const out = { base: w.base + pot.base, quote: w.quote + pot.quote };
+    // (the least of each token the press accepts: what is shown less the tolerance, as entering has it. The line says it and the press sends it.)
+    const atLeast = { base: least(out.base, settings.tolerance), quote: least(out.quote, settings.tolerance) };
     const why = lost ?? (!shares ? null : shares > mine ? "More than your shares" : null);
-    const send = () => hooks.exit_pool(id, shares, least(out.base, settings.tolerance), least(out.quote, settings.tolerance));
+    const send = () => hooks.exit_pool(id, shares, atLeast.base, atLeast.quote);
     return (
         <Frame title="Exit pool" ok="Exit" done={features.stage2 ? "Exiting" : "Exited pool"} why={why} disabled={!shares} close={close} send={send}>
             <AmountField id="x-amt" label="Shares" unit="shares" dec={m.base.precision} value={text} set={setText} />
             <div className="sum">
                 <Max id="x-max" label="Your shares" atoms={lost ? null : mine} token={{ ...m.base, id: m.share_token }} unit="shares" set={setText} />
                 <div><span>You receive</span><b id="x-out">{shares > 0n ? <><Of>{px.base(out.base)} {b}</Of> + <Of>{px.quote(out.quote)} {q}</Of></> : "—"}</b></div>
+                {shares > 0n && <div><span>At least</span><b id="x-least"><Of>{px.base(atLeast.base)} {b}</Of> + <Of>{px.quote(atLeast.quote)} {q}</Of></b></div>}
                 {features.stage2 && <div><span>Paid out</span><b>over 24 h</b></div>}
             </div>
         </Frame>

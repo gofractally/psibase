@@ -1804,6 +1804,27 @@ describe("the sheets: the button is off while the sheet knows the press would be
         await until(() => !doc.querySelector("#dlg"));
         expect(enter.mock.calls.map((c) => c.slice(0, 3))).toEqual([[1, 60_000_000n, 0n]]);
     });
+    it.each([
+        ["atab=pool", ["Your shares", "You receive", "At least"]],
+        ["stage2=on&atab=pool", ["Your shares", "You receive", "At least", "Paid out"]],
+    ])("leaving the pool says the least it accepts, as entering does (%s): At least stands right under You receive, each token's amount what is shown less the tolerance (0.5%%), cut to the token's smallest unit and never rounded up; that is what the press sends; with no shares typed there is no such line", async (query, lines) => {
+        const doc = await page(query), mock = mockOf(), exit = vi.spyOn(mock, "exit_pool"); // prettier-ignore
+        const labels = () => [...doc.querySelectorAll("#dlg .sum > div > span")].map((e) => e.textContent);
+        /** A figure as it is written, in the smallest units of a token of so many places. */
+        const units = (figure: string, places: number) => { const [whole, part = ""] = figure.replace(/,/g, "").split("."); return BigInt(whole + part.padEnd(places, "0")); }; // prettier-ignore
+        /** The two amounts of a line "<amount> BTC + <amount> USD" (BTC has 8 places, USD 4); null where the line is not that. */
+        const both = (selector: string) => { const found = /^([\d,.]+) BTC \+ ([\d,.]+) USD$/.exec(doc.querySelector(selector)?.textContent ?? ""); return found && [units(found[1], 8), units(found[2], 4)]; }; // prettier-ignore
+        await press(doc, '[data-pool="leave"]');
+        expect([labels(), doc.querySelector("#x-least")]).toEqual([lines.filter((l) => l !== "At least"), null]);
+        await type(field(doc, "#x-amt"), "1.23456789");
+        expect(labels()).toEqual(lines);
+        // (to the smallest unit: 0.5% under what the line above shows, what is left of the division dropped)
+        const out = both("#x-out")!, least = out.map((v) => (v * 995n) / 1000n); // prettier-ignore
+        expect(both("#x-least")).toEqual(least);
+        await press(doc, "#dlg #ok");
+        await until(() => !doc.querySelector("#dlg"));
+        expect(exit.mock.calls).toEqual([[1, 123_456_789n, ...least]]);
+    });
     it("leaving the pool and selling its shares: more shares than she has is said with no press", async () => {
         const doc = await page("atab=pool"), mock = mockOf(), exit = vi.spyOn(mock, "exit_pool"), take = vi.spyOn(mock, "take"); // prettier-ignore
         await press(doc, '[data-pool="leave"]');
