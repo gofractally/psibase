@@ -1,12 +1,31 @@
 package auth-multi:plugin;
 
+/// THE PROOF OF A MEMBER'S OWN SIGN-IN SERVICE, asked through a `plugin-ref`
+/// (a dynamic link, as the transact plugin asks an auth plugin): the question
+/// this plugin is asked about a shared account, put to the plugin of the
+/// sign-in service of the member whose one approval is enough, under that
+/// member's name. The function is the one of `transact-hook-user-auth`.
+interface member-plugin {
+    use host:types/types.{error, plugin-ref, claim};
+    use transact:plugin/types.{proof};
+
+    on-user-auth-proof: func(plugin: plugin-ref, account-name: string, transaction-hash: list<u8>, claim: option<claim>) -> result<option<proof>, error>;
+}
+
 world impl {
     include transact:plugin/imports;
     include host:client/imports;
     include host:http/imports;
+    include host:crypto/imports;
+    include host:accounts/imports;
+    include accounts:query/imports;
     include supervisor:roles/imports;
 
     include supervisor:roles/hook-auth;
+    include transact:plugin/hook-user-auth;
+
+    import auth-sig:plugin/queries;
+    import member-plugin;
 
     export api;
 }

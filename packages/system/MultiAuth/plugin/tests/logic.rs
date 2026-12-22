@@ -1814,3 +1814,559 @@ fn an_action_of_an_account_whose_number_gives_no_name_is_shown_with_no_address()
     );
     assert_eq!(detail(&propose), None);
 }
+
+// ---------------------------------------------------------------------------
+// THE ROAD OF A SEND (gofractally/psibase#3031): direct where one person's
+// signatures are enough, by proposal where several must approve. The host is
+// played: what the service, the chain and a member's sign-in service answer,
+// and what was asked of them.
+
+#[derive(Default)]
+struct Played {
+    /// The service's record of an account, as it answers whoever asks here.
+    records: Vec<(&'static str, serde_json::Value)>,
+    /// The chain's word on an account's auth service.
+    auth: Vec<(&'static str, &'static str)>,
+    /// A sign-in key, of an account that has one.
+    keys: Vec<(&'static str, Key)>,
+    /// How many of a set of keys the vault holds.
+    held: u8,
+    signed_in: Option<&'static str>,
+    /// What was asked, in order.
+    asked: Vec<String>,
+}
+
+impl Reads for Played {
+    fn record(&mut self, account: &str) -> Option<serde_json::Value> {
+        self.asked.push(format!("record {account}"));
+        let found = self.records.iter().find(|(of, _)| *of == account);
+        found.map(|(_, record)| record.clone())
+    }
+
+    fn vault_holds(&mut self, keys: &[Key]) -> u8 {
+        self.asked.push(format!("vault {}", keys.len()));
+        self.held
+    }
+
+    fn auth_service(&mut self, account: &str) -> Option<String> {
+        self.asked.push(format!("auth {account}"));
+        let found = self.auth.iter().find(|(of, _)| *of == account);
+        found.map(|(_, service)| service.to_string())
+    }
+
+    fn sign_in_key(&mut self, account: &str) -> Option<Key> {
+        self.asked.push(format!("key {account}"));
+        let found = self.keys.iter().find(|(of, _)| *of == account);
+        found.map(|(_, key)| key.clone())
+    }
+
+    /// As the service says it: a member's level by the record; anybody
+    /// else is nobody there.
+    fn level(&mut self, account: &str, person: &str) -> Option<String> {
+        self.asked.push(format!("level {account} {person}"));
+        let record = self.records.iter().find(|(of, _)| *of == account)?;
+        let members = record.1["members"].as_array()?;
+        let level = members
+            .iter()
+            .find(|m| m["account"] == person)
+            .and_then(|m| m["level"].as_str())
+            .unwrap_or("none");
+        Some(level.to_string())
+    }
+
+    fn signed_in(&mut self) -> Option<String> {
+        self.asked.push("signed-in".to_string());
+        self.signed_in.map(str::to_string)
+    }
+}
+
+const SHOP: &str = "shop-2026";
+
+fn key_of(who: u8) -> Key {
+    ("verify-sig".to_string(), vec![0x30, 0x59, who, who, who])
+}
+
+fn person(account: &str, level: &str) -> serde_json::Value {
+    json!({ "account": account, "keyService": null, "key": null, "level": level })
+}
+
+fn shared(needed: u8, control: u8, members: Vec<serde_json::Value>) -> serde_json::Value {
+    json!({ "members": members, "approvalsNeeded": needed, "controlNeeded": control, "membersHidden": false })
+}
+
+/// The shop under `record`; alice (key 1) and bob (key 2) sign in with a key
+/// of their own; the board is itself a shared account.
+fn played(record: serde_json::Value) -> Played {
+    Played {
+        records: vec![(SHOP, record)],
+        auth: vec![
+            ("alice", "auth-sig"),
+            ("bob", "auth-sig"),
+            ("board-2026", "auth-multi"),
+        ],
+        keys: vec![("alice", key_of(1)), ("bob", key_of(2))],
+        ..Default::default()
+    }
+}
+
+fn save() -> Act {
+    act(SHOP, "profiles", "setProfile", &[1])
+}
+
+fn direct(key: Key) -> Road {
+    Road::Keys {
+        keys: vec![key],
+        needed: 1,
+    }
+}
+
+// FAULT: where one person's approval is enough the send still goes by
+// proposal (a page, a reason, a proposal left waiting); or the key answered
+// is another member's, or more keys than the one.
+#[test]
+fn a_member_whose_one_approval_is_enough_sends_as_the_account_with_their_own_key_and_no_page() {
+    // 1 of 1.
+    let mut alone = played(shared(1, 1, vec![person("alice", "approve")]));
+    assert_eq!(
+        road(&mut alone, SHOP, Some("alice"), &[save()]),
+        direct(key_of(1))
+    );
+    // Needed 1 among two approvers: one person's signatures are enough, so
+    // it is direct for either of them, each with their OWN key.
+    let two = || {
+        shared(
+            1,
+            2,
+            vec![person("alice", "approve"), person("bob", "approve")],
+        )
+    };
+    assert_eq!(
+        road(&mut played(two()), SHOP, Some("alice"), &[save()]),
+        direct(key_of(1))
+    );
+    assert_eq!(
+        road(&mut played(two()), SHOP, Some("bob"), &[save()]),
+        direct(key_of(2))
+    );
+    // (Several actions of one send: the same.)
+    let several = [save(), act(SHOP, "tokens", "credit", &[])];
+    assert_eq!(
+        road(&mut played(two()), SHOP, Some("alice"), &several),
+        direct(key_of(1))
+    );
+}
+
+// FAULT (the one the issue names): the direct road answered where two must
+// approve. Nothing is then signed as the account by one person: the page is
+// asked for, and the member's key is not even read.
+#[test]
+fn where_two_must_approve_it_goes_by_proposal_and_no_key_is_read() {
+    for (needed, members) in [
+        (
+            2,
+            vec![person("alice", "approve"), person("bob", "approve")],
+        ),
+        (
+            2,
+            vec![
+                person("alice", "approve"),
+                person("bob", "approve"),
+                person("carol", "approve"),
+            ],
+        ),
+        (
+            3,
+            vec![
+                person("alice", "approve"),
+                person("bob", "approve"),
+                person("carol", "approve"),
+            ],
+        ),
+    ] {
+        let mut host = played(shared(needed, needed, members));
+        assert_eq!(
+            road(&mut host, SHOP, Some("alice"), &[save()]),
+            Road::Ask,
+            "needed {needed}"
+        );
+        assert!(
+            !host.asked.iter().any(|asked| asked.starts_with("key ")),
+            "needed {needed}: {:?}",
+            host.asked
+        );
+    }
+    // A record whose number cannot be read is not "one".
+    let mut garbled =
+        played(json!({ "members": [person("alice", "approve")], "membersHidden": false }));
+    assert_eq!(
+        road(&mut garbled, SHOP, Some("alice"), &[save()]),
+        Road::Ask
+    );
+}
+
+// FAULT: a member whose level is below what THESE actions need is sent
+// directly all the same: one who may only propose, or an approver where the
+// actions change who controls the account and that needs two.
+#[test]
+fn a_member_below_what_these_actions_need_goes_the_proposal_road() {
+    // May propose, not approve: the page, then a proposal.
+    let record = || {
+        shared(
+            1,
+            1,
+            vec![person("bob", "approve"), person("alice", "propose")],
+        )
+    };
+    assert_eq!(
+        road(&mut played(record()), SHOP, Some("alice"), &[save()]),
+        Road::Ask
+    );
+    // May only view: refused, in the service's words for it.
+    let viewed = shared(
+        1,
+        1,
+        vec![person("bob", "approve"), person("alice", "view")],
+    );
+    assert_eq!(
+        road(&mut played(viewed), SHOP, Some("alice"), &[save()]),
+        Road::Refused("You can view shop-2026 but not act for it.".to_string())
+    );
+    // Not one of its people (the member list names somebody else).
+    assert_eq!(
+        road(&mut played(record()), SHOP, Some("carol"), &[save()]),
+        Road::Refused("You are not one of the people of shop-2026.".to_string())
+    );
+    // An approver, one approval for a send, TWO for a change of control:
+    // a plain send is direct, a change of control is not, whichever of the
+    // actions it is and however its method is spelled.
+    let ruled = || {
+        shared(
+            1,
+            2,
+            vec![person("alice", "approve"), person("bob", "approve")],
+        )
+    };
+    assert_eq!(
+        road(&mut played(ruled()), SHOP, Some("alice"), &[save()]),
+        direct(key_of(1))
+    );
+    for (service, method) in [
+        ("auth-multi", "setRecord"),
+        ("auth-multi", "inviteMembers"),
+        ("accounts", "setAuthServ"),
+        ("transact", "runAs"),
+        ("auth-delg", "setOwner"),
+        ("auth-delg", "setowner"),
+    ] {
+        let change = act(SHOP, service, method, &[]);
+        let mut host = played(ruled());
+        assert_eq!(
+            road(&mut host, SHOP, Some("alice"), &[save(), change]),
+            Road::Ask,
+            "{service}::{method}"
+        );
+        assert!(!host.asked.iter().any(|asked| asked.starts_with("key ")));
+    }
+    // A member list the service hides from whoever asks names nobody.
+    let hidden =
+        json!({ "members": [], "approvalsNeeded": 1, "controlNeeded": 1, "membersHidden": true });
+    assert_ne!(
+        road(&mut played(hidden), SHOP, Some("alice"), &[save()]),
+        direct(key_of(1))
+    );
+}
+
+// FAULT: a key is answered for a member that does not sign in with one key
+// of its own (another shared account), or whose key could not be read.
+#[test]
+fn a_member_that_does_not_sign_in_with_one_key_of_its_own_goes_by_proposal() {
+    let record = || {
+        shared(
+            1,
+            1,
+            vec![person("board-2026", "approve"), person("dave", "approve")],
+        )
+    };
+    // The member is itself a shared account.
+    assert_eq!(
+        road(&mut played(record()), SHOP, Some("board-2026"), &[save()]),
+        Road::Ask
+    );
+    // The same where it once signed in with a key, and the record of that
+    // key still answers: the chain asks its auth service of NOW, which is
+    // not the key's, and so the key is not even read.
+    let mut once = played(record());
+    once.keys.push(("board-2026", key_of(9)));
+    assert_eq!(
+        road(&mut once, SHOP, Some("board-2026"), &[save()]),
+        Road::Ask
+    );
+    assert!(!once.asked.iter().any(|asked| asked.starts_with("key ")));
+    // The chain does not say what its auth service is.
+    assert_eq!(
+        road(&mut played(record()), SHOP, Some("dave"), &[save()]),
+        Road::Ask
+    );
+    // It signs in with a key, and the key was not answered.
+    let mut keyless = played(record());
+    keyless.auth.push(("dave", "auth-sig"));
+    assert_eq!(road(&mut keyless, SHOP, Some("dave"), &[save()]), Road::Ask);
+}
+
+// FAULT: the account's own keys no longer end it where the vault holds
+// enough of them; or they end it where it holds too few.
+#[test]
+fn the_accounts_own_keys_still_end_it_where_the_vault_holds_enough_of_them() {
+    let key = |byte: u8| json!({ "account": null, "keyService": "verify-sig", "key": format!("{byte:02x}"), "level": "approve" });
+    let record = || shared(2, 2, vec![key(0x0a), key(0x0b), person("alice", "approve")]);
+    let mut holds = played(record());
+    holds.held = 2;
+    assert_eq!(
+        road(&mut holds, SHOP, Some("alice"), &[save()]),
+        Road::Keys {
+            keys: vec![
+                ("verify-sig".to_string(), vec![0x0a]),
+                ("verify-sig".to_string(), vec![0x0b])
+            ],
+            needed: 2
+        }
+    );
+    let mut short = played(record());
+    short.held = 1;
+    assert_eq!(road(&mut short, SHOP, Some("alice"), &[save()]), Road::Ask);
+}
+
+// FAULT: with nobody further toward the person a page is asked for that
+// nobody can answer; or a name that is no account's is read with.
+#[test]
+fn with_nobody_toward_the_person_a_proposal_has_nobody_to_make_it() {
+    let record = || shared(1, 1, vec![person("alice", "approve")]);
+    assert_eq!(
+        road(&mut played(record()), SHOP, None, &[save()]),
+        Road::Refused(
+            "shop-2026 sends by proposal, and nobody is there to propose it.".to_string()
+        )
+    );
+    let mut host = played(record());
+    assert_eq!(
+        road(&mut host, SHOP, Some("Not A Name"), &[save()]),
+        Road::NoSuchName
+    );
+    assert_eq!(host.asked, ["record shop-2026"]);
+}
+
+// THE CLAIM AND THE PROOF OF A SEND AS THE ACCOUNT.
+
+fn signed_in(record: serde_json::Value, who: Option<&'static str>) -> Played {
+    Played {
+        signed_in: who,
+        ..played(record)
+    }
+}
+
+fn nobody(why: &str) -> Refusal {
+    Refusal::Nobody(why.to_string())
+}
+
+// FAULT: this plugin's hook answers a caller that is not the transaction's
+// own plugin (an app's plugin, the host, this service's own page, a name
+// that only looks like transact's): it would hand out a claim, or have the
+// person's key prove a hash of the caller's choosing. NOTHING IS READ for
+// such a caller, and no ask for a proof is made.
+#[test]
+fn only_the_transactions_own_plugin_is_answered_a_claim_or_a_proof() {
+    let record = || shared(1, 1, vec![person("alice", "approve")]);
+    let hash: Vec<u8> = (1..=32).collect();
+    for caller in [
+        "home",
+        "auth-multi",
+        "auth-sig",
+        "supervisor",
+        "tokens",
+        "evil-app",
+        "",
+        "transact2",
+        "Transact",
+        " transact",
+        "transact ",
+    ] {
+        let mut host = signed_in(record(), Some("alice"));
+        assert_eq!(
+            claim_for(&mut host, caller, SHOP),
+            Err(Refusal::NotTransact),
+            "{caller:?}"
+        );
+        assert_eq!(
+            proof_ask(&mut host, caller, SHOP, &hash),
+            Err(Refusal::NotTransact),
+            "{caller:?}"
+        );
+        assert_eq!(host.asked, Vec::<String>::new(), "{caller:?}");
+    }
+    let mut host = signed_in(record(), Some("alice"));
+    assert_eq!(claim_for(&mut host, "transact", SHOP), Ok(key_of(1)));
+    assert!(proof_ask(&mut host, "transact", SHOP, &hash).is_ok());
+    assert_eq!(TRANSACT, psibase::services::transact::SERVICE.to_string());
+}
+
+// FAULT: the claim is another key than the sign-in key of the account
+// signed in here (another member's; a key of an account that is no approving
+// member); or it is given where the record needs two approvals, where the
+// one signed in may not approve, or where nobody is signed in.
+#[test]
+fn the_claim_is_the_own_sign_in_key_of_the_account_signed_in_here_where_its_one_approval_is_enough()
+{
+    let two = || {
+        shared(
+            1,
+            2,
+            vec![person("alice", "approve"), person("bob", "approve")],
+        )
+    };
+    assert_eq!(
+        claim_for(&mut signed_in(two(), Some("alice")), "transact", SHOP),
+        Ok(key_of(1))
+    );
+    assert_eq!(
+        claim_for(&mut signed_in(two(), Some("bob")), "transact", SHOP),
+        Ok(key_of(2))
+    );
+
+    let refused = |record: serde_json::Value, who: Option<&'static str>, why: &str| {
+        let mut host = signed_in(record, who);
+        assert_eq!(
+            claim_for(&mut host, "transact", SHOP),
+            Err(nobody(why)),
+            "{who:?}"
+        );
+        // (No key was read for a refusal.)
+        assert!(
+            !host.asked.iter().any(|asked| asked.starts_with("key ")),
+            "{:?}",
+            host.asked
+        );
+    };
+    let by_proposal = |who: &str| {
+        format!("shop-2026 is not sent with the one signature of {who}: it sends by proposal.")
+    };
+    // Nobody is signed in.
+    refused(
+        two(),
+        None,
+        "Nobody is signed in here to sign for shop-2026.",
+    );
+    // Two must approve.
+    let needs_two = shared(
+        2,
+        2,
+        vec![person("alice", "approve"), person("bob", "approve")],
+    );
+    refused(needs_two, Some("alice"), &by_proposal("alice"));
+    // The one signed in may propose, not approve; or is not one of its people.
+    let proposer = shared(
+        1,
+        1,
+        vec![person("bob", "approve"), person("alice", "propose")],
+    );
+    refused(proposer, Some("alice"), &by_proposal("alice"));
+    refused(two(), Some("carol"), &by_proposal("carol"));
+    // The record was not answered.
+    let mut unread = signed_in(two(), Some("alice"));
+    unread.records.clear();
+    assert_eq!(
+        claim_for(&mut unread, "transact", SHOP),
+        Err(nobody(&by_proposal("alice")))
+    );
+    // The account named is no account: nothing is asked with it.
+    let mut unnamed = signed_in(two(), Some("alice"));
+    assert_eq!(
+        claim_for(&mut unnamed, "transact", "Not A Name"),
+        Err(nobody("\"Not A Name\" is not an account."))
+    );
+    assert_eq!(unnamed.asked, Vec::<String>::new());
+    // The one signed in is itself a shared account (no key of its own).
+    let board = shared(1, 1, vec![person("board-2026", "approve")]);
+    refused(
+        board,
+        Some("board-2026"),
+        "board-2026 does not sign in with a key of its own.",
+    );
+    // It signs in with a key that could not be read.
+    let mut keyless = signed_in(two(), Some("alice"));
+    keyless.keys.clear();
+    assert_eq!(
+        claim_for(&mut keyless, "transact", SHOP),
+        Err(nobody("alice has no sign-in key."))
+    );
+}
+
+// FAULT: the proof is asked for another hash than the one the transaction's
+// plugin handed over (changed, cut, another's); or under another name than
+// the signer's (the account's, another member's); or of another plugin; or
+// it is asked at all where the claim is refused.
+#[test]
+fn the_proof_is_asked_of_the_signers_own_sign_in_service_under_the_signers_name_with_the_hash_as_given(
+) {
+    let two = || {
+        shared(
+            1,
+            2,
+            vec![person("alice", "approve"), person("bob", "approve")],
+        )
+    };
+    let hash: Vec<u8> = (101..=132).collect();
+    let asked_as = |who: &str| ProofAsk {
+        service: "auth-sig".to_string(),
+        plugin: "plugin".to_string(),
+        interface: "transact-hook-user-auth".to_string(),
+        account: who.to_string(),
+        hash: (101..=132).collect(),
+    };
+    assert_eq!(
+        proof_ask(
+            &mut signed_in(two(), Some("alice")),
+            "transact",
+            SHOP,
+            &hash
+        ),
+        Ok(asked_as("alice"))
+    );
+    assert_eq!(
+        proof_ask(&mut signed_in(two(), Some("bob")), "transact", SHOP, &hash),
+        Ok(asked_as("bob"))
+    );
+    // Refused exactly where the claim is.
+    let needs_two = || {
+        shared(
+            2,
+            2,
+            vec![person("alice", "approve"), person("bob", "approve")],
+        )
+    };
+    let by_proposal =
+        nobody("shop-2026 is not sent with the one signature of alice: it sends by proposal.");
+    assert_eq!(
+        proof_ask(
+            &mut signed_in(needs_two(), Some("alice")),
+            "transact",
+            SHOP,
+            &hash
+        ),
+        Err(by_proposal)
+    );
+    assert_eq!(
+        proof_ask(&mut signed_in(two(), None), "transact", SHOP, &hash),
+        Err(nobody("Nobody is signed in here to sign for shop-2026."))
+    );
+    assert_eq!(
+        proof_ask(
+            &mut signed_in(two(), Some("carol")),
+            "transact",
+            SHOP,
+            &hash
+        ),
+        Err(nobody(
+            "shop-2026 is not sent with the one signature of carol: it sends by proposal."
+        ))
+    );
+}

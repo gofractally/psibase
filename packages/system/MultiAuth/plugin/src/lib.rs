@@ -3,12 +3,24 @@
 //! Two things:
 //!
 //! - THE AUTH PLUGIN CONTRACT (`supervisor:roles`, `roles-hook-auth`): when a
-//!   send unwinds through a shared account, `wrap` turns what the account is
-//!   to send into a `propose` that the next account toward the person sends,
-//!   after the person said why on this service's own page (`/ask.html`); or
-//!   into the account's own keys when the device holds enough of them.
-//!   `render`, `working-on`, `page` and `level` are the service's own word
-//!   about its actions and accounts.
+//!   send unwinds through a shared account, `wrap` answers THE ROAD
+//!   (gofractally/psibase#3031: a direct send when one person's signatures
+//!   are enough, a staged proposal only when several must approve). Where
+//!   the next account toward the person is a member whose ONE approval the
+//!   record takes for these actions: that member's own sign-in key, needed
+//!   once, and the account itself sends the actions as they are (no page,
+//!   nothing stored). Else what the account is to send becomes a `propose`
+//!   that the next account toward the person sends, after the person said
+//!   why on this service's own page (`/ask.html`); or the account's own
+//!   keys when the device holds enough of them. `render`, `working-on`,
+//!   `page` and `level` are the service's own word about its actions and
+//!   accounts.
+//! - THE CLAIM AND THE PROOF of a transaction sent as a shared account
+//!   (`transact-hook-user-auth`), which the transaction's own plugin asks
+//!   the sender's auth plugin for: the sign-in key of the account signed in
+//!   here, where the record takes its one approval, and a proof that the
+//!   plugin of that account's sign-in service makes (`logic::claim_for`,
+//!   `logic::proof_ask`).
 //! - `api`: what the service's own pages do as the current user (approve,
 //!   reject, withdraw, propose a new record), each the person's own
 //!   transaction, and THE SEND OF AN APPROVED PROPOSAL, which has two
@@ -23,13 +35,19 @@ mod bindings;
 mod errors;
 mod logic;
 
+use bindings::accounts::query::api as Accounts;
+use bindings::auth_multi::plugin::member_plugin;
+use bindings::auth_sig::plugin::queries as SignIn;
 use bindings::exports::auth_multi::plugin::api::{
     Described, Guest as Api, Invite, Line, Member, Rule, Section,
 };
 use bindings::exports::supervisor::roles::roles_hook_auth::Guest as HookAuth;
+use bindings::exports::transact_hook_user_auth::{Guest as HookUserAuth, Proof};
+use bindings::host::accounts::api as SignedIn;
 use bindings::host::client::api as Client;
+use bindings::host::crypto::keyvault as HostCrypto;
 use bindings::host::http::api as Server;
-use bindings::host::types::types::{Claim, Error};
+use bindings::host::types::types::{Claim, Error, PluginRef};
 use bindings::supervisor::roles::host as RolesHost;
 use bindings::supervisor::roles::types::{
     Action, AskPage, KeySet, Level, Rendered, Working, WorkingState, WrapAnswer,
@@ -74,6 +92,114 @@ fn name(account: &str) -> Result<psibase::AccountNumber, Error> {
     account_number(account).ok_or_else(|| ErrorType::InvalidAccountName("").into())
 }
 
+fn claim(key: &Key) -> Claim {
+    Claim {
+        verify_service: key.0.clone(),
+        raw_data: key.1.clone(),
+    }
+}
+
+/// The reads of `logic`, as this plugin makes them. An account's name is put
+/// into a query only after `logic` found it to be one.
+struct Chain;
+
+impl Reads for Chain {
+    fn record(&mut self, account: &str) -> Option<Value> {
+        ask(format!(
+            "query {{ record(account: \"{account}\") {{ {RECORD_ROAD_FIELDS} }} }}"
+        ))
+        .ok()
+        .map(|data| data["record"].clone())
+    }
+
+    fn vault_holds(&mut self, keys: &[Key]) -> u8 {
+        let claims: Vec<Claim> = keys.iter().map(claim).collect();
+        RolesHost::vault_holds(&claims).unwrap_or(0)
+    }
+
+    fn auth_service(&mut self, account: &str) -> Option<String> {
+        Accounts::get_account(account)
+            .ok()
+            .flatten()
+            .map(|found| found.auth_service)
+    }
+
+    /// As the sign-in service's own plugin gives it for that account (its
+    /// `wrap`, its claim): the verifier stored with the active key, and the
+    /// key's PEM turned to DER by the host. The key record is public.
+    fn sign_in_key(&mut self, account: &str) -> Option<Key> {
+        let status = SignIn::get_status(account).ok().flatten()?;
+        let key = HostCrypto::to_der(&status.active.key).ok()?;
+        Some((status.active.verifier, key))
+    }
+
+    fn level(&mut self, account: &str, person: &str) -> Option<String> {
+        ask(format!(
+            "query {{ mayAct(role: \"{account}\", person: \"{person}\") }}"
+        ))
+        .ok()
+        .map(|data| data["mayAct"].as_str().unwrap_or("").to_string())
+    }
+
+    /// (`host:accounts`: for this plugin that is the person, also while the
+    /// dock sends as an account the person entered; only the transaction's
+    /// own plugin is told that account then.)
+    fn signed_in(&mut self) -> Option<String> {
+        SignedIn::get_current_user()
+    }
+}
+
+fn refusal(refused: Refusal) -> Error {
+    match refused {
+        Refusal::NotTransact => {
+            ErrorType::Unauthorized("a claim and a proof are the transaction plugin's to ask")
+                .into()
+        }
+        Refusal::Nobody(why) => ErrorType::Refused(why).into(),
+    }
+}
+
+// A TRANSACTION SENT AS A SHARED ACCOUNT, where one member's approval is
+// enough, is signed with that member's own sign-in key: the chain asks this
+// service, which asks the member's own auth service about the claim
+// (`checkAuthSys`). The transaction's own plugin asks the SENDER's auth
+// plugin for the claim and the proof; for a shared account that is this
+// plugin, which has no key. The claim is read from the member's open key
+// record; the proof is passed to the plugin of the member's sign-in service,
+// which lets this plugin (and no other but transact) ask for one, and signs
+// only with the named account's own key. What that rests on is held in
+// `logic` and its tests: nobody but transact is answered here; the one who
+// signs is the account signed in here, an approving member whose one
+// approval is enough; the hash passed on is the hash given, unchanged.
+//
+// (This plugin is of the old kind (WIT) and goes with the plugin clean-up.)
+impl HookUserAuth for AuthMulti {
+    fn on_user_auth_claim(account_name: String) -> Result<Option<Claim>, Error> {
+        let key = claim_for(&mut Chain, &Client::get_sender(), &account_name).map_err(refusal)?;
+        Ok(Some(claim(&key)))
+    }
+
+    fn on_user_auth_proof(
+        account_name: String,
+        transaction_hash: Vec<u8>,
+        claim: Option<Claim>,
+    ) -> Result<Option<Proof>, Error> {
+        let ask = proof_ask(
+            &mut Chain,
+            &Client::get_sender(),
+            &account_name,
+            &transaction_hash,
+        )
+        .map_err(refusal)?;
+        member_plugin::on_user_auth_proof(
+            PluginRef::new(&ask.service, &ask.plugin, &ask.interface),
+            &ask.account,
+            &ask.hash,
+            claim.as_ref(),
+        )
+    }
+}
+
 impl HookAuth for AuthMulti {
     fn wrap(
         account: String,
@@ -110,53 +236,21 @@ impl HookAuth for AuthMulti {
             });
         }
 
-        // The account's own keys, where this device holds enough of them:
-        // then it ends here and nothing is proposed.
-        let record = ask(format!(
-            "query {{ record(account: \"{account}\") {{ members {{ keyService key level }} approvalsNeeded controlNeeded membersHidden }} }}"
-        ))
-        .ok()
-        .map(|data| data["record"].clone());
-        if let Some(record) = &record {
-            let keys = key_members(record);
-            let needed = needed_for(record, &acts);
-            if needed > 0 && keys.len() >= needed as usize {
-                let claims: Vec<Claim> = keys
-                    .into_iter()
-                    .map(|(verify_service, raw_data)| Claim {
-                        verify_service,
-                        raw_data,
-                    })
-                    .collect();
-                if RolesHost::vault_holds(&claims).unwrap_or(0) >= needed {
-                    return Ok(WrapAnswer::Keys(KeySet {
-                        keys: claims,
-                        needed,
-                    }));
-                }
-            }
-        }
-
-        // Otherwise by proposal, which the next account toward the person makes.
-        let Some(parent) = parent else {
-            return Ok(WrapAnswer::Refused(format!(
-                "{account} sends by proposal, and nobody is there to propose it."
-            )));
-        };
-        name(&parent)?;
-        // The proposer's level, where the service tells it to this person
-        // (it tells a person about itself and a member about anybody). Where
-        // it does not, the chain has the last word when the proposal arrives.
-        if let Ok(data) = ask(format!(
-            "query {{ mayAct(role: \"{account}\", person: \"{parent}\") }}"
-        )) {
-            if let Some(reason) = level_refusal(data["mayAct"].as_str().unwrap_or(""), &account) {
-                return Ok(WrapAnswer::Refused(reason));
-            }
-        }
-        Ok(WrapAnswer::Ask(AskPage {
-            path: format!("/ask.html?account={account}"),
-        }))
+        // THE ROAD (`logic::road`): the account's own keys where this device
+        // holds enough of them; the one member's own key where one approval
+        // is enough for these actions; else by proposal, asked for on this
+        // service's page.
+        Ok(match road(&mut Chain, &account, parent.as_deref(), &acts) {
+            Road::Keys { keys, needed } => WrapAnswer::Keys(KeySet {
+                keys: keys.iter().map(claim).collect(),
+                needed,
+            }),
+            Road::Refused(reason) => WrapAnswer::Refused(reason),
+            Road::Ask => WrapAnswer::Ask(AskPage {
+                path: format!("/ask.html?account={account}"),
+            }),
+            Road::NoSuchName => return Err(ErrorType::InvalidAccountName("").into()),
+        })
     }
 
     fn render(action: Action) -> Result<Rendered, Error> {
