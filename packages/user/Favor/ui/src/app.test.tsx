@@ -142,6 +142,9 @@ test("history, requests and settings say what they hold, in favor words", async 
         { hash: "9F".repeat(32), unit: PSI, amount: 50000, expires_at: 1796864400, from: "", secret: "5B".repeat(32) },
         // One that ran out, for any amount: listed until it is withdrawn.
         { hash: "A1".repeat(32), unit: HOUR, amount: 0, expires_at: 1796860800, from: "bob", secret: null },
+        // One that ran out and still came with its secret (the plugin gives none for one that ran out by ITS reading of
+        // the time; the page judges by the time it was given, and shares nothing that can no longer be used).
+        { hash: "B2".repeat(32), unit: USD, amount: 1950, expires_at: 1796860700, from: "", secret: "6C".repeat(32) },
     ];
     plugin.settingsNow = { request_only: true, routing_ready: false, server_time: 1796860800 };
     const historyHtml = await drawn(plugin, "/history");
@@ -156,9 +159,17 @@ test("history, requests and settings say what they hold, in favor words", async 
     assert.match(requests, /5 PSI · for whoever holds its secret Open/);
     assert.match(requests, /Share Revoke/);
     assert.match(requests, /Any amount in HOUR · for @bob Ran out Was good until/);
-    // What ran out is not shared any more, and is withdrawn as the other is (it stays listed until then): one "Share", two "Revoke".
-    assert.equal(requests.split("Share").length - 1, 1);
-    assert.equal(requests.split("Revoke").length - 1, 2);
+    assert.match(requests, /19\.5 USD · for whoever holds its secret Ran out Was good until/);
+    // ROW BY ROW, what can be pressed. What ran out is not shared any more, with or without its secret, and is
+    // withdrawn as an open one is (it stays listed until then): a "Revoke" that is there to press on every row.
+    const rows = requestsHtml.split('data-testid="request-row"').slice(1);
+    const pressed = rows.map((row) => ({
+        state: /data-state="(\w+)"/.exec(row)?.[1],
+        share: /<button[^>]*data-testid="request-share"[^>]*>/.exec(row)?.[0] ?? null,
+        revoke: /<button[^>]*data-testid="request-revoke"[^>]*>/.exec(row)?.[0] ?? null,
+    }));
+    assert.deepEqual(pressed.map((row) => [row.state, row.share !== null, row.revoke !== null]), [["open", true, true], ["ended", false, true], ["ended", false, true]]);
+    for (const row of pressed) assert.doesNotMatch(`${row.share ?? ""}${row.revoke}`, /\shidden\b|\sdisabled\b/);
     // A request is named on the page by its hash as hex digits in lower case.
     assert.ok(requestsHtml.includes(`data-state="open" data-hash="${"9f".repeat(32)}"`) && requestsHtml.includes(`data-state="ended" data-hash="${"a1".repeat(32)}"`));
     const settings = await drawn(plugin, "/settings");
