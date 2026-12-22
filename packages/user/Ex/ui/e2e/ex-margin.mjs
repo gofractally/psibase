@@ -44,6 +44,10 @@
 //     the press, the receipt with its block, and what the close changed after it): Close, All, of a long and of a
 //     short says "Position closed" and nothing before it, with no row in the pane; Close 50% says "Position reduced"
 //     and nothing else; where the receipt names no block, All says what the order did and never "Position closed";
+//     with another's transaction before the close in its block (the account said as it stood under the close's own
+//     block first: issue 2997) All still says "Position closed"; a loan that stands after the close is said only with
+//     an answer of a later block, and until the word is said the position's row is marked as being worked (a thin
+//     moving bar along its top edge that takes no room and turns nothing off);
 //   - "rows": THE PERSON'S ROWS THAT COULD NOT BE READ ARE NEVER DRAWN AS "NOTHING THERE" (`show=norows`): both forms
 //     say no figure and their button is off, whole and in view, saying so, and a press at it or at Max does nothing; a
 //     pane has its mark and Refresh and never "none"; the Transfer, Close, pool, Deposit and Withdraw sheets say a dash
@@ -578,25 +582,52 @@ for (const engine of ENGINES) {
         // position. A RECEIPT THAT NAMES NO BLOCK (`receipt=noblock`), in a node's order and in the mock's own: All says
         // what the order did, with its figure, and never "Position closed". (Every word shown at the page's foot is
         // kept in order from before the press, an empty one too.)
+        // ANOTHER'S TRANSACTION BEFORE THE CLOSE IN ITS BLOCK (issue 2997; the mock's `answers=busy`: under the close's
+        // own block the account is first said as it stood, and what the close changed after the receipt): All still
+        // says "Position closed" and nothing else. A LOAN THAT STANDS AFTER THE CLOSE (Close 50%) is said only by an
+        // answer of a LATER block (a second after an applied press the mock plays the chain's next block): "Position
+        // reduced" comes then, in each of the three orders. WHILE THE WORD IS WAITED FOR THE POSITION'S ROW IS MARKED AS
+        // BEING WORKED: a thin moving bar along its top edge, inside the row, taking no room; no button of the row is
+        // turned off by it and Close can still be pressed; it is gone when the word is said. A close whose word is
+        // said with its receipt marks nothing. (The walk hears the account's answers itself, from before the press.)
         if (part("closed") && !keptOnly) {
             const play = async (query, of) => {
                 const page = await fresh(`${query}&atab=positions`, { tab: "account" });
                 await page.waitForSelector("#positions [data-close]");
-                const { size, again } = await page.evaluate(() => {
+                const { size, again, off } = await page.evaluate(() => {
                     const words = (window.walkWords = []);
+                    const seen = (window.walkSeen = { marked: false, heard: [], wordAt: null });
+                    const market = Number(document.querySelector("#positions [data-pos]").dataset.pos);
+                    // (the account as the mock says it from here on: what is owed, null where nothing is, and the block of the answer)
+                    globalThis.exMock.positions(market)((list, stamp) => { const owes = Array.isArray(list) ? list.find((p) => p.market === market)?.owes : undefined; seen.heard.push([owes ? String(owes.amount) : null, stamp?.block ?? null]); }); // prettier-ignore
                     let shown = null;
                     new MutationObserver(() => {
                         const foot = document.querySelector("#toast");
-                        if (foot && (foot !== shown || foot.textContent !== words.at(-1))) words.push(foot.textContent);
+                        if (foot && (foot !== shown || foot.textContent !== words.at(-1))) {
+                            // (the block of the newest answer when the first word is said)
+                            if (!words.length) seen.wordAt = seen.heard.at(-1)?.[1] ?? null;
+                            words.push(foot.textContent);
+                        }
                         shown = foot;
-                    }).observe(document.body, { childList: true, subtree: true, characterData: true });
+                        // (the row's mark of a close being worked: measured the first time it stands with the sheet gone)
+                        const row = document.querySelector('#positions [aria-busy="true"]');
+                        if (!row || seen.marked || document.querySelector("#dlg")) return;
+                        const bar = row.querySelector(".pwork"), r = row.getBoundingClientRect(), b = bar?.getBoundingClientRect(), close = row.querySelector("[data-close]"), c = close.getBoundingClientRect(); // prettier-ignore
+                        Object.assign(seen, {
+                            marked: true,
+                            words: words.length,
+                            bar: bar ? { inRow: b.left >= r.left - 0.5 && b.right <= r.right + 0.5 && b.bottom <= r.bottom, atTop: Math.abs(b.top - r.top) <= 1, wide: b.width >= r.width - 1, high: b.height, out: getComputedStyle(bar).position === "absolute", moving: getComputedStyle(bar, "::after").animationName !== "none" } : null,
+                            off: [...row.querySelectorAll("button")].map((button) => button.disabled),
+                            pressable: !close.disabled && document.elementFromPoint(c.left + c.width / 2, c.top + c.height / 2) === close,
+                        });
+                    }).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["aria-busy"] });
                     // (the walk's premise: whether this mock says its answers again at a press. One that names no order of hers changes nothing.)
                     let said = 0;
                     const stop = globalThis.exMock.stamp(() => said++), before = said; // prettier-ignore
                     void globalThis.exMock.cancel_stop("none");
                     const again = said - before;
                     stop();
-                    return { size: document.querySelector("#positions [data-size]")?.textContent ?? null, again };
+                    return { size: document.querySelector("#positions [data-size]")?.textContent ?? null, again, off: [...document.querySelectorAll("#positions [data-pos] button")].map((button) => button.disabled) };
                 });
                 await tap(page, "#positions [data-close]");
                 if (of) await tap(page, `#dlg #c-part [data-v="${of}"]`);
@@ -604,22 +635,55 @@ for (const engine of ENGINES) {
                 await tap(page, "#dlg #ok");
                 // (until the pane says what the close left, no row or the row of a smaller position, and a word has been said)
                 const left = await page.waitForFunction((was) => { const row = document.querySelector("#positions [data-size]"); return window.walkWords.length > 0 && (row ? row.textContent !== was : !!document.querySelector("#nopos")); }, size, { timeout: 5000 }).then(() => true, () => false); // prettier-ignore
-                const read = await page.evaluate(() => ({ words: window.walkWords, rows: document.querySelectorAll("#positions .pm").length, none: !!document.querySelector("#nopos"), sheet: !!document.querySelector("#dlg") }));
+                const read = await page.evaluate(() => ({ words: window.walkWords, rows: document.querySelectorAll("#positions .pm").length, none: !!document.querySelector("#nopos"), sheet: !!document.querySelector("#dlg"), busy: document.querySelectorAll("#positions [aria-busy], #positions .pwork").length, seen: window.walkSeen }));
                 await page.close();
-                return { size, again, left, ...read };
+                // THE CLOSE'S OWN BLOCK, as the walk heard it: the block of the first answer in which the account is after the
+                // close (nothing owed; of a part, a quarter less owed at least). `shared`: the account was said under that
+                // block before it, as it stood. `later`: the first word came with an answer of a later block.
+                const heard = read.seen.heard, owed = heard[0]?.[0] ?? null, hit = heard.findIndex(([owes]) => owes === null || (owed !== null && BigInt(owes) * 4n < BigInt(owed) * 3n)), block = hit < 0 ? null : heard[hit][1]; // prettier-ignore
+                return { size, again, off, left, ...read, block, shared: hit > 0 && heard.slice(0, hit).some((answer) => answer[1] === block), later: block !== null && read.seen.wordAt !== null && read.seen.wordAt > block };
             };
             const one = (end, word) => end.words.length === 1 && (typeof word === "string" ? end.words[0] === word : word.test(end.words[0]));
+            /** The row was marked while the word was waited for, and no word was said before the mark. */
+            const marked = (end) => end.seen.marked && end.seen.words === 0;
             for (const state of ["long", "short"]) {
                 const end = await play(`margin=${state}&answers=late`, null);
                 ok(!!end.size && end.again === 1, `Close, All, of a ${state}, with the answers in a node's order: the walk's premise, a position and a mock that says its answers again at a press`, end);
                 ok(end.left && one(end, "Position closed") && end.rows === 0 && end.none && !end.sheet, `Close, All, of a ${state}, with the answers in a node's order: "Position closed" is not the one word the page says, or the pane still has a row`, end);
             }
-            let end = await play("margin=long&answers=late", 50);
-            ok(!!end.size && end.again === 1 && end.left && end.rows === 1 && !end.sheet && one(end, "Position reduced"), "Close 50%, with the answers in a node's order: \"Position reduced\" is not the one word the page says, or the row is gone", end);
+            // (another's transaction before the close in its block: the account as it stood is said first under the close's own block)
+            for (const state of ["long", "short"]) {
+                const end = await play(`margin=${state}&answers=busy`, null);
+                ok(!!end.size && end.again === 0 && end.shared, `Close, All, of a ${state}, with another's transaction before it in its block: the walk's premise, a position and a mock that says the account as it stood under the close's own block before what the close changed`, end);
+                ok(end.left && one(end, "Position closed") && end.rows === 0 && end.none && !end.sheet, `Close, All, of a ${state}, with another's transaction before it in its block (issue 2997): "Position closed" is not the one word the page says, or the pane still has a row`, end);
+                ok(marked(end), `Close, All, of a ${state}, with another's transaction before it in its block: between the receipt and the close's own answer the position's row is not marked as being worked, or a word was said before the mark`, end);
+                ok(end.block !== null && !end.later, `Close, All, of a ${state}, with another's transaction before it in its block: the word is not said with the answer of the close's own block in which nothing is owed (it waited for a later block)`, end);
+            }
+            // (the close's answer before its receipt: the word is said with the receipt, of that answer)
+            let end = await play("margin=long", null);
+            ok(!!end.size && end.again === 0 && !end.shared && end.left && one(end, "Position closed") && end.rows === 0 && end.none && !end.sheet && end.block !== null && !end.later, "Close, All, in the mock's own order (the close's answer before its receipt): \"Position closed\" is not the one word the page says, or it is not said with the receipt (it waited for a later block)", end);
+            // CLOSE 50%: a loan stands after it. The word comes with an answer of a later block, and the row is marked until then
+            for (const [order, name] of [["&answers=late", "with the answers in a node's order"], ["&answers=busy", "with another's transaction before it in its block"], ["", "in the mock's own order"]]) {
+                end = await play(`margin=long${order}`, 50);
+                ok(!!end.size && end.again === (order === "&answers=late" ? 1 : 0) && end.shared === (order === "&answers=busy") && end.block !== null, `Close 50%, ${name}: the walk's premise, a position, the mock's order of answers, and an answer in which less is owed`, end);
+                ok(end.left && end.rows === 1 && !end.sheet && one(end, "Position reduced"), `Close 50%, ${name}: "Position reduced" is not the one word the page says, or the row is gone`, end);
+                ok(end.later, `Close 50%, ${name}: the word is said before an answer of a later block than the close's own has come (a loan that stands under the close's own block is not yet the block whole)`, end);
+                ok(marked(end), `Close 50%, ${name}: while the word is waited for the position's row is not marked as being worked, or a word was said before the mark`, end);
+                ok(end.busy === 0, `Close 50%, ${name}: the row is still marked as being worked after the word is said`, end);
+                if (order) continue;
+                // (the mark itself, measured where it stands longest: a second, until the next block)
+                const bar = end.seen.bar;
+                ok(!!bar && bar.inRow && bar.atTop && bar.wide && bar.high >= 1 && bar.high <= 3 && bar.out && bar.moving, `Close 50%, ${name}: the mark of a close being worked is not a thin moving bar along the top edge of the position's row, inside it and taking no room`, end.seen);
+                ok(JSON.stringify(end.seen.off) === JSON.stringify(end.off) && end.seen.pressable, `Close 50%, ${name}: the mark of a close being worked turns a button of the row off, or Close cannot be pressed under it`, { ...end.seen, before: end.off });
+            }
             for (const order of ["&answers=late", ""]) {
                 end = await play(`margin=long&receipt=noblock${order}`, null);
                 ok(!!end.size && end.again === (order ? 1 : 0) && end.left && one(end, /^Sold [\d,.]+ BTC$/) && end.rows === 0 && end.none && !end.sheet, `Close, All, where the receipt names no block (${order ? "a node's order" : "the mock's own order"}): what the order did is not the one word the page says`, end);
             }
+            // (... and of a part, where the row stays: the word with the receipt, not a block later, and the row is never marked: nothing is waited for)
+            end = await play("margin=long&receipt=noblock", 50);
+            ok(!!end.size && end.left && end.rows === 1 && !end.sheet && one(end, "Position reduced") && end.block !== null && !end.later, "Close 50%, where the receipt names no block: \"Position reduced\" is not the one word the page says, or it is not said with the receipt (it waited for a later block)", end);
+            ok(!end.seen.marked && end.busy === 0, "Close 50%, where the receipt names no block: the position's row is marked as being worked though nothing is waited for", end);
         }
         // ---- "tape": WHAT AN ENTRY TO THE POOL CONVERTS IS A ROW AMONG THE PAST TRADES. Enter pool with a hundredth of the
         // base token and, of the quote token, two hundredths less than the pool's proportion asks for it: the sheet says

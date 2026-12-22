@@ -533,10 +533,25 @@ describe("the Close sheet: all of a position, and what stands after", () => {
     });
 
     /**
+     * THE CLOSE'S WORD (issues 2997 and 3027). A node says a block's events a transaction at a time, and the plugin
+     * says its answer again after each: UNDER ONE BLOCK'S NUMBER THE PAGE HEARS THE ACCOUNT MORE THAN ONCE, and only the
+     * last of them is the block whole. So, of the answers stamped with the receipt's block or a later one, in the order
+     * they come: nothing owed is "Position closed" at once; a loan standing under exactly the receipt's block decides
+     * nothing (the close's own transaction may not be in it yet), and the first answer of a LATER block decides (it
+     * holds all of the receipt's block): what the order did. No row of the account, an account that could not be
+     * read, a source that is not live while the word is waited for: what the order did, and nothing more is waited for.
+     * While the word is waited for, the position's row is marked as being worked.
+     *
+     * KNOWN LIMIT, not hidden: a close that truly leaves a loan, which SOMETHING ELSE then pays whole in the very next
+     * block (a transfer in from another device, a forced cover), is said as "Position closed": the page cannot tell
+     * the last answer of a block from one in the middle of it (the plugin's answers carry no mark of "this block is
+     * whole"), so it holds the first answer of the next block to be the account as the close left it. The position IS
+     * closed by then; what the word leaves out is that the close alone did not do it. It is asserted below as it is.
+     *
      * The account's answers, as the page hears them: `say` is one, stamped with a block (the same account again is one
-     * too: the plugin says an answer again as it stands, at a press and at every block). `take` is answered when the
-     * test says: `applied` in a block (null: the receipt names none). `live`: the plugin's word of its source.
-     * `quote`: the plugin's answer of the order (absent: a purchase's).
+     * too: the plugin says an answer again as it stands, at a press and at every block; `stampLive`: this answer's own
+     * word of its source). `take` is answered when the test says: `applied` in a block (null: the receipt names none).
+     * `live`: the plugin's word of its source. `quote`: the plugin's answer of the order (absent: a purchase's).
      */
     const heard = (first: Position, live = true, quote: unknown = buying(first)) => {
         const hears = new Set<(v: Position[], stamp?: { block: number; live: boolean }) => void>();
@@ -548,7 +563,7 @@ describe("the Close sheet: all of a position, and what stands after", () => {
         } as unknown as Partial<ExHooks>;
         return {
             hooks,
-            say: (next: Position | null, block: number) => act(async () => ((now = next ? [next] : []), (at = block), [...hears].forEach((h) => h(now, { block, live })))),
+            say: (next: Position | null, block: number, stampLive = live) => act(async () => ((now = next ? [next] : []), (at = block), [...hears].forEach((h) => h(now, { block, live: stampLive })))),
             /** An answer in which the account could not be read (`stampLive`: the stamp's word of its source, whatever it is). */
             lose: (block: number, stampLive = false) => act(async () => [...hears].forEach((h) => h({ unread: "the wallet's words" } as unknown as Position[], { block, live: stampLive }))),
             applied: (block: number | null) => act(async () => answer({ ...APPLIED, block })),
@@ -567,7 +582,7 @@ describe("the Close sheet: all of a position, and what stands after", () => {
         return { ...at, words: calls.words, shut: () => calls.again(() => null) };
     };
 
-    it("a close says one word, of its own answer (the first one stamped with the receipt's block or a later one): \"Position closed\" where it says nothing is owed, what the order did where it says a loan stands or has no row of the account; with the receipt where the answer came first; where the receipt came first NOTHING is said until the answer comes", async () => {
+    it("a close says one word, of its own answer (stamped with the receipt's block or a later one): \"Position closed\" where it says nothing is owed, what the order did where it has no row of the account; with the receipt where the answer came first; where the receipt came first NOTHING is said until the answer comes", async () => {
         // THE ANSWER FIRST, then the receipt
         let at = await pressed();
         await at.say(paid, 9);
@@ -587,25 +602,82 @@ describe("the Close sheet: all of a position, and what stands after", () => {
         await at.shut();
         await at.say(paid, 11);
         expect([at.words, at.listening()]).toEqual([["Position closed"], 0]);
-        // A LOAN STANDS in the close's answer (an atom short, as the service pays a loan), or IT HAS NO ROW of the account
-        // (it says nothing of what is owed): what the order did, once, and never "closed"
-        for (const own of [stands, null]) {
-            for (const before of [true, false]) {
-                at = await pressed();
-                if (before) await at.say(own, 9);
-                await at.applied(9);
-                await at.shut();
-                expect([before, at.words.length, at.listening()]).toEqual([before, before ? 1 : 0, before ? 0 : 1]);
-                if (!before) await at.say(own, 9);
-                expect([before, at.words.length, did.test(at.words[0]), at.listening()]).toEqual([before, 1, true, 0]);
-                // (what a still later answer says is the Positions pane's to show: the sheet says no more)
-                await at.say(paid, 10);
-                expect(at.words.length).toBe(1);
-            }
+        // IT HAS NO ROW of the account (it says nothing of what is owed): what the order did, once, and never "closed"
+        for (const before of [true, false]) {
+            at = await pressed();
+            if (before) await at.say(null, 9);
+            await at.applied(9);
+            await at.shut();
+            expect([before, at.words.length, at.listening()]).toEqual([before, before ? 1 : 0, before ? 0 : 1]);
+            if (!before) await at.say(null, 9);
+            expect([before, at.words.length, did.test(at.words[0]), at.listening()]).toEqual([before, 1, true, 0]);
+            // (what a still later answer says is the Positions pane's to show: the sheet says no more)
+            await at.say(paid, 10);
+            expect(at.words.length).toBe(1);
         }
     });
 
-    it("an answer stamped before the receipt's block is not the close's, whatever it says, before the receipt or after it: the account again as it stood at the press, a block's interest more, an account another press moved; and the close's own answer is the close's whatever the account holds in it", async () => {
+    it("issue 2997: a block's events come a transaction at a time, and an answer is said after each: the answer stamped with the receipt's block in which the account is still as it stood (another's trade of that block came first) is not the close's word; the one that follows it under the same block is", async () => {
+        // ANOTHER'S TRADE IS FIRST IN THE CLOSE'S OWN BLOCK (a bot trading in every block). What the page hears under the
+        // receipt's block (9): the account again as it stood at the press, a block's interest more (the picture heard
+        // block 9 with the other's trade); then the account after the close (the person's own transaction of block 9).
+        // The receipt before both, between them, after both.
+        const said: unknown[] = [];
+        for (const receipt of [0, 1, 2]) {
+            const at = await pressed(), answers = [aged, paid]; // prettier-ignore
+            for (const [i, answer] of answers.entries()) if (i < receipt) await at.say(answer, 9);
+            await at.applied(9);
+            await at.shut();
+            // (between the two, nothing is said yet and the close's answer is still listened for)
+            if (receipt === 1) expect([at.words, at.listening()]).toEqual([[], 1]);
+            for (const [i, answer] of answers.entries()) if (i >= receipt) await at.say(answer, 9);
+            said.push([receipt, at.words, at.listening()]);
+        }
+        expect(said).toEqual([[0, ["Position closed"], 0], [1, ["Position closed"], 0], [2, ["Position closed"], 0]]); // prettier-ignore
+    });
+
+    it("a loan stands after the close (an atom short, as the service pays a loan): its answer under the receipt's block is not said (it may not be the block whole), however often it comes; the FIRST answer of a later block says what the order did, once, never \"Position closed\", and nothing after it is said", async () => {
+        for (const before of [true, false]) {
+            const at = await pressed();
+            if (before) await at.say(stands, 9);
+            await at.applied(9);
+            await at.shut();
+            if (!before) await at.say(stands, 9);
+            await at.say(stands, 9);
+            expect([before, at.words, at.listening()]).toEqual([before, [], 1]);
+            await at.say(stands, 10);
+            expect([before, at.words.length, did.test(at.words[0]), at.listening()]).toEqual([before, 1, true, 0]);
+            await at.say(paid, 11);
+            expect(at.words.length).toBe(1);
+        }
+        // (both came before the receipt: the word is said with the receipt)
+        let at = await pressed();
+        await at.say(stands, 9);
+        await at.say(stands, 10);
+        await at.say(paid, 11);
+        await at.applied(9);
+        await at.shut();
+        expect([at.words.length, did.test(at.words[0]), at.listening()]).toEqual([1, true, 0]);
+        // (the first answer heard after the receipt is a later block's: it decides by itself)
+        at = await pressed();
+        await at.applied(9);
+        await at.shut();
+        await at.say(stands, 11);
+        expect([at.words.length, did.test(at.words[0]), at.listening()]).toEqual([1, true, 0]);
+        // THE KNOWN LIMIT (the note above): the close left a loan, and something else paid it whole in the next block.
+        // The first answer of that block is held to be the account as the close left it: "Position closed".
+        for (const before of [true, false]) {
+            at = await pressed();
+            const next = async () => (await at.say(stands, 9), at.say(paid, 10));
+            if (before) await next();
+            await at.applied(9);
+            await at.shut();
+            if (!before) await next();
+            expect([before, at.words, at.listening()]).toEqual([before, ["Position closed"], 0]);
+        }
+    });
+
+    it("an answer stamped before the receipt's block is not the close's, whatever it says, before the receipt or after it: the account again as it stood at the press, a block's interest more, an account another press moved", async () => {
         // AS A NODE SAYS THEM: the account again as it stands at the press (block 7), the receipt of block 9, a block
         // between, and then the close's answer
         let at = await pressed();
@@ -649,18 +721,6 @@ describe("the Close sheet: all of a position, and what stands after", () => {
             await at.say(paid, 9);
             expect([at.words, at.listening()]).toEqual([["Position closed"], 0]);
         }
-        // THE CLOSE'S OWN ANSWER IN WHICH THE ACCOUNT HOLDS NO LESS and a loan stands (as much came in in the same block): it
-        // is the close's all the same, and what a later answer says is not said
-        for (const before of [true, false]) {
-            at = await pressed();
-            if (before) await at.say(aged, 9);
-            await at.applied(9);
-            await at.shut();
-            if (!before) await at.say(aged, 9);
-            expect([before, at.words.length, did.test(at.words[0]), at.listening()]).toEqual([before, 1, true, 0]);
-            await at.say(paid, 10);
-            expect(at.words.length).toBe(1);
-        }
     });
 
     it("a receipt that names no block: nothing is claimed of the position: what the order did is said at the receipt, never \"Position closed\" for that press, and nothing is waited for, whatever the answers say on either side of it", async () => {
@@ -675,7 +735,7 @@ describe("the Close sheet: all of a position, and what stands after", () => {
         }
     });
 
-    it("a long's close: closed by its own answer, or Sold with the figure where a loan stands in it; a part says the position is reduced, and nothing after it whatever comes later", async () => {
+    it("a long's close: closed by its own answer, or Sold with the figure where a loan still stands a block on; a part says the position is reduced, a block on, and nothing after it whatever comes later", async () => {
         const play = async (part: boolean) => {
             const at = heard(long, true, selling().quote), calls = await mount("", LIVE, at.hooks, sheet); // prettier-ignore
             if (part) await press('#dlg #c-part [data-v="50"]');
@@ -695,14 +755,17 @@ describe("the Close sheet: all of a position, and what stands after", () => {
         await at.applied(9);
         await at.shut();
         await at.say(half, 9);
+        expect([at.words, at.listening()]).toEqual([[], 1]);
+        await at.say(half, 10);
         expect([at.words.length, /^Sold [\d,.]+ issuer\.#1$/.test(at.words[0]), at.listening()]).toEqual([1, true, 0]);
         at = await play(true);
         await at.applied(9);
         await at.shut();
-        expect([at.words, at.listening()]).toEqual([[], 1]);
         await at.say(half, 9);
+        expect([at.words, at.listening()]).toEqual([[], 1]);
+        await at.say(half, 10);
         expect([at.words, at.listening()]).toEqual([["Position reduced"], 0]);
-        await at.say(sold, 10);
+        await at.say(sold, 11);
         expect(at.words).toEqual(["Position reduced"]);
     });
 
@@ -731,7 +794,7 @@ describe("the Close sheet: all of a position, and what stands after", () => {
         expect([at.words, at.listening()]).toEqual([["Position closed"], 0]);
     });
 
-    it("not live (the plugin's word of its source): nothing is waited for: the receipt says what the order did; the close's answer that came before it is still heard", async () => {
+    it("not live (the plugin's word of its source): nothing is waited for: the receipt says what the order did; the close's answer that came before it is still heard; and a source that stops being live WHILE the word is waited for ends the wait: what the answer settles is said, and else what the order did, never \"Position closed\" of a loan that stands", async () => {
         let at = await pressed(false);
         await at.applied(9);
         await at.shut();
@@ -741,6 +804,81 @@ describe("the Close sheet: all of a position, and what stands after", () => {
         await at.applied(9);
         await at.shut();
         expect([at.words, at.listening()]).toEqual([["Position closed"], 0]);
+        // (a loan stands under the receipt's block, and no later block will be heard: what the order did, with the receipt)
+        at = await pressed(false);
+        await at.say(stands, 9);
+        await at.applied(9);
+        await at.shut();
+        expect([at.words.length, did.test(at.words[0]), at.listening()]).toEqual([1, true, 0]);
+        // LIVE AT THE PRESS AND AT THE RECEIPT, a loan standing under the receipt's block: the word is waited for. Then an
+        // answer says its source is not live: of the receipt's block with the loan still standing, or of an earlier block
+        // (the account as it stood): no later block's answer is to come: what the order did, once
+        for (const [answer, block] of [[stands, 9], [aged, 8]] as const) {
+            at = await pressed();
+            await at.applied(9);
+            await at.shut();
+            await at.say(stands, 9);
+            expect([block, at.words, at.listening()]).toEqual([block, [], 1]);
+            await at.say(answer, block, false);
+            expect([block, at.words.length, did.test(at.words[0]), at.listening()]).toEqual([block, 1, true, 0]);
+            await at.say(paid, 10);
+            expect(at.words.length).toBe(1);
+        }
+        // (... and one that says nothing is owed under the receipt's block settles it, live or not)
+        at = await pressed();
+        await at.applied(9);
+        await at.shut();
+        await at.say(stands, 9);
+        await at.say(paid, 9, false);
+        expect([at.words, at.listening()]).toEqual([["Position closed"], 0]);
+    });
+
+    it("while the close's word is waited for, the position's row says the press is being worked: marked busy, with its bar, from the receipt until the word, however the wait ends; no other market's row is marked, nothing in the row is turned off, and a close whose word is said with its receipt marks nothing", async () => {
+        const rows = (m: typeof import("./components/margin")) => <m.MarginPositions positions={[short(0), { ...short(0), market: 2 }]} orders={[]} extras={[]} stops={[]} open={() => undefined} />;
+        const both = (m: typeof import("./components/margin")) => <>{rows(m)}{sheet(m)}</>; // prettier-ignore
+        /** Of each market's row: whether it says it is busy, and how many bars it draws. */
+        const marks = () => [1, 2].map((id) => [document.querySelector(`[data-pos="${id}"]`)!.getAttribute("aria-busy"), document.querySelectorAll(`[data-pos="${id}"] .pwork`).length]);
+        const off = () => [...document.querySelectorAll<HTMLButtonElement>('[data-pos="1"] button')].map((b) => b.disabled);
+        const NONE = [[null, 0], [null, 0]], WORKED = [["true", 1], [null, 0]]; // prettier-ignore
+        const play = async () => {
+            const at = heard(short(0)), calls = await mount("", LIVE, at.hooks, both, [market, { ...market, id: 2 }]); // prettier-ignore
+            const before = [marks(), off()];
+            await press("#dlg #ok");
+            return { ...at, before, words: calls.words, shut: () => calls.again(rows) };
+        };
+        // THE RECEIPT FIRST: marked from the receipt; an answer that settles nothing leaves it; the word ends it
+        let at = await play();
+        expect([at.before[0], marks(), at.before[1].length > 0]).toEqual([NONE, NONE, true]);
+        await at.applied(9);
+        await at.shut();
+        expect([marks(), off(), at.words]).toEqual([WORKED, at.before[1], []]);
+        await at.say(stands, 9);
+        expect([marks(), at.words]).toEqual([WORKED, []]);
+        await at.say(stands, 10);
+        expect([marks(), at.words.length]).toEqual([NONE, 1]);
+        // (... "Position closed" ends it too; an account that could not be read too)
+        at = await play();
+        await at.applied(9);
+        await at.shut();
+        expect(marks()).toEqual(WORKED);
+        await at.say(paid, 9);
+        expect([marks(), at.words]).toEqual([NONE, ["Position closed"]]);
+        at = await play();
+        await at.applied(9);
+        await at.shut();
+        expect(marks()).toEqual(WORKED);
+        await at.lose(8);
+        expect([marks(), at.words.length]).toEqual([NONE, 1]);
+        // THE WORD WITH THE RECEIPT (its answer came first; the receipt names no block): never marked
+        at = await play();
+        await at.say(paid, 9);
+        await at.applied(9);
+        await at.shut();
+        expect([marks(), at.words]).toEqual([NONE, ["Position closed"]]);
+        at = await play();
+        await at.applied(null);
+        await at.shut();
+        expect([marks(), at.words.length]).toEqual([NONE, 1]);
     });
 
     it("a sheet that stood open while its reading aged: the press sizes the order anew and sends nothing; the sheet says the new order, and the next press sends that one", async () => {

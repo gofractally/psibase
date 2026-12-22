@@ -94,6 +94,66 @@ describe("the mock-up's margin account", () => {
         expect([refused.state, "block" in refused]).toEqual(["REFUSED", false]);
     });
 
+    /** A sale out of the play's margin account, with what the account's query and one a trade does not move (`exit`) are answered from before the press on: the base token held and the block; how often. */
+    const selling = (options: DummyOptions) => {
+        const d = dummy({ margin: "long", ...options }), said: [bigint, number | undefined][] = [], unmoved = { said: 0 }; // prettier-ignore
+        const stops = [d.positions(1)((list, stamp) => void said.push([readRows(list)[0].held.base, stamp?.block])), d.exit!(1)(() => void unmoved.said++)];
+        return { d, said, unmoved, sell: (amount: bigint) => d.take(1, "SELL", amount, price("1", "SELL"), 0n, "MARGIN"), stop: () => stops.forEach((stop) => stop()), quiet: () => new Promise((done) => setTimeout(done, 60)) };
+    };
+
+    it("another's transaction before the press in its block (`answers: \"busy\"`): nothing is said at the press; under the block the receipt names the account is FIRST said as it stood before the press, the receipt comes while it is still said so, and what the press changed is said after it under the same block; a refused press leaves the block all the same, and its receipt names none", async () => {
+        const at = selling({ answers: "busy" });
+        const sent = at.sell(1_000_000n), atPress = at.said.length; // prettier-ignore
+        const receipt = await sent, atReceipt = at.said.length; // prettier-ignore
+        await vi.waitFor(() => expect(at.said.length).toBe(3));
+        const [held, began] = at.said[0] as [bigint, number];
+        expect([receipt.state, receipt.block, atPress, atReceipt]).toEqual(["APPLIED", began + 1, 1, 2]);
+        expect([at.said[1], at.said[2][0] < held, at.said[2][1]]).toEqual([[held, began + 1], true, began + 1]);
+        await at.quiet();
+        expect(at.said.length).toBe(3);
+        const left = at.said[2][0], refused = await at.sell(0n); // prettier-ignore
+        await vi.waitFor(() => expect(at.said.length).toBe(5));
+        expect([refused.state, "block" in refused, at.said.slice(3)]).toEqual(["REFUSED", false, [[left, began + 2], [left, began + 2]]]);
+        at.stop();
+    });
+
+    it("the block that follows a press (`next`): after an applied press, once what it changed has been said, every open query is answered again as it stands under the next number, one a trade does not move too; after a refused press none is played; where none is asked for none comes; where the source is not live the block comes and nothing is said", async () => {
+        // (the mock's own order: what the press changed before its receipt, then the block that follows)
+        let at = selling({ next: 0 });
+        let receipt = await at.sell(1_000_000n);
+        await at.quiet();
+        const [held, began] = at.said[0] as [bigint, number];
+        expect([receipt.block, at.said.length, at.said[1][0] < held, at.said.slice(1).map((answer) => answer[1]), at.said[2][0], at.unmoved.said]).toEqual([began + 1, 3, true, [began + 1, began + 2], at.said[1][0], 2]);
+        // (a refused press: the account again, under the block it stood at, and no block after it)
+        await at.sell(0n);
+        await at.quiet();
+        expect([at.said.length, at.said[3], at.unmoved.said]).toEqual([4, [at.said[2][0], began + 2], 2]);
+        at.stop();
+        // (a node's orders: the block that follows comes after what the press changed)
+        for (const answers of ["late", "busy"] as const) {
+            at = selling({ next: 0, answers });
+            receipt = await at.sell(1_000_000n);
+            await at.quiet();
+            const blocks = at.said.map((answer) => answer[1]), last = at.said.at(-1)!, changed = at.said.at(-2)!; // prettier-ignore
+            expect([answers, receipt.block, blocks.slice(-3), changed[0] < held, last[0], at.said.slice(0, -2).every((answer) => answer[0] === held)]).toEqual([answers, began + 1, [answers === "late" ? began : began + 1, began + 1, began + 2], true, changed[0], true]);
+            at.stop();
+        }
+        // NONE ASKED FOR: what the press changed, and nothing after it
+        at = selling({});
+        await at.sell(1_000_000n);
+        await at.quiet();
+        expect([at.said.length, at.said[1][1], at.unmoved.said]).toEqual([2, began + 1, 1]);
+        at.stop();
+        // NOT LIVE (`show: "busy"`): the person's own press is read, the block after it is not said; a query opened then says the chain has gone on
+        const d = dummy({ show: "busy", next: 0 }), stamps: [number, boolean][] = []; // prettier-ignore
+        const stop = d.stamp((stamp) => void stamps.push([stamp.block, stamp.live]));
+        const bought = await d.take(1, "BUY", 100_000n, price("70000", "BUY"), 0n, "SPOT");
+        await new Promise((done) => setTimeout(done, 60));
+        const first = stamps[0][0];
+        expect([bought.state, stamps, (await now(d.stamp)).block]).toEqual(["APPLIED", [[first, false], [first + 1, false]], first + 2]);
+        stop();
+    });
+
     it("a move of more than its account holds is refused with the most the move can move: the one figure its quote says as the most, as the plugin's does", async () => {
         const d = dummy({ margin: "long" });
         // (out of an account whose loan most of its funds carry: of the 0.1 held, a part can leave)

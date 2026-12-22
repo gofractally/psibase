@@ -43,6 +43,11 @@
 //                                                 "plain", is no kind)
 //   ?answers=late                                 the order in which a node says its answers: every open query again
 //                                                 as it stands at a press, and what the press changed after its receipt
+//   ?answers=busy                                 another's transaction stands before every press in its block: under
+//                                                 that block every open query is first said as it stood, and what the
+//                                                 press changed after its receipt
+//                                                 (always: a second after an applied press the chain's next block is
+//                                                 played, nothing in it, and every open query is said again under it)
 //   ?receipt=noblock                              the receipts name no block (a host that says none)
 //   ?sheet=transfer                               with ?margin=: the Transfer dialog of the margin account, open, set
 //                                                 as one of its entries sets it (app.tsx): ?dir=in|out (into the
@@ -77,7 +82,8 @@ export const hooks = makeDummy({
     ...(/^\d+$/.test(query.get("candles") ?? "") ? { candles: Number(query.get("candles")) } : {}),
     fail: failing(query.get("fail")),
     ...(query.get("unread") ? { unread: `${query.get("unread")}: request 41 of alice42 at node-7` } : {}),
-    ...(query.get("answers") === "late" ? { answers: "late" as const } : {}),
+    ...(query.get("answers") === "late" ? { answers: "late" as const } : query.get("answers") === "busy" ? { answers: "busy" as const } : {}),
+    next: 1000,
     ...(query.get("receipt") === "noblock" ? { receipt: "noblock" as const } : {}),
 });
 // (For the walk: how often an older page of history was asked for.)

@@ -24,7 +24,7 @@
 //
 // WHAT THE PLUGIN HAS NO ANSWER FOR is drawn only where its flag is on (hooks.ts `Features`; the mock-up): the margin
 // level as a figure, profit and loss, Max, the Stop tab and stops of a position, "Borrowed for this order".
-import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type { Balance, Level, MarginMarket, Market, MarketId, Mode, MoveTo, Order, OrderExtra, OrderInput, OrderKind, Owes, Pair as Two, Position, Price, Quantity, Ratio, Receipt, Side, Stop, StopKind, Time, TokenId, TokenInfo } from "../hooks";
 import { unreadSaid } from "../lib/failure";
@@ -721,6 +721,7 @@ const armed = (stops: Stop[], market: MarketId) => stops.filter((s) => s.market 
 function PositionRow({ position, orders, extras, stops, open }: { position: Position; orders: Order[]; extras: OrderExtra[]; stops: Stop[]; open: (sheet: MarginSheet) => void }) {
     const page = usePage(), { features } = page, id = position.market, m = page.markets.find((x) => x.id === id), owes = position.owes; // prettier-ignore
     const mm = useLive(`mg-mkt:${id}`, () => page.hooks.margin_market(id)) ?? null;
+    const worked = useWorked(id);
     if (!m || !owes) return null;
     const px = prices(m), P = px.pool || px.last, needed = mm?.open_margin_ppm ?? 0; // prettier-ignore
     const waiting = orders.filter((o) => o.market === id && o.mode === "MARGIN");
@@ -730,7 +731,9 @@ function PositionRow({ position, orders, extras, stops, open }: { position: Posi
     const pl = features.profit ? owes.profit : undefined;
     const signed = (v: bigint) => (v < 0n ? "−" : "+") + about(units(v < 0n ? -v : v, m.quote.precision), m.quote.precision, 2);
     return (
-        <article className="pos" data-pos={id} data-standing={st} data-side={long ? "LONG" : "SHORT"}>
+        <article className="pos" data-pos={id} data-standing={st} data-side={long ? "LONG" : "SHORT"} aria-busy={worked || undefined}>
+            {/* (a close of this position is still being worked: the row's bar; nothing in the row is turned off) */}
+            {worked && <i className="pwork" aria-hidden="true" />}
             <header>
                 <b className="pm"><Pair m={m} /></b>
                 <span className={"tag " + (long ? "b" : "s")} data-dir>{long ? "Long" : "Short"}</span>
@@ -868,26 +871,64 @@ const interestUntilLanded = (owes: Owes, now: Time): Quantity => {
     return (owes.interest_day * BigInt(span) + 86_399n) / 86_400n + 1n;
 };
 /**
- * A CLOSE SAYS ONE WORD, AND SAYS IT OF THE CLOSE'S OWN ANSWER, never of what an order was expected to do and never of
- * the answer the page happens to hold at the receipt. THE CLOSE'S OWN ANSWER is the first one of the account STAMPED
- * WITH THE RECEIPT'S BLOCK OR A LATER ONE: the receipt names the block the order was applied in, no answer stamped
- * before that block shows the account after it, and the first stamped with it or later does, whole (the plugin's
- * rule). The plugin says an answer again as it stands, at a press and at every block, so answers come on both sides
- * of the receipt: of those since the press, the first of each block is kept until the receipt names its block.
- * Nothing owed in the close's answer: "Position closed". A loan stands in it, or it has no row of the account: what
- * the order did. With the receipt where the answer has come by then; where it has not, NOTHING IS SAID AT THE RECEIPT
- * and the word is said when the answer comes (the sheet is gone by then, and this still hears that one answer). What
- * a later answer says is the Positions pane's to show.
+ * A CLOSE SAYS ONE WORD, AND SAYS IT OF THE ACCOUNT AFTER THE CLOSE, never of what an order was expected to do and
+ * never of the answer the page happens to hold at the receipt.
+ * WHAT THE PAGE HEARS. The receipt names the block the order was applied in. Every answer of the account is stamped
+ * with a block, and the plugin says the answer again as it stands at a press, at every block, and AFTER EACH
+ * TRANSACTION OF A BLOCK (a node says a block's events a transaction at a time): under one block's number the account
+ * may be said more than once, and only the last of them is the block whole. No answer says of itself that it is.
+ * THE RULE, over the answers stamped with the receipt's block or a later one, in the order they come (`closeWord`):
+ *  - nothing owed: "Position closed", at once;
+ *  - a loan stands, under exactly the receipt's block: NOTHING IS SETTLED (the close's own transaction may not be in
+ *    that answer yet: another's trade stood before it in the block). The next answer is looked at;
+ *  - a loan stands, under a later block: that answer holds all of the receipt's block (blocks come in order, and a
+ *    block with nothing in it is said too): what the order did;
+ *  - it has no row of the account: what the order did.
+ * An answer stamped before the receipt's block shows nothing of the close, whatever it says. The word is said with
+ * the receipt where the answers have settled it by then (every answer since the press is kept until the receipt names
+ * its block); where they have not, NOTHING IS SAID AT THE RECEIPT, the position's row is marked as being worked
+ * (`useWorked`), and the word is said when an answer settles it (the sheet is gone by then, and this still hears
+ * until that one). What a later answer says is the Positions pane's to show.
  * THE RECEIPT NAMES NO BLOCK (a host that says none): nothing is claimed of the position from a guess. What the order
  * did is said at the receipt, and never "Position closed" for that press.
- * NOT LIVE (the plugin's word of its source, with every answer): nothing is waited for: what the order did, at the receipt.
+ * NO LATER ANSWER IS TO COME (the plugin's word of its source, with every answer, is "not live"; or the account could
+ * not be read): nothing is waited for, and a wait ends: what the order did, never "Position closed" of a loan that
+ * stands.
+ * KNOWN LIMIT: a close that leaves a loan which something else pays whole in the very next block is said as
+ * "Position closed" (the first answer of that block is held to be the account as the close left it).
  */
+type Told = { /** The block the answer is stamped with. */ block: number; /** Nothing is owed in it (null: it has no row of the account). */ clear: boolean | null };
+const closeWord = (told: Told, block: number, did: string): string | null =>
+    told.block < block ? null
+    : told.clear ? "Position closed"
+    : told.clear === null || told.block > block ? did
+    : null; // prettier-ignore
+/**
+ * THE CLOSES STILL BEING WORKED, by market: a close whose receipt has come and whose word has not. The position's row
+ * says so (its bar, and `aria-busy`) until the word is said; nothing is turned off by it, and no sentence is added.
+ * (Counted: a second close of the same position may be on its way while the first one's word is waited for.)
+ */
+const closing = new Map<MarketId, number>(), watching = new Set<() => void>(); // prettier-ignore
+const work = (id: MarketId, by: 1 | -1) => {
+    const n = (closing.get(id) ?? 0) + by;
+    if (n > 0) closing.set(id, n);
+    else closing.delete(id);
+    for (const told of [...watching]) told();
+};
+const watch = (told: () => void) => (watching.add(told), () => void watching.delete(told));
+const useWorked = (id: MarketId): boolean => useSyncExternalStore(watch, () => closing.has(id));
 function useClosed(id: MarketId) {
     const page = usePage();
-    // `since`: of the answers since the press, the first of each block: its block, and whether the account owes nothing in
-    // it (null: no row of the account); null: no press is on its way. `waits`: the receipt's block and what the order
-    // did, while the close's answer is waited for. `live`: the newest answer's word.
-    const heard = useRef<{ since: { block: number; clear: boolean | null }[] | null; waits: { block: number; did: string } | null; live: boolean }>({ since: null, waits: null, live: true });
+    // `since`: the answers since the press, in the order they came (one said again as it was is kept once); null: no
+    // press is on its way. `waits`: the receipt's block and what the order did, while the word is waited for.
+    // `live`: the newest answer's word.
+    const heard = useRef<{ since: Told[] | null; waits: { block: number; did: string } | null; live: boolean }>({ since: null, waits: null, live: true });
+    /** The word is waited for from here on (`next`), or no more (null): the row's mark goes with it. */
+    const wait = (next: { block: number; did: string } | null) => {
+        const h = heard.current;
+        if (!h.waits !== !next) work(id, next ? 1 : -1);
+        h.waits = next;
+    };
     useEffect(() => {
         const h = heard.current;
         if (!page.user) return;
@@ -899,11 +940,17 @@ function useClosed(id: MarketId) {
             // source that is not live, nothing is waited for, and what the order did is said.
             const list = unreadOf(answer) === null ? readRows(answer) : null;
             h.live = stamp.live && list !== null;
-            const account = list?.find((p) => p.market === id), clear = account ? !account.owes : null; // prettier-ignore
-            if (!h.waits) return void (list && h.since && (h.since.at(-1)?.block ?? -1) < stamp.block && h.since.push({ block: stamp.block, clear }));
-            if (list && stamp.block < h.waits.block) return;
-            page.toast(clear ? "Position closed" : h.waits.did);
-            h.waits = null;
+            const account = list?.find((p) => p.market === id), told: Told | null = list ? { block: stamp.block, clear: account ? !account.owes : null } : null; // prettier-ignore
+            if (!h.waits) {
+                const last = h.since?.at(-1);
+                if (told && h.since && !(last && last.block === told.block && last.clear === told.clear)) h.since.push(told);
+                return;
+            }
+            const word = told && closeWord(told, h.waits.block, h.waits.did);
+            // (nothing settled, and a later answer is to come: the wait goes on)
+            if (word === null && h.live) return;
+            page.toast(word ?? h.waits.did);
+            wait(null);
             if (gone) stop?.();
         });
         return () => {
@@ -914,18 +961,25 @@ function useClosed(id: MarketId) {
     }, [id, page.user]);
     return {
         /** At the press: the answers from here on are kept for the receipt. */
-        pressed: () => void Object.assign(heard.current, { since: [], waits: null }),
+        pressed: () => {
+            wait(null);
+            heard.current.since = [];
+        },
         /**
-         * At the receipt, which names `block` (null: none). The word to say now: "Position closed" where the close's
-         * answer has come and says so; `did`, what the order did, where it says otherwise, or no block is named, or
-         * nothing is waited for; NULL where the close's answer is waited for: it says the word.
+         * At the receipt, which names `block` (null: none). The word to say now: the one the answers since the press
+         * have settled (`closeWord`); `did`, what the order did, where no block is named or nothing is waited for;
+         * NULL where the word is waited for: the answer that settles it says it, and the row is marked until then.
          */
         said: (did: string, block: number | null): string | null => {
-            const h = heard.current, own = block === null ? null : (h.since ?? []).find((answer) => answer.block >= block); // prettier-ignore
+            const h = heard.current, since = h.since ?? []; // prettier-ignore
             h.since = null;
-            if (own) return own.clear ? "Position closed" : did;
-            if (block === null || !h.live) return did;
-            h.waits = { block, did };
+            if (block === null) return did;
+            for (const told of since) {
+                const word = closeWord(told, block, did);
+                if (word !== null) return word;
+            }
+            if (!h.live) return did;
+            wait({ block, did });
             return null;
         },
     };

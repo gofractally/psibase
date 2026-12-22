@@ -97,8 +97,20 @@ export type DummyOptions = {
      * (the plugin says each anew while a press is on its way, and at every block), and what an applied press changed
      * is said a moment AFTER its receipt (an answer about a margin account waits for the wallet's rows). Absent:
      * what a press changed is said before its receipt, and nothing is said at the press.
+     * "busy": ANOTHER'S TRANSACTION STANDS BEFORE THE PRESS IN ITS BLOCK (a market somebody trades in at every block).
+     * A node says a block's events a transaction at a time, and the plugin says its answers again after each: UNDER
+     * THE PRESS'S BLOCK every open query is first answered as it stood before the press (what the other did moves
+     * nothing here), then the receipt comes, naming that block, and what the press changed is said a moment after,
+     * under the same number. (A press that is refused leaves the block all the same: the other's transaction is in it.)
      */
-    answers?: "late";
+    answers?: "late" | "busy";
+    /**
+     * THE BLOCK THAT FOLLOWS A PRESS: so many milliseconds after an applied press (and after what it changed was
+     * said) the chain's next block is played: nothing is in it, and every open query is answered again as it stands,
+     * under the new number (as the plugin says its answers at every block; nothing is said where the source is not
+     * live). Absent: no block comes by itself (`tick_once` plays one, with somebody's trade in it).
+     */
+    next?: number;
     /**
      * "noblock": the receipts name no block (a host that says none). Absent: the receipt of an applied press names the
      * block it was applied in, the number the answers are stamped with (every answer here is stamped).
@@ -777,8 +789,17 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     let noOwn = options.wallet === "unread";
     const lost = (): string | null => (user ? norows : null);
     // (`answers: "late"`, the order of a node: every open query again as it stands at a press; what the press changed, after its receipt)
-    const late = options.answers === "late", LATE_MS = 20; // prettier-ignore
+    // (`answers: "busy"`: under the press's block, every open query first as it stood before the press; what the press changed, after its receipt)
+    const late = options.answers === "late", busy = options.answers === "busy", LATE_MS = 20; // prettier-ignore
     const EVERY: Part[] = ["MARKETS", "BOOK", "TRADES", "CANDLES", "POOL", "RATE", "BALANCES", "ORDERS", "POSITIONS", "STOPS", "EXITS", "HISTORY", "STAMP"];
+    /** THE BLOCK THAT FOLLOWS A PRESS (`next`): nothing in it; every open query again as it stands, under its number, where the source is live. */
+    const follow = () => {
+        if (options.next === undefined) return;
+        later(options.next, () => {
+            block++;
+            if (live) changed(...EVERY);
+        });
+    };
     const send = (wait: number, apply: () => string | void | { more: boolean }, ...parts: Part[]): Promise<Receipt> =>
         new Promise((done) => {
             if (late) changed(...EVERY);
@@ -788,17 +809,22 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                     if (--failing.left <= 0) failing = null;
                     return done({ state: "REFUSED", id: null, refused, ...(undecided ? { undecided } : {}) });
                 }
+                // (`busy`: the press's block as far as another's transaction, which stands before the press in it: every answer as it stood, under that block)
+                const shared = busy && !!user;
+                if (shared) { block++; others(...EVERY); block--; } // prettier-ignore
                 const said = user ? apply() || null : "not signed in";
                 const refused = typeof said === "string" ? said : null;
-                if (!refused) block++;
+                if (!refused || shared) block++;
                 const applied = block;
                 const moved: Part[] = [...parts, "STAMP", "HISTORY", ...(refused ? [] : again())];
-                if (!late) changed(...moved);
+                const after = late || busy;
+                if (!after) changed(...moved);
                 // (the person's own trade moves the pool as anybody's does: a stop is checked at every change of it)
                 if (!refused) checkStops();
                 // (the receipt names the block the press was applied in: what it changed is in no answer stamped before it)
                 done(refused ? { state: "REFUSED", id: null, refused } : { state: "APPLIED", id: "tx" + nextTx++, refused: null, ...(options.receipt === "noblock" ? null : { block: applied }), ...(typeof said === "object" ? said : null) });
-                if (late) later(LATE_MS, () => changed(...moved));
+                if (after) later(LATE_MS, () => { changed(...moved); if (!refused) follow(); }); // prettier-ignore
+                else if (!refused) follow();
             });
         });
 
