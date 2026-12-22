@@ -440,6 +440,59 @@ fn an_account_being_made_shows_as_that_until_the_chain_says() {
     assert_eq!(host.reads.len(), 1);
 }
 
+/// A SHARED ACCOUNT OF THE MAKER ALONE, 1 OF 1 ("why can't it be 1 of 1?"). It can. With nobody invited the
+/// maker is the one who may approve: the service's `newAccount` is handed the name, 1 for a send, 1 for a change
+/// of control and NOBODY invited, in one transaction of one action; made, the account is hers alone at 1 of 1.
+#[test]
+fn a_shared_account_of_the_maker_alone_is_sent_as_one_of_one() {
+    let mut host = Host::start(sample());
+    host.hold_transactions = true;
+    let shared = Prepared::new(SHARED);
+    let page = host.open(shared.request());
+    host.item(page);
+    let request = host.create("teamone1", 1, 1, &[]);
+    let (held, pending) = all(&mut host, &shared, page);
+    assert!(pending);
+    assert_eq!(held["creating"], json!(["teamone1"]));
+    assert_eq!(host.submitted.len(), 1, "one transaction");
+    assert_eq!(host.submitted[0].len(), 1, "of one action");
+    assert_eq!(host.submitted[0][0].method, "newAccount");
+    assert_eq!(
+        psio::from_pssz::<(
+            psibase::AccountNumber,
+            u8,
+            u8,
+            Vec<auth_multi_client_plugin::PackedInvited>
+        )>(&host.submitted[0][0].data),
+        Ok((
+            psibase::AccountNumber::from_exact("teamone1").unwrap(),
+            1,
+            1,
+            vec![]
+        ))
+    );
+    // Made: hers alone, 1 of 1, nobody invited.
+    host.node.new_account("teamone1", "alice", 1, 1, &[]);
+    host.node.block -= 1;
+    host.applied();
+    assert!(host.reply(request).unwrap().is_ok());
+    let last = host.items(page).pop().unwrap();
+    assert!(!last.pending);
+    let data = shared.read(&last.answer)["data"].clone();
+    assert_eq!(data["creating"], json!([]));
+    let team = &data["shared"][1];
+    assert_eq!(
+        (&team["account"], &team["needed"], &team["control"]),
+        (&json!("teamone1"), &json!(1), &json!(1))
+    );
+    assert_eq!(team["people"], json!([{"account": "alice", "level": 3}]));
+    assert_eq!(team["invited"], json!([]));
+    // And only that: alone, the maker cannot be asked for two.
+    let request = host.create("teamtwo2", 2, 2, &[]);
+    assert!(host.reply(request).unwrap().is_err());
+    assert_eq!(host.submitted.len(), 1);
+}
+
 #[test]
 fn an_account_that_cannot_be_made_is_not_sent() {
     let mut host = Host::start(sample());

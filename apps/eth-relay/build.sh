@@ -62,6 +62,11 @@ test)
     # fixture, tampered copies of it, and saved mainnet evidence; and that
     # the test fixture is what its generator writes now.
     cargo test -p ethrelay-core --features bls
+    # The relayer and the node's address: https only, no redirect followed,
+    # and the certificate authority PSIBASE_CA names, against a server of
+    # the tests' own. (Release, as `./build.sh relayer` builds it: one
+    # build of what it links.)
+    cargo test --release --manifest-path offchain/relayer/Cargo.toml
     # The client plugin: plain Rust tests, run on this computer. They play
     # the node, and hold the published schema to what the plugin answers.
     cargo test -p ethrelay-client-plugin

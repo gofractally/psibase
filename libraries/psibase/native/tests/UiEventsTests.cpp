@@ -4,6 +4,7 @@
 #include <psibase/EventIndexer.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <psio/pssz.hpp>
 
 #include <algorithm>
@@ -732,6 +733,156 @@ TEST_CASE("kinds: one stream in the order emitted, the node says which kind", "[
    CHECK(all->received[0].events[1].type == (0b01 | eventKindBit(EventKind::history)));
    CHECK(all->received[0].events[2].type == (0b10 | eventKindBit(EventKind::history)));
 
+}
+
+// The notify mark (gofractally/psibase#2853). The same events, with the same
+// types expected, are in the Rust node's test of the same name
+// (rust/node/psinode-native/src/ui_events.rs): the two nodes are held to
+// one answer.
+TEST_CASE("the notify mark is kept only on a UI event with named readers", "[uievents]")
+{
+   const auto ui      = eventKindBit(EventKind::ui);
+   const auto history = eventKindBit(EventKind::history);
+   auto       soon    = [](std::uint64_t step) { return step << eventSoonShift; };
+   auto       toAlice = [](std::uint64_t bits)
+   { return packed({}, bits, "x", false, {account("alice")}); };
+   // An event for a group: a key that is not zero
+   auto toGroup = [](std::uint64_t bits)
+   {
+      UiEvent  event;
+      EventKey key;
+      key.key[5]     = 1;
+      event.audience = key;
+      event.body     = psio::nested<UiEventBody>::from(UiEventBody{{}, bits, {'x'}});
+      return psio::encode(psio::pssz{}, event);
+   };
+   // The type of an event as the node vouches for it (checkedRecord: what
+   // a test chain is given), whoever is sent it
+   auto typeOf = [](EventKind kind, const std::vector<char>& event)
+   {
+      UiEventDispatcher dispatcher;
+      auto              block = makeBlock(1);
+      block->append(account("tokens"), kind, event);
+      auto              part = dispatch(dispatcher, *block);
+      AccountNumber     caller;
+      EventKind         was = EventKind::ui;
+      std::vector<char> out;
+      REQUIRE(checkedRecord(dispatcher.stream(), part, 0, caller, was, out));
+      CHECK(caller == account("tokens"));
+      CHECK(was == kind);
+      return psio::from_pssz<UiEvent>(out).body.decode().type;
+   };
+
+   // The constants, as the Rust SDK and node have them
+   CHECK(eventNotifyBit == std::uint64_t{1} << 58);
+   CHECK(eventSpareBit == std::uint64_t{1} << 59);
+   CHECK(eventMarkBits == std::uint64_t{0xf4} << 56);
+   CHECK(eventRealKindBits == std::uint64_t{0x03} << 56);
+   CHECK(eventMark(4) == ((std::uint64_t{1} << 58) | (std::uint64_t{4} << 60)));
+   static_assert(eventMark(0) == std::uint64_t{0x04} << 56);
+   static_assert(eventMark(15) == std::uint64_t{0xf4} << 56);
+   // A step there is not is refused, not wrapped to "now". (As a constant
+   // it does not compile; here it throws, in a service it aborts.)
+   for (unsigned step : {16u, 17u, 31u, 32u, 0xffffffffu})
+      CHECK_THROWS_WITH(eventMark(step), Catch::Matchers::ContainsSubstring("0 to 15"));
+   // The steps, every one: THE SAME LIST IS IN THE RUST SDK'S TEST
+   // (rust/psibase/src/history_event.rs,
+   // a_marked_event_has_the_mark_in_the_top_byte_of_its_type). A change
+   // here without the same change there is a disagreement of the two.
+   CHECK(eventSoonSeconds == std::array<std::uint32_t, 16>{0, 5, 15, 30, 60, 120, 300, 600, 900,
+                                                           1800, 3600, 7200, 21600, 43200, 86400,
+                                                           0xffffffffu});
+   for (std::size_t i = 1; i < eventSoonSeconds.size(); ++i)
+      CHECK(eventSoonSeconds[i - 1] < eventSoonSeconds[i]);
+   // The step of a type as a subscriber is sent it: nothing without the
+   // notify bit (the Rust SDK's ui_event_soon)
+   CHECK(eventSoon(1 | ui) == std::nullopt);
+   CHECK(eventSoon(1 | soon(4)) == std::nullopt);
+   CHECK(eventSoon(1 | ui | eventSpareBit | soon(4)) == std::nullopt);
+   for (unsigned step = 0; step < 16; ++step)
+      CHECK(eventSoon(1 | ui | eventMark(step)) == std::optional<unsigned>{step});
+   // What a marked event's bytes are. THEY ARE PACKED BY THIS TEST'S OWN
+   // ENCODER, not by the SDK's emitUiEventNotify (which needs a service's
+   // host: test_emitted_events.cpp runs it on a chain). The Rust SDK's
+   // test expects the same bytes of its encoder
+   // (rust/psibase/src/history_event.rs).
+   {
+      auto bytes = packed({}, (1 << 3) | eventMark(4), "ABC", false,
+                          {AccountNumber{0x09178f0000000000ull}});
+      std::string hex;
+      for (unsigned char c : bytes)
+      {
+         hex += "0123456789abcdef"[c >> 4];
+         hex += "0123456789abcdef"[c & 15];
+      }
+      CHECK(hex ==
+            "040004001100000200020000000000008f17091200000000000000000008000000000000441200414243");
+   }
+
+   // 1. On a PUBLIC UI event: dropped.
+   CHECK(typeOf(EventKind::ui, packed({}, 1 | eventNotifyBit | soon(4), "x", true)) == (1 | ui));
+   // ... and on an event for a key, and on a history event with named
+   // readers.
+   CHECK(typeOf(EventKind::ui, toGroup(1 | eventNotifyBit | soon(4))) == (1 | ui));
+   CHECK(typeOf(EventKind::history, toAlice(1 | eventNotifyBit | soon(4))) == (1 | history));
+   // 2. On a UI event with named readers: kept, with its how-soon bits,
+   // every step.
+   for (std::uint64_t step = 0; step < 16; ++step)
+      CHECK(typeOf(EventKind::ui, toAlice(2 | eventNotifyBit | soon(step))) ==
+            (2 | ui | eventNotifyBit | soon(step)));
+   // 3. The how-soon bits without the notify bit: dropped.
+   CHECK(typeOf(EventKind::ui, toAlice(4 | soon(15))) == (4 | ui));
+   // 4. The spare bit: dropped, with the notify bit and without.
+   CHECK(typeOf(EventKind::ui, toAlice(8 | eventSpareBit)) == (8 | ui));
+   CHECK(typeOf(EventKind::ui, toAlice(8 | eventSpareBit | eventNotifyBit | soon(6))) ==
+         (8 | ui | eventNotifyBit | soon(6)));
+   // The kind bits a service writes are still not its to choose.
+   CHECK(typeOf(EventKind::ui, toAlice(16 | history | eventNotifyBit)) ==
+         (16 | ui | eventNotifyBit));
+   // An unmarked event is as it was.
+   CHECK(typeOf(EventKind::ui, toAlice(32)) == (32 | ui));
+
+   // The kind is tested on the kinds there are: a mask cannot select by a
+   // bit of the mark, and a marked event matches as its kind.
+   const auto marked = ui | eventNotifyBit | soon(4) | 4;
+   CHECK(eventMatches(marked, ui | 4));
+   CHECK(eventMatches(marked, eventKindBits | 4));
+   CHECK(!eventMatches(marked, history | 4));
+   CHECK(!eventMatches(marked, eventNotifyBit | 4));
+   CHECK(!eventMatches(marked, eventSoonBits | eventSpareBit | 4));
+   CHECK(!eventMatches(marked, eventMarkBits | eventTypeBits));
+
+   // What a subscriber is sent: the mark in the type, to the readers named
+   // and to nobody else; a filter is not changed by it.
+   UiEventDispatcher dispatcher;
+   auto              alice  = std::make_shared<TestSink>();
+   auto              bob    = std::make_shared<TestSink>();
+   auto              byMark = std::make_shared<TestSink>();
+   dispatcher.subscribe(alice,
+                        subscription(account("alice"), {{account("tokens"), ui | eventTypeBits}}));
+   dispatcher.subscribe(bob, subscription(account("bob"), {{account("tokens"), ~blockEventBit}}));
+   // A mask of the mark's bits and no kind matches nothing.
+   dispatcher.subscribe(byMark,
+                        subscription(account("alice"),
+                                     {{account("tokens"),
+                                       eventMarkBits | eventSpareBit | eventTypeBits}}));
+   auto block = makeBlock(2);
+   block->append(account("tokens"), EventKind::ui, toAlice(1 | eventNotifyBit | soon(4)));
+   block->append(account("tokens"), EventKind::ui, packed({}, 2 | eventNotifyBit | soon(4), "p", true));
+   block->append(account("tokens"), EventKind::ui, toAlice(4));
+   dispatch(dispatcher, *block);
+
+   REQUIRE(alice->received.size() == 1);
+   REQUIRE(alice->received[0].events.size() == 3);
+   CHECK(alice->received[0].events[0].type == (1 | ui | eventNotifyBit | soon(4)));
+   CHECK(text(alice->received[0].events[0]) == "x");
+   CHECK(alice->received[0].events[1].type == (2 | ui));
+   CHECK(text(alice->received[0].events[1]) == "p");
+   CHECK(alice->received[0].events[2].type == (4 | ui));
+   REQUIRE(bob->received.size() == 1);
+   REQUIRE(bob->received[0].events.size() == 1);
+   CHECK(bob->received[0].events[0].type == (2 | ui));
+   CHECK(byMark->received.empty());
 }
 
 TEST_CASE("audience: a key that is not zero names a group, sent to nobody for now", "[uievents]")

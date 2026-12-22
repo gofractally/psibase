@@ -173,7 +173,7 @@ try {
             const at = frameOf(p.page, APP);
             return at && new URL(at.url()).pathname === "/new.html" ? at : undefined;
         });
-        await frame.locator("#new-shared #name").waitFor({ state: "visible", timeout: T });
+        await frame.locator("#new-shared #handle").waitFor({ state: "visible", timeout: T });
         check(new URL(frame.url()).pathname === "/new.html", `the dock shows ${frame.url()}`);
         check(!frameOf(p.page, "appstore"), `a page of the App Store was shown on the way to "New shared account"`);
         // (The dock's two lines: the one over the store's page, with its "Not now", and the plain one for an address it frames nothing for.)
@@ -190,7 +190,7 @@ try {
             const at = frameOf(p.page, APP);
             return at && new URL(at.url()).pathname === "/new.html" ? at : undefined;
         });
-        await frame.locator("#new-shared #name").waitFor({ state: "visible", timeout: T });
+        await frame.locator("#new-shared #handle").waitFor({ state: "visible", timeout: T });
         return frame;
     };
 
@@ -215,7 +215,7 @@ try {
 
     if (stopAt >= 3)
         await step(one, `3. named ${A}, ${TWO} added, "2 of 2" asked; ONE press of "Create shared account": one transaction; it has ${ONE} alone and needs 1 until ${TWO} accepts`, async () => {
-            await type(one, one.page, page1, "#name", A, "New shared account: the name");
+            await type(one, one.page, page1, "#handle", A, "New shared account: the name");
             await type(one, one.page, page1, "#add-person", TWO, "New shared account: add a person");
             await press(one, one.page, page1, "#add", "New shared account: Add");
             await page1.locator(`#people [data-person="${TWO}"]`).waitFor({ state: "visible", timeout: T });
@@ -223,7 +223,7 @@ try {
             // (Two people: the page asks for both, by itself. That is the "2 approvals" of this walk.)
             const asked = await text(page1, "#needed-count");
             check(asked === "2 of 2", `with two people the page asks for "${asked}"`);
-            check((await page1.locator("#name").inputValue()) === A, `the field holds "${await page1.locator("#name").inputValue()}"`);
+            check((await page1.locator("#handle").inputValue()) === A, `the field holds "${await page1.locator("#handle").inputValue()}"`);
             check((await reads("accounts", "exists", { name: A })) === false, `${A} exists before it is made`);
             await onePrimary(page1, "#card", "create");
             const before = counted(one);
@@ -997,9 +997,9 @@ try {
     if (stopAt >= 6)
         await step(one, `6. a name that is taken (${A}) is refused in the page's words; the form stays with what was typed; nothing was made`, async () => {
             // (ONE came back to "New shared account" by the account menu in 5e: its form is up, empty.)
-            await page1.locator("#new-shared #name").waitFor({ state: "visible", timeout: T });
-            check((await page1.locator("#name").inputValue()) === "", `the form's name holds "${await page1.locator("#name").inputValue()}" before anything was typed`);
-            await type(one, one.page, page1, "#name", A, "New shared account: the name, again");
+            await page1.locator("#new-shared #handle").waitFor({ state: "visible", timeout: T });
+            check((await page1.locator("#handle").inputValue()) === "", `the form's name holds "${await page1.locator("#handle").inputValue()}" before anything was typed`);
+            await type(one, one.page, page1, "#handle", A, "New shared account: the name, again");
             const before = counted(one);
             await press(one, one.page, page1, "#create", "New shared account: Create shared account");
             const problem = page1.locator("#new-shared #problem");
@@ -1008,7 +1008,7 @@ try {
             check(said === `The name ${A} is already taken. Choose another.`, `the page says "${said}"`);
             await inView(one.page, problem, "the refusal");
             check((await page1.locator("#created").count()) === 0, "the page says an account was made");
-            check((await page1.locator("#name").inputValue()) === A, `the field holds "${await page1.locator("#name").inputValue()}" after the refusal`);
+            check((await page1.locator("#handle").inputValue()) === A, `the field holds "${await page1.locator("#handle").inputValue()}" after the refusal`);
             await onePrimary(page1, "#card", "create");
             // (The chain itself refuses a name that exists: the press is one transaction, pushed and refused.)
             const cost = await costs(one, before, { pushes: 1, refused: 1 }, "Create shared account, for a name that is taken");
@@ -1021,10 +1021,10 @@ try {
     if (stopAt >= 7)
         await step(two, `7. an invitation declined: ${ONE} makes ${B} and invites ${TWO}; it shows on ${TWO}'s page by itself; "Decline", one transaction; it is gone, and ${B} has ${ONE} alone`, async () => {
             // (ONE's form is up from step 6, with the taken name in it: the name is replaced, TWO added.)
-            await press(one, one.page, page1, "#name", "New shared account: the name");
+            await press(one, one.page, page1, "#handle", "New shared account: the name");
             await one.page.keyboard.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
             await one.page.keyboard.type(B, { delay: 10 });
-            check((await page1.locator("#name").inputValue()) === B, `the field holds "${await page1.locator("#name").inputValue()}"`);
+            check((await page1.locator("#handle").inputValue()) === B, `the field holds "${await page1.locator("#handle").inputValue()}"`);
             await type(one, one.page, page1, "#add-person", TWO, "New shared account: add a person");
             await press(one, one.page, page1, "#add", "New shared account: Add");
             await page1.locator(`#people [data-person="${TWO}"]`).waitFor({ state: "visible", timeout: T });
