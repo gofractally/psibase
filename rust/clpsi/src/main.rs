@@ -537,6 +537,80 @@ fn new_passphrase() -> Result<String> {
     Ok(passphrase)
 }
 
+/// How long a sign-out waits, at most, for the node to take the token back.
+const RETIRE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A SESSION THAT WAS SIGNED OUT OF HANDS ITS TOKEN BACK TO THE NODE
+/// ([`node::Node::retire`]): left alone, the token would stay good for
+/// its thirty days with nobody holding it. `was`: the session as it was.
+/// IT IS FORGOTTEN HERE BEFORE THIS IS CALLED: a person who signs out is
+/// signed out whatever the node says, and the home's other terminals hear
+/// of the sign-out (its writer tells them) before the node closes their
+/// socket for the token. The node is waited for `wait` at most. What is
+/// returned is the line for the developer's log (`$CLPSI_LOG`) where the
+/// token stayed good.
+async fn retire_signed_out(
+    was: &Session,
+    local: bool,
+    wait: std::time::Duration,
+) -> Option<String> {
+    let token = was.token.as_deref()?;
+    let node = apps::NodeArgs {
+        api: was.api.clone()?,
+        proxy: was.proxy.clone(),
+        ca: was.ca.clone(),
+        local,
+        token: None,
+    }
+    .node();
+    let why = match node {
+        Err(error) => format!("{error:#}"),
+        Ok(node) => match tokio::time::timeout(wait, node.retire(token)).await {
+            Ok(Ok(())) => return None,
+            Ok(Err(error)) => format!("{error:#}"),
+            Err(_) => format!("the node did not answer in {wait:?}"),
+        },
+    };
+    Some(format!(
+        "a signed-out session's token could not be retired: {why}"
+    ))
+}
+
+/// NOBODY IS SIGNED IN ON THIS HOME ANY MORE (`clpsi logout`, and a
+/// terminal's own sign-out): the key clpsi kept is forgotten, the home's
+/// session is written without a user, and then its token is handed back
+/// to the node ([`retire_signed_out`], whose line for the log is
+/// returned).
+async fn sign_out(
+    home: &Home,
+    session: &mut Session,
+    local: bool,
+    wait: std::time::Duration,
+) -> Result<Option<String>> {
+    let was = session.clone();
+    forget_key_of(home, session.key.as_deref());
+    session.user = None;
+    session.token = None;
+    session.key = None;
+    session.save(home)?;
+    Ok(retire_signed_out(&was, local, wait).await)
+}
+
+/// THE SESSION BESIDE THE HOME'S OWN FOR THE NETWORK AT `address` IS
+/// SIGNED OUT OF (`clpsi logout --network`): it is forgotten, and then
+/// its token is handed back to that network's node. What it was, and
+/// the line for the log; `None`: nobody was signed in there.
+async fn sign_out_beside(
+    home: &Home,
+    address: &str,
+    local: bool,
+    wait: std::time::Duration,
+) -> Option<(Session, Option<String>)> {
+    let was = networks::remove_side(home, address)?;
+    let logged = retire_signed_out(&was, local, wait).await;
+    Some((was, logged))
+}
+
 /// The signed-in account is signed out of this home ([`keep::sign_out`]):
 /// the passphrase clpsi kept for its key is removed, and the key it
 /// opened, which nobody can open any more, is deleted from the vault. A
@@ -948,13 +1022,18 @@ async fn run(cli: Cli) -> Result<()> {
             != Some(network.as_str()) =>
         {
             let home = Home::locate()?;
-            match networks::remove_side(&home, &network) {
+            match sign_out_beside(&home, &network, cli.node.local, RETIRE_WAIT).await {
                 // (The key stays in the vault: the person imported it, and
                 // another network's session may name it.)
-                Some(session) => println!(
-                    "signed out of {network} (was {})",
-                    session.user.unwrap_or_default()
-                ),
+                Some((session, logged)) => {
+                    if let Some(line) = logged {
+                        dev_log(&line);
+                    }
+                    println!(
+                        "signed out of {network} (was {})",
+                        session.user.unwrap_or_default()
+                    )
+                }
                 None => println!("nobody was signed in on {network}"),
             }
             Ok(())
@@ -962,11 +1041,10 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Logout { .. } => {
             let home = Home::locate()?;
             let mut session = Session::load(&home);
-            forget_key_of(&home, session.key.as_deref());
-            session.user = None;
-            session.token = None;
-            session.key = None;
-            session.save(&home)?;
+            let logged = sign_out(&home, &mut session, cli.node.local, RETIRE_WAIT).await?;
+            if let Some(line) = logged {
+                dev_log(&line);
+            }
             Ok(())
         }
         Command::Whoami => {
@@ -1716,11 +1794,11 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                 then = crate::signin::take_then();
             }
             tui::Outcome::Switch(None) => {
-                forget_key_of(&context.home, context.session.key.as_deref());
-                context.session.user = None;
-                context.session.token = None;
-                context.session.key = None;
-                context.session.save(&context.home)?;
+                let (home, local) = (context.home.clone(), options.local);
+                let logged = sign_out(&home, &mut context.session, local, RETIRE_WAIT).await?;
+                if let Some(line) = logged {
+                    dev_log(&line);
+                }
                 context.args.token = None;
                 eprintln!("signed out");
             }
@@ -2197,6 +2275,145 @@ mod tests {
             floor_file: None,
         };
         (context, crate::driver::tests::OwnHome(dir))
+    }
+
+    /// Alice's session on the node at `api`: with a token, and with no key
+    /// (so nothing of a vault is touched when it is signed out of).
+    fn alices_session(api: &str) -> Session {
+        Session {
+            api: Some(api.to_string()),
+            chain: Some("c0ffee".to_string()),
+            user: Some("alice".to_string()),
+            token: Some("alices-session".to_string()),
+            ..Session::default()
+        }
+    }
+
+    /// A SIGN-OUT HANDS THE SESSION'S TOKEN BACK TO THE NODE (`POST
+    /// /logout` at transact, with it as the bearer), ONCE THE HOME HAS
+    /// FORGOTTEN THE SESSION: while the node is asked, the home's session
+    /// file says nobody already. (The token was only forgotten, and stayed
+    /// good for its thirty days.)
+    ///
+    /// FAULTS CAUGHT: the token forgotten as it was; handed back before
+    /// the home forgot the session; the request made at another host, or
+    /// without the token; the token left in the home's session file.
+    #[tokio::test]
+    async fn a_sign_out_hands_the_token_back_to_the_node_once_the_home_has_forgotten_it() {
+        let (context, _home) = a_new_home("sign-out");
+        let home = context.home;
+        let who = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (said, looked) = (who.clone(), home.clone());
+        let (node, asked, whole) = crate::node::tests::node_playing(move |_, _| {
+            // (Who the home says is signed in while the node is asked.)
+            said.lock().unwrap().push(Session::load(&looked).user);
+            ("200 OK", String::new(), b"{}".to_vec())
+        })
+        .await;
+        let session = alices_session(&format!("http://{}/", node.root_authority()));
+        session.save(&home).unwrap();
+        let mut session = Session::load(&home);
+        sign_out(&home, &mut session, false, RETIRE_WAIT)
+            .await
+            .unwrap();
+        assert_eq!(asked.lock().unwrap().as_slice(), ["POST /logout HTTP/1.1"]);
+        let request = String::from_utf8_lossy(&whole.lock().unwrap()[0]).to_lowercase();
+        assert!(
+            request.contains("host: transact.psibase.localhost"),
+            "{request}"
+        );
+        assert!(
+            request.contains("authorization: bearer alices-session"),
+            "{request}"
+        );
+        assert_eq!(who.lock().unwrap().as_slice(), [None]);
+        assert_eq!(Session::load(&home).token, None);
+    }
+
+    /// A NODE THAT FAILS DOES NOT STOP A SIGN-OUT, and the developer's log
+    /// gets a line that says the token stayed: a node that refuses; one
+    /// that never answers, which is waited for as long as the caller says
+    /// and no longer; and an address that makes no node.
+    ///
+    /// FAULTS CAUGHT: the sign-out failed with the node, or given up
+    /// where the node failed; nothing logged for a refusal; the node
+    /// waited for without end; nothing logged for the wait, or for an
+    /// address that makes no node.
+    #[tokio::test]
+    async fn a_node_that_fails_does_not_stop_a_sign_out_and_the_log_says_that_the_token_stayed() {
+        const STAYED: &str = "a signed-out session's token could not be retired: ";
+        let (context, _home) = a_new_home("sign-out-refused");
+        let home = context.home;
+        let (node, _, _) = crate::node::tests::node_playing(|_, _| {
+            ("500 Internal Server Error", String::new(), Vec::new())
+        })
+        .await;
+        let session = alices_session(&format!("http://{}/", node.root_authority()));
+        session.save(&home).unwrap();
+        let mut session = Session::load(&home);
+        let logged = sign_out(&home, &mut session, false, RETIRE_WAIT).await;
+        assert_eq!(
+            logged.unwrap(),
+            Some(format!(
+                "{STAYED}the node answered 500 Internal Server Error"
+            ))
+        );
+        assert_eq!(Session::load(&home).user, None);
+
+        // (A node that takes the connection and never says a word.)
+        let (context, _home) = a_new_home("sign-out-silent");
+        let home = context.home;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        let session = alices_session(&format!("http://psibase.localhost:{port}/"));
+        session.save(&home).unwrap();
+        let mut session = Session::load(&home);
+        let wait = std::time::Duration::from_millis(200);
+        let bound = std::time::Duration::from_secs(3);
+        let ended = tokio::time::timeout(bound, sign_out(&home, &mut session, false, wait)).await;
+        let logged = ended.expect("the sign-out waited on the node");
+        assert_eq!(
+            logged.unwrap(),
+            Some(format!("{STAYED}the node did not answer in 200ms"))
+        );
+
+        let (context, _home) = a_new_home("sign-out-no-node");
+        let home = context.home;
+        alices_session("nowhere").save(&home).unwrap();
+        let mut session = Session::load(&home);
+        let logged = sign_out(&home, &mut session, false, RETIRE_WAIT).await;
+        let logged = logged.unwrap().unwrap_or_default();
+        assert!(
+            logged.starts_with(&format!("{STAYED}not a node address: nowhere")),
+            "{logged}"
+        );
+    }
+
+    /// `clpsi logout --network`: THE SESSION BESIDE THE HOME'S OWN is
+    /// forgotten, and its token is handed back to that network's node.
+    ///
+    /// FAULT CAUGHT: that token forgotten as it was.
+    #[tokio::test]
+    async fn signing_out_of_a_network_beside_hands_its_token_back_to_that_networks_node() {
+        let (context, _home) = a_new_home("sign-out-beside");
+        let home = context.home;
+        let (node, asked, _) =
+            crate::node::tests::node_playing(|_, _| ("200 OK", String::new(), b"{}".to_vec()))
+                .await;
+        let address = node.root_authority();
+        let beside = alices_session(&format!("http://{address}/"));
+        networks::save_side(&home, &address, &beside).unwrap();
+        // (A check of the stage: somebody was signed in there.)
+        assert!(sign_out_beside(&home, &address, false, RETIRE_WAIT)
+            .await
+            .is_some());
+        assert_eq!(asked.lock().unwrap().as_slice(), ["POST /logout HTTP/1.1"]);
     }
 
     /// What a person reads who signs in with tkbznonku's number's text.
