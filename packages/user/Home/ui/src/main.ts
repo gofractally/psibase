@@ -98,6 +98,7 @@ import { ENTER_ACCOUNT, enterAsked, enterHeard, listedRow, makeLoadNotes } from 
 import { type OutsideLine, allowStep, domainOf, hasLine, hostOf, linesOf, ownHosts, pressedNow, questionStep, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
+import { place } from "./place";
 import { pwa } from "./pwa";
 // (The app store: what the dock makes of its answers. Who asks is below, "the store".)
 import { type DockApp, type StoreCard, DOCK_KEY, STORE_APP, dockOf, keepDock, keptDock, namedOf, storePage } from "./store";
@@ -611,7 +612,7 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
                 if (desk.routes[app] === path) {
                     desk.routes[app] = at;
                     save();
-                    if (app === active) history.replaceState(null, "", placeOf(app, at));
+                    if (app === active) place.corrected(placeOf(app, at));
                 }
             }
             start(at);
@@ -670,8 +671,7 @@ const loadAnew = (app: string, frame: HTMLIFrameElement, to: string) => {
     titles.delete(app);
     save();
     if (app === active) {
-        const url = placeOf(app, to);
-        if (url !== `${location.pathname}${location.search}${location.hash}`) history.replaceState(null, "", url);
+        place.corrected(placeOf(app, to));
         draw();
     }
 };
@@ -824,7 +824,7 @@ let sending: string | undefined;
 const sendVisitor = (app: string): void => {
     const frame = frames.get(app);
     if (sending !== undefined || app !== active || !frame || !atSignIn.has(frame) || knownWho(answered, who) !== null) return;
-    if (visitorRound(tabKeeper(), withoutFragment(hereNow()).place, Date.now()) !== "round") return;
+    if (visitorRound(tabKeeper(), withoutFragment(place.here()).place, Date.now()) !== "round") return;
     sending = app;
     draw();
     // (The round did not leave: the dock's line, with the bar's call. What was kept stays: they were not taken.)
@@ -877,7 +877,7 @@ const showVisitor = (app: string, path: string | undefined, push: boolean, asker
     active = app;
     desk.routes[app] = route;
     const url = address(app, route);
-    if (push && url !== hereNow()) history.pushState(null, "", url);
+    if (push) place.moved(url);
     frameFor(app, route);
     // Loaded already and asked for another place: the app is told, and goes there itself.
     if (loaded && path !== undefined) tell(app, { type: "route", path });
@@ -994,7 +994,7 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
             if (holdsPresses(carried)) holdCarried();
             // (An address that named the app: this entry of the tab's history becomes the store's page of it, so
             // that a reload or Back never asks for the app again by itself.)
-            if (!push) history.replaceState(null, "", address(STORE_APP, storePage(app)));
+            if (!push) place.corrected(address(STORE_APP, storePage(app)), null);
             return show(STORE_APP, storePage(app), push);
         }
         // NOT IN THE STORE AT ALL (or listed, and asked about first: above). WHERE THE ACCOUNT STANDS is asked of the
@@ -1056,7 +1056,7 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
     openedBy = openedAfter(openedBy, active, app, asker ? { app: asker, at: desk.routes[asker] ?? "/" } : undefined);
     active = app;
     const url = placeOf(app, route);
-    if (push && url !== `${location.pathname}${location.search}${location.hash}`) history.pushState(null, "", url);
+    if (push) place.moved(url);
     opened(desk, app, route);
     // (While this device's supervisor is not entered as the dock's account: the app keeps its place and its address,
     // the dock's note is over it, and no page is loaded.)
@@ -1132,7 +1132,7 @@ const showDesktop = (push: boolean) => {
         drawDesktop();
     }
     // (Settings is at the dock's own address with a fragment: a press that goes to the dock's first page leaves it.)
-    if (push && (location.pathname !== "/" || settingsAt(location.pathname, location.hash))) history.pushState(null, "", "/");
+    if (push && (place.at().pathname !== "/" || settingsHere())) place.moved("/");
     draw();
     // THE DOCK'S OWN PAGE, and a welcome waited for it (the new account was taken where it was going first).
     if (who && desk.welcome?.later) stepWelcome();
@@ -1181,7 +1181,7 @@ const acct = (name: string) => el("span", { class: "acct" }, `@${name}`);
 // what a press in them changes is written where it always was (`putSettings`), for the account in use.
 
 /** What the dock's address asks of Settings now: only for somebody signed in, on this device as themselves, with no app in front and no welcome under way. */
-const settingsWanted = () => (who && apart === undefined && !active && !desk.welcome ? settingsAt(location.pathname, location.hash) : undefined);
+const settingsWanted = () => (who && apart === undefined && !active && !desk.welcome ? settingsHere() : undefined);
 
 /** A section's rows, as the dock draws them now. */
 const settingsRows = (section: SectionId | "role"): (Node | string)[] => {
@@ -1246,10 +1246,10 @@ const settingsUi = settingsView(el, {
     go: (section) => {
         const narrow = document.body.dataset.width === "narrow";
         if (!section) {
-            if ((history.state as { settingsList?: boolean } | null)?.settingsList) return history.back();
-            history.replaceState(null, "", settingsAddress());
-        } else if (narrow) history.pushState({ settingsList: true }, "", settingsAddress(section));
-        else history.replaceState(null, "", settingsAddress(section));
+            if (place.carried().settingsList) return place.back();
+            place.corrected(settingsAddress(), null);
+        } else if (narrow) place.moved(settingsAddress(section), { settingsList: true });
+        else place.corrected(settingsAddress(section), null);
         draw();
     },
 });
@@ -1262,7 +1262,7 @@ const openSettingsPage = () => {
     endWelcome();
     roleCopied = false;
     forgot = false;
-    if (!settingsAt(location.pathname, location.hash)) history.pushState(null, "", settingsAddress());
+    if (!settingsHere()) place.moved(settingsAddress());
     showDesktop(false);
     $("settings").querySelector<HTMLElement>("#st-title, #st-top")?.focus({ preventScroll: true });
 };
@@ -1780,6 +1780,16 @@ const drawDesktop = () => {
  * itinerary's own sake: the step is the itinerary's to show, not an address's to name.)
  */
 const placeOf = (app: string, route: string) => address(app, isWelcomeRoute(route) ? "/" : route);
+/** THE APP AND THE PLACE IN IT THAT THE TAB'S ADDRESS NAMES NOW (desk.ts `parse`); none: the dock's own page. Read through place.ts, as everything of the address is. */
+const addressed = () => {
+    const at = place.at();
+    return parse(at.pathname, at.search, at.hash);
+};
+/** What the tab's address asks of Settings (settings-core.ts `settingsAt`); nothing: it is not Settings' address. */
+const settingsHere = () => {
+    const at = place.at();
+    return settingsAt(at.pathname, at.hash);
+};
 
 /** An app's welcome page is taken away: the app opens at its first page the next time, loaded anew. */
 const dropWelcomePage = (app: string) => {
@@ -2295,8 +2305,6 @@ const onHostState = (app: string, status: string, session: number | undefined) =
     drawDesktop();
 };
 
-const hereNow = () => `${location.pathname}${location.search}${location.hash}`;
-
 // THE PRIVATE PART OF A LINK STAYS IN THIS TAB (kept-fragment.ts). Every place the dock gives to a page it sends the
 // tab to (sign-in, sign-up, a switch, "Account & keys") is `placeForRound()`: this address WITHOUT its fragment, the
 // fragment kept in this tab for the way back. Back at the same place, it is put on the address again, before
@@ -2308,10 +2316,11 @@ const tabKeeper = (): Storage | undefined => {
         return undefined;
     }
 };
-const placeForRound = () => roundPlace(tabKeeper(), hereNow(), Date.now());
+const placeForRound = () => roundPlace(tabKeeper(), place.here(), Date.now());
 {
-    const back = location.hash.length < 2 ? takeFragment(tabKeeper(), `${location.pathname}${location.search}`, Date.now()) : "";
-    if (back) history.replaceState(history.state, "", `${location.pathname}${location.search}${back}`);
+    const at = place.at();
+    const back = at.hash.length < 2 ? takeFragment(tabKeeper(), `${at.pathname}${at.search}`, Date.now()) : "";
+    if (back) place.corrected(`${at.pathname}${at.search}${back}`);
 }
 const networkLabel = () => brand.name ?? networkName ?? NETWORK;
 // (The network's profile was read, or is another: the bar, the landing page and what pwa.ts says are drawn again.)
@@ -3879,8 +3888,7 @@ const frameSaid: (event: MessageEvent) => void = (event) => {
             if (app === active) {
                 // The frame's own moves are the tab's history already (a frame's entries are the tab's): this
                 // entry's address is brought in line, and nothing is added.
-                const url = placeOf(app, m.path);
-                if (url !== `${location.pathname}${location.search}${location.hash}`) history.replaceState(null, "", url);
+                place.corrected(placeOf(app, m.path));
                 draw();
             }
             return;
@@ -3902,7 +3910,7 @@ const frameSaid: (event: MessageEvent) => void = (event) => {
             // The app in front shows a page of its own at the top of the tab: only an app whose host keeps its own
             // address (desk.ts `appMayLeave`). For any other app that page is a place in the dock, in its own frame.
             if (app !== active) return;
-            if (appMayLeave(app, m.href, here)) return void location.assign(m.href);
+            if (appMayLeave(app, m.href, here)) return void place.leave(m.href);
             {
                 const place = leaveInDock(app, m.href, here);
                 if (place) show(app, place.path, true);
@@ -3941,7 +3949,7 @@ const frameSaid: (event: MessageEvent) => void = (event) => {
             if (app !== active) return;
             if (m.want === "manage") return show(KEYS_APP, undefined, true);
             // "Account & keys" asks for the tab: for the passkey (always used on the vault's own page) or a step of the sign-in page (desk.ts `keysMayGo`).
-            if (m.want === "go") return void (app === KEYS_APP && keysMayGo(m.href, here) && location.assign(m.href));
+            if (m.want === "go") return void (app === KEYS_APP && keysMayGo(m.href, here) && place.leave(m.href));
             if (m.want === "sign-out") return openPanel("me");
             return;
         case "host":
@@ -3966,8 +3974,8 @@ const frameSaid: (event: MessageEvent) => void = (event) => {
 };
 window.addEventListener("message", frameSaid);
 
-window.addEventListener("popstate", () => {
-    const at = parse(location.pathname, location.search, location.hash);
+place.stepped(() => {
+    const at = addressed();
     // (Back or Forward during a welcome, to anywhere but the step it stands at: the person left it.)
     if (desk.welcome && welcomeStep()?.app !== at?.app) endWelcome();
     if (at && !who) show(at.app, frames.has(at.app) ? undefined : at.path, false);
@@ -5070,13 +5078,13 @@ const start = (account_: string | null) => {
     if (who) forgetSent(tabKeeper());
     // (WHETHER A WELCOME APPLIES is known at once only where nothing asks for one: desk.ts `welcomeOnStart`. Decided
     // below, once the store has answered and the invite's record was read: `welcomeDecided`.)
-    welcomeKnown = who ? welcomeOnStart(location.pathname, location.search, who, desk.welcome) : "decided";
+    welcomeKnown = who ? welcomeOnStart(place.at().pathname, place.at().search, who, desk.welcome) : "decided";
     takeSettings();
     draw();
     drawDesktop();
     if (!who) {
         // A VISITOR AT AN APP'S ADDRESS: the app's page, framed (`showVisitor`).
-        const at = parse(location.pathname, location.search, location.hash);
+        const at = addressed();
         // (Kept in this tab as where they were going: if they come back with an account, new or theirs, it is here.)
         if (at) placeForRound();
         if (at) show(at.app, at.path, false);
@@ -5151,7 +5159,7 @@ const start = (account_: string | null) => {
     // The accounts the dock has been open as in this browser: asked for now, to be there when the sheet is opened.
     // (After the one frame is made: the account module speaks to that same frame, and makes none of its own.)
     void account.accounts;
-    const at = parse(location.pathname, location.search, location.hash);
+    const at = addressed();
     if (at) show(at.app, at.path, false);
     const as = who;
     /** Whether the store was asked for this account's apps, and whether the rest of the start (below) was done. */
@@ -5195,15 +5203,15 @@ const start = (account_: string | null) => {
         // A WELCOME: asked for by this address (`/?welcome=<inviter>`), or one this account was in the middle of
         // and the tab is at the dock's own page again. (At an app's address the app is shown: the step itself, or
         // wherever the person went.)
-        const asked = who ? welcomeAsked(location.pathname, location.search, who) : undefined;
+        const asked = who ? welcomeAsked(place.at().pathname, place.at().search, who) : undefined;
         // WHERE THE NEW ACCOUNT WAS GOING before it signed up (desk.ts `nextAsked`): it is taken THERE, with the
         // private part of the link this tab kept for that place (kept-fragment.ts), and the welcome waits for the
         // next time the person is at the dock's own page.
         // (As the sign-up service kept it; for an invitation that carries none, as this tab kept it when it sent the
         // visitor away to sign in.)
-        const next = asked && !wanted ? (nextAsked(location.search) ?? nextKept(keptPlaceOf(tabKeeper(), Date.now()))) : undefined;
+        const next = asked && !wanted ? (nextAsked(place.at().search) ?? nextKept(keptPlaceOf(tabKeeper(), Date.now()))) : undefined;
         const nextPath = next ? `${next.path}${next.key === undefined ? "" : takeFragment(tabKeeper(), next.key, Date.now())}` : "";
-        if (asked) history.replaceState(null, "", "/");
+        if (asked) place.corrected("/", null);
         if (asked && !asked.inviter) {
             desk.welcome = next ? welcomeLater(asked) : asked;
             save();
@@ -5224,7 +5232,7 @@ const start = (account_: string | null) => {
                 if (next && invited && !desk.welcome) {
                     desk.welcome = welcomeLater(welcomeBorneOut(asked, invited.fromHost));
                     save();
-                } else if (invited && !active && !desk.welcome && location.pathname === "/") {
+                } else if (invited && !active && !desk.welcome && place.at().pathname === "/") {
                     desk.welcome = welcomeBorneOut(asked, invited.fromHost);
                     save();
                     stepWelcome();
@@ -5234,7 +5242,7 @@ const start = (account_: string | null) => {
             });
         }
         if (next) show(next.app, nextPath, true);
-        else if (desk.welcome && !wanted && location.pathname === "/") stepWelcome();
+        else if (desk.welcome && !wanted && place.at().pathname === "/") stepWelcome();
         // (Nothing more to wait for, unless the invite's record is being read: decided there, above.)
         if (!asked?.inviter) welcomeDecided();
         watchFigures();

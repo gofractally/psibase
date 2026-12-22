@@ -106,23 +106,23 @@ describe("Home (main.ts): no round is given this address with its fragment", () 
         expect(calls.length).toBeGreaterThanOrEqual(7);
         for (const call of calls) {
             expect(call[0], call[0]).toContain("path: placeForRound()");
-            expect(call[0], call[0]).not.toMatch(/hereNow|location\.hash/);
+            expect(call[0], call[0]).not.toMatch(/place\.(here|at)\(|location\.hash/);
         }
     });
     it("placeForRound is this address through the tab's keeper, and the tab's keeper is sessionStorage", () => {
-        expect(main).toContain("const placeForRound = () => roundPlace(tabKeeper(), hereNow(), Date.now());");
+        expect(main).toContain("const placeForRound = () => roundPlace(tabKeeper(), place.here(), Date.now());");
         expect(main).toMatch(/const tabKeeper = \(\): Storage \| undefined => \{\s*try \{\s*return window\.sessionStorage;/);
     });
     it("the fragment is put back on the address before anything reads the address, and only onto an address that has none", () => {
-        const back = main.indexOf('const back = location.hash.length < 2 ? takeFragment(tabKeeper(), `${location.pathname}${location.search}`, Date.now()) : "";');
+        const back = main.indexOf('const back = at.hash.length < 2 ? takeFragment(tabKeeper(), `${at.pathname}${at.search}`, Date.now()) : "";');
         expect(back).toBeGreaterThan(0);
-        expect(main.slice(back, back + 400)).toContain("if (back) history.replaceState(history.state, \"\", `${location.pathname}${location.search}${back}`);");
+        expect(main.slice(back, back + 400)).toContain("if (back) place.corrected(`${at.pathname}${at.search}${back}`);");
         // (The dock's start is called at the end of the file, after this.)
-        expect(main.lastIndexOf("parse(location.pathname, location.search, location.hash)")).toBeGreaterThan(back);
+        expect(main.lastIndexOf("const at = addressed();")).toBeGreaterThan(back);
         expect(main.lastIndexOf('account.on("change", (now) => {\n    start(now);')).toBeGreaterThan(back);
     });
     it("a visitor at an app's address: the place is kept in the tab as they arrive, whatever they press next", () => {
-        expect(main).toMatch(/if \(!who\) \{\s*\/\/[^\n]*\n\s*const at = parse\(location\.pathname, location\.search, location\.hash\);\s*\/\/[^\n]*\n\s*if \(at\) placeForRound\(\);/);
+        expect(main).toMatch(/if \(!who\) \{\s*\/\/[^\n]*\n\s*const at = addressed\(\);\s*\/\/[^\n]*\n\s*if \(at\) placeForRound\(\);/);
     });
     it("Sign out forgets what the tab kept", () => {
         expect(main).toMatch(/case "sign-out":\s*(?:\/\/[^\n]*\n\s*)*forgetFragment\(tabKeeper\(\)\);/);
@@ -151,13 +151,13 @@ describe("where the new account was going (the arrival's `next`)", () => {
         for (const none of [undefined, "/", "/?welcome", "/@Forum/x", "/x"]) expect(nextKept(none), String(none)).toBeUndefined();
     });
     it("Home opens it INSTEAD OF the welcome, with the kept fragment, and the welcome waits for the dock's own page", () => {
-        expect(main).toContain("const next = asked && !wanted ? (nextAsked(location.search) ?? nextKept(keptPlaceOf(tabKeeper(), Date.now()))) : undefined;");
+        expect(main).toContain("const next = asked && !wanted ? (nextAsked(place.at().search) ?? nextKept(keptPlaceOf(tabKeeper(), Date.now()))) : undefined;");
         expect(main).toContain('const nextPath = next ? `${next.path}${next.key === undefined ? "" : takeFragment(tabKeeper(), next.key, Date.now())}` : "";');
-        expect(main).toMatch(/if \(next\) show\(next\.app, nextPath, true\);\s*else if \(desk\.welcome && !wanted && location\.pathname === "\/"\) stepWelcome\(\);/);
+        expect(main).toMatch(/if \(next\) show\(next\.app, nextPath, true\);\s*else if \(desk\.welcome && !wanted && place\.at\(\)\.pathname === "\/"\) stepWelcome\(\);/);
         expect(main).toContain("desk.welcome = next ? welcomeLater(asked) : asked;");
         expect(main).toContain("desk.welcome = welcomeLater(welcomeBorneOut(asked, invited.fromHost));");
         // (The address is cleaned of it either way: what `next` said is not left in the bar.)
-        expect(main.indexOf("const next = asked && !wanted")).toBeLessThan(main.indexOf('if (asked) history.replaceState(null, "", "/");'));
+        expect(main.indexOf("const next = asked && !wanted")).toBeLessThan(main.indexOf('if (asked) place.corrected("/", null);'));
     });
     it("a welcome that waits is kept with the desk, is not ended by where the person goes, and starts at the dock's own page", () => {
         expect(welcomeLater({ inviter: "alice", at: 0, invite: "1z" })).toEqual({ inviter: "alice", at: 0, invite: "1z", later: true });
