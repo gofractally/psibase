@@ -375,6 +375,12 @@ pub const MAX_PACKAGE_SERVICES: usize = 64;
 /// among its `services` and its recorded owner is `app`'s owner. Without
 /// `app` itself and the chain's key verifiers; sorted.
 ///
+/// NEVER A SUB-ACCOUNT (`name+N`), whatever a package lists: the one
+/// sub-account an app's plugin names is the app's own validator, by what
+/// the chain says of its code and not by a package's word
+/// ([`allowed_verifiers`]); another app's validator is no app's to name,
+/// though one package installed both.
+///
 /// A PACKAGE THAT ONLY NAMES ACCOUNTS NEVER COUNTS (gofractally/psibase#2461).
 /// `ReservedNames` lists a thousand accounts, the app and every other
 /// app's verifier among them, and installs none of them as a service: read
@@ -397,7 +403,8 @@ pub fn package_services(
                         .services
                         .iter()
                         .copied()
-                        .filter(|service| *service != app && lists(*service)),
+                        .filter(|service| *service != app && lists(*service))
+                        .filter(|service| !service.is_subaccount()),
                 );
             }
         }
@@ -419,6 +426,43 @@ pub fn too_many_services(app: &str, services: &[AccountNumber]) -> Option<String
     })
 }
 
+/// What the chain says NOW of an app's own validator ([`own_validator`]).
+/// Read from the chain ([`verifiers_asked`]); nothing of it comes from the
+/// plugin.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ValidatorNow {
+    /// There is such an account (`accounts`' `getAccount`).
+    pub exists: bool,
+    /// It has code: its code row's hash is one, and not that of a row
+    /// without code (`setcode`'s `code(account)`, `codeHash`).
+    pub has_code: bool,
+    /// Its code row is flagged as a verify service ([`VERIFY_FLAG`] among
+    /// the row's `flags`).
+    pub verifies: bool,
+}
+
+/// The name `setcode`'s query gives the verify flag of a code row (the
+/// chain's `CodeRow::IS_VERIFY`; packages/system/SetCode/src/RSetCode.cpp).
+pub const VERIFY_FLAG: &str = "isVerify";
+
+/// `app`'s own VALIDATOR: its sub-account 255
+/// (`psibase::app_folder::VALIDATOR_SUB`), the account an app folder's
+/// `server/validate.wasm` is the code of. None for an account that is
+/// itself a sub-account: that is no app, and "its" 255 is its primary's.
+pub fn own_validator(app: AccountNumber) -> Option<AccountNumber> {
+    use psibase::app_folder::{code_account, VALIDATOR_SUB};
+    (app.value != 0 && !app.is_subaccount()).then(|| code_account(app, VALIDATOR_SUB))
+}
+
+/// Whether `hash` (a code row's `codeHash` as `setcode` says it: 64 hex
+/// digits) is the hash of code: not the zeros of a row without code
+/// (`setcode.setFlags` writes such a row), and not something else.
+fn is_code(hash: &str) -> bool {
+    hash.len() == 64
+        && hash.bytes().all(|digit| digit.is_ascii_hexdigit())
+        && hash.bytes().any(|digit| digit != b'0')
+}
+
 /// The verify services `app`'s plugin may name in evidence. The rule:
 /// `app` itself; and a service that an installed package installs together
 /// with `app`'s own service under `app`'s owner ([`package_services`]) AND whose owner
@@ -433,11 +477,25 @@ pub fn too_many_services(app: &str, services: &[AccountNumber]) -> Option<String
 /// the time it was installed, and an account can change owner later. An
 /// account with no owner on `auth-delg` is not allowed (except `app`
 /// itself). The chain's key verifiers are never among them.
+///
+/// AND `app`'S OWN VALIDATOR (gofractally/psibase#2954): its sub-account
+/// 255 ([`own_validator`]), where the chain says now that the account
+/// exists, that it has code, and that its code row is flagged as a verify
+/// service (`validator`: [`ValidatorNow`]). It needs no owner and no
+/// package (an app folder's deploy records none), because the chain
+/// itself ties that account to the app: only the primary account makes
+/// its sub-account (`accounts.preapproveAcc`, `newAccount`); a
+/// sub-account's code is authorised only by itself or its primary
+/// (`setcode.authCode`); and the verify flag is set by `setcode` alone
+/// (`setcode.setFlags`: the network's own authority). No other
+/// sub-account is ever on a list: not another number of the app's, and
+/// not what a package lists ([`package_services`]).
 pub fn allowed_verifiers(
     app: AccountNumber,
     owner: Option<AccountNumber>,
     packages: &[Installed],
     owners: &[(AccountNumber, AccountNumber)],
+    validator: ValidatorNow,
 ) -> Vec<AccountNumber> {
     let mut allowed = vec![app];
     if let Some(owner) = owner {
@@ -447,6 +505,9 @@ pub fn allowed_verifiers(
                 .into_iter()
                 .filter(|service| owners.iter().any(|(a, o)| a == service && *o == owner)),
         );
+    }
+    if validator.exists && validator.has_code && validator.verifies {
+        allowed.extend(own_validator(app));
     }
     allowed.retain(|account| !key_verifier(*account));
     allowed.sort();
@@ -487,7 +548,11 @@ pub fn owners_in_control(
 /// account, so the pages are read until a package of its owner's is found
 /// that installs the app's own service, within a bound), and then the
 /// owner, now, of each service of that package (one request; more than
-/// [`MAX_PACKAGE_SERVICES`] of them is a refusal, not a cut).
+/// [`MAX_PACKAGE_SERVICES`] of them is a refusal, not a cut). And what the
+/// chain says of the app's own validator ([`ValidatorNow`]): whether there
+/// is such an account (`accounts`' `getAccount`, the row of that account)
+/// and, where there is, its code row (`setcode`'s `code(account)`, the row
+/// of that account's number). Each is a row by its key; nothing is listed.
 async fn verifiers_of(node: &Node, app: &str) -> Result<Vec<AccountNumber>> {
     let ask = |service: &'static str, query: String| {
         let node = node.clone();
@@ -648,11 +713,38 @@ where
             }
         }
     }
+    // The app's own validator, as the chain says NOW. Its code row is
+    // asked for only where there is such an account: `setcode` keeps a
+    // row for any number its `setFlags` was given.
+    let mut validator = ValidatorNow::default();
+    if let Some(account) = own_validator(app) {
+        let row = ask(
+            "accounts",
+            format!(r#"query {{ getAccount(accountName: "{account}") {{ authService }} }}"#),
+        )
+        .await?;
+        validator.exists = row["getAccount"].is_object();
+        if validator.exists {
+            let row = ask(
+                "setcode",
+                format!(r#"query {{ code(account: "{account}") {{ codeHash flags }} }}"#),
+            )
+            .await?;
+            let code = &row["code"];
+            validator.has_code = code["codeHash"].as_str().is_some_and(is_code);
+            validator.verifies = code["flags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|flag| flag.as_str() == Some(VERIFY_FLAG));
+        }
+    }
     Ok(allowed_verifiers(
         app,
         owner,
         &packages,
         &owners_in_control(&owners, &auth),
+        validator,
     ))
 }
 
@@ -5280,18 +5372,32 @@ pub(crate) mod tests {
         }
     }
 
-    /// [`super::allowed_verifiers`], asked by name.
+    /// [`super::allowed_verifiers`], asked by name, of an app whose
+    /// validator the chain says nothing of.
     fn allowed_verifiers(
         app: &str,
         owner: Option<&str>,
         packages: &[Installed],
         owners: &[(AccountNumber, AccountNumber)],
     ) -> Accounts {
+        allowed_with(app, owner, packages, owners, ValidatorNow::default())
+    }
+
+    /// [`super::allowed_verifiers`], asked by name, with what the chain
+    /// says of the app's validator.
+    fn allowed_with(
+        app: &str,
+        owner: Option<&str>,
+        packages: &[Installed],
+        owners: &[(AccountNumber, AccountNumber)],
+        validator: ValidatorNow,
+    ) -> Accounts {
         Accounts::of(super::allowed_verifiers(
             number(app),
             owner.map(number),
             packages,
             owners,
+            validator,
         ))
     }
 
@@ -5441,9 +5547,10 @@ pub(crate) mod tests {
             .collect();
         now.sort();
         // Relay may name verify-rly: its own package installs it. Nothing of the reserving package comes with it.
+        // (Nor `relay+1`, which that package installs too: a sub-account is named for no package's word.)
         assert_eq!(
             allowed_verifiers("relay", Some("root"), &installed, &now),
-            ["relay", "relay+1", "verify-rly"]
+            ["relay", "verify-rly"]
         );
         // Bridge may NOT name verify-rly, though one package of its owner names both.
         assert_eq!(
@@ -5469,7 +5576,7 @@ pub(crate) mod tests {
         reversed.reverse();
         assert_eq!(
             allowed_verifiers("relay", Some("root"), &reversed, &now),
-            ["relay", "relay+1", "verify-rly"]
+            ["relay", "verify-rly"]
         );
         // A key verifier is refused though a real package installs it beside the app.
         let with_key = [package(
@@ -5649,13 +5756,17 @@ pub(crate) mod tests {
         );
     }
 
-    /// A chain for [`verifiers_asked`], answering as the three services
+    /// A chain for [`verifiers_asked`], answering as the four services
     /// do. `auth-delg` (packages/system/AuthDelegate/src/RAuthDelegate.cpp,
     /// `owner`) and `packages` (packages/user/Packages/src/RPackages.cpp,
     /// `installed`) give an account as the text of its number. `accounts`
     /// (packages/system/Accounts/src/RAccounts.cpp, `getAccount`) gives an
     /// auth service by its NAME, and finds an account by the text of its
-    /// number or by the very name it is registered under.
+    /// number or by the very name it is registered under (a sub-account's
+    /// is its primary's name, `+` and its number). `setcode`
+    /// (packages/system/SetCode/src/RSetCode.cpp, `code`) gives the code
+    /// row of an account's NUMBER, whether or not there is such an
+    /// account: its code hash in hex and its flags by their names.
     struct Played {
         /// The accounts: the name each is registered under, its owner on
         /// `auth-delg` (empty: none) and its auth service.
@@ -5663,7 +5774,13 @@ pub(crate) mod tests {
         /// The installed packages: the owner, and the accounts, each of
         /// which the package installs as a service.
         packages: Vec<(&'static str, Vec<&'static str>)>,
+        /// The code rows: the account, its code hash and its flags.
+        code: Vec<CodeRow>,
     }
+
+    /// A code row of the played chain: the account, its code hash (hex)
+    /// and the names of its flags.
+    type CodeRow = (&'static str, &'static str, Vec<&'static str>);
 
     impl Played {
         fn answer(&self, service: &str, query: &str) -> Result<serde_json::Value> {
@@ -5686,6 +5803,7 @@ pub(crate) mod tests {
             let (field, opening) = match service {
                 "auth-delg" => ("owner", "owner(account: \""),
                 "accounts" => ("getAccount", "getAccount(accountName: \""),
+                "setcode" => ("code", "code(account: \""),
                 other => return Err(anyhow!("no service {other} is played")),
             };
             let mut data = serde_json::Map::new();
@@ -5704,7 +5822,15 @@ pub(crate) mod tests {
                     .accounts
                     .iter()
                     .find(|(name, _, _)| account_said(text) == Some(number(name)));
+                let code = self
+                    .code
+                    .iter()
+                    .find(|(name, _, _)| account_said(text) == Some(number(name)));
                 let answer = match (service, row) {
+                    ("setcode", _) => match code {
+                        Some((_, hash, flags)) => json!({"codeHash": hash, "flags": flags}),
+                        None => Value::Null,
+                    },
                     ("auth-delg", Some((_, owner, _))) if !owner.is_empty() => {
                         json!({"owner": said(owner)})
                     }
@@ -5754,6 +5880,7 @@ pub(crate) mod tests {
                 ("tkaghnhqw", vec!["shop", "verify-shop"]),
                 ("tkaghnhqw", vec!["tkbznonku", "verify-tkb"]),
             ],
+            code: Vec::new(),
         };
         assert_eq!(
             chain.verifiers("tkbznonku").await,
@@ -5783,8 +5910,270 @@ pub(crate) mod tests {
                 (moved, "tkaghnhqw", "auth-sig"),
             ],
             packages: vec![("tkaghnhqw", vec!["shop", LONG, "tkbznonku", sold, moved])],
+            code: Vec::new(),
         };
         assert_eq!(chain.verifiers("shop").await, ["shop", LONG, "tkbznonku"]);
+    }
+
+    // ---- an app's own validator: `<app>+255` (gofractally/psibase#2954) ----
+
+    /// Apps and the validator of each: one whose name its number gives
+    /// back, and two that are hashed.
+    const OWN: [(&str, &str); 3] = [
+        ("ethrelay", "ethrelay+255"),
+        ("tkbznonku", "tkbznonku+255"),
+        (LONG, "abcdefghijklmnopqrstuvwx+255"),
+    ];
+
+    /// A code hash as `setcode` says one, and the hash of a row without code.
+    const SOME_CODE: &str = "8F434346648F6B96DF89DDA901C5176B10A6D83961DD3C1AC88B59B2DC327AA4";
+    const NO_CODE: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+    /// As long as a hash, and none.
+    const NO_HASH: &str = "8F434346648F6B96DF89DDA901C5176B10A6D83961DD3C1AC88B59B2DC327AAG";
+
+    /// An app that was deployed from a folder, and what the chain says of
+    /// its validator: no owner on `auth-delg` and no package (a folder's
+    /// deploy records none); the validator's account, or none; its code
+    /// row, or none.
+    fn a_folder(
+        (app, validator): (&'static str, &'static str),
+        exists: bool,
+        code: Option<(&'static str, &[&'static str])>,
+    ) -> Played {
+        let mut accounts = vec![(app, "", "auth-sig")];
+        if exists {
+            accounts.push((validator, "", "auth-sig"));
+        }
+        Played {
+            accounts,
+            packages: Vec::new(),
+            code: code
+                .map(|(hash, flags)| (validator, hash, flags.to_vec()))
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    // An app folder's validator (`server/validate.wasm`, the code of the
+    // app's sub-account 255) is its app's own plugin's to name where the
+    // chain says NOW that the account exists, that it has code, and that
+    // its code row is flagged as a verify service.
+    #[tokio::test]
+    async fn an_apps_flagged_validator_is_its_plugins_to_name() {
+        for own in OWN {
+            let (app, validator) = own;
+            assert_eq!(number(validator).value, number(app).value + 255);
+            assert_eq!(number(app).is_hashed(), app != "ethrelay");
+            let chain = a_folder(own, true, Some((SOME_CODE, &["isVerify"])));
+            assert_eq!(chain.verifiers(app).await, [app, validator], "{app}");
+            // (A hash in small letters, and other flags beside the one.)
+            let flags = ["allowSubjectiveMode", "isVerify", "allowCallbackMode"];
+            let small: &'static str = SOME_CODE.to_lowercase().leak();
+            let chain = a_folder(own, true, Some((small, &flags)));
+            assert_eq!(chain.verifiers(app).await, [app, validator], "{app}");
+        }
+        // Beside what the app's package installed with it under its owner.
+        let chain = Played {
+            accounts: vec![
+                ("bridgeco", "", "auth-sig"),
+                ("ethrelay", "bridgeco", "auth-delg"),
+                ("verify-rly", "bridgeco", "auth-delg"),
+                ("ethrelay+255", "", "auth-sig"),
+            ],
+            packages: vec![("bridgeco", vec!["ethrelay", "verify-rly"])],
+            code: vec![("ethrelay+255", SOME_CODE, vec!["isVerify"])],
+        };
+        assert_eq!(
+            chain.verifiers("ethrelay").await,
+            ["ethrelay", "ethrelay+255", "verify-rly"]
+        );
+    }
+
+    // The rule itself: the three things the chain says, all of them, and
+    // the app's own sub-account 255 and no other account.
+    #[test]
+    fn an_apps_validator_is_named_where_it_exists_has_code_and_verifies() {
+        let all = ValidatorNow {
+            exists: true,
+            has_code: true,
+            verifies: true,
+        };
+        for (app, validator) in OWN {
+            assert_eq!(
+                allowed_with(app, None, &[], &[], all),
+                [app, validator],
+                "{app}"
+            );
+            for lacking in [
+                ValidatorNow {
+                    exists: false,
+                    ..all
+                },
+                ValidatorNow {
+                    has_code: false,
+                    ..all
+                },
+                ValidatorNow {
+                    verifies: false,
+                    ..all
+                },
+                ValidatorNow::default(),
+            ] {
+                assert_eq!(
+                    allowed_with(app, None, &[], &[], lacking),
+                    [app],
+                    "{app}, {lacking:?}"
+                );
+            }
+        }
+        // A sub-account is no app: its 255 is its primary's, not its own.
+        assert_eq!(
+            allowed_with("ethrelay+7", None, &[], &[], all),
+            ["ethrelay+7"]
+        );
+        // The broker spells a validator as the chain numbers it.
+        assert_eq!(
+            psibase_broker::broker::VALIDATOR_SUFFIX,
+            format!("+{}", psibase::app_folder::VALIDATOR_SUB)
+        );
+        // A key verifier the app's package installed stays out beside it.
+        assert_eq!(
+            allowed_with(
+                "ethrelay",
+                Some("bridgeco"),
+                &[package(
+                    "bridgeco",
+                    &["ethrelay", "verify-sig", "verify-rly"]
+                )],
+                &[
+                    (number("verify-sig"), number("bridgeco")),
+                    (number("verify-rly"), number("bridgeco"))
+                ],
+                all
+            ),
+            ["ethrelay", "ethrelay+255", "verify-rly"]
+        );
+    }
+
+    // Not where the account does not exist, has no code, or its code is
+    // not flagged: each scene lacks one of the three.
+    #[tokio::test]
+    async fn a_validator_the_chain_does_not_flag_is_not_named() {
+        for own in OWN {
+            let (app, _) = own;
+            let flagged: (&str, &[&str]) = (SOME_CODE, &["isVerify"]);
+            // No such account, though a code row of its number is flagged
+            // (`setcode.setFlags` writes a row for any number).
+            let chain = a_folder(own, false, Some(flagged));
+            assert_eq!(chain.verifiers(app).await, [app], "{app}");
+            // The account, and no code row.
+            let chain = a_folder(own, true, None);
+            assert_eq!(chain.verifiers(app).await, [app], "{app}");
+            // A flagged row without code, and one whose hash is no hash.
+            for hash in [NO_CODE, "8F43", NO_HASH, ""] {
+                let chain = a_folder(own, true, Some((hash, &["isVerify"])));
+                assert_eq!(chain.verifiers(app).await, [app], "{app}, {hash:?}");
+            }
+            // Code that is not flagged as a verify service: no flag, every
+            // other flag, and what only looks like the flag.
+            let others = ["isPrivileged", "allowSubjectiveMode", "allowCallbackMode"];
+            let near = ["isverify", "isVerify ", "IsVerify", "isVerifyService"];
+            for flags in [&[][..], &others[..], &near[..]] {
+                let chain = a_folder(own, true, Some((SOME_CODE, flags)));
+                assert_eq!(chain.verifiers(app).await, [app], "{app}, {flags:?}");
+            }
+        }
+    }
+
+    // No other sub-account of the app is asked about: `+1` and `+254`
+    // exist and are flagged, and are on no list.
+    #[tokio::test]
+    async fn no_other_sub_account_of_an_app_is_its_validator() {
+        let mut chain = Played {
+            accounts: vec![
+                ("ethrelay", "", "auth-sig"),
+                ("ethrelay+1", "", "auth-sig"),
+                ("ethrelay+254", "", "auth-sig"),
+            ],
+            packages: Vec::new(),
+            code: vec![
+                ("ethrelay+1", SOME_CODE, vec!["isVerify"]),
+                ("ethrelay+254", SOME_CODE, vec!["isVerify"]),
+            ],
+        };
+        assert_eq!(chain.verifiers("ethrelay").await, ["ethrelay"]);
+        chain.accounts.push(("ethrelay+255", "", "auth-sig"));
+        chain
+            .code
+            .push(("ethrelay+255", SOME_CODE, vec!["isVerify"]));
+        assert_eq!(
+            chain.verifiers("ethrelay").await,
+            ["ethrelay", "ethrelay+255"]
+        );
+    }
+
+    // Another app's validator is on no other app's list (the bridge's
+    // plugin naming `ethrelay+255`): not though one owner has both apps and
+    // one package installed both, and not though that package lists the
+    // sub-accounts themselves and `auth-delg` gives each the apps' owner.
+    // A sub-account is named for no package's word: the app's own, by what
+    // the chain says of its code, and none else.
+    #[tokio::test]
+    async fn another_apps_validator_is_on_no_other_apps_list() {
+        let chain = Played {
+            accounts: vec![
+                ("bridgeco", "", "auth-sig"),
+                ("ethbridge", "bridgeco", "auth-delg"),
+                ("ethrelay", "bridgeco", "auth-delg"),
+                ("verify-eth", "bridgeco", "auth-delg"),
+                ("ethrelay+255", "", "auth-sig"),
+                ("ethbridge+255", "", "auth-sig"),
+            ],
+            packages: vec![("bridgeco", vec!["ethbridge", "ethrelay", "verify-eth"])],
+            code: vec![
+                ("ethrelay+255", SOME_CODE, vec!["isVerify"]),
+                ("ethbridge+255", SOME_CODE, vec!["isVerify"]),
+            ],
+        };
+        // (The bridge has its own, and the relay's is flagged as the
+        // bridge's is: the bridge's list has the one and not the other.)
+        assert_eq!(
+            chain.verifiers("ethbridge").await,
+            ["ethbridge", "ethbridge+255", "ethrelay", "verify-eth"]
+        );
+        let chain = Played {
+            accounts: vec![
+                ("bridgeco", "", "auth-sig"),
+                ("ethbridge", "bridgeco", "auth-delg"),
+                ("ethrelay", "bridgeco", "auth-delg"),
+                ("verify-eth", "bridgeco", "auth-delg"),
+                ("ethrelay+255", "bridgeco", "auth-delg"),
+                ("ethbridge+255", "bridgeco", "auth-delg"),
+                ("ethbridge+7", "bridgeco", "auth-delg"),
+            ],
+            packages: vec![(
+                "bridgeco",
+                vec![
+                    "ethbridge",
+                    "ethrelay",
+                    "verify-eth",
+                    "ethrelay+255",
+                    "ethbridge+255",
+                    "ethbridge+7",
+                ],
+            )],
+            code: vec![
+                ("ethrelay+255", SOME_CODE, vec!["isVerify"]),
+                ("ethbridge+255", SOME_CODE, Vec::new()),
+                ("ethbridge+7", SOME_CODE, vec!["isVerify"]),
+            ],
+        };
+        // (The bridge's own validator is not flagged: it is not named
+        // either, for all the package and `auth-delg` say.)
+        assert_eq!(
+            chain.verifiers("ethbridge").await,
+            ["ethbridge", "ethrelay", "verify-eth"]
+        );
     }
 
     #[test]

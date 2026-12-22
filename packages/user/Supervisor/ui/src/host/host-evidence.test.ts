@@ -5,6 +5,7 @@
 // chain's list again.
 import { describe, expect, it } from "vitest";
 
+import { accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type SubmitRequest } from "./host";
 
@@ -15,13 +16,21 @@ const turns = () => new Promise((r) => setTimeout(r, 5));
  * `own` still owns), `movedv` (whose row at auth-delg still names `own`,
  * and whose auth service is now auth-sig) and `soldv` (which now has
  * another owner); `mallory` installed one that lists `bridge` with `evilv`.
- * Every other account's auth service is auth-delg.
+ * Every other account's auth service is auth-delg. `validators`: the
+ * SUB-ACCOUNTS that are accounts (no other is), each with its code row at
+ * `setcode` (null: it has none).
  */
-const chain = (query: string): unknown => {
+type Validators = Record<string, { codeHash: string; flags: string[] } | null>;
+/** A code row with code that is flagged as a verify service, as `setcode` says one. */
+const FLAGGED = { codeHash: "8F434346648F6B96DF89DDA901C5176B10A6D83961DD3C1AC88B59B2DC327AA4", flags: ["isVerify"] };
+const chain = (query: string, validators: Validators = {}): unknown => {
+    if (query.includes("code(account:")) return { code: validators[/code\(account: "([^"]+)"\)/.exec(query)![1]] ?? null };
     // (Sorted: bridgev, movedv, soldv; the key verifier is never asked about.)
     if (query.includes("getAccount(")) {
         const auth = (authService: string) => ({ authService });
-        return query.includes("a0:") ? { a0: auth("auth-delg"), a1: auth("auth-sig"), a2: auth("auth-delg") } : { getAccount: auth("auth-delg") };
+        if (query.includes("a0:")) return { a0: auth("auth-delg"), a1: auth("auth-sig"), a2: auth("auth-delg") };
+        const name = /getAccount\(accountName: "([^"]+)"\)/.exec(query)![1];
+        return { getAccount: name.includes("+") && !(name in validators) ? null : auth("auth-delg") };
     }
     if (query.includes("installed("))
         return {
@@ -38,20 +47,20 @@ const chain = (query: string): unknown => {
     if (query.includes("a0:")) return { a0: { owner: "own" }, a1: { owner: "own" }, a2: { owner: "buyer" } };
     return { owner: query.includes('"bridge"') ? { owner: "own" } : null };
 };
-const made = (reachable = true) => {
+const made = (reachable = true, user = "alice", validators: Validators = {}) => {
     const submitted: SubmitRequest[] = [];
     const answers: { id: number; method: string; json: string }[] = [];
     const asked: { service: string; query: string }[] = [];
     const listed: { app: string; list: string[] | undefined }[] = [];
     const host = new ClientHost({
-        user: "alice",
+        user,
         chain: "c0ffee",
         submit: async (request: SubmitRequest) => (submitted.push(request), { id: "tx" }),
         query: async (service: string, _type: string, body: Uint8Array) => {
             const query = new TextDecoder().decode(body);
             asked.push({ service, query });
             if (!reachable) throw new Error("refused: the node refused the query (503)");
-            return new TextEncoder().encode(JSON.stringify({ data: chain(query) }));
+            return new TextEncoder().encode(JSON.stringify({ data: chain(query, validators) }));
         },
         now: () => 0,
         setTimeout: () => undefined,
@@ -87,6 +96,11 @@ const made = (reachable = true) => {
     return { submitted, asked, listed, page, call, answerTo };
 };
 const OWN = { app: "bridge", origin: "bridge", root: 7 };
+/** A person signed in by a name their number gives back, and by one that is hashed. */
+const USERS = ["alice", "carol-whose-name-is-long"];
+/** What the broker was given, each list in the order of its accounts' NUMBERS (the order of a list is nobody's; the texts are what the broker and the check read). */
+const given = (listed: { app: string; list: string[] | undefined }[]) =>
+    listed.map(({ app, list }) => [app, list && [...list].sort((a, b) => (accountNumberFromString(a) < accountNumberFromString(b) ? -1 : 1))]);
 /** A submit as the broker's JSON has it: bytes in hex text, the evidence's member as Rust names it. */
 /** The broker's `submit` for bridge's own transaction; every piece is said to be bridge's own unless `by` says otherwise. */
 const deposit = (evidence: unknown, by?: unknown) => ({
@@ -105,18 +119,38 @@ describe("the broker asks which verify services an app's plugin may name (`verif
         await turns();
         expect(h.listed).toEqual([{ app: "bridge", list: ["bridge", "bridgev"] }]);
         // The requests, of the three services that know; nothing in them is a plugin's word.
-        expect(h.asked.map((a) => a.service)).toEqual(["accounts", "auth-delg", "packages", "accounts", "auth-delg"]);
+        // (The last: whether the app's own validator, `bridge+255`, is an account. It is not, and its code row is not asked for.)
+        expect(h.asked.map((a) => a.service)).toEqual(["accounts", "auth-delg", "packages", "accounts", "auth-delg", "accounts"]);
         expect(h.asked[3].query).toBe(
             'query { a0: getAccount(accountName: "bridgev") { authService } a1: getAccount(accountName: "movedv") { authService } a2: getAccount(accountName: "soldv") { authService } }',
         );
         expect(h.asked[4].query).toBe('query { a0: owner(account: "bridgev") { owner } a1: owner(account: "movedv") { owner } a2: owner(account: "soldv") { owner } }');
     });
-    it("an app nobody owns may name itself, and nothing more is asked", async () => {
+    it("an app nobody owns may name itself, and nothing is asked of the packages: only whether its own validator is an account", async () => {
         const h = made();
         asks(h, "loner");
         await turns();
         expect(h.listed).toEqual([{ app: "loner", list: ["loner"] }]);
-        expect(h.asked.map((a) => a.service)).toEqual(["accounts", "auth-delg"]);
+        expect(h.asked.map((a) => a.service)).toEqual(["accounts", "auth-delg", "accounts"]);
+    });
+    it("THE APP'S OWN VALIDATOR (gofractally/psibase#2954): `bridge+255`, an account whose code is flagged as a verify service, is on the list the broker is given, by the text a plugin names it with; it is asked about last, its code row after its account", async () => {
+        const h = made(true, "alice", { "bridge+255": FLAGGED });
+        asks(h, "bridge");
+        await turns();
+        // (The broker reads each entry as an account's text; the check before signing compares it with the piece's name, to the letter.)
+        expect(given(h.listed)).toEqual([["bridge", ["bridge", "bridge+255", "bridgev"]]]);
+        expect(h.asked.map((a) => a.service)).toEqual(["accounts", "auth-delg", "packages", "accounts", "auth-delg", "accounts", "setcode"]);
+        expect(h.asked.slice(-2).map((a) => a.query)).toEqual(['query { getAccount(accountName: "bridge+255") { authService } }', 'query { code(account: "bridge+255") { codeHash flags } }']);
+        // An account whose code is not flagged, and one with no code row: not on the list. (Compared together: a fault shows each row it turns.)
+        const rows = [{ ...FLAGGED, flags: [] }, null];
+        const lists: unknown[] = [];
+        for (const row of rows) {
+            const not = made(true, "alice", { "bridge+255": row });
+            asks(not, "bridge");
+            await turns();
+            lists.push([row, given(not.listed)]);
+        }
+        expect(lists).toEqual(rows.map((row) => [row, [["bridge", ["bridge", "bridgev"]]]]));
     });
     it("a chain that cannot be asked is said as that (no list)", async () => {
         const down = made(false);
@@ -153,7 +187,7 @@ describe("the broker asks which verify services an app's plugin may name (`verif
         for (let i = 0; i < 50; ++i) many.call("verifiers", { app: "bridge", origin: "bridge", root: 0 }, {}, { notification: true, id: 0, from: "bridge" });
         await turns();
         expect(many.listed).toEqual([{ app: "bridge", list: ["bridge", "bridgev"] }]);
-        expect(many.asked).toHaveLength(5);
+        expect(many.asked).toHaveLength(6);
         // And once it has ended, the next call reads again (the broker asks again after a list that could not be read).
         asks(many, "bridge");
         await turns();
@@ -172,7 +206,29 @@ describe("a transaction with evidence (`submit` with the broker's `evidence`)", 
             { verifyService: "bridgev", claim: Uint8Array.of(7, 7), proof: Uint8Array.of(9, 9, 9), by: "bridge" },
             { verifyService: "bridge", claim: Uint8Array.of(4, 5), proof: new Uint8Array(0), by: "bridge" },
         ]);
-        expect(h.asked.map((a) => a.service)).toEqual(["accounts", "auth-delg", "packages", "accounts", "auth-delg"]);
+        expect(h.asked.map((a) => a.service)).toEqual(["accounts", "auth-delg", "packages", "accounts", "auth-delg", "accounts"]);
+    });
+    it("A PIECE THAT NAMES THE APP'S OWN FLAGGED VALIDATOR (`bridge+255`, gofractally/psibase#2954) is handed on under that name, for a person signed in by a readable and by a hashed name; where the chain does not flag it, nothing is handed on", async () => {
+        const evidence = [{ verify_service: "bridge+255", claim: "0707", proof: "090909" }];
+        // (Both people compared together: a fault shows each it turns.)
+        const got: unknown[] = [];
+        for (const user of USERS) {
+            const h = made(true, user, { "bridge+255": FLAGGED });
+            h.page("bridge", 7);
+            const answer = await h.answerTo(h.call("submit", OWN, deposit(evidence)));
+            // The same piece where the validator's code is not flagged: refused by the list, and nothing is handed on.
+            const not = made(true, user, { "bridge+255": { ...FLAGGED, flags: [] } });
+            not.page("bridge", 7);
+            const refused = await not.answerTo(not.call("submit", OWN, deposit(evidence)));
+            got.push({ user, flagged: [answer?.method, h.submitted.map((request) => request.evidence)], notFlagged: [refused?.method, refused?.json, not.submitted] });
+        }
+        expect(got).toEqual(
+            USERS.map((user) => ({
+                user,
+                flagged: ["ok", [[{ verifyService: "bridge+255", claim: Uint8Array.of(7, 7), proof: Uint8Array.of(9, 9, 9), by: "bridge" }]]],
+                notFlagged: ["error", expect.stringMatching(/bridge\+255 is not a verify service of bridge's/), []],
+            })),
+        );
     });
     it("who attached each piece is the broker's word (`evidence_by`), as long as the evidence: missing, shorter or not names, the evidence cannot be read and nothing is handed on", async () => {
         const evidence = [{ verify_service: "bridgev", claim: "0707", proof: "090909" }, { verify_service: "bridge", claim: [4, 5], proof: [] }];

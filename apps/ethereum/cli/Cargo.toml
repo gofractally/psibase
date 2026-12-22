@@ -1,0 +1,28 @@
+[package]
+name = "ethereum-cli-view"
+description = "The ETH bridge on a terminal (eth's cli/cli.wasm): the bridge's state, depositing and withdrawing, activity, the explorer and the relay's tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+psio.workspace = true
+# `pql_query!`: the view's queries are prepared when it is built, against
+# the schema the plugin publishes (../client-plugin/api/schema.bin).
+psio-pql-macros.workspace = true
+psibase_client_plugin = { workspace = true, features = ["view"] }
+ethereum-client-api = { path = "../client-plugin/api" }
+ratatui = { version = "0.29", default-features = false }
+
+[dev-dependencies]
+# The tests answer the view's prepared queries with the plugin itself,
+# behind the host the plugin's own tests play.
+ethereum-client-plugin = { path = "../client-plugin" }
+ethbridge = { path = "../service" }
+psibase.workspace = true
+serde_json.workspace = true

@@ -23,8 +23,8 @@
 
 use crate::api::{self, own_list::*, ApiHandler};
 use crate::named::Named;
-use crate::names;
 use crate::plugin::Tokens;
+use psibase_client_plugin::names::kept;
 use psibase_client_plugin::{self as pcp, table, Error, Page, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::collections::{BTreeMap, BTreeSet};
@@ -262,7 +262,7 @@ pub fn issuer_moved(
 /// does not read back is a fault of the plugin's, and a group of "no
 /// issuer" that can be neither folded nor moved would hide it.)
 fn issuer_of(token: &api::TokenInfo) -> std::result::Result<u64, String> {
-    names::number_of(&token.issuer)
+    kept::number_of(&token.issuer)
         .filter(|number| *number != 0)
         .ok_or_else(|| issuer_not_read(token.id, &token.issuer))
 }
@@ -365,7 +365,7 @@ fn matches(token: &api::ListedToken, typed: &str) -> bool {
     has(&token.own_name)
         || has(&token.token_name)
         || has(&token.token.label)
-        || names::number_of(typed)
+        || kept::number_of(typed)
             .is_some_and(|account| account != 0 && issuer_of(&token.token) == Ok(account))
 }
 
@@ -418,7 +418,7 @@ pub async fn kept_of(user: u64) -> Result<OwnList> {
 /// the list are then answered again. A change that changes nothing
 /// writes nothing.
 async fn change(alter: impl Fn(&mut OwnList) -> Result<()>) -> Result<()> {
-    let user = names::me();
+    let user = kept::me();
     if user == 0 {
         return Err(crate::errors::ErrorType::NotSignedIn.into());
     }
@@ -462,7 +462,7 @@ async fn listed_now() -> Result<Vec<(u32, u64)>> {
 /// The issuer a view named, among the issuers of the listed tokens: by
 /// its number.
 fn issuer_named(issuer: &str, tokens: &[(u32, u64)]) -> Result<u64> {
-    names::number_of(issuer.trim())
+    kept::number_of(issuer.trim())
         .filter(|number| *number != 0 && tokens.iter().any(|(_, of)| of == number))
         .ok_or_else(|| Error::new(NOT_AN_ISSUER))
 }
@@ -516,7 +516,7 @@ pub async fn name_token(token: u32, name: String) -> Result<()> {
     // (The list is read only where a name may have to give way: at the
     // bound. A row that reached it between this read and the write is
     // refused, and the person's next try reads the list.)
-    let at_most = kept_of(names::me()).await?.names.len() >= MOST_NAMES;
+    let at_most = kept_of(kept::me()).await?.names.len() >= MOST_NAMES;
     let listed: Option<Vec<u32>> = if at_most && !name.is_empty() {
         Some(listed_now().await?.into_iter().map(|(id, _)| id).collect())
     } else {

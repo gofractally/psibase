@@ -4,6 +4,7 @@
 #include <services/system/HttpServer.hpp>
 #include <services/system/SetCode.hpp>
 #include <services/test/AsRpc.hpp>
+#include <services/test/MarkedOutletWriter.hpp>
 #include <services/test/SubjectiveCounterService.hpp>
 #include <services/test/SubjectiveDb.hpp>
 #include <services/test/XDbProbe.hpp>
@@ -296,4 +297,74 @@ TEST_CASE("x-db: a local code row installed in the middle of a request")
    auto reply = t.post(probe, "/", PsszBody{std::tuple{installer, row}});
    INFO(std::string(reply.body.data(), reply.body.size()));
    CHECK((int)reply.status == 200);
+}
+
+// The row that turns a node's hand-off of marked UI events on and off
+// (MarkedOutletRow, nativeSubjective; gofractally/psibase#2856) has one
+// writer: the code of the local service x-notify. Both nodes hold a put
+// and a removal to that, with the same words, though only one of them has
+// an outlet to turn on.
+TEST_CASE("only x-notify's own code writes or removes the row of the marked events' outlet")
+{
+   DefaultTestChain t;
+   auto             notify = AccountNumber{"x-notify"};
+   auto             other  = AccountNumber{"x-other"};
+   // On the chain, a privileged service that has the name
+   auto onChain = AccountNumber{"x-notify"};
+   t.addService(onChain, "MarkedOutletWriter.wasm", MarkedOutletWriter::flags);
+   t.from(onChain).to<HttpServer>().registerServer(onChain);
+   t.startBlock();
+
+   auto ask = [&](AccountNumber service, std::string_view path)
+   {
+      auto reply = t.get(service, path);
+      return std::pair{static_cast<int>(reply.status),
+                       std::string(reply.body.data(), reply.body.size())};
+   };
+   auto refused = [&](AccountNumber service, std::string_view path, std::string_view why)
+   {
+      auto [status, body] = ask(service, path);
+      INFO(std::string(path) << ": " << status << " " << body);
+      CHECK(status == 500);
+      CHECK_THAT(body, Catch::Matchers::ContainsSubstring(std::string(why)));
+   };
+   const auto rule = "Only x-notify may turn the hand-off of marked events on or off";
+
+   // 1. The chain's service of that name is not the node's x-notify: it
+   //    is not given the database at all, whatever its flags.
+   const auto noDatabase = "Service cannot access this db";
+   refused(onChain, "/on", noDatabase);
+   refused(onChain, "/remove", noDatabase);
+   refused(onChain, "/read", noDatabase);
+
+   // 2. A local, privileged service that is not x-notify: it can open the
+   //    database, and the row is refused from its code.
+   addLocalService(t, other, "MarkedOutletWriter.wasm", MarkedOutletWriter::flags);
+   registerLocalServer(t, other);
+   CHECK(ask(other, "/read") == std::pair{200, std::string("none")});
+   refused(other, "/on", rule);
+   refused(other, "/off", rule);
+   refused(other, "/remove", rule);
+   CHECK(ask(other, "/read") == std::pair{200, std::string("none")});
+
+   // 3. The node's own x-notify: taken.
+   addLocalService(t, notify, "MarkedOutletWriter.wasm", MarkedOutletWriter::flags);
+   registerLocalServer(t, notify);
+   CHECK(ask(notify, "/on") == std::pair{200, std::string("written")});
+   CHECK(ask(notify, "/read") == std::pair{200, std::string("on")});
+   // (anybody who holds the database reads it; nobody else changes it)
+   CHECK(ask(other, "/read") == std::pair{200, std::string("on")});
+   refused(other, "/off", rule);
+   refused(other, "/remove", rule);
+   CHECK(ask(notify, "/read") == std::pair{200, std::string("on")});
+   CHECK(ask(notify, "/off") == std::pair{200, std::string("written")});
+   CHECK(ask(notify, "/read") == std::pair{200, std::string("off")});
+   CHECK(ask(notify, "/on") == std::pair{200, std::string("written")});
+   CHECK(ask(notify, "/remove") == std::pair{200, std::string("removed")});
+   CHECK(ask(notify, "/read") == std::pair{200, std::string("none")});
+
+   // 4. The row is the row: its bytes, at its key.
+   refused(notify, "/malformed", "MarkedOutletRow has invalid format");
+   refused(notify, "/misplaced", "MarkedOutletRow has incorrect key");
+   CHECK(ask(notify, "/read") == std::pair{200, std::string("none")});
 }

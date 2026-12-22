@@ -1,0 +1,29 @@
+# What is everybody's: the bridge's terms and totals, and the batches (which
+# signatures each has, and the Ethereum block that settled it). The Bridge
+# and About screens, and the sheets of the Bridge screen.
+{
+    bridge {
+        chainId
+        vault
+        paused
+        feeBps
+        publisherBps
+        withdrawalFee
+        batchSize
+        treasury
+        signers {
+            index
+            provider
+            address
+        }
+        reserve
+        locked
+        batch
+    }
+    batches {
+        nonce
+        status
+        gathered
+        block
+    }
+}
