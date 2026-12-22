@@ -90,10 +90,6 @@ interface keys {
     /// there, with the passkey. Copies of the vault saved earlier still
     /// hold it.
     request-destroy: func(name: string) -> result<string, error>;
-
-    /// Bytes for the caller's own use, from one of its sub-seeds and a
-    /// label; 1 to 64 of them.
-    derive-secret: func(seed: string, label: string, length: u32) -> result<string, error>;
 }
 
 world imports {

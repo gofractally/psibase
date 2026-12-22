@@ -67,7 +67,7 @@ private derivation so their compromise doesn't hurt the root signing keys".
 | Caller | What it reaches | Where |
 |---|---|---|
 | (a) an app's PAGE | `seal` / `unseal` only: bytes in, bytes out, under the app's settings key | common-lib `messaging/client-plugin.ts:133-139, 190-192`; Supervisor `host/seal.ts:42-58` decides the app (the ORIGIN that posted, or the app the dock made the frame for) and the account; `main.ts:136`, `host-entry.ts:80-82` carry it as `ks/seal` / `ks/open` (`Vault/ui/src/keystore.ts:333-334, 416-428`) |
-| (b) an app's CLIENT PLUGIN (wasm) | nothing. `rust/psibase_client_plugin/src/host.rs:196-298` has query/read/subscribe/submit/tables/files/outside/present/ask/sleep and no vault call. Confirmed. | (The OLDER component plugins have `host:vault` (`packages/user/Host/plugin/vault/wit/world.wit`: `public-key`, `sign`, `derive-secret`, …, served by `Supervisor/ui/src/supervisor.ts:586-631` and `Vault/ui/src/answer.ts:182-211`), owner = the calling service. Chat's plugin is not one of those.) |
+| (b) an app's CLIENT PLUGIN (wasm) | nothing. `rust/psibase_client_plugin/src/host.rs:196-298` has query/read/subscribe/submit/tables/files/outside/present/ask/sleep and no vault call. Confirmed. | (The OLDER component plugins have `host:vault` (`packages/user/Host/plugin/vault/wit/world.wit`: `public-key`, `sign`, …, served by `Supervisor/ui/src/supervisor.ts:586-631` and `Vault/ui/src/answer.ts:182-211`), owner = the calling service. Chat's plugin is not one of those.) |
 | (c) the DOCK (Home) | as a page: `seal`/`unseal` for app `home`. As the frame-maker: it names the app of each frame it made (`host/seal.ts:47`). It holds no key and has no vault call of its own; `dock.peer` (`Home/ui/src/peer.ts`, DOCK-APPS.md section 12) passes bytes and says "seal the blob yourself". | |
 | (d) the TERMINAL | `rust/psibase_vault` is a separate module holding KEY FILES: `seal/open/export/public/unlocked/spki/sign/lock` of an account signing key (`rust/psibase_vault/src/lib.rs:56-79`). It has no P and derives nothing. It gets the account's signing key from `/cli-login.html` (Vault README "Pages"; `rust/clpsi/src/handoff.rs`). The Supervisor refuses the terminal page any sealed data (`host/seal.ts:44`). | |
 
@@ -367,7 +367,7 @@ THE STORE KEY (rows at rest, used for every row, `store.rs:86-133`): 32 random b
 the vault's existing `seal` (name `store`) and kept in the plain `Device` table; opened once at start. It is not a
 root of anything needed elsewhere (the store is this device's), and no app key leaves the vault for it. (Not
 taken: a store key derived by a fixed `decap`: it would be a long-lived app secret handed out by derivation,
-which the README already flags for `derive-secret`.)
+which is what the vault's `derive-secret` did and why that operation was removed, 2026-12-22.)
 
 Changed, views: `ui/src/app.tsx` boot (no seed, no mismatch screen; "vault locked" and "other passkey" states);
 the picker's three sentences (3); `cli-view`: "open Chat in a browser" until open question 3 is answered.
@@ -433,5 +433,6 @@ The remaining questions below stand as written.
    Build it before this, or ship with the "other passkey" screen?
 8. **Trigger**: the Supervisor's host frame under any page (one path, also covers an app opened outside the dock),
    as designed, or strictly the dock only?
-9. `derive-secret` (older plugins, `answer.ts:205-208`) hands derived bytes to app code and is flagged in the
-   Vault README; it is unrelated to these roots but should not be used as a shortcut to them.
+9. (Settled 2026-12-22.) `derive-secret` (older plugins), which handed derived bytes to app code, is removed from
+   the vault and from `host:vault`: a request by that name is refused as any unknown operation
+   (`Vault/ui/src/unknown-operation.test.ts`). It was unrelated to these roots and is no shortcut to them.
