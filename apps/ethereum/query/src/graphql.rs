@@ -26,6 +26,10 @@
 //! `credited(ids)`: whether the bridge has credited a deposit of the
 //! vault's. The vault's deposits are public on Ethereum; it says nothing
 //! of whose.
+//! `relay`: what the Ethereum relay holds that a proof of finality must
+//! agree with (its network, its period and that period's committee, the
+//! next one's, its finalized block), as the relay answers it. Anybody's to
+//! read. It is another app's, and is in text as that app keeps it.
 //!
 //! AN ADDRESS OR A HASH IS BYTES here as in the service's rows and events,
 //! not text: the scalars `Address` (20 bytes), `Hash` (32), `Signature`
@@ -37,8 +41,8 @@
 //! WHAT NO EVENT KEEPS CURRENT, and so is asked when it is wanted: what
 //! the bridge holds for an account (`mine.held`, `held`: the token
 //! service's, which the account moves without the bridge), `credited`
-//! (said to a deposit's owner only), and `batch.published` (the signing
-//! app's). And a row that is removed is not said (the service's text says
+//! (said to a deposit's owner only), `batch.published` (the signing
+//! app's) and `relay` (the relay's). And a row that is removed is not said (the service's text says
 //! when: 548 days after a deposit was credited, a request finished or a
 //! batch settled).
 //!
@@ -316,6 +320,33 @@ fn batch_said(row: &ethbridge::Batch, signers: &[[u8; 20]; 3]) -> Batch {
     }
 }
 
+/// WHAT THE ETHEREUM RELAY HOLDS THAT A PROOF OF FINALITY MUST AGREE
+/// WITH: the relay's own row, as the relay answers it (`findState`). A
+/// person who brings their own deposit over makes the proof on their
+/// device from a beacon node's answer, and the relay takes it only on the
+/// network it was set up with and signed by the committee it holds for
+/// the period: so the client holds the proof to these before it spends a
+/// transaction on it, and takes neither from the beacon node. (The
+/// relay's own app says its state as it changes, for what is shown; it
+/// does not say these.)
+#[derive(psio::GraphqlObject)]
+pub struct RelayHeld {
+    /// The Ethereum network the relay follows, as it keeps it: JSON, its
+    /// genesis validators root, its genesis time and its fork schedule.
+    pub network: String,
+    /// The sync-committee period the relay is in.
+    pub period: u64,
+    /// The root of that period's committee (64 hex digits).
+    pub current: String,
+    /// The root of the next period's committee; null: the relay has not
+    /// been shown it.
+    pub next: Option<String>,
+    /// The finalized beacon block the relay holds: its slot and its root
+    /// (64 hex digits).
+    pub slot: u64,
+    pub root: String,
+}
+
 /// Whether the bridge is set up (its signers are known then).
 fn set_up() -> bool {
     ConfigTable::read().get_index_pk().get(&()).is_some()
@@ -489,5 +520,21 @@ impl Query {
             return Err("at most 32 deposits at a time".to_string());
         }
         Ok(ids.iter().map(|id| ethbridge::is_credited(*id)).collect())
+    }
+
+    /// What the Ethereum relay holds that a proof of finality must agree
+    /// with; null before the relay is set up. Anybody's to read: all of it
+    /// is public on Ethereum. (Another service's rows are not this one's
+    /// to open: the relay is ASKED.)
+    fn relay(&self) -> Option<RelayHeld> {
+        let held = ethrelay::Wrapper::call().findState()?;
+        Some(RelayHeld {
+            network: held.network,
+            period: held.period,
+            current: held.current,
+            next: held.next,
+            slot: held.finalized_slot,
+            root: held.finalized_root,
+        })
     }
 }

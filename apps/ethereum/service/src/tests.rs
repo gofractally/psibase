@@ -426,6 +426,63 @@ fn ask(chain: &Chain, host: AccountNumber, token: Option<&str>, query: &str) -> 
         .graphql_auth(host, query, token.unwrap_or(""))
         .expect("a GraphQL reply")
 }
+/// WHAT THE RELAY HOLDS, AS THE BRIDGE'S QUERY SERVICE SAYS IT (`relay`): a
+/// person's own proof of finality is made to agree with it on their
+/// device, so it is the relay's row and nothing else. Null before the
+/// relay is set up; then its network as it was set up with it, its period
+/// and that period's committee; the next committee once an update named
+/// it; and the finalized block as each update moves it.
+///
+/// The faults this catches: the current committee said in place of the
+/// next (a client would then offer an update the relay refuses, or refuse
+/// one it takes); the network said in another form than the relay hashes;
+/// a query service that opens the relay's tables itself (it cannot).
+#[psibase::test_case(packages("EthBridge", "EthRelay", "Signing"))]
+fn the_relay_is_said_as_the_relay_holds_it(chain: Chain) -> Result<(), Error> {
+    let f = fixture();
+    let said = |chain: &Chain| {
+        let reply = ask(
+            chain,
+            SERVICE,
+            None,
+            "{ relay { network period current next slot root } }",
+        );
+        assert!(!refused(&reply), "{reply}");
+        reply["data"]["relay"].clone()
+    };
+    assert_eq!(said(&chain), Value::Null);
+    boot(&chain, &f)?;
+    let checkpoint = &f["proofs"]["bootstrap"]["fact"]["fact"];
+    let relay = said(&chain);
+    // (The very text the relay keeps: the same network, and the hash of
+    // it is the one every fact of this network carries.)
+    let network: eth::Network = serde_json::from_str(relay["network"].as_str().unwrap()).unwrap();
+    assert_eq!(serde_json::to_value(&network).unwrap(), f["network"]);
+    assert_eq!(json!(network.root()), checkpoint["network"]);
+    assert_eq!(
+        (number(&relay["period"]), number(&relay["slot"])),
+        (9000 / eth::PERIOD, 9000)
+    );
+    assert_eq!(relay["current"], checkpoint["committee"]);
+    assert_eq!(relay["root"], checkpoint["beacon"]);
+    assert_eq!(relay["next"], Value::Null);
+    // An update moves the finalized block and names the next committee.
+    at(&chain, 9014);
+    push(
+        &chain,
+        vec![ethrelay::Wrapper::pack_from(ethrelay::SERVICE).update(fact(&f, "deposit_update"))],
+        &[f["proofs"]["deposit_update"].clone()],
+    )
+    .ok()?;
+    let update = &f["proofs"]["deposit_update"]["fact"]["fact"];
+    let relay = said(&chain);
+    assert_eq!(number(&relay["slot"]), 9010);
+    assert_eq!(relay["root"], update["finalized_root"]);
+    assert_eq!(relay["current"], checkpoint["committee"]);
+    assert_eq!(relay["next"], update["next_committee"]);
+    assert_ne!(relay["next"], relay["current"]);
+    Ok(())
+}
 /// The time of the block being built (seconds since 1970): what an action
 /// pushed now is told the time is.
 fn time_of(chain: &Chain) -> u64 {
