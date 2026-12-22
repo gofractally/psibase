@@ -47,7 +47,8 @@
 //     with another's transaction before the close in its block (the account said as it stood under the close's own
 //     block first: issue 2997) All still says "Position closed"; a loan that stands after the close is said only with
 //     an answer of a later block, and until the word is said the position's row is marked as being worked (a thin
-//     moving bar along its top edge that takes no room and turns nothing off);
+//     moving bar along its bottom edge, under its buttons and clear of the tab strip, that takes no room and turns
+//     nothing off; where the device asks for less motion it stands still, drawn whole);
 //   - "rows": THE PERSON'S ROWS THAT COULD NOT BE READ ARE NEVER DRAWN AS "NOTHING THERE" (`show=norows`): both forms
 //     say no figure and their button is off, whole and in view, saying so, and a press at it or at Max does nothing; a
 //     pane has its mark and Refresh and never "none"; the Transfer, Close, pool, Deposit and Withdraw sheets say a dash
@@ -587,12 +588,16 @@ for (const engine of ENGINES) {
         // says "Position closed" and nothing else. A LOAN THAT STANDS AFTER THE CLOSE (Close 50%) is said only by an
         // answer of a LATER block (a second after an applied press the mock plays the chain's next block): "Position
         // reduced" comes then, in each of the three orders. WHILE THE WORD IS WAITED FOR THE POSITION'S ROW IS MARKED AS
-        // BEING WORKED: a thin moving bar along its top edge, inside the row, taking no room; no button of the row is
-        // turned off by it and Close can still be pressed; it is gone when the word is said. A close whose word is
-        // said with its receipt marks nothing. (The walk hears the account's answers itself, from before the press.)
+        // BEING WORKED: a thin moving bar along its BOTTOM edge (under the buttons that were pressed, and nowhere near
+        // the tab strip's line), inside the row, taking no room; no button of the row is turned off by it and Close can
+        // still be pressed; it is gone when the word is said. Where the device asks for less motion the bar stands
+        // still, drawn whole. A close whose word is said with its receipt marks nothing. (The walk hears the account's
+        // answers itself, from before the press.)
         if (part("closed") && !keptOnly) {
-            const play = async (query, of) => {
+            const play = async (query, of, still = false) => {
                 const page = await fresh(`${query}&atab=positions`, { tab: "account" });
+                // (`still`: the device asks for less motion)
+                if (still) await page.emulateMedia({ reducedMotion: "reduce" });
                 await page.waitForSelector("#positions [data-close]");
                 const { size, again, off } = await page.evaluate(() => {
                     const words = (window.walkWords = []);
@@ -612,11 +617,12 @@ for (const engine of ENGINES) {
                         // (the row's mark of a close being worked: measured the first time it stands with the sheet gone)
                         const row = document.querySelector('#positions [aria-busy="true"]');
                         if (!row || seen.marked || document.querySelector("#dlg")) return;
-                        const bar = row.querySelector(".pwork"), r = row.getBoundingClientRect(), b = bar?.getBoundingClientRect(), close = row.querySelector("[data-close]"), c = close.getBoundingClientRect(); // prettier-ignore
+                        const bar = row.querySelector(".pwork"), r = row.getBoundingClientRect(), b = bar?.getBoundingClientRect(), close = row.querySelector("[data-close]"), c = close.getBoundingClientRect(), tabs = document.querySelector("#atabs").getBoundingClientRect(), acts = row.querySelector(".pacts").getBoundingClientRect(); // prettier-ignore
                         Object.assign(seen, {
                             marked: true,
                             words: words.length,
-                            bar: bar ? { inRow: b.left >= r.left - 0.5 && b.right <= r.right + 0.5 && b.bottom <= r.bottom, atTop: Math.abs(b.top - r.top) <= 1, wide: b.width >= r.width - 1, high: b.height, out: getComputedStyle(bar).position === "absolute", moving: getComputedStyle(bar, "::after").animationName !== "none" } : null,
+                            // (the bar: inside the row's box, how far its bottom is from the row's, how far it is under the row's buttons and under the tab strip, its width against the row's, its height; out of the flow; whether it moves, and whether it is drawn whole)
+                            bar: bar ? { inRow: b.left >= r.left - 0.5 && b.right <= r.right + 0.5 && b.top >= r.top && b.bottom <= r.bottom + 0.5, fromBottom: r.bottom - b.bottom, underActs: b.top - acts.bottom, underTabs: b.top - tabs.bottom, wide: b.width >= r.width - 1, high: b.height, out: getComputedStyle(bar).position === "absolute", moving: getComputedStyle(bar, "::after").animationName !== "none", whole: parseFloat(getComputedStyle(bar, "::after").width) >= b.width - 1 } : null,
                             off: [...row.querySelectorAll("button")].map((button) => button.disabled),
                             pressable: !close.disabled && document.elementFromPoint(c.left + c.width / 2, c.top + c.height / 2) === close,
                         });
@@ -673,9 +679,13 @@ for (const engine of ENGINES) {
                 if (order) continue;
                 // (the mark itself, measured where it stands longest: a second, until the next block)
                 const bar = end.seen.bar;
-                ok(!!bar && bar.inRow && bar.atTop && bar.wide && bar.high >= 1 && bar.high <= 3 && bar.out && bar.moving, `Close 50%, ${name}: the mark of a close being worked is not a thin moving bar along the top edge of the position's row, inside it and taking no room`, end.seen);
+                ok(!!bar && bar.inRow && bar.wide && bar.high >= 2 && bar.high <= 4 && bar.out && bar.moving && !bar.whole, `Close 50%, ${name}: the mark of a close being worked is not a thin moving bar as wide as the position's row, inside it and taking no room`, end.seen);
+                ok(!!bar && bar.fromBottom >= 0 && bar.fromBottom <= 2 && bar.underActs >= 0 && bar.underTabs >= 24, `Close 50%, ${name}: the bar of a close being worked is not along the bottom edge of the position's row, under its buttons, or it stands at the tab strip's line`, end.seen);
                 ok(JSON.stringify(end.seen.off) === JSON.stringify(end.off) && end.seen.pressable, `Close 50%, ${name}: the mark of a close being worked turns a button of the row off, or Close cannot be pressed under it`, { ...end.seen, before: end.off });
             }
+            // (where the device asks for less motion: the same bar, standing still and drawn whole)
+            end = await play("margin=long", 50, true);
+            ok(marked(end) && !!end.seen.bar && !end.seen.bar.moving && end.seen.bar.whole && end.seen.bar.high >= 2 && end.seen.bar.fromBottom >= 0 && end.seen.bar.fromBottom <= 2, "Close 50%, where the device asks for less motion: the bar of a close being worked moves, or is not drawn whole along the row's bottom edge", end.seen);
             for (const order of ["&answers=late", ""]) {
                 end = await play(`margin=long&receipt=noblock${order}`, null);
                 ok(!!end.size && end.again === (order ? 1 : 0) && end.left && one(end, /^Sold [\d,.]+ BTC$/) && end.rows === 0 && end.none && !end.sheet, `Close, All, where the receipt names no block (${order ? "a node's order" : "the mock's own order"}): what the order did is not the one word the page says`, end);

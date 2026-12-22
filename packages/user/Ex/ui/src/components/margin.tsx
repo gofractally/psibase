@@ -732,8 +732,6 @@ function PositionRow({ position, orders, extras, stops, open }: { position: Posi
     const signed = (v: bigint) => (v < 0n ? "−" : "+") + about(units(v < 0n ? -v : v, m.quote.precision), m.quote.precision, 2);
     return (
         <article className="pos" data-pos={id} data-standing={st} data-side={long ? "LONG" : "SHORT"} aria-busy={worked || undefined}>
-            {/* (a close of this position is still being worked: the row's bar; nothing in the row is turned off) */}
-            {worked && <i className="pwork" aria-hidden="true" />}
             <header>
                 <b className="pm"><Pair m={m} /></b>
                 <span className={"tag " + (long ? "b" : "s")} data-dir>{long ? "Long" : "Short"}</span>
@@ -778,6 +776,8 @@ function PositionRow({ position, orders, extras, stops, open }: { position: Posi
                 {features.margin_stops && <button className="ghost" data-stops={id} onClick={() => open({ kind: "stops", market: id })}>Stop / take profit</button>}
                 {!owes.holds && <span className="pwhy" id={"pwhy" + id}>Withdraw: {times(needed)} needed</span>}
             </div>
+            {/* (a close of this position is still being worked: the bar along the row's bottom edge, under its buttons; nothing in the row is turned off) */}
+            {worked && <i className="pwork" aria-hidden="true" />}
         </article>
     ); // prettier-ignore
 }
@@ -905,7 +905,8 @@ const closeWord = (told: Told, block: number, did: string): string | null =>
     : null; // prettier-ignore
 /**
  * THE CLOSES STILL BEING WORKED, by market: a close whose receipt has come and whose word has not. The position's row
- * says so (its bar, and `aria-busy`) until the word is said; nothing is turned off by it, and no sentence is added.
+ * says so (a bar along its bottom edge, under the buttons that were pressed, and `aria-busy`) until the word is said;
+ * nothing is turned off by it, and no sentence is added.
  * (Counted: a second close of the same position may be on its way while the first one's word is waited for.)
  */
 const closing = new Map<MarketId, number>(), watching = new Set<() => void>(); // prettier-ignore
