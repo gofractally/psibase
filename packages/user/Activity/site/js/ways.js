@@ -143,6 +143,114 @@
         ];
     };
 
+    /** The most bytes of a transaction the log keeps (the supervisor's `KEPT_BYTES`, host/signed-rows.ts): above it a row has the actions and no bytes. */
+    const KEPT_BYTES = 16 * 1024;
+
+    /**
+     * JSON TEXT, SET OUT OVER LINES, WITH NOTHING IN IT READ AS A NUMBER: a number of twenty digits leaves as the
+     * digits it came with (`JSON.parse` would round it). Text that is not JSON's is given back as it is.
+     */
+    const setOut = (json) => {
+        const text = String(json);
+        let out = "";
+        let depth = 0;
+        const line = () => `\n${"  ".repeat(depth)}`;
+        for (let i = 0; i < text.length; ++i) {
+            const c = text[i];
+            if (c === '"') {
+                let j = i + 1;
+                while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+                if (j >= text.length) return text;
+                out += text.slice(i, j + 1);
+                i = j;
+            } else if (c === "{" || c === "[") {
+                let j = i + 1;
+                while (j < text.length && /\s/.test(text[j])) ++j;
+                if (text[j] === (c === "{" ? "}" : "]")) {
+                    out += c + text[j];
+                    i = j;
+                } else {
+                    ++depth;
+                    out += c + line();
+                }
+            } else if (c === "}" || c === "]") {
+                if (depth === 0) return text;
+                --depth;
+                out += line() + c;
+            } else if (c === ",") out += c + line();
+            else if (c === ":") out += ": ";
+            else if (!/\s/.test(c)) out += c;
+        }
+        return depth === 0 ? out : text;
+    };
+
+    /**
+     * WHAT THE PAGE SHOWS OF ONE ACTION'S ARGUMENTS (issue 3064). `data`: the action's bytes as hex, as the
+     * supervisor hands them on the one row asked for; undefined where it handed none. `reading`: what the shared
+     * reader said of them against the schema the service publishes NOW:
+     *   { read: true, json }    the arguments as JSON text
+     *   { read: false, why }    not read, and why (no schema published, no such action in it, the bytes do not fit)
+     *   undefined               not asked yet
+     * Answers `{ json, note }`, or `{ hex, why }` (the bytes as they are, with the reason), or `{ why }` (no bytes).
+     * Never a JSON that was not read from the bytes.
+     */
+    const argumentsOf = (row, data, reading) => {
+        if (typeof data !== "string") {
+            if (row.unread) return { why: "Not shown: the bytes could not be read." };
+            return row.size > KEPT_BYTES ? { why: "Not shown: too large to keep on this device." } : { why: "Not shown: the bytes were not kept on this device." };
+        }
+        if (!reading) return { hex: data, why: "The service's schema is being read." };
+        if (reading.read !== true) return { hex: data, why: String(reading.why || "The arguments were not read.") };
+        return { json: setOut(reading.json), note: "as the service's schema reads them today" };
+    };
+
+    /** Digits (a whole number, "-" before a negative one) as a BigInt; undefined: not digits. */
+    const whole = (digits) => (typeof digits === "string" && /^-?\d+$/.test(digits) ? BigInt(digits) : typeof digits === "number" && Number.isSafeInteger(digits) ? BigInt(digits) : undefined);
+    const grouped = (n) => (n < 0n ? "-" : "") + String(n < 0n ? -n : n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    /** A time in nanoseconds as milliseconds with three places: 1234567 -> "1.235 ms". Below a microsecond: "812 ns". */
+    const ranFor = (ns) => {
+        if (ns < 1000n) return `${ns} ns`;
+        const micro = (ns + 500n) / 1000n;
+        return `${grouped(micro / 1000n)}.${String(micro % 1000n).padStart(3, "0")} ms`;
+    };
+    const bytesOf = (n) => `${grouped(n)} ${n === 1n ? "byte" : "bytes"}`;
+
+    /**
+     * WHAT THE PAGE SAYS OF WHAT A TRANSACTION WAS BILLED (issue 3064). The network tells the payer's device once,
+     * as the block is made, and names no transaction; the supervisor files it on a row ONLY where it is certain
+     * whose it is: one bill heard for the payer in that block, and one transaction of the payer's from this browser
+     * in it.
+     *   row.billed      whole numbers as digits: cpuNs, netBytes, diskAdded, diskRemoved, cost
+     *   row.billShared  { bills, sent }: the block held that many bills and transactions; nothing is told apart
+     * Answers null (the network named no block: there is no bill to speak of), `{ lines }` or `{ sentence }`.
+     * A figure that is not a whole number is not shown as nought: the bill then reads as not heard.
+     */
+    const billOf = (row) => {
+        if (!row.answer || !row.answer.block) return null;
+        const shared = row.billShared;
+        if (shared && (shared.bills > 1 || shared.sent > 1)) {
+            const n = Math.max(shared.bills, shared.sent);
+            return { key: "shared", sentence: `Billed with ${n - 1} other${n === 2 ? "" : "s"} of this account in this block: not told apart.` };
+        }
+        const b = row.billed;
+        const cpu = b && whole(b.cpuNs);
+        const added = b && whole(b.diskAdded);
+        const removed = b && whole(b.diskRemoved);
+        const net = b && whole(b.netBytes);
+        const cost = b && whole(b.cost);
+        if ([cpu, added, removed, net, cost].some((n) => n === undefined || n === null) || cpu < 0n || added < 0n || removed < 0n || net < 0n) return { key: "none", sentence: "Not heard on this device." };
+        const disk = added === 0n && removed === 0n ? "none" : [added > 0n ? `+${bytesOf(added)}` : "", removed > 0n ? `-${bytesOf(removed)}` : ""].filter(Boolean).join(", ");
+        return {
+            key: "billed",
+            lines: [
+                ["CPU", ranFor(cpu)],
+                ["Disk", disk],
+                ["Network", bytesOf(net)],
+                ["Fuel", cost < 0n ? `${grouped(-cost)} given back` : grouped(cost)],
+            ],
+        };
+    };
+
     /** What each "i" says: one sentence, and the part of "How this works" it links to. */
     const TIPS = {
         head: { text: "Each transaction is written here before it leaves this browser.", to: "how-kept" },
@@ -150,12 +258,14 @@
         notIn: { text: "The network said these were refused, failed or expired. That is its word too.", to: "how-word" },
         open: { text: "No block was named: still waiting, or no answer was recorded.", to: "how-open" },
         list: { text: "This browser only. Another browser or phone keeps a list of its own.", to: "how-device" },
+        read: { text: "Read with the schema the service publishes today. It may have published another since this was sent.", to: "how-read" },
+        bill: { text: "Told once to the payer's device, as the block is made. A device not listening has no bill.", to: "how-bill" },
     };
 
     /** What the page says while Home has its question up. */
     const ASKING = { sentence: "Home is asking you.", more: "Activity reads nothing until you answer." };
 
-    const ways = { where, refusal, count, stateOf, titleOf, underOf, backgroundOf, pageOf, timeOf, tally, earlier, signedWith, clip, TIPS, ASKING, WAITED_MS };
+    const ways = { where, refusal, count, stateOf, titleOf, underOf, backgroundOf, pageOf, timeOf, tally, earlier, signedWith, clip, setOut, argumentsOf, billOf, TIPS, ASKING, WAITED_MS, KEPT_BYTES };
     if (typeof module === "object" && module.exports) module.exports = ways;
     else root.ActivityWays = ways;
 })(typeof window === "undefined" ? globalThis : window);

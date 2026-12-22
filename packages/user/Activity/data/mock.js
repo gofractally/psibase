@@ -47,6 +47,28 @@
     const hostile = [
         row(20, 3 * min, MARKUP, [[MARKUP, MARKUP, 5]], { at: now - 3 * min + 500, status: 500, outcome: MARKUP, level: MARKUP, error: MARKUP, block: { number: 7, id: MARKUP }, id: MARKUP, action: { index: 0, service: MARKUP, method: MARKUP } }, { state: "not-in", differs: true, to: MARKUP, id: MARKUP, unread: MARKUP, as: MARKUP, background: true, words: MARKUP, name: "abc" }),
     ];
+    // What the supervisor files of a bill, and what the shared reader says of an action's bytes, made up here.
+    const bill = (cpuNs, diskAdded, diskRemoved, netBytes, cost) => ({ billed: { cpuNs: String(cpuNs), netBytes: String(netBytes), diskAdded: String(diskAdded), diskRemoved: String(diskRemoved), cost: String(cost) } });
+    Object.assign(all[1], bill(1834207, 96, 0, 226, 4100));
+    Object.assign(all[2], bill(912455, 0, 0, 241, 1900));
+    Object.assign(all[3], { billShared: { bills: 2, sent: 2 } });
+    Object.assign(all[5], bill(2671090, 148, 61, 352, -250));
+    const READINGS = {
+        "ex/order": { read: true, json: '{"market":"psi/btc","side":"buy","price":{"value":4812345678901234567},"amount":{"value":250000},"good_until":1797897005}' },
+        "tokens/credit": { read: true, json: '{"token_id":1,"debitor":"bob","amount":{"value":18446744073709551615},"memo":"rent, \\"December\\""}' },
+        "tokens/debit": { read: false, why: 'The arguments do not read as the schema\'s "debit": the bytes end before the member "memo".' },
+        "mining/claim": { read: true, json: "{}" },
+        "vserver/refill": { read: false, why: 'The service\'s schema has no action "refill".' },
+        "teams/post": { read: false, why: "The service publishes no schema, so its arguments cannot be read." },
+    };
+    const read = (service, method) => new Promise((resolve) => setTimeout(() => resolve(state === "hostile" ? (service.length % 2 ? { read: true, json: JSON.stringify({ memo: MARKUP }) } : { read: false, why: MARKUP }) : READINGS[`${service}/${method}`] || { read: false, why: "The service publishes no schema, so its arguments cannot be read." }), 250));
+    // The one row asked for: the bytes, and each action's (none for a transaction too large to have been kept).
+    const one = (found) => {
+        if (!found) return null;
+        if (found.size > ways.KEPT_BYTES) return Object.assign({}, found);
+        return Object.assign({}, found, { bytes: state === "hostile" ? MARKUP : hex(240, found.at & 0xff), actions: found.actions.map((a, i) => Object.assign({}, a, { data: state === "hostile" ? MARKUP : hex(a.size, i + 3) })) });
+    };
+    all[8].size = 20000;
     const refuse = (code, message) => Promise.reject(Object.assign(new Error(message), { shown: ways.refusal(code, message) }));
     let asked = false;
     const rows = (before, how) => {
@@ -66,7 +88,8 @@
     window.ActivityData = {
         who: () => Promise.resolve("alice"),
         rows,
-        row: (at, name) => Promise.resolve(Object.assign({}, all.concat(hostile).find((r) => r.at === at && r.name === name) || null, { bytes: state === "hostile" ? MARKUP : hex(240, at & 0xff) })),
+        row: (at, name) => Promise.resolve(one(all.concat(hostile).find((r) => r.at === at && r.name === name))),
+        read,
     };
     window.dispatchEvent(new Event("activity-data"));
 })();

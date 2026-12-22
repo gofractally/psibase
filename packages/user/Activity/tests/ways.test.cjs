@@ -166,6 +166,81 @@ test("a count has separators and is never a word", () => {
     assert.equal(ways.count("12.9"), "12");
 });
 
+test("JSON is set out over lines with no number read: twenty digits leave as they came, text keeps its brackets", () => {
+    assert.equal(ways.setOut('{"to":"bob","amount":{"value":18446744073709551615},"memo":"a {b}, [c]: \\"d\\""}'), '{\n  "to": "bob",\n  "amount": {\n    "value": 18446744073709551615\n  },\n  "memo": "a {b}, [c]: \\"d\\""\n}');
+    assert.equal(ways.setOut('{"list":[1,2,[]],"none":{},"t":true}'), '{\n  "list": [\n    1,\n    2,\n    []\n  ],\n  "none": {},\n  "t": true\n}');
+    assert.equal(ways.setOut('{ "a" : 1 ,\n "b" : [ ] }'), '{\n  "a": 1,\n  "b": []\n}');
+    assert.equal(ways.setOut("{}"), "{}");
+    // What is not JSON's is given back as it is, never mended.
+    for (const text of ['{"a":1', '{"a":"b}', '"a"}', "]"]) assert.equal(ways.setOut(text), text, text);
+});
+
+test("an action's arguments: JSON only as the reader read it, else the bytes with the reason, else why there are none", () => {
+    const sent = row({ size: 300 });
+    assert.deepEqual(ways.argumentsOf(sent, "0a00", { read: true, json: '{"to":"bob"}' }), { json: '{\n  "to": "bob"\n}', note: "as the service's schema reads them today" });
+    // Not read: the bytes as they are and the reader's reason; never a JSON.
+    for (const why of ["The service publishes no schema, so its arguments cannot be read.", 'The service\'s schema has no action "credit".', 'The arguments do not read as the schema\'s "credit": too short']) {
+        const shown = ways.argumentsOf(sent, "0a00", { read: false, why });
+        assert.deepEqual(shown, { hex: "0a00", why });
+    }
+    assert.deepEqual(ways.argumentsOf(sent, "0a00", undefined), { hex: "0a00", why: "The service's schema is being read." });
+    assert.deepEqual(ways.argumentsOf(sent, "", { read: true, json: "{}" }), { json: "{}", note: "as the service's schema reads them today" });
+    // A reading that does not say `read: true` is not one, whatever else it carries.
+    assert.equal(ways.argumentsOf(sent, "0a00", { json: '{"to":"bob"}' }).json, undefined);
+    // No bytes were handed: too large to have been kept (the supervisor's own limit), never kept, or not readable.
+    const kept = 16 * 1024;
+    assert.match(readFileSync(join(__dirname, "../../Supervisor/ui/src/host/signed-rows.ts"), "utf8"), /export const KEPT_BYTES = 16 \* 1024;/);
+    assert.equal(ways.KEPT_BYTES, kept);
+    assert.ok(readFileSync(join(__dirname, "../site/js/app.js"), "utf8").includes("A transaction above 16 KiB is written down without its bytes"));
+    assert.deepEqual(ways.argumentsOf(row({ size: kept + 1 }), undefined, { read: true, json: "{}" }), { why: "Not shown: too large to keep on this device." });
+    assert.deepEqual(ways.argumentsOf(row({ size: kept }), undefined, undefined), { why: "Not shown: the bytes were not kept on this device." });
+    assert.deepEqual(ways.argumentsOf(row({ size: 40, unread: "the bytes are not a signed transaction" }), undefined, undefined), { why: "Not shown: the bytes could not be read." });
+});
+
+const inBlock = (more) => row(Object.assign({ state: "in-block", answer: { at: NOW, status: 200, block: { number: 4812, id: "ab" } } }, more || {}));
+const BILL = { cpuNs: "1234567", netBytes: "312", diskAdded: "2048", diskRemoved: "0", cost: "4100" };
+
+test("the bill, one and one: the figures the supervisor filed, as whole numbers", () => {
+    assert.deepEqual(ways.billOf(inBlock({ billed: BILL })), { key: "billed", lines: [["CPU", "1.235 ms"], ["Disk", "+2,048 bytes"], ["Network", "312 bytes"], ["Fuel", "4,100"]] });
+    const lines = (more) => Object.fromEntries(ways.billOf(inBlock({ billed: Object.assign({}, BILL, more) })).lines);
+    assert.equal(lines({ cpuNs: "812" }).CPU, "812 ns");
+    assert.equal(lines({ cpuNs: "999" }).CPU, "999 ns");
+    assert.equal(lines({ cpuNs: "1000" }).CPU, "0.001 ms");
+    assert.equal(lines({ cpuNs: "1499" }).CPU, "0.001 ms");
+    assert.equal(lines({ cpuNs: "1500" }).CPU, "0.002 ms");
+    assert.equal(lines({ cpuNs: "2000000000" }).CPU, "2,000.000 ms");
+    assert.equal(lines({ diskAdded: "0", diskRemoved: "0" }).Disk, "none");
+    assert.equal(lines({ diskAdded: "1", diskRemoved: "512" }).Disk, "+1 byte, -512 bytes");
+    assert.equal(lines({ diskAdded: "0", diskRemoved: "1" }).Disk, "-1 byte");
+    assert.equal(lines({ netBytes: "1" }).Network, "1 byte");
+    // More was given back for freed bytes than was charged: said, not shown as a cost below nought.
+    assert.equal(lines({ cost: "-250" }).Fuel, "250 given back");
+    assert.equal(lines({ cost: "0" }).Fuel, "0");
+    // Above 2^53: every digit.
+    assert.equal(lines({ cost: "18446744073709551615" }).Fuel, "18,446,744,073,709,551,615");
+});
+
+test("the bill, more than one in the block: nothing is put on the row but that they were not told apart", () => {
+    assert.deepEqual(ways.billOf(inBlock({ billShared: { bills: 2, sent: 2 } })), { key: "shared", sentence: "Billed with 1 other of this account in this block: not told apart." });
+    assert.equal(ways.billOf(inBlock({ billShared: { bills: 3, sent: 1 } })).sentence, "Billed with 2 others of this account in this block: not told apart.");
+    assert.equal(ways.billOf(inBlock({ billShared: { bills: 1, sent: 4 } })).sentence, "Billed with 3 others of this account in this block: not told apart.");
+    // Figures beside it are not shown: the row says only that it was shared.
+    assert.equal(ways.billOf(inBlock({ billed: BILL, billShared: { bills: 2, sent: 1 } })).key, "shared");
+});
+
+test("the bill, none heard: said, never nought; and no block, no bill to speak of", () => {
+    assert.deepEqual(ways.billOf(inBlock()), { key: "none", sentence: "Not heard on this device." });
+    assert.deepEqual(ways.billOf(inBlock({ billShared: { bills: 1, sent: 1 } })), { key: "none", sentence: "Not heard on this device." });
+    // A figure that is missing or is not a whole number is not nought.
+    for (const bad of [{ cpuNs: undefined }, { cpuNs: "1.5" }, { diskAdded: "" }, { netBytes: "-1" }, { cost: "four" }, { diskRemoved: null }, { cpuNs: "-3" }])
+        assert.deepEqual(ways.billOf(inBlock({ billed: Object.assign({}, BILL, bad) })), { key: "none", sentence: "Not heard on this device." }, JSON.stringify(bad));
+    // A row the network named no block for has no bill line at all, filed figures or not.
+    assert.equal(ways.billOf(row({ state: "sent" })), null);
+    assert.equal(ways.billOf(row({ state: "accepted", answer: { at: NOW, status: 200 }, billed: BILL })), null);
+    // Refused in its block: the block is named, and it may have been billed.
+    assert.equal(ways.billOf(row({ state: "not-in", answer: { at: NOW, status: 200, outcome: "failed", block: { number: 9, id: "cd" } }, billed: BILL })).key, "billed");
+});
+
 test("every i links to a part of the write-up that is there, and the write-up's numbers are the supervisor's", () => {
     const page = readFileSync(join(__dirname, "../site/js/app.js"), "utf8");
     const parts = [...page.matchAll(/\["(how-[a-z]+)", "/g)].map((m) => m[1]);
