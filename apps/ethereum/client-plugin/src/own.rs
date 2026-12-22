@@ -1835,43 +1835,49 @@ pub async fn quote(from: String, token: u32, units: u64) -> Result<api::MoveIn> 
         requests.push(estimate(8, revoke));
         requests.push(estimate(9, approve));
     }
+    /// A call's gas as the node estimates it now, or the node's words for
+    /// why it would fail now.
+    type Estimate = std::result::Result<u64, String>;
+    /// What the node says of a coin: what the address holds of it and what
+    /// the vault may take (none: its contract did not say), and what
+    /// setting the allowance to nothing, and setting it, would use.
+    struct OfCoin {
+        held: Option<Word>,
+        allowed: Option<Word>,
+        revoke: Estimate,
+        approve: Estimate,
+    }
     struct Quoting {
         nonce: u64,
         balance: Word,
         tip: u64,
         base_fee: u64,
-        /// Of the coin: what the address holds, and what the vault may
-        /// take; none: its contract did not say.
-        held: Option<Word>,
-        allowed: Option<Word>,
-        /// Each call's gas as the node estimates it now, or its words for
-        /// why it would fail now: the deposit, the allowance set to
-        /// nothing, the allowance.
-        estimates: [Option<std::result::Result<u64, String>>; 3],
+        deposit: Estimate,
+        coin: Option<OfCoin>,
     }
     let found = wallet::ask(chain_id, &requests, |answers| {
         let number = |id: u64, method: &str| {
             evm::quantity_small(wallet::answer(answers, id, method)?)
                 .ok_or(format!("its answer to {method} is not a number"))
         };
+        // (A call the coin's contract refuses is the contract's matter,
+        // not the node's: it did not say.)
         let word = |id: u64| match answers.get(&id) {
             Some(Ok(value)) => Ok(evm::data(value)
                 .filter(|data| data.len() == 32)
                 .and_then(|data| evm::word(&data))),
             Some(Err(_)) => Ok(None),
-            None if of_coin => Err("it did not answer eth_call".to_string()),
-            None => Ok(None),
+            None => Err("it did not answer eth_call".to_string()),
         };
         // (What would fail is the transaction's matter, not the node's.)
-        let gas_said = |id: u64, asked: bool| match answers.get(&id) {
-            Some(Ok(value)) => {
-                Ok(Some(evm::quantity_small(value).ok_or_else(|| {
-                    "it gave no estimate of the gas".to_string()
-                })))
+        let gas_said = |id: u64| -> std::result::Result<Estimate, String> {
+            match answers.get(&id) {
+                Some(Ok(value)) => evm::quantity_small(value)
+                    .map(Ok)
+                    .ok_or_else(|| "its answer to eth_estimateGas is not a number".to_string()),
+                Some(Err(why)) => Ok(Err(why.clone())),
+                None => Err("it did not answer eth_estimateGas".to_string()),
             }
-            Some(Err(why)) => Ok(Some(Err(why.clone()))),
-            None if asked => Err("it did not answer eth_estimateGas".to_string()),
-            None => Ok(None),
         };
         let history = wallet::answer(answers, 4, "eth_feeHistory")?;
         let base_fee = history["baseFeePerGas"]
@@ -1885,13 +1891,16 @@ pub async fn quote(from: String, token: u32, units: u64) -> Result<api::MoveIn> 
                 .ok_or("its answer to eth_getBalance is not an amount")?,
             tip: number(3, "eth_maxPriorityFeePerGas")?,
             base_fee,
-            held: word(6)?,
-            allowed: word(7)?,
-            estimates: [
-                gas_said(5, true)?,
-                gas_said(8, of_coin)?,
-                gas_said(9, of_coin)?,
-            ],
+            deposit: gas_said(5)?,
+            coin: match of_coin {
+                true => Some(OfCoin {
+                    held: word(6)?,
+                    allowed: word(7)?,
+                    revoke: gas_said(8)?,
+                    approve: gas_said(9)?,
+                }),
+                false => None,
+            },
         })
     })
     .await;
@@ -1903,10 +1912,9 @@ pub async fn quote(from: String, token: u32, units: u64) -> Result<api::MoveIn> 
     // the allowance and the deposit; where an allowance of another amount
     // is unspent, that is set to nothing first (some coins, Tether among
     // them, refuse to change one that is not nothing).
-    let mut calls: Vec<(Call, Option<std::result::Result<u64, String>>)> = Vec::new();
-    let [of_deposit, of_revoke, of_approve] = said.estimates;
-    if let (Some(revoke), Some(approve)) = (revoke, approve) {
-        let held = said.held.ok_or_else(|| {
+    let mut calls: Vec<(Call, Estimate)> = Vec::new();
+    if let (Some(revoke), Some(approve), Some(of)) = (revoke, approve, said.coin) {
+        let held = of.held.ok_or_else(|| {
             Error::new("the coin's contract did not say what this address holds of it")
         })?;
         if wanted.amount > held {
@@ -1914,17 +1922,17 @@ pub async fn quote(from: String, token: u32, units: u64) -> Result<api::MoveIn> 
                 "that is more than this address holds of the coin",
             ));
         }
-        let allowed = said.allowed.ok_or_else(|| {
+        let allowed = of.allowed.ok_or_else(|| {
             Error::new("the coin's contract did not say what the vault may take of it")
         })?;
         if allowed != wanted.amount {
             if allowed != evm::ZERO {
-                calls.push((revoke, of_revoke));
+                calls.push((revoke, of.revoke));
             }
-            calls.push((approve, of_approve));
+            calls.push((approve, of.approve));
         }
     }
-    calls.push((deposit, of_deposit));
+    calls.push((deposit, said.deposit));
     let beyond = || Error::new("the node's figures for the fee are beyond counting");
     let max_fee = said
         .base_fee
@@ -1941,13 +1949,14 @@ pub async fn quote(from: String, token: u32, units: u64) -> Result<api::MoveIn> 
         let gas = match n {
             0 => {
                 let estimate = estimate
-                    .unwrap_or_else(|| Err("it gave no estimate of the gas".to_string()))
                     .map_err(|why| Error::new(format!("the node says it would fail: {why}")))?;
                 estimate.checked_add(estimate / 5).ok_or_else(beyond)?
             }
             _ => call.bound,
         };
         let most = evm::word_of(gas as u128 * max_fee as u128);
+        // (At most three products of two 64-bit numbers: their sum does
+        // not pass a word, and no answer of a node makes this `None`.)
         fee_most = evm::add(&fee_most, &most).ok_or_else(beyond)?;
         let nonce = said.nonce.checked_add(n as u64).ok_or_else(beyond)?;
         listed.push(api::MoveInTx {

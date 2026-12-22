@@ -86,6 +86,9 @@ pub struct Vault {
     /// It signs with this wallet's key whatever is asked (a wallet whose
     /// phrase is not the one its addresses were taken from).
     pub signs_as: Option<String>,
+    /// A vault that does not answer as its interface says: the signatures
+    /// it made, changed on their way.
+    pub garbles: Option<fn(Vec<Vec<u8>>) -> Vec<Vec<u8>>>,
 }
 
 impl Vault {
@@ -438,6 +441,7 @@ impl Played {
                 seeds: [("ethereum".to_string(), bip39_seed(PHRASE))].into(),
                 locks: false,
                 signs_as: None,
+                garbles: None,
             },
             outside: BTreeMap::new(),
             allowed: BTreeSet::new(),
@@ -723,6 +727,10 @@ impl Played {
                                     .sign(&item.key.seed, &item.key.path, &item.digest)
                             })
                             .collect();
+                        let signatures = match self.vault.garbles {
+                            Some(garble) => garble(signatures),
+                            None => signatures,
+                        };
                         (OK, psio::to_pssz(&signatures))
                     }
                     other => panic!("the played vault was asked {other}"),

@@ -381,6 +381,9 @@ struct Model {
     /// How many of its headers the relay's plugin lists (the newest it
     /// took); None: all.
     listed: Option<usize>,
+    /// The bridge's fee and the part of it that is the publisher's, in
+    /// hundredths of a percent, as its query service says them.
+    terms: (u32, u32),
 }
 
 fn refusal(why: &str) -> String {
@@ -418,6 +421,7 @@ impl Model {
             proving_reads: 0,
             garbled: "",
             listed: None,
+            terms: (10, 5000),
         }
     }
 
@@ -649,8 +653,10 @@ impl Model {
             })
             .collect();
         format!(
-            r#""bridge":{{"chainId":1337,"vault":"{vault}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":3,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{coins}],"batches":[]"#,
+            r#""bridge":{{"chainId":1337,"vault":"{vault}","paused":false,"feeBps":{fee},"publisherBps":{publisher},"withdrawalFee":1000,"batchSize":3,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{coins}],"batches":[]"#,
             vault = self.vault,
+            fee = self.terms.0,
+            publisher = self.terms.1,
             a = "11".repeat(20),
             b = "22".repeat(20),
             c = "33".repeat(20),
@@ -4082,6 +4088,667 @@ fn a_review_refuses_what_cannot_be_sent_and_lists_only_what_is_needed() {
     let unsigned = send(&mut rig.host, &from, COIN_TOKEN, 100_000_000).unwrap_err();
     assert!(unsigned.contains("no vault"), "{unsigned}");
     assert_eq!(sent_raw(&rig.host.asked()), 0);
+}
+
+/// Her Ethereum node's answers to requests of `method`, changed on their
+/// way: `change` is handed each such request and the answer to it, with
+/// how many such requests came before it; an answer it makes `null` is
+/// left out of the batch's answer.
+fn answers_changed(
+    method: &'static str,
+    mut change: impl FnMut(usize, &Value, &mut Value) + 'static,
+) -> Box<dyn FnMut(&Asked, Vec<u8>) -> Vec<u8>> {
+    let mut seen = 0;
+    Box::new(move |asked: &Asked, body: Vec<u8>| -> Vec<u8> {
+        let (Ok(Value::Array(requests)), Ok(Value::Array(mut answers))) = (
+            serde_json::from_slice::<Value>(&asked.body),
+            serde_json::from_slice::<Value>(&body),
+        ) else {
+            return body;
+        };
+        for request in requests.iter().filter(|r| r["method"] == json!(method)) {
+            if let Some(answer) = answers.iter_mut().find(|a| a["id"] == request["id"]) {
+                change(seen, request, answer);
+            }
+            seen += 1;
+        }
+        answers.retain(|answer| !answer.is_null());
+        serde_json::to_vec(&answers).unwrap()
+    })
+}
+
+/// A node's refusal of one request, as JSON-RPC says one.
+fn refused_with(answer: &mut Value, why: &str) {
+    *answer = json!({
+        "jsonrpc": "2.0",
+        "id": answer["id"],
+        "error": { "code": -32000, "message": why },
+    });
+}
+
+/// Whether a request is a call of the coin's `allowance` (the other call
+/// a review makes of a coin is `balanceOf`).
+fn asks_the_allowance(request: &Value) -> bool {
+    request["params"][0]["data"]
+        .as_str()
+        .is_some_and(|data| data.starts_with(&evm::data_text(&own::ALLOWANCE_SELECTOR)))
+}
+
+/// WHAT HER NODE OR THE BRIDGE DOES NOT SAY PLAINLY IS NO REVIEW, and each
+/// is said in its own words, with nothing signed and nothing sent:
+///
+/// - the coin's contract does not say what her address holds of it (an
+///   answer that is no number, or its refusal), or what the vault may
+///   take of it;
+/// - figures for the fee that cannot be counted: a base fee whose double
+///   is beyond 64 bits, a tip that takes it beyond, an estimate of the gas
+///   that a fifth more takes beyond, and (for a coin, which takes two
+///   transactions) a count of her transactions with no number after it;
+/// - an answer her node did not give, or gave as something that is no
+///   number: said OF THE NODE, by its name;
+/// - a fee of the bridge's that is no fee it can have (more than 1%, a
+///   publisher's part of more than all of it, a number that is none of
+///   16 bits).
+///
+/// The faults this catches: a review made of a figure that wrapped round
+/// (a fee of nearly nothing shown for one that is beyond counting); a
+/// coin's deposit reviewed with no allowance where the contract said
+/// nothing of one; a node's unusable answer said as "it would fail"; a
+/// fee shown that the bridge would not take.
+#[test]
+fn what_her_node_or_the_bridge_does_not_say_plainly_is_no_review() {
+    let mut rig = Rig::start(&[1]);
+    rig.host.open_wallet("", 1).unwrap();
+    let me = rig.host.vault.address("ethereum", &path(0));
+    let from = format!("0x{me}");
+    let coin = rig.node.test_coin.clone();
+    rig.node.give(&["give-eth", &from, "1000000000000000000"]);
+    rig.node.give(&[
+        "give-coins",
+        &format!("0x{coin}"),
+        &from,
+        "5000000000000000000",
+    ]);
+    rig.asked();
+    let before = rig.node.head();
+    let result = |value: Value| {
+        move |_: usize, _: &Value, answer: &mut Value| answer["result"] = value.clone()
+    };
+    let none = |_: usize, _: &Value, answer: &mut Value| *answer = Value::Null;
+    let not_answering = |why: &str| format!("{NODE} is not answering: {why}.");
+    let beyond = "the node's figures for the fee are beyond counting".to_string();
+    let holds = "the coin's contract did not say what this address holds of it".to_string();
+    let most = json!("0xffffffffffffffff");
+    type Lie = Box<dyn FnMut(&Asked, Vec<u8>) -> Vec<u8>>;
+    let cases: Vec<(&str, u32, Lie, String)> = vec![
+        (
+            "what she holds of the coin is no number",
+            COIN_TOKEN,
+            answers_changed("eth_call", |_, request, answer| {
+                if !asks_the_allowance(request) {
+                    answer["result"] = json!("0x");
+                }
+            }),
+            holds.clone(),
+        ),
+        (
+            "the contract refuses to say what she holds",
+            COIN_TOKEN,
+            answers_changed("eth_call", |_, request, answer| {
+                if !asks_the_allowance(request) {
+                    refused_with(answer, "execution reverted");
+                }
+            }),
+            holds,
+        ),
+        (
+            "what the vault may take is no number",
+            COIN_TOKEN,
+            answers_changed("eth_call", |_, request, answer| {
+                if asks_the_allowance(request) {
+                    answer["result"] = json!("0x01");
+                }
+            }),
+            "the coin's contract did not say what the vault may take of it".to_string(),
+        ),
+        (
+            "no answer to a call of the coin",
+            COIN_TOKEN,
+            answers_changed("eth_call", |_, request, answer| {
+                if asks_the_allowance(request) {
+                    *answer = Value::Null;
+                }
+            }),
+            not_answering("it did not answer eth_call"),
+        ),
+        (
+            "a base fee whose double is beyond counting",
+            ETH_TOKEN,
+            answers_changed(
+                "eth_feeHistory",
+                result(json!({ "baseFeePerGas": ["0x1", "0x8000000000000000"] })),
+            ),
+            beyond.clone(),
+        ),
+        (
+            "a tip that takes the fee beyond counting",
+            ETH_TOKEN,
+            answers_changed("eth_maxPriorityFeePerGas", result(most.clone())),
+            beyond.clone(),
+        ),
+        (
+            "an estimate that a fifth more takes beyond counting",
+            ETH_TOKEN,
+            answers_changed("eth_estimateGas", result(most.clone())),
+            beyond.clone(),
+        ),
+        (
+            "no number after her count of transactions, and two to send",
+            COIN_TOKEN,
+            answers_changed("eth_getTransactionCount", result(most.clone())),
+            beyond,
+        ),
+        (
+            "an estimate that is no number",
+            ETH_TOKEN,
+            answers_changed("eth_estimateGas", result(json!("soon"))),
+            not_answering("its answer to eth_estimateGas is not a number"),
+        ),
+        (
+            "no estimate",
+            ETH_TOKEN,
+            answers_changed("eth_estimateGas", none),
+            not_answering("it did not answer eth_estimateGas"),
+        ),
+        (
+            "a fee history with no base fee",
+            ETH_TOKEN,
+            answers_changed("eth_feeHistory", result(json!({ "baseFeePerGas": [] }))),
+            not_answering("its answer to eth_feeHistory names no base fee"),
+        ),
+        (
+            "what she holds of ETH is no amount",
+            ETH_TOKEN,
+            answers_changed("eth_getBalance", result(json!("much"))),
+            not_answering("its answer to eth_getBalance is not an amount"),
+        ),
+        (
+            "a tip of more than 64 bits",
+            ETH_TOKEN,
+            answers_changed(
+                "eth_maxPriorityFeePerGas",
+                result(json!("0x10000000000000000")),
+            ),
+            not_answering("its answer to eth_maxPriorityFeePerGas is not a number"),
+        ),
+        (
+            "a count of her transactions that is no number",
+            ETH_TOKEN,
+            answers_changed("eth_getTransactionCount", result(json!(7))),
+            not_answering("its answer to eth_getTransactionCount is not a number"),
+        ),
+    ];
+    for (what, token, lie, words) in cases {
+        rig.host.tamper = Some(lie);
+        let units = 1_000_000;
+        let why = review(&mut rig.host, &from, token, units).unwrap_err();
+        assert_eq!(why, words, "{what}");
+        // (What was no review is none to send.)
+        rig.host.tamper = None;
+        let unsent = send(&mut rig.host, &from, token, units).unwrap_err();
+        assert!(unsent.contains("review it first"), "{what}: {unsent}");
+        let asked = rig.asked();
+        assert!(
+            asked.iter().all(|one| one.what == "outside"),
+            "{what}: {asked:?}"
+        );
+        assert_eq!(sent_raw(&asked), 0, "{what}");
+    }
+    // (The last number a count of her transactions can be, with ONE to
+    // send, is a review: it is the number after it that there is none of.)
+    rig.host.tamper = Some(answers_changed("eth_getTransactionCount", result(most)));
+    let quoted = review(&mut rig.host, &from, ETH_TOKEN, 1_000_000).unwrap();
+    assert_eq!(quoted.txs[0].nonce, u64::MAX);
+    rig.host.tamper = None;
+    assert_eq!(rig.node.head(), before);
+
+    // THE BRIDGE'S FEE, as its query service says it.
+    for terms in [(101, 5000), (10, 10_001), (65_546, 5000), (10, 70_536)] {
+        let mut rig = Rig::start(&[1]);
+        rig.model.borrow_mut().terms = terms;
+        rig.host.open_wallet("", 1).unwrap();
+        rig.node.give(&["give-eth", &from, "1000000000000000000"]);
+        let why = review(&mut rig.host, &from, ETH_TOKEN, 1_000_000).unwrap_err();
+        assert_eq!(why, "the bridge's fee cannot be read", "{terms:?}");
+    }
+}
+
+/// A PRESS SIGNS AND SENDS NOTHING WHERE THE VAULT, THE WALLET OR THE LIST
+/// IS NOT AS IT WAS REVIEWED. Each is a review and a press, and after each
+/// her node has been sent nothing and her list is as it was:
+///
+/// - the vault answers with a signature too few, or one too many, or one
+///   that is not 64 bytes;
+/// - it signs with another key than her address's (a wallet whose phrase
+///   changed under its name);
+/// - it is locked when the signature is asked: its own refusal, and the
+///   wallet then says the vault is locked;
+/// - another wallet is shown when she presses than the one the review was
+///   made for: there is no review to send, and the vault is not asked;
+/// - twenty deposits are on their way already: said BEFORE the vault is
+///   asked; with one taken off the list, a review and a press send.
+///
+/// The faults this catches: a transaction sent with a signature that is
+/// not hers (the node would refuse it, or worse, take it from another
+/// address); a transaction signed with the key of the wallet now shown
+/// for an address of another; a deposit sent that the list has no room
+/// to follow.
+#[test]
+fn a_press_signs_and_sends_nothing_where_the_vault_or_the_list_is_not_as_reviewed() {
+    let mut rig = Rig::start(&[1]);
+    rig.host
+        .vault
+        .seeds
+        .insert("imported/1".to_string(), bip39_seed(OTHER_PHRASE));
+    rig.host.open_wallet("", 1).unwrap();
+    let me = rig.host.vault.address("ethereum", &path(0));
+    let from = format!("0x{me}");
+    rig.node.give(&["give-eth", &from, "5000000000000000000"]);
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    let mut wallet = Shown::open(&mut rig.host, 2, "{ wallet { vault vaultSaid } }");
+    let before = rig.node.head();
+    // A review, then what the press says; and how often the vault was
+    // asked to sign in it.
+    let pressed = |rig: &mut Rig| -> (String, usize) {
+        review(&mut rig.host, &from, ETH_TOKEN, 2_000_000).unwrap();
+        rig.asked();
+        let why = send(&mut rig.host, &from, ETH_TOKEN, 2_000_000).unwrap_err();
+        let asked = rig.asked();
+        assert_eq!(sent_raw(&asked), 0, "{why}");
+        assert_eq!(rig.node.head(), before, "{why}");
+        let signs = asked.iter().filter(|one| one.what == "vault_sign").count();
+        (why, signs)
+    };
+    let not_each = "the vault's answer is not a signature for each transaction: nothing was sent";
+    rig.host.vault.garbles = Some(|mut signatures| {
+        signatures.pop();
+        signatures
+    });
+    assert_eq!(pressed(&mut rig), (not_each.to_string(), 1));
+    rig.host.vault.garbles = Some(|mut signatures| {
+        signatures.push(signatures[0].clone());
+        signatures
+    });
+    assert_eq!(pressed(&mut rig), (not_each.to_string(), 1));
+    rig.host.vault.garbles = Some(|mut signatures| {
+        signatures[0].pop();
+        signatures
+    });
+    assert_eq!(
+        pressed(&mut rig),
+        (
+            "the vault's answer is not a signature: nothing was sent".to_string(),
+            1
+        )
+    );
+    rig.host.vault.garbles = None;
+    rig.host.vault.signs_as = Some("imported/1".to_string());
+    assert_eq!(
+        pressed(&mut rig),
+        (
+            "the vault's signature was not used (the signature is not this address's): nothing was sent"
+                .to_string(),
+            1
+        )
+    );
+    rig.host.vault.signs_as = None;
+    // Locked when the signature is asked.
+    rig.host.vault.locks = true;
+    let (why, signs) = pressed(&mut rig);
+    assert!(why.starts_with("vault-locked"), "{why}");
+    assert_eq!(signs, 1);
+    let said = wallet.now(&mut rig.host);
+    assert_eq!(
+        said["data"]["wallet"],
+        json!({
+            "vault": ethereum_client_plugin::api::vault::LOCKED,
+            "vaultSaid": "Your vault is locked.",
+        }),
+        "{said}"
+    );
+    rig.host.vault.locks = false;
+    rig.host.open_wallet("", 0).unwrap();
+    // Another wallet is shown at the press than at the review.
+    review(&mut rig.host, &from, ETH_TOKEN, 2_000_000).unwrap();
+    rig.host.open_wallet("imported/1", 1).unwrap();
+    rig.asked();
+    let why = send(&mut rig.host, &from, ETH_TOKEN, 2_000_000).unwrap_err();
+    assert_eq!(
+        why,
+        "review it first: what is sent is the review you were shown, once"
+    );
+    assert!(rig.asked().is_empty(), "nobody is asked");
+    // (Her own wallet shown again: the review is gone all the same.)
+    rig.host.open_wallet("ethereum", 0).unwrap();
+    rig.asked();
+    let why = send(&mut rig.host, &from, ETH_TOKEN, 2_000_000).unwrap_err();
+    assert!(why.contains("review it first"), "{why}");
+    assert!(rig.asked().is_empty(), "nobody is asked");
+    assert_eq!(moves(&mut shown, &mut rig.host)["deposits"], json!([]));
+
+    // TWENTY ARE ON THEIR WAY ALREADY.
+    let unknown = |n: u64| format!("{:064x}", 0xb000 + n);
+    for n in 0..20 {
+        rig.add(&unknown(n)).unwrap();
+    }
+    assert_eq!(
+        pressed(&mut rig),
+        (
+            "20 deposits are on their way already: bring one over, or take one off the list"
+                .to_string(),
+            0
+        )
+    );
+    rig.forget(&unknown(0)).unwrap();
+    review(&mut rig.host, &from, ETH_TOKEN, 2_000_000).unwrap();
+    let hash = send(&mut rig.host, &from, ETH_TOKEN, 2_000_000).unwrap();
+    assert_eq!(rig.node.head(), before + 1);
+    let all = moves(&mut shown, &mut rig.host);
+    assert_eq!(all["deposits"].as_array().unwrap().len(), 20);
+    assert_eq!(all["deposits"][0]["hash"], json!(hash), "{all}");
+}
+
+/// A SEND HER NODE DOES NOT TAKE WHOLE SAYS HOW FAR IT CAME, AND WHAT MAY
+/// BE OUT IS KEPT. The transactions of a review are sent in order, each
+/// after the node took the one before:
+///
+/// - THE NODE REFUSES ONE (the first, her count of transactions having
+///   moved on since the review; then the second): said in the node's
+///   words with which of how many it was, what it was, and what went out
+///   before it; nothing after it is sent, and no deposit is listed (the
+///   deposit itself never went out).
+/// - IT IS NOT ALLOWED ANY MORE (at the first; after the first): nothing
+///   more is sent, said with what went out before; the list of nodes says
+///   it is not allowed.
+/// - NO ANSWER TO ONE THAT IS NOT THE DEPOSIT (an answer with nothing in
+///   it; an HTTP failure): it may or may not have been taken, nothing
+///   after it is sent, and no deposit is listed.
+/// - NO ANSWER TO THE DEPOSIT ITSELF (the node silent; an answer with
+///   nothing in it; an answer longer than the client takes): it may be
+///   out, so IT IS KEPT AMONG HER DEPOSITS and said so; a read then says
+///   whether it is in a block. (The one the node did take, whose answer
+///   was too long, is found in its block; the ones it never had are not
+///   in a block yet.)
+///
+/// The faults this catches: a later transaction sent after one the node
+/// did not take (an allowance left behind for a deposit that never
+/// follows, or a deposit sent with no allowance); a deposit that went out
+/// and is on no list, so that she can never bring it over; a row listed
+/// for a deposit that was never sent.
+#[test]
+fn a_send_her_node_does_not_take_whole_says_how_far_it_came_and_keeps_what_may_be_out() {
+    let mut rig = Rig::start(&[1]);
+    rig.host.open_wallet("", 1).unwrap();
+    let me = rig.host.vault.address("ethereum", &path(0));
+    let from = format!("0x{me}");
+    let tether = rig.node.tether_like.clone();
+    rig.node.give(&["give-eth", &from, "5000000000000000000"]);
+    rig.node
+        .give(&["give-coins", &format!("0x{tether}"), &from, "900000000"]);
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    let mut nodes = Shown::open(
+        &mut rig.host,
+        2,
+        "{ servers { servers { address allowed answering } } }",
+    );
+    let node_now = |nodes: &mut Shown, host: &mut Played| -> (Value, Value) {
+        let said = nodes.now(host);
+        let node = said["data"]["servers"]["servers"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no list of nodes: {said}"))
+            .iter()
+            .find(|node| node["address"] == json!(NODE))
+            .unwrap_or_else(|| panic!("{NODE} is not listed: {said}"))
+            .clone();
+        (node["allowed"].clone(), node["answering"].clone())
+    };
+    let listed = |shown: &mut Shown, host: &mut Played| -> usize {
+        moves(shown, host)["deposits"].as_array().unwrap().len()
+    };
+    // A review of so much of the coin: its transactions' numbers, and
+    // what each is.
+    let reviewed = |rig: &mut Rig, units: u64, nonces: &[u64]| -> Vec<String> {
+        let quoted = review(&mut rig.host, &from, TETHER_TOKEN, units).unwrap();
+        assert_eq!(
+            quoted.txs.iter().map(|tx| tx.nonce).collect::<Vec<_>>(),
+            nonces,
+            "{quoted:?}"
+        );
+        rig.asked();
+        quoted.txs.into_iter().map(|tx| tx.text).collect()
+    };
+    // A press whose first transaction the node takes, and whose second
+    // finds `then` in the node's place (or the node not allowed).
+    let pressed_with_the_second_at = |rig: &mut Rig, units: u64, then: Option<Outside>| -> String {
+        let head = rig.node.head();
+        rig.host.hold = true;
+        let press = rig.host.begin(
+            "movein_send",
+            psio::to_pssz(&(from.clone(), TETHER_TOKEN, units)),
+        );
+        assert_eq!(rig.host.waiting(), 1, "the first waits");
+        rig.host.step();
+        assert_eq!(rig.host.waiting(), 1, "the second waits");
+        assert_eq!(rig.node.head(), head + 1, "the node took the first");
+        match then {
+            Some(other) => {
+                rig.host.outside.insert(NODE.to_string(), other);
+            }
+            None => {
+                rig.host.allowed.remove(NODE);
+            }
+        }
+        rig.host.release();
+        let why = rig.host.end(press).expect("answered").unwrap_err();
+        rig.host
+            .outside
+            .insert(NODE.to_string(), Outside::Devnode(rig.node.port));
+        rig.host.allowed.insert(NODE.to_string());
+        assert_eq!(sent_raw(&rig.asked()), 2, "{why}");
+        assert_eq!(rig.node.head(), head + 1, "{why}");
+        why
+    };
+
+    // An allowance of 7 is left behind, unspent: a review is of three.
+    approve(&mut rig, &tether, 7, 0);
+    // THE NODE REFUSES THE FIRST: her count of transactions moved on
+    // after the review (the test itself sends one from her address, which
+    // sets the allowance to nothing).
+    let texts = reviewed(&mut rig, 100_000_000, &[1, 2, 3]);
+    approve(&mut rig, &tether, 0, 1);
+    let head = rig.node.head();
+    let why = send(&mut rig.host, &from, TETHER_TOKEN, 100_000_000).unwrap_err();
+    let (begins, ends) = (
+        format!("the node refused transaction 1 of 3 ({}): ", texts[0]),
+        ". Nothing was sent.",
+    );
+    assert!(
+        why.starts_with(&begins) && why.ends_with(ends) && why.len() > begins.len() + ends.len(),
+        "{why}"
+    );
+    assert_eq!(sent_raw(&rig.asked()), 1);
+    assert_eq!(rig.node.head(), head);
+    assert_eq!(listed(&mut shown, &mut rig.host), 0);
+    assert_eq!(
+        node_now(&mut nodes, &mut rig.host),
+        (json!(true), json!(true)),
+        "a node that refuses a transaction answers"
+    );
+
+    // IT REFUSES THE SECOND, the deposit (no allowance is left: the
+    // allowance, then the deposit).
+    let texts = reviewed(&mut rig, 100_000_000, &[2, 3]);
+    let refusal =
+        br#"[{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"nonce too low"}}]"#;
+    let why = pressed_with_the_second_at(
+        &mut rig,
+        100_000_000,
+        Some(Outside::Status(200, refusal.to_vec())),
+    );
+    assert_eq!(
+        why,
+        format!(
+            "the node refused transaction 2 of 2 ({}): nonce too low. The 1 before it of 2 were sent, and the deposit itself was not.",
+            texts[1]
+        )
+    );
+    assert_eq!(listed(&mut shown, &mut rig.host), 0);
+    assert_eq!(allowance(&rig, &tether), evm::word_of(100_000_000));
+
+    // NO ANSWER TO THE SECOND OF THREE (the allowance of 100 is of
+    // another amount: set to nothing, set, and the deposit).
+    reviewed(&mut rig, 200_000_000, &[3, 4, 5]);
+    let why = pressed_with_the_second_at(
+        &mut rig,
+        200_000_000,
+        Some(Outside::Status(200, b"[]".to_vec())),
+    );
+    assert_eq!(
+        why,
+        format!("{NODE} gave no answer to transaction 2 of 3: it may or may not have taken it, and nothing after it was sent.")
+    );
+    assert_eq!(listed(&mut shown, &mut rig.host), 0);
+    assert_eq!(allowance(&rig, &tether), evm::ZERO);
+
+    // NOT ALLOWED ANY MORE, after the first of two.
+    reviewed(&mut rig, 200_000_000, &[4, 5]);
+    let why = pressed_with_the_second_at(&mut rig, 200_000_000, None);
+    assert!(
+        why.starts_with("not-allowed")
+            && why.ends_with(&format!(
+                "you have not allowed this app to reach {NODE}. The 1 before it of 2 were sent, and the deposit itself was not."
+            )),
+        "{why}"
+    );
+    assert_eq!(listed(&mut shown, &mut rig.host), 0);
+    assert_eq!(
+        node_now(&mut nodes, &mut rig.host).0,
+        json!(false),
+        "the list of nodes says it is not allowed"
+    );
+    assert_eq!(allowance(&rig, &tether), evm::word_of(200_000_000));
+
+    // AN HTTP FAILURE AT THE FIRST OF THREE (the allowance of 200 is of
+    // another amount than 50).
+    reviewed(&mut rig, 50_000_000, &[5, 6, 7]);
+    let head = rig.node.head();
+    rig.host
+        .outside
+        .insert(NODE.to_string(), Outside::Status(500, b"down".to_vec()));
+    let why = send(&mut rig.host, &from, TETHER_TOKEN, 50_000_000).unwrap_err();
+    rig.host
+        .outside
+        .insert(NODE.to_string(), Outside::Devnode(rig.node.port));
+    assert_eq!(
+        why,
+        format!("{NODE} gave no answer to transaction 1 of 3 (it answered HTTP 500): it may or may not have taken it, and nothing after it was sent.")
+    );
+    assert_eq!(sent_raw(&rig.asked()), 1);
+    assert_eq!(rig.node.head(), head);
+    assert_eq!(listed(&mut shown, &mut rig.host), 0);
+    assert_eq!(
+        node_now(&mut nodes, &mut rig.host).1,
+        json!(false),
+        "the list of nodes says it is not answering"
+    );
+
+    // ETH, WHOSE ONE TRANSACTION IS THE DEPOSIT. Not allowed: nothing
+    // went out, and nothing is listed.
+    let eth = |rig: &mut Rig| {
+        let quoted = review(&mut rig.host, &from, ETH_TOKEN, 2_000_000).unwrap();
+        assert_eq!(quoted.txs.len(), 1);
+        rig.asked();
+    };
+    let kept = "It is kept among your deposits: a read will say if it is in a block.";
+    eth(&mut rig);
+    rig.host.allowed.remove(NODE);
+    let why = send(&mut rig.host, &from, ETH_TOKEN, 2_000_000).unwrap_err();
+    rig.host.allowed.insert(NODE.to_string());
+    assert!(
+        why.starts_with("not-allowed")
+            && why.ends_with(&format!(
+                "you have not allowed this app to reach {NODE}. Nothing was sent."
+            )),
+        "{why}"
+    );
+    assert_eq!(listed(&mut shown, &mut rig.host), 0);
+    // The node silent: the deposit may be out, and is kept.
+    eth(&mut rig);
+    rig.host.outside.insert(NODE.to_string(), Outside::Silent);
+    let why = send(&mut rig.host, &from, ETH_TOKEN, 2_000_000).unwrap_err();
+    rig.host
+        .outside
+        .insert(NODE.to_string(), Outside::Devnode(rig.node.port));
+    assert_eq!(
+        why,
+        format!("{NODE} gave no answer to the deposit (it did not answer (the host did not answer in time)). It may or may not have taken it. {kept}")
+    );
+    assert_eq!(rig.node.head(), head);
+    let all = moves(&mut shown, &mut rig.host);
+    assert_eq!(all["deposits"].as_array().unwrap().len(), 1, "{all}");
+    let silent = all["deposits"][0].clone();
+    assert_eq!(
+        (state(&silent), &silent["started"], n(&silent["units"])),
+        (move_state::SENT, &json!(true), 2_000_000),
+        "{silent}"
+    );
+    assert_eq!(
+        said(&silent),
+        "Sent to Ethereum. Come back in a minute: it is in a block then."
+    );
+    let silent = silent["hash"].as_str().unwrap().to_string();
+    // (The node never had it: a read says it is in no block yet.)
+    rig.read().unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &silent);
+    assert_eq!(state(&row_now), move_state::SENT, "{row_now}");
+    assert_eq!(
+        said(&row_now),
+        format!("Not in a block yet, as {NODE} says. Come back in a minute.")
+    );
+    rig.forget(&silent).unwrap();
+    // An answer longer than the client takes: the node TOOK the deposit.
+    eth(&mut rig);
+    let cap = rig.host.cap;
+    rig.host.cap = 16;
+    let why = send(&mut rig.host, &from, ETH_TOKEN, 2_000_000).unwrap_err();
+    rig.host.cap = cap;
+    assert_eq!(
+        why,
+        format!("{NODE} gave no answer to the deposit (its answer was too long). It may or may not have taken it. {kept}")
+    );
+    assert_eq!(rig.node.head(), head + 1, "the node took it");
+    let all = moves(&mut shown, &mut rig.host);
+    assert_eq!(all["deposits"].as_array().unwrap().len(), 1, "{all}");
+    let taken = all["deposits"][0]["hash"].as_str().unwrap().to_string();
+    rig.read().unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &taken);
+    assert_eq!(state(&row_now), move_state::IN_BLOCK, "{row_now}");
+    assert_eq!(n(&row_now["block"]), head + 1);
+    // An answer with nothing in it: kept too.
+    eth(&mut rig);
+    rig.host
+        .outside
+        .insert(NODE.to_string(), Outside::Status(200, b"[]".to_vec()));
+    let why = send(&mut rig.host, &from, ETH_TOKEN, 2_000_000).unwrap_err();
+    rig.host
+        .outside
+        .insert(NODE.to_string(), Outside::Devnode(rig.node.port));
+    assert_eq!(
+        why,
+        format!("{NODE} gave no answer to the deposit. It may or may not have taken it. {kept}")
+    );
+    assert_eq!(listed(&mut shown, &mut rig.host), 2);
+    assert_eq!(rig.node.head(), head + 1);
 }
 
 // ---------------------------------------------------------------------------
