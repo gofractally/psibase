@@ -1677,8 +1677,10 @@ const beaconShown = async () => {
 };
 /**
  * The beacon routes, as a light client asks them. ONE READ THAT PROVES FINALITY ASKS BOTH, ONCE EACH: the newest
- * finality update, and the update of the period before the one it was signed in (`updates?start_period=..`), which
- * names the committee that signed it: its keys are part of the proof, and are held to the root the relay keeps.
+ * finality update, and the updates of the period before the one it was signed in and of that period itself
+ * (`updates?start_period=..`). The first names the committee that signed: its keys are part of the proof, and are
+ * held to the root the relay keeps. The second names the NEXT committee, and is what is published where the relay
+ * has not been shown it.
  */
 const FINALITY = "/eth/v1/beacon/light_client/finality_update";
 const UPDATES = "/eth/v1/beacon/light_client/updates?";

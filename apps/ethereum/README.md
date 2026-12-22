@@ -754,26 +754,36 @@ and that a relayer can bring it over. Of 80 blocks asked on 21 December
 318,833 bytes; six of Ethereum's 40 had ALL their receipts together over
 1 MiB (up to 1,738,367 bytes), which is why they are asked in parts.
 
-**A relay nobody showed the next committee stops at the period's end.**
-The relay learns the next period's committee only from an update that
-names it AND whose finalized block is not before the one the relay holds
-(`ethrelay`'s `update`: "Ethereum finalized slot regression/skip"). A
+**Who shows the relay the next committee.** The relay learns the next
+period's committee only from an update that names it AND whose finalized
+block is not before the one the relay holds (`ethrelay`'s `update`:
+"Ethereum finalized slot regression/skip"); without it, at its period's
+end it takes no update at all, and its operator has to set it up anew. A
 beacon node's newest finality update names no next committee; the update
 that does is the period's "best" one (`updates?start_period=`), which
 stands early in its period: asked on 21 December 2026, Ethereum's was at
 slot 65 of 8192 of the period before and at slot 1452 of the current one
 (the newest finality was then at slot 6848), and Sepolia's at slot 64 of
-both. A proof made here carries the newest finality, and a period's
-update only for a period the relay is behind. So on a network where
-nobody else publishes each period's update early in it, the relay is
-moved past that update, is never shown the next committee, and at the
-period's end takes no update at all: the row then says the beacon node's
-update "is not one the relay takes", and the relay's operator has to set
-it up anew. NOT DONE HERE, and it would cost the first person of each
-period one more transaction: publishing the period's own update before
-the newest finality whenever the relay has not been shown the next
-committee. NOT RUN: any of this against a real network's relay; it is
-read from the relay's rules and those answers.
+both. So a proof made here carries THE NEWEST PERIOD'S OWN UPDATE before
+the newest finality (in the newest's place where its finality is the
+newest already) whenever the newest finality alone would leave the relay
+without the next committee: above all when the proof is what brings the
+relay into a new period, which that update does itself, naming the
+committee after. It costs the first person of each period one more
+transaction. The update is left out, and the newest finality is brought
+all the same, where the beacon node has none of that period yet, where
+it does not hold, or where the relay would not take it.
+
+WHAT IS LEFT: a relay that somebody brought into its period by a newest
+finality alone (a relayer run without a period, or an app from before
+this) and that has since been moved past the period's update. Nothing a
+person's proof carries can show it the next committee then, and it stops
+at the period's end. Closing that needs a change of the relay's own rule
+(to take the next committee from an update whose finality is older than
+its own, without moving back), which is not made here. NOT RUN: any of
+this against a real network's relay; it is read from the relay's rules
+and those answers, and held by tests on the test beacon chain
+(`client-plugin/tests/own.rs`).
 
 ## What it depends on
 

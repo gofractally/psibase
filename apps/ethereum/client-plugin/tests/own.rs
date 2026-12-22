@@ -57,6 +57,8 @@ const OWN_BEACON: &str = "https://beacon.example";
 const BEACON: &str = "beacon.example";
 const FINALITY: &str = "/eth/v1/beacon/light_client/finality_update";
 const UPDATES: &str = "/eth/v1/beacon/light_client/updates";
+/// What both of a beacon node's routes begin with.
+const ROUTES: &str = "/eth/v1/beacon/light_client/";
 const ZEROS: &str = "0000000000000000000000000000000000000000";
 /// The bridge's tokens of ETH and of the evidence's two coins, here.
 const ETH_TOKEN: u32 = 7;
@@ -357,6 +359,9 @@ struct Model {
     applied: Vec<Vec<String>>,
     /// The kinds of the witnesses the validator checked and took.
     checked: Vec<&'static str>,
+    /// Of each finality update the relay took: whether it named the next
+    /// committee (a period's own update does; a newest finality does not).
+    named_next: Vec<bool>,
     /// How often the bridge's query service was asked what is credited.
     proving_reads: u32,
 }
@@ -391,6 +396,7 @@ impl Model {
             credited: BTreeSet::new(),
             applied: Vec::new(),
             checked: Vec::new(),
+            named_next: Vec::new(),
             proving_reads: 0,
         }
     }
@@ -486,6 +492,7 @@ impl Model {
         }
         self.slot = f.finalized_slot;
         self.root = f.finalized_root.clone();
+        self.named_next.push(f.next_committee.is_some());
         // (A finality that is taken is fresh.)
         self.stale_at = FRESH;
         self.remember(&f.execution)
@@ -914,7 +921,7 @@ fn a_deposit_named_by_its_hash_is_proven_here_and_one_press_brings_it_over() {
         "{asked:?}"
     );
     assert!(
-        asked.contains(&format!("{BEACON} GET {UPDATES}?start_period=0&count=1")),
+        asked.contains(&format!("{BEACON} GET {UPDATES}?start_period=0&count=2")),
         "{asked:?}"
     );
     assert_eq!(
@@ -1058,10 +1065,10 @@ fn a_relay_a_period_behind_is_brought_through_it() {
     assert_eq!((n(&row_now["steps"]), n(&row_now["transactions"])), (4, 2));
     let asked = outside(&rig.asked());
     assert!(
-        asked.contains(&format!("{BEACON} GET {UPDATES}?start_period=0&count=2")),
+        asked.contains(&format!("{BEACON} GET {UPDATES}?start_period=0&count=3")),
         "{asked:?}"
     );
-    let committee_2 = rig.node.committee_root(2);
+    let (committee_2, committee_3) = (rig.node.committee_root(2), rig.node.committee_root(3));
     let ids = rig.bring(&deposit.hash).unwrap();
     assert_eq!(ids.len(), 2);
     let model = rig.model.borrow();
@@ -1071,8 +1078,171 @@ fn a_relay_a_period_behind_is_brought_through_it() {
     );
     assert_eq!(model.checked, ["Update", "Update", "Header", "Receipt"]);
     assert_eq!((model.period, &model.current), (2, &committee_2));
+    // (It came into period 2 by that period's own update, and so holds
+    // the committee of period 3 already.)
+    assert_eq!(model.named_next, [true, true]);
+    assert_eq!(model.next.as_ref(), Some(&committee_3));
     assert_eq!(model.stopped, None);
     assert_eq!(model.credited, BTreeSet::from([deposit.id]));
+}
+
+/// THE RELAY IS SHOWN THE NEXT COMMITTEE BY WHOEVER BRINGS A PROOF. A
+/// beacon node's newest finality names no next committee; a relay that
+/// took only those would hold none at its period's end and take nothing
+/// after it. So where the relay holds none, what brings it finality is
+/// its period's own update, which names it: one transaction, as before,
+/// and the relay then holds the committee of the period after. And where
+/// the relay holds it already, the newest finality is what is brought.
+///
+/// The fault this catches: a relay moved along by people's proofs and
+/// never shown the next committee, which stops for good when its period
+/// ends; and the period's update published where it teaches nothing.
+#[test]
+fn the_relay_is_shown_the_next_committee_by_whoever_brings_a_proof() {
+    // THE RELAY HOLDS NONE.
+    let mut rig = Rig::start(&[1]);
+    let committee_2 = rig.node.committee_root(2);
+    assert_eq!(
+        (rig.model.borrow().period, &rig.model.borrow().next),
+        (1, &None)
+    );
+    let deposit = rig.eth_deposit();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.add(&deposit.hash).unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::READY, "{row_now}");
+    assert_eq!((n(&row_now["steps"]), n(&row_now["transactions"])), (3, 1));
+    rig.bring(&deposit.hash).unwrap();
+    {
+        let model = rig.model.borrow();
+        assert_eq!(model.applied, [["relay", "relay", "deposit"]]);
+        assert_eq!(model.checked, ["Update", "Header", "Receipt"]);
+        assert_eq!(model.named_next, [true]);
+        assert_eq!((model.period, model.next.as_ref()), (1, Some(&committee_2)));
+        assert_eq!(model.stopped, None);
+        assert_eq!(model.credited, BTreeSet::from([deposit.id]));
+    }
+    drop(rig);
+
+    // THE RELAY HOLDS IT ALREADY: the newest finality, and nothing else.
+    let mut rig = Rig::start(&[1]);
+    rig.model.borrow_mut().next = Some(committee_2.clone());
+    let deposit = rig.eth_deposit();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.add(&deposit.hash).unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!((n(&row_now["steps"]), n(&row_now["transactions"])), (3, 1));
+    rig.bring(&deposit.hash).unwrap();
+    let model = rig.model.borrow();
+    assert_eq!(model.checked, ["Update", "Header", "Receipt"]);
+    assert_eq!(model.named_next, [false]);
+    assert_eq!(model.next.as_ref(), Some(&committee_2));
+    assert_eq!(model.credited, BTreeSet::from([deposit.id]));
+}
+
+/// THE PERIOD'S OWN UPDATE IS LEFT OUT WHERE IT CANNOT BE USED, and the
+/// newest finality is brought all the same:
+/// - the beacon node answers none of the period the clock is in;
+/// - the one it answers does not hold (its finality branch is altered);
+/// - THE RELAY WOULD NOT TAKE IT: its finalized block is before the one
+///   the relay holds. That is how a real network's stands (a period's
+///   update is its "best" one, which is early in the period); the test
+///   beacon chain's is always of its newest finality, so here an answer
+///   of a moment ago is put in its place, with the relay one slot past it.
+/// In each the deposit is credited by one transaction, and the relay holds
+/// no next committee after it.
+///
+/// The fault this catches: an update published that the relay refuses
+/// (the press's whole transaction is then refused, and the deposit stays
+/// where it is), or a proof not made at all for want of an update that is
+/// only an extra.
+#[test]
+fn the_periods_own_update_is_left_out_where_it_cannot_be_used() {
+    let brought = |rig: &mut Rig| {
+        let deposit = rig.eth_deposit();
+        let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+        rig.add(&deposit.hash).unwrap();
+        let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+        assert_eq!(state(&row_now), move_state::READY, "{row_now}");
+        assert_eq!((n(&row_now["steps"]), n(&row_now["transactions"])), (3, 1));
+        rig.bring(&deposit.hash).unwrap();
+        let model = rig.model.borrow();
+        assert_eq!(model.applied, [["relay", "relay", "deposit"]]);
+        assert_eq!(model.checked, ["Update", "Header", "Receipt"]);
+        assert_eq!(model.named_next, [false]);
+        assert_eq!((model.period, &model.next), (1, &None));
+        assert_eq!(model.stopped, None);
+        assert_eq!(model.credited, BTreeSet::from([deposit.id]));
+    };
+    let period_of = |update: &Value| {
+        update["data"]["attested_header"]["beacon"]["slot"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+            / PERIOD
+    };
+
+    // NONE OF THE PERIOD THE CLOCK IS IN.
+    let mut rig = Rig::start(&[1]);
+    rig.host.tamper = Some(beacon_changed(UPDATES, move |answer| {
+        answer
+            .as_array_mut()
+            .unwrap()
+            .retain(|update| period_of(update) != 1);
+    }));
+    brought(&mut rig);
+    drop(rig);
+
+    // ONE THAT DOES NOT HOLD.
+    let mut rig = Rig::start(&[1]);
+    rig.host.tamper = Some(beacon_changed(UPDATES, move |answer| {
+        for update in answer.as_array_mut().unwrap() {
+            if period_of(update) == 1 {
+                let branch = &mut update["data"]["finality_branch"][0];
+                let text = branch.as_str().unwrap().to_string();
+                let last = if text.ends_with('0') { '1' } else { '0' };
+                *branch = json!(format!("{}{last}", &text[..text.len() - 1]));
+            }
+        }
+    }));
+    brought(&mut rig);
+    drop(rig);
+
+    // ONE WHOSE FINALITY IS BEFORE WHAT THE RELAY HOLDS.
+    let mut rig = Rig::start(&[1]);
+    let earlier = rig.node.get(&format!("{UPDATES}?start_period=1&count=1"))[0].clone();
+    assert_eq!(period_of(&earlier), 1);
+    let slot_of = |header: &Value| {
+        header["beacon"]["slot"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
+    let before = slot_of(&earlier["data"]["finalized_header"]);
+    // (The relay is one slot past it; the newest finality must be past
+    // the relay's: two slots of the test chain's clock, 24 seconds.)
+    rig.model.borrow_mut().slot = before + 1;
+    for waited in 0.. {
+        let newest = slot_of(&rig.node.get(FINALITY)["data"]["finalized_header"]);
+        if newest >= before + 2 {
+            break;
+        }
+        assert!(
+            waited < 60,
+            "the test beacon chain's clock stands at {newest}"
+        );
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    rig.host.tamper = Some(beacon_changed(UPDATES, move |answer| {
+        for update in answer.as_array_mut().unwrap() {
+            if period_of(update) == 1 {
+                *update = earlier.clone();
+            }
+        }
+    }));
+    brought(&mut rig);
 }
 
 // ---------------------------------------------------------------------------
@@ -1447,10 +1617,20 @@ fn a_witness_that_fails_its_check_is_never_offered() {
     );
     assert!(rig.host.submitted.is_empty());
 
-    // THE SIGNATURE ALONE: not checked on this device.
-    rig.host.tamper = Some(beacon_changed(FINALITY, move |answer| {
-        let signature = &mut answer["data"]["sync_aggregate"]["sync_committee_signature"];
-        *signature = flipped(signature);
+    // THE SIGNATURE ALONE: not checked on this device. (Of the newest
+    // finality and of every period's update: the one that is published is
+    // the period's own, which names the next committee.)
+    rig.host.tamper = Some(beacon_changed(ROUTES, move |answer| {
+        let signed = |data: &mut Value| {
+            let signature = &mut data["sync_aggregate"]["sync_committee_signature"];
+            *signature = flipped(signature);
+        };
+        match answer.as_array_mut() {
+            Some(updates) => updates
+                .iter_mut()
+                .for_each(|update| signed(&mut update["data"])),
+            None => signed(&mut answer["data"]),
+        }
     }));
     rig.read().unwrap();
     let row_now = row(&mut shown, &mut rig.host, &deposit.hash);

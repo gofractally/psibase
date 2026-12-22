@@ -520,6 +520,20 @@ impl Asking {
     /// update is checked here (`evidence::update`) and held to what the
     /// relay holds, one after the other, by the relay's own rules
     /// (`evidence::Relay::after`).
+    ///
+    /// THE NEXT COMMITTEE. A beacon node's newest finality names no next
+    /// committee, so a relay that only ever took those would hold none
+    /// when its period ends, and take nothing signed after it: stopped for
+    /// good, with nobody at fault. So where the newest finality alone
+    /// would leave the relay without the next committee, THE NEWEST
+    /// PERIOD'S OWN UPDATE (which names it) goes first, in a transaction
+    /// of its own; and where that update's finality is the newest already,
+    /// it goes in the newest's place. It is left out, and nothing is said,
+    /// where the beacon node has none of that period yet, where it does
+    /// not hold, or where the relay would not take it (its finality is
+    /// before what the relay holds: the relay then waits for a later one,
+    /// or for whoever brings it into the next period, who is asked the
+    /// same).
     async fn finality(&self) -> Said<Tip> {
         let relay = self
             .relay
@@ -553,7 +567,7 @@ impl Asking {
         let first = held.saturating_sub(1);
         let route = format!(
             "/eth/v1/beacon/light_client/updates?start_period={first}&count={}",
-            signed - first
+            signed - first + 1
         );
         let answered = wallet::get(&beacon, &route).await;
         self.still()?;
@@ -569,11 +583,14 @@ impl Asking {
                 ))
             }
         };
-        let of_period = |period: u64| -> Said<&Value> {
+        let answered = |period: u64| -> Option<&Value> {
             updates
                 .iter()
                 .filter_map(|update| evidence::data(update).ok())
                 .find(|data| attested_slot(data).is_ok_and(|slot| slot / PERIOD == period))
+        };
+        let of_period = |period: u64| -> Said<&Value> {
+            answered(period)
                 .ok_or_else(|| failing(format!("it answered no update of period {period}")))
         };
         let committee = |period: u64| -> Said<ethrelay_core::Committee> {
@@ -584,35 +601,96 @@ impl Asking {
         };
         // Which updates, in order: the relay's own period's where it has
         // not been shown the next committee, each period's after it up to
-        // the one before the newest finality's, then the newest.
+        // the one before the newest finality's; then the newest period's
+        // own where it is to go first (see above); then the newest.
         let mut wanted: Vec<&Value> = Vec::new();
         for period in held..signed {
             if period > held || relay.next.is_none() {
                 wanted.push(of_period(period)?);
             }
         }
-        wanted.push(newest);
+        let does_not_hold =
+            |why: String| format!("{}'s finality update does not hold: {why}.", beacon.address);
+        let not_taken = |why: String| {
+            format!(
+                "{}'s finality update is not one the relay takes: {why}.",
+                beacon.address
+            )
+        };
         let mut now = relay.clone();
-        let mut steps = Vec::with_capacity(wanted.len());
-        let mut block = None;
+        let mut steps = Vec::with_capacity(wanted.len() + 2);
         for data in wanted {
             let signing = committee(evidence::signature_slot(data).map_err(failing)? / PERIOD)?;
-            let (update, fact) = self.update(relay, &signing, data).await.map_err(|why| {
-                format!("{}'s finality update does not hold: {why}.", beacon.address)
-            })?;
-            now = now.after(&fact).map_err(|why| {
-                format!(
-                    "{}'s finality update is not one the relay takes: {why}.",
-                    beacon.address
-                )
-            })?;
-            block = Some(fact.execution.clone());
+            let (update, fact) = self
+                .update(relay, &signing, data)
+                .await
+                .map_err(does_not_hold)?;
+            now = now.after(&fact).map_err(not_taken)?;
             steps.push(evidence::update_step(update)?);
         }
+        let signing = committee(signed)?;
+        let (update, fact) = self
+            .update(relay, &signing, newest)
+            .await
+            .map_err(does_not_hold)?;
+        let alone = now.after(&fact).map_err(not_taken)?;
+        if alone.next.is_none() {
+            if let Some(own) = self
+                .own_update(relay, &now, answered(signed), &committee)
+                .await?
+            {
+                // (Its finality is the newest's, or newer: the beacon node
+                // was asked for it after. It goes in the newest's place.)
+                if own.1.finalized_slot >= fact.finalized_slot && own.2.next.is_some() {
+                    steps.push(evidence::update_step(own.0)?);
+                    return Ok(Tip {
+                        steps,
+                        block: own.1.execution,
+                    });
+                }
+                if own.2.after(&fact).is_ok_and(|then| then.next.is_some()) {
+                    steps.push(evidence::update_step(own.0)?);
+                }
+            }
+        }
+        steps.push(evidence::update_step(update)?);
         Ok(Tip {
             steps,
-            block: block.ok_or("no finality update was made")?,
+            block: fact.execution,
         })
+    }
+
+    /// THE NEWEST PERIOD'S OWN UPDATE (`data`: as the beacon node answered
+    /// it, where it did), checked, with the relay as it would be after
+    /// taking it (`now`: the relay as the steps before leave it). None:
+    /// there is none, it does not hold, or the relay would not take it;
+    /// none of which is the person's concern, the newest finality being
+    /// brought all the same. `Err` only where the account changed while an
+    /// Ethereum node was asked.
+    async fn own_update(
+        &self,
+        relay: &evidence::Relay,
+        now: &evidence::Relay,
+        data: Option<&Value>,
+        committee: &impl Fn(u64) -> Said<ethrelay_core::Committee>,
+    ) -> Said<
+        Option<(
+            ethrelay_core::Update,
+            ethrelay_core::UpdateFact,
+            evidence::Relay,
+        )>,
+    > {
+        let Some(data) = data else { return Ok(None) };
+        let Ok(signing) = evidence::signature_slot(data).and_then(|slot| committee(slot / PERIOD))
+        else {
+            return Ok(None);
+        };
+        let made = self.update(relay, &signing, data).await;
+        self.still()?;
+        Ok(made.ok().and_then(|(update, fact)| {
+            let then = now.after(&fact).ok()?;
+            Some((update, fact, then))
+        }))
     }
 
     /// The same, asked once in a read.
