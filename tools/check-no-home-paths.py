@@ -25,7 +25,10 @@ import re
 import subprocess
 import sys
 
-PATTERN = r'/(Users|home)/[A-Za-z0-9._-]+/'
+# The second form is a /Users/<name>/ path with its slashes turned into dashes,
+# as some tools name a folder after the directory they were started in. (Only
+# "-Users-": "-home-" is an ordinary part of many names.)
+PATTERN = r'/(Users|home)/[A-Za-z0-9._-]+/|-Users-[A-Za-z0-9._]+-'
 
 # Path parts after /Users/ or /home/ that are not a person's account. Each
 # is allowed only in the exact form given (the part and both slashes).
