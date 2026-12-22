@@ -188,7 +188,7 @@ def c10_browser_sign_in(t, alice):
 
     # 3. No POST: the paste, after the code. (The one-time key is fixed for
     # this run, a test hook, so that the text to paste is known beforehand.)
-    fixed = dict(CLPSI_TEST_SIGN_IN='1', CLPSI_SIGNIN_TEST_KEY='11' * 32, CLPSI_SIGNIN_TEST_NONCE=page.b64(bytes(range(16))),
+    fixed = dict(CLPSI_TEST_SIGN_IN='1', CLPSI_SIGNIN_TEST_KEY=page.b64(bytes([0x11]) * 32), CLPSI_SIGNIN_TEST_NONCE=page.b64(bytes(range(16))),
                  CLPSI_SIGNIN_PASTE_AFTER_S='0')
     public_key = page.encode(page.mul(int('11' * 32, 16), page.G))
     # (`exact:` types the text as it is: `text:` writes a `_` as a space, and a sealed record has them.)

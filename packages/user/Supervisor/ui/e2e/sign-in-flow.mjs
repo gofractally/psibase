@@ -692,27 +692,37 @@ await step(c, `${C} logs in after signing out: the passkey, then its password on
     return `prompts: ${JSON.stringify(prompts(c))}`;
 });
 
-await step(c, `a mistyped password for ${C} is said to be wrong in plain words, where it can be put right; the right one then signs in`, async (page) => {
+await step(c, `a mistyped password for ${C} cannot be sent: what is wrong is said in plain words beside the button, which is off; put right there, it signs in`, async (page) => {
     await signOutEverywhere(c);
     await toFirstScreen(page);
     await page.fill("#start-name", C);
     await buttonSays(page, "Log in");
     await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
     await page.waitForSelector("#fb-ask:not([hidden]) #fb-input", { timeout: T });
+    // (The password is asked for on the vault's page. Its button is off while the field does not hold a whole
+    // password, and the reason is beside it.)
+    const beside = () =>
+        page.evaluate(() => {
+            const why = document.getElementById("fb-why");
+            return { off: document.getElementById("fb-go").getAttribute("aria-disabled") === "true", why: why.getClientRects().length ? why.textContent.trim() : "" };
+        });
     // One character lost in a copy.
     await page.fill("#fb-input", c.password.slice(0, -1));
-    await page.click('#fb-form button[type="submit"]');
-    // (The password is asked for on the vault's page, which says so in its notice.)
-    await page.waitForSelector("#notice:not([hidden])", { timeout: T });
-    const said = (await page.locator("#notice").innerText()).trim();
-    check(said.includes(`not the password this site made for ${C}`), `the page said: "${said}"`);
-    check(!/WIF|check digits|private key/i.test(said), `the page said: "${said}"`);
+    const short = await beside();
+    check(short.off && short.why === "Too short: 51 of 52 characters.", `with a character lost, the button is ${short.off ? "off" : "on"} and beside it: "${short.why}"`);
+    // One character that is another.
+    await page.fill("#fb-input", c.password.slice(0, 30) + (c.password[30] === "2" ? "3" : "2") + c.password.slice(31));
+    const typo = await beside();
+    const said = typo.why;
+    check(typo.off && said === `There is a typo in this password. Check the entry for ${C} in your password manager.`, `with a character changed, the button is ${typo.off ? "off" : "on"} and beside it: "${said}"`);
+    check(!/WIF|check digits|private key/i.test(`${short.why} ${said}`), `the page said: "${short.why}" and "${said}"`);
     check(await visible(page, "#fb-ask:not([hidden]) #fb-input"), "the password screen went away");
     check((await sessionSub(c)) === undefined, `somebody was signed in: ${await sessionSub(c)}`);
     // Put right on the same screen: no second passkey prompt.
     c.log.length = 0;
     await page.fill("#fb-input", c.password);
-    await page.click('#fb-form button[type="submit"]');
+    check(!(await beside()).off, "with the right password in the field, the button is off");
+    await page.click("#fb-go");
     await carryOn(c, C);
     check(prompts(c).get === 0, `the passkey was asked for again: ${JSON.stringify(prompts(c))}`);
     check((await sessionSub(c)) === C, `the app's session is ${await sessionSub(c)}`);
