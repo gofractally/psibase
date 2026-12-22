@@ -3,7 +3,21 @@
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
 PROJECT_ROOT="$(dirname "$(dirname "$SCRIPT_DIR")")"
 
+# Compiler caches, shared by every worktree of this repository. Both hash
+# absolute paths unless told which directory to leave out, and then compile the
+# same source again in each worktree.
+export CCACHE_BASEDIR="$PROJECT_ROOT"
+export CCACHE_NOHASHDIR=1
+
+# sccache reads SCCACHE_BASEDIRS for each compile, so naming this worktree is
+# enough: no list of worktrees, no server restart.
+#
+# A crate that reads env!("CARGO_MANIFEST_DIR") holds its worktree's path in
+# what it compiles to. VERBATIM_ENV_DEPS keeps those crates apart, so that a
+# test never reads its fixtures from another worktree.
 export RUSTC_WRAPPER=sccache
+export SCCACHE_BASEDIRS="$PROJECT_ROOT"
+export SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
 
 if [ -n "${IN_NIX_SHELL:-}" ] || [ -n "${NIX_CC:-}" ]; then
   # shellcheck source=../../nix/linker-env.sh
