@@ -359,7 +359,8 @@ describe("the page", () => {
         const { prices, tokenLabel } = await import("./view");
         const { amount } = await import("./lib/num");
         const { baseFloor } = await import("./lib/price");
-        const markets = await first(hooks.markets(100, null));
+        // (the mock's hooks: their list of markets is always read)
+        const markets = await first((hooks as unknown as Dummy).markets(100, null));
         const said = async () => {
             const mine = await first(hooks.orders(null));
             // (Newest first, as the Open orders tab lists them; an order in another market in that market's own figures.)
@@ -1012,19 +1013,14 @@ describe("the page", () => {
         await press('button.row[data-mk="2"]');
         expect([strip(doc), ...foldShows(doc)]).toEqual(["My ether/USD", "Advanced · Post only", "false", ""]);
     });
-    it("the button of somebody it does not trade for is never off, and nothing is said of what they have: signed out it is Sign in, with nothing held Deposit; a minimum is said to them as to anybody", async () => {
+    it("nobody signed in is shown no form: the landing page stands at the market's address, and Sign in there leads to the market, whose form is somebody's; with nothing held the button is Deposit, never off, and nothing is said of what she has", async () => {
         let doc = await page("show=signedout");
         const signIn = vi.spyOn((globalThis as unknown as { exMock: Dummy }).exMock, "sign_in");
-        let form = orderForm(doc);
-        expect(form.says()).toEqual(["Sign in", "", false]);
-        await type(form.field("price"), "63900.1234");
-        await type(form.field("amount"), "900000");
-        expect(form.says()).toEqual(["Sign in", "", false]);
-        // (Its words are what it does for them; the minimum is said under it.)
-        await type(form.field("amount"), "0.001");
-        expect(form.says()).toEqual(["Sign in", "Minimum 0.001224 BTC", false]);
-        await form.press("#go");
+        expect([doc.querySelector("#form"), doc.querySelector("#go"), doc.querySelector("#strip"), doc.querySelector("#landing #signin")?.textContent]).toEqual([null, null, null, "Sign in"]);
+        await act(async () => (doc.querySelector("#signin") as HTMLButtonElement).click());
         expect(signIn).toHaveBeenCalledTimes(1);
+        let form = orderForm(doc);
+        expect([doc.querySelector("#landing"), doc.querySelector("#strip #pair") !== null, ...form.says()]).toEqual([null, true, "Enter an amount", "", true]);
         await act(async () => root?.unmount());
 
         // NOTHING AT THE EXCHANGE: the plugin's reading says she has not enough. That is not said: her button is Deposit.
@@ -1124,19 +1120,20 @@ describe("the page", () => {
         expect([doc.querySelector("#acct .empty")?.textContent, doc.querySelector("#acct")?.textContent]).toEqual(["", ""]);
         expect([doc.querySelector("#unread"), doc.querySelector("#notlive"), doc.querySelector("#reread"), doc.querySelector("#hlines"), doc.querySelector("#hresting")]).toEqual([null, null, null, null, null]);
     });
-    it("a network with no market yet says so, with the one thing to do: a new market signed in, Sign in otherwise", async () => {
+    it("a network with no market yet says so at a market's address as at any: the landing page, with the one thing to do, New market, which opens the sheet; a visitor there is offered Sign in, and no sheet", async () => {
         let doc = await page("markets=none");
-        expect(doc.querySelector("#nomarkets .empty")?.textContent).toBe("No marketsNew market");
+        expect([doc.querySelector("#landing #nomarkets .empty")?.textContent, doc.querySelector("#firstmarket")?.textContent, doc.querySelectorAll("#nomarkets button").length]).toEqual(["No markets", "New market", 0]);
         await act(async () => (doc.querySelector("#firstmarket") as HTMLButtonElement).click());
         expect(doc.querySelector("#dlg h3")?.textContent).toBe("New market");
         await act(async () => root?.unmount());
         doc = await page("markets=none&show=signedout");
         const mock = (globalThis as unknown as { exMock: { sign_in(): void } }).exMock;
         const signIn = vi.spyOn(mock, "sign_in");
-        expect(doc.querySelector("#firstmarket")?.textContent).toBe("Sign in");
-        await act(async () => (doc.querySelector("#firstmarket") as HTMLButtonElement).click());
+        expect([doc.querySelector("#firstmarket"), doc.querySelector("#nomarkets"), doc.querySelector("#signin")?.textContent]).toEqual([null, null, "Sign in"]);
+        await act(async () => (doc.querySelector("#signin") as HTMLButtonElement).click());
         expect(signIn).toHaveBeenCalledTimes(1);
-        expect(doc.querySelector("#dlg")).toBeNull();
+        // (signed in by the mock's round: no sheet was opened for them, and the one thing to do is now theirs)
+        expect([doc.querySelector("#dlg"), doc.querySelector("#firstmarket")?.textContent]).toEqual([null, "New market"]);
     });
     it("a new market while the wallet has not answered yet: nothing to fill in and nothing to press but Cancel", async () => {
         const doc = await page("markets=none&show=nowallet");
@@ -1406,11 +1403,10 @@ describe("the page", () => {
         await act(async () => say({ user: "bob" }));
         expect(opened.mock.calls.length).toBe(2);
     });
-    it("nobody signed in: the form offers Sign in and the account shows nothing of anybody", async () => {
+    it("nobody signed in: a market's page is not drawn at its address: no form, no account, nothing of anybody; the landing page stands there with Sign in", async () => {
         const doc = await page("show=signedout");
-        expect(doc.querySelector("#go")?.textContent).toBe("Sign in");
-        expect(doc.querySelectorAll("#acct tr").length).toBe(0);
-        expect(doc.querySelector("#avail")?.textContent).toBe("—");
+        expect([doc.querySelector("#strip"), doc.querySelector("#go"), doc.querySelector("#acct"), doc.querySelector("#avail")]).toEqual([null, null, null, null]);
+        expect([doc.querySelector("#app")?.getAttribute("data-at"), doc.querySelector("#landing #signin")?.textContent]).toEqual(["landing", "Sign in"]);
     });
 });
 

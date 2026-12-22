@@ -37,6 +37,21 @@ export const Brand = () => (
     </Link>
 );
 
+/**
+ * THE LIST OF MARKETS COULD NOT BE READ: said where the markets would be, as the History says its own (Not available),
+ * with the one button that asks for it again. It is never drawn as a network with no market. What failed the read
+ * said words written for a log: they are not shown.
+ */
+export function Unlisted() {
+    const page = usePage();
+    return (
+        <div className="panel unread" id="unlisted">
+            <span className="badge off"><i />Not available</span>
+            <button className="ghost" id="relist" onClick={() => page.hooks.refresh()}>Refresh</button>
+        </div>
+    ); // prettier-ignore
+}
+
 /** The bar of the places that are not a market: the name, and the ways to the markets and to the docs. */
 export function TopBar({ place }: { place: Place }) {
     return (

@@ -27,6 +27,8 @@ export type Place =
 export type HomeView = { list: boolean; tab: string };
 
 export const LANDING: Place = { at: "landing", part: null };
+/** A place that is somebody's: a market, and the list of them. (The landing page and the docs are everyone's.) */
+export const forSomebody = (place: Place): boolean => place.at === "market" || place.at === "markets";
 const part = (text: string) => new URLSearchParams(text.replace(/^[#?]/, ""));
 const here = () => (typeof location === "undefined" ? { hash: "", search: "" } : location);
 const NAME = /^[a-z0-9-]{1,40}$/;

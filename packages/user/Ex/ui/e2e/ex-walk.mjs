@@ -1297,13 +1297,15 @@ try {
         let shown = "no page of the exchange's";
         if (frame) {
             const at = ex(one, tab, frame);
-            await until("the page under the dock", async () => (await at.count("#go")) > 0, 20000).catch(() => {});
-            const form = { go: await at.text("#go"), avail: await at.text("#avail"), rows: await at.count("#acct tr[data-token], #acct tr[data-mark]") };
-            shown = `the exchange under the dock, for nobody: button "${form.go}", Available "${form.avail}", ${form.rows} rows of the account`;
+            // NOBODY SIGNED IN IS SHOWN NO MARKET'S PAGE: at a market's address the landing page stands, with Sign in as
+            // its one button, and nothing of a market or of an account is drawn.
+            await until("the page under the dock", async () => (await at.count("#signin, #go")) > 0, 20000).catch(() => {});
+            const drawn = { signin: await at.text("#signin"), strip: await at.count("#strip"), form: await at.count("#go"), cards: await at.count("#app .card"), rows: await at.count("#acct tr[data-token], #acct tr[data-mark]") };
+            shown = `the exchange under the dock, for nobody: the button "${drawn.signin}", ${drawn.strip} market's strip, ${drawn.form} order form, ${drawn.cards} cards, ${drawn.rows} rows of the account`;
             // WHO THE PERSON IS, the page is told by the supervisor (it asks its plugin, as always, and knows nobody else's
             // word). Where Home in this very tab knows nobody and the page is drawn for the person who left all the
             // same, the supervisor still names them: said in red as what it is, with both, and the walk goes on.
-            if (!(form.go === "Sign in" && zero(form.avail, PQ) && form.rows === 0)) {
+            if (!(drawn.signin === "Sign in" && drawn.strip + drawn.form + drawn.cards + drawn.rows === 0)) {
                 const home = await homeState(tab);
                 const bar = words(await tab.locator("body").innerText().catch(() => "")).slice(0, 90);
                 red(one.tag, `${home.account === null ? "OUTSIDE EX: " : ""}SIGNED OUT IN HOME, THE EXCHANGE UNDER THE DOCK IS DRAWN FOR THE PERSON WHO LEFT: ${shown}. Home in that tab knows ${home.account ?? "nobody"} (its bar: "${bar}")${home.account === null ? "; the supervisor in the same tab still names the account that signed out to the exchange's plugin" : ""}`);

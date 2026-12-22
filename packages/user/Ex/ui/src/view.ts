@@ -42,6 +42,12 @@ export type Sheet =
     | { kind: "enter" | "exit" | "sell"; market: MarketId }
     | { kind: "new"; shares?: { token: TokenId; of: MarketId }; /** The Token amount the sheet opens with. */ amount?: string }
     | { kind: "edit" | "expiry"; order: OrderId };
+/**
+ * WHAT THE FIRST SCREEN STANDS ON (app.tsx decides it, each before the next): nobody is signed in; the list of markets
+ * could not be read; it is not known yet (who is signed in, or the list); the network has no market yet; there are
+ * markets to trade in.
+ */
+export type Front = "nobody" | "unread" | "coming" | "empty" | "trade";
 export const PageContext = createContext<Page | null>(null);
 export const usePage = (): Page => {
     const page = useContext(PageContext);
@@ -150,18 +156,32 @@ export function prices(m: Market) {
  * (00:00 UTC) the last price against the last one before it, and the day's candle. THE ONE SOURCE of these figures
  * and of their words: the market's strip, a card and a row of the list of all markets all say them from here, so a
  * word or a figure changed here is changed in each.
- * `change`: in parts of a million; nothing traded today, or never: 0. `volume`: of the token traded, in whole tokens.
+ * `change`: in parts of a million, against the last price before the day began; nothing traded today: 0. NULL: THERE
+ * IS NO PRICE FROM BEFORE THE DAY TO COMPARE WITH (the market was made today, or has never traded), and then NO CHANGE
+ * IS SAID anywhere: no arrow, no percentage, no colour of a way. `way`: which way the change goes AS IT IS WRITTEN, to
+ * its two places: a move too small to write is flat, with no arrow. `volume`: of the token traded, in whole tokens.
  */
-export type Day = { start: Time | null; change: number; up: boolean; high: number | null; low: number | null; volume: number };
+export type Way = "up" | "down" | "flat" | "none";
+export type Day = { start: Time | null; change: number | null; way: Way; high: number | null; low: number | null; volume: number };
 /** The words beside a day's figures. */
 export const DAY = { change: "Today", high: "High", low: "Low", volume: "Volume" } as const;
 export function dayOf(m: Market): Day {
     const px = prices(m), day = m.day, was = m.prev_close ? px.ratio(m.prev_close) : 0; // prettier-ignore
-    const change = m.last && was ? Math.round((px.last / was - 1) * 1e6) : 0;
-    return { start: day?.start ?? null, change, up: change >= 0, high: day ? px.ratio(day.high) : null, low: day ? px.ratio(day.low) : null, volume: day ? units(day.base, px.bp) : 0 };
+    const change = m.last && was ? Math.round((px.last / was - 1) * 1e6) : null, written = change === null ? 0 : hundredths(change); // prettier-ignore
+    const way: Way = change === null ? "none" : written > 0 ? "up" : written < 0 ? "down" : "flat";
+    return { start: day?.start ?? null, change, way, high: day ? px.ratio(day.high) : null, low: day ? px.ratio(day.low) : null, volume: day ? units(day.base, px.bp) : 0 };
 }
-/** The day's change as it is read: an arrow, a sign, two places. */
-export const dayChange = (d: Day): string => (d.up ? "▲ +" : "▼ ") + (d.change / 1e4).toFixed(2) + "%";
+/** A change in parts of a million, in the hundredths of a percent it is written to. */
+const hundredths = (change: number): number => Math.round(change / 100);
+/**
+ * The day's change as it is read: an arrow, a sign, two places; one that has not moved, the figure alone; where no
+ * change is said (`Day.change` null), nothing. (The strip, whose places are fixed, writes a dash there itself.)
+ */
+export const dayChange = (d: Day): string => {
+    if (d.change === null) return "";
+    const h = hundredths(d.change);
+    return (h > 0 ? "▲ +" : h < 0 ? "▼ -" : "") + (Math.abs(h) / 100).toFixed(2) + "%";
+};
 /** The day's volume, a number: the token is written beside it (the market's base token). */
 export const dayVolume = (d: Day, m: Market): string => about(d.volume, m.base.precision, 2);
 /** When the day began, in the device's time (`now`: the device's clock, where the market has no candle of the day). */

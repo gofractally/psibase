@@ -103,7 +103,9 @@ export type DummyOptions = {
      */
     receipt?: "noblock";
 };
-export type Dummy = ExHooks & HomeHooks & {
+export type Dummy = Omit<ExHooks, "markets"> & HomeHooks & {
+    /** (The dummy's list is always read: what it answers is a list.) */
+    markets(first: number, after: string | null): Live<Market[]>;
     /**
      * THE NEXT INTENT FAILS, whatever it is, and nothing reaches the exchange: it is answered with this refusal, as it
      * would come (`kind: text`), and with how the wallet's question ended where that is said. `times`: so many intents

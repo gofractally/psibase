@@ -1008,15 +1008,17 @@ for (const engine of ENGINES) {
                 ok(same(back.says, row.says) && back.typed === "0.05" && (await page.locator("#dlg").count()) === 0, `the order-type row, ${scheme}: with the dialog closed the kind of order chosen, or the amount typed, is not as it was`, back);
                 await page.close();
                 if (scheme === "dark") {
-                    // (a network has no Stop: Transfer is the third; signed out there is no account: no Transfer)
+                    // (a network has no Stop: Transfer is the third)
                     page = await fresh("margin=long&flags=network");
                     await page.waitForSelector("#mmove");
                     row = await kinds(page);
                     ok(same(row.says, ["Limit*", "Market", "Transfer"]) && row.transfer && row.oneLine && row.head === 0, "the order-type row with a network's flags: it is not Limit, Market, Transfer on one line", row);
                     await page.close();
-                    page = await fresh("margin=long&show=signedout");
-                    row = await kinds(page);
-                    ok(same(row.says.map((k) => k.replace("*", "")), ["Limit", "Market", "Stop"]) && (await page.locator("#mmove").count()) === 0, "the order-type row, signed out: Transfer is drawn", row);
+                    // (signed out no form is drawn at all: the landing page stands at the market's address, with Sign in)
+                    page = await context.newPage();
+                    await page.goto(`file://${FILE}?tick=off&margin=long&show=signedout${MARKET}`);
+                    const landed = await page.waitForSelector("#landing #signin", { timeout: 8000 }).then(() => true, () => false); // prettier-ignore
+                    ok(landed && (await page.locator("#form, #mmove").count()) === 0, "signed out: the landing page does not stand at the market's address with Sign in, or a form, or its Transfer, is drawn");
                     await page.close();
                 }
 

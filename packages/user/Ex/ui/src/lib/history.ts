@@ -10,7 +10,7 @@ import type { Entry, Live, MarketId, Seq, Unread } from "../hooks";
 export const HISTORY_PAGE = 25;
 
 /** The answer says the history could not be read: by its shape, never by its words. */
-export const isUnread = (answer: Entry[] | Unread): answer is Unread => !Array.isArray(answer);
+export const isUnread = <T,>(answer: T[] | Unread): answer is Unread => !Array.isArray(answer);
 /** An answer's rows. One that could not be read is no page: nothing is kept of it, and whoever asked is told. */
 export const rowsOf = (answer: Entry[] | Unread): Entry[] => {
     if (isUnread(answer)) throw new Error(answer.unread);

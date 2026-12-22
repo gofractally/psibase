@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-landing.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>
-//   EX_ONLY=root,early,fits,day,name,card,docs,chart,parts,scheme,nobody,review   (only these parts, by name)
+//   EX_ONLY=root,early,first,fits,day,name,card,docs,chart,parts,scheme,nobody,unread,review   (only these parts, by name)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -17,15 +17,25 @@
 //   - "early": UNTIL THE LIST OF MARKETS HAS COME (the mock's ?markets=late) the landing page is whole, the cards'
 //     place holds the outlines of a row of cards, the way into trading stands in its place and is not to be pressed,
 //     and neither it nor the list of all markets says that there is no market;
+//   - "first": THE FIRST SCREEN HAS ONE BUTTON, WHOLE IN VIEW AS THE PAGE OPENS, in the window Home leaves the page
+//     under its bar (the window less the bar's 44 px, which the mock stands without), and on a narrow window also in
+//     a frame as short as a phone leaves a page between its own bars: Start trading where there are markets (and
+//     on a wide window, under it, the top markets' heading and one whole row of their cards, in that same frame);
+//     New market on a network whose list was answered and is empty, where it opens the sheet, with "No
+//     markets" and no second button under it; Sign in for nobody signed in, whatever the list says; and while it is
+//     not known who is signed in (the mock's ?session=late) the page stands as in "early", with no Sign in;
 //   - "fits": NOTHING IS WIDER THAN THE WINDOW on the landing page, the list of all markets, the docs' contents and
 //     every page of the docs: the page does not scroll sideways, no panel, table or drawing reaches past the window,
-//     and nothing of the landing page or the docs is cut off at the edge of the box it is in;
+//     and nothing of the landing page or the docs is cut off at the edge of the box it is in, or behind a box's own
+//     sideways scroll (every answer that folds, and every drawing's table, opened);
 //     and A DRAWING IS LEGIBLE: its words are drawn at 10 px or more and none of them is outside its canvas;
 //     (the landing page and the list of all markets twice: as the mock opens, and as a network draws them today)
 //   - "day": WHERE NOTHING ANSWERS A MARKET'S 24 HOURS OR KEEPS A STAR (a network today: the mock's ?flags=network)
 //     a card says its day's change beside the price, clear of it, in the colour of its way, and its day's volume
 //     whole, with no line, no star and no room kept for one; the list has the day's two columns (on a narrow window
 //     the change under the price, once), every row inside the window, no Favourites, and the new markets' tile alone;
+//     and a market with no price from before today (the mock's ?candles=2) says no change at all, no arrow and no
+//     percentage: its card draws none, its row's and its tile row's place is empty, its strip has a dash;
 //     a tile above the list is named where it is seen, and in its rows nothing lies on anything else, there and as
 //     the mock opens;
 //   - "name": ONE PRESS on the exchange's name leads to the landing page from a market, from the list of all markets,
@@ -38,8 +48,13 @@
 //   - "parts": an address that names a part of a page opens with that part at the top of the window;
 //   - "scheme": dark and light are the person's setting: set dark on a light device the page and its drawings are
 //     dark, set light on a dark device they are light, and with nothing set they are the device's;
-//   - "nobody": somebody not signed in sees the landing page whole, opens a market by its card and a page of the
-//     docs without being asked to sign in (the market's form still offers Sign in), and is asked by Buy on a card;
+//   - "nobody": NOBODY SIGNED IN (the mock's ?show=signedout) sees the pitch and every section but the markets, of
+//     which nothing is drawn or said, and reads the docs unasked; an address of the markets or of a market, opened
+//     as it is, shows the landing page, and Sign in there leads to the place the address names; Markets pressed in
+//     the bar leads into the sign-in round and back to the list (the mock's round signs the sample person in);
+//   - "unread": THE LIST OF MARKETS COULD NOT BE READ (the mock's ?markets=failed): said where the cards would be as
+//     "Not available" with Refresh, with no outline, no "No markets", no New market and no way into trading; the
+//     same under the bar at the list's and at a market's address; Refresh pressed, the place asked for is there;
 //   - "review": the mock's ?review=1 lists the claims of the place shown, and none is without a source.
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -64,6 +79,10 @@ const HEADLINE = "An exchange that does not pool your funds";
 const SECTIONS = ["pitch", "markets", "who", "different", "how", "questions", "limits", "status"];
 /** The colour a drawing gives what is yours, and the page's ground, in each scheme (docs/kit.css, ex.css). */
 const LOOK = { light: { yours: "rgb(0, 143, 122)", ground: "rgb(244, 245, 247)" }, dark: { yours: "rgb(31, 166, 166)", ground: "rgb(14, 17, 22)" } };
+/** The height of Home's bar above the page's frame (Home/ui/src/dock.css `--bar-h`), which the mock stands without. */
+const DOCK = 44;
+/** The height of a frame as short as a phone leaves a page between its own bars: the first screen of a narrow window is measured in it too. */
+const SHORT = 600;
 
 let checks = 0;
 const failures = [];
@@ -80,6 +99,14 @@ const address = (query = "", place = "") => "file://" + FILE + "?tick=off" + (qu
 async function open(page, query = "", place = "") {
     await page.goto(address(query, place));
     await page.waitForSelector("#app > *", { timeout: 8000 });
+}
+/**
+ * The page LOADED ANEW at an address. (An address that differs from the one shown only after `#` is a move on the
+ * page that is open: what a press changed there, somebody signed in, a list read again, would still stand.)
+ */
+async function anew(page, query = "", place = "") {
+    await page.goto("about:blank");
+    await open(page, query, place);
 }
 /** Where the page is, as a person sees it. */
 const placeOf = (page) =>
@@ -134,12 +161,15 @@ const measure = (page) =>
             if (r.width > 0 && (r.right > innerWidth + 0.5 || r.left < -0.5) && !el.closest(".scroll")) wide.push(`${el.tagName.toLowerCase()}${el.id ? "#" + el.id : "." + el.className} ${Math.round(r.left)}..${Math.round(r.right)}`);
         }
         // CUT OFF: a box of the landing page or the docs that hides what does not fit it sideways, and holds more than fits
-        // (a box that says so with an ellipsis, or scrolls by itself, is not cut).
+        // (a box that says so with an ellipsis is not cut). A BOX THAT SCROLLS SIDEWAYS BY ITSELF hides what does not fit
+        // it just the same, a table's last columns with nothing to say that they are there: no box of these pages holds
+        // more than fits it. (The table of claims, `?review=1`, is the mock's own and not a page of the exchange.)
         for (const el of document.querySelectorAll("#landing *, #docs *")) {
             // (a box of one pixel is kept for a screen reader alone: nothing of it is seen)
-            if (!(el instanceof HTMLElement) || el.clientWidth <= 1 || el.scrollWidth <= el.clientWidth + 1) continue;
-            const cs = getComputedStyle(el);
-            if ((cs.overflowX === "hidden" || cs.overflowX === "clip") && cs.textOverflow !== "ellipsis") wide.push(`cut off in ${el.tagName.toLowerCase()}${el.id ? "#" + el.id : "." + el.className}: ${el.scrollWidth} in ${el.clientWidth}`);
+            if (!(el instanceof HTMLElement) || el.clientWidth <= 1 || el.scrollWidth <= el.clientWidth + 1 || el.closest("#review")) continue;
+            const cs = getComputedStyle(el), name = `${el.tagName.toLowerCase()}${el.id ? "#" + el.id : "." + el.className}${el.closest("figure")?.id ? " of " + el.closest("figure").id : ""}`; // prettier-ignore
+            if ((cs.overflowX === "hidden" || cs.overflowX === "clip") && cs.textOverflow !== "ellipsis") wide.push(`cut off in ${name}: ${el.scrollWidth} in ${el.clientWidth}`);
+            if (cs.overflowX === "auto" || cs.overflowX === "scroll") wide.push(`behind a sideways scroll in ${name}: ${el.scrollWidth} in ${el.clientWidth}`);
         }
         const small = [], out = []; // prettier-ignore
         for (const svg of document.querySelectorAll("#app figure.fig > svg")) {
@@ -204,10 +234,79 @@ async function walk(engine, [width, height], device) {
             await open(page);
         }
 
+        if (part("first")) {
+            // THE FIRST SCREEN is what is in the page's frame as it opens, nothing scrolled: the frame under Home's bar,
+            // and of a narrow window also a frame as short as a phone leaves the page between its own bars.
+            const screen = async (query, place = "") => {
+                await anew(page, query, place);
+                await page.waitForSelector("#pitch .acts .primary, #unlisted", { timeout: 5000 }).catch(() => undefined);
+                return page.evaluate(() => {
+                    const seen = (e) => e.getClientRects().length > 0;
+                    const whole = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth; }; // prettier-ignore
+                    const words = (s) => document.querySelector(s)?.textContent?.replace(/\s+/g, " ").trim() ?? null;
+                    const outlines = [...(document.querySelector("#landing #groups[aria-busy]")?.children ?? [])].filter(seen).length;
+                    return {
+                        stand: [...document.querySelectorAll("#app .primary, #app .first")].filter(seen).map((b) => { const r = b.getBoundingClientRect(); return { id: b.id, says: b.textContent, is: b.tagName, off: b.getAttribute("aria-disabled"), whole: whole(b), box: [r.left, r.top, r.right, r.bottom].map(Math.round), first: b === document.querySelector("#pitch .acts").firstElementChild }; }),
+                        scrolled: scrollY, high: innerHeight, section: !!document.getElementById("markets"), outlines, cards: document.querySelectorAll("#landing .card").length,
+                        none: words("#landing #markets #nomarkets"), under: document.querySelectorAll("#landing #markets button").length, said: document.querySelector("#landing").innerText,
+                        // (the first row of the top markets' cards, and their heading: where they stand in the frame)
+                        row: (() => {
+                            const boxes = [...document.querySelectorAll("#landing #markets .card")].filter(seen).map((c) => c.getBoundingClientRect()), top = Math.min(...boxes.map((r) => r.top)), first = boxes.filter((r) => r.top < top + 2); // prettier-ignore
+                            const head = document.querySelector("#markets-h");
+                            return { cards: first.length, top: Math.round(top), bottom: Math.round(Math.max(...first.map((r) => r.bottom))), whole: first.length > 0 && first.every((r) => r.top >= 0 && r.bottom <= innerHeight), head: !!head && whole(head) };
+                        })(),
+                    }; // prettier-ignore
+                });
+            };
+            /** The one button of the first screen: which, what it says, whole in the frame with nothing scrolled, where Start trading stands. */
+            const one = (s, id, says, is) => s.stand.length === 1 && s.stand[0].id === id && s.stand[0].says === says && s.stand[0].is === is && s.stand[0].whole && s.stand[0].first && s.scrolled === 0;
+            for (const [frame, where] of [[height - DOCK, "under Home's bar"], ...(width <= 700 ? [[SHORT, "in a phone's short frame"]] : [])]) {
+                await page.setViewportSize({ width, height: frame });
+                const first = `first screen ${where}: `;
+
+                at(first + "markets");
+                let s = await screen("");
+                check("the one button is Start trading, whole in view", one(s, "trade", "Start trading", "A") && s.stand[0].off === null, JSON.stringify(s.stand) + ` in ${s.high}`);
+                // ON A WIDE WINDOW THE TOP MARKETS ARE ON THE FIRST SCREEN TOO: their heading and one whole row of their cards,
+                // as the mock opens and as a network draws them today.
+                if (width > 700)
+                    for (const [name, query] of [["as the mock opens", ""], ["by their day", "flags=network"]]) {
+                        s = await screen(query);
+                        check(`under it the top markets' heading and one row of their cards are whole in view, ${name}`, s.row.head && s.row.whole && s.row.cards >= 2 && s.scrolled === 0, JSON.stringify(s.row) + ` in ${s.high}`);
+                    }
+
+                at(first + "a network with no market");
+                s = await screen("markets=none");
+                check("the one button is New market, where Start trading stands, whole in view", one(s, "firstmarket", "New market", "BUTTON"), JSON.stringify(s.stand) + ` in ${s.high}`);
+                check("the markets' place says that there are none, with no second button and no outline", s.section && s.none === "No markets" && s.under === 0 && s.outlines === 0 && s.cards === 0, JSON.stringify({ none: s.none, under: s.under, outlines: s.outlines }));
+                if (await press(page, "#firstmarket", "New market")) {
+                    const sheet = await page.waitForSelector("#dlg h3", { timeout: 4000 }).then((h) => h.textContent(), () => null); // prettier-ignore
+                    check("New market opens the sheet of a new market", sheet === "New market", String(sheet));
+                }
+
+                for (const [name, query] of [["nobody signed in", "show=signedout"], ["nobody signed in, a network with no market", "markets=none&show=signedout"], ["nobody signed in, the list not read", "markets=failed&show=signedout"]]) {
+                    at(first + name);
+                    s = await screen(query);
+                    check("the one button is Sign in, where Start trading stands, whole in view", one(s, "signin", "Sign in", "BUTTON"), JSON.stringify(s.stand) + ` in ${s.high}`);
+                    check("nothing of a market is drawn or said: no section, no outline, no card, no word of it", !s.section && s.outlines === 0 && s.cards === 0 && !/Top markets|All markets|No markets|New market|Not available/.test(s.said), JSON.stringify({ section: s.section, outlines: s.outlines, cards: s.cards }));
+                }
+
+                at(first + "not known yet who is signed in");
+                s = await screen("session=late");
+                check("the way into trading stands in its place, whole in view, not to be pressed, and nothing offers Sign in", s.stand.length === 1 && s.stand[0].id === "trade" && s.stand[0].off === "true" && s.stand[0].whole && s.section && !/Sign in/.test(s.said), JSON.stringify(s.stand));
+                // (the outlines of the cards are in the page, wherever the frame ends)
+                check("and the cards' place is kept in outlines", s.outlines >= 1, String(s.outlines));
+            }
+            await page.setViewportSize({ width, height });
+            await open(page);
+        }
+
         if (part("fits")) {
             // (the three places of the markets twice: as the mock opens, and as a network draws them today, `flags=network`)
             const DAY = "flags=network";
             const places = [["the landing page", ""], ["the list of all markets", "#markets"], ["the markets as a list", "#markets&list"], ["the landing page, the markets by their day", "", DAY], ["the list of all markets by their day", "#markets", DAY], ["the markets as a list by their day", "#markets&list", DAY], ["the docs' contents", "#docs"], ...docs.map((d) => [`"${d.title}"`, "#doc=" + d.name])]; // prettier-ignore
+            // (and the landing page as it stands for nobody, on a network with no market, and where the list could not be read)
+            places.push(["the landing page for nobody", "", "show=signedout"], ["the landing page of a network with no market", "", "markets=none"], ["the landing page, the list not read", "", "markets=failed"], ["the list's place, the list not read", "#markets", "markets=failed"]);
             for (const [name, place, query = ""] of places) {
                 at("fits: " + name);
                 await open(page, query, place);
@@ -298,6 +397,38 @@ async function walk(engine, [width, height], device) {
                 check("its day's change is seen once, an arrow and a sign with it", r.changes.length === 1 && /^(▲ \+|▼ -)\d+\.\d\d%$/.test(r.changes[0]), JSON.stringify(r.changes));
                 check("the row is inside the window and its price is whole", r.inside && r.price, JSON.stringify(r));
             }
+
+            // A MARKET WITH NO PRICE FROM BEFORE TODAY (the mock's young markets, ?candles=2: every trade of theirs is
+            // today's) has no close to compare with: NO CHANGE IS SAID of it, no arrow and no percentage, on its card, in
+            // its row, in a tile's row and in its strip, where the price wears no colour of a way.
+            const YOUNG = "flags=network&candles=2";
+            at("day: no price from before today, the cards");
+            await anew(page, YOUNG);
+            await page.waitForSelector("#landing #markets .card", { timeout: 5000 }).catch(() => {});
+            const young = await page.evaluate(() =>
+                [...document.querySelectorAll("#landing #markets .card")].filter((c) => c.getClientRects().length).map((c) => {
+                    const price = c.querySelector(".px > b")?.getBoundingClientRect(), stats = c.querySelector(".stats")?.getBoundingClientRect();
+                    return { id: c.getAttribute("data-mk"), day: c.querySelectorAll(".day").length, px: c.querySelector(".px")?.innerText ?? "", price: c.querySelector(".px > b")?.textContent ?? "", gap: price && stats ? Math.round(stats.top - price.bottom) : -1 };
+                }),
+            );
+            check("a card says its price and no change: no arrow, no percentage, no Today, and no room kept for one", young.length >= 4 && young.every((c) => c.day === 0 && /\d/.test(c.price) && !/[▲▼%—]|Today/.test(c.px) && c.gap >= 0 && c.gap < 30), JSON.stringify(young.slice(0, 3)));
+            at("day: no price from before today, the list");
+            await anew(page, YOUNG, "#markets&list");
+            await page.waitForSelector("#mklist tr[data-mk]", { timeout: 5000 }).catch(() => {});
+            const youngList = await page.evaluate(() => ({
+                rows: [...document.querySelectorAll("#mklist tr[data-mk]")].slice(0, 6).map((row) => ({ id: row.getAttribute("data-mk"), change: [...row.querySelectorAll("td[data-day=change], td.pr .show-n")].map((c) => c.textContent.trim()).join("|"), price: row.querySelector("td.pr > span")?.textContent.trim() ?? "", arrows: /[▲▼]/.test(row.innerText) })),
+                tiles: [...document.querySelectorAll("#tiles .trow")].filter((r) => r.getClientRects().length).map((r) => ({ parts: r.children.length, last: r.lastElementChild.textContent.trim(), wide: Math.round(r.lastElementChild.getBoundingClientRect().width), arrows: /[▲▼%]/.test(r.innerText) })),
+            }));
+            check("a row says its price and nothing in the day's place: no arrow, no percentage", youngList.rows.length >= 4 && youngList.rows.every((r) => r.change === "|" && /\d/.test(r.price) && !r.arrows), JSON.stringify(youngList.rows.slice(0, 3)));
+            check("a tile's row keeps the change's place, empty", youngList.tiles.length > 0 && youngList.tiles.every((t) => t.parts === 3 && t.last === "" && t.wide > 0 && !t.arrows), JSON.stringify(youngList.tiles.slice(0, 3)));
+            at("day: no price from before today, the strip");
+            await anew(page, YOUNG, "#market=" + (young[0]?.id ?? 1));
+            await page.waitForSelector("#strip #chg", { timeout: 5000 }).catch(() => {});
+            const youngStrip = await page.evaluate(() => {
+                const colour = (s) => { const e = document.querySelector(s); return e ? getComputedStyle(e).color : null; }; // prettier-ignore
+                return { word: document.querySelector("#strip #today small")?.textContent, says: document.querySelector("#strip #chg")?.textContent, change: colour("#strip #chg"), price: colour("#strip #last"), plain: colour("#strip #feestat"), last: document.querySelector("#strip #last")?.textContent ?? "" };
+            });
+            check("the strip says Today with a dash, and neither it nor the price wears the colour of a way", youngStrip.word === "Today" && youngStrip.says === "—" && /\d/.test(youngStrip.last) && youngStrip.change === youngStrip.plain && youngStrip.price === youngStrip.plain, JSON.stringify(youngStrip));
             await open(page);
         }
 
@@ -409,29 +540,82 @@ async function walk(engine, [width, height], device) {
 
         if (part("nobody")) {
             at("nobody signed in");
-            await open(page, "show=signedout");
+            const VISITORS = SECTIONS.filter((id) => id !== "markets");
+            const offered = () => page.evaluate(() => [...document.querySelectorAll("#app .primary, #app .first")].filter((b) => b.getClientRects().length).map((b) => b.textContent).join(","));
+            await anew(page, "show=signedout");
+            await page.waitForSelector("#signin", { timeout: 5000 }).catch(() => undefined);
             check("the landing page is shown", LANDING.test(await placeOf(page)));
             const there = await page.evaluate((ids) => ids.filter((id) => document.getElementById(id)?.getClientRects().length), SECTIONS);
-            check("every section is there", there.length === SECTIONS.length, there.join(","));
+            check("every section but the markets is there, and the markets' is not", there.join(",") === VISITORS.join(","), there.join(","));
             if (await press(page, `#how [data-door="${docs[0].name}"]`, "a door")) await untilPlace(page, new RegExp("^docs: " + docs[0].title + "$"), "a page of the docs opens");
             if (await press(page, "#brand", "the exchange's name")) await untilPlace(page, LANDING, "the name leads back");
-            if (await press(page, "#landing #markets .card .open", "a card")) {
-                await untilPlace(page, /^market: ./, "a market opens by its card");
-                // (not asked: nobody is signed in still, so the market's form offers it)
-                const offer = await page.locator("#go").first().textContent().catch(() => null);
-                check("nobody was signed in on the way: the market's form offers Sign in", offer === "Sign in", String(offer));
-                // (Back: the address still says who is shown; a load anew would say it again)
-                await page.goBack();
-                await untilPlace(page, LANDING, "Back returns to the landing page");
+            check("nobody was signed in on the way: the one button is still Sign in", (await offered()) === "Sign in", await offered());
+
+            // AN ADDRESS OPENED AS IT IS starts nothing: the landing page stands there, and Sign in leads to the place it names.
+            // (Had the page asked by itself, the mock's round would have signed the sample person in and the place would be shown.)
+            for (const [name, place, test] of [["the list's address", "#markets", /^markets: /], ["a market's address", "#market=2", /^market: ./]]) {
+                at("nobody signed in, at " + name);
+                await anew(page, "show=signedout", place);
+                await page.waitForSelector("#signin", { timeout: 5000 }).catch(() => undefined);
+                const stands = await page.evaluate(() => ({ strip: !!document.querySelector("#strip"), cards: document.querySelectorAll("#app .card").length, hash: location.hash }));
+                check("the landing page stands there with Sign in, nothing of a market drawn, the address as it was", LANDING.test(await placeOf(page)) && (await offered()) === "Sign in" && !stands.strip && stands.cards === 0 && stands.hash === place, `${await placeOf(page)}; ${await offered()}; ${JSON.stringify(stands)}`);
+                if (await press(page, "#signin", "Sign in")) {
+                    await untilPlace(page, test, "signed in, they are at the place the address names");
+                    check("and that place is drawn", (await page.locator("#app .card, #strip #pair").count()) > 0);
+                }
             }
-            if (await press(page, "#landing #markets .card [data-buy]", "Buy on a card")) {
-                await untilPlace(page, /^market: ./, "Buy opens the market");
-                const side = await page.evaluate(() => location.hash);
-                check("with the form on Buy", /&side=buy$/.test(side), side);
-                // (the mock's Home signs the sample person in when it is asked)
-                const ok = await page.waitForFunction(() => document.querySelector("#go") && document.querySelector("#go").textContent !== "Sign in", null, { timeout: 4000 }).then(() => true, () => false); // prettier-ignore
-                check("Buy asked for somebody to be signed in", ok);
+
+            // MARKETS PRESSED IN THE BAR: the sign-in round, and back to the list.
+            at("nobody signed in, Markets pressed");
+            await anew(page, "show=signedout");
+            await page.waitForSelector("#signin", { timeout: 5000 }).catch(() => undefined);
+            if (await press(page, "#top nav a", "Markets, in the bar")) {
+                await untilPlace(page, /^markets: /, "the press leads through the sign-in round to the list of markets");
+                const list = await page.waitForSelector("#app .card", { timeout: 4000 }).then(() => true, () => false); // prettier-ignore
+                check("the list is drawn, at its own address", list && (await page.evaluate(() => location.hash)) === "#markets", await page.evaluate(() => location.hash));
             }
+            await open(page);
+        }
+
+        if (part("unread")) {
+            const read = () =>
+                page.evaluate(() => {
+                    const seen = (e) => !!e && e.getClientRects().length > 0;
+                    const mark = document.querySelector("#unlisted");
+                    return {
+                        mark: seen(mark) ? [mark.querySelector(".badge")?.textContent ?? null, mark.querySelector("button")?.textContent ?? null] : null, inMarkets: !!mark?.closest("#landing #markets"), underBar: mark?.previousElementSibling?.id === "top",
+                        stand: [...document.querySelectorAll("#app .primary, #app .first")].filter(seen).map((b) => b.textContent), outlines: document.querySelectorAll("#groups[aria-busy] i").length,
+                        cards: document.querySelectorAll("#app .card, #app .trow").length, strip: !!document.querySelector("#strip"), said: document.querySelector("#app").innerText,
+                    }; // prettier-ignore
+                });
+            const NOT = /No markets|New market|All markets|Start trading|Sign in|request 41|node-7/;
+
+            at("the list not read: the landing page");
+            await anew(page, "markets=failed");
+            await page.waitForSelector("#unlisted", { timeout: 5000 }).catch(() => undefined);
+            let u = await read();
+            check("it is said where the cards would be: Not available, with Refresh", !!u.mark && u.mark[0] === "Not available" && u.mark[1] === "Refresh" && u.inMarkets, JSON.stringify(u.mark));
+            check("and never as a network with no market: no outline, no card, no button that stands out, no word of either", u.outlines === 0 && u.cards === 0 && u.stand.length === 0 && !NOT.test(u.said), JSON.stringify({ outlines: u.outlines, cards: u.cards, stand: u.stand, said: (u.said.match(NOT) ?? [])[0] ?? "" }));
+            const whole = await page.evaluate((ids) => ids.every((id) => document.getElementById(id)?.getClientRects().length), SECTIONS);
+            check("the rest of the landing page is whole", LANDING.test(await placeOf(page)) && whole, await placeOf(page));
+            if (await press(page, "#relist", "Refresh")) {
+                const came = await page.waitForSelector("#landing #markets .card", { timeout: 4000 }).then(() => true, () => false); // prettier-ignore
+                u = await read();
+                check("Refresh pressed, the markets are there, with the way into trading", came && u.mark === null && u.stand.join(",") === "Start trading", JSON.stringify({ mark: u.mark, stand: u.stand }));
+            }
+
+            for (const [name, place, test] of [["the list's address", "#markets", /^markets: /], ["a market's address", "#market=2", /^market: ./]]) {
+                at("the list not read: " + name);
+                await anew(page, "markets=failed", place);
+                await page.waitForSelector("#unlisted", { timeout: 5000 }).catch(() => undefined);
+                u = await read();
+                check("it is said under the bar, with nothing else of a market", !!u.mark && u.mark[0] === "Not available" && u.mark[1] === "Refresh" && u.underBar && u.cards === 0 && !u.strip && !NOT.test(u.said), JSON.stringify(u));
+                if (await press(page, "#relist", "Refresh")) {
+                    await untilPlace(page, test, "Refresh pressed, they are at the place the address names");
+                    check("and that place is drawn", (await page.waitForSelector("#app .card, #strip #pair", { timeout: 4000 }).then(() => true, () => false)) && (await page.locator("#unlisted").count()) === 0); // prettier-ignore
+                }
+            }
+            await open(page);
         }
 
         if (part("review")) {
@@ -459,7 +643,9 @@ for (const engine of ENGINES)
     for (const size of SIZES)
         for (const device of DEVICES) {
             console.log(`${engine} ${size.join("x")} ${device}`);
-            await walk(engine, size, device);
+            // (A page that drew nothing, or a step that could not be taken: the walk broke off there. That is a failure
+            // of it, said where it happened, and the walks after it are still made.)
+            await walk(engine, size, device).catch((e) => check("the walk goes to its end", false, String(e?.message ?? e).split("\n")[0]));
             walks++;
         }
 console.log(`ex-landing: ${walks} walks, ${failures.length} failed checks of ${checks} (${((Date.now() - began) / 1000).toFixed(1)} s)`);

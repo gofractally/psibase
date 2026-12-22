@@ -56,7 +56,8 @@ button{cursor:pointer;border:0;background:none;padding:0}
 .stat b{font-weight:550;font-size:13px}
 #live{margin-left:auto;display:flex;align-items:center;gap:8px}
 .unread{display:flex;align-items:center;gap:8px}
-#app[data-markets="none"]{display:block}
+/* (the list of markets could not be read: said where the markets would be) */
+#unlisted{padding:14px 16px;gap:14px}
 .first{min-height:48px;padding:0 22px;border-radius:8px;font-size:16px;font-weight:650;background:var(--accent);color:var(--accent-ink)}
 .badge{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:4px 10px;border-radius:999px;background:var(--chip);color:var(--ink2)}
 .badge i{width:8px;height:8px;border-radius:50%;background:var(--up)}

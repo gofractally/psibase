@@ -78,8 +78,11 @@ export type Go = (market: MarketId, side: Side | null) => void;
 function Name({ row, alike, why }: { row: Row; alike: Set<MarketId>; why?: string }) {
     return <span className="ttl"><b><Pair m={row.market} full={alike.has(row.market.id)} /></b>{why && <small><span className="tag mine">{why}</span></small>}</span>; // prettier-ignore
 }
-/** The day's change, in the words and the figure of the market's strip (view.ts `dayOf`). */
-const DayChange = ({ day }: { day: Day }) => <b className={day.up ? "up" : "down"}>{dayChange(day)}</b>;
+/**
+ * The day's change, in the words and the figure of the market's strip (view.ts `dayOf`), in the colour of its way.
+ * Where no change is said (the market has no price from before today) its place is kept and holds nothing.
+ */
+const DayChange = ({ day }: { day: Day }) => <b className={day.way === "up" || day.way === "down" ? day.way : undefined}>{dayChange(day)}</b>;
 /**
  * The day's volume, the strip's figure (view.ts `dayOf`) WRITTEN SHORT as a card and a row write an amount (9.63M
  * where the strip has 9,631,388.48): the strip's own writing of it is under the pointer.
@@ -102,7 +105,7 @@ function Figures({ row }: { row: Row }) {
                 <b>{prices(m).text(row.price)}</b>
                 <em>{unit}</em>
                 {all ? <span className="day"><Chg value={row.change} /><small>24h</small></span>
-                    : <span className="day" title={daySince(row.day, hooks.now())}><DayChange day={row.day} /><small>{DAY.change}</small></span>}
+                    : row.day.change !== null && <span className="day" title={daySince(row.day, hooks.now())}><DayChange day={row.day} /><small>{DAY.change}</small></span>}
             </span>
             {all && <span className="sparkbox"><Spark line={row.line} trend={row.trend} />{!row.traded && <i>No trades yet</i>}</span>}
             <span className="stats">

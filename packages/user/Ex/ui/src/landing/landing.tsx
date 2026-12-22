@@ -7,7 +7,7 @@ import { hooks } from "#hooks";
 import type { ReactNode } from "react";
 
 import { Coming, type Go, TopMarkets } from "../components/markets";
-import { Link } from "../components/top";
+import { Link, Unlisted } from "../components/top";
 import { DOCS, type DocName } from "../docs/contents";
 import { C, Defs, DocLink, PARTS, type Part, here } from "../docs/kit";
 import { Review } from "../docs/review";
@@ -16,7 +16,7 @@ import { useArrive } from "../lib/arrive";
 import { TESTED } from "../lib/example";
 import { type Favs, home, rowsOf, top } from "../lib/markets";
 import { useLive } from "../lib/use";
-import { usePage } from "../view";
+import { type Front, usePage } from "../view";
 import "./landing.css";
 
 const PROMISES: [string, string, string][] = [
@@ -160,8 +160,8 @@ function Off({ part }: { part: Part }) {
 }
 const Points = ({ points }: { points: Point[] }) => <ul>{points.map(([k, says, part]) => <li key={k}><C k={k}>{says}</C>{part && <> <Off part={part} /></>}</li>)}</ul>; // prettier-ignore
 
-export default function Landing({ part, moves, favs, go, listed }: { part: string | null; moves: number; favs: Favs; go: Go; listed: boolean }) {
-    const page = usePage(), { markets, user } = page; // prettier-ignore
+export default function Landing({ part, moves, favs, go, front }: { part: string | null; moves: number; favs: Favs; go: Go; front: Front }) {
+    const page = usePage(), { markets } = page; // prettier-ignore
     useArrive(moves, "landing", part);
     // THE ONE WAY INTO TRADING: the market traded the most (where nothing says which, the first one made).
     const stats = useLive("stats", home.market_stats ? () => home.market_stats!(100, null) : null);
@@ -179,31 +179,40 @@ export default function Landing({ part, moves, favs, go, listed }: { part: strin
                     {PROMISES.map(([k, title, says]) => <li key={k}><b>{title}</b><C k={k}>{says}</C></li>)}
                 </ul>
                 <div className="acts">
-                    {/* (Until the list of markets has come the way into trading stands in its place and cannot be pressed: nothing moves when it can.) */}
-                    {first !== undefined ? <Link id="trade" className="primary" to={{ at: "market", market: first, side: null }}>Start trading</Link>
-                        : !listed && <a id="trade" className="primary" role="link" aria-disabled="true" aria-busy="true">Start trading</a>}
+                    {/* THE FIRST SCREEN'S ONE BUTTON, by what the page knows (`front`, app.tsx). Markets: into trading. Not known
+                        yet: the way into trading stands in its place and cannot be pressed, so nothing moves when it can. A
+                        network whose list was answered and is empty: its first market. Nobody signed in: the sign-in round,
+                        which comes back here. The list could not be read: none; the markets' place says so, with Refresh. */}
+                    {front === "trade" && first !== undefined ? <Link id="trade" className="primary" to={{ at: "market", market: first, side: null }}>Start trading</Link>
+                        : front === "coming" ? <a id="trade" className="primary" role="link" aria-disabled="true" aria-busy="true">Start trading</a>
+                        : front === "empty" ? <button id="firstmarket" className="primary" onClick={() => page.open({ kind: "new" })}>New market</button>
+                        : front === "nobody" && <button id="signin" className="primary" onClick={() => hooks.sign_in()}>Sign in</button>}
                     <Link className="quiet" to={{ at: "landing", part: "how" }}>How it works</Link>
                     <Link className="quiet" to={{ at: "landing", part: "limits" }}>Limits and fine print</Link>
                 </div>
             </section>
 
-            <section id="markets" className="mkts" aria-labelledby="markets-h">
-                <div className="shead">
-                    <h2 id="markets-h">Top markets</h2>
-                    {markets.length > 0 && <Link to={{ at: "markets" }} className="more">All markets</Link>}
-                </div>
-                {!listed ? <Coming /> : markets.length ? (
-                    <TopMarkets favs={favs} go={go} />
-                ) : (
-                    <div className="panel" id="nomarkets">
-                        <div className="empty">
-                            <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2"><path d="M8 38h32M12 30l8-9 7 6 9-13" /></svg>
-                            No markets
-                            <button className="first" id="firstmarket" onClick={() => (user ? page.open({ kind: "new" }) : hooks.sign_in())}>{user ? "New market" : "Sign in"}</button>
-                        </div>
+            {/* THE MARKETS: not drawn at all for a visitor (nothing of a market is, with nobody signed in). Otherwise their
+                place is kept from the first picture: outlines until it is known, then the cards, or that the network has
+                none yet (the one thing to do about it is the button above), or that the list could not be read. */}
+            {front !== "nobody" && (
+                <section id="markets" className="mkts" aria-labelledby="markets-h">
+                    <div className="shead">
+                        <h2 id="markets-h">Top markets</h2>
+                        {front === "trade" && <Link to={{ at: "markets" }} className="more">All markets</Link>}
                     </div>
-                )}
-            </section>
+                    {front === "coming" ? <Coming /> : front === "unread" ? <Unlisted /> : front === "trade" ? (
+                        <TopMarkets favs={favs} go={go} />
+                    ) : (
+                        <div className="panel" id="nomarkets">
+                            <div className="empty">
+                                <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2"><path d="M8 38h32M12 30l8-9 7 6 9-13" /></svg>
+                                No markets
+                            </div>
+                        </div>
+                    )}
+                </section>
+            )}
 
             <section id="who" aria-labelledby="who-h">
                 <div className="shead"><h2 id="who-h">Who it is for</h2></div>

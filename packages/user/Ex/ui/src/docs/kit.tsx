@@ -133,9 +133,10 @@ export function Plot({ id, title, alt, caption, xs, ys, yFrom, yTo, yTicks, xTic
                     <input id={name} type="range" min={0} max={xs.length - 1} step={1} value={at} onChange={(e) => setAt(Number(e.target.value))} />
                     <output htmlFor={name} aria-live="polite">{read(at)}</output>
                 </label>
-                <details className="figtable">
+                {/* (A table of many columns is too wide for a phone: there each row is a block, its figures two abreast, each under its column's head. kit.css) */}
+                <details className={head.length > 4 ? "figtable many" : "figtable"}>
                     <summary>The figures as a table</summary>
-                    <div className="scroll"><table><thead><tr>{head.map((c) => <th key={c} scope="col">{c}</th>)}</tr></thead><tbody>{rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j}>{c}</td>)}</tr>)}</tbody></table></div>
+                    <table><thead><tr>{head.map((c) => <th key={c} scope="col">{c}</th>)}</tr></thead><tbody>{rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j} data-h={head[j]}>{c}</td>)}</tr>)}</tbody></table>
                 </details>
             </>
         }>

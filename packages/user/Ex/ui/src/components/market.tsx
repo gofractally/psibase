@@ -22,7 +22,8 @@ export function Strip({ market, stamp, punit }: { market: Market; stamp: Stamp |
     // (two markets of the menu that read alike are each written with its handles: the page's one rule, `marketsAlike`)
     const alike = marketsAlike(page.markets);
     // THE MARKET'S DAY (view.ts `dayOf`: the one source of it, which the markets' cards and list say it from as well)
-    const day = dayOf(market), up = day.up; // prettier-ignore
+    // (which way the day goes is worn by the price and by the change: up, down, or neither where it has not moved or no change is said)
+    const day = dayOf(market), way = day.way === "up" || day.way === "down" ? day.way : undefined; // prettier-ignore
     const size = 2 * (punit ? units(market.pool.base, px.bp) : units(market.pool.quote, px.qp));
     // (the strip's height is told to the page's rows: ex.css `--strip`. Long names make it two lines high, and the
     // panes under it are sized so that they end at the window's edge)
@@ -46,8 +47,8 @@ export function Strip({ market, stamp, punit }: { market: Market; stamp: Stamp |
                 <span id="pair"><Pair m={market} full plain /></span>
                 <span className="car" />
             </button>
-            <div id="last" className={up ? "up" : "down"}>{px.shown}</div>
-            <div className="stat" id="today" title={daySince(day, page.hooks.now())}><small>{DAY.change}</small><b id="chg" className={up ? "up" : "down"}>{dayChange(day)}</b></div>
+            <div id="last" className={way}>{px.shown}</div>
+            <div className="stat" id="today" title={daySince(day, page.hooks.now())}><small>{DAY.change}</small><b id="chg" className={way}>{dayChange(day) || "—"}</b></div>
             <div className="stat wideonly"><small>{DAY.high}</small><b id="hi">{day.high === null ? "—" : px.text(day.high)}</b></div>
             <div className="stat wideonly"><small>{DAY.low}</small><b id="lo">{day.low === null ? "—" : px.text(day.low)}</b></div>
             <div className="stat wideonly"><small>{DAY.volume}</small><b id="vol">{dayVolume(day, market)} <Tok t={market.base} m={market} /></b></div>

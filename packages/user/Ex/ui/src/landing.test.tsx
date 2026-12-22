@@ -61,6 +61,8 @@ const at = (doc: Document) => {
 const LANDING = "landing: An exchange that does not pool your funds";
 const SECTIONS = ["pitch", "markets", "who", "different", "how", "questions", "limits", "status"];
 const text = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, " ").trim() ?? null;
+/** THE BUTTONS THAT STAND OUT on the page: what it offers as the thing to do. (One at the most, on every first screen.) */
+const buttons = (doc: Document) => [...doc.querySelectorAll("#app .primary, #app .first")].map((b) => [b.id, b.tagName, b.textContent]);
 
 describe("where an address leads", () => {
     it("the root is the landing page and not a market: its pitch, every section, and one way into trading", async () => {
@@ -97,15 +99,22 @@ describe("where an address leads", () => {
         expect(at(doc)).toBe(LANDING);
     });
 
-    it("a network with no market yet: the landing page's one action is the first market, or Sign in for nobody", async () => {
-        const mine = await open("?tick=off&markets=none");
-        expect(at(mine.doc)).toBe(LANDING);
-        expect([...mine.doc.querySelectorAll("#app .primary, #app .first")].map((b) => [b.id, b.textContent])).toEqual([["firstmarket", "New market"]]);
-        const nobody = await open("?tick=off&markets=none&show=signedout");
-        expect([...nobody.doc.querySelectorAll("#app .primary, #app .first")].map((b) => [b.id, b.textContent])).toEqual([["firstmarket", "Sign in"]]);
-        expect(nobody.asked).toHaveBeenCalledTimes(0);
-        await press(nobody.doc.querySelector("#firstmarket"));
-        expect(nobody.asked).toHaveBeenCalledTimes(1);
+    it("a network whose list was answered and is empty: the one button is New market, where Start trading stands, and it opens the sheet; under it the markets say that there are none, with no second button", async () => {
+        const { doc, asked } = await open("?tick=off&markets=none");
+        expect(at(doc)).toBe(LANDING);
+        expect(buttons(doc)).toEqual([["firstmarket", "BUTTON", "New market"]]);
+        expect(doc.querySelector("#pitch .acts")?.firstElementChild?.id).toBe("firstmarket");
+        expect(doc.querySelector("#trade")).toBeNull();
+        expect([text(doc.querySelector("#landing #markets #nomarkets")), doc.querySelectorAll("#landing #markets button").length, doc.querySelector("#groups")]).toEqual(["No markets", 0, null]);
+        await press(doc.querySelector("#firstmarket"));
+        expect([doc.querySelector("#dlg h3")?.textContent, asked.mock.calls.length]).toEqual(["New market", 0]);
+    });
+
+    it("a market's address on a network with no market is the landing page, with that one button", async () => {
+        const { doc } = await open("?tick=off&markets=none&market=1");
+        expect(at(doc)).toBe(LANDING);
+        expect(buttons(doc)).toEqual([["firstmarket", "BUTTON", "New market"]]);
+        expect(doc.querySelectorAll("#firstmarket, #nomarkets").length).toBe(2);
     });
 });
 
@@ -208,7 +217,7 @@ describe("the top markets", () => {
 });
 
 describe("the markets where nothing answers their 24 hours or keeps a star (a network: the mock's ?flags=network)", () => {
-    type Listed = { id: number; last: unknown; day: unknown };
+    type Listed = { id: number; last: unknown; day: unknown; prev_close: unknown };
     /** The list of markets as the hooks answer it, by number. */
     const listed = async () => {
         const { hooks } = (await import("#hooks")) as unknown as { hooks: { markets(first: number, after: null): (handler: (list: Listed[]) => void) => () => void } };
@@ -279,20 +288,60 @@ describe("the markets where nothing answers their 24 hours or keeps a star (a ne
         expect(new Set(said.map(([, d]) => d.volume)).size).toBeGreaterThan(2);
     });
 
-    it("a market with no trade today, and one never traded: its card says what its strip says then, no change and no volume, and nothing else", async () => {
+    /** Which way a change is said to go, by the class its figure wears: up, down, or neither. */
+    const way = (el: Element | null | undefined) => (el?.classList.contains("up") ? "up" : el?.classList.contains("down") ? "down" : "neither");
+    /** The day's change of a market in each of its three places: its card, its row of the list, its strip. */
+    const three = async (query: string, id: number) => {
+        const { doc } = await open(`${query}#markets`);
+        const el = doc.querySelector(`#app[data-at=markets] .card[data-mk="${id}"]`)!;
+        const inCard = { drawn: !!el.querySelector(".day"), says: text(el.querySelector(".day b")), way: way(el.querySelector(".day b")), price: text(el.querySelector(".px")) ?? "" };
+        await browserTo(`${query}#markets&list`);
+        const cell = doc.querySelector(`#mklist tr[data-mk="${id}"] td[data-day=change]`), under = doc.querySelector(`#mklist tr[data-mk="${id}"] td.pr .show-n`); // prettier-ignore
+        const inRow = { says: text(cell), way: way(cell?.querySelector("b")), narrow: text(under) };
+        await press(doc.querySelector(`#mklist tr[data-mk="${id}"] .mkname`));
+        const inStrip = { word: text(doc.querySelector("#strip #today small")), says: text(doc.querySelector("#strip #chg")), way: way(doc.querySelector("#strip #chg")), price: way(doc.querySelector("#strip #last")) };
+        return { inCard, inRow, inStrip };
+    };
+
+    it("a market with no trade today says 0.00% against yesterday's close, with no arrow and no colour of a way, on its card, in its row and in its strip; its volume is 0", async () => {
         const { doc } = await open("?tick=off&flags=network#markets");
-        const all = await listed();
-        const quiet = all.find((m) => m.last && !m.day), never = all.find((m) => !m.last); // prettier-ignore
-        expect([!!quiet, !!never]).toEqual([true, true]);
-        for (const m of [quiet!, never!]) {
-            const el = doc.querySelector(`#app[data-at=markets] .card[data-mk="${m.id}"]`)!;
-            const day = card(el);
-            expect([day.word, day.change, day.volumeWord]).toEqual(["Today", "▲ +0.00%", "Volume"]);
-            expect(day.volume).toMatch(/^0 \S/);
-            expect(of24(el)).toEqual(NONE);
-            await press(el.querySelector(".open"));
-            expect(strip(doc)).toEqual(day);
-            await browserTo("?tick=off&flags=network#markets");
+        const quiet = (await listed()).find((m) => m.last && m.prev_close && !m.day);
+        expect(!!quiet).toBe(true);
+        const el = doc.querySelector(`#app[data-at=markets] .card[data-mk="${quiet!.id}"]`)!;
+        expect([card(el).word, card(el).volumeWord]).toEqual(["Today", "Volume"]);
+        expect(card(el).volume).toMatch(/^0 \S/);
+        expect(of24(el)).toEqual(NONE);
+        const said = await three("?tick=off&flags=network", quiet!.id);
+        expect(said.inCard).toMatchObject({ drawn: true, says: "0.00%", way: "neither" });
+        expect(said.inRow).toEqual({ says: "0.00%", way: "neither", narrow: "0.00%" });
+        expect(said.inStrip).toEqual({ word: "Today", says: "0.00%", way: "neither", price: "neither" });
+    });
+
+    it("a market with no price from before today, one never traded and one whose every trade is today's, says no change: no arrow, no percentage and no colour of a way; its card draws none, its row's place is empty, and its strip has a dash, the price in no colour of a way", async () => {
+        // (the sample markets as young ones, ?candles=: every trade of theirs is today's, so none has a close to compare with)
+        for (const [query, which] of [["?tick=off&flags=network", "never"], ["?tick=off&flags=network&candles=2", "today"]] as const) {
+            await open(`${query}#markets`);
+            const all = await listed();
+            const m = which === "never" ? all.find((x) => !x.last) : all.find((x) => x.last && x.day && !x.prev_close);
+            expect([which, !!m]).toEqual([which, true]);
+            const said = await three(query, m!.id);
+            expect([which, said.inCard.drawn, said.inCard.says]).toEqual([which, false, null]);
+            expect(said.inCard.price).not.toMatch(/[▲▼%—]|Today/);
+            expect([which, said.inRow]).toEqual([which, { says: "", way: "neither", narrow: "" }]);
+            expect([which, said.inStrip]).toEqual([which, { word: "Today", says: "—", way: "neither", price: "neither" }]);
+        }
+    });
+
+    it("a market that traded today above or below yesterday's close says so with an arrow, a sign and the colour of its way, the same on its card, in its row and in its strip, where the price wears that colour too", async () => {
+        const { doc } = await open("?tick=off&flags=network#markets");
+        const figures = [...doc.querySelectorAll("#app[data-at=markets] .card[data-mk]")].map((c) => [Number(c.getAttribute("data-mk")), text(c.querySelector(".day b")) ?? ""] as const);
+        for (const [arrow, sign, goes] of [["▲", "+", "up"], ["▼", "-", "down"]] as const) {
+            const found = figures.find(([, says]) => says.startsWith(arrow));
+            expect([arrow, !!found]).toEqual([arrow, true]);
+            const said = await three("?tick=off&flags=network", found![0]);
+            expect(said.inCard.says).toMatch(new RegExp(`^${arrow} \\${sign}\\d+\\.\\d\\d%$`));
+            expect(Number(said.inCard.says!.replace(/[^\d.]/g, ""))).toBeGreaterThan(0);
+            expect([said.inCard.way, said.inRow, said.inStrip]).toEqual([goes, { says: said.inCard.says, way: goes, narrow: said.inCard.says }, { word: "Today", says: said.inCard.says, way: goes, price: goes }]);
         }
     });
 
@@ -314,11 +363,14 @@ describe("the markets where nothing answers their 24 hours or keeps a star (a ne
             await browserTo("?tick=off&flags=network#markets&list");
         }
         // THE DAY'S CHANGE ORDERS THE LIST where its column is pressed: the largest first, then the other way
-        const changes = () => [...doc.querySelectorAll("#mklist tr[data-mk] td[data-day=change]")].map((c) => Number(text(c)!.replace(/[▲▼ +%]/g, "")));
+        // (a market with no change to say has an empty place: those stand last, whichever way the column runs)
+        const cells = () => [...doc.querySelectorAll("#mklist tr[data-mk] td[data-day=change]")].map((c) => text(c)!);
+        const changes = () => cells().filter(Boolean).map((c) => Number(c.replace(/[▲▼ +%]/g, "")));
+        const emptyLast = () => cells().slice(changes().length).every((c) => c === "") && cells().length > changes().length;
         await press(doc.querySelector("#mklist th button[data-sort=change]"));
-        expect(changes()).toEqual([...changes()].sort((x, y) => y - x));
+        expect([changes(), emptyLast()]).toEqual([[...changes()].sort((x, y) => y - x), true]);
         await press(doc.querySelector("#mklist th button[data-sort=change]"));
-        expect(changes()).toEqual([...changes()].sort((x, y) => x - y));
+        expect([changes(), emptyLast()]).toEqual([[...changes()].sort((x, y) => x - y), true]);
         expect(new Set(changes()).size).toBeGreaterThan(3);
         // THE DAY'S VOLUME is an amount of the token traded: the rows of one token stand together, the largest first
         const volumes = () => [...doc.querySelectorAll("#mklist tr[data-mk] td[data-day=volume]")].map((c) => amount(c.getAttribute("title")));
@@ -390,31 +442,154 @@ describe("the docs", () => {
 });
 
 describe("nobody signed in", () => {
-    it("sees the landing page whole, the list of all markets and every page of the docs, and is not asked to sign in for any of it", async () => {
+    const VISITORS = SECTIONS.filter((id) => id !== "markets");
+
+    it("sees the pitch and every section but the markets; the one button is Sign in, where Start trading stands; nothing of a market is drawn or said, and nothing is asked until the button is pressed", async () => {
         const { doc, asked } = await open("?tick=off&show=signedout");
         expect(at(doc)).toBe(LANDING);
-        expect(SECTIONS.filter((id) => doc.getElementById(id))).toEqual(SECTIONS);
+        expect(SECTIONS.filter((id) => doc.getElementById(id))).toEqual(VISITORS);
+        expect(buttons(doc)).toEqual([["signin", "BUTTON", "Sign in"]]);
+        expect(doc.querySelector("#pitch .acts")?.firstElementChild?.id).toBe("signin");
+        expect([doc.querySelectorAll("#landing .card").length, doc.querySelector("#groups"), doc.querySelector("#nomarkets"), doc.querySelector("#unlisted"), doc.querySelector("#trade")]).toEqual([0, null, null, null, null]);
+        expect(doc.querySelector("#landing")?.textContent).not.toMatch(/Top markets|All markets|No markets|Not available/);
+        expect(asked).toHaveBeenCalledTimes(0);
+        await press(doc.querySelector("#signin"));
+        expect(asked).toHaveBeenCalledTimes(1);
+        // (the mock's round signs the sample person in at once: they are back where they were, as somebody)
+        expect(at(doc)).toBe(LANDING);
+        expect(buttons(doc)).toEqual([["trade", "A", "Start trading"]]);
         expect(doc.querySelectorAll("#landing #markets .card").length).toBeGreaterThan(3);
+    });
+
+    it("on a network with no market, and where the list could not be read, the visitor's button is Sign in all the same: never New market, never Not available", async () => {
+        for (const which of ["none", "failed"]) {
+            const { doc } = await open(`?tick=off&markets=${which}&show=signedout`);
+            expect([which, ...buttons(doc)]).toEqual([which, ["signin", "BUTTON", "Sign in"]]);
+            expect([doc.querySelector("#firstmarket"), doc.querySelector("#nomarkets"), doc.querySelector("#unlisted"), doc.getElementById("markets")]).toEqual([null, null, null, null]);
+            expect(doc.querySelector("#landing")?.textContent).not.toMatch(/New market|No markets|Not available/);
+        }
+    });
+
+    it("reads every page of the docs, and is not asked to sign in for any of it", async () => {
+        const { doc, asked } = await open("?tick=off&show=signedout");
         for (const d of DOCS) {
             await press(doc.querySelector(`#how [data-door="${d.name}"]`));
             expect(at(doc)).toBe("docs: " + d.title);
             await press(doc.querySelector("#brand"));
+            expect(at(doc)).toBe(LANDING);
         }
-        await press(doc.querySelector("#top nav a"));
-        expect(at(doc)).toMatch(/^markets: /);
-        await press(doc.querySelector("#brand"));
-        // a card opens its market for them too
-        await press(doc.querySelector("#landing #markets .card .open"));
-        expect(at(doc)).toMatch(/^market: ./);
         expect(asked).toHaveBeenCalledTimes(0);
     });
 
-    it("is asked where an account is needed: Buy on a card asks, and the market is where they come back to", async () => {
+    it("an address of the markets or of a market, opened as it is, shows the landing page and asks nothing; Sign in pressed there leads to the place the address names", async () => {
+        for (const [address, place] of [["?tick=off&show=signedout#markets", /^markets: /], ["?tick=off&show=signedout#market=2", /^market: ./], ["?tick=off&show=signedout&market=2", /^market: ./]] as const) {
+            const { doc, asked } = await open(address);
+            const before = location.href;
+            expect([address, at(doc), ...buttons(doc)]).toEqual([address, LANDING, ["signin", "BUTTON", "Sign in"]]);
+            expect(doc.querySelector("#strip")).toBeNull();
+            expect(doc.getElementById("markets")).toBeNull();
+            expect([asked.mock.calls.length, location.href]).toEqual([0, before]);
+            await press(doc.querySelector("#signin"));
+            expect([asked.mock.calls.length, location.href]).toEqual([1, before]);
+            expect(at(doc)).toMatch(place);
+            expect(doc.querySelectorAll("#app .card, #strip #pair").length).toBeGreaterThan(0);
+        }
+    });
+
+    it("Markets pressed in the bar leads into the sign-in round, once, with that place as the address to come back to; while the round is on its way, and back from a round they left, the landing page stands there and nothing is asked again", async () => {
         const { doc, asked } = await open("?tick=off&show=signedout");
-        await press(doc.querySelector("#landing #markets .card [data-buy]"));
-        expect(asked).toHaveBeenCalledTimes(1);
-        expect(at(doc)).toMatch(/^market: ./);
-        expect(location.hash).toMatch(/^#market=\d+&side=buy$/);
+        // (a round that signs nobody in: the person left it. A round comes back to the address as it stands WHEN IT IS ASKED FOR.)
+        const from: string[] = [];
+        asked.mockImplementation(() => void from.push(location.hash));
+        await press(doc.querySelector("#top nav a"));
+        expect([from, location.hash]).toEqual([["#markets"], "#markets"]);
+        expect([at(doc), ...buttons(doc)]).toEqual([LANDING, ["signin", "BUTTON", "Sign in"]]);
+        await browserTo("?tick=off&show=signedout#markets");
+        expect([asked.mock.calls.length, at(doc)]).toEqual([1, LANDING]);
+        // (and the round that does sign them in comes back to the place)
+        asked.mockRestore();
+        const again = await open("?tick=off&show=signedout");
+        await press(again.doc.querySelector("#top nav a"));
+        expect([again.asked.mock.calls.length, location.hash]).toEqual([1, "#markets"]);
+        expect(at(again.doc)).toMatch(/^markets: /);
+    });
+});
+
+describe("while it is not known yet who is signed in", () => {
+    type Said = { user: string | null; starting?: boolean };
+    type Told = { session(handler: (session: Said) => void): () => void };
+    /** The page at an address, told who is signed in only by `say`. */
+    async function openTold(address: string) {
+        await shut();
+        setAddress(address);
+        vi.resetModules();
+        const { App } = await import("./app");
+        const { hooks } = (await import("#hooks")) as unknown as { hooks: Told };
+        let tell: (session: Said) => void = () => {};
+        vi.spyOn(hooks, "session").mockImplementation((handler) => {
+            tell = handler;
+            return () => undefined;
+        });
+        document.body.innerHTML = '<div id="root"></div>';
+        root = createRoot(document.getElementById("root")!);
+        await act(async () => root!.render(<App />));
+        return { doc: document, say: (session: Said) => act(async () => tell(session)) };
+    }
+    const way = (doc: Document) => buttons(doc).map(([id, , says]) => [id, says, doc.getElementById(id!)?.getAttribute("aria-disabled") ?? null]);
+
+    it("the page stands as while the list has not come: the way into trading in its place and not to be pressed, and no Sign in; once it is known that nobody is, Sign in takes its place and the markets' section goes", async () => {
+        const { doc, say } = await openTold("?tick=off&markets=late");
+        expect(way(doc)).toEqual([["trade", "Start trading", "true"]]);
+        await say({ user: null, starting: true });
+        expect(way(doc)).toEqual([["trade", "Start trading", "true"]]);
+        expect([doc.querySelector("#landing #markets #groups")?.getAttribute("aria-busy"), doc.querySelector("#signin")]).toEqual(["true", null]);
+        await say({ user: null });
+        expect(way(doc)).toEqual([["signin", "Sign in", null]]);
+        expect(doc.getElementById("markets")).toBeNull();
+    });
+
+    it("the mock's own state of it (?session=late) is that page", async () => {
+        const { doc } = await open("?tick=off&session=late");
+        expect(way(doc)).toEqual([["trade", "Start trading", "true"]]);
+        expect([doc.querySelector("#landing #markets #groups")?.getAttribute("aria-busy"), doc.querySelector("#signin"), doc.querySelectorAll("#landing .card").length]).toEqual(["true", null, 0]);
+    });
+});
+
+describe("the list of markets could not be read", () => {
+    type Mock = { refresh(): void };
+    const mark = (doc: Document) => [text(doc.querySelector("#unlisted .badge")), text(doc.querySelector("#unlisted button"))];
+    const mock = () => (globalThis as unknown as { exMock: Mock }).exMock;
+
+    it("is said where the cards would be, with Refresh, and is never drawn as a network with no market: no outlines, no way into trading, no New market; Refresh asks for it again and the markets are there", async () => {
+        const { doc, asked } = await open("?tick=off&markets=failed");
+        expect(at(doc)).toBe(LANDING);
+        expect(SECTIONS.filter((id) => doc.getElementById(id))).toEqual(SECTIONS);
+        expect(doc.querySelector("#landing #markets #unlisted")).not.toBeNull();
+        expect(mark(doc)).toEqual(["Not available", "Refresh"]);
+        expect(buttons(doc)).toEqual([]);
+        expect([doc.querySelector("#groups"), doc.querySelector("#nomarkets"), doc.querySelector("#firstmarket"), doc.querySelector("#trade"), doc.querySelector("#signin"), doc.querySelectorAll("#landing .card").length]).toEqual([null, null, null, null, null, 0]);
+        expect(doc.querySelector("#landing")?.textContent).not.toMatch(/No markets|New market|All markets/);
+        // (the words of whoever failed the read are written for a log: nowhere on the page)
+        expect(doc.body.textContent).not.toMatch(/request 41|node-7|lost/);
+        const refresh = vi.spyOn(mock(), "refresh");
+        await press(doc.querySelector("#relist"));
+        expect([refresh.mock.calls.length, asked.mock.calls.length]).toEqual([1, 0]);
+        expect(doc.querySelector("#unlisted")).toBeNull();
+        expect(buttons(doc)).toEqual([["trade", "A", "Start trading"]]);
+        expect(doc.querySelectorAll("#landing #markets .card").length).toBeGreaterThan(3);
+    });
+
+    it("at the address of the markets and of a market it is said under the bar, with nothing else of a market; Refresh leads to the place the address names", async () => {
+        for (const [address, place] of [["?tick=off&markets=failed#markets", /^markets: /], ["?tick=off&markets=failed#market=2", /^market: ./]] as const) {
+            const { doc } = await open(address);
+            expect([address, doc.querySelector("#top #brand") !== null, ...mark(doc)]).toEqual([address, true, "Not available", "Refresh"]);
+            expect([doc.querySelector("#strip"), doc.querySelector("#landing"), doc.querySelector("#nomarkets"), doc.querySelector("#firstmarket"), doc.querySelectorAll(".card, .trow").length]).toEqual([null, null, null, null, 0]);
+            expect(doc.body.textContent).not.toMatch(/request 41|node-7|lost/);
+            await press(doc.querySelector("#relist"));
+            expect(doc.querySelector("#unlisted")).toBeNull();
+            expect(at(doc)).toMatch(place);
+            expect(doc.querySelectorAll("#app .card, #strip #pair").length).toBeGreaterThan(0);
+        }
     });
 });
 

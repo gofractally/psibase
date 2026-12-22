@@ -14,9 +14,20 @@
 #pitch .promises li{display:flex;flex-direction:column;gap:4px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink2);line-height:1.42}
 #pitch .promises b{color:var(--ink);font-size:15px;font-weight:650}
 #pitch .acts{display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;margin-top:24px}
-#landing a.primary{display:inline-flex;align-items:center;min-height:48px;padding:0 26px;font-size:16px;color:var(--accent-ink);text-decoration:none}
+/* (the first screen's one button: a link into trading, or a button: the first market, the sign-in round) */
+#pitch .acts .primary{display:inline-flex;align-items:center;min-height:48px;padding:0 26px;font-size:16px;color:var(--accent-ink);text-decoration:none}
 #pitch .quiet{display:inline-flex;align-items:center;min-height:44px;font-weight:600;text-decoration:none}
 #pitch .quiet:hover,#landing .shead .more:hover{text-decoration:underline}
+/* (a wide window: the headline, the sentence and the button on the left, the promises beside them two by two, so that
+   the first screen holds the top markets' first row as well; what the promises need over the left side is left under
+   the button, not between its parts) */
+@media (min-width:1101px){
+  #pitch{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto auto auto 1fr;column-gap:36px;align-items:start;padding:30px 32px 26px}
+  #pitch>h1,#pitch>.lead,#pitch>.acts{grid-column:1}
+  #pitch>.acts{margin-top:20px}
+  #pitch>.promises{grid-column:2;grid-row:1/5;grid-template-columns:repeat(2,minmax(0,1fr));margin-top:0}
+  #landing #markets .shead{padding-top:14px}
+}
 
 /* (the top markets while their order is not known yet: the room of a row of cards) */
 #landing #groups[aria-busy]{grid-template-columns:repeat(auto-fit,minmax(260px,1fr));grid-auto-rows:0;grid-template-rows:266px;height:266px;overflow:hidden}
@@ -97,10 +108,12 @@
   #landing .aud:last-child{grid-column:span 6}
 }
 @media (max-width:700px){
-  #pitch{padding:26px 16px 22px;border-radius:0;border-width:0 0 1px}
+  /* (a phone: the one button stands under the sentence and the promises follow it, so that it is whole in the first
+     screen of a short frame too; nothing of the promises is to be pressed, so the order of what is pressed is as written) */
+  #pitch{display:flex;flex-direction:column;padding:26px 16px 22px;border-radius:0;border-width:0 0 1px}
   #pitch h1{font-size:31px}
   #pitch .lead{font-size:16px}
-  #pitch .promises{grid-template-columns:minmax(0,1fr);margin-top:20px}
+  #pitch .promises{order:1;grid-template-columns:minmax(0,1fr);margin-top:20px}
   #pitch .acts .primary{width:100%;justify-content:center}
   #landing .shead{padding:16px 12px 8px}
   /* (a phone shows the four first shelves of the top markets; "All markets" has the rest) */

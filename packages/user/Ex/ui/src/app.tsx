@@ -16,16 +16,16 @@ import { Docs, Landing, MarketsHome, NewMarket, Trade } from "#parts";
 import type { AccountTab } from "./components/account";
 import type { MarginSheet } from "./components/margin";
 import type { ChartMode } from "./components/market";
-import { TopBar } from "./components/top";
+import { TopBar, Unlisted } from "./components/top";
 import type { Features, MarketId, Mode, OrderId, Price, Receipt, Settings, Side } from "./hooks";
-import { accountKey } from "./lib/account";
+import { accountKey, nobodyHere } from "./lib/account";
 import { HISTORY_PAGE, HistoryPages, first, isUnread, rowsOf } from "./lib/history";
 import { type Favs, autoFavourites, home } from "./lib/markets";
-import { LANDING, type Place, readPlace, samePlace, writePlace } from "./lib/place";
+import { LANDING, type Place, forSomebody, readPlace, samePlace, writePlace } from "./lib/place";
 import { useLive } from "./lib/use";
 import { brokeOff } from "./lib/failure";
 import type { NarrowTab } from "./trade";
-import { type Page, PageContext, type Pending, type Sheet, said } from "./view";
+import { type Front, type Page, PageContext, type Pending, type Sheet, said } from "./view";
 
 const DEFAULTS: Settings = { scheme: "auto", default_expiry: null, tolerance: 5000 };
 const NO_FEATURES: Features = { stage2: false };
@@ -37,9 +37,18 @@ export function App() {
     const session = useLive("session", () => hooks.session);
     const settings = useLive("settings", () => hooks.settings) ?? DEFAULTS;
     const features = useLive("features", () => hooks.features) ?? NO_FEATURES;
-    const markets = useLive("markets", () => hooks.markets(100, null));
+    // THE LIST OF MARKETS: answered (an empty one is a network with no market yet), not come yet, or not to be read.
+    const listing = useLive("markets", () => hooks.markets(100, null));
+    const markets = listing && !isUnread(listing) ? listing : undefined;
     const stamp = useLive("stamp", () => hooks.stamp);
     const user = session?.user ?? null;
+    // WHAT THE FIRST SCREEN STANDS ON, each decided before the next: nobody is signed in (lib/account.ts: nothing of a
+    // market is drawn or said for a visitor, whatever the list answered); the list could not be read; it is not known
+    // yet (who is signed in, or the list); the network has no market yet; there are markets.
+    const nobody = nobodyHere(session);
+    const front: Front = nobody ? "nobody" : listing && isUnread(listing) ? "unread" : !markets || !user ? "coming" : markets.length ? "trade" : "empty";
+    const visitor = useRef(nobody);
+    visitor.current = nobody;
     // (What is held open for the person is keyed by the account's number: lib/account.ts.)
     const who = accountKey(user);
 
@@ -54,6 +63,10 @@ export function App() {
         setMoves((n) => n + 1);
         // (narrow: the order form is a tab of its own)
         if (next.at === "market" && next.side) setNtab("order");
+        // NOBODY IS SIGNED IN, AND THE PERSON PRESSED FOR A PLACE THAT IS SOMEBODY'S (a market, the list of them): the
+        // sign-in round, which comes back to the address as it now stands, that place's. Only a press comes through
+        // here: an address opened as it is starts nothing, and shows the landing page with its Sign in (`shown`).
+        if (visitor.current && forSomebody(next)) hooks.sign_in();
     }, []);
     const go = useCallback((market: MarketId, side: Side | null = null) => to({ at: "market", market, side }), [to]);
     const setMarketId = useCallback((market: MarketId) => go(market), [go]);
@@ -248,20 +261,26 @@ export function App() {
     );
 
     const toasted = toast && <div id="toast" role="status" key={toast.n}>{toast.text}</div>;
-    // THE LANDING PAGE, THE LIST OF ALL MARKETS, THE DOCS: shown to everyone, signed in or not. (An address that names
-    // a market the network does not have is the landing page's.)
-    const shown: Place = place.at === "market" && markets && markets.length > 0 && !market ? LANDING : place;
+    // THE LANDING PAGE AND THE DOCS are shown to everyone, signed in or not. THE LANDING PAGE IS ALSO WHAT STANDS AT
+    // AN ADDRESS THAT CANNOT BE SHOWN: one that names a market the network does not have (a network with no market
+    // yet has none: its one thing to do is the landing page's button), and, with nobody signed in, a market's and
+    // the list's (somebody's places: the address stays, and signing in leads to it). WHERE THE LIST COULD NOT BE READ
+    // a market's address is the list's place, which says so.
+    const shown: Place =
+        (nobody && forSomebody(place)) || (place.at === "market" && markets && !market) ? LANDING : front === "unread" && place.at === "market" ? { at: "markets" } : place;
     if (shown.at !== "market")
         return (
             <PageContext.Provider value={page}>
                 <main id="app" data-at={shown.at}>
                     <TopBar place={shown} />
                     {shown.at === "landing" ? (
-                        <Landing part={shown.part} moves={moves} favs={favs} go={go} listed={!!markets} />
+                        <Landing part={shown.part} moves={moves} favs={favs} go={go} front={front} />
                     ) : shown.at === "docs" ? (
                         <Docs doc={shown.doc} part={shown.part} moves={moves} />
+                    ) : markets ? (
+                        <MarketsHome favs={favs} stamp={stamp} go={go} />
                     ) : (
-                        markets && <MarketsHome favs={favs} stamp={stamp} go={go} />
+                        front === "unread" && <Unlisted />
                     )}
                 </main>
                 {sheet?.kind === "new" && <NewMarket close={() => setSheet(null)} balances={balances} listed={listed} />}
@@ -269,24 +288,7 @@ export function App() {
             </PageContext.Provider>
         );
     // (No answer yet: nothing is said of the markets.)
-    if (!markets) return <main id="app" data-ntab={ntab} />;
-    // A NETWORK WITH NO MARKET YET: said, with the one thing to do about it.
-    if (!market)
-        return (
-            <PageContext.Provider value={page}>
-                <main id="app" data-markets="none">
-                    <section className="panel" id="nomarkets">
-                        <div className="empty">
-                            <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="2"><path d="M8 38h32M12 30l8-9 7 6 9-13" /></svg>
-                            No markets
-                            <button className="first" id="firstmarket" onClick={() => (user ? setSheet({ kind: "new" }) : hooks.sign_in())}>{user ? "New market" : "Sign in"}</button>
-                        </div>
-                    </section>
-                </main>
-                {sheet?.kind === "new" && <NewMarket close={() => setSheet(null)} balances={balances} listed={listed} />}
-                {toasted}
-            </PageContext.Provider>
-        ); // prettier-ignore
+    if (!market) return <main id="app" data-ntab={ntab} />;
 
     // A MARKET'S PAGE (trade.tsx), drawn of what is held open and chosen here.
     return (

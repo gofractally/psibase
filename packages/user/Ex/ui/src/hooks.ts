@@ -402,8 +402,12 @@ export type Live<T> = (handler: (value: T, stamp?: Stamp) => void) => Stop_;
 
 export interface PluginQueries {
     // ---- live, public picture ----
-    /** By id, at most 100 a page (`after`: the cursor of the page before; null: the first); the view may sort what it holds. */
-    markets(first: number, after: string | null): Live<Market[]>;
+    /**
+     * By id, at most 100 a page (`after`: the cursor of the page before; null: the first); the view may sort what it holds.
+     * `Unread`: the list could not be read (an answer without it, or no answer to be had). That is never a network
+     * with no market: an empty list is.
+     */
+    markets(first: number, after: string | null): Live<Market[] | Unread>;
     market(id: MarketId): Live<Market | null>;
     side_pools_of(market: MarketId, first: number, after: string | null): Live<Market[]>;
     /** At most 100 a side, best first. */
@@ -484,7 +488,12 @@ export interface PluginIntents {
 // =============================================================== PART 2
 // What the confirmed mock shows that plugin.schema does not answer yet.
 
-export type Session = { /** Null: nobody is signed in. */ user: string | null };
+export type Session = {
+    /** Null: nobody is signed in; or, while `starting`, it is not known yet who is. */
+    user: string | null;
+    /** True while it has not been said yet who is signed in (on a network: the plugin is being started). Nothing is concluded from `user` then. */
+    starting?: boolean;
+};
 export type Scheme = "auto" | "dark" | "light";
 /** The person's settings that this page honours. */
 export type Settings = {

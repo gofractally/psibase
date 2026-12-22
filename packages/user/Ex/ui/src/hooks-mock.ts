@@ -14,6 +14,10 @@
 //                                                 network that looks live: the landing page's cards, the list of all)
 //   ?markets=late                                 the list of markets does not answer: the page as it stands on a
 //                                                 network until the list has come
+//   ?markets=failed                               the list of markets could not be read (it is not an empty one);
+//                                                 Refresh reads it
+//   ?session=late                                 it is not known yet who is signed in (on a network: the plugin is
+//                                                 being started, and no list comes before it is up)
 //   (the place, after `#`: lib/place.ts)          #home the landing page (also: nothing), #markets the list of all,
 //                                                 #market=1 a market, #docs and #doc=<name> the docs
 //   ?stage2=on                                    margin, lending and stops (dummy data)
@@ -52,7 +56,7 @@
 //                                                 account, or out of it) ?place=wallet|spot ?token=<id>
 //   ?market=1..  (a market's page; without it and with no place after `#`, the landing page)
 //   ?tab=chart|book|trades|order|account  ?view=price|depth|pool|rate
-import type { HomeHooks, Scheme, Undecided } from "./hooks";
+import type { ExHooks, HomeHooks, Market, Scheme, Undecided, Unread } from "./hooks";
 import { MARGIN_SHOWS, type MarginShow, type Show, makeDummy, pace } from "./hooks-dummy";
 
 const query = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
@@ -86,7 +90,37 @@ export const hooks = makeDummy({
 });
 // (?flags=network: what the live hooks do not answer is not answered here)
 if (query.get("flags") === "network") for (const k of ["market_stats", "favourites", "set_favourite"] as const) delete (hooks as Partial<HomeHooks>)[k];
-// (?markets=late: the list is asked for and never answered)
-if (which === "late") hooks.markets = () => () => () => undefined;
+// (?markets=late: the list is asked for and never answered; nor is it while nobody has said who is signed in)
+if (which === "late" || query.get("session") === "late") hooks.markets = () => () => () => undefined;
+// (?session=late: who is signed in is not said, only that it is not known yet)
+if (query.get("session") === "late")
+    hooks.session = (handler) => {
+        handler({ user: null, starting: true });
+        return () => undefined;
+    };
+// (?markets=failed: the read of the list failed, in words written for a log; a press of Refresh reads it)
+if (which === "failed") {
+    const list = hooks.markets.bind(hooks), refresh = hooks.refresh.bind(hooks); // prettier-ignore
+    let failed = true;
+    const waiting = new Set<() => void>();
+    (hooks as ExHooks).markets = (first, after) => (handler: (value: Market[] | Unread) => void) => {
+        let stop = () => {};
+        const read = () => void (stop = list(first, after)(handler));
+        if (failed) {
+            waiting.add(read);
+            handler({ unread: "lost: request 41 of alice42 at node-7" });
+        } else read();
+        return () => {
+            waiting.delete(read);
+            stop();
+        };
+    };
+    hooks.refresh = () => {
+        failed = false;
+        for (const read of waiting) read();
+        waiting.clear();
+        refresh();
+    };
+}
 // (For the walk: how often an older page of history was asked for.)
 (globalThis as { exMock?: unknown }).exMock = hooks;

@@ -76,9 +76,11 @@
 .fig .reader{display:flex;flex-direction:column;gap:2px;max-width:560px;margin:6px auto 0}
 .fig .reader input{width:100%;height:44px;margin:0;accent-color:var(--accent)}
 .fig .reader output{display:block;min-height:2.9em;color:var(--ink);font-size:13px;line-height:1.45;font-variant-numeric:tabular-nums}
-.figtable{max-width:560px;margin:4px auto 0;font-size:13px}
+/* (the figures as a table: as wide as the drawing, or as its figures need, up to the page's column: no column of it is
+   cut or behind a sideways scroll) */
+.figtable{width:fit-content;min-width:min(560px,100%);max-width:100%;margin:4px auto 0;font-size:13px}
 .figtable summary{display:inline-flex;align-items:center;min-height:44px;color:var(--accent);font-weight:600;cursor:pointer}
-.figtable .scroll,#review .scroll{max-width:100%;overflow-x:auto}
+#review .scroll{max-width:100%;overflow-x:auto}
 .figtable table,table.plain{border-collapse:collapse;width:100%;font-size:13px}
 /* (the page's own tables keep their heads in view and their rows on one line: these are read, not scanned) */
 .figtable th,.figtable td,table.plain th,table.plain td,#review th,#review td{position:static;height:auto;padding:7px 10px;border-bottom:1px solid var(--line2);background:none;text-align:left;vertical-align:top;font-size:13px;font-weight:400;color:var(--ink);white-space:normal}
@@ -96,6 +98,12 @@ table.plain{margin-bottom:14px}
   table.plain tbody th{font-size:15px}
   table.plain td{margin-top:6px;font-size:14px;line-height:1.45}
   table.plain td::before{content:attr(data-h);display:block;font-size:11px;font-weight:600;color:var(--ink3)}
+  /* a drawing's table of many columns: each row a block, its figures two abreast, each under its column's head */
+  .figtable.many thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .figtable.many table,.figtable.many tbody{display:block}
+  .figtable.many tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;padding:10px 0;border-bottom:1px solid var(--line2)}
+  .figtable.many td{display:block;padding:0;border:0;text-align:left;white-space:normal}
+  .figtable.many td::before{content:attr(data-h);display:block;font-size:11px;font-weight:600;color:var(--ink3)}
 }
 /* a part of the exchange that is not on this network (kit.tsx `NotHere`) */
 .nothere{display:flex;gap:10px;align-items:flex-start;margin:0 0 12px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--chip);font-size:14px;line-height:1.45}

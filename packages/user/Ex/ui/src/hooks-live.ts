@@ -78,7 +78,17 @@ const scheme = (): H.Scheme => {
 
 export const hooks: H.ExHooks = {
     // ---- the public picture
-    markets: (first, after) => live<H.Market[]>(marketsQuery, { first, after }, "markets"),
+    // (A list that could not be read is not an empty one, and is not waited for without end: whatever failed the read,
+    // an answer without the list or no answer to be had, it is handed on as unread.)
+    markets: (first, after) => (handler) =>
+        watch<object, { markets?: unknown }, H.Market[] | H.Unread>(
+            marketsQuery,
+            { first, after },
+            (data) => (data.markets === undefined || data.markets === null ? undefined : (shape(data.markets) as H.Market[])),
+            handler,
+            undefined,
+            (unread) => ({ unread }),
+        ),
     market: (id) => live<H.Market | null>(marketQuery, { id }, "market"),
     side_pools_of: (market, first, after) => live<H.Market[]>(sidePoolsOfQuery, { market, first, after }, "sidePoolsOf"),
     book: (market) => live<H.Level[]>(bookQuery, { market }, "book"),
@@ -170,7 +180,9 @@ export const hooks: H.ExHooks = {
     withdraw_margin: (market, token, amount) => intent("withdraw_margin", { market, token, amount: u64(amount) }),
 
     // ---- the page
-    session: (handler) => plugin().onState((state) => handler({ user: state.status === "starting" || !state.user ? null : state.user })),
+    // (WHO IS SIGNED IN IS THE PLUGIN'S TO SAY, and it says so once it is up: while it is being started nobody is named,
+    // and that is "not known yet", never "nobody".)
+    session: (handler) => plugin().onState((state) => handler(state.status === "starting" ? { user: null, starting: true } : { user: state.user || null })),
     settings: (handler) => {
         const say = () => handler({ scheme: scheme(), default_expiry: null, tolerance: 5000 });
         say();

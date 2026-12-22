@@ -335,7 +335,8 @@ function walker(page, narrow) {
     return w;
 }
 
-async function open(context, query, narrow) {
+/** `ready`: what is there once the page asked for is drawn (a market's page: its strip; with nobody signed in the landing page stands at a market's address). */
+async function open(context, query, narrow, ready = "#strip #pair") {
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (e) => errors.push(String(e)));
@@ -345,7 +346,7 @@ async function open(context, query, narrow) {
     if (chosen) await context.addCookies([schemeCookie(chosen)]);
     // (A MARKET'S PAGE: the root is the landing page, so the address names the market, of the six sample markets unless the walk asks for others.)
     await page.goto(BASE + "?" + query + "&market=1&markets=few");
-    await page.waitForSelector("#strip #pair");
+    await page.waitForSelector(ready).catch(() => fail(`the page asked for was not drawn (${ready}) at ?${query}`));
     const w = walker(page, narrow);
     w.errors = errors;
     await w.overflow("at the start");
@@ -817,12 +818,16 @@ async function stage1(context, narrow, scheme, tag) {
 
 // ------------------------------------------------- states a press does not reach
 async function states(context, narrow, tag) {
-    // nobody signed in
-    let w = await open(context, "tick=off&show=signedout", narrow);
+    // nobody signed in: no market's page is drawn for them. At a market's address the landing page stands, with Sign in
+    // as its one button; signed in by it (the mock's round signs the sample person in) they are at the market, whose
+    // form is somebody's.
+    let w = await open(context, "tick=off&show=signedout", narrow, "#landing #signin");
+    ok((await w.count("#strip")) === 0 && (await w.count("#go")) === 0, "signed out, a market's page is drawn at its address");
+    ok((await w.text("#signin")) === "Sign in" && (await w.count("#landing #markets")) === 0, "signed out, the landing page does not offer Sign in alone, with nothing of the markets");
+    await w.press("#signin");
+    await w.page.waitForSelector("#strip #pair");
     await w.section("order");
-    ok((await w.text("#go")) === "Sign in", "signed out, the form does not offer Sign in");
-    await w.press("#go");
-    await w.until("signed in", async () => (await w.text("#go")) === "Enter an amount");
+    await w.until("signed in, at the market the address names", async () => (await w.text("#go")) === "Enter an amount");
     await done(w, `${tag} signedout`);
 
     // nothing at the exchange yet
@@ -1431,7 +1436,8 @@ async function firstMarket(context, narrow, tag) {
     let presses = 0;
     const press = async (selector) => (presses++, await w.press(selector));
     const shown = async (selector) => (await page.locator(selector).evaluateAll((all) => all.filter((e) => e.getBoundingClientRect().width > 0).length));
-    ok((await w.text("#nomarkets")).replace(/\s+/g, " ").trim() === "No markets New market", "a network with no market does not say so with the one thing to do");
+    // (THE LANDING PAGE: the one thing to do is its first screen's button, and the markets' place says that there are none)
+    ok((await w.text("#firstmarket")) === "New market" && (await w.text("#nomarkets")).replace(/\s+/g, " ").trim() === "No markets", "a network with no market does not say so with the one thing to do");
     ok((await shown("main button")) === 1, "more than one thing to do is offered on a network with no market");
     await press("#firstmarket");
     // Nothing at the exchange and the wallet not shown: the press that opened the sheet is the ask. (The sample wallet says yes.)
