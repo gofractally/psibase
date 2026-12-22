@@ -1071,7 +1071,7 @@ fn bytes(value: &Value) -> Vec<u8> {
         .collect()
 }
 
-const NOT_YOURS: &str = "this is answered to the account itself, signed in to PowerPlay";
+const NOT_YOURS: &str = "this is answered to the account itself, signed in to PoWer Play";
 
 /// THE QUERY SERVICE: what mining runs by and the rounds are answered to
 /// anybody, as the tables hold them; what an account holds and has

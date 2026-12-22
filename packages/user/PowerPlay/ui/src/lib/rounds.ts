@@ -51,9 +51,16 @@ export const firstNonce = (round: Round, tried: bigint | undefined): bigint => {
     return tried !== undefined && tried > taken ? tried : taken;
 };
 
+/**
+ * When the first of the rounds the person has a share in counts as closed, in milliseconds since 1970;
+ * undefined where they have a share in none.
+ */
+export const closedAt = (me: Me | undefined, seconds = WINDOW_SECONDS): number | undefined =>
+    me?.rounds.length ? Math.min(...me.rounds.map((held) => windowEnd(held.window + 1, seconds) + CLOSED_MARGIN_MS)) : undefined;
+
 /** Whether a press of Collect would find something: an amount earned, or a share of a round that takes no more wins. */
 export const collectable = (me: Me | undefined, now: number, seconds = WINDOW_SECONDS): boolean =>
-    !!me && (me.earned > 0n || me.rounds.some((held) => windowEnd(held.window + 1, seconds) + CLOSED_MARGIN_MS <= now));
+    !!me && (me.earned > 0n || (closedAt(me, seconds) ?? Infinity) <= now);
 
 /** What the person's weight in rounds not yet credited is paid as the rounds stand, in the token `token`. */
 export const inRounds = (me: Me | undefined, token: number): bigint => (me?.rounds ?? []).reduce((sum, held) => (held.token === token ? sum + held.share : sum), 0n);

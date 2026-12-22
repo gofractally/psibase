@@ -33,7 +33,7 @@ pub const SITE_FOLDER: &str = "site";
 pub const MAX_ROUNDS: usize = 16;
 pub const MAX_HELD: usize = 32;
 
-pub const NOT_YOURS: &str = "this is answered to the account itself, signed in to PowerPlay";
+pub const NOT_YOURS: &str = "this is answered to the account itself, signed in to PoWer Play";
 pub const TOO_MANY: &str = "at most 16 rounds are read in one query";
 
 #[psibase::service(name = "pwp+1", query = "Query")]

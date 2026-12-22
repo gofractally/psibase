@@ -32,7 +32,7 @@ pub const MAX_CREDITS: usize = 8;
 pub const CLOSED_MARGIN_SECONDS: u32 = 15;
 
 /// Words of a refusal, said before anything is sent.
-pub const NOT_YOURS: &str = "this is for PowerPlay's own view";
+pub const NOT_YOURS: &str = "this is for PoWer Play's own view";
 pub const NO_WINS: &str = "1 to 16 wins at a time";
 pub const NOTHING: &str = "there is nothing to collect yet";
 

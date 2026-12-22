@@ -678,7 +678,7 @@ pub mod service {
             Address::own(get_service()),
             Address::own(account),
             row.amount.into(),
-            Memo::new("PowerPlay".into()).unwrap(),
+            Memo::new("PoWer Play".into()).unwrap(),
             Vec::new(),
             psibase::services::tokens::TransferFlags::NONE,
             psibase::services::tokens::Terms::NONE,

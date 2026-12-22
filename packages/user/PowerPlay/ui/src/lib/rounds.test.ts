@@ -4,7 +4,7 @@ import { SEND_EARLY_MS } from "@/miner/batch";
 import { fromHex } from "@/miner/bytes";
 import { SPIN_MS } from "@/miner/spin";
 
-import { amount, collectable, firstNonce, inRounds, type Me, type Round, roundToMine, windowEnd, windowOf, workOf } from "./rounds";
+import { amount, closedAt, collectable, firstNonce, inRounds, type Me, type Round, roundToMine, windowEnd, windowOf, workOf } from "./rounds";
 
 const round = (window: number, mine: Round["mine"] = null): Round => ({
     window,
@@ -80,6 +80,13 @@ describe("what is the person's", () => {
         expect(collectable(me([], 5n), 0)).toBe(true);
         expect(collectable(me([held(1000, 9n)]), closed - 1)).toBe(false);
         expect(collectable(me([held(1000, 9n)]), closed)).toBe(true);
+    });
+    it("says when the first of the rounds held closes", () => {
+        expect(closedAt(undefined)).toBeUndefined();
+        expect(closedAt(me([], 5n))).toBeUndefined();
+        expect(closedAt(me([held(1001, 4n), held(1000, 9n)]))).toBe(windowEnd(1001) + 15_000);
+        expect(closedAt(me([held(1000, 9n)]), 300)).toBe(1002 * 300_000 + 15_000);
+        expect(collectable(me([held(1001, 4n), held(1000, 9n)]), windowEnd(1001) + 15_000)).toBe(true);
     });
     it("is summed in one token", () => {
         expect(inRounds(me([held(1000, 9n), held(1001, 4n), held(1002, 100n, 8)]), 3)).toBe(13n);

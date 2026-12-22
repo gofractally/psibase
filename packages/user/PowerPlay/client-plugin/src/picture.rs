@@ -748,10 +748,10 @@ async fn read_node(parts: &[Part], user: &str) -> Result<bool> {
         },
     };
     let answer: serde_json::Value = serde_json::from_slice(&read.body)
-        .map_err(|e| Error::new(format!("PowerPlay's answer: {e}")))?;
+        .map_err(|e| Error::new(format!("PoWer Play's answer: {e}")))?;
     let Some(data) = answer.get("data").filter(|data| data.is_object()) else {
         return Err(Error::new(format!(
-            "PowerPlay refused the query: {}",
+            "PoWer Play refused the query: {}",
             answer.get("errors").cloned().unwrap_or_default()
         )));
     };

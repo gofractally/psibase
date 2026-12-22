@@ -10,7 +10,7 @@ import { type MineData, mineQuery } from "@/generated/mine.pql";
 import { type PlayData, playQuery } from "@/generated/play.pql";
 import { type Answer, WAITING, watch } from "@/lib/live";
 import { type PowerPlayPlugin, u64, why } from "@/lib/plugin";
-import { collectable, firstNonce, roundToMine, WINDOW_SECONDS, windowEnd, windowOf, workOf } from "@/lib/rounds";
+import { closedAt, collectable, firstNonce, roundToMine, WINDOW_SECONDS, windowEnd, windowOf, workOf } from "@/lib/rounds";
 import { type Batch, combine, deadline, dueAt, expiry, MIN_WINDOW_MS, sendAt } from "@/miner/batch";
 import { localPayline } from "@/miner/points";
 import { MAX_BATCH, practiceWork, type Progress, SETTLE_MS, SPIN_MS, type SpinResult, type Work, type WorkerReply, type WorkerRequest } from "@/miner/spin";
@@ -464,6 +464,17 @@ export function useMachine(plugin: PowerPlayPlugin | null, practice = false) {
     }, [live]);
 
     const me = account ? (own.data?.me ?? null) : null;
+
+    // A ROUND THE PERSON HAS A SHARE IN CLOSES: Collect can be pressed from then. On a page nobody is
+    // playing nothing else draws it again before the next window, seven minutes on.
+    const closing = closedAt(me ?? undefined, seconds);
+    const [, setClosed] = useState(0);
+    useEffect(() => {
+        if (closing === undefined || closing <= Date.now()) return;
+        const timer = setTimeout(() => setClosed(closing), closing - Date.now() + 50);
+        return () => clearTimeout(timer);
+    }, [closing]);
+
     return {
         account,
         phase,

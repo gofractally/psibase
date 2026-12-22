@@ -30,7 +30,7 @@ pub const POT: u64 = 340_277;
 pub const WINDOW: u32 = powerplay_core::WINDOW_SECONDS;
 
 /// What the service's words are for a question that is not the asker's own.
-pub const NOT_YOURS: &str = "this is answered to the account itself, signed in to PowerPlay";
+pub const NOT_YOURS: &str = "this is answered to the account itself, signed in to PoWer Play";
 
 /// A round as the node has it.
 #[derive(Debug, Clone, PartialEq, Eq)]

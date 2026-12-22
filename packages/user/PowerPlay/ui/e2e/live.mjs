@@ -15,7 +15,7 @@
 //      round's target, and what they are worth as the round stands;
 //   5. a phone's width: nothing of the page is wider than the window.
 // WITH WALK_LATER=1 (a round takes wins through the window after its own, so up to fourteen minutes more):
-//   6. the round closes: Collect can be pressed by itself (nothing loaded again); pressed, what closed is
+//   6. the round closes: Collect can be pressed by itself, as it closes (nothing loaded again); pressed, what closed is
 //      paid, and again when a second round closes (the walk's proofs can be in two rounds); then nothing is
 //      left earned or in open rounds, and what the Wallet's own page then says of the account is printed.
 // WITH STORE_SHOTS=<dir> the store's three pictures of the app are taken on the way (the page as Home shows it,
@@ -289,6 +289,7 @@ await panel("Spin details");
 const spun = await figures();
 const head = words(await view.locator("dialog[open] .notice").first().innerText());
 const landed = (/points · (\w+) · (\w+) · (\w+)/.exec(head) ?? []).slice(1);
+const lastRound = Number((/Round ([\d,]+)/.exec(head) ?? [])[1]?.replaceAll(",", ""));
 const sizes = (await view.locator("dialog[open] .winners div strong").allTextContents()).map(words);
 await closePanel();
 check("every proof landed a match on the reels and paid points", proven.every((spin) => spin.points > 0) && landed.length === 3 && new Set(landed).size < 3 && amountOf(spun["Award"]) > 0, `the last: ${landed.join(" · ")}, ${spun["Award"]}; "${head}"; each find: ${sizes.join(", ")}`);
@@ -343,9 +344,10 @@ if (process.env.WALK_LATER === "1") {
     const waitFrom = Date.now();
     say("6. waiting for the round to close (up to fifteen minutes, and seven more for a second round; nothing is pressed or loaded again)...");
     const presses = [];
-    let left = NaN;
+    let left = NaN, lit = NaN;
     for (let press = 0; press < 3 && left !== 0; ++press) {
-        await until("Collect, able to be pressed by itself", async () => claim.isEnabled(), 16 * 60000, 2000);
+        await until("Collect, able to be pressed by itself", async () => claim.isEnabled(), 16 * 60000, 1000);
+        if (press === 0) lit = Date.now();
         const waited = ((Date.now() - waitFrom) / 60000).toFixed(1);
         const before = await figures();
         await claim.click();
@@ -354,6 +356,13 @@ if (process.env.WALK_LATER === "1") {
         presses.push(`after ${waited} min: Earned ${before["Earned"]}, In open rounds ${before["In open rounds"]}; pressed: Earned ${paid["Earned"]}, In open rounds ${paid["In open rounds"]}`);
     }
     check("Collect could be pressed once a round closed, by itself", presses.length > 0, presses[0]);
+    // (A round takes no more wins from the start of the window two after its own, and the page allows a
+    // device's clock fifteen seconds. Nobody plays on this page meanwhile: it has to notice by itself.
+    // Where this walk's finds are in two rounds the first to close is not known here, and the measure is
+    // from the start of the window Collect lit up in.)
+    const WINDOW = 420000, ALLOWED = 15000, oneRound = inRound === found && lastRound > 0;
+    const late = lit - (oneRound ? (lastRound + 2) * WINDOW : Math.floor(lit / WINDOW) * WINDOW) - ALLOWED;
+    check("Collect lit up as the round closed, not a window later", late >= -1000 && late < 30000, `${((late + ALLOWED) / 1000).toFixed(1)} s after ${oneRound ? `round ${lastRound} closed` : "a round closed (a window began; this walk's finds are in two rounds)"}; the page allows a device's clock 15 s`);
     check("collected: nothing is left earned or in open rounds", left === 0, `${presses.length} press(es): ${presses.join(" | ")}`);
     const alert = words(await view.locator("dialog[open] [role=alert]").innerText().catch(() => ""));
     check("no refusal is said", alert === "", alert);
