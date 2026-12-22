@@ -25,11 +25,15 @@
 // them to the fold; after a crash that row says what was sent, and how much.
 //
 // THIS FILE IS ON THE PATH OF EVERY PUSH, of the sign-in pages too: it
-// imports only names, reads nothing of the transaction, and NO FUNCTION OF IT
+// imports only names (and ./billed.ts, which imports nothing), reads nothing
+// of the transaction, and NO FUNCTION OF IT
 // THROWS OR REJECTS: a log that cannot be written is said to the console and
 // the push goes on. What is noted holds no key and no token: the bytes are
 // what is sent to the node in the clear.
+import { type Bill, type BilledGroup, setBilledEar } from "./billed";
 import { HOST_SIGNED_PENDING_PREFIX } from "./storage-keys";
+
+export type { Bill, BilledGroup } from "./billed";
 
 /** Which of this origin's pushes it was. */
 export type SignedPath =
@@ -125,6 +129,8 @@ export const MOST_NOTES = 64;
 
 /** The notes this page wrote and has not seen folded: the fold reads their bytes from here. */
 const mine = new Map<string, Sent>();
+/** When this page last handed a transaction to be sent (ms); 0: it has sent none. */
+let lastSent = 0;
 /** The bytes this page holds for a note, if it wrote it. */
 export const heldBytes = (name: string): Uint8Array | undefined => mine.get(name)?.bytes;
 /** This page's notes that could not be written to the store (it is full or refused): folded from memory. */
@@ -241,6 +247,7 @@ export const noteSending = (body: unknown, who: Who, to?: string, now: number = 
         // (A copy: the caller's buffer is its own to change after the request.)
         const sent: Sent = { name: randomName(), note, bytes: bytes.slice() };
         mine.set(sent.name, sent);
+        lastSent = now;
         // (A page that cannot fold does not grow without bound.)
         if (mine.size > MOST_NOTES) mine.delete(mine.keys().next().value as string);
         write(sent.name, note);
@@ -262,6 +269,83 @@ const foldSoon = () => {
     folding = folding
         .then(run, run)
         .catch((e) => complain("the notes could not be moved to the rows", e));
+};
+
+// WHAT A TRANSACTION WAS BILLED (`Bill`, `BilledGroup`: ./billed.ts), as the billing service told its payer and the
+// host heard it (./billed-tap.ts). The figures are whole numbers AS THEIR DIGITS: a row is JSON on its way to a
+// page, and no digit is lost there.
+/** For how long after it last sent something a page takes the host's word of a bill, and for how long it holds one (ms). */
+export const BILLED_FOR_MS = 10 * 60 * 1000;
+/** The most blocks whose bills a page holds at once; the oldest goes first. */
+export const MOST_BILLED = 32;
+/** The most bills of one account in one block that a page counts: a count said above it is not taken, and a sum stays at it (it reads "not told apart" all the same). */
+export const MOST_BILLS = 0xffff;
+
+/** A count of 64 bits, and the cost, which has a sign. */
+const COUNT = /^(0|[1-9][0-9]{0,19})$/;
+const COST = /^(0|-?[1-9][0-9]{0,18})$/;
+const FIGURES = ["cpuNs", "netBytes", "diskAdded", "diskRemoved"] as const;
+/** A bill, read from what another context said: the five figures as digits, and nothing else of what it said. */
+const billOf = (value: unknown): Bill | undefined => {
+    const said = (value ?? {}) as Record<string, unknown>;
+    if (typeof said.cost !== "string" || !COST.test(said.cost)) return undefined;
+    if (FIGURES.some((name) => typeof said[name] !== "string" || !COUNT.test(said[name] as string))) return undefined;
+    return { cpuNs: said.cpuNs as string, netBytes: said.netBytes as string, diskAdded: said.diskAdded as string, diskRemoved: said.diskRemoved as string, cost: said.cost as string };
+};
+/** What an account's number can be written as: a name, or `#` and letters for one with no spelling, and `+` and a number for one under it. (It is only ever compared with a row's sender.) */
+const BILLED_ACCOUNT = /^[a-z0-9#][a-z0-9-]{0,31}(\+[1-9][0-9]{0,2})?$/;
+
+/** The bills this page was told of and still holds, oldest first, and whether one came since the fold last looked. */
+let billed: (BilledGroup & { at: number })[] = [];
+let billedNew = false;
+/**
+ * THE HOST HEARD AN ACCOUNT'S BILLS OF A BLOCK (./remote.ts hands its word on to this page: ./billed.ts). Held in this page's
+ * memory only, and ONLY BY A PAGE THAT SENT SOMETHING LATELY (`BILLED_FOR_MS`): no other has a row to tie a bill to.
+ * (Not "holds a note": the node's answer and the block's events come at about the same moment, and the fold lets go
+ * of the note as soon as the answer is written.) Checked as anything another context says: an account's name, a
+ * block's number, how many (1 to `MOST_BILLS`), and the one bill's five figures as digits. Said twice of one block, the counts add: a
+ * bill that may have been told twice is then one of two, which is told apart from nothing; it is never one of one
+ * by mistake. Then the fold is run: it ties what is held to the rows (./signed-rows.ts `billsFor`). NEVER THROWS.
+ */
+export const heardBilled = (said: unknown, now: number = Date.now()): void => {
+    try {
+        if (lastSent === 0 || now - lastSent > BILLED_FOR_MS) return;
+        const { account, block, count, bill } = (said ?? {}) as Record<string, unknown>;
+        if (typeof account !== "string" || !BILLED_ACCOUNT.test(account)) return;
+        if (typeof block !== "number" || !Number.isSafeInteger(block) || block <= 0 || block > 0xffff_ffff) return;
+        if (typeof count !== "number" || !Number.isSafeInteger(count) || count <= 0 || count > MOST_BILLS) return;
+        const one = count === 1 ? billOf(bill) : undefined;
+        if (count === 1 && !one) return;
+        const there = billed.find((group) => group.account === account && group.block === block);
+        if (there) {
+            there.count = Math.min(there.count + count, MOST_BILLS);
+            delete there.bill;
+        } else billed.push({ account, block, count, ...(one ? { bill: one } : {}), at: now });
+        if (billed.length > MOST_BILLED) billed = billed.slice(-MOST_BILLED);
+        billedNew = true;
+    } catch (e) {
+        return complain("a bill could not be noted", e);
+    }
+    foldSoon();
+};
+// (THE EAR OF THIS CONTEXT, from the moment this file is loaded: that is before a page's first push.)
+setBilledEar(heardBilled);
+/** The bills this page holds at `now`: what it was told longer ago than `BILLED_FOR_MS` is let go of here. */
+export const billedHeld = (now: number = Date.now()): BilledGroup[] => {
+    billed = billed.filter((group) => now - group.at <= BILLED_FOR_MS);
+    return billed.map(({ at: _at, ...group }) => group);
+};
+/** Whether a bill came since this was last asked: asked by the fold, which then has something new to tie. */
+export const billedSince = (): boolean => {
+    const since = billedNew;
+    billedNew = false;
+    return since;
+};
+/** For a test: this page as one that has sent nothing and holds no bill. */
+export const forgetBilled = (): void => {
+    billed = [];
+    billedNew = false;
+    lastSent = 0;
 };
 
 const HEX64 = /^[0-9a-f]{64}$/;

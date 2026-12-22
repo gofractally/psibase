@@ -99,6 +99,7 @@
 //                 one ("connecting" is not said, and "not live" is not said
 //                 again for the same reason).
 import { fullWaitMs } from "../node-full";
+import { tapBilled } from "./billed-tap";
 import { failure } from "./failure";
 import { BLOCK_EVENT_BIT, type Codec, KIND_UI } from "./codec";
 
@@ -307,7 +308,11 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
                         const head = deps.codec.blockEvent(body, transact);
                         if (head) on.head(head.block);
                     }
-                } else if (wanted.has(message.sub)) on.events(message.sub, message.block, message.bodies);
+                } else if (wanted.has(message.sub)) {
+                    // (The billing service's events say what the user's transactions of this block were billed: ./billed-tap.ts.)
+                    tapBilled(wanted.get(message.sub)!.service, message.block, message.bodies);
+                    on.events(message.sub, message.block, message.bodies);
+                }
                 return;
             case "reset":
                 on.reset?.();

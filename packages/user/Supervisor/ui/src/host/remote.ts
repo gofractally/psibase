@@ -25,6 +25,7 @@
 // as it lives and tells the host its name; the host is granted that lock
 // exactly when the frame is gone, and forgets its pages then.
 import { type Beside, transferOfBeside } from "./beside";
+import { type BilledGroup, handBilled, offBilled, onBilled } from "./billed";
 import { failure, markSent, wasSent } from "./failure";
 import { statedBlock } from "./floor-record";
 import { isShell } from "./shell";
@@ -114,6 +115,8 @@ export type FromHost =
     | { t: "app-keys"; n: number; request: AppKeyRequest }
     /** The node no longer takes the token: read it again and say it (`token`). */
     | { t: "renew" }
+    /** The host heard what its user's transactions of `block` were billed (./billed.ts): to every frame on it; one that sent nothing lately drops it (./signed-log.ts `heardBilled`). */
+    | ({ t: "billed" } & BilledGroup)
     | { t: "refused"; reason: string };
 
 /** What of a message to a frame is handed over and not copied: the bytes of a live query's answer, and the byte values of a call's reply. */
@@ -228,6 +231,10 @@ export const serveHost = (
     let doubt: Promise<void> | undefined;
     let endDoubt: (() => void) | undefined;
     const frames = new Set<Connected>();
+    /** Listened with while a frame is on this host: what a host of this context hears of ITS USER'S bills in a block is posted to every frame (./billed.ts). Another account's is no business of these frames. */
+    const billed = (group: BilledGroup) => {
+        if (group.account === first?.user) for (const frame of frames) frame.port.post({ t: "billed", ...group });
+    };
     /** What pages asked before there was a host. */
     let held: (() => void)[] = [];
     let lastSubmit = 0;
@@ -459,6 +466,7 @@ export const serveHost = (
 
     const gone = (frame: Connected) => {
         if (!frames.delete(frame)) return;
+        if (frames.size === 0) offBilled(billed);
         void host?.then((h) => frame.channels.forEach((c) => h.detach(c)));
         lastGone();
         for (const [n, w] of waiting)
@@ -495,6 +503,7 @@ export const serveHost = (
                 first ??= message;
                 greeted = true;
                 frames.add(frame);
+                onBilled(billed);
                 // (A host that was about to end for want of a frame has one: when this one goes, it is asked anew.)
                 emptying = undefined;
                 whenGone(message.lock, () => gone(frame));
@@ -699,6 +708,7 @@ export const remoteHost = (
     port.onMessage((message) => {
         if (message.t === "payload") channels.get(message.ch)?.send(message.payload);
         else if (message.t === "refused") refused(message.reason);
+        else if (message.t === "billed") handBilled(message);
         else if (message.t === "renew" || (message.t === "welcome" && message.needToken))
             renew().then(
                 (token) => port.post({ t: "token", token }),

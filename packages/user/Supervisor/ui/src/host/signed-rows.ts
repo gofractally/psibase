@@ -24,6 +24,12 @@
 //     (gofractally/psibase: the transaction tree; not built yet).
 //       REMEMBERED  of every transaction, whatever else is kept: the first
 //               16 bytes of its id and the date it was sent (`Line`).
+//   - WHAT IT WAS BILLED (`billed`), where the host heard the billing
+//     service say so and the bill is that transaction's beyond doubt: THE
+//     NETWORK'S WORD too, as its payer was told it, and heard only while
+//     the billing app's plugin ran (`billsFor`). Where the bills of its
+//     block cannot be told apart the row says that (`billShared`), and
+//     where none was heard it says nothing.
 //     HOW LONG AND HOW MUCH are the person's two settings (`SignedKeep`),
 //     applied after every fold (`settle`); what is remembered is not
 //     removed by them.
@@ -45,7 +51,7 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { accountName, accountNumberFromString } from "../../../../CommonApi/common/packages/common-lib/src/account-number";
-import { type Note, type NotedAnswer, type SignedPath, dropHeld, fromBase64, heldBytes, heldNotes, notedNames, readNote, removeNote } from "./signed-log";
+import { type Bill, type BilledGroup, type Note, type NotedAnswer, type SignedPath, billedHeld, billedSince, dropHeld, fromBase64, heldBytes, heldNotes, notedNames, readNote, removeNote, stateOf } from "./signed-log";
 import { HOST_SIGNED_ACCOUNTS, HOST_SIGNED_DB, HOST_SIGNED_LARGE, HOST_SIGNED_LINES, HOST_SIGNED_READERS, HOST_SIGNED_STORE, HOST_SIGNED_VERSION, makeSignedStores } from "./storage-keys";
 
 const { record, list, optional, nested } = psio;
@@ -141,7 +147,13 @@ export type SignedRow = {
     background?: true;
     words?: string;
     answer?: NotedAnswer;
+    /** What the transaction was billed: the one bill its payer got in its block, where this device sent one transaction of that payer in it. */
+    billed?: Bill;
+    /** The payer's bills of its block cannot be told apart: how many bills the account got in it, and how many of the payer's transactions this device sent in it. */
+    billShared?: { bills: number; sent: number };
 };
+/** What is filed on a row of what its transaction was billed: the figures, or that its block's bills cannot be told apart. */
+export type Billing = { billed: Bill } | { billShared: { bills: number; sent: number } };
 
 export { type SignedState, idDiffers, stateOf } from "./signed-log";
 
@@ -361,7 +373,39 @@ export const merged = (there: SignedRow | undefined, row: SignedRow): SignedRow 
     if (!there) return row;
     const base = (row.id !== "" || there.id === "") && (!!row.bytes || !there.bytes) ? row : { ...there, app: row.app || there.app };
     const answer = row.answer ?? there.answer;
-    return answer ? { ...base, answer } : base;
+    const kept = answer ? { ...base, answer } : base;
+    // (What was filed of its bill stays: a note has none, and a row made from a note again would lose it.)
+    return there.billed || there.billShared ? withBilling(kept, billingOf(there) as Billing) : kept;
+};
+
+/** What a row says of its bill: one of the two, or nothing. */
+const billingOf = (row: SignedRow): Billing | Record<string, never> => (row.billed ? { billed: row.billed } : row.billShared ? { billShared: row.billShared } : {});
+/** A row with `said` as what it says of its bill, and nothing else of one. */
+const withBilling = <R extends { billed?: Bill; billShared?: { bills: number; sent: number } }>(row: R, said: Billing): R => {
+    const { billed: _billed, billShared: _shared, ...rest } = row;
+    return { ...rest, ...said } as R;
+};
+/** How many of an account's newest rows are looked at for a block's bills. (A bill is heard within moments of its transaction.) */
+export const BILLED_ROWS = 32;
+/**
+ * WHAT A BLOCK'S BILLS SAY OF THIS DEVICE'S ROWS IN IT. The billing service tells the PAYER what each transaction
+ * cost, and names no transaction. So a bill is tied to a row by its block alone, and only where that is beyond doubt:
+ *   THE ROWS OF THE GROUP  those of `rows` that the node says are in that block (`in-block` or `final`) and whose
+ *                          payer is the group's account. The payer of a transaction is the sender of its first
+ *                          action (Transact names it to the billing service before that action's authority is checked).
+ *   ONE BILL AND ONE ROW   the bill is that transaction's: the row gets its figures.
+ *   ANYTHING ELSE          they are not told apart: each row gets how many bills the account got in the block and
+ *                          how many of its transactions this device sent in it (another device of the account sent
+ *                          the others). NOTHING IS GUESSED, by size, by order or by what is left over.
+ * Returns each row whose filing changes, with what it then says. WHAT THIS RESTS ON: the payer gets one bill for
+ * each of its transactions in a block (or none at all, where the account asked for none), so one bill and one row
+ * are each other's. NOT SEEN FROM HERE: an account whose bills were turned off or on inside that very block, with
+ * another device's transaction beside this one. ../../../SIGNED-LOG.md says so ("What a transaction was billed").
+ */
+export const billsFor = (group: BilledGroup, rows: SignedRow[]): { row: SignedRow; said: Billing }[] => {
+    const these = rows.filter((row) => row.actions[0]?.sender === group.account && row.answer?.block?.number === group.block && ["in-block", "final"].includes(stateOf(row)));
+    const said: Billing = group.count === 1 && group.bill && these.length === 1 ? { billed: group.bill } : { billShared: { bills: group.count, sent: these.length } };
+    return these.filter((row) => JSON.stringify(billingOf(row)) !== JSON.stringify(said)).map((row) => ({ row, said }));
 };
 
 /**
@@ -380,6 +424,8 @@ export type SignedStore = {
     list(chain: string, account: string, options?: { before?: number; limit?: number }): Promise<SignedRow[]>;
     /** One row by its time and name; undefined: none. */
     get(chain: string, account: string, at: number, name: string): Promise<SignedRow | undefined>;
+    /** Files what a row's transaction was billed (`billsFor`) on the row that is there: in place of what it said of its bill before. No row: nothing. Nothing else of the row changes, and no count. */
+    bill(chain: string, account: string, at: number, name: string, said: Billing): Promise<void>;
     /** What the account's records use, from the running count: no row is read. */
     space(chain: string, account: string): Promise<SignedSpace>;
     /** Writes the person's settings for the account. (Nothing is removed by this: `settle` does that.) */
@@ -555,6 +601,13 @@ export const idbSigned = (idb: IDBFactory, told: () => Told | undefined = broadc
             inStore<SignedRow | undefined>(HOST_SIGNED_STORE, "readonly", (store, done) => {
                 const got = store.get([chain, filedAs(account), at, name]);
                 got.onsuccess = () => done(got.result ? asked(fromKept(got.result as KeptRow), account) : undefined);
+            }),
+        bill: (chain, account, at, name, said) =>
+            inStore<void>(HOST_SIGNED_STORE, "readwrite", (store) => {
+                const key = [chain, filedAs(account), at, name];
+                got(store.get(key), (held) => {
+                    if (held !== undefined) store.put(withBilling(held as KeptRow, said), key);
+                });
             }),
         space: (chain, account) =>
             inStores<SignedSpace>([HOST_SIGNED_STORE, HOST_SIGNED_ACCOUNTS], "readonly", (of, done) =>
@@ -739,6 +792,11 @@ export const memorySigned = (): SignedStore => {
             const row = rows.get(key(chain, filedAs(account), at, name))?.row;
             return row ? asked(row, account) : undefined;
         },
+        bill: async (chain, account, at, name, said) => {
+            const k = key(chain, filedAs(account), at, name);
+            const there = rows.get(k);
+            if (there) rows.set(k, { chain, row: withBilling(there.row, said) });
+        },
         space: async (chain, account) => {
             const sent = kept(chain, account).map((r) => r.row.at);
             return { ...spaceOf(countOf(chain, account)), oldest: sent.length ? Math.min(...sent) : 0 };
@@ -890,7 +948,7 @@ export type FoldDeps = {
 export const foldNoted = async (deps: FoldDeps = { chain: pageChain, store: browserSigned() }): Promise<number> => {
     const held = new Map(heldNotes());
     const names = [...new Set([...notedNames(deps.notes), ...held.keys()])];
-    if (names.length === 0) return 0;
+    if (names.length === 0) return fileBilled(deps, 0).then(() => 0);
     const chain = await deps.chain();
     const everything = await (deps.everything?.() ?? keepsEverything()).catch(() => false);
     const touched = new Set<string>();
@@ -923,5 +981,32 @@ export const foldNoted = async (deps: FoldDeps = { chain: pageChain, store: brow
         if (note.answer || Date.now() - note.at > HELD_FOR_MS) dropHeld(name);
     }
     for (const account of touched) await deps.store.settle(chain, account, (await deps.store.space(chain, account)).keep ?? defaultKeep(everything), deps.now?.() ?? Date.now());
+    await fileBilled(deps, written);
     return written;
+};
+
+/**
+ * THE BILLS THIS PAGE HOLDS ARE TIED TO THE ROWS (`billsFor`), after a fold: when it wrote a row (an answer may have
+ * named the block a bill is of) or a bill came since the last one. Otherwise nothing is read: a fold before a
+ * reading costs nothing more. A bill is held until its time is up (signed-log.ts `billedHeld`), so a second row of
+ * its block, folded later, takes the first row's figures back. NEVER REJECTS: a bill that cannot be filed is not
+ * filed, and the rows are as the fold left them.
+ */
+const fileBilled = async (deps: FoldDeps, written: number): Promise<void> => {
+    try {
+        const groups = billedHeld(deps.now?.() ?? Date.now());
+        // (Asked whether or not a row was written: what came is then looked at now.)
+        const came = billedSince();
+        if (groups.length === 0 || (written === 0 && !came)) return;
+        const chain = await deps.chain();
+        for (const account of new Set(groups.map((group) => group.account))) {
+            const rows = await deps.store.list(chain, account, { limit: BILLED_ROWS });
+            for (const group of groups) {
+                if (group.account !== account) continue;
+                for (const { row, said } of billsFor(group, rows)) await deps.store.bill(chain, account, row.at, row.name, said);
+            }
+        }
+    } catch {
+        // (Said nowhere: the log is as it was, and the next fold that has reason to looks again.)
+    }
 };

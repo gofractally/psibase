@@ -92,6 +92,17 @@ export type SignedLogRow = {
         cause?: string;
         action?: { index?: number; service?: string; method?: string };
     };
+    /**
+     * WHAT THE TRANSACTION WAS BILLED, where this browser heard the network's bill for it and is certain it is this
+     * transaction's (one bill for the paying account in the block, and one transaction of that account from this
+     * browser in it): the time it ran (ns), its size (bytes), the bytes its writes added to the network's records
+     * and those they removed, and what that cost in all, in the fuel token's smallest unit (below nought: more was
+     * paid for bytes given back than was charged). Each as DIGITS: they are 64-bit numbers. Absent: no bill was
+     * heard for it here, or `billShared` says why none is given.
+     */
+    billed?: { cpuNs: string; netBytes: string; diskAdded: string; diskRemoved: string; cost: string };
+    /** The account's bills of the transaction's block could not be told apart: how many bills it got in that block, and how many of its transactions this browser sent in it. */
+    billShared?: { bills: number; sent: number };
     /** "sent" (no answer recorded), "unknown" (the node said it does not know), "accepted", "in-block", "final", "not-in". */
     state: "sent" | "unknown" | "accepted" | "in-block" | "final" | "not-in";
     /** The node named another transaction than the one that was sent. */
