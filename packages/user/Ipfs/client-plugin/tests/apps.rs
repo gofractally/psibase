@@ -44,6 +44,14 @@ struct Host {
     others: BTreeMap<u64, BTreeMap<String, String>>,
     /// Every query the plugin sent, in order.
     asked: Vec<String>,
+    /// THE APP STORE'S PLUGIN, played: the apps alice added (kept there or on the chain).
+    added: std::collections::BTreeSet<String>,
+    /// The apps Files asked the store about (`added`), in order.
+    store_asked: Vec<String>,
+    /// alice's adds the played store keeps: each rides the transaction Files asks it into.
+    kept_adds: Vec<String>,
+    /// What the played store added to transactions: (handle, the app added).
+    rode: Vec<(u64, String)>,
     /// Where set: what the node answers (`data`) to the next query that has the first text in it.
     forced: Option<(String, String)>,
     /// What others store BETWEEN two requests: after the next query is
@@ -361,6 +369,30 @@ impl Host {
             for envelope in out {
                 if request.is_some() && envelope.in_reply_to == request {
                     reply = Some(envelope);
+                    continue;
+                }
+                // THE APP STORE'S PLUGIN, asked by Files' plugin as one app asks another.
+                if envelope.to == "appstore"
+                    && envelope.in_reply_to.is_none()
+                    && envelope.request != 0
+                {
+                    let body = match envelope.method.as_str() {
+                        "added" => {
+                            let (app,): (String,) = psio::from_pssz(&envelope.body).unwrap();
+                            let said = self.added.contains(&app);
+                            self.store_asked.push(app);
+                            psio::to_pssz(&said)
+                        }
+                        "pending_into" => {
+                            let (tx,): (u64,) = psio::from_pssz(&envelope.body).unwrap();
+                            let adds = std::mem::take(&mut self.kept_adds);
+                            let count = adds.len() as u32;
+                            self.rode.extend(adds.into_iter().map(|app| (tx, app)));
+                            psio::to_pssz(&count)
+                        }
+                        other => panic!("the Files plugin asked the app store for {other}"),
+                    };
+                    broker::reply(plugin, envelope.request, OK, body);
                     continue;
                 }
                 if envelope.to != HOST || envelope.in_reply_to.is_some() || envelope.request == 0 {
@@ -2301,4 +2333,189 @@ fn a_size_is_said_as_a_person_reads_it() {
             "16777216 TB"
         ]
     );
+}
+
+// ---- the first use of an account's files by an app it added (gofractally/psibase#2624, as refined) ----
+
+#[test]
+fn the_first_write_of_an_added_app_within_the_default_asks_nothing_and_carries_its_grant() {
+    let mut host = Host::start();
+    host.added.insert("chat".into());
+    host.write("chat", "settings", b"0123456789").unwrap();
+    // No page, no question: the grant goes FIRST in the write's own transaction, for the fixed amount.
+    assert!(host.presented.is_empty());
+    assert_eq!(
+        host.submitted,
+        vec![(
+            true,
+            vec![
+                "grant".to_string(),
+                "putChunks".to_string(),
+                "setAppPath".to_string()
+            ]
+        )]
+    );
+    assert_eq!(host.grants["chat"], ADDED);
+    assert_eq!(host.read("chat", "settings"), Some(b"0123456789".to_vec()));
+    // Whether the account added it was the app store's answer, asked once, about the CALLING app.
+    assert_eq!(host.store_asked, vec!["chat".to_string()]);
+    // The next write is an ordinary write under the grant: no second grant, and the store is not asked again.
+    host.write("chat", "more", b"abc").unwrap();
+    assert_eq!(
+        host.submitted[1],
+        (
+            true,
+            vec!["putChunks".to_string(), "setAppPath".to_string()]
+        )
+    );
+    assert_eq!(host.store_asked.len(), 1);
+}
+
+#[test]
+fn the_first_write_of_an_app_the_account_did_not_add_is_asked_about_as_before() {
+    let mut host = Host::start();
+    // Another app is added; the caller is not. The caller's own name is what the store is asked about.
+    host.added.insert("chat".into());
+    let refused = host.write("shop", "settings", b"abc").unwrap_err();
+    assert!(
+        refused.starts_with("needs-user: ipfs grant-shop: "),
+        "{refused}"
+    );
+    assert_eq!(host.store_asked, vec!["shop".to_string()]);
+    assert_eq!(
+        host.presented,
+        vec![("request".to_string(), "grant-shop".to_string())]
+    );
+    assert!(host.submitted.is_empty() && host.grants.is_empty());
+    // Asking for a grant says the same.
+    assert!(host
+        .app("shop", "app_request", psio::to_pssz(&(0u8, 100u64)))
+        .unwrap_err()
+        .starts_with("needs-user: "));
+}
+
+#[test]
+fn a_first_write_of_more_than_the_default_is_asked_about_even_for_an_added_app() {
+    let mut host = Host::start();
+    host.added.insert("chat".into());
+    let big = vec![7u8; ADDED as usize + 1];
+    let refused = host.write("chat", "big", &big).unwrap_err();
+    assert!(
+        refused.starts_with("needs-user: ipfs grant-chat: "),
+        "{refused}"
+    );
+    assert!(host.submitted.is_empty() && host.grants.is_empty());
+    assert!(
+        host.store_asked.is_empty(),
+        "more than the default is the person's to decide whoever asks"
+    );
+    // Exactly the default is within it.
+    let whole = vec![7u8; ADDED as usize];
+    host.write("chat", "whole", &whole).unwrap();
+    assert_eq!(host.grants["chat"], ADDED);
+    assert_eq!(host.presented.len(), 1, "only the one question above");
+
+    // Asking for a grant: within the default it is answered with nobody asked; above it, the person is asked.
+    let mut host = Host::start();
+    host.added.insert("notes".into());
+    let usage: Usage = psio::from_pssz(
+        &host
+            .app("notes", "app_request", psio::to_pssz(&(0u8, 322u64)))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        usage,
+        Usage {
+            granted: true,
+            quota: ADDED,
+            used: 0
+        }
+    );
+    assert!(host.presented.is_empty() && host.submitted.is_empty());
+    assert!(host
+        .app("notes", "app_request", psio::to_pssz(&(0u8, ADDED + 1)))
+        .unwrap_err()
+        .starts_with("needs-user: "));
+}
+
+#[test]
+fn a_first_write_into_the_apps_own_transaction_carries_the_grant_and_the_accounts_kept_adds() {
+    let mut host = Host::start();
+    host.added.insert("chat".into());
+    host.kept_adds = vec!["chat".to_string(), "notes".to_string()];
+    host.write_into("chat", 7, "settings", b"abc").unwrap();
+    // The grant first, then the write, each with Files' word; nothing is sent from here.
+    assert_eq!(
+        host.waiting(7),
+        vec![
+            (2, "grant".to_string()),
+            (2, "putChunks".to_string()),
+            (2, "setAppPath".to_string())
+        ]
+    );
+    assert_eq!(host.grants_in(7), vec![(2, "chat".to_string(), ADDED)]);
+    assert!(host.submitted.is_empty() && host.presented.is_empty());
+    // The app store's plugin was asked into the same transaction, and its kept adds ride it.
+    assert_eq!(
+        host.rode,
+        vec![(7, "chat".to_string()), (7, "notes".to_string())]
+    );
+    host.submit_joined(7).unwrap();
+    assert_eq!(host.grants["chat"], ADDED);
+    // A later joined write (the grant is there) is asked into again: whatever is kept then rides.
+    host.kept_adds = vec!["album".to_string()];
+    host.write_into("chat", 8, "more", b"def").unwrap();
+    assert_eq!(
+        host.waiting(8),
+        vec![(2, "putChunks".to_string()), (2, "setAppPath".to_string())]
+    );
+    assert_eq!(host.rode.last(), Some(&(8, "album".to_string())));
+    // A write that is asked about adds nothing, and nothing rides.
+    let before = host.rode.len();
+    host.kept_adds = vec!["later".to_string()];
+    assert!(host
+        .write_into("shop", 9, "x", b"y")
+        .unwrap_err()
+        .starts_with("needs-user: "));
+    assert!(host.waiting(9).is_empty());
+    assert_eq!(host.rode.len(), before);
+}
+
+#[test]
+fn an_app_the_account_stopped_or_refused_is_not_given_its_place_by_itself_again() {
+    let mut host = Host::start();
+    host.added.insert("chat".into());
+    host.write("chat", "settings", b"abc").unwrap();
+    assert_eq!(host.grants["chat"], ADDED);
+    // The account stops it in Files' Apps list.
+    host.view("app_end", psio::to_pssz(&("chat".to_string(), false)))
+        .unwrap();
+    assert!(!host.grants.contains_key("chat"));
+    let sent = host.submitted.len();
+    let refused = host.write("chat", "again", b"def").unwrap_err();
+    assert!(refused.starts_with("declined: "), "{refused}");
+    assert_eq!(host.submitted.len(), sent, "no grant comes back by itself");
+    assert!(!host.grants.contains_key("chat"));
+    // Until the account allows it again from the Apps list.
+    host.view(
+        "app_set_quota",
+        psio::to_pssz(&("chat".to_string(), 1000u64)),
+    )
+    .unwrap();
+    host.write("chat", "again", b"def").unwrap();
+
+    // An app the account said no to before it was added is still not approved by itself.
+    let mut host = Host::start();
+    assert!(host
+        .write("notes", "a", b"b")
+        .unwrap_err()
+        .starts_with("needs-user: "));
+    host.answer("grant-notes", 0, false).unwrap();
+    host.added.insert("notes".into());
+    assert!(host
+        .write("notes", "a", b"b")
+        .unwrap_err()
+        .starts_with("declined: "));
+    assert!(host.submitted.is_empty());
 }

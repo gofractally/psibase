@@ -328,6 +328,46 @@ async fn ids_at(app: &str, places: &[Place]) -> Result<Vec<Option<[u8; 36]>>> {
         .collect())
 }
 
+fn store() -> appstore_client_api::files::api::Proxy<pcp::Remote> {
+    appstore_client_api::files::api::Proxy(pcp::Remote::new(STORE))
+}
+
+/// WHETHER `app` IS GIVEN ITS PLACE WITH NO QUESTION, the first time it
+/// uses the signed-in account's files (gofractally/psibase#2624): it has
+/// no grant, it asks for no more than every added app is given
+/// (`ADDED_QUOTA`, 262,144 bytes), the account has not said no to it or
+/// stopped it on this device, and THE ACCOUNT ADDED THE APP. That last is
+/// the app store's answer (its plugin's, which knows an add kept on the
+/// device and asks the chain for one that landed): never the app's own
+/// word, and nothing a caller passes. `folder`: the app's folder as the
+/// chain has it now.
+///
+/// What it bounds: one grant of 262,144 bytes for each app the account
+/// added, which the account pays for as for its own files and ends in
+/// Files like any other.
+async fn approved_by_itself(app: &str, folder: &AppFolder, bytes: u64) -> Result<bool> {
+    if folder.granted || folder.ended || bytes > ipfs::apps::ADDED_QUOTA {
+        return Ok(false);
+    }
+    if Table::<GrantDeclined>::new()
+        .get(&app.to_string())
+        .await?
+        .is_some()
+    {
+        return Ok(false);
+    }
+    store().added(app.to_string()).await
+}
+
+/// The `grant` an app approved by itself is given: with its first write,
+/// in that write's transaction.
+fn first_grant(app: AccountNumber) -> (String, Vec<u8>) {
+    (
+        "grant".to_string(),
+        psio::to_pssz(&(app, ipfs::apps::ADDED_QUOTA)),
+    )
+}
+
 /// What the chain says of a `setAppPath` with no grant.
 const NO_GRANT: &str = "that app has no grant to store in your files";
 
@@ -359,7 +399,11 @@ async fn write_actions(
     }
     let user = user()?;
     let folder = node::app_folder(&user, app).await?;
-    if !folder.granted {
+    // THE FIRST USE BY AN APP THE ACCOUNT ADDED, within what every added
+    // app is given: no question; the grant goes first in this very
+    // transaction (the chain then checks the write against it).
+    let first = approved_by_itself(app, &folder, bytes.len() as u64).await?;
+    if !folder.granted && !first {
         ask_user(app, bytes.len() as u64, tier::FILES).await?;
     }
     // One chunk, kept where every node has it and a transaction can
@@ -372,6 +416,11 @@ async fn write_actions(
         .copied()
         .unwrap_or(false);
     let mut actions = Vec::new();
+    if first {
+        actions.push(first_grant(
+            AccountNumber::from_exact(app).map_err(|_| Error::new("the caller is not an app"))?,
+        ));
+    }
     if !stored {
         actions.push((
             "putChunks".to_string(),
@@ -415,6 +464,15 @@ fn remove_action(app: &str, path: &str) -> Result<(String, Vec<u8>)> {
 /// user's grant to that app was just read from the chain and is there.
 /// The grant is the standing permission; the chain checks it and the
 /// quota again in the transaction (`setAppPath`).
+///
+/// THE FIRST WRITE OF AN APP THE ACCOUNT ADDED has no grant to read: its
+/// actions begin with `grant(app, 262,144)`, which rides on the same
+/// word by FILES' OWN RULE and no approval of the person's
+/// (`approved_by_itself`, consulted in `write_actions`: no grant yet, no
+/// more bytes than every added app is given, not stopped or refused by
+/// the account, and the app store's plugin says the account added the
+/// app). The grant is of the CALLING app, by the broker's stamp, for the
+/// fixed amount, and nothing a caller passes changes either.
 async fn add_under_grant(tx: u64, actions: Vec<(String, Vec<u8>)>) -> Result<()> {
     let transaction = host::join_transaction(tx);
     for (method, data) in actions {
@@ -569,6 +627,16 @@ impl ApiHandler for Apps {
         if folder.granted {
             return Ok(usage_of(&folder));
         }
+        // An app the account added, asking for no more than every added
+        // app is given: it may write now (its first write carries the
+        // grant), and nobody is asked.
+        if approved_by_itself(&app, &folder, bytes).await? {
+            return Ok(Usage {
+                granted: true,
+                quota: ipfs::apps::ADDED_QUOTA,
+                used: folder.used,
+            });
+        }
         ask_user(&app, bytes, of).await
     }
 
@@ -624,6 +692,12 @@ impl ApiHandler for Apps {
         let app = calling_app()?;
         let (cid, actions) = write_actions(&app, &path, bytes).await?;
         add_under_grant(tx, actions).await?;
+        // THE ACCOUNT'S ADDS THAT HAVE NOT REACHED THE CHAIN ride this
+        // transaction, which the account itself is making: the app
+        // store's plugin adds them (its own actions, on its own word).
+        // If it cannot be asked the write is not held up for it: the adds
+        // stay kept there and ride another transaction.
+        let _ = store().pending_into(tx).await;
         Ok(cid.to_bytes())
     }
 
@@ -714,6 +788,16 @@ impl ApiHandler for Apps {
             transaction.add("unpin", psio::to_pssz(&(format!("/{APPS}/{app}"),)));
         }
         let applied = transaction.submit().await?;
+        // STOPPED BY THE ACCOUNT'S OWN HAND: the app is not given its
+        // place by itself again (`approved_by_itself`), and its own
+        // question is not put again, until the account allows it from
+        // the Apps list. (Kept on this device.)
+        Table::<GrantDeclined>::new()
+            .put(&GrantDeclined {
+                app: app.clone(),
+                since: pcp::now_ms() / 1000,
+            })
+            .await?;
         emit().apps_changed();
         Ok(applied.id)
     }

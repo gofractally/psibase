@@ -211,7 +211,11 @@ interface! {
     pub trait Api = "ipfs.apps" {
         // ---- for another app's plugin: the caller is the app ----
         /// Asks for a grant of `bytes`. With one already (of any size),
-        /// nothing is shown and it is answered. With none, the user is
+        /// nothing is shown and it is answered. AN APP THE ACCOUNT ADDED
+        /// in the app store, asking for no more than 262,144 bytes, is
+        /// answered that it may write (`granted`, that quota) with nobody
+        /// asked: its first write carries the grant. With none, and for
+        /// an app that is not added or asks for more, the user is
         /// asked in the Files app's page, and this call ends `needs-user`
         /// (the host delivers it again when the user has decided);
         /// refused by the user: `declined`, and not asked again until
@@ -226,7 +230,10 @@ interface! {
         fn app_read(path: String) -> Option<Vec<u8>>;
         /// Puts a file of these bytes at `path`, in place of what is
         /// there; the folders above it are made. With no grant: as
-        /// `app_request` of the file's size.
+        /// `app_request` of the file's size; where that asks nobody (an
+        /// app the account added, a file within 262,144 bytes) the
+        /// transaction is `grant(app, 262144)`, then the write: the app
+        /// has its place and its first file, or neither.
         fn app_write(path: String, bytes: Vec<u8>);
         /// Takes a file or folder out of the app's folder.
         fn app_remove(path: String);
@@ -235,7 +242,11 @@ interface! {
         /// are added to it and nothing is submitted here, so the file is
         /// stored if and only if the caller's transaction is applied.
         /// Who may call and what is checked are `app_write`'s, exactly;
-        /// with no grant the user is asked and nothing is added. Answers
+        /// with no grant the user is asked and nothing is added (or, for
+        /// an app the account added, the grant is added first: as
+        /// `app_write`). The account's adds that have not reached the
+        /// chain ride the same transaction: the app store's plugin is
+        /// asked to add them (`appstore.files` `pending_into`). Answers
         /// the file's content id in binary (`ID_BYTES`: what
         /// `ipfs_core::Cid::to_bytes` gives and `Cid::from_bytes` reads).
         fn app_write_into(tx: u64, path: String, bytes: Vec<u8>) -> [u8; 36];
