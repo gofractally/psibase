@@ -24,6 +24,21 @@
 //      coin, w, the address, the amount); the open page, with nothing pressed in it and not loaded anew, shows
 //      the row, of that coin.
 //
+//   `depositNamedInTheTerminal` and `broughtOverInTheTerminal`, IN THE PART WHERE SHE BRINGS HER OWN DEPOSITS
+//   OVER, with the app's page open in Home:
+//   c. A DEPOSIT NAMED IN THE TERMINAL BY ITS HASH: the terminal has no vault and sends no deposit, so the deposit
+//      is one she sent from the page's Wallet; to the terminal it is a deposit "sent from any wallet", named by
+//      its Ethereum transaction's hash. The terminal's list of outside hosts is its own (the page's is the
+//      browser's): the development node's https front is allowed for the app with clpsi's own command, `clpsi
+//      outside allow eth <host>`. In the terminal view, on Deposit (2): n and e name her Ethereum node and her
+//      beacon node (that front, for both); h takes the hash, and the deposit is read and listed with its proof
+//      ready and what the key will send. NOTHING IS PUBLISHED: the open page's rows are what they were.
+//   d. LATER, BROUGHT OVER FROM THE TERMINAL: the view is opened again. Its list is the terminal's own device's:
+//      the deposit is there, final on Ethereum, and its proof is not (a proof is not kept); r reads again and the
+//      proof is ready; o publishes it, signed by the terminal's key for the account, and its line says credited.
+//      The open page, with nothing pressed in it and not loaded anew, shows the deposit under way as credited,
+//      and what is held.
+//
 //   `besideThePage`, LATE, with the app's page open in Home:
 //   2. `clpsi open eth --headless` is dumped: it says who is signed in, and what is in the vault and what is
 //      locked are the page's own figures; and of the account's own Ethereum wallet it says its ONE LINE, in the
@@ -220,6 +235,91 @@ export const coinAskedInTheTerminal = async (t, w, coin) => {
         check(w.presses() === pressesBefore, `${w.presses() - pressesBefore} presses were made on the page meanwhile`);
         await w.unreloaded();
         return `on the page ${seen - began} ms after the terminal's command began, ${Math.max(0, seen - said)} ms after it said "The withdrawal is asked for"`;
+    });
+};
+
+/**
+ * A DEPOSIT NAMED IN THE TERMINAL VIEW BY ITS HASH, READ AND PROVEN THERE, AND NOT PUBLISHED (one step). `w`, as for
+ * `besideThePage` (`rows()`, `presses()`, `unreloaded()`). `d`: the deposit's `hash` (0x and 64 digits), final on
+ * the node by now; `host`, the https front of the development node (her Ethereum node and her beacon node, both);
+ * `amount`, as the terminal writes it ("0.03000000").
+ */
+// (Taller than the other steps' window: the Deposit screen lists the coins, and below them her deposits.)
+const TALL = ["--headless", "--size", "120x50"];
+/** The deposit's line on the terminal's Deposit screen: the one with the first digits of its hash. */
+const depositLine = (screen, hash) => screen.split("\n").find((one) => one.includes(`0x${hash.slice(2, 10)}`));
+/** What the screen says the key will send: [whole sentence, steps, transactions], or null. */
+const sends = (screen) => /Bring it over sends (\d+) proof steps? in (\d+) transactions? of this network\./.exec(words(screen));
+export const depositNamedInTheTerminal = async (t, w, d) => {
+    const { a, step, check } = w;
+    await step(a, `A DEPOSIT NAMED IN THE TERMINAL VIEW BY ITS HASH. The terminal has no vault and sent nothing: she sent this deposit from the page's Wallet, and to the terminal it is one "sent from any wallet". Its list of outside hosts is its own: the node's https front is allowed for the app with clpsi's own command (clpsi outside allow eth <host>). In clpsi open eth, on Deposit (2): n and e name her Ethereum node and her beacon node; h takes the hash, and the deposit is read and listed with its proof ready and what the key will send. NOTHING IS PUBLISHED by that: the open page's rows are what they were`, async () => {
+        await t.run(["vault", "unlock", "--password-stdin"], t.password + "\n");
+        // FAULT CAUGHT (by the step failing where this is left out): a terminal that reaches a host its person
+        // never allowed.
+        const allowed = await t.run(["outside", "allow", "eth", d.host]);
+        check(allowed.code === 0, `clpsi outside allow eth ${d.host} ended with ${allowed.code}: ${words(allowed.out + allowed.err).slice(-300)}`);
+        const rowsBefore = JSON.stringify(await w.rows());
+        const pressesBefore = w.presses();
+        const address = `https://${d.host}`;
+        const began = Date.now();
+        const shown = await t.run([
+            "open",
+            "eth",
+            ...TALL,
+            "--keys",
+            `until:Signed_in_as 2 until:A_deposit_you_bring_over_yourself n until:Your_Ethereum_node_(https text:${address} Enter until:Your_Ethereum_node_is_set e until:Your_beacon_node_(https text:${address} Enter until:Your_beacon_node_is_set h until:transaction_hash_(0x text:${d.hash} Enter until:proof_ready dump`,
+        ]);
+        const [ready] = dumps(shown.out);
+        check(shown.code === 0 && ready, `clpsi open eth ended with ${shown.code}: ${words(shown.out + shown.err).slice(-900)}`);
+        // FAULT CAUGHT: a node named in the terminal that the plugin did not keep (the read would then ask nobody).
+        check(words(ready).includes(`Your Ethereum node: ${d.host}`) && words(ready).includes(`Your beacon node: ${d.host}`), `the terminal's Deposit screen says of her nodes: ${JSON.stringify(ready.split("\n").filter((line) => /Your (Ethereum|beacon) node/.test(line)).map(words))}`);
+        const line = depositLine(ready, d.hash);
+        // FAULT CAUGHT: a deposit named by its hash that is never read, or read and never said to be ready; the
+        // amount at another scale than the coin's.
+        check(line && /\bproof ready\b/.test(line) && line.includes(`${d.amount} `), `of the deposit the terminal's screen says: ${JSON.stringify(words(line ?? ""))}; its screen: ${words(ready).slice(0, 1200)}`);
+        const sentence = sends(ready);
+        check(sentence, `the terminal's screen does not say what the key sends: ${words(ready).slice(0, 1200)}`);
+        // FAULT CAUGHT: a proof published because it was made (nobody pressed for that).
+        await new Promise((done) => setTimeout(done, 3000));
+        check(JSON.stringify(await w.rows()) === rowsBefore && w.presses() === pressesBefore, `the page's rows went from ${rowsBefore} to ${JSON.stringify(await w.rows())} with nothing pressed for it`);
+        await w.unreloaded();
+        return `the terminal's line: "${words(line)}"; the key would send ${sentence[1]} proof steps in ${sentence[2]} transaction(s); the whole command took ${Math.round((Date.now() - began) / 1000)} s`;
+    });
+};
+
+/**
+ * THAT DEPOSIT, BROUGHT OVER IN THE TERMINAL VIEW (one step, later). `w` and `d` as above; and of `d`: `row`, the
+ * page's words for it under way ("Move in 0.03 eth | credited"); `held`, what the page then says the bridge holds
+ * for her of ETH.
+ */
+export const broughtOverInTheTerminal = async (t, w, d) => {
+    const { a, step, check, name } = w;
+    await step(a, `THAT DEPOSIT, BROUGHT OVER IN THE TERMINAL VIEW. clpsi open eth again, on Deposit (2): the terminal's own device kept the deposit (final on Ethereum) and not its proof; r reads again, and its proof is ready; o publishes it, signed by the terminal's key for ${name}, and its line says credited. THE OPEN PAGE, WITH NOTHING PRESSED there and no reload, shows the deposit under way as credited, and ${d.held} eth held for her`, async () => {
+        await t.run(["vault", "unlock", "--password-stdin"], t.password + "\n");
+        const rowsBefore = await w.rows();
+        const pressesBefore = w.presses();
+        const began = Date.now();
+        const shown = await t.run(["open", "eth", ...TALL, "--keys", `until:Signed_in_as 2 until:A_deposit_you_bring_over_yourself until:final_on_Ethereum dump r until:proof_ready dump o wait:300 gone:Bringing_it_over until:Credited. dump`]);
+        const brought = Date.now();
+        const [kept, ready, credited] = dumps(shown.out);
+        check(shown.code === 0 && kept && ready && credited, `clpsi open eth ended with ${shown.code}: ${words(shown.out + shown.err).slice(-900)}`);
+        // FAULT CAUGHT: a list that did not outlive the view (the terminal would have to be told the hash again);
+        // a proof kept and published as it was made, for a relay that has moved on since.
+        check(depositLine(kept, d.hash) && /\bfinal on Ethereum\b/.test(depositLine(kept, d.hash)) && !sends(kept), `opened again, the terminal's screen says of the deposit: ${JSON.stringify(words(depositLine(kept, d.hash) ?? ""))}; its screen: ${words(kept).slice(0, 1200)}`);
+        const sentence = sends(ready);
+        check(depositLine(ready, d.hash) && /\bproof ready\b/.test(depositLine(ready, d.hash)) && sentence, `after r the terminal's screen says of the deposit: ${JSON.stringify(words(depositLine(ready, d.hash) ?? ""))}; its screen: ${words(ready).slice(0, 1200)}`);
+        const line = depositLine(credited, d.hash);
+        check(line && /\bcredited\b/.test(line) && !/proof ready/.test(line), `after o the terminal's screen says of the deposit: ${JSON.stringify(words(line ?? ""))}; its screen: ${words(credited).slice(0, 1200)}`);
+        // FAULT CAUGHT: the page showing only what was brought over in it.
+        let have;
+        await until(check, "the open page to show the deposit as credited", async () => (have = await w.rows()).includes(d.row) && have.length === rowsBefore.length + 1, T, 100).catch((e) => {
+            throw new Error(`${e.message}; the page shows ${JSON.stringify(have)}`);
+        });
+        const seen = Date.now();
+        await until(check, `${d.held} held, on the page`, async () => (await w.said("held-amount")) === d.held);
+        check(w.presses() === pressesBefore, `${w.presses() - pressesBefore} presses were made on the page meanwhile`);
+        await w.unreloaded();
+        return `the terminal's line: "${words(line)}"; it sent ${sentence[1]} proof steps in ${sentence[2]} transaction(s); the whole command took ${Math.round((brought - began) / 1000)} s; on the page ${Math.max(0, seen - brought)} ms after it ended`;
     });
 };
 
