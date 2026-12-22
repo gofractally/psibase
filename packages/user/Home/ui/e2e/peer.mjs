@@ -152,7 +152,8 @@ try {
     await listen(fo);
     must((await present(fo)) === true, `${B}'s ${OTHER} page is present too (another app, the same account, the same dock)`);
     const ice = await fa.evaluate(() => window.__peer.iceServers());
-    must(JSON.stringify(ice) === '{"stun":[],"turn":[]}', "iceServers: empty lists, and no request", JSON.stringify(ice));
+    // (The dock's own answer. An account made here lists no host; the dock has no way to a host yet in any case.)
+    must(JSON.stringify(ice) === '{"stun":[],"turn":[],"why":"no-host"}', "iceServers: the dock's answer: empty lists, and why (the account lists no host)", JSON.stringify(ice));
 
     // (Everything before this made its transactions, if any. The app's own page works on after it opens - Chat
     // publishes keys and keeps its settings - so the measure starts only when the chain has been quiet: six

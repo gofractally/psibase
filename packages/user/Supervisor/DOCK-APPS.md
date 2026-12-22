@@ -526,7 +526,7 @@ await dock.peer.send("bob", envelope, instance);                               /
 const call = dock.peer.call("bob", request, { onReply: ({ from, instance, data }) => {} });
 const all = await call.replies;                // 0..N, when its 15 s are up or after call.close()
 const mine = await dock.peer.instance();       // this dock's own instance id
-const { stun, turn } = await dock.peer.iceServers();   // empty lists today
+const { stun, turn, why } = await dock.peer.iceServers();   // ask as each connection is made; empty lists today
 ```
 
 - **What you send is an envelope of YOUR APP'S PUBLISHED MESSAGE SCHEMA**, and nothing else passes. Your app
@@ -567,6 +567,17 @@ const { stun, turn } = await dock.peer.iceServers();   // empty lists today
 - **Seal the body yourself** for the account it is for, and declare the type `sealed`: the node passes the bytes
   on and could read them. A `clear` type is for what must be readable by somebody who has no key yet, and should
   be signed and carry no content.
+- **The servers a connection may try (`iceServers`) are the dock's answer, and yours to ask for only there.** Ask
+  as each connection is made and keep nothing: the dock asks the relay of the PERSON'S OWN host
+  (`packages/local/XFiles/RELAY.md`) when it holds no credential that still holds, never by a clock, and hands the
+  one it holds to every app of the account that asks. A credential ends within the hour, and what the relay carries
+  with it is counted to the person. Your page asks no node and no host. Empty lists are an answer (try a direct
+  connection), and `why` then says why the host gave none: `no-host` and `no-relay` mean there is none;
+  `no-relay-secret`, `locked`, `too-often`, `over-allowance`, `refused`, `unreachable` and `unreadable` mean a
+  relay may be there and no servers could be had now. NEVER SHOW ONE OF THOSE AS "NO RELAY". Rejections are those
+  of every call here (`not-in-dock`, `signed-out`, `unavailable`). AS BUILT (gofractally/psibase#3024): the dock
+  has no way to a host yet and no setting for a person's own servers, so the lists are empty: `no-host` for an
+  account that lists no host, `unreachable` for one that does.
 - **While your page is closed** the dock takes messages for your app only if the account's Settings say your app
   may reach it then ("May reach you when closed": on for `chat`, off for every other app until the account turns
   it on). It then holds them for a minute, says in its own bar who is trying to reach the account in which app,
