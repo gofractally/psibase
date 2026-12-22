@@ -1,6 +1,6 @@
 /*
     The styles of the app's first page (welcome.ts), of its making form (making.ts), of "How it works" and of the
-    long text behind it, over the "New shared account" page's own (page.css: the colours of both schemes, the card,
+    long text behind it, over the styles these views share (page.css: the colours of both schemes, the card,
     the chips, the buttons, the rows of an invitation).
 
     ONE GRID. The page is one column, 44rem at the most (the making form: 26rem). In it:

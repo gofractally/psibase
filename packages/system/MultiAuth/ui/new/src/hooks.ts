@@ -164,7 +164,7 @@ export type SharedHooks = {
          */
         refusal?: (name: string) => Promise<string | null>;
         /**
-         * One press of "Create shared account": one transaction of the person's. Resolves when the network has
+         * One press of "Create account": one transaction of the person's. Resolves when the network has
          * it; rejects with words for a person (a name that is taken, somebody who is not an account).
          */
         create(draft: Draft): Promise<void>;

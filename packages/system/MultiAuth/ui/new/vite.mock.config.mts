@@ -15,7 +15,7 @@ const appDirectory = path.resolve(__dirname);
 // is taken out. Without the first the mock follows the device's scheme.
 const PAGE = `${process.env.MOCK_PAGE ?? "welcome-mock"}.html`;
 const oneFile = (): Plugin => ({
-    name: "new-shared-account-mock-one-file",
+    name: "first-page-mock-one-file",
     enforce: "post",
     generateBundle(_options, bundle) {
         const page = bundle[PAGE];
