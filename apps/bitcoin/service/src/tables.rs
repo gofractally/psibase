@@ -435,7 +435,6 @@ pub mod tables {
         pub height: u32,
         pub block: String,
         pub credited_at: u64,
-        pub legacy: bool,
     }
     impl Deposit {
         #[secondary_key(1)]
