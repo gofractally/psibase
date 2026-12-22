@@ -83,6 +83,7 @@
 //   #signed-keep-again     the question as it comes again after a yes: more would go than was shown
 //   #signed-keep-twice     the question whose yes makes it come again so (press "Keep less")
 //   #signed-keep-refused   the yes cannot be taken (this browser keeps nothing): the sheet says so
+//   #signed-keep-silent    no answer comes to the yes: the sheet says so, and what its one press is for
 //   #signed-keep-after     an app's page reads the record, then another asks to keep less: one sheet at a time
 //   #signed-keep-two       two apps ask to keep less, one after the other
 //   #improve               Home in a tab of a browser: the offer "Improve your experience", in the bar on a wide
@@ -902,7 +903,7 @@ const toState = () => {
     // (How much history this device keeps: the settings that hold in the state, and whether a yes can be kept.)
     const keepState = word === "signed-keep" ? (KEEPS[rest] ?? KEEP_LESS) : askedInTab ? KEEP_LESS : undefined;
     dummy.data.keep = { ...(keepState?.was ?? NO_LIMITS) };
-    dummy.refuse("signedKeepAnswer", word === "signed-keep" && rest === "-refused" ? "unavailable" : undefined);
+    dummy.refuse("signedKeepAnswer", word === "signed-keep" && rest === "-refused" ? "unavailable" : word === "signed-keep" && rest === "-silent" ? "no-answer" : undefined);
     dummy.refuse("signedSet", rest === "/apps/activity-refused" ? "unavailable" : rest === "/apps/activity-soon" ? "too-soon" : undefined);
     dummy.put("signedList", rest === "/apps/activity-failed" ? { error: "unavailable" } : "answered");
     dummy.said("signedList");

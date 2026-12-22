@@ -121,9 +121,12 @@ describe("Home's fixed words", () => {
     it("a question that is open no longer is said as that, not as Home's other question says it", () => {
         expect(KEEP_WORDS.why["not-asked"]).toBe("This question is no longer open.");
     });
+    it("where no answer came the sheet does not say \"Try again\", which it has no press for: it says what its one press, and the person, can do", () => {
+        expect(KEEP_WORDS.why["no-answer"]).toBe("No answer came. Close this, then choose again in the app.");
+    });
     it("every other reason is the sentence Home's other question says", () => {
-        const { "not-asked": _mine, ...others } = KEEP_WORDS.why;
-        const { "not-asked": _its, ...theirs } = SIGNED_WORDS.why;
+        const { "not-asked": _mine, "no-answer": _silent, ...others } = KEEP_WORDS.why;
+        const { "not-asked": _its, "no-answer": _theirs, ...theirs } = SIGNED_WORDS.why;
         expect(others).toEqual(theirs);
     });
 });

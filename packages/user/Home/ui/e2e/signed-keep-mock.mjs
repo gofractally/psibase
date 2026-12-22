@@ -7,7 +7,7 @@
 // fault. What is expected of the sample (the apps' names, the figures, every sentence) is written HERE, not read from
 // the page or from the sources. The states are the page's own addresses (src/launcher-mock.tsx): #signed-keep,
 // #signed-keep-days, #signed-keep-space, #signed-keep-nothing, #signed-keep-long, #signed-keep-again,
-// #signed-keep-twice, #signed-keep-refused, #signed-keep-after, #signed-keep-two. A question nobody answered in the
+// #signed-keep-twice, #signed-keep-refused, #signed-keep-silent, #signed-keep-after, #signed-keep-two. A question nobody answered in the
 // supervisor's time is the strip's "Ends" at the foot of the page, an app that asks to act in the background its "Ask".
 //
 // A check that fails is counted and the walk GOES ON ("== part n" is said where a part begins: the planted-fault
@@ -58,6 +58,7 @@ const NO = "Not now";
 const AGAIN = "The figures changed. Nothing has been removed.";
 const NOT_KEPT = "Your history is kept as it was.";
 const KEEPS_NOTHING = "This browser is not letting Home keep settings on this device. A private window, or blocked site data, can cause this.";
+const NO_ANSWER = "No answer came. Close this, then choose again in the app.";
 /** The apps as Home names them, and the letter of each one's mark. */
 const READER = { title: "@activity", mark: "A" };
 const LONG_READER = { title: `@tool-library-cooperative ("Neighbourhood Tool Library and Community")`, mark: "N" };
@@ -439,16 +440,19 @@ async function comesAgain(t) {
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// THE YES COULD NOT BE TAKEN (the supervisor refuses: this browser keeps nothing): the sheet says so, one press.
+// THE YES COULD NOT BE TAKEN (the supervisor refuses: this browser keeps nothing; or no answer comes): the sheet says
+// so, one press. `why`: Home's sentence for it; `name`: the picture's.
 // ---------------------------------------------------------------------------------------------------------
-async function notTaken(t) {
+const notTaken = (why, name) => async (t) => {
     const { page, check, scheme } = t;
     await upIs(page);
     await whole(page);
     await pressOn(t, "#signed-keep-yes", `"${YES}"`);
     const refused = await until(page, () => Boolean(document.getElementById("signed-keep-refused")));
     const now = await sheetNow(page);
-    check(refused && now?.title === READER.title && now.refused === `${NOT_KEPT} ${KEEPS_NOTHING}` && now.all === `${NOT_KEPT} ${KEEPS_NOTHING}Close`, `"${YES}" could not be taken: the sheet stays and says, in Home's own words, that the history is kept as it was and why, and nothing else (${JSON.stringify(now?.all)})`);
+    // (The sheet has one press. Whatever it says the person can do is that press, or is done elsewhere: never a second press the sheet does not have.)
+    check(refused && !/try again\.?$/i.test(now?.refused ?? "try again"), `"${YES}" could not be taken: the sheet stays and says so, and its sentence does not end by telling the person to try again, for which the sheet has no press (${JSON.stringify(now?.refused)})`);
+    check(now?.title === READER.title && now.refused === `${NOT_KEPT} ${why}` && now.all === `${NOT_KEPT} ${why}Close`, `it says, in Home's own words, that the history is kept as it was and why, and nothing else (${JSON.stringify(now?.all)})`);
     check(Boolean(await seen(t, "#signed-keep-refused", "Home's sentence", false)) && (await page.evaluate(() => document.getElementById("signed-keep-refused")?.getAttribute("role"))) === "alert", "the sentence is in sight, and is announced");
     const presses = now?.presses ?? [];
     const filled = presses.filter((press) => press.ground !== CLEAR).map((press) => press.says);
@@ -461,13 +465,13 @@ async function notTaken(t) {
     });
     check(look.ground === LOOK[scheme].ground && Math.abs(lightOf(look.ground) - lightOf(look.words)) > 0.5 && look.close === 1 && !look.cut, `in the device's scheme, ${scheme}: the sentence stands out from the sheet and is not cut, and "Close" is drawn whole at once (${look.ground}, ${look.words})`);
     check((await focusWhere(page)) === "sheet header", `the keyboard is on the sheet's title bar (${await focusWhere(page)})`);
-    await t.picture("refused");
+    await t.picture(name);
     await pressOn(t, "#signed-keep-done", `"Close"`);
     const went = await gone(page);
     const said = await told(page);
     check(went && same(said.map((one) => one.yes), [true, false]) && said[1].ask === said[0].ask && same(await holds(page), NO_LIMITS), `"Close" takes the sheet down and tells the supervisor no for that question, so that the page that asked is not left waiting; the settings are as they were (${JSON.stringify(said)})`);
     noErrors(t);
-}
+};
 
 // ---------------------------------------------------------------------------------------------------------
 // ONE SHEET OF HOME'S AT A TIME, the question that came first.
@@ -589,8 +593,10 @@ const parts = [
     part("1280 dark, no", { ...WIDE, scheme: "dark", fragment: "#signed-keep", tag: "1280-no" }, saysNo),
     part("390, a yes that makes it come again", { ...PHONE, fragment: "#signed-keep-twice", tag: "390-light" }, comesAgain),
     part("1280 dark, a yes that makes it come again", { ...WIDE, scheme: "dark", fragment: "#signed-keep-twice", tag: "1280-dark" }, comesAgain),
-    part("1280 dark, the yes cannot be taken", { ...WIDE, scheme: "dark", fragment: "#signed-keep-refused", tag: "1280-dark" }, notTaken),
-    part("390, the yes cannot be taken", { ...PHONE, fragment: "#signed-keep-refused", tag: "390-light" }, notTaken),
+    part("1280 dark, the yes cannot be taken", { ...WIDE, scheme: "dark", fragment: "#signed-keep-refused", tag: "1280-dark" }, notTaken(KEEPS_NOTHING, "refused")),
+    part("390, the yes cannot be taken", { ...PHONE, fragment: "#signed-keep-refused", tag: "390-light" }, notTaken(KEEPS_NOTHING, "refused")),
+    part("1280 dark, no answer comes to the yes", { ...WIDE, scheme: "dark", fragment: "#signed-keep-silent", tag: "1280-dark" }, notTaken(NO_ANSWER, "no-answer")),
+    part("390, no answer comes to the yes", { ...PHONE, fragment: "#signed-keep-silent", tag: "390-light" }, notTaken(NO_ANSWER, "no-answer")),
     part("1280, two sheets", { ...WIDE, fragment: "#signed-keep-after", tag: "1280-turns" }, takesTurns),
     part("390 dark, two apps", { ...PHONE, scheme: "dark", fragment: "#signed-keep-two", tag: "390-dark" }, twoApps),
     part("390 by 420, a short window", { width: 390, height: 420, touch: true, fragment: "#signed-keep-long", tag: "390-short" }, shortWindow),

@@ -99,6 +99,10 @@ const FAULTS = [
     // ---- the question comes again ----
     { name: "where more would go the settings are written all the same", file: DUMMY, find: AGAIN_OR_WRITE, put: AGAIN_OR_WRITE.replace("if (more) afterAnswer", "if (more && !up) afterAnswer") },
     { name: "the question that is put again is not marked", file: DUMMY, find: AGAIN_OR_WRITE, put: AGAIN_OR_WRITE.replace("more, true)", "more, false)") },
+    // ---- a yes that was not taken: the sheet has one press, and says nothing that would need another ----
+    { name: "where no answer came the sheet says \"Try again\", which it has no press for", file: CORE, find: `, "no-answer": "No answer came. Close this, then choose again in the app." };`, put: " };" },
+    { name: "a browser that keeps nothing is told to try again", file: CORE, find: `const WHY: Record<SignedWhy, string> = { ...SIGNED_WORDS.why, "not-asked"`, put: `const WHY: Record<SignedWhy, string> = { ...SIGNED_WORDS.why, unavailable: "It could not be kept. Try again.", "not-asked"` },
+    { name: "the state where no answer comes is the browser that keeps nothing", file: MOCK, find: `rest === "-silent" ? "no-answer"`, put: `rest === "-silent" ? "unavailable"` },
     // ---- what is drawn: the title bar's shadow ----
     { name: "the title bar's shadow falls on the body under it", file: FRAME, find: "#signed-ask > header { clip-path: polygon(", put: "#signed-ask > header.no-such { clip-path: polygon(" },
     // ---- the sheet stays when the question comes again: only what it says changes ----

@@ -158,6 +158,9 @@ describe("where a yes was not taken", () => {
     it("the sheet says that nothing changed, and why, in Home's own sentence", async () => {
         expect(inside(await refused("unavailable"), "signed-keep-refused")).toBe("Your history is kept as it was. This browser is not letting Home keep settings on this device. A private window, or blocked site data, can cause this.");
     });
+    it("where no answer came, the sentence asks for nothing that the sheet has no press for", async () => {
+        expect(inside(await refused("no-answer"), "signed-keep-refused")).toBe("Your history is kept as it was. No answer came. Close this, then choose again in the app.");
+    });
     it("that is read out, and the sheet is described by it", async () => {
         const html = await refused("not-signed-in");
         expect([tagOf(html, "signed-keep-refused"), /aria-describedby="([^"]*)"/.exec(html)?.[1]]).toEqual([`<p id="signed-keep-refused" role="alert">`, "signed-keep-refused"]);

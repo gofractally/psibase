@@ -21,7 +21,7 @@ const SPACE_LINE = `...(asked.quota !== was.quota ? [{ id: "space" as const, to:
 const FREES = "const frees = bytes ? ` That frees ${sizeOf(bytes)}.` : \"\";";
 const NOTHING = "if (!shorter && !dates) return bytes ? `Today that would free ${sizeOf(bytes)}.` : KEEP_WORDS.nothing;";
 const ONE_PART = "return shorter ? `Today ${transactions(shorter)} would be kept in a shorter form.${frees}` : `Today ${transactions(dates)} would be kept only as ${theirDate(dates)}.${frees}`;";
-const WHY = `const WHY: Record<SignedWhy, string> = { ...SIGNED_WORDS.why, "not-asked": "This question is no longer open." };`;
+const WHY = `const WHY: Record<SignedWhy, string> = { ...SIGNED_WORDS.why, "not-asked": "This question is no longer open.", "no-answer": "No answer came. Close this, then choose again in the app." };`;
 // ---- signed-keep-core.ts: the keeper ----
 const OVER = "line = line.filter((entry) => !(same(entry.shown, event) && entry.refused === undefined));";
 const HAD = "const had = line.find((entry) => entry.shown.app === event.app && entry.shown.account === event.account && entry.refused === undefined);";
@@ -81,7 +81,8 @@ const CORE_FAULTS = [
     ["the close is called Dismiss", CORE, "close: SIGNED_WORDS.close,", `close: "Dismiss",`],
     ["asked again, the line says something was removed", CORE, `again: "The figures changed. Nothing has been removed.",`, `again: "The figures changed.",`],
     ["a yes not taken is said as a failure with no word on the history", CORE, `notKept: "Your history is kept as it was.",`, `notKept: "That did not work.",`],
-    ["a question that is open no longer is said in the other question's words", CORE, WHY, "const WHY: Record<SignedWhy, string> = { ...SIGNED_WORDS.why };"],
+    ["a question that is open no longer is said in the other question's words", CORE, WHY, WHY.replace(` "not-asked": "This question is no longer open.",`, "")],
+    ["where no answer came the sheet says \"Try again\", which it has no press for", CORE, WHY, WHY.replace(`, "no-answer": "No answer came. Close this, then choose again in the app."`, "")],
     ["a browser that keeps nothing is said in words of this file's own", CORE, WHY, WHY.replace("{ ...SIGNED_WORDS.why,", `{ ...SIGNED_WORDS.why, unavailable: "It could not be kept.",`)],
     // ---- the keeper ----
     ["a question that comes is kept and the view is not told", CORE, NEW_ONE, "        } else line = [...line, { shown: event }];\n    };"],
@@ -183,6 +184,7 @@ const VIEW_FAULTS = [
     ["the sheet never has its turn where sheets take turns", TSX, WAITS, WAITS.replace("!props.turns.mine(KEEP_SHEET, whichOf(up))", "true")],
     ["where a yes was not taken the sheet says the supervisor's word", TSX, REFUSED_SAYS, "{KEEP_WORDS.notKept} {refused}"],
     ["where a yes was not taken the sheet does not say that nothing changed", TSX, REFUSED_SAYS, "{KEEP_WORDS.why[refused]}"],
+    ["where no answer came the sheet says what the other question's sheet says", TSX, REFUSED_SAYS, `{KEEP_WORDS.notKept} {refused === "no-answer" ? "No answer came. Try again." : KEEP_WORDS.why[refused]}`],
     ["that a yes was not taken is not read out", TSX, `<p id="signed-keep-refused" role="alert">`, `<p id="signed-keep-refused">`],
     ["the sheet that says a yes was not taken is described by the figures", TSX, `aria-describedby={refused ? "signed-keep-refused" : `, `aria-describedby={refused && false ? "signed-keep-refused" : `],
     ["\"Close\" is drawn quiet", TSX, `<button id="signed-keep-done" className="press"`, `<button id="signed-keep-done" className="press quiet"`],

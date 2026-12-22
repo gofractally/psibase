@@ -60,9 +60,11 @@ const theirDate = (count: number) => `the date ${count === 1 ? "it was" : "they 
 
 /**
  * WHY A YES WAS NOT TAKEN, in Home's own plain words: one sentence for each word the supervisor (or Home) refuses in.
- * The word itself is never shown. The sentences of Home's other question, but for the one that would speak of it.
+ * The word itself is never shown. The sentences of Home's other question, but for the one that would speak of it,
+ * and for the one that says "Try again": the sheet that says why has one press, "Close", and the way to try again
+ * is the app's own (the person chooses there once more), so that is what is said.
  */
-const WHY: Record<SignedWhy, string> = { ...SIGNED_WORDS.why, "not-asked": "This question is no longer open." };
+const WHY: Record<SignedWhy, string> = { ...SIGNED_WORDS.why, "not-asked": "This question is no longer open.", "no-answer": "No answer came. Close this, then choose again in the app." };
 
 /** Home's own words: the question, its two answers, what changes, what goes today, and what is said where nothing changed. */
 export const KEEP_WORDS = {
