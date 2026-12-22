@@ -369,6 +369,15 @@ pub trait Network {
     fn submit(&mut self, transaction: &Submitted) -> Result<String, String>;
 }
 
+/// What waits for the test to let it go.
+enum Held {
+    /// An ask of the host: its kind, who was signed in when it was made
+    /// (the tables on the device are that account's), and the ask.
+    Ask(&'static str, String, Envelope),
+    /// The relay's plugin's first answer to a live query of it.
+    Watch(u64),
+}
+
 pub struct Played {
     /// The Ethereum network the bridge is bound to; 0: it is not set up.
     pub chain_id: u64,
@@ -383,7 +392,15 @@ pub struct Played {
     pub during: String,
     /// Requests to outside hosts wait until the test lets them go.
     pub hold: bool,
-    held: Vec<Envelope>,
+    /// With `hold`: EVERYTHING the plugin asks of its host waits, not only
+    /// what it asks of outside hosts: a read of the node, its tables on
+    /// the device, the vault, the relay's plugin's first answer, and a
+    /// transaction handed to the node.
+    pub hold_every: bool,
+    held: Vec<Held>,
+    /// The account whose tables an answer is of, where that is not who is
+    /// signed in now (an ask that waited is answered for who made it).
+    asking: Option<String>,
     next: u64,
     /// What the node answers a read of the bridge's query service, where
     /// a test says more than [`bridge_says`]: the members of `data`, or
@@ -449,7 +466,9 @@ impl Played {
             log: Vec::new(),
             during: String::new(),
             hold: false,
+            hold_every: false,
             held: Vec::new(),
+            asking: None,
             next: 1000,
             reads: None,
             cap: host::OUTSIDE_CAP,
@@ -492,9 +511,11 @@ impl Played {
 
     /// The tables of the account that is signed in, on this device.
     pub fn tables(&mut self) -> &mut Store {
-        self.stores
-            .entry(psibase_client_plugin::rt::user())
-            .or_default()
+        let user = self
+            .asking
+            .clone()
+            .unwrap_or_else(psibase_client_plugin::rt::user);
+        self.stores.entry(user).or_default()
     }
 
     /// Every byte kept on the device, of every account's tables.
@@ -757,8 +778,9 @@ impl Played {
             let mut any = false;
             for method in PLAYED {
                 for e in take(method) {
-                    if method == "outside" && self.hold {
-                        self.held.push(e);
+                    if self.hold && (method == "outside" || self.hold_every) {
+                        let user = psibase_client_plugin::rt::user();
+                        self.held.push(Held::Ask(method, user, e));
                         continue;
                     }
                     any = true;
@@ -820,6 +842,10 @@ impl Played {
         let mut any = false;
         for (request, _) in relay_queries() {
             any = true;
+            if self.hold && self.hold_every {
+                self.held.push(Held::Watch(request));
+                continue;
+            }
             self.watches.push(request);
             let answer = self.network.as_mut().unwrap().relay();
             let item = Live {
@@ -881,7 +907,7 @@ impl Played {
         for e in take("tx_submit") {
             any = true;
             let handle = psio::from_pssz::<args::tx_submit>(&e.body).unwrap().handle;
-            match self.hold_submits {
+            match self.hold_submits || (self.hold && self.hold_every) {
                 true => self.held_submits.push((e, handle)),
                 false => self.submit(e, handle),
             }
@@ -903,29 +929,88 @@ impl Played {
         self.held_submits.len()
     }
 
-    /// Lets the requests to outside hosts that waited go.
+    /// Answers what waited: an ask for the account that made it, the
+    /// relay's plugin's answer as it is now.
+    fn let_go(&mut self) {
+        for held in std::mem::take(&mut self.held) {
+            match held {
+                Held::Ask(method, user, e) => {
+                    self.asking = Some(user);
+                    let (how, body) = self.answer(method, &e);
+                    self.asking = None;
+                    reply(e.request, how, body);
+                }
+                Held::Watch(request) => {
+                    self.watches.push(request);
+                    let item = Live {
+                        block: 31,
+                        pending: false,
+                        followed: true,
+                        answer: self.network.as_mut().expect("a network").relay(),
+                    };
+                    reply(request, NEXT, psio::to_pssz(&item));
+                }
+            }
+        }
+        if self.hold_every && !self.hold_submits {
+            for (e, handle) in std::mem::take(&mut self.held_submits) {
+                self.submit(e, handle);
+            }
+        }
+    }
+
+    /// Lets the requests that waited go.
     pub fn release(&mut self) {
         self.hold = false;
-        for e in std::mem::take(&mut self.held) {
-            let (how, body) = self.answer("outside", &e);
-            reply(e.request, how, body);
-        }
+        self.let_go();
         self.pump();
     }
 
-    /// Lets the requests to outside hosts that wait go, AND HOLDS THE NEXT:
-    /// what the plugin asks on hearing their answers waits in turn.
+    /// Lets the requests that wait go, AND HOLDS THE NEXT: what the plugin
+    /// asks on hearing their answers waits in turn.
     pub fn step(&mut self) {
-        for e in std::mem::take(&mut self.held) {
-            let (how, body) = self.answer("outside", &e);
-            reply(e.request, how, body);
-        }
+        self.let_go();
         self.pump();
     }
 
-    /// How many requests to outside hosts wait.
+    /// How many requests wait: those to outside hosts; with `hold_every`,
+    /// everything the plugin asked of its host, and the transactions at
+    /// the node.
     pub fn waiting(&self) -> usize {
-        self.held.len()
+        match self.hold_every {
+            true => self.held.len() + self.held_submits.len(),
+            false => self.held.len(),
+        }
+    }
+
+    /// What waits, by kind (`watch`: the relay's plugin's first answer;
+    /// `submit`: a transaction at the node).
+    pub fn waits(&self) -> Vec<&'static str> {
+        let mut kinds: Vec<&'static str> = self
+            .held
+            .iter()
+            .map(|held| match held {
+                Held::Ask(kind, _, _) => *kind,
+                Held::Watch(_) => "watch",
+            })
+            .collect();
+        if self.hold_every {
+            kinds.extend(self.held_submits.iter().map(|_| "submit"));
+        }
+        kinds
+    }
+
+    /// The relay's plugin ends every live query of it (its app was closed):
+    /// whoever needs its word again opens one anew.
+    pub fn relay_ends(&mut self) {
+        for request in std::mem::take(&mut self.watches) {
+            reply(
+                request,
+                ERROR,
+                psio::to_pssz(&"the relay's app was closed".to_string()),
+            );
+        }
+        self.pump();
     }
 
     /// A call of this app's own view, begun and not waited for: its

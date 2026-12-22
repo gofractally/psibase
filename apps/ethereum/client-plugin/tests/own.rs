@@ -430,6 +430,8 @@ struct Model {
     /// The relay is said not to be set up: by the bridge's query service
     /// (which asks the relay's service), and by the relay's own plugin.
     no_relay: (bool, bool),
+    /// The Ethereum network the bridge says it is bound to.
+    chain: u64,
 }
 
 fn refusal(why: &str) -> String {
@@ -470,6 +472,7 @@ impl Model {
             listed: None,
             terms: (10, 5000),
             no_relay: (false, false),
+            chain: 1337,
         }
     }
 
@@ -701,7 +704,8 @@ impl Model {
             })
             .collect();
         format!(
-            r#""bridge":{{"chainId":1337,"vault":"{vault}","paused":false,"feeBps":{fee},"publisherBps":{publisher},"withdrawalFee":1000,"batchSize":3,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{coins}],"batches":[]"#,
+            r#""bridge":{{"chainId":{chain},"vault":"{vault}","paused":false,"feeBps":{fee},"publisherBps":{publisher},"withdrawalFee":1000,"batchSize":3,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{coins}],"batches":[]"#,
+            chain = self.chain,
             vault = self.vault,
             fee = self.terms.0,
             publisher = self.terms.1,
@@ -1156,6 +1160,28 @@ fn a_stale_relay_is_brought_a_newer_finality_first() {
         assert_eq!(state(&row_now), move_state::READY, "{row_now}");
         assert_eq!(n(&row_now["steps"]), steps, "stale in {in_seconds} s");
     }
+
+    // HER BEACON NODE HAS NO FINALITY TO GIVE. The relay holds a block at
+    // or after the deposit's, so the deposit IS final, and the row says
+    // so, and why no proof was made of it; nothing is offered.
+    let mut rig = Rig::start(&[3, 1]);
+    rig.model.borrow_mut().stale_at = T0 / 1000 - 1;
+    let deposit = rig.eth_deposit();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.host.tamper = Some(beacon_changed(FINALITY, |answer| {
+        answer.as_object_mut().unwrap().remove("data");
+    }));
+    rig.add(&deposit.hash).unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::FINAL, "{row_now}");
+    assert!(
+        said(&row_now).starts_with(&format!(
+            "Final on Ethereum. Its proof could not be made: {BEACON} is not answering: "
+        )),
+        "{row_now}"
+    );
+    assert!(rig.bring(&deposit.hash).is_err());
+    assert!(rig.host.submitted.is_empty());
 }
 
 /// A RELAY THAT TAKES NO FINALITY ANY MORE IS SAID, AND NOTHING IS OFFERED.
@@ -2905,9 +2931,9 @@ fn every_deposit_of_a_read_is_asked_about_and_a_transaction_of_too_many_is_said(
 
 /// THE LIST HOLDS TWENTY, AND THE OLDEST THAT IS OVER MAKES WAY. Twenty
 /// deposits are on their way: a twenty-first is refused in words (one
-/// that is on the list already is read again, and not refused). With one
-/// of them over (here a transaction that is no deposit), a new one takes
-/// its place.
+/// that is on the list already is read again, and not refused). With two
+/// of them over (here transactions that are no deposits), a new one takes
+/// the place of the one that was named first, and the other stays.
 ///
 /// The fault this catches: a list with no bound (every read asks her
 /// node about every one of them), or a deposit on its way pushed off the
@@ -2936,15 +2962,17 @@ fn the_list_holds_twenty_and_one_that_is_over_makes_way() {
     rig.add(&unknown(0)).unwrap();
     assert_eq!(listed(&mut shown, &mut rig.host).len(), 20);
 
-    // ONE THAT IS OVER MAKES WAY.
+    // ONE THAT IS OVER MAKES WAY, AND OF TWO THE ONE NAMED FIRST. (Two
+    // transactions that are no deposits.)
     rig.forget(&unknown(19)).unwrap();
+    rig.forget(&unknown(18)).unwrap();
     let deposits: BTreeSet<String> = rig
         .node
         .deposits()
         .into_iter()
         .map(|deposit| deposit.hash)
         .collect();
-    let no_deposit = (1..=rig.node.head())
+    let no_deposits: Vec<String> = (1..=rig.node.head())
         .flat_map(|number| {
             rig.node.block(number)["transactions"]
                 .as_array()
@@ -2952,20 +2980,25 @@ fn the_list_holds_twenty_and_one_that_is_over_makes_way() {
                 .clone()
         })
         .map(|hash| hash.as_str().unwrap()[2..].to_string())
-        .find(|hash| !deposits.contains(hash))
-        .expect("a transaction that is no deposit");
-    rig.add(&no_deposit).unwrap();
-    assert_eq!(
-        state(&row(&mut shown, &mut rig.host, &no_deposit)),
-        move_state::NOTHING
-    );
+        .filter(|hash| !deposits.contains(hash))
+        .collect();
+    assert!(no_deposits.len() >= 2, "{no_deposits:?}");
+    let (first, second) = (&no_deposits[0], &no_deposits[1]);
+    for no_deposit in [first, second] {
+        rig.add(no_deposit).unwrap();
+        assert_eq!(
+            state(&row(&mut shown, &mut rig.host, no_deposit)),
+            move_state::NOTHING
+        );
+    }
     assert_eq!(listed(&mut shown, &mut rig.host).len(), 20);
     rig.add(&unknown(20)).unwrap();
     let now = listed(&mut shown, &mut rig.host);
     assert_eq!(now.len(), 20);
     assert!(now.contains(&unknown(20)), "{now:?}");
-    assert!(!now.contains(&no_deposit), "{now:?}");
-    assert!((0..19).all(|n| now.contains(&unknown(n))), "{now:?}");
+    assert!(!now.contains(first), "{now:?}");
+    assert!(now.contains(second), "{now:?}");
+    assert!((0..18).all(|n| now.contains(&unknown(n))), "{now:?}");
 }
 
 /// A HEADER THE RELAY WILL LET GO OF IS NOT WALKED BACK FROM. The relay
@@ -3169,6 +3202,286 @@ fn a_read_ends_where_another_account_signs_in_and_one_read_runs_at_a_time() {
     assert_eq!(
         rig.bring(&other).unwrap_err(),
         "that deposit is not on your list"
+    );
+}
+
+/// The other account of these tests.
+const OTHER: &str = "bobjones";
+
+/// ANOTHER ACCOUNT SIGNS IN AT A WAIT OF A CALL. `setup` makes the world
+/// anew and names the call. EVERYTHING the call asks of its host is held
+/// (a read of the node, its tables on the device, the vault, the relay's
+/// plugin, an outside host, a transaction at the node), so the call
+/// stands at each of its waits in turn: `waits` names them where nobody
+/// else signs in. At each, the other account signs in before the answer
+/// comes: the call ASKS NOTHING MORE (but what is kept on the device,
+/// where it was reading that: see below), hands the node nothing more,
+/// ends saying that another account signed in, and the other account is
+/// shown nothing of it.
+///
+/// `passed_on`: the call's last wait is a write on the device whose
+/// answer is the call's own; nothing follows it that could be done in
+/// another's name, and the call ends as that write did.
+fn another_account_at_each_wait(
+    what: &str,
+    setup: &dyn Fn() -> (Rig, &'static str, Vec<u8>),
+    waits: &[&str],
+    passed_on: bool,
+) {
+    let held = |rig: &mut Rig| {
+        rig.host.hold = true;
+        rig.host.hold_every = true;
+    };
+    let (mut rig, method, body) = setup();
+    held(&mut rig);
+    let call = rig.host.begin(method, body);
+    let mut found: Vec<String> = Vec::new();
+    while rig.host.waiting() > 0 {
+        found.push(rig.host.waits().join("+"));
+        rig.host.step();
+    }
+    let whole = rig.host.end(call).expect("answered");
+    assert!(whole.is_ok(), "{what}: {whole:?}");
+    assert_eq!(found, waits, "{what}: its waits");
+    for (at, wait) in waits.iter().enumerate() {
+        let last = at + 1 == waits.len();
+        let (mut rig, method, body) = setup();
+        held(&mut rig);
+        let call = rig.host.begin(method, body);
+        for _ in 0..at {
+            rig.host.step();
+        }
+        let waiting = rig.host.waiting();
+        assert!(waiting > 0, "{what}: at {wait} ({at})");
+        let handed = rig.host.submitted.len() + rig.host.waiting_submits();
+        login(OTHER);
+        rig.host.pump();
+        assert_eq!(
+            rig.host.waiting(),
+            waiting,
+            "{what}: signing in asks nothing by itself"
+        );
+        rig.host.step();
+        // (What is kept on the device may be read to its end: it is read
+        // for whoever is signed in when its reading begins, and dropped
+        // where somebody else signed in before it ended. Nothing is
+        // WRITTEN there, and nobody else is asked.)
+        let only_reads = |host: &Played| {
+            let waits = host.waits();
+            !waits.is_empty()
+                && waits
+                    .iter()
+                    .all(|kind| ["table_range", "table_get"].contains(kind))
+        };
+        while only_reads(&rig.host) {
+            rig.host.step();
+        }
+        assert_eq!(
+            rig.host.waits(),
+            Vec::<&str>::new(),
+            "{what}: asked on after {wait} ({at})"
+        );
+        assert_eq!(
+            rig.host.submitted.len(),
+            handed,
+            "{what}: handed the node more after {wait} ({at})"
+        );
+        let ended = rig.host.end(call).expect("answered");
+        if !(passed_on && last) {
+            let why = match ended {
+                Err(why) => why,
+                Ok(_) => panic!("{what}: after {wait} ({at}) the call went on for another account"),
+            };
+            assert!(
+                why.contains("another account signed in meanwhile"),
+                "{what}: after {wait} ({at}): {why}"
+            );
+        }
+        rig.host.hold = false;
+        rig.host.hold_every = false;
+        let mut his = Shown::open(&mut rig.host, 900 + at as u64, MOVES_QUERY);
+        let seen = moves(&mut his, &mut rig.host);
+        assert_eq!(
+            (&seen["deposits"], &seen["said"], &seen["reading"]),
+            (&json!([]), &json!(""), &json!(false)),
+            "{what}: after {wait} ({at})"
+        );
+    }
+}
+
+// AT EVERY WAIT OF EVERY CALL OF HER OWN DEPOSITS, ANOTHER ACCOUNT MAY
+// SIGN IN, and nothing of hers is then asked, sent, written or shown in
+// the other's name:
+//
+// - a deposit named by its hash, on a client that has just started (what
+//   is kept on the device is read first), and then read to its proof;
+//   the same where the bridge has credited it already;
+// - a read the bridge's query service refuses;
+// - a deposit taken off the list;
+// - a deposit brought over in two transactions, the relay's plugin
+//   asked anew: after the first transaction NO SECOND ONE is handed to
+//   the node (it would be published by the other account, at its cost);
+// - a review of a move in from the wallet; and its send, of a coin, in
+//   three transactions: after the vault signed, and after any of the
+//   three, nothing more is sent.
+//
+// The faults this catches: what was asked for one account used, sent or
+// kept for another; a transaction published or a signed transaction sent
+// in the name of whoever signed in meanwhile.
+//
+// One test for each call, so that a fault says every call it breaks.
+
+/// (A deposit named by its hash on a client that has just started.)
+fn named(credited: bool) -> (Rig, &'static str, Vec<u8>) {
+    let mut rig = Rig::start(&[3, 1]);
+    let deposit = rig.eth_deposit();
+    if credited {
+        rig.model.borrow_mut().credited.insert(deposit.id);
+    }
+    rig.host.again(USER);
+    (rig, "deposit_add", psio::to_pssz(&(deposit.hash,)))
+}
+
+/// (What is kept on the device, read first; the row; then the read: the
+/// bridge, her node, the bridge again, the relay's plugin, the blocks of
+/// the walk back, the block's receipts; and the row again.)
+const OF_NAMING: [&str; 17] = [
+    "read",
+    "table_range",
+    "table_get",
+    "table_range",
+    "table_range",
+    "table_range",
+    "table_range",
+    "table_range",
+    "table_apply",
+    "read",
+    "read",
+    "outside",
+    "read",
+    "watch",
+    "outside",
+    "outside",
+    "table_apply",
+];
+
+#[test]
+fn another_account_signs_in_while_a_deposit_is_named() {
+    another_account_at_each_wait("a deposit named", &|| named(false), &OF_NAMING, true);
+}
+
+#[test]
+fn another_account_signs_in_while_a_credited_deposit_is_named() {
+    another_account_at_each_wait(
+        "a credited deposit named",
+        &|| named(true),
+        &OF_NAMING,
+        true,
+    );
+}
+
+#[test]
+fn another_account_signs_in_while_the_bridge_refuses_a_read() {
+    let refused = || {
+        let mut rig = Rig::start(&[3, 1]);
+        let deposit = rig.eth_deposit();
+        rig.add(&deposit.hash).unwrap();
+        rig.model.borrow_mut().garbled = "refuses";
+        (rig, "deposit_read", psio::to_pssz(&()))
+    };
+    // (The bridge, twice; her node; the bridge's word on what is credited,
+    // which it refuses.)
+    another_account_at_each_wait(
+        "a read the bridge refuses",
+        &refused,
+        &["read", "read", "outside", "read"],
+        false,
+    );
+}
+
+#[test]
+fn another_account_signs_in_while_a_deposit_is_taken_off_the_list() {
+    let forgotten = || {
+        let mut rig = Rig::start(&[3, 1]);
+        let deposit = rig.eth_deposit();
+        rig.add(&deposit.hash).unwrap();
+        (rig, "deposit_forget", psio::to_pssz(&(deposit.hash,)))
+    };
+    another_account_at_each_wait(
+        "a deposit taken off the list",
+        &forgotten,
+        &["read", "table_apply"],
+        true,
+    );
+}
+
+#[test]
+fn another_account_signs_in_while_a_deposit_is_brought_over() {
+    // (The relay is a period behind: two transactions. Its plugin's live
+    // answer has ended, so the press asks it anew and waits for it.)
+    let brought = || {
+        let mut rig = Rig::at(2 * PERIOD + 900, 2 * PERIOD - 100, &[1]);
+        let deposit = rig.eth_deposit();
+        rig.add(&deposit.hash).unwrap();
+        rig.host.relay_ends();
+        (rig, "deposit_bring", psio::to_pssz(&(deposit.hash,)))
+    };
+    // (The bridge; the relay's plugin; the bridge; the two transactions;
+    // the row.)
+    another_account_at_each_wait(
+        "a deposit brought over",
+        &brought,
+        &["read", "watch", "read", "submit", "submit", "table_apply"],
+        true,
+    );
+}
+
+/// (A move in of a coin with an unspent allowance of another amount: three
+/// transactions. Its review, or, the review made, its send.)
+fn moved_in(send: bool) -> (Rig, &'static str, Vec<u8>) {
+    let mut rig = Rig::start(&[1]);
+    rig.host.open_wallet("", 1).unwrap();
+    let from = format!("0x{}", rig.host.vault.address("ethereum", &path(0)));
+    let tether = rig.node.tether_like.clone();
+    rig.node.give(&["give-eth", &from, "5000000000000000000"]);
+    rig.node
+        .give(&["give-coins", &format!("0x{tether}"), &from, "900000000"]);
+    approve(&mut rig, &tether, 7, 0);
+    let body = psio::to_pssz(&(from.clone(), TETHER_TOKEN, 1_000_000u64));
+    if !send {
+        return (rig, "movein_quote", body);
+    }
+    let quoted = review(&mut rig.host, &from, TETHER_TOKEN, 1_000_000).unwrap();
+    assert_eq!(quoted.txs.len(), 3, "{quoted:?}");
+    (rig, "movein_send", body)
+}
+
+#[test]
+fn another_account_signs_in_while_a_move_in_is_reviewed() {
+    another_account_at_each_wait(
+        "a review",
+        &|| moved_in(false),
+        &["read", "read", "outside"],
+        false,
+    );
+}
+
+#[test]
+fn another_account_signs_in_while_a_move_in_is_sent() {
+    // (The bridge; the vault's three signatures; the three transactions;
+    // the row.)
+    another_account_at_each_wait(
+        "a send",
+        &|| moved_in(true),
+        &[
+            "read",
+            "vault_sign",
+            "outside",
+            "outside",
+            "outside",
+            "table_apply",
+        ],
+        false,
     );
 }
 
@@ -4615,7 +4928,11 @@ fn what_her_node_or_the_bridge_does_not_say_plainly_is_no_review() {
 /// - another wallet is shown when she presses than the one the review was
 ///   made for: there is no review to send, and the vault is not asked;
 /// - twenty deposits are on their way already: said BEFORE the vault is
-///   asked; with one taken off the list, a review and a press send.
+///   asked; with one taken off the list, a review and a press send;
+/// - the press names another amount, coin or address than the review, or
+///   the bridge names another Ethereum network by then: there is no such
+///   review to send, nobody is asked, AND THE REVIEW STAYS for the press
+///   that names what was reviewed.
 ///
 /// The faults this catches: a transaction sent with a signature that is
 /// not hers (the node would refuse it, or worse, take it from another
@@ -4735,6 +5052,48 @@ fn a_press_signs_and_sends_nothing_where_the_vault_or_the_list_is_not_as_reviewe
     let all = moves(&mut shown, &mut rig.host);
     assert_eq!(all["deposits"].as_array().unwrap().len(), 20);
     assert_eq!(all["deposits"][0]["hash"], json!(hash), "{all}");
+
+    // SOMETHING ELSE THAN WAS REVIEWED IS NOT SENT, AND THE REVIEW STAYS:
+    // another amount, another coin, another of her addresses. Nobody is
+    // asked; the press for what was reviewed then sends it. (And a review
+    // is not sent where the bridge names another Ethereum network than
+    // the one it was made on.)
+    rig.forget(&unknown(1)).unwrap();
+    review(&mut rig.host, &from, ETH_TOKEN, 3_000_000).unwrap();
+    rig.asked();
+    let another = format!("0x{}", rig.host.vault.address("ethereum", &path(1)));
+    let not_reviewed = "review it first: what is sent is the review you were shown, once";
+    for (what, from_now, token, units) in [
+        ("another amount", &from, ETH_TOKEN, 3_000_001),
+        ("another coin", &from, TETHER_TOKEN, 3_000_000),
+        ("another address", &another, ETH_TOKEN, 3_000_000),
+    ] {
+        assert_eq!(
+            send(&mut rig.host, from_now, token, units).unwrap_err(),
+            not_reviewed,
+            "{what}"
+        );
+        assert!(rig.asked().is_empty(), "{what}: nobody is asked");
+    }
+    send(&mut rig.host, &from, ETH_TOKEN, 3_000_000).unwrap();
+    assert_eq!(rig.node.head(), before + 2);
+
+    // (The bridge on another network: with no view open the plugin holds
+    // nothing of the bridge's terms, and reads them at each call.)
+    let mut rig = Rig::start(&[1]);
+    rig.host.open_wallet("", 1).unwrap();
+    rig.node.give(&["give-eth", &from, "5000000000000000000"]);
+    let before = rig.node.head();
+    review(&mut rig.host, &from, ETH_TOKEN, 3_000_000).unwrap();
+    rig.asked();
+    rig.model.borrow_mut().chain = 1338;
+    assert_eq!(
+        send(&mut rig.host, &from, ETH_TOKEN, 3_000_000).unwrap_err(),
+        not_reviewed,
+        "another network"
+    );
+    assert!(rig.asked().is_empty(), "another network: nobody is asked");
+    assert_eq!(rig.node.head(), before);
 }
 
 /// A SEND HER NODE DOES NOT TAKE WHOLE SAYS HOW FAR IT CAME, AND WHAT MAY

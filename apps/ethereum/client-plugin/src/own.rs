@@ -41,7 +41,7 @@ use crate::wallet::{self, Endpoint, Failure, List};
 use crate::{live, logic, queries};
 use ethrelay_core::{ExecutionFact, PERIOD};
 use psibase_client_plugin::host::{self, VaultKey, VaultSignItem};
-use psibase_client_plugin::table::Table;
+use psibase_client_plugin::table::{Batch, Table};
 use psibase_client_plugin::{self as pcp, kind, table, Error, Result};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use serde_json::{json, Value};
@@ -849,8 +849,7 @@ impl Asking {
                 let unseen = (shown.kept as usize).saturating_sub(shown.headers.len());
                 let lost = tip.steps.len().saturating_sub(free).saturating_sub(unseen);
                 steps.extend(tip.steps.iter().cloned());
-                let from_held = held(lost).filter(|header| header.number <= tip.block.block_number);
-                match from_held {
+                match held(lost) {
                     Some(header) => ((header.number, header.hash), None, base),
                     None if tip.block.block_number >= found.number => (
                         (tip.block.block_number, tip.block.block_hash.clone()),
@@ -1069,20 +1068,31 @@ async fn put(user: &str, row: KeptMove, makes_way: Option<String>) -> Result<()>
         );
     });
     tell();
+    // (One write: the row that makes way goes with the one that takes its
+    // place, or neither does.)
+    let mut written = Batch::new().put(&row);
     if let Some(gone) = makes_way {
-        Table::<KeptMove>::new().erase(&(chain_id, gone)).await?;
-        wallet::still(user)?;
+        written = written.erase::<KeptMove>(&(chain_id, gone));
     }
-    Table::<KeptMove>::new().put(&row).await?;
+    written.commit().await?;
     wallet::still(user)
 }
 
-/// `deposit_add`: see the interface.
-pub async fn add(hash: String) -> Result<()> {
+/// WHOM A CALL IS FOR, AND ON WHICH NETWORK: the account that is signed
+/// in, the Ethereum network the bridge names, and what is kept on the
+/// device read into memory. Where another account signed in while those
+/// were waited for, the call ends here.
+async fn entered() -> Result<(String, u64)> {
     let user = wallet::signed_in()?;
     let chain_id = wallet::chain().await?;
     wallet::load().await?;
     wallet::still(&user)?;
+    Ok((user, chain_id))
+}
+
+/// `deposit_add`: see the interface.
+pub async fn add(hash: String) -> Result<()> {
+    let (user, chain_id) = entered().await?;
     let hash = tx_hash(&hash)?;
     // (One that is on the list already is read again; one that was said
     // to be nothing to bring over is looked at anew, as the person asks.)
@@ -1126,10 +1136,7 @@ pub async fn add(hash: String) -> Result<()> {
 
 /// `deposit_forget`: see the interface.
 pub async fn forget(hash: String) -> Result<()> {
-    let user = wallet::signed_in()?;
-    let chain_id = wallet::chain().await?;
-    wallet::load().await?;
-    wallet::still(&user)?;
+    let (_, chain_id) = entered().await?;
     let hash = tx_hash(&hash)?;
     let known = state(|s| find(s, chain_id, &hash).map(|m| m.bringing));
     match known {
@@ -1169,10 +1176,7 @@ struct Learned {
 
 /// `deposit_read`: see the interface.
 pub async fn read() -> Result<()> {
-    let user = wallet::signed_in()?;
-    let chain_id = wallet::chain().await?;
-    wallet::load().await?;
-    wallet::still(&user)?;
+    let (user, chain_id) = entered().await?;
     if state(|s| std::mem::replace(&mut s.reading, true)) {
         return Ok(());
     }
@@ -1189,17 +1193,17 @@ pub async fn read() -> Result<()> {
         state(|s| s.said.clear());
         return Ok(());
     }
+    // (`pass` holds the account to the one it began for after each of its
+    // waits, the last one too: what it answers is this account's.)
     let (learned, note) = match pass(&user, chain_id, &open).await? {
         Ok(learned) => learned,
         // (What was read before is still shown.)
         Err(why) => {
-            wallet::still(&user)?;
             state(|s| s.said = why);
             tell();
             return Ok(());
         }
     };
-    wallet::still(&user)?;
     let mut changed: Vec<KeptMove> = Vec::new();
     state(|s| {
         s.said = note;
@@ -1255,9 +1259,12 @@ pub async fn read() -> Result<()> {
         }
     });
     tell();
-    for row in changed {
-        Table::<KeptMove>::new().put(&row).await?;
-        wallet::still(&user)?;
+    // (One write for the rows that changed, and the call's last wait.)
+    if !changed.is_empty() {
+        let written = changed
+            .iter()
+            .fold(Batch::new(), |written, row| written.put(row));
+        written.commit().await?;
     }
     Ok(())
 }
@@ -1283,12 +1290,13 @@ fn ready_words(plan: &Plan) -> String {
 /// there is to say of the read as a whole. The inner `Err`: nothing could
 /// be read, in words.
 async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Learned>, String)>> {
+    let held = crate::coins_now().await?;
+    wallet::still(user)?;
     // (`wallet::chain` has refused already where there is no bridge, and
     // a bridge that is set up stays so: no test reaches this `else`.)
-    let Some((bridge, coins)) = crate::coins_now().await? else {
+    let Some((bridge, coins)) = held else {
         return Ok(Err("The bridge is not set up on this network.".to_string()));
     };
-    wallet::still(user)?;
     let Some(vault) = evm::address_bytes(&bridge.vault) else {
         return Ok(Err("The bridge names no vault.".to_string()));
     };
@@ -1605,10 +1613,7 @@ impl Drop for Bringing {
 
 /// `deposit_bring`: see the interface.
 pub async fn bring(hash: String) -> Result<Vec<String>> {
-    let user = wallet::signed_in()?;
-    let chain_id = wallet::chain().await?;
-    wallet::load().await?;
-    wallet::still(&user)?;
+    let (user, chain_id) = entered().await?;
     let hash = tx_hash(&hash)?;
     // THE PROOF THAT WAS MADE, taken for this press: a second press while
     // this one is under way is refused, and sends nothing.
@@ -1671,12 +1676,13 @@ pub async fn bring(hash: String) -> Result<Vec<String>> {
             "the relay has moved on since this proof was made: nothing was sent. Read again.",
         ));
     }
+    let held = crate::bridge_now().await?;
+    wallet::still(&user)?;
     // (As in `pass`: `wallet::chain` has refused already where there is
     // no bridge, and no test reaches this `else`.)
-    let Some(bridge) = crate::bridge_now().await? else {
+    let Some(bridge) = held else {
         return Err(Error::new("the bridge is not set up on this network"));
     };
-    wallet::still(&user)?;
     let vault = evm::address_bytes(&bridge.vault);
     // Read whole before anything is sent.
     let mut proofs = Vec::with_capacity(plan.steps.len());
@@ -1689,7 +1695,11 @@ pub async fn bring(hash: String) -> Result<Vec<String>> {
     let mut failure = None;
     for (n, group) in plan.groups.iter().enumerate() {
         let together: Vec<logic::Proof> = proofs.by_ref().take(group.len()).collect();
-        match crate::publish_all(together).await {
+        let published = crate::publish_all(together).await;
+        // (ANOTHER ACCOUNT SIGNED IN MEANWHILE: the next transaction would
+        // be published in its name, and at its cost. None is.)
+        wallet::still(&user)?;
+        match published {
             Ok(applied) => ids.push(applied.id),
             Err(error) => {
                 failure = Some((n, error));
@@ -1702,7 +1712,6 @@ pub async fn bring(hash: String) -> Result<Vec<String>> {
     if !ids.is_empty() {
         live::own_command();
     }
-    wallet::still(&user)?;
     if let Some((n, error)) = failure {
         let said = format!(
             "transaction {} of {count}: {}; {}",
@@ -1799,12 +1808,13 @@ struct Wanted {
 
 async fn wanted(user: &str, from: &str, token: u32, units: u64) -> Result<Wanted> {
     let from = logic::address(from)?;
+    let held = crate::coins_now().await?;
+    wallet::still(user)?;
     // (As in `pass`: `wallet::chain` has refused already where there is
     // no bridge, and no test reaches this `else`.)
-    let Some((bridge, coins)) = crate::coins_now().await? else {
+    let Some((bridge, coins)) = held else {
         return Err(Error::new("the bridge is not set up on this network"));
     };
-    wallet::still(user)?;
     let coin = crate::coin_of(coins, token)?;
     if units == 0 {
         return Err(Error::new("an amount is more than nothing"));
@@ -1825,10 +1835,7 @@ async fn wanted(user: &str, from: &str, token: u32, units: u64) -> Result<Wanted
 
 /// `movein_quote`: see the interface.
 pub async fn quote(from: String, token: u32, units: u64) -> Result<api::MoveIn> {
-    let user = wallet::signed_in()?;
-    let chain_id = wallet::chain().await?;
-    wallet::load().await?;
-    wallet::still(&user)?;
+    let (user, chain_id) = entered().await?;
     let wanted = wanted(&user, &from, token, units).await?;
     let Wanted { coin, bridge, .. } = &wanted;
     let of_coin = !coin.contract.is_empty();
@@ -2069,10 +2076,7 @@ pub async fn quote(from: String, token: u32, units: u64) -> Result<api::MoveIn> 
 
 /// `movein_send`: see the interface.
 pub async fn send(from: String, token: u32, units: u64) -> Result<String> {
-    let user = wallet::signed_in()?;
-    let chain_id = wallet::chain().await?;
-    wallet::load().await?;
-    wallet::still(&user)?;
+    let (user, chain_id) = entered().await?;
     let from = logic::address(&from)?;
     // EXACTLY WHAT WAS REVIEWED, AND ONCE: the review is taken here,
     // before anybody is asked, so a second press while this one is under
@@ -2107,19 +2111,20 @@ pub async fn send(from: String, token: u32, units: u64) -> Result<String> {
             digest: digest.to_vec(),
         })
         .collect();
-    let signatures = match host::vault_sign(items).await {
+    let signed = host::vault_sign(items).await;
+    wallet::still(&user)?;
+    let signatures = match signed {
         Ok(signatures) => signatures,
         Err(error) if error.is_unknown_method() => {
             return Err(Error::new("this client has no vault: nothing was signed"))
         }
         Err(error) => {
-            if error.kind() == kind::VAULT_LOCKED && host::user() == user {
+            if error.kind() == kind::VAULT_LOCKED {
                 wallet::set_vault(api::vault::LOCKED);
             }
             return Err(error);
         }
     };
-    wallet::still(&user)?;
     if signatures.len() != quoted.txs.len() {
         return Err(Error::new(
             "the vault's answer is not a signature for each transaction: nothing was sent",
