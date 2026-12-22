@@ -128,7 +128,6 @@ const secrets = [
     ["host", "vault", "keys", "createErasableSeed", ["walk"]],
     ["host", "vault", "keys", "listErasableSeeds", []],
     ["host", "vault", "keys", "requestDestroy", ["walk"]],
-    ["host", "vault", "keys", "deriveSecret", ["walk", "walk", 32]],
 ];
 /**
  * A CLIENT PLUGIN'S HOST CALLS FOR ITS APP'S OWN KEYS: [the plugin's method, its arguments, the host call it makes].
