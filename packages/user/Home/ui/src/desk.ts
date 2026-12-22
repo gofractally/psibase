@@ -12,8 +12,7 @@
 
 /** An account's name, and so a label of a host name: nothing else is made into an address. */
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
-import { type Approved, cleanApproved } from "./hosts-core";
-import { keptLayout } from "./launcher-kept";
+import type { Approved } from "./hosts-core";
 import type { Layout } from "./launcher-layout";
 
 const ACCOUNT = appNamePattern;
@@ -412,15 +411,14 @@ export const partedNote = (who: string, device: string): { said: string; hint: s
           };
 
 /**
- * WHAT THE DOCK KEEPS AS THE ACCOUNT'S SETTINGS (common-lib `settings.ts`: a sealed file of the user's own, with a
- * copy on the device): how things look, the home screen as the person arranged it, and what each app may do.
- * `favourites`: THE STARS OF BEFORE (the apps the person starred, in the order they starred them; absent: they never
- * edited that list). Read for one thing, the order of a home screen that was never arranged (starred.ts `seeded`),
- * and written by nothing.
+ * WHAT THE DOCK KEEPS AS THE ACCOUNT'S SETTINGS, AS THE PAGE GOES BY THEM: how things look, the home screen as the
+ * person arranged it, and what each app may do. They are KEPT as the dock's typed record (settings-record.ts, the
+ * mirror of the Rust record) in a sealed file of the user's own, with a copy on the device; settings-kept.ts makes
+ * this of the record and says how a change here changes it. A member that was never set is absent.
  */
 export interface HomeSettings {
-    appearance: "dark" | "auto" | "light";
-    favourites?: string[];
+    /** How things look, where the person chose: absent, it was never chosen, shows as Auto, and nothing is written for it. */
+    appearance?: "dark" | "auto" | "light";
     /**
      * "MAY REACH ME WHEN CLOSED", app by app, where the account said so: whether another account's page of that app
      * may reach this account through the introducer while the app's own page is not open here (peer.ts). An app
@@ -478,32 +476,13 @@ export const mayUseMedia = (settings: Pick<HomeSettings, "media"> | undefined, a
 export const frameAllow = (settings: Pick<HomeSettings, "media"> | undefined, app: string): string => (mayUseMedia(settings, app) ? "clipboard-write; camera; microphone" : "clipboard-write");
 /** The apps that may reach the account while closed until it says otherwise: NONE (the person's word, app by app, as above). */
 export const REACH_DEFAULT: readonly string[] = [];
-/** The most apps the setting names. */
-export const MAX_REACH = 64;
 /** Whether `app` may reach the account while its page is closed: the account's word, or the default. */
 export const mayReachClosed = (settings: Pick<HomeSettings, "reach"> | undefined, app: string): boolean => settings?.reach?.[app] ?? REACH_DEFAULT.includes(app);
-const cleanReach = (value: unknown): Record<string, boolean> | undefined => {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-    return Object.fromEntries(
-        Object.entries(value as Record<string, unknown>)
-            .filter((entry): entry is [string, boolean] => isApp(entry[0]) && typeof entry[1] === "boolean")
-            .slice(0, MAX_REACH),
-    );
-};
-export const HOME_SETTINGS: HomeSettings = { appearance: "auto" };
-/** The device's copy of them, for one account. */
-export const settingsKeyOf = (account: string) => `home.settings.v1.${account}`;
-
-/** What is taken of settings read from anywhere: each key that is not well made is left to its default. */
-export const cleanSettings = (values: Record<string, unknown>): Partial<HomeSettings> => ({
-    ...(values.appearance === "dark" || values.appearance === "auto" || values.appearance === "light" ? { appearance: values.appearance } : {}),
-    ...(Array.isArray(values.favourites) ? { favourites: [...new Set(values.favourites.filter(isApp))].slice(0, MAX_FAVS) } : {}),
-    ...(cleanReach(values.reach) ? { reach: cleanReach(values.reach) } : {}),
-    ...(cleanReach(values.media) ? { media: cleanReach(values.media) } : {}),
-    ...(cleanReach(values.asks) ? { asks: cleanReach(values.asks) } : {}),
-    ...(cleanApproved(values.hostsRefused, isApp) ? { hostsRefused: cleanApproved(values.hostsRefused, isApp) } : {}),
-    ...(keptLayout(values.launcher, isApp) ? { launcher: keptLayout(values.launcher, isApp) } : {}),
-});
+/**
+ * The device's copy of them, for one account: the record's (settings-kept.ts `copyIn`). NOT the key of the text
+ * form the dock kept before the record (`home.settings.v1.…`), which is never read.
+ */
+export const settingsKeyOf = (account: string) => `home.settings.v2.${account}`;
 
 /**
  * "ACCOUNT & KEYS" IN THE DOCK'S FRAME (2026-12-10): the network's sign-in page at its manage step, at the

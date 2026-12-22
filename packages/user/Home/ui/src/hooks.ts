@@ -43,6 +43,20 @@ export interface Receipt {
     refused?: string;
 }
 
+/**
+ * The account's settings file as one read gave it: the vault's sealed bytes (nothing readable), and THE ID THE FILE
+ * WAS READ AT (the Files app's own for the file as it is: handed back as it came in the write that follows, and
+ * nothing is read out of it).
+ */
+export type SettingsFile = { id: Uint8Array; bytes: Uint8Array };
+/**
+ * What became of a write of the settings file THAT NAMED WHAT IT WAS WRITTEN OVER. `written`: done, and the file's
+ * id now. `changed`: NOT written, and nothing was changed: the file is not what the writer read (`id`: the id it has
+ * now; null: there is none). Both are answers. `refused`: it could not be asked or failed, in the plugin's own
+ * words where it gave some.
+ */
+export type SettingsWritten = { state: "written"; id: Uint8Array } | { state: "changed"; id: Uint8Array | null } | { state: "refused"; refused?: string };
+
 /** Something watched: `onItem` is handed each answer; the function returned stops it (nothing is handed after). */
 export type Watch<T> = (onItem: (now: Live<T>) => void) => () => void;
 
@@ -218,8 +232,8 @@ export interface HomeHooks extends BackgroundHooks, SignedHooks {
     categories(): Promise<string[]>;
 
     // ---- the settings ----
-    /** The account's settings file as its bytes (sealed: nothing readable). Null: there is none. */
-    settingsFile: Watch<Uint8Array | null>;
+    /** The account's settings file, with the id it was read at (the dock's plugin: `settings_file`). Null: there is none. */
+    settingsFile: Watch<SettingsFile | null>;
 
     // ---- who may reach the account, and where an account is reached ----
     isContact(account: string): Watch<boolean>;
@@ -242,5 +256,10 @@ export interface HomeHooks extends BackgroundHooks, SignedHooks {
     adoptKey(key: Pick<ChangedKey, "account" | "app" | "now">): Promise<Receipt>;
     /** The key in use stays in use, and this one is not listed again. Refused with no words: as for `adoptKey`. */
     dismissKey(key: Pick<ChangedKey, "account" | "app" | "now">): Promise<Receipt>;
-    writeSettings(bytes: Uint8Array): Promise<Receipt>;
+    /**
+     * The settings file written ONLY OVER WHAT WAS READ (the dock's plugin: `settings_write_if`). `was`: the id
+     * `settingsFile` answered, or null where it answered that there is no file (the write then makes the file, and
+     * is not done where one is there). One transaction of the account's, from its fuel; nobody is asked.
+     */
+    settingsWriteIf(bytes: Uint8Array, was: Uint8Array | null): Promise<SettingsWritten>;
 }

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isApp } from "./desk";
-import { MAX_HOSTS, allowStep, claimantsOf, cleanApproved, pressedNow, questionStep, domainOf, hasLine, hostOf, isHostDomain, linesOf, mayContact, underRoot, withApproval, withoutApproval, MAX_OWN_HOSTS, ownHosts } from "./hosts-core";
+import { MAX_HOSTS, allowStep, claimantsOf, pressedNow, questionStep, domainOf, hasLine, hostOf, isHostDomain, linesOf, mayContact, underRoot, withApproval, withoutApproval, MAX_OWN_HOSTS, ownHosts } from "./hosts-core";
 
 const here = { protocol: "https:", host: "home.psinet.example" };
 
@@ -99,12 +98,6 @@ describe("a host, for an app in the dock", () => {
         expect(claimantsOf([])).toEqual([]);
         // Not a list of account names (an error, markup, a number): nobody, never a name put on the bar.
         for (const not of [undefined, null, "nordhost", { 0: "nordhost" }, ["nordhost", 7], ["<b>host</b>"], ["Nordhost"], ["a".repeat(25)], [""]]) expect(claimantsOf(not), JSON.stringify(not)).toEqual([]);
-    });
-
-    it("keeps of stored approvals only apps that are apps and domains that are domains", () => {
-        expect(cleanApproved({ ipfs: ["nordhost.example", "NOT.example", 7, "nordhost.example"], "Not An App": ["a.example"], chat: "x", mail: [] }, isApp)).toEqual({ ipfs: ["nordhost.example"] });
-        expect(cleanApproved(["a.example"], isApp)).toBeUndefined();
-        expect(cleanApproved(null, isApp)).toBeUndefined();
     });
 
     it("is put to the person only where a host the account itself lists registered it", () => {

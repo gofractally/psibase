@@ -1,6 +1,8 @@
-// HOW THE DOCK'S PAGE (main.ts) USES THE OPEN APPS, THE PANEL AND THE STARS OF BEFORE. main.ts is the page itself and
-// is not loaded here: it is read, as website.test.ts and own-address.test.ts read it. What open-apps.ts, net-panel.ts
-// and starred.ts do is held by their own tests; here, that the page hands them what is its own and goes through them.
+// HOW THE DOCK'S PAGE (main.ts) USES THE OPEN APPS AND THE PANEL, AND THAT IT NAMES NO STAR. main.ts is the page
+// itself and is not loaded here: it is read, as website.test.ts and own-address.test.ts read it. What open-apps.ts
+// and net-panel.ts do is held by their own tests; here, that the page hands them what is its own and goes through
+// them. (The account's settings are the dock's typed record, which has no member for the stars of before: the page
+// has nothing of them to read or to write. settings-record.ts.)
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -79,16 +81,5 @@ describe("an app that left the account's list", () => {
 describe("the stars of before, in the page", () => {
     it("THE PAGE NEVER NAMES THEM: not the setting, not what a device kept of them, no star, no list of every app", () => {
         expect(main).not.toMatch(/favourite|\bfavs\b|data-star|net-all|net-main|"All apps"/i);
-    });
-    it("EVERY WRITE OF THE SETTINGS A PRESS CAUSES IS WITHOUT THEM", () => {
-        expect(body("putSettings")).toContain("settings.set(withoutStars({ ...riding, ...values }));");
-    });
-    it("the settings are written nowhere else but for the one key those writes name", () => {
-        const writes = [...main.matchAll(/\b(?:settings|mine|made)\??\.set\(([^\n]*)/g)].map((found) => found[1]);
-        expect(writes.length).toBeGreaterThan(1);
-        expect(writes.filter((write) => !write.startsWith("withoutStars(") && !write.startsWith("{ hostsRefused: "))).toEqual([]);
-    });
-    it("the home screen is handed the person's apps through the seeding, with the settings as they are", () => {
-        expect(body("drawLauncher")).toMatch(/apps: seeded\(\[\.\.\.apps, [^\n]*\]\.map\(pictured\), settings\?\.get\(\)\),\s*kept: settings\?\.get\(\)\.launcher,/);
     });
 });

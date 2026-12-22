@@ -495,13 +495,66 @@ describe("THE VAULT SEALS AND OPENS AN APP'S DATA: carried for a page, and asked
 });
 
 describe("THE DOCK'S OWN PLUGIN (its settings file)", () => {
-    it("is asked on a channel that names no view: the dock's page is that app's page by its origin", async () => {
+    const ID = new Uint8Array(36).fill(7);
+    const BYTES = new Uint8Array([0, 0xff, 0x80]);
+    /** The marker a call that was posted chose for its byte values. */
+    const markerOf = (call: Record<string, unknown>) => (call.beside as { marker: string }).marker;
+
+    it("is asked on a channel that names no view: the dock's page is that app's page by its origin; a question that gives no byte value is JSON alone", async () => {
         const { carry, posted } = made();
-        void carry.ask("home", "settings_read").catch(() => undefined);
+        void carry.ask("home", "settings_file").catch(() => undefined);
         expect(posted).toEqual([
             { type: REQUEST, channel: "dock/home", action: "open" },
-            { type: REQUEST, channel: "dock/home", action: "call", id: 1, method: "settings_read", args: "{}" },
+            { type: REQUEST, channel: "dock/home", action: "call", id: 1, method: "settings_file", args: "{}" },
         ]);
+    });
+
+    it("a question whose answer's byte values are wanted as bytes says so with none of its own, and is handed them at their places", async () => {
+        const { carry, posted } = made();
+        const file = carry.ask("home", "settings_file", undefined, true);
+        const call = posted[1];
+        expect(call).toEqual({ type: REQUEST, channel: "dock/home", action: "call", id: 1, method: "settings_file", args: "{}", beside: { marker: expect.stringMatching(/^[0-9A-F]{32}$/), bytes: [] } });
+        // (The plugin's answer names its byte values by a marker of its own.)
+        const theirs = "AB".repeat(16);
+        carry.back(back("dock/home", { kind: "reply", id: 1, ok: true, json: JSON.stringify({ id: `${theirs}00000001`, bytes: `${theirs}00000000` }), beside: { marker: theirs, bytes: [BYTES, ID] } }));
+        expect(await file).toEqual({ id: ID, bytes: BYTES });
+    });
+
+    it("what the person does with byte values: each goes beside the JSON as bytes, its marker at its place, with the word of the press; the answer's come so", async () => {
+        const { carry, posted } = made();
+        const wrote = carry.intent("home", "settings_write_if", { bytes: BYTES, was: ID });
+        const call = posted[1];
+        const marker = markerOf(call);
+        expect(call).toEqual({ type: REQUEST, channel: "dock/home", action: "call", id: 1, method: "settings_write_if", args: JSON.stringify({ bytes: `${marker}00000000`, was: `${marker}00000001` }), beside: { marker, bytes: [BYTES, ID] }, intent: true });
+        carry.back(back("dock/home", { kind: "reply", id: 1, ok: true, json: JSON.stringify({ Written: `${marker}00000000` }), beside: { marker, bytes: [ID] } }));
+        expect(await wrote).toEqual({ Written: ID });
+    });
+
+    it("an answer with no byte values beside it is its JSON, as it came", async () => {
+        const { carry } = made();
+        const file = carry.ask("home", "settings_file", undefined, true);
+        carry.back(back("dock/home", { kind: "reply", id: 1, ok: true, json: '{"id":"0707","bytes":"00FF80"}' }));
+        expect(await file).toEqual({ id: "0707", bytes: "00FF80" });
+    });
+
+    it("what comes beside an answer and is not its byte values, or an answer that names a value that did not come: the call fails in words", async () => {
+        const { carry } = made();
+        const marker = "CD".repeat(16);
+        const not = carry.ask("home", "settings_file", undefined, true);
+        carry.back(back("dock/home", { kind: "reply", id: 1, ok: true, json: "{}", beside: { marker, bytes: ["0707"] } }));
+        await expect(not).rejects.toThrow("what came with the answer is not its byte values");
+        const missing = carry.ask("home", "settings_file", undefined, true);
+        carry.back(back("dock/home", { kind: "reply", id: 2, ok: true, json: JSON.stringify({ id: `${marker}00000001` }), beside: { marker, bytes: [ID] } }));
+        await expect(missing).rejects.toThrow("the answer could not be read");
+    });
+
+    it("more byte values than a call carries: not asked, in words", async () => {
+        const { carry, posted } = made();
+        const said = await carry.intent("home", "settings_write_if", { many: Array.from({ length: 65 }, () => BYTES) }).then(
+            () => "asked",
+            (why: Error) => why.message,
+        );
+        expect([said, posted]).toEqual(["a call holds at most 64 byte values", []]);
     });
 });
 

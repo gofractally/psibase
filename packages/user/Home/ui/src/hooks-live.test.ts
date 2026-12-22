@@ -26,6 +26,8 @@ const door = () => {
     const asked: Asked[] = [];
     /** What was said to be A PRESS OF THE PERSON (`intent`): the same three. */
     const pressed: Asked[] = [];
+    /** The questions whose answer's byte values were asked for AS BYTES (`Door.ask`, `inKind`): each as "<app> <method>". */
+    const inKind: string[] = [];
     const listened: string[] = [];
     const lives: Opened[] = [];
     const heard = new Map<string, ((block: number | undefined, record: unknown) => void)[]>();
@@ -45,8 +47,9 @@ const door = () => {
         missed: [] as ((said: SignedMissed) => void)[],
     };
     const way: Door = {
-        ask: (app, method, args) => {
+        ask: (app, method, args, kind) => {
             asked.push([app, method, args]);
+            if (kind) inKind.push(`${app} ${method}`);
             return new Promise((resolve) => resolve(answer(app, method, args)));
         },
         intent: (app, method, args) => {
@@ -106,6 +109,7 @@ const door = () => {
     return {
         way,
         asked,
+        inKind,
         pressed,
         listened,
         lives,
@@ -135,17 +139,20 @@ const turn = async () => {
 const answered = <T>(data: T) => ({ pending: false, followed: false, data });
 const KEY = { account: "bob22", app: "chat", now: "b071 5c2e 9d10 44fa" };
 const BYTES = new Uint8Array([0, 0xff, 0x80]);
+/** The id of a file as the Files app says it (36 bytes), and another. */
+const ID = new Uint8Array(36).fill(7);
+const OTHER_ID = new Uint8Array(36).fill(9);
 
 /** EVERYTHING WATCHED THAT IS STILL ASKED FOR BY A QUESTION: how it is opened, and the questions the dock's page put for it before (main.ts, peer.ts, roles-hooks.ts at ab1e3d97a6). */
 const WATCHED: [name: string, open: (hooks: HomeHooks) => Watch<unknown>, asks: Asked[]][] = [
     ["changedKeys", (h) => h.changedKeys, [["key-roots", "changed_keys", undefined]]],
     ["rolesOf", (h) => h.rolesOf("alice1"), [["roles", "roles_of", { who: "alice1" }]]],
-    ["settingsFile", (h) => h.settingsFile, [["home", "settings_read", undefined]]],
+    ["settingsFile", (h) => h.settingsFile, [["home", "settings_file", undefined]]],
     // (Contacts' own call for the dock, `contact(account)`: its published schema has no `isContact` and no `user`.)
     ["isContact", (h) => h.isContact("bob22"), [["contacts", "contact", { account: "bob22" }]]],
 ];
 /** What is read once, and what the person does (`PRESSED`: those, by name): the same. */
-const PRESSED = ["addApp", "removeApp", "adoptKey", "dismissKey", "writeSettings"];
+const PRESSED = ["addApp", "removeApp", "adoptKey", "dismissKey", "settingsWriteIf", "settingsWriteIf, where there was no file"];
 const CALLED: [name: string, call: (hooks: HomeHooks) => Promise<unknown>, asks: Asked][] = [
     ["claimants", (h) => h.claimants("files.example"), ["hosts", "claimants", { domain: "files.example" }]],
     ["myHosts", (h) => h.myHosts(), ["hosts", "hosts_of", { account: "" }]],
@@ -154,7 +161,9 @@ const CALLED: [name: string, call: (hooks: HomeHooks) => Promise<unknown>, asks:
     ["removeApp", (h) => h.removeApp("chat"), ["appstore", "remove", { account: "chat" }]],
     ["adoptKey", (h) => h.adoptKey({ ...KEY, was: "3f9a 11c0 7e52 a8d4", answer: true } as typeof KEY), ["key-roots", "adopt_key", KEY]],
     ["dismissKey", (h) => h.dismissKey({ ...KEY, was: "3f9a 11c0 7e52 a8d4", answer: true } as typeof KEY), ["key-roots", "dismiss_key", KEY]],
-    ["writeSettings", (h) => h.writeSettings(BYTES), ["home", "settings_write", { bytes: "00ff80" }]],
+    // (The bytes and the id they are written over are handed AS BYTES: the door puts them beside the call's JSON.)
+    ["settingsWriteIf", (h) => h.settingsWriteIf(BYTES, ID), ["home", "settings_write_if", { bytes: BYTES, was: ID }]],
+    ["settingsWriteIf, where there was no file", (h) => h.settingsWriteIf(BYTES, null), ["home", "settings_write_if", { bytes: BYTES, was: null }]],
 ];
 
 afterEach(() => {
@@ -183,6 +192,11 @@ describe("what the live hooks ask: the questions the dock's page asked before, o
         await call(hooks);
         expect(pressed).toEqual([asks]);
         expect(asked).toEqual([]);
+    });
+    it("the settings file is asked for with its byte values as bytes; no other question says so", () => {
+        const { hooks, inKind } = made();
+        for (const [, open] of WATCHED) watching(open(hooks));
+        expect(inKind).toEqual(["home settings_file"]);
     });
     it("the number in those questions is the one the page had: a store page of 24", () => {
         expect(STORE_PAGE).toBe(24);
@@ -248,11 +262,46 @@ describe("what the live hooks make of a plugin's answer", () => {
         const none = await first((h) => h.rolesOf("alice1"), null);
         expect([none.data, none.error?.reason.startsWith(COULD_NOT_ASK)]).toEqual([undefined, true]);
     });
-    it("the settings file: its bytes, from the text the plugin writes them as (capitals or not); none where it answers none; what is not bytes is a failure", async () => {
-        expect(await first((h) => h.settingsFile, "00FF80c3")).toEqual(answered(new Uint8Array([0, 0xff, 0x80, 0xc3])));
-        expect((await first((h) => h.settingsFile, "")).data).toEqual(new Uint8Array(0));
-        for (const none of [null, undefined, 7]) expect((await first((h) => h.settingsFile, none)).data).toBeNull();
-        for (const not of ["0", "zz", "00 ff"]) expect((await first((h) => h.settingsFile, not)).error?.reason, not).toBe("not bytes");
+    it("the settings file: its id and its bytes, each as bytes; none where the plugin answers none", async () => {
+        expect(await first((h) => h.settingsFile, { id: ID, bytes: BYTES })).toEqual(answered({ id: ID, bytes: BYTES }));
+        expect(await first((h) => h.settingsFile, null)).toEqual(answered(null));
+    });
+    it("the settings file: what is not that (a byte value as text or as a list of numbers, an id that is not 36 bytes, a member missing, nothing) is a failure, never 'no file'", async () => {
+        const hex = "07".repeat(36);
+        const nots = [undefined, 7, "00ff80", {}, { id: ID }, { bytes: BYTES }, { id: hex, bytes: BYTES }, { id: ID, bytes: "00ff80" }, { id: new Uint8Array(35), bytes: BYTES }, { id: new Uint8Array(37), bytes: BYTES }, { id: [...ID], bytes: BYTES }, { id: ID, bytes: [...BYTES] }];
+        for (const not of nots) {
+            const read = await first((h) => h.settingsFile, not);
+            expect([read.data, read.error?.reason], JSON.stringify(not)).toEqual([undefined, "the answer is not the settings file with its id"]);
+        }
+    });
+    it("a write of the settings file: written with the file's id, or changed with the id the file has (none: no file); each id as bytes", async () => {
+        const { hooks, answers } = made();
+        const says = async (said: unknown) => {
+            answers(() => said);
+            return hooks.settingsWriteIf(BYTES, ID);
+        };
+        expect([await says({ Written: OTHER_ID }), await says({ Changed: OTHER_ID }), await says({ Changed: null })]).toEqual([
+            { state: "written", id: OTHER_ID },
+            { state: "changed", id: OTHER_ID },
+            { state: "changed", id: null },
+        ]);
+    });
+    it("a write of the settings file: an answer that is neither is refused in words, and nothing says it was written", async () => {
+        const { hooks, answers } = made();
+        const hex = "09".repeat(36);
+        const nots = [null, undefined, true, {}, { Written: hex }, { Written: null }, { Written: new Uint8Array(35) }, { Changed: hex }, { Changed: new Uint8Array(37) }, { Written: OTHER_ID, Changed: null }, { Changed: null, also: 1 }, { written: OTHER_ID }];
+        for (const not of nots) {
+            answers(() => not);
+            expect(await hooks.settingsWriteIf(BYTES, ID), JSON.stringify(not)).toEqual({ state: "refused", refused: "the answer is not that of a write of the settings file" });
+        }
+    });
+    it("a write of the settings file that the plugin refuses, or that cannot be asked: refused in its words", async () => {
+        const { hooks, answers } = made();
+        answers(() => {
+            throw new Error("Files: you have not allowed Home to keep files");
+        });
+        expect(await hooks.settingsWriteIf(BYTES, null)).toEqual({ state: "refused", refused: "Files: you have not allowed Home to keep files" });
+        expect(await hooksLive().settingsWriteIf(BYTES, null)).toEqual({ state: "refused", refused: "no supervisor yet" });
     });
     it("A CONTACT: yes only where the plugin answers a contact that is that very account; none, another account's, or anything else is no", async () => {
         expect(await first((h) => h.isContact("bob22"), { account: "bob22", nickname: "Bob", note: "", addedAt: 7, displayName: "", bio: "", picture: "", pictureBlock: 0 })).toEqual(answered(true));
@@ -456,7 +505,8 @@ describe("another account (the dock closed its channels): every watch that is op
 });
 
 describe("what the person does comes back as a receipt, never as a failure thrown", () => {
-    const pressed: [string, (hooks: HomeHooks) => Promise<unknown>][] = CALLED.filter(([name]) => PRESSED.includes(name)).map(([name, call]) => [name, call]);
+    // (A write of the settings file answers more than that it was done: "what the live hooks make of a plugin's answer".)
+    const pressed: [string, (hooks: HomeHooks) => Promise<unknown>][] = CALLED.filter(([name]) => PRESSED.includes(name) && !name.startsWith("settingsWriteIf")).map(([name, call]) => [name, call]);
     it.each(pressed)("%s: applied where the plugin did it; refused, in the plugin's words, where it did not", async (_name, press) => {
         const { hooks, answers } = made();
         answers(() => true);
@@ -472,9 +522,9 @@ describe("what the person does comes back as a receipt, never as a failure throw
             answers(() => said);
             expect([await hooks.adoptKey(KEY), await hooks.dismissKey(KEY)], String(said)).toEqual([{ state: "refused" }, { state: "refused" }]);
         }
-        // (Adding an app, removing one and writing the settings answer nothing to read: done is done.)
+        // (Adding an app and removing one answer nothing to read: done is done.)
         answers(() => null);
-        expect([await hooks.addApp("chat"), await hooks.removeApp("chat"), await hooks.writeSettings(BYTES)]).toEqual([{ state: "applied" }, { state: "applied" }, { state: "applied" }]);
+        expect([await hooks.addApp("chat"), await hooks.removeApp("chat")]).toEqual([{ state: "applied" }, { state: "applied" }]);
     });
 });
 

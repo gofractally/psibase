@@ -1,6 +1,6 @@
 // Plants faults, one at a time, in what makes the network's panel list the open apps, and says which tests each turns
 // red: which apps are open and what a close takes away (open-apps.ts), the panel as drawn (net-panel.ts), what is left
-// of the stars of before (starred.ts), and how the dock's page uses the three (main.ts, read by
+// of the stars of before (starred.ts), and how the dock's page uses the open apps and the panel (main.ts, read by
 // open-apps-wiring.test.ts).
 //
 //   node src/open-apps.faults.mjs [open-apps|net-panel|starred|wiring]      (from packages/user/Home/ui; Node 22, offline)
@@ -154,12 +154,8 @@ const WIRING_FAULTS = [
     ["the panel's Home has a way of its own (not the one a close uses)", "            return goHome();", "            return showDesktop(true);"],
     ["an app behind closed: nothing is drawn again", "    draw: () => draw(),\n});", "    draw: () => undefined,\n});"],
     ["an app that left the list is taken away by a copy that forgets less", "    for (const app of gone) opens.drop(app);\n", "    for (const app of gone) {\n        frames.get(app)?.remove();\n        frames.delete(app);\n    }\n"],
-    ["a write of the settings still carries the stars", "settings.set(withoutStars({ ...riding, ...values }));", "settings.set({ ...riding, ...values });"],
-    ["the stars a device kept are still moved into the settings", "    readAsksGone(as);\n    const now = mine.get();", "    if (desk.favs !== undefined) mine.set({ favourites: desk.favs });\n    readAsksGone(as);\n    const now = mine.get();"],
-    ["a star is still written, by a write of its own", "    readAsksGone(as);\n    const now = mine.get();", "    mine.set({ appearance: mine.get().appearance });\n    readAsksGone(as);\n    const now = mine.get();"],
+    ["the stars a device kept are moved into the settings again", "    readAsksGone(as);\n    keepPreferences(who,", "    if (desk.favs !== undefined) mine.set({ favourites: desk.favs } as never);\n    readAsksGone(as);\n    keepPreferences(who,"],
     ["the list of every app is still in the page", `        case "close-panel":\n            return closePanel();`, `        case "close-panel":\n            return closePanel();\n        case "net-all":\n            return openPanel("net");`],
-    ["the home screen is not seeded", "apps: seeded([...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured), settings?.get()),", "apps: [...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured),"],
-    ["the seeding is not told whether the home screen was arranged", ".map(pictured), settings?.get()),", ".map(pictured), { favourites: settings?.get().favourites }),"],
 ];
 
 /** The parts: the file the faults go into, and its tests. */

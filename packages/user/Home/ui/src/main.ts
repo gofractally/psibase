@@ -45,7 +45,7 @@
 // list says of it. And THE WELCOME of a new account ("the welcome", below)
 // is an itinerary of the dock's: three apps' own welcome pages, one after
 // the other, and then that landing page.
-import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
+import { type Appearance, DOCK_APP, account, keepPreferences, preferences } from "@psibase/common-lib/account";
 
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
 import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askRuling, askedFrom, askedOnce, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, asksStandingFirst, unframedGets, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
@@ -72,6 +72,8 @@ import { hostLink, placeShows } from "./host-link";
 import { type PressHold, pressHold } from "./press-hold";
 import { settingsView } from "./settings";
 import { type SectionId, settingsAddress, settingsAt, settingsStoreFor, shownFor } from "./settings-core";
+import { type HomeKept, cannotChange, copyIn, notChanged, openHomeSettings } from "./settings-kept";
+import { LOOK_DO, SAID_OK, appearanceRow, lookOf, offAttrs, offLine, saidLine } from "./settings-rows";
 import { sheetTurns } from "./sheet-turns";
 import { mountNotices, mountSigned } from "./signed";
 import { signedSwitchesWhileShown } from "./signed-core";
@@ -80,12 +82,12 @@ import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-sett
 import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment, withoutFragment } from "./kept-fragment";
 import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStill, openedWords } from "./opened";
-import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
+import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, MEDIA_DEFAULT, mayUseMedia, frameAllow, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import { websiteRow } from "./website";
 import { NET_CLOSE, netPanel as netPanelOf } from "./net-panel";
 import { openApps } from "./open-apps";
-import { seeded, withoutStars } from "./starred";
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
+import type { SettingsRefused } from "../../../CommonApi/common/packages/common-lib/src/settings-record";
 import "./dock.css";
 import { sheetHeight } from "./ask-sheet";
 import "./roles.css";
@@ -1060,7 +1062,9 @@ const settingsRows = (section: SectionId | "role"): (Node | string)[] => {
     if (section === "role") return roleSettings(who);
     if (section === "general")
         return [
-            appearanceRow(),
+            appearanceRow(el, settings?.get(), settingsOff()),
+            // (Why nothing of them can be changed, where that is so: beside the choice that is off.)
+            ...offLine(el, settingsOff()),
             el("div", { class: "rule" }),
             // (Installing the network on this device, where it is not, shown as it is done here; "Reload" in the installed app: pwa.ts.)
             ...pwa.rows("settings"),
@@ -1068,7 +1072,10 @@ const settingsRows = (section: SectionId | "role"): (Node | string)[] => {
             el("a", { class: "item", id: "me-ways", href: "/ways.html" }, el("div", {}, `Ways to use ${networkLabel()}`, el("small", {}, "Web, installed, or the desktop app: what each gives"))),
             el("div", { class: "rule" }),
             el("button", { class: "item", type: "button", "data-do": "forget-places" }, el("div", {}, forgot ? "Forgotten" : "Forget where each app was", el("small", {}, "Each app then opens at its first page"))),
-            synced ? el("p", { class: "said", id: "me-kept" }, "Kept in your files, sealed with your passkey: the same wherever you sign in.") : el("p", { class: "said", id: "me-kept" }, "Kept on this device, for ", acct(who), " only."),
+            // (Where they are kept. Not said of what is no record of this build's: nothing of it is shown, and the line above says so.)
+            ...(settings?.state.kind === "refused"
+                ? []
+                : [synced ? el("p", { class: "said", id: "me-kept" }, "Kept in your files, sealed with your passkey: the same wherever you sign in.") : el("p", { class: "said", id: "me-kept" }, "Kept on this device, for ", acct(who), " only.")]),
         ];
     if (section === "apps") {
         // (The hosts each app may contact are the supervisor's list: read for the apps the dock has now.)
@@ -1079,11 +1086,15 @@ const settingsRows = (section: SectionId | "role"): (Node | string)[] => {
         // stands under its switch above where it has both, and in rows of its own where it has only this one.)
         const lines = signedSwitches.now();
         const named = (app: string) => ({ name: backgroundApp(app).name, mark: mark(app, appOf(app)?.name ?? app) });
+        // (The rows that are the account's own settings, and of the hosts it refused. The supervisor's lists between
+        // and after them are not the account's settings, and are turned as ever.)
+        const [own, refusedHosts] = [[...reachRows(), ...mediaRows(), ...askRows()], refusedRows()];
         const rows = [
-            ...reachRows(),
-            ...mediaRows(),
-            ...askRows(),
+            // (Why none of the account's own can be changed, where that is so: at their head, and each of them is off.)
+            ...(own.length || refusedHosts.length ? offLine(el, settingsOff()) : []),
+            ...own,
             ...hostRows(),
+            ...refusedHosts,
             ...(switches ? backgroundRows(el, switches.rows(), switches.said(), named, lines ? signedBeside(el, lines.lines(), lines.said(), named) : undefined) : []),
             ...(lines ? signedRows(el, lines.lines(), lines.said(), named, new Set(switches?.rows().map((row) => row.app))) : []),
         ];
@@ -1665,9 +1676,7 @@ const drawLauncher = () => {
     };
     const store = appOf(STORE_APP);
     launcher.draw(settingsStoreFor(as, rolePath), {
-        // (NEVER ARRANGED, by somebody who had starred apps before: those first, in their starred order. Worked out
-        // here each time, and nothing is written for it; once arranged, the layout kept rules. starred.ts.)
-        apps: seeded([...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured), settings?.get()),
+        apps: [...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured),
         kept: settings?.get().launcher,
         store: STORE_APP,
         offer: !!carry && dockRead && dockCant === undefined && !link.dark(STORE_APP),
@@ -2516,19 +2525,24 @@ const closeApp = (app: string, byKey: boolean) => {
 // ---------------------------------------------------------------------
 // THE ACCOUNT'S SETTINGS, and how things look (README, decision 24).
 //
-// What the account chose here is kept as an app's settings are (common-lib `settings.ts`: one document, a copy on the
-// device for the first picture, a sealed file of the user's own as the truth once the platform can write one; until
-// then the device's copy is all there is, and the Settings panel says so). THE APPEARANCE is also the first of THE
-// USER'S PREFERENCES, which every page of the network honours: the dock says it to every page (`keepPreferences`: a
-// cookie of the network's domain, read by each page before it draws; and to each page under the bar, a word).
+// What the account chose here is kept as the dock's SETTINGS RECORD (settings-kept.ts; common-lib `settings-open.ts`):
+// a typed packed record in a sealed file of the user's own, written only over what was read, with a copy on the
+// device for the first picture. In a role, and until the file can be read, the device's copy is all there is, and
+// Settings says so. THE APPEARANCE is also the first of THE USER'S PREFERENCES, which every page of the network
+// honours: the dock says it to every page (`keepPreferences`: a cookie of the network's domain, read by each page
+// before it draws; and to each page under the bar, a word). A look that was never chosen is said as Auto.
 
-let settings: Settings<HomeSettings> | undefined;
+let settings: HomeKept | undefined;
 /** The settings file's name in the dock's folder of the account's files (Home client-plugin `SETTINGS_FILE`; Supervisor host/user-preferences.ts). */
 const SETTINGS_NAME = "preferences";
 /** Whether the settings on this page are the account's file's (read, and nothing here unwritten). Until then: the device's copy. */
 let synced = false;
+/** Whether the file was read for the settings that are open now (the last read of it got through). */
+let settingsRead = false;
 let syncing = false;
 let syncedAt = 0;
+/** WHY NOTHING OF THE ACCOUNT'S SETTINGS CAN BE CHANGED NOW (settings-kept.ts `cannotChange`), or undefined: every control that would write them is off, with this beside it. */
+const settingsOff = (): string | undefined => (settings ? cannotChange(settings.state) : undefined);
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (text: string) => {
     // (A plugin's answer writes bytes as hex in capitals; the vault's in small letters.)
@@ -2559,13 +2573,48 @@ const syncSettings = () => {
         .then((done) => {
             syncing = false;
             if (settings !== mine) return;
-            const now = done && !mine.unwritten;
-            if (now !== synced) {
-                synced = now;
-                drawPanels();
-            }
+            settingsRead = done;
+            settingsTold(mine);
         });
 };
+/**
+ * WHERE THE SETTINGS ARE KEPT, AND WHAT BECAME OF A CHANGE, MAY BE ANOTHER NOW (the file was read; a write got through,
+ * or was not taken; what the file holds is a later build's or no record): Settings is drawn again where what it says
+ * changed, and a change that was let go is said (`drawSettingsSaid`).
+ */
+const settingsTold = (mine: HomeKept) => {
+    if (settings !== mine) return;
+    const [now, off] = [settingsRead && !mine.unwritten, cannotChange(mine.state)];
+    if (mine.notice && mine.notice !== settingsNoticed) {
+        settingsNoticed = mine.notice;
+        settingsSaid = notChanged(mine.notice);
+    }
+    drawSettingsSaid();
+    if (now === synced && off === settingsOffDrawn) return;
+    [synced, settingsOffDrawn] = [now, off];
+    drawPanels();
+};
+/** (What Settings last drew as the reason nothing can be changed.) */
+let settingsOffDrawn: string | undefined;
+
+/**
+ * A CHANGE OF THE SETTINGS THAT WAS NOT KEPT (settings-kept.ts `notChanged`, `cannotChange`): said once in the dock's
+ * own corner, wherever the person is, until they press OK or change something that is kept. Nothing of an app's page
+ * is covered.
+ */
+let settingsSaid: string | undefined;
+/** (The last word of the settings themselves about a change that was let go: said once.) */
+let settingsNoticed: HomeKept["notice"];
+const fillSettingsSaid = () => {
+    const line = $("settings-said");
+    const on = !!who && settingsSaid !== undefined;
+    line.hidden = !on;
+    if (!on) return void line.replaceChildren();
+    line.replaceChildren(...saidLine(el, settingsSaid!));
+};
+/** (Not drawn again under a press that is on its way in it: once the press is over, press-hold.ts.) */
+const pressSettingsSaid = pressHold($("settings-said"), window, fillSettingsSaid);
+const drawSettingsSaid = () => pressSettingsSaid.draw();
 /** (Not more often than this when the person only comes back to the page.) */
 const SYNC_EVERY_MS = 30_000;
 const syncOnReturn = () => {
@@ -2592,82 +2641,49 @@ const takeSettings = () => {
     // the file (the person's `roles/<role>/apps/home/...`, sealed for that role) is the Files app's and the vault's
     // to give, and neither does yet; so no file is read or written and nothing is sealed.
     const inRole = rolePath.length > 0;
-    const key = settingsStoreFor(who, rolePath);
-    /** A change could not be put in the account's file now: the panel says the settings are on this device (till a later try succeeds). */
-    const notWritten = () => {
-        if (settings !== mine || !synced) return;
-        synced = false;
-        drawPanels();
-    };
-    /** A write of the file got through, and the store has not kept the device's copy since. */
-    let wroteFile = false;
-    let made: Settings<HomeSettings> | undefined = undefined;
-    const mine = (settings = openSettings<HomeSettings>({
-        account: who,
-        app: DOCK_APP,
-        name: "preferences",
-        defaults: HOME_SETTINGS,
-        clean: cleanSettings,
-        cache: {
-            read: () => localStorage.getItem(key),
-            write: (text) => {
-                localStorage.setItem(key, text);
-                // (THE DEVICE'S COPY IS KEPT AFTER A WRITE OF THE FILE GOT THROUGH, with what is still unwritten then said
-                // in it: that is when the panel's word of where the settings are kept is right again. Not a moment
-                // after the write was asked for: the store marks it written later than that, by more in one engine
-                // than in another.)
-                if (!wroteFile || !made || settings !== made) return;
-                wroteFile = false;
-                if (synced === !made.unwritten) return;
-                synced = !made.unwritten;
-                drawPanels();
-            },
-        },
+    const mine = (settings = openHomeSettings({
+        // THE DEVICE'S COPY: the record's (settings-kept.ts `copyIn`), under this account's own key in this browser.
+        copy: copyIn(localStorage, settingsStoreFor(who, rolePath)),
         // THE VAULT'S TWO CALLS, through the one supervisor on the dock's own channel (carry.ts `seal`): the app is the
-        // supervisor's word (the dock's origin), the account is this one, and no key comes here.
-        seal: inRole ? undefined : {
-            seal: async (plain) => {
-                try {
-                    return fromHex(await carrying().seal("seal", SETTINGS_NAME, toHex(plain), as));
-                } catch (e) {
-                    // NOT SEALED (the vault is locked, or has no settings key until the passkey next opens it): as below.
-                    notWritten();
-                    throw e;
-                }
-            },
-            open: async (sealed) => fromHex(await carrying().seal("unseal", SETTINGS_NAME, toHex(sealed), as)),
-        },
+        // supervisor's word (the dock's origin), the account is this one, and no key comes here. NOT SEALED (the vault
+        // is locked, or has no settings key until the passkey next opens it): the change stays on the device, Settings
+        // says where the settings are kept, and the next read of the file tries again.
+        seal: inRole
+            ? undefined
+            : {
+                  seal: async (plain) => fromHex(await carrying().seal("seal", SETTINGS_NAME, toHex(plain), as)),
+                  open: async (sealed) => fromHex(await carrying().seal("unseal", SETTINGS_NAME, toHex(sealed), as)),
+              },
         // THE FILE, `@<account>/apps/home/preferences` of the account's own files: the dock's client plugin asks the
-        // Files app's for it (Home client-plugin; the dock's hooks). A write is one transaction from the account's fuel;
-        // nobody is asked.
-        store: inRole ? undefined : {
-            read: async () => {
-                carrying();
-                return asked(hooks.settingsFile);
-            },
-            write: async (bytes) => {
-                try {
-                    carrying();
-                    const wrote = await hooks.writeSettings(bytes);
-                    if (wrote.state !== "applied") throw new Error(wrote.refused ?? "not written");
-                } catch (e) {
-                    // NOT WRITTEN (the folder was ended in Files, no fuel, the node is away): the device's copy holds
-                    // the change, the panel says where the settings are kept now, and nobody is asked anything.
-                    notWritten();
-                    throw e;
-                }
-                // (Written: the store keeps the device's copy next, `cache.write` above.)
-                wroteFile = true;
-            },
-        },
+        // Files app's for it WITH THE ID IT IS READ AT, and writes it ONLY OVER WHAT WAS READ (Home client-plugin
+        // `settings_file`, `settings_write_if`; the dock's hooks). A write is one transaction from the account's fuel;
+        // nobody is asked. NOT WRITTEN (the folder was ended in Files, no fuel, the node is away): as not sealed, above.
+        store: inRole
+            ? undefined
+            : {
+                  read: async () => {
+                      carrying();
+                      return asked(hooks.settingsFile);
+                  },
+                  writeIf: async (bytes, was) => {
+                      carrying();
+                      const wrote = await hooks.settingsWriteIf(bytes, was);
+                      if (wrote.state === "refused") throw new Error(wrote.refused ?? "not written");
+                      return wrote.state === "written" ? { written: wrote.id } : { changed: wrote.id };
+                  },
+              },
     }));
-    made = mine;
     synced = false;
+    settingsRead = false;
+    settingsOffDrawn = cannotChange(mine.state);
     syncedAt = 0;
+    [settingsSaid, settingsNoticed] = [undefined, undefined];
+    drawSettingsSaid();
+    mine.watch(() => settingsTold(mine));
     // (The file said otherwise than this device had: taken as a choice made here is.)
     mine.subscribe((now) => {
         if (settings !== mine || who !== as) return;
-        keepPreferences(as, { appearance: now.appearance });
+        keepPreferences(as, { appearance: lookOf(now) });
         tellPreferences();
         // (Which apps may reach the account while closed may have come from its file.)
         peer.sync();
@@ -2675,31 +2691,16 @@ const takeSettings = () => {
         drawDesktop();
     });
     readAsksGone(as);
-    const now = mine.get();
-    keepPreferences(who, { appearance: now.appearance });
+    keepPreferences(who, { appearance: lookOf(mine.get()) });
 };
 
-/** The person chose how things look. */
+/** The person chose how things look. (What every page is told follows from the settings themselves: `takeSettings`, its listener.) */
 const choose = (appearance: Appearance) => {
     if (!who || !settings) return;
     putSettings({ appearance });
-    keepPreferences(who, { appearance });
-    tellPreferences();
     drawPanels();
     // (The choice that holds keeps the keyboard: the panel was drawn anew.)
-    document.querySelector<HTMLElement>(`#settings [data-do="look-${appearance}"]`)?.focus();
-};
-
-const APPEARANCES: readonly (readonly [Appearance, string])[] = [["dark", "Dark"], ["auto", "Auto"], ["light", "Light"]];
-const appearanceRow = () => {
-    const now = settings?.get().appearance ?? "auto";
-    return el(
-        "div",
-        { class: "choice", id: "me-appearance" },
-        el("span", { id: "me-appearance-name" }, "Appearance"),
-        el("div", { class: "seg", role: "radiogroup", "aria-labelledby": "me-appearance-name" }, ...APPEARANCES.map(([value, name]) => el("button", { type: "button", role: "radio", "aria-checked": String(value === now), "data-do": `look-${value}` }, name))),
-        el("small", {}, now === "auto" ? "As this device is set, in every app" : `${now === "dark" ? "Dark" : "Light"}, in every app`),
-    );
+    document.querySelector<HTMLElement>(`#settings [data-do="${LOOK_DO}${lookOf(settings.get())}"]`)?.focus();
 };
 
 // ---------------------------------------------------------------------
@@ -3138,27 +3139,23 @@ const roleMenu = (person: string): (Node | string)[] => {
 const roleSettings = (person: string): (Node | string)[] => {
     const name = roles.nameOf(inUse(person, rolePath));
     return [
-        appearanceRow(),
+        appearanceRow(el, settings?.get(), settingsOff()),
+        ...offLine(el, settingsOff()),
         el("div", { class: "rule" }),
-        el("button", { class: "item", type: "button", id: "role-copy", "data-do": "role-copy" }, el("div", {}, roleCopied ? "Copied" : `Copy settings from @${person}`, el("small", {}, "Copied once; later changes on either side do not follow"))),
+        el("button", { class: "item", type: "button", id: "role-copy", "data-do": "role-copy", ...offAttrs(settingsOff()) }, el("div", {}, roleCopied ? "Copied" : `Copy settings from @${person}`, el("small", {}, "Copied once; later changes on either side do not follow"))),
         el("p", { class: "said", id: "me-kept" }, `Kept on this device, for you in ${name} only. Other members of ${name} cannot see or change them.`),
     ];
 };
 let roleCopied = false;
-/** "Copy settings from @person": what the person has set as themselves on this device, into the role's, ONCE. */
+/**
+ * "Copy settings from @person": what the person has set as themselves on this device, into the role's, ONCE. The
+ * person's own record as this device has it (its copy: settings-kept.ts `copyFrom`), every member of it. Nothing
+ * kept as the person on this device, or what is kept is not this build's record to write: nothing is copied.
+ */
 const copyToRole = () => {
     if (!who || !rolePath.length || !settings) return;
-    let own: Partial<HomeSettings> = {};
-    try {
-        const kept = JSON.parse(localStorage.getItem(settingsKeyOf(who)) ?? "null") as { values?: Record<string, unknown> } | null;
-        own = cleanSettings(kept?.values ?? {});
-    } catch {
-        // Nothing kept as the person on this device: nothing to copy.
-    }
-    putSettings({ ...HOME_SETTINGS, ...own });
-    const appearance = settings.get().appearance;
-    keepPreferences(who, { appearance });
-    tellPreferences();
+    const copied = settings.copyFrom(copyIn(localStorage, settingsKeyOf(who)));
+    if (copied && !copied.ok) return void notKept(copied.refused);
     roleCopied = true;
     drawPanels();
 };
@@ -3243,7 +3240,7 @@ const reachRows = (): Node[] => {
         el("div", { class: "head" }, el("span", {}, "May reach you when closed")),
         ...named.map((app) => {
             const on = mayReachClosed(now, app);
-            return el("button", { class: "item switch-row", type: "button", role: "switch", "aria-checked": String(on), "data-do": "reach", "data-app": app }, mark(app, appOf(app)?.name ?? app), el("div", {}, appOf(app)?.name ?? app, el("small", {}, on ? "People can reach you here while it is closed" : "Only while you have it open")), el("span", { class: `switch${on ? " on" : ""}`, "aria-hidden": "true" }));
+            return el("button", { class: "item switch-row", type: "button", role: "switch", "aria-checked": String(on), "data-do": "reach", "data-app": app, ...offAttrs(settingsOff()) }, mark(app, appOf(app)?.name ?? app), el("div", {}, appOf(app)?.name ?? app, el("small", {}, on ? "People can reach you here while it is closed" : "Only while you have it open")), el("span", { class: `switch${on ? " on" : ""}`, "aria-hidden": "true" }));
         }),
     ];
 };
@@ -3261,7 +3258,7 @@ const mediaRows = (): Node[] => {
         el("div", { class: "head" }, el("span", {}, "May use the camera and microphone")),
         ...named.map((app) => {
             const on = mayUseMedia(now, app);
-            return el("button", { class: "item switch-row", type: "button", role: "switch", "aria-checked": String(on), "data-do": "media", "data-app": app }, mark(app, appOf(app)?.name ?? app), el("div", {}, appOf(app)?.name ?? app, el("small", {}, on ? "For calls. Your browser still asks you first" : "Not allowed. Holds from the next time it is opened")), el("span", { class: `switch${on ? " on" : ""}`, "aria-hidden": "true" }));
+            return el("button", { class: "item switch-row", type: "button", role: "switch", "aria-checked": String(on), "data-do": "media", "data-app": app, ...offAttrs(settingsOff()) }, mark(app, appOf(app)?.name ?? app), el("div", {}, appOf(app)?.name ?? app, el("small", {}, on ? "For calls. Your browser still asks you first" : "Not allowed. Holds from the next time it is opened")), el("span", { class: `switch${on ? " on" : ""}`, "aria-hidden": "true" }));
         }),
     ];
 };
@@ -3279,7 +3276,7 @@ const askRows = (): Node[] => {
         el("div", { class: "head" }, el("span", {}, "Blocked from asking for approvals")),
         ...named.map((app) => {
             const words = blockWords({ app, name: appOf(app)?.name ?? "" });
-            return el("button", { class: "item ask-row", type: "button", "data-do": "asks-allow", "data-app": app, "aria-label": `${namedApp(app, appOf(app)?.name ?? "")}: ${words.row}. ${words.allow}` }, mark(app, appOf(app)?.name ?? app), el("div", {}, namedApp(app, appOf(app)?.name ?? ""), el("small", {}, words.row)), el("span", { class: "grow" }), el("span", { class: "act" }, words.allow));
+            return el("button", { class: "item ask-row", type: "button", "data-do": "asks-allow", "data-app": app, "aria-label": `${namedApp(app, appOf(app)?.name ?? "")}: ${words.row}. ${words.allow}`, ...offAttrs(settingsOff()) }, mark(app, appOf(app)?.name ?? app), el("div", {}, namedApp(app, appOf(app)?.name ?? ""), el("small", {}, words.row)), el("span", { class: "grow" }), el("span", { class: "act" }, words.allow));
         }),
     ];
 };
@@ -3308,20 +3305,10 @@ const readLines = () => {
 };
 
 /**
- * "MAY CONTACT THESE HOSTS": each line of the supervisor's list for the account's apps, with the way to take it back;
- * and each (app, domain) the person refused ("asked and not allowed"), with the way to be asked again. Nothing while
- * there is none.
+ * "MAY CONTACT THESE HOSTS": each line of the supervisor's list for the account's apps, with the way to take it back.
+ * Nothing while there is none.
  */
 const hostRows = (): Node[] => {
-    const sorted = (of: Record<string, string[]> | undefined) => Object.entries(of ?? {}).sort(([a], [b]) => a.localeCompare(b));
-    const refused = sorted(settings?.get().hostsRefused);
-    const rows = (of: [string, string[]][], todo: string, label: (name: string, domain: string) => string, small: (name: string) => string, press: string) =>
-        of.flatMap(([app, domains]) =>
-            domains.map((domain) => {
-                const name = appOf(app)?.name ?? app;
-                return el("button", { class: "item switch-row", type: "button", "data-do": todo, "data-app": app, "data-domain": domain, "aria-label": label(name, domain) }, mark(app, name), el("div", {}, domain, el("small", {}, small(name))), el("span", { class: "dim" }, press));
-            }),
-        );
     const lines = hostLinesFor === who ? hostLines : [];
     return [
         ...(lines.length
@@ -3343,13 +3330,31 @@ const hostRows = (): Node[] => {
                   }),
               ]
             : []),
-        ...(refused.length
-            ? [
-                  el("div", { class: "rule" }),
-                  el("div", { class: "head" }, el("span", {}, "Asked and not allowed")),
-                  ...rows(refused, "host-forget", (name, domain) => `Let ${name} ask about ${domain} again`, (name) => `You said no. ${name} is not heard on it until you remove this`, "Remove"),
-              ]
-            : []),
+    ];
+};
+
+/**
+ * "ASKED AND NOT ALLOWED": each (app, domain) the person refused, one of the account's settings, with the way to be
+ * asked again. Nothing while there is none.
+ */
+const refusedRows = (): Node[] => {
+    const refused = Object.entries(settings?.get().hostsRefused ?? {}).sort(([a], [b]) => a.localeCompare(b));
+    if (!refused.length) return [];
+    return [
+        el("div", { class: "rule" }),
+        el("div", { class: "head" }, el("span", {}, "Asked and not allowed")),
+        ...refused.flatMap(([app, domains]) =>
+            domains.map((domain) => {
+                const name = appOf(app)?.name ?? app;
+                return el(
+                    "button",
+                    { class: "item switch-row", type: "button", "data-do": "host-forget", "data-app": app, "data-domain": domain, "aria-label": `Let ${name} ask about ${domain} again`, ...offAttrs(settingsOff()) },
+                    mark(app, name),
+                    el("div", {}, domain, el("small", {}, `You said no. ${name} is not heard on it until you remove this`)),
+                    el("span", { class: "dim" }, "Remove"),
+                );
+            }),
+        ),
     ];
 };
 
@@ -3582,7 +3587,7 @@ document.addEventListener("click", (event) => {
         case "look-dark":
         case "look-auto":
         case "look-light":
-            return choose(t.dataset.do.slice(5) as Appearance);
+            return choose(t.dataset.do.slice(LOOK_DO.length) as Appearance);
         case "forget-places":
             // (What the dock keeps of where each app was, for this account on this device. The apps that are open stay.)
             for (const app of Object.keys(desk.routes)) if (app !== active) delete desk.routes[app];
@@ -3620,12 +3625,15 @@ document.addEventListener("click", (event) => {
             // THE PERSON TAKES A REFUSAL BACK: the app may ask about that domain again, and is answered as before.
             const { app, domain } = t.dataset;
             if (!who || !settings || !app || !isApp(app) || !isHostDomain(domain)) return;
-            settings.set({ hostsRefused: withoutApproval(settings.get().hostsRefused, app, domain) });
+            putSettings({ hostsRefused: withoutApproval(settings.get().hostsRefused, app, domain) });
             return drawPanels();
         }
         case "unpublished-ok":
             unpublished = undefined;
             return drawUnpublished();
+        case SAID_OK:
+            settingsSaid = undefined;
+            return drawSettingsSaid();
         case "carried-no":
             // (The place is let go; the person stays where they are, in the store.)
             carried = undefined;
@@ -4697,16 +4705,27 @@ const dropAsks = () => {
     if (asksGone.size !== before) keepAsksGone();
 };
 /**
- * A SETTINGS WRITE THE PERSON CAUSED (a press): what was dropped here rides in it. THE STARS OF BEFORE ARE NEVER
- * WRITTEN, whoever hands them in (a copy of the person's own settings into a role's holds them): what an account's
- * settings hold of them stays as it is (starred.ts).
+ * A SETTINGS WRITE THE PERSON CAUSED (a press): what was dropped here rides in it. NOT KEPT (a later build wrote the
+ * file, what it holds is no record, or the record cannot hold the change): nothing is changed, and the person is
+ * told (`notKept`); the note of what was dropped stays for the next write.
  */
 const putSettings = (values: Partial<HomeSettings>) => {
     if (!settings) return;
     const riding = asksGone.size ? { asks: asksNow() ?? {} } : {};
+    const set = settings.set({ ...riding, ...values });
+    if (!set.ok) return notKept(set.refused);
     asksGone.clear();
     keepAsksGone();
-    settings.set(withoutStars({ ...riding, ...values }));
+    // (A change that is kept: what was said of one that was not is over.)
+    if (settingsSaid !== undefined) {
+        settingsSaid = undefined;
+        drawSettingsSaid();
+    }
+};
+/** A change of the settings was refused at once: the person is told why nothing can be changed, or that this change could not be saved. */
+const notKept = (refused: SettingsRefused) => {
+    settingsSaid = settingsOff() ?? notChanged({ kind: "not-saved", refused });
+    drawSettingsSaid();
 };
 /** What an app asked for and the person has not answered yet. */
 let wanted: { app: string; id: number; href: string; origin: string } | undefined;
@@ -4813,7 +4832,7 @@ const answerHost = (yes: boolean) => {
     hostWanted = undefined;
     draw();
     // A REFUSAL IS KEPT: the app is not heard on this domain again until the person takes it back in Settings.
-    if (!yes && who && settings) settings.set({ hostsRefused: withApproval(settings.get().hostsRefused, want.app, want.domain) });
+    if (!yes && who && settings) putSettings({ hostsRefused: withApproval(settings.get().hostsRefused, want.app, want.domain) });
     if (!yes || !who || !carry) return tell(want.app, { type: "host-allowed", id: want.id, allowed: false });
     // "ALLOW" IS THE SUPERVISOR'S TO WRITE: the line the person was shown, and how long the question was up, on the
     // dock's own channel for that app. The app is told only what the supervisor answered (written before it is told:
@@ -5392,7 +5411,7 @@ const onDevice = (user: string) => {
     },
     /** The account's settings as this page has them, and whether they are the account's file's (`synced`) or have a change the file lacks. */
     get settings() {
-        return { synced, unwritten: settings?.unwritten ?? false, remote: settings?.remote ?? false, values: settings?.get() ?? null };
+        return { synced, unwritten: settings?.unwritten ?? false, remote: settings?.remote ?? false, values: settings?.get() ?? null, state: settings?.state.kind ?? null, off: settingsOff() ?? null, said: settingsSaid ?? null };
     },
     /** The home screen: how many times a layout was handed to be kept since this page was loaded (each is one change of the settings, `settings`). */
     get launcher() {
@@ -5406,8 +5425,10 @@ const onDevice = (user: string) => {
     },
     /** The settings file read again now (as coming back to the page does). */
     syncSettings: () => syncSettings(),
-    /** The settings file's bytes as the account's files keep them (hex: the vault's sealed bytes, nothing readable), or null: for a walk on a node that answers no reader without a session. */
-    settingsFile: () => (carry ? asked(hooks.settingsFile).then((bytes) => bytes && toHex(bytes).toUpperCase()) : Promise.resolve(null)),
+    /** The settings file as the account's files keep it, written out for a walk on a node that answers no reader without a session: its bytes as hex (the vault's sealed bytes, nothing readable), or null. */
+    settingsFile: () => (carry ? asked(hooks.settingsFile).then((file) => file && toHex(file.bytes).toUpperCase()) : Promise.resolve(null)),
+    /** And the id the file is read at (what a write names as what it read), as hex; or null. Another after every write. */
+    settingsFileId: () => (carry ? asked(hooks.settingsFile).then((file) => file && toHex(file.id).toUpperCase()) : Promise.resolve(null)),
     /** How the account chose things to look ("dark", "auto", "light"), and the scheme that comes to on this device. */
     get appearance() {
         return preferences.current.appearance;
