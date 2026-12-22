@@ -1,0 +1,119 @@
+// THE WORDS of the app's first page: the one line, the key points (each a title and what its "i" opens: two short
+// sentences at the most), and the write-up the page links to ("How shared accounts work"). welcome.ts draws them and
+// writes no sentence of its own.
+//
+// EVERY STATEMENT HERE IS OF WHAT IS BUILT, and names where (paths from packages/):
+//   several people, a number of approvals        system/MultiAuth/service/src/lib.rs (the record; `newAccount`)
+//   invited, in it once they accept              the same (`newAccount`, `inviteMembers`, `acceptInvite`)
+//   View, Propose, Approve                       the same (the levels); system/AuthSig/ui/site/main.js (People)
+//   what is done as the account is a proposal    system/MultiAuth/plugin/src/lib.rs (`wrap`); the service's
+//                                                `propose`, `approve`, `reject`, `withdraw`, `sendPreApproved`
+//   the last approval's press sends it too       system/AuthSig/ui/site/main.js ("Approve and send")
+//   seven days                                   the service's `DEFAULT_LIFETIME`, which `newAccount` sets
+//   acting as the account, from the account menu user/Home/ui/src/main.ts (Roles), roles-core.ts (an app is told the
+//                                                account in use and never the person)
+//   who pays                                     the service (the account's own send is billed to the account; a
+//                                                member's own acts to the member), the plugin (`send-pre-approved`,
+//                                                `pay-and-send`), main.js (the offer)
+//   changes of people and of the number          the service (`setRecord`, `inviteMembers`: the control rule)
+//   who sees it                                  the service (`public`, false when made); main.js (Public)
+//   32 people, 32 open proposals                 the service (`MAX_MEMBERS`, `MAX_OPEN`)
+// A statement that stops being so is taken out here, not softened.
+//
+// Words: a person reads "shared account", "people", "approve", "proposal", "fuel". What a thing is made of is not
+// said here.
+
+/** What a shared account is, in one line. */
+export const LINE = "One account, run by several people together.";
+
+/** A drawing of a point: one path, 24 by 24. */
+const TWO_OF_THREE =
+    "M4.5 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm7.5 0a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm7.5 0a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm0 1.6a1.9 1.9 0 1 1 0 3.8 1.9 1.9 0 0 1 0-3.8Z";
+const HOURGLASS = "M6 2h12v2h-1v3.5L13.5 12l3.5 4.5V20h1v2H6v-2h1v-3.5l3.5-4.5L7 7.5V4H6V2Zm3 2v3l3 3.8 3-3.8V4H9Z";
+const SWITCH = "M4 7h12.2l-2.6-2.6L15 3l5 5-5 5-1.4-1.4L16.2 9H4V7Zm16 8H7.8l2.6-2.6L9 11l-5 5 5 5 1.4-1.4L7.8 17H20v-2Z";
+const DROP = "M12 2.5c-3 4-6 7.2-6 11a6 6 0 0 0 12 0c0-3.8-3-7-6-11Z";
+
+export type Point = { id: string; drawing: string; title: string; more: string };
+
+export const POINTS: Point[] = [
+    { id: "number", drawing: TWO_OF_THREE, title: "You set how many approve", more: "Each shared account has its own number, such as 2 of 3. Its people can change it later, by approval." },
+    { id: "proposal", drawing: HOURGLASS, title: "One proposes, the others approve", more: "What one person does as the account waits as a proposal. It is sent once enough have approved." },
+    { id: "act", drawing: SWITCH, title: "Act as the account in any app", more: "Choose it in your account menu in Home. Every app then shows the account, not you." },
+    { id: "fuel", drawing: DROP, title: "It pays for what it sends", more: "A send uses the account's own fuel. Proposing and approving use yours." },
+];
+
+/** A part of a section: a paragraph, or terms each with what it means. */
+export type Part = string | { terms: [term: string, means: string][] };
+export type Section = { id: string; title: string; parts: Part[] };
+
+export const GUIDE_TITLE = "How shared accounts work";
+
+export const GUIDE: Section[] = [
+    {
+        id: "what",
+        title: "What a shared account is",
+        parts: ["A shared account is an account like any other: it has a name, and it can hold tokens and use apps. What is different is who decides. It is run by several people, and it acts only when enough of them approve."],
+    },
+    {
+        id: "making",
+        title: "Making one",
+        parts: [
+            "Choose a name, add the people, and set how many of them must approve, for example 2 of 3. You are in it at once. Everybody else is invited, and is in it once they accept.",
+            "While some have not accepted yet, the account needs no more approvals than the people in it can give. The number rises to what you chose as they accept.",
+        ],
+    },
+    {
+        id: "invitations",
+        title: "Invitations",
+        parts: ["An invitation to you is shown on the first page, with Accept and Decline. Nobody is put into a shared account without accepting."],
+    },
+    {
+        id: "levels",
+        title: "What each person may do",
+        parts: [
+            "Each person in a shared account has one of three levels.",
+            {
+                terms: [
+                    ["View", "Sees what the account sees, in every app. Does nothing as the account."],
+                    ["Propose", "Also proposes what the account should do."],
+                    ["Approve", "Also approves. Only these people count toward “2 of 3”."],
+                ],
+            },
+            "The people you name when you make the account are invited at Approve. Levels are changed on the account's People page.",
+        ],
+    },
+    {
+        id: "proposals",
+        title: "Proposals",
+        parts: [
+            "When somebody acts as the account in an app, nothing is sent at once. It becomes a proposal, with their reason, and waits on the account's Waiting page. There it is shown in full, and the people who may approve can approve or reject it.",
+            "If the proposer may approve, their own approval is counted already. With enough approvals the proposal is sent: the press that gives the last approval sends it too.",
+            "The proposer can withdraw a proposal. One that too many people reject is closed. One that is not approved in time expires: after seven days, in a new shared account.",
+        ],
+    },
+    {
+        id: "acting",
+        title: "Acting as the account",
+        parts: ["Your account menu in Home lists the accounts you can act as. Choose one, and every app shows you the account instead of yourself, until you go back. An app is told the account only, never which of its people is looking."],
+    },
+    {
+        id: "paying",
+        title: "Who pays",
+        parts: ["Proposing and approving are your own, and use your fuel. What the account sends uses the account's fuel. If the account has none, the page offers that you pay for that send."],
+    },
+    {
+        id: "changes",
+        title: "Changing the people or the number",
+        parts: ["On the account's People page, a person who may approve can add or remove people, change a level, or change how many must approve. Such a change is a proposal too. Somebody who is added is invited first."],
+    },
+    {
+        id: "seen",
+        title: "Who sees it",
+        parts: ["Who is in a new shared account, and what waits in it, is shown to its people only. They can make the account public on its People page: then anyone signed in sees what a person with View sees, and still only its people act."],
+    },
+    {
+        id: "limits",
+        title: "Limits",
+        parts: ["A shared account has 32 people at the most, and 32 open proposals at a time."],
+    },
+];

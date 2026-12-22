@@ -1,0 +1,109 @@
+/*
+    The styles of the app's first page (welcome.ts) and of its write-up, over the "New shared account" page's own
+    (page.css: the colours of both schemes, the card, the chips, the buttons, the rows of an invitation).
+
+    ONE GRID. The page is one column, 44rem at the most. In it:
+      - the key points: one column, two from 700 px;
+      - the person's shared accounts: ONE grid for all the rows (picture, name, N of M, what waits, the arrow), so
+        that every row's parts stand under the row's above; under 560 px what waits goes under the name;
+      - an invitation: picture, who, the answers; under 560 px the answers go under.
+    Every control is at least 44 px high. Dark, light or the device's: as page.css says them.
+*/
+@import "./page.css";
+
+main { max-width: 44rem; }
+body[data-view="form"] main { max-width: 26rem; }
+a { color: var(--accent); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.icon.chevron { width: 20px; height: 20px; }
+
+/* The one action: a link that looks as the page's buttons do. */
+a.button { min-height: 48px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); border-radius: 12px; padding: 0 1rem; text-decoration: none; }
+a.button.wide { width: 100%; }
+a.button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+
+/* The welcome, whole. */
+.lead { margin: 0; color: var(--muted); }
+.welcome .lead { text-align: center; margin-top: -0.6rem; font-size: 1.05rem; }
+.points { list-style: none; margin: 0.5rem 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.25rem 1.5rem; align-items: start; }
+.point { display: grid; grid-template-columns: 40px minmax(0, 1fr) 44px; align-items: center; column-gap: 0.75rem; min-height: 52px; }
+.icon.point-icon { width: 40px; height: 40px; padding: 9px; border-radius: 12px; background: var(--soft); color: var(--accent); }
+.point-title { font-weight: 600; line-height: 1.3; }
+.more { grid-column: 2 / -1; color: var(--muted); font-size: 0.95rem; padding-bottom: 0.6rem; }
+button.info { min-height: 44px; width: 44px; min-width: 44px; padding: 0; border: 0; background: none; border-radius: 50%; }
+button.info span { width: 24px; height: 24px; border: 1.5px solid currentColor; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font: italic 700 0.95rem/1 Georgia, "Times New Roman", serif; color: var(--muted); }
+button.info[aria-expanded="true"] span { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.guide-link { align-self: center; min-height: 44px; display: inline-flex; align-items: center; gap: 0.15rem; text-decoration: none; font-weight: 600; }
+
+/* The welcome as a slim strip, under the list. */
+.strip { margin-top: 1.75rem; padding-top: 0.6rem; border-top: 1px solid var(--line); display: grid; grid-template-columns: 28px minmax(0, 1fr) 44px; align-items: center; column-gap: 0.75rem; }
+.icon.strip-icon { width: 28px; height: 28px; color: var(--muted); }
+.strip .points { grid-column: 1 / -1; }
+.strip .guide-link { grid-column: 2 / -1; justify-self: start; }
+
+/* The person's shared accounts. */
+#list .button { margin-top: 0.5rem; }
+#page > .shared:first-child { margin-top: 0; }
+.accounts { list-style: none; margin: 0; padding: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 0 0.8rem; display: grid; grid-template-columns: 44px minmax(0, 1fr) auto auto 20px; column-gap: 0.8rem; }
+.accounts li { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; }
+.accounts li + li { border-top: 1px solid var(--line); }
+.account-row { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: center; min-height: 64px; padding: 0.6rem 0; color: inherit; text-decoration: none; }
+a.account-row:hover .account-name { text-decoration: underline; }
+a.account-row:hover .chevron { color: var(--accent); }
+.account-row.pending { opacity: 0.6; }
+.account-row .avatar { grid-column: 1; }
+.account-row .name { grid-column: 2; min-width: 0; }
+.account-row .chip.count, .account-row .no-rule { grid-column: 3; justify-self: start; }
+.account-row .waits { grid-column: 4; }
+.chip.count .tick { width: 14px; height: 14px; margin-right: -0.2rem; }
+.waits { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.3rem 0.4rem; }
+.waits:empty { display: none; }
+.wait { display: inline-flex; align-items: center; border-radius: 999px; padding: 0.15rem 0.7rem; font-size: 0.85rem; font-weight: 650; background: var(--accent); color: var(--accent-ink); white-space: nowrap; }
+.account-row .chevron { grid-column: -2; color: var(--muted); }
+small.state { color: var(--muted); font-size: 0.9rem; }
+
+/* Not known yet; could not be read. */
+.unread { display: flex; align-items: center; gap: 0.8rem; min-height: 64px; }
+.unread .grow { flex: 1; color: var(--muted); }
+.skeleton { display: flex; flex-direction: column; gap: 0.9rem; opacity: 0.55; }
+.bone { display: flex; align-items: center; gap: 0.8rem; }
+.bone .avatar { background: var(--line); }
+.bone .bar { height: 14px; width: 40%; border-radius: 7px; background: var(--line); }
+.bone + .bone .bar { width: 28%; }
+
+/* An invitation. */
+.invite-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; column-gap: 0.8rem; }
+.invite-row .answers { display: flex; gap: 0.5rem; margin: 0; }
+
+/* The write-up. */
+.guide { display: flex; flex-direction: column; }
+.guide .back { align-self: flex-start; min-height: 44px; display: inline-flex; align-items: center; text-decoration: none; font-weight: 600; }
+.guide h1 { text-align: left; margin: 0.6rem 0 0.4rem; }
+.guide h2 { font-size: 1.05rem; color: var(--ink); margin: 1.4rem 0 0.3rem; }
+.guide p { max-width: 38rem; }
+.guide p + p, .guide dl + p, .guide p + dl { margin-top: 0.6rem; }
+.guide dl { max-width: 38rem; font-size: inherit; gap: 0.4rem 1.2rem; }
+.guide dt { color: var(--ink); font-weight: 600; }
+.guide .button { margin-top: 2rem; }
+
+/* The mock's own, not the page's (welcome-mock.ts): the strip above, a stand-in, the notes for the owner. */
+.mock-bar { max-width: 44rem; }
+.mock-note, .mock-notes { border: 1px dashed var(--line); border-radius: 12px; padding: 0.7rem 0.9rem; color: var(--muted); font-size: 0.9rem; }
+.mock-note { display: flex; flex-direction: column; gap: 0.2rem; margin-bottom: 1rem; }
+.mock-note a { align-self: flex-start; min-height: 44px; display: inline-flex; align-items: center; font-weight: 600; text-decoration: none; }
+.mock-notes { max-width: 44rem; margin: 0 auto 3rem; width: calc(100% - 2rem); }
+.mock-notes h2 { margin: 0 0 0.3rem; }
+.mock-notes ol { margin: 0; padding-left: 1.3rem; }
+.mock-notes li + li { margin-top: 0.3rem; }
+
+@media (min-width: 700px) {
+    .points { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .welcome { padding: 2.25rem 2.25rem 1.75rem; }
+}
+@media (max-width: 559px) {
+    .accounts { grid-template-columns: 44px minmax(0, 1fr) auto 20px; }
+    .account-row .avatar, .account-row .chevron { grid-row: 1 / span 2; }
+    .account-row .waits { grid-column: 2 / span 2; grid-row: 2; justify-content: flex-start; margin-top: 0.35rem; }
+    .invite-row .answers { grid-column: 1 / -1; margin-top: 0.7rem; }
+    .invite-row .answers .accept { flex: 1; }
+}

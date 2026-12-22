@@ -6,6 +6,7 @@
         "dev": "vite",
         "build": "node ../../../../if-build-needed.mjs 'tsc -b --noEmit && yarn lint && vite build'",
         "mock": "vite build --config vite.mock.config.mts",
+        "mock:welcome": "MOCK_PAGE=welcome-mock vite build --config vite.mock.config.mts",
         "lint": "eslint .",
         "preview": "vite preview",
         "test": "vitest run",
