@@ -59,6 +59,10 @@ struct Host {
     next: u64,
     /// The host's file services (`host.pick_files` and the rest), played.
     device: Device,
+    /// The plugin's subscriptions (their requests), oldest first.
+    subscriptions: Vec<u64>,
+    /// How many times the plugin asked the node for a folder's entries.
+    folder_reads: usize,
 }
 
 /// The files of the device as the host has them: what the user would
@@ -125,6 +129,8 @@ impl Host {
             block: 40,
             next: 10,
             device: Device::default(),
+            subscriptions: Vec::new(),
+            folder_reads: 0,
         };
         broker::login(plugin, user, "ipfs", "c0ffee");
         host.serve(None);
@@ -514,7 +520,11 @@ impl Host {
                                 .unwrap()
                                 .request
                         };
-                        let answer = self.query(&String::from_utf8(request.body).unwrap());
+                        let asked = String::from_utf8(request.body).unwrap();
+                        if asked.contains("folder(") {
+                            self.folder_reads += 1;
+                        }
+                        let answer = self.query(&asked);
                         psio::to_pssz(&Stamped {
                             body: answer.into_bytes(),
                             block: Some(Stamp {
@@ -556,8 +566,11 @@ impl Host {
                             }
                         }
                     }
-                    // The events after the answer: none come in these tests.
-                    "subscribe" => continue,
+                    // Answered by the test, when it says (`update`).
+                    "subscribe" => {
+                        self.subscriptions.push(envelope.request);
+                        continue;
+                    }
                     // ---- the user's own files: the host's chooser, and reading and writing by handle ----
                     "pick_files" => {
                         use psibase_client_plugin::host::Picked;
@@ -670,6 +683,24 @@ impl Host {
             .call(method, body)
             .unwrap_or_else(|e| panic!("{method}: {e}"));
         psio::from_pssz(&bytes).unwrap()
+    }
+
+    /// The node's next message on the plugin's newest subscription: a
+    /// block with these events, as a subscriber is sent them.
+    fn events(&mut self, block: u32, events: Vec<Vec<u8>>) {
+        let request = *self.subscriptions.last().expect("a subscription");
+        let update = psibase_client_plugin::host::Update {
+            block,
+            answer: None,
+            events,
+        };
+        broker::reply(
+            plugin,
+            request,
+            psibase_client_plugin::envelope::NEXT,
+            psio::to_pssz(&update),
+        );
+        self.serve(None);
     }
 
     fn entries(&mut self) -> Vec<Entry> {
@@ -2120,6 +2151,112 @@ fn an_upload_to_the_accounts_own_files_named_by_its_name_is_taken_whether_or_not
 /// when it starts it; a plugin that cannot state it never starts, and
 /// every call of the page is answered "unreachable". Seen so in a browser
 /// before this was here: nothing native asked for the schema.
+/// An event of `service` as the node sends it to a subscriber: the body
+/// (`[u16 18][u64 service][u64 kind and type][u16 18][data]`), with the
+/// data the file store packs: the account, 8 bytes little-endian, and for
+/// "the site changed" (index 1) the 32 bytes of the site folder after it.
+fn store_event(service: &str, index: u8, account: &str, folder: Option<[u8; 32]>) -> Vec<u8> {
+    let number = |name: &str| psibase::AccountNumber::from_exact(name).unwrap().value;
+    let mut body = Vec::new();
+    body.extend_from_slice(&18u16.to_le_bytes());
+    body.extend_from_slice(&number(service).to_le_bytes());
+    body.extend_from_slice(&((1u64 << 56) | (1u64 << index)).to_le_bytes());
+    body.extend_from_slice(&18u16.to_le_bytes());
+    body.extend_from_slice(&number(account).to_le_bytes());
+    if let Some(folder) = folder {
+        body.extend_from_slice(&folder);
+    }
+    body
+}
+
+/// THE OPEN FOLDER IS READ AGAIN ONLY FOR AN EVENT THAT CONCERNS IT
+/// (gofractally/psibase#2705): "this account's files changed" (index 0)
+/// of the signed-in user, while a folder of theirs is open. "A site
+/// changed" (index 1) is told to everybody, of every account's site: it
+/// must cause no read, or any account makes every open Files app read its
+/// folder again with each change of its own site.
+///
+/// The faults this is for: a read for any event at all; a read for an
+/// event of another account; and no read (or more than one) for the
+/// user's own change.
+#[test]
+fn the_open_folder_is_read_again_only_for_an_event_of_the_users_own_files() {
+    let mut host = Host::start("alice");
+    let opened: Opened = host.ok(
+        "open_folder",
+        psio::to_pssz(&(String::new(), "/".to_string())),
+    );
+    assert!(opened.found && opened.mine);
+    assert_eq!(host.subscriptions.len(), 1, "her files are followed");
+    let read = host.folder_reads;
+    assert_eq!(read, 1, "the folder was read once to open it");
+
+    // A block with no event of the service.
+    host.events(41, vec![]);
+    assert_eq!(host.folder_reads, read);
+    // ANOTHER ACCOUNT'S SITE CHANGED: everybody is told; nothing she sees changed.
+    host.events(42, vec![store_event("ipfs", 1, "bob", Some([7; 32]))]);
+    assert_eq!(
+        host.folder_reads, read,
+        "another account's site changed: the open folder is not read again"
+    );
+    // Many of them, as an account that writes its site over and over makes.
+    host.events(
+        43,
+        (0..50)
+            .map(|i| store_event("ipfs", 1, "bob", Some([i; 32])))
+            .collect(),
+    );
+    assert_eq!(host.folder_reads, read);
+    // HER OWN SITE CHANGED: no read for that event either. Every action
+    // that changes a site changes the account's files, and says so with
+    // the event of index 0 in the same transaction (below).
+    host.events(44, vec![store_event("ipfs", 1, "alice", Some([9; 32]))]);
+    assert_eq!(host.folder_reads, read);
+    // The files of another account (the node sends her no such event; a
+    // plugin does not rely on that), an event of another service with the
+    // same index and account, and bytes that are no event.
+    host.events(
+        45,
+        vec![
+            store_event("ipfs", 0, "bob", None),
+            store_event("tokens", 0, "alice", None),
+            vec![1, 2, 3],
+            Vec::new(),
+        ],
+    );
+    assert_eq!(host.folder_reads, read);
+
+    // HER FILES CHANGED (here or on another device): read again, once.
+    host.folders.push("/elsewhere".to_string());
+    host.events(46, vec![store_event("ipfs", 0, "alice", None)]);
+    assert_eq!(host.folder_reads, read + 1, "her files changed: one read");
+    assert!(host.entries().iter().any(|e| e.name == "elsewhere"));
+    // A deploy as she is sent it: her files and her site, and somebody
+    // else's site in the same block. One read.
+    host.events(
+        47,
+        vec![
+            store_event("ipfs", 1, "bob", Some([7; 32])),
+            store_event("ipfs", 0, "alice", None),
+            store_event("ipfs", 1, "alice", Some([9; 32])),
+            store_event("ipfs", 0, "alice", None),
+        ],
+    );
+    assert_eq!(host.folder_reads, read + 2, "one read for a block");
+
+    // SOMEBODY ELSE'S FOLDER IS OPEN: her own files changing is not a
+    // change of what is shown.
+    let theirs: Opened = host.ok(
+        "open_folder",
+        psio::to_pssz(&("bob".to_string(), "/".to_string())),
+    );
+    assert!(!theirs.mine);
+    let read = host.folder_reads;
+    host.events(48, vec![store_event("ipfs", 0, "alice", None)]);
+    assert_eq!(host.folder_reads, read);
+}
+
 #[test]
 fn the_plugin_states_its_schema() {
     assert!(!ipfs_client_plugin::__schema().is_empty());

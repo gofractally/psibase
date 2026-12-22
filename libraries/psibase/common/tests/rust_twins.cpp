@@ -755,6 +755,16 @@ namespace
       CALL(Tokens, "tokens", denyHolder, 1, bob);
       CALL(Tokens, "tokens", forgetHolder, 1, alice);
       CALL(Tokens, "tokens", setIcon, 1, packageHandle);
+      // The display data: `describe` holds three strings after a number;
+      // `nameKind` a byte and a string; `setHalves` three numbers;
+      // `setMark` a content id's 36 bytes.
+      CALL(Tokens, "tokens", describe, 1, std::string{"Bond due 13 December 2027"},
+           std::string{"Pays one psi at the full moon it is named for"},
+           std::string{"2027 \xc2\xb7 12 \xc2\xb7 13"});
+      CALL(Tokens, "tokens", describe, 1, std::string{}, std::string{}, std::string{});
+      CALL(Tokens, "tokens", setMark, packageHandle);
+      CALL(Tokens, "tokens", nameKind, std::uint8_t{16}, std::string{"Trading balance"});
+      CALL(Tokens, "tokens", setHalves, 7, 1, 3);
       CALL(Tokens, "tokens", createNamed, UserService::Precision{4}, quantity(1'0000),
            Tokens::TokenSettings::issuerSeesAll,
            Tokens::Proxies::transfer | Tokens::Proxies::accept,

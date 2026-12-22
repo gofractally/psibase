@@ -289,7 +289,7 @@ fn invite(id: u32, state: &str) -> api::Invite {
 /// and a cancelled one.
 fn world() -> World {
     let mut used = invite(2000, "used");
-    (used.account, used.favor, used.favor_symbol) = ("bob".into(), "12.5".into(), "FAVOR".into());
+    (used.account, used.favor, used.favor_symbol) = ("bob".into(), "12.50".into(), "HOUR".into());
     (used.whom, used.in_contacts) = ("Mom".into(), true);
     let mut ran_out = invite(3000, "expired");
     ran_out.reclaimable = true;
@@ -420,7 +420,7 @@ fn one_invite_is_shown_in_full_with_its_link() {
         "{screen}"
     );
     assert!(
-        screen.contains("Made @bob. A favor of 12.5 FAVOR is on record."),
+        screen.contains("Made @bob. A favor of 12.50 HOUR is on record."),
         "{screen}"
     );
     // (Who it was for, where this device has the inviter's note, and what Contacts said.)
