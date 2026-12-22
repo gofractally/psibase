@@ -9,6 +9,10 @@
 .signed-ask-root { position: sticky; z-index: 9; top: 0; height: 0; }
 #signed-ask { --signed-w: 520px; position: absolute; top: 0; left: 0; right: 0; height: var(--signed-stage-h, 100%); display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 0 16px 16px; background: rgba(10, 14, 20, .32); overflow: hidden; }
 #signed-ask > header { position: relative; z-index: 1; flex: none; width: min(var(--signed-w), 100%); display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 14px; background: var(--bar); border: 1px solid var(--line); border-top: 0; outline: 0; box-shadow: var(--shadow); animation: signed-sheet-down .2s ease-out; }
+/* (THE TITLE BAR'S SHADOW FALLS BESIDE THE SHEET AND NEVER ON IT. The bar stands over the body, which comes out from
+   under it, so the bar's shadow would darken the body's first line: it is cut away right under the bar, as wide as
+   the bar is, and left as it was to both sides and above.) */
+#signed-ask > header { clip-path: polygon(-80px -80px, calc(100% + 80px) -80px, calc(100% + 80px) calc(100% + 80px), 100% calc(100% + 80px), 100% 100%, 0 100%, 0 calc(100% + 80px), -80px calc(100% + 80px)); }
 #signed-ask > header .grow { min-width: 0; }
 /* (The question itself is the title: an account's name is one word of up to eighteen characters, and is never cut.) */
 #signed-ask > header b { display: block; font-size: 15px; line-height: 1.3; overflow-wrap: anywhere; }

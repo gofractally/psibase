@@ -262,6 +262,28 @@ async function says(t, state) {
         as.ground === LOOK[scheme].ground && as.head === LOOK[scheme].ground && as.yes === LOOK[scheme].accent && [as.title, as.asks, as.to, as.today].every((colour) => out(colour) > 0.5) && out(as.now) > 0.25 && out(as.now) < out(as.to) && (!state.again || out(as.again) > 0.25),
         `the sheet is in the device's scheme, ${scheme}: its question, the new values and what would go today stand out from it, the present values quieter after them${state.again ? ", and the line that says the figures changed can be read" : ""} (${[as.ground, as.asks, as.to, as.now, as.today, ...(state.again ? [as.again] : [])].map((colour) => (colour === as.ground ? colour : out(colour).toFixed(2))).join(", ")})`,
     );
+    check(await flatUnderBar(page), `the title bar casts no shadow on the body, in ${scheme}: the body's ground right under the bar is drawn as it is near the body's foot`);
+}
+
+/**
+ * WHAT A PERSON SEES RIGHT UNDER THE TITLE BAR, as the browser drew it: two small squares of the body's bare ground, in
+ * its left margin where no word stands, one right under the bar and one near the body's foot, are the same picture.
+ * (A shadow of the bar's on the body makes the first darker, and uneven.)
+ */
+async function flatUnderBar(page) {
+    const at = await page.evaluate((keep) => {
+        const sheet = document.querySelector(keep);
+        const head = sheet?.querySelector("header")?.getBoundingClientRect();
+        const body = sheet?.querySelector("#signed-ask-body")?.getBoundingClientRect();
+        if (!head || !body) return null;
+        const x = Math.ceil(body.left) + 3;
+        return { tall: body.height, under: { x, y: Math.ceil(head.bottom) + 1, width: 8, height: 8 }, foot: { x, y: Math.floor(body.bottom) - 40, width: 8, height: 8 } };
+    }, KEEP);
+    // (A body too short for the two squares to be apart shows nothing.)
+    if (!at || at.tall < 120) return false;
+    const under = await page.screenshot({ clip: at.under });
+    const foot = await page.screenshot({ clip: at.foot });
+    return under.equals(foot);
 }
 
 /** A press on an answer in the moment after the question came up, and what came of it: the answer as the page drew it when the press reached it. */

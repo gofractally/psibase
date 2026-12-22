@@ -99,6 +99,8 @@ const FAULTS = [
     // ---- the question comes again ----
     { name: "where more would go the settings are written all the same", file: DUMMY, find: AGAIN_OR_WRITE, put: AGAIN_OR_WRITE.replace("if (more) afterAnswer", "if (more && !up) afterAnswer") },
     { name: "the question that is put again is not marked", file: DUMMY, find: AGAIN_OR_WRITE, put: AGAIN_OR_WRITE.replace("more, true)", "more, false)") },
+    // ---- what is drawn: the title bar's shadow ----
+    { name: "the title bar's shadow falls on the body under it", file: FRAME, find: "#signed-ask > header { clip-path: polygon(", put: "#signed-ask > header.no-such { clip-path: polygon(" },
     // ---- the sheet stays when the question comes again: only what it says changes ----
     { name: "the sheet goes as soon as the supervisor has taken the yes, and comes down anew", file: CORE, find: TOOK, put: TOOK.replace("if (word.ok) return void (entry.taken = true);", "if (word.ok) {\n                    sending = false;\n                    line = line.filter((one) => one !== entry);\n                    return drawn();\n                }") },
     { name: "the sheet is drawn anew for each number of the question", file: TSX, find: `<section id="signed-ask" data-asks="keep"`, put: `<section key={which} id="signed-ask" data-asks="keep"` },
