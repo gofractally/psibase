@@ -254,6 +254,29 @@ export const setAppPathOf = (data: Uint8Array): SetAppPath | undefined => {
 export const packSetAppPath = (a: SetAppPath): Uint8Array => SetAppPathArgs.encodeChecked({ app: a.app, path: a.path, id: a.id });
 
 /**
+ * The file store's `setAppPathIf(app, path, id, was)` (packages/user/Ipfs/service/src/lib.rs): `setAppPath`, which the
+ * chain also refuses where what is at the path is not what the writer read (`was`: a content id, or null where it read
+ * that nothing was there). The same write into `apps/<app>`, held to the same grant and quota.
+ */
+const SetAppPathIfArgs = record("setAppPathIf", { app: account, path: utf8, id: utf8, was: optional(utf8) });
+export type SetAppPathIf = SetAppPath & { was: string | null };
+/** The file store's `setAppPathIf` arguments from their bytes; undefined: not exactly those. */
+export const setAppPathIfOf = (data: Uint8Array): SetAppPathIf | undefined => {
+    try {
+        if (!SetAppPathIfArgs.validate(data).ok) return undefined;
+        const a = SetAppPathIfArgs.decode(data);
+        // Canonical only, as for a transfer.
+        const again = SetAppPathIfArgs.encodeChecked(a);
+        if (again.length !== data.length || again.some((b: number, i: number) => b !== data[i])) return undefined;
+        return { app: a.app, path: a.path, id: a.id, was: a.was ?? null };
+    } catch {
+        return undefined;
+    }
+};
+/** The same arguments packed (what `setAppPathIfOf` reads). */
+export const packSetAppPathIf = (a: SetAppPathIf): Uint8Array => SetAppPathIfArgs.encodeChecked({ app: a.app, path: a.path, id: a.id, was: a.was });
+
+/**
  * `key-roots`' two CREATE-ONLY actions (packages/user/KeyRoots/service/src/lib.rs), as the service reads them:
  * `publishAccount(suite, firstContact)` and `publishAppKey(app, kind, key)`. They are packed HERE and nowhere
  * parsed: whoever checks one builds the bytes it expects and compares (./consent.ts, the publication suffix).

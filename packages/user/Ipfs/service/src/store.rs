@@ -988,6 +988,16 @@ fn put_entry(level: &mut Level, entry: Entry) {
     }
 }
 
+/// The entry of that name in the last folder, found by the order the
+/// entries are kept in (`put_entry`'s).
+fn entry_named<'a>(level: &'a Level, name: &str) -> Option<&'a Entry> {
+    level
+        .entries
+        .binary_search_by(|e| e.name.as_bytes().cmp(name.as_bytes()))
+        .ok()
+        .map(|at| &level.entries[at])
+}
+
 fn has_name(level: &Level, name: &str) -> bool {
     level.entries.iter().any(|entry| entry.name == name)
 }
@@ -1012,7 +1022,45 @@ fn unpin_block(sender: AccountNumber, cid: &Cid) {
     drop_ref(cid);
 }
 
+/// What a conditional write says its writer read at the path
+/// (`setPathIf`, `setAppPathIf`; gofractally/psibase#3098).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expect {
+    /// Nothing is said: whatever is there is replaced (`setPath`).
+    Any,
+    /// The writer read this: `None`, nothing was at the path; `Some`, the
+    /// file or folder of this id was.
+    Was(Option<Cid>),
+}
+
+impl Expect {
+    /// `was` as an action takes it (a content id in text, or none).
+    pub fn was(was: Option<&str>) -> Expect {
+        Expect::Was(was.map(|was| match Cid::parse(was) {
+            Some(cid) => cid,
+            None => fail("was is not a content id"),
+        }))
+    }
+
+    /// Refuses, in the fixed words `core::CHANGED_SINCE_READ`, unless what
+    /// is at the path now (`present`) is what the writer read.
+    fn hold(&self, present: Option<Cid>) {
+        if let Expect::Was(was) = self {
+            require(*was == present, core::CHANGED_SINCE_READ);
+        }
+    }
+}
+
 pub fn set_path(sender: AccountNumber, path: &str, id: &str) {
+    set_path_expecting(sender, path, id, Expect::Any);
+}
+
+/// `set_path`, held to what the writer read (`expect`). THE ONE PLACE the
+/// condition is checked, for every action that sets a path: against the
+/// entry of the folder this write has just read to change it (or, for the
+/// path `/`, the account's top row), so nothing more is read for it, and
+/// nothing has been written when it refuses.
+pub fn set_path_expecting(sender: AccountNumber, path: &str, id: &str, expect: Expect) {
     let Some(cid) = Cid::parse(id) else {
         fail("not a content id")
     };
@@ -1026,6 +1074,7 @@ pub fn set_path(sender: AccountNumber, path: &str, id: &str) {
         None => {
             require(block.folder, "an account's files are a folder");
             let old = root_of(Wrapper::SERVICE, sender);
+            expect.hold(old.map(Cid::node));
             if old != Some(cid.digest) {
                 let before = old.as_ref().and_then(|old| site_in(&load_folder(old)));
                 set_root(sender, &cid, old);
@@ -1037,7 +1086,10 @@ pub fn set_path(sender: AccountNumber, path: &str, id: &str) {
         }
         Some((name, above)) => {
             let mut levels = open(sender, above);
-            put_entry(levels.last_mut().unwrap(), entry_of(name, &cid, &block));
+            let entry = entry_of(name, &cid, &block);
+            let level = levels.last_mut().unwrap();
+            expect.hold(entry_named(level, &entry.name).map(|present| present.cid));
+            put_entry(level, entry);
             close(sender, levels, above);
         }
     }
