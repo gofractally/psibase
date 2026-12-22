@@ -601,6 +601,8 @@ pub(crate) mod tests {
         /// Whether it waits for now, and the requests it has not done yet.
         slow: Rc<RefCell<bool>>,
         held: Rc<RefCell<Vec<Envelope>>>,
+        /// While it waits: the oldest of them is done now all the same.
+        one: Rc<RefCell<bool>>,
     }
 
     /// A file's id as Files gives it: of its bytes, and of nothing else.
@@ -647,6 +649,20 @@ pub(crate) mod tests {
             driver.broker.notify(HOME, "poke", Vec::new());
             driver.settle();
         }
+        /// It waits no more, and does what it was asked meanwhile WHEN IT IS
+        /// DELIVERED SOMETHING NEXT: for a test that does not hold the
+        /// driver (the loop of a broker process does), where the next
+        /// request of any terminal brings that about.
+        pub(crate) fn waits_no_more(&self) {
+            *self.slow.borrow_mut() = false;
+        }
+        /// It does the oldest of what it was asked meanwhile, and goes on
+        /// waiting.
+        pub(crate) fn answers_one(&self, driver: &mut Driver) {
+            *self.one.borrow_mut() = true;
+            driver.broker.notify(HOME, "poke", Vec::new());
+            driver.settle();
+        }
     }
 
     impl ModuleIo for PlayedHome {
@@ -663,7 +679,9 @@ pub(crate) mod tests {
                 self.held.borrow_mut().push(envelope.clone());
             }
             if *self.slow.borrow() {
-                return Ok(Vec::new());
+                let oldest = self.one.replace(false) && !self.held.borrow().is_empty();
+                let held = oldest.then(|| self.held.borrow_mut().remove(0));
+                return held.iter().map(|request| self.done(request)).collect();
             }
             let held = std::mem::take(&mut *self.held.borrow_mut());
             held.iter().map(|request| self.done(request)).collect()
@@ -727,6 +745,9 @@ pub(crate) mod tests {
         pub(crate) driver: Driver,
         pub(crate) vault: VaultClient,
         pub(crate) home: PlayedHome,
+        /// The plugin of the app `shop`, played: for what an app's plugin
+        /// does beside the settings (a question it has the person asked).
+        pub(crate) shop: crate::views::tests::Fake,
         user: String,
         _dir: OwnHome,
     }
@@ -742,8 +763,15 @@ pub(crate) mod tests {
     pub(crate) fn scene_of(name: &str, user: &str, attached: bool) -> Scene {
         let dir =
             std::env::temp_dir().join(format!("clpsi-settings-test-{}-{name}", std::process::id()));
-        let (mut driver, _shop, own) = a_driver_at(dir.clone(), attached, user, "shop");
-        if attached {
+        scene_at(dir, user, attached, attached)
+    }
+
+    /// The same on the directory `dir`; `terminal`: the terminal 1 is
+    /// attached to the broker process's driver (else nobody is yet: the
+    /// loop of a broker process attaches those that come).
+    fn scene_at(dir: std::path::PathBuf, user: &str, attached: bool, terminal: bool) -> Scene {
+        let (mut driver, shop, own) = a_driver_at(dir.clone(), attached, user, "shop");
+        if terminal {
             driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
         }
         let home = PlayedHome::default();
@@ -755,6 +783,7 @@ pub(crate) mod tests {
             driver,
             vault,
             home,
+            shop,
             user: user.to_string(),
             _dir: own,
         }
@@ -767,8 +796,21 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn alices_of(name: &str, attached: bool) -> Scene {
+        with_her_secret(scene_of(name, "alice", attached))
+    }
+
+    /// ALICE'S BROKER PROCESS BEFORE A TERMINAL CAME TO IT, on the home
+    /// `dir` (the test's own: the path of a socket in it has a small
+    /// bound): the driver is a broker process's, and its loop attaches the
+    /// terminals that come.
+    pub(crate) fn alices_process_at(dir: std::path::PathBuf) -> Scene {
+        with_her_secret(scene_at(dir, "alice", true, false))
+    }
+
+    /// The scene's vault is handed alice's secret, as at a sign-in through
+    /// the browser.
+    fn with_her_secret(scene: Scene) -> Scene {
         use p256::pkcs8::EncodePrivateKey;
-        let scene = scene_of(name, "alice", attached);
         let key = p256::SecretKey::from_slice(&[7; 32])
             .unwrap()
             .to_pkcs8_pem(p256::pkcs8::LineEnding::LF)
@@ -828,6 +870,21 @@ pub(crate) mod tests {
     }
 
     impl Scene {
+        /// For a test that hands the driver on (to a terminal's session):
+        /// the driver, Home's played plugin, and the home's directory,
+        /// which is the test's until it ends.
+        pub(crate) fn parts(self) -> (Driver, PlayedHome, OwnHome) {
+            (self.driver, self.home, self._dir)
+        }
+        /// The same for a test that asks afterwards what is kept: with what
+        /// is alice's in place of the plugin alone.
+        pub(crate) fn hers(self) -> (Driver, Hers, OwnHome) {
+            let hers = Hers {
+                vault: self.vault,
+                home: self.home,
+            };
+            (self.driver, hers, self._dir)
+        }
         /// The command, with `word` after `clpsi settings appearance`
         /// (none: `clpsi settings`). It ends without a network: the played
         /// plugin answers at once.
@@ -844,8 +901,7 @@ pub(crate) mod tests {
         }
         /// `plain` as the vault seals it for the dock's app under `name`.
         pub(crate) fn sealed_as(&self, name: &str, plain: &[u8]) -> Vec<u8> {
-            let call = AppSealCall::of_the_shell("alice", "home", false, name, plain.to_vec());
-            self.vault.app_sealed(&call.unwrap()).unwrap()
+            sealed_by(&self.vault, name, plain)
         }
         /// `plain` as the vault seals it as the dock's settings.
         pub(crate) fn sealed(&self, plain: &[u8]) -> Vec<u8> {
@@ -862,9 +918,41 @@ pub(crate) mod tests {
         }
         /// What the file Home's plugin keeps opens to, as the dock's settings.
         pub(crate) fn kept(&self) -> Result<Vec<u8>, String> {
-            let sealed = self.home.file().ok_or("no file")?;
-            let call = AppSealCall::of_the_shell("alice", "home", true, "preferences", sealed)?;
-            self.vault.app_sealed(&call).map_err(|e| format!("{e:#}"))
+            opened_by(&self.vault, &self.home)
+        }
+    }
+
+    /// `plain` as `vault` seals it for the dock's app under `name`.
+    fn sealed_by(vault: &VaultClient, name: &str, plain: &[u8]) -> Vec<u8> {
+        let call = AppSealCall::of_the_shell("alice", "home", false, name, plain.to_vec());
+        vault.app_sealed(&call.unwrap()).unwrap()
+    }
+
+    /// What the file Home's plugin keeps opens to under `vault`, as the
+    /// dock's settings.
+    fn opened_by(vault: &VaultClient, home: &PlayedHome) -> Result<Vec<u8>, String> {
+        let sealed = home.file().ok_or("no file")?;
+        let call = AppSealCall::of_the_shell("alice", "home", true, "preferences", sealed)?;
+        vault.app_sealed(&call).map_err(|e| format!("{e:#}"))
+    }
+
+    /// WHAT IS ALICE'S IN A SCENE WHOSE DRIVER WAS HANDED ON
+    /// ([`Scene::hers`]): her vault, and Home's played plugin.
+    pub(crate) struct Hers {
+        vault: VaultClient,
+        pub(crate) home: PlayedHome,
+    }
+
+    impl Hers {
+        /// Home's plugin keeps the record of the line `name` of Home's
+        /// vectors file, sealed as the dock's settings.
+        pub(crate) fn keeps(&self, name: &str) {
+            self.home
+                .keeps(sealed_by(&self.vault, "preferences", &vector(name)));
+        }
+        /// What the file Home's plugin keeps opens to, as the dock's settings.
+        pub(crate) fn kept(&self) -> Result<Vec<u8>, String> {
+            opened_by(&self.vault, &self.home)
         }
     }
 

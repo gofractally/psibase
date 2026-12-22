@@ -277,6 +277,11 @@ struct Ended {
     /// The account's key was put in the vault under the passphrase this
     /// terminal lent (`Hello::fresh`): the terminal keeps it now.
     kept: Option<bool>,
+    /// Why a choice of the settings was not written, where it came to its
+    /// end while this terminal was leaving
+    /// ([`crate::tui::App::last_words`]): the terminal says it on its plain
+    /// screen. A trailing optional.
+    said: Option<String>,
 }
 
 fn frame_of(grid: &Grid, input: u64) -> FrameOut {
@@ -872,9 +877,11 @@ async fn serve_on(
                 let Some(current) = seats.get_mut(&connection) else {
                     continue;
                 };
-                let mut gone = false;
+                // Whether this terminal leaves: by its person's own word (`bye`: true), or
+                // because it is gone (false).
+                let mut leaves = None;
                 match record {
-                    In::Gone => gone = true,
+                    In::Gone => leaves = Some(false),
                     In::Record(record) => {
                         match record.kind.as_str() {
                             kind::KEY => {
@@ -902,14 +909,19 @@ async fn serve_on(
                                     current.app.lent(&driver, &loan.name, &loan.passphrases);
                                 }
                             }
-                            kind::BYE => gone = true,
+                            kind::BYE => leaves = Some(true),
                             // A kind this process does not know: nothing.
                             _ => {}
                         }
                         current.input += 1;
                     }
                 }
-                if gone {
+                // THE TERMINAL LEAVES, and this process goes on without it. EXCEPT WHERE A
+                // CHOICE OF ITS SETTINGS IS ON ITS WAY: then its session stays, with nobody at
+                // it, until that is at its end ([`App::leaves`]: a wait that has an end), and
+                // is ended below as a session that is over is. A terminal that is still there
+                // is told how it ended; its person's word said again ends it now.
+                if leaves.is_some_and(|said| current.app.leaves(&mut driver, said)) {
                     let seat = seats.remove(&connection).unwrap();
                     seat.app.leave(&mut driver);
                     crate::dev_log(&format!(
@@ -968,6 +980,11 @@ async fn serve_on(
                         outcome: ended::QUIT.to_string(),
                         ..Ended::default()
                     },
+                };
+                // (A choice of the settings that was not written while it left.)
+                let outcome = Ended {
+                    said: seat.app.last_words(),
+                    ..outcome
                 };
                 let _ = seat.out.send(packed(
                     kind::FRAME,
@@ -1183,6 +1200,11 @@ pub struct Remote {
     /// the broker process wants one ([`Remote::lends`]). None: this
     /// terminal lends nothing (a passphrase was given beforehand).
     lender: Option<Lender>,
+    /// The user left, and the broker process was told ([`Remote::leaving`]).
+    left: bool,
+    /// Why a choice of the settings was not written, where it came to its
+    /// end while this terminal was leaving ([`Ended::said`]).
+    last_words: Option<String>,
 }
 
 /// What a terminal keeps for a key, by the key's name.
@@ -1315,6 +1337,8 @@ pub async fn attach(
                     lost: None,
                     private,
                     lender: None,
+                    left: false,
+                    last_words: None,
                 }));
             }
             kind::ENDED => {
@@ -1431,10 +1455,22 @@ impl Remote {
         }
     }
 
-    /// The user leaves: the broker process is told, and goes on without
-    /// this terminal.
-    pub fn bye(&mut self) {
+    /// THE USER LEAVES (Ctrl-C). The broker process is told (`bye`), and
+    /// ends this terminal's time there: at once, or, WHERE A CHOICE OF THE
+    /// SETTINGS IS ON ITS WAY, when that is at its end (the frames it sends
+    /// meanwhile say so). None: that end is awaited ([`Remote::outcome`]:
+    /// the process says how it ended, or lets go of the connection). SAID
+    /// AGAIN, or where the process is gone: the terminal leaves now.
+    pub fn leaving(&mut self) -> Option<Outcome> {
+        let again = std::mem::replace(&mut self.left, true);
         let _ = self.out.send(bare(kind::BYE));
+        (again || self.lost.is_some()).then_some(Outcome::Quit)
+    }
+
+    /// Why a choice of the settings was not written, where it came to its
+    /// end while this terminal was leaving: once.
+    pub fn last_words(&mut self) -> Option<String> {
+        self.last_words.take()
     }
 
     pub fn grid(&self) -> Grid {
@@ -1467,7 +1503,11 @@ impl Remote {
         match record {
             In::Gone => {
                 if self.outcome.is_none() && self.lost.is_none() {
-                    self.lost = Some(Instant::now());
+                    match self.left {
+                        // (The process's answer to this terminal's own `bye`.)
+                        true => self.outcome = Some(Outcome::Quit),
+                        false => self.lost = Some(Instant::now()),
+                    }
                 }
             }
             In::Record(record) => {
@@ -1503,7 +1543,8 @@ impl Remote {
                         }
                     }
                     kind::ENDED => {
-                        let ended = psio::from_pssz::<Ended>(&record.body).unwrap_or_default();
+                        let mut ended = psio::from_pssz::<Ended>(&record.body).unwrap_or_default();
+                        self.last_words = ended.said.take();
                         self.outcome = Some(match ended.outcome.as_str() {
                             ended::QUIT => Outcome::Quit,
                             ended::SWITCH => {
@@ -2190,16 +2231,72 @@ mod tests {
         crate::driver::tests::OwnHome,
         PathBuf,
     ) {
-        use crate::driver::tests::{a_driver_at, another_process_writes_the_session};
-        let (mut driver, _plugin, home) = a_driver_at(dir.clone(), true, "alice", "shop");
+        use crate::driver::tests::a_driver_at;
+        let (driver, _plugin, home) = a_driver_at(dir.clone(), true, "alice", "shop");
+        let (driver, listener) = as_her_process_has_it(driver, &home, &socket);
+        (driver, listener, home, socket)
+    }
+
+    /// A driver on the home `home` as alice's broker process has it: the
+    /// home says alice is signed in (noted), and `socket` is bound in it.
+    fn as_her_process_has_it(
+        mut driver: Driver,
+        home: &crate::driver::tests::OwnHome,
+        socket: &Path,
+    ) -> (Driver, tokio::net::UnixListener) {
+        use crate::driver::tests::another_process_writes_the_session;
         // (Nobody listens yet: the writer tells nobody, and is not held.)
-        another_process_writes_the_session(&home, Some("alice"));
+        another_process_writes_the_session(home, Some("alice"));
         driver.note_session();
-        let sockets = dir.join("broker");
+        let sockets = home.0.join("broker");
         std::fs::create_dir_all(&sockets).unwrap();
         assert!(!tell_session_written(&sockets.join("nobody.sock")));
-        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-        (driver, listener, home, socket)
+        let listener = tokio::net::UnixListener::bind(socket).unwrap();
+        (driver, listener)
+    }
+
+    /// For a test of a choice of the settings in the loop of a broker
+    /// process: alice's process as [`a_process_of_alice`] has it, with
+    /// Home's plugin played, keeping Dark, and her vault. With them: what
+    /// is hers (to ask what is kept, and to make Home wait or refuse), the
+    /// home, and her directory in it, where her terminals look for the
+    /// socket ([`socket_path`]).
+    fn a_process_of_alice_with_her_settings(
+        tag: &str,
+    ) -> (
+        Driver,
+        tokio::net::UnixListener,
+        crate::settings::tests::Hers,
+        crate::driver::tests::OwnHome,
+        PathBuf,
+    ) {
+        use crate::settings::tests::{alices_process_at, DARK};
+        // (A short name: a socket's path has a small bound.)
+        let dir = std::env::temp_dir().join(format!("c{tag}{}", std::process::id()));
+        let her_directory = dir.join("c0ffee").join("alice");
+        let (driver, hers, home) = alices_process_at(dir).hers();
+        hers.keeps(DARK);
+        let (driver, listener) = as_her_process_has_it(driver, &home, &socket_path(&her_directory));
+        (driver, listener, hers, home, her_directory)
+    }
+
+    /// HOW THE BROKER PROCESS ENDED A TEST'S TERMINAL: what it said (its
+    /// frames are passed over). None: it let go of the connection and
+    /// said nothing. (Ten seconds at most.)
+    async fn ended_of(read: &mut OwnedReadHalf) -> Option<Ended> {
+        let told = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match read_record(read).await {
+                    Ok(record) if record.kind == kind::ENDED => {
+                        return Some(psio::from_pssz::<Ended>(&record.body).unwrap())
+                    }
+                    Ok(_) => {}
+                    Err(_) => return None,
+                }
+            }
+        });
+        told.await
+            .expect("the terminal was neither told how it ended nor let go")
     }
 
     /// A terminal attaches to the broker process on `socket`, as a
@@ -2661,6 +2758,413 @@ mod tests {
             _ = process => panic!("the broker process ended under its terminals"),
             _ = outside => {}
         }
+    }
+
+    /// The person at a test's terminal of alice's process chooses Light on
+    /// the settings screen, where Dark is kept, while Home takes its time
+    /// from the choice on: the screen says that the choice is on its way.
+    /// Whether it was all shown: what is kept, then the choice on its way.
+    async fn chooses_light_while_home_takes_its_time(
+        read: &mut OwnedReadHalf,
+        write: &mut OwnedWriteHalf,
+        hers: &crate::settings::tests::Hers,
+    ) -> bool {
+        presses(write, "t").await;
+        let kept = shown(read, "appearance: Dark").await.is_ok();
+        presses(write, "3").await;
+        hers.home.takes_its_time();
+        presses(write, "Enter").await;
+        kept && shown(read, "appearance: Dark, changing to Light")
+            .await
+            .is_ok()
+    }
+
+    /// A TERMINAL THAT LEAVES ITS BROKER PROCESS WITH A CHOICE OF THE
+    /// SETTINGS ON ITS WAY (its person's word: `bye`) IS NOT LET GO UNTIL
+    /// THE CHOICE IS AT ITS END. Meanwhile its screen says what is waited
+    /// for. Then it is told that its session ended as its person said, and
+    /// WHERE THE CHOICE WAS NOT WRITTEN, WHY, in the sentence the settings
+    /// screen would have shown: the terminal says it on its plain screen.
+    /// A choice that was written has nothing said of it. THE WORD SAID
+    /// AGAIN ends the terminal's time there at once: nothing is said, and
+    /// the choice is not carried on for somebody who would not wait. A
+    /// TERMINAL THAT IS GONE AFTER ITS WORD has not said it again: its
+    /// choice is carried to its end.
+    /// (Home answers when another terminal's screen asks it something: no
+    /// test holds the driver of a process's loop. That the process has
+    /// seen a terminal gone: it answered a key of the other terminal that
+    /// was pressed afterwards.)
+    #[tokio::test]
+    async fn a_terminal_that_says_bye_with_a_choice_on_its_way_is_kept_until_the_choice_is_at_its_end(
+    ) {
+        use crate::settings::tests::{vector, DARK, LIGHT, NO_FOLDER_SAID};
+        /// What comes after the terminal's word.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Then {
+            Written,
+            Refused,
+            SaidAgain,
+            Gone,
+        }
+        let mut ends = Vec::new();
+        for (tag, then) in [
+            ("bw", Then::Written),
+            ("br", Then::Refused),
+            ("ba", Then::SaidAgain),
+            ("bd", Then::Gone),
+        ] {
+            let (driver, listener, hers, _home, her_directory) =
+                a_process_of_alice_with_her_settings(tag);
+            let socket = socket_path(&her_directory);
+            let process = serve_on(
+                driver,
+                listener,
+                Vec::new(),
+                "psibase.test".to_string(),
+                Duration::from_secs(60),
+            );
+            let outside = async {
+                let mut other = a_terminal_attaches(&socket).await;
+                let (mut read, mut write) = a_terminal_attaches(&socket).await;
+                let mut shown_all =
+                    chooses_light_while_home_takes_its_time(&mut read, &mut write, &hers).await;
+                hers.home
+                    .refuses_a_write((then == Then::Refused).then_some(NO_FOLDER_SAID));
+                // ITS PERSON LEAVES: the terminal is kept, and shown what is waited for.
+                write.write_all(&bare(kind::BYE)).await.unwrap();
+                shown_all &= shown(&mut read, "clpsi leaves when it is written.")
+                    .await
+                    .is_ok();
+                // What comes before Home answers anything, and what the terminal is told then.
+                let mut terminal = Some((read, write));
+                let mut told = None;
+                match (then, terminal.as_mut()) {
+                    (Then::SaidAgain, Some((read, write))) => {
+                        write.write_all(&bare(kind::BYE)).await.unwrap();
+                        told = ended_of(read).await;
+                    }
+                    (Then::Gone, _) => {
+                        terminal = None;
+                        presses(&mut other.1, "Down").await;
+                        let answered = next_screen(&mut other.0);
+                        shown_all &= tokio::time::timeout(Duration::from_secs(10), answered)
+                            .await
+                            .is_ok();
+                    }
+                    _ => {}
+                }
+                // HOME ANSWERS, at the other terminal's next request (its screen shows what is
+                // kept: Home has answered).
+                hers.home.waits_no_more();
+                presses(&mut other.1, "t").await;
+                shown_all &= shown(&mut other.0, "kept in your Files").await.is_ok();
+                if let (Then::Written | Then::Refused, Some((read, _))) = (then, terminal.as_mut())
+                {
+                    told = ended_of(read).await;
+                }
+                (
+                    shown_all,
+                    told.map(|ended| (ended.outcome, ended.said)),
+                    hers.kept(),
+                )
+            };
+            ends.push(tokio::select! {
+                _ = process => panic!("the broker process ended under its terminals"),
+                end = outside => end,
+            });
+        }
+        let quit = ended::QUIT.to_string();
+        let refused = "not changed: Home has no folder in your Files to keep it in. Allow Home its folder again in Files, under Apps, then choose again";
+        assert_eq!(
+            ends,
+            vec![
+                (true, Some((quit.clone(), None)), Ok(vector(LIGHT))),
+                (
+                    true,
+                    Some((quit, Some(refused.to_string()))),
+                    Ok(vector(DARK))
+                ),
+                (true, None, Ok(vector(DARK))),
+                (true, None, Ok(vector(LIGHT))),
+            ]
+        );
+    }
+
+    /// THE CHOICE OF A TERMINAL THAT IS GONE IS CARRIED TO ITS END BY THE
+    /// BROKER PROCESS: its connection ended with no word while the write
+    /// was on its way, and what it chose is written all the same, as
+    /// another terminal of the process sees on its own settings screen.
+    /// (That the process has seen the terminal gone: it answered a key of
+    /// the other terminal that was pressed afterwards.)
+    #[tokio::test]
+    async fn the_choice_of_a_terminal_that_is_gone_is_carried_to_its_end_by_the_broker_process() {
+        use crate::settings::tests::{vector, LIGHT};
+        let (driver, listener, hers, _home, her_directory) =
+            a_process_of_alice_with_her_settings("bg");
+        let socket = socket_path(&her_directory);
+        let process = serve_on(
+            driver,
+            listener,
+            Vec::new(),
+            "psibase.test".to_string(),
+            Duration::from_secs(60),
+        );
+        let outside = async {
+            let mut other = a_terminal_attaches(&socket).await;
+            let (mut read, mut write) = a_terminal_attaches(&socket).await;
+            let chosen =
+                chooses_light_while_home_takes_its_time(&mut read, &mut write, &hers).await;
+            // THE TERMINAL IS GONE. The other one's screen asks Home what is kept, and waits too.
+            drop((read, write));
+            presses(&mut other.1, "t").await;
+            let reading = shown(&mut other.0, "appearance: reading what is kept")
+                .await
+                .is_ok();
+            // HOME ANSWERS, at the other terminal's next request. (The screen is asked for twice:
+            // what it read the first time may have been read before the choice was written.)
+            hers.home.waits_no_more();
+            for _ in 0..2 {
+                presses(&mut other.1, "Esc").await;
+                presses(&mut other.1, "t").await;
+            }
+            let written = shown(&mut other.0, "appearance: Light").await.is_ok();
+            (chosen, reading, written, hers.kept())
+        };
+        let end = tokio::select! {
+            _ = process => panic!("the broker process ended under its terminals"),
+            end = outside => end,
+        };
+        assert_eq!(end, (true, true, true, Ok(vector(LIGHT))));
+    }
+
+    /// What the loop of a test's terminal painted, seen from outside it.
+    #[derive(Clone, Default)]
+    struct Painted(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+
+    impl std::io::Write for Painted {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Painted {
+        /// Whether `text` was painted, at the latest ten seconds from now.
+        async fn shows(&self, text: &str) -> bool {
+            let painted = async {
+                while !String::from_utf8_lossy(&self.0.borrow()).contains(text) {
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), painted)
+                .await
+                .is_ok()
+        }
+    }
+
+    /// A terminal's hello as a test's terminal says it.
+    fn a_hello() -> Hello {
+        Hello {
+            version: VERSION,
+            cols: 100,
+            rows: 30,
+            ..Hello::default()
+        }
+    }
+
+    /// The key that leaves clpsi (Ctrl-C), as the terminal gives it.
+    fn the_key_that_leaves() -> crossterm::event::Event {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL))
+    }
+
+    /// THE TERMINAL'S OWN SIDE, with its session in a broker process: THE
+    /// KEY THAT LEAVES, WITH A CHOICE ON ITS WAY, does not end its loop.
+    /// The process is told, the screen says what is waited for, and the
+    /// loop goes on until the process says how the session ended. A CHOICE
+    /// THAT WAS NOT WRITTEN IS SAID ON THE PLAIN TERMINAL, in the sentence
+    /// the process sent with the end, once. A TERMINAL THAT IS ITSELF GONE
+    /// (its events are at an end) waits the same way, for the same end.
+    /// THE KEY AGAIN ends the loop now, and nothing is said. (The terminal
+    /// as clpsi has it: attached as a terminal attaches, its loop the loop
+    /// of an attended terminal.)
+    #[tokio::test]
+    async fn the_key_that_leaves_a_terminal_of_a_broker_process_waits_for_the_choice_and_a_bad_end_is_said_on_the_plain_terminal(
+    ) {
+        use crate::settings::tests::NO_FOLDER_SAID;
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        /// How the terminal is left.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Left {
+            ByTheKey,
+            Gone,
+            ByTheKeyTwice,
+        }
+        let mut ends = Vec::new();
+        for (tag, left) in [
+            ("bt", Left::ByTheKey),
+            ("bu", Left::Gone),
+            ("bv", Left::ByTheKeyTwice),
+        ] {
+            let (driver, listener, hers, _home, her_directory) =
+                a_process_of_alice_with_her_settings(tag);
+            let process = serve_on(
+                driver,
+                listener,
+                Vec::new(),
+                "psibase.test".to_string(),
+                Duration::from_secs(60),
+            );
+            let outside = async {
+                let _process = tokio::task::spawn_local(process);
+                let mut other = a_terminal_attaches(&socket_path(&her_directory)).await;
+                let start = || -> Result<std::process::Child> { bail!("a test starts no process") };
+                let Ok(Attach::Attached(remote)) = attach(&her_directory, a_hello(), &start).await
+                else {
+                    panic!("the terminal was not attached")
+                };
+                let mut seat = crate::tui::Seat::Remote(remote);
+                let (terminal, mut events) = mpsc::unbounded_channel();
+                let painted = Painted::default();
+                let mut out = painted.clone();
+                let looped = tokio::task::spawn_local(async move {
+                    let outcome = crate::tui::attended(&mut seat, &mut events, &mut out).await;
+                    // (The screen is put back: what is said now stays on the plain terminal.)
+                    let mut plain = Vec::new();
+                    crate::tui::said_at_the_end(&mut seat, &mut plain);
+                    crate::tui::said_at_the_end(&mut seat, &mut plain);
+                    (outcome, String::from_utf8(plain).unwrap())
+                });
+                let key = |code: KeyCode| {
+                    let key = Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+                    terminal.send(key).unwrap()
+                };
+                // Light is chosen where Dark is kept; Home takes its time, and will refuse the write.
+                key(KeyCode::Char('t'));
+                let mut shown_all = painted.shows("appearance: Dark").await;
+                key(KeyCode::Char('3'));
+                hers.home.takes_its_time();
+                hers.home.refuses_a_write(Some(NO_FOLDER_SAID));
+                key(KeyCode::Enter);
+                shown_all &= painted.shows("appearance: Dark, changing to Light").await;
+                // THE TERMINAL IS LEFT, and its loop goes on.
+                let mut terminal = Some(terminal);
+                match left {
+                    // (Gone: nothing more is painted. That the process was told: it answered a
+                    // key of the other terminal that was pressed after the loop had its turn.)
+                    Left::Gone => {
+                        terminal = None;
+                        tokio::task::yield_now().await;
+                        presses(&mut other.1, "Down").await;
+                        let answered = next_screen(&mut other.0);
+                        shown_all &= tokio::time::timeout(Duration::from_secs(10), answered)
+                            .await
+                            .is_ok();
+                    }
+                    _ => {
+                        terminal
+                            .as_ref()
+                            .unwrap()
+                            .send(the_key_that_leaves())
+                            .unwrap();
+                        shown_all &= painted.shows("clpsi leaves when it is written.").await;
+                    }
+                }
+                let waited = !looped.is_finished();
+                match (left, &terminal) {
+                    // THE KEY AGAIN: the loop ends now.
+                    (Left::ByTheKeyTwice, Some(terminal)) => {
+                        terminal.send(the_key_that_leaves()).unwrap()
+                    }
+                    // HOME ANSWERS (it refuses), at the other terminal's next request: the loop
+                    // ends as the person said, and the plain terminal is told why.
+                    _ => {
+                        hers.home.waits_no_more();
+                        presses(&mut other.1, "t").await;
+                    }
+                }
+                let ended = tokio::time::timeout(Duration::from_secs(10), looped)
+                    .await
+                    .expect("the loop of the terminal did not end")
+                    .unwrap();
+                (
+                    shown_all,
+                    waited,
+                    matches!(ended.0, Ok(Outcome::Quit)),
+                    ended.1,
+                )
+            };
+            ends.push(tokio::task::LocalSet::new().run_until(outside).await);
+        }
+        let said = "clpsi: settings: not changed: Home has no folder in your Files to keep it in. Allow Home its folder again in Files, under Apps, then choose again\n";
+        assert_eq!(
+            ends,
+            vec![
+                (true, true, true, said.to_string()),
+                (true, true, true, said.to_string()),
+                (true, true, true, String::new()),
+            ]
+        );
+    }
+
+    /// THE KEY THAT LEAVES IS NEVER HELD BY A BROKER PROCESS THAT DOES NOT
+    /// ANSWER: the terminal tells the process and waits for its answer (the
+    /// process may have a choice of the settings to carry to its end), and
+    /// THE KEY AGAIN ends the terminal's loop now, whatever the process
+    /// does. WHERE THE PROCESS IS GONE the first key ends it: nobody is
+    /// there to wait for. (A process that does not answer: one that is not
+    /// run any more after the terminal attached, its sockets open.)
+    #[tokio::test]
+    async fn the_key_again_leaves_a_terminal_whose_broker_process_does_not_answer_and_the_key_leaves_one_whose_process_is_gone(
+    ) {
+        let mut ends = Vec::new();
+        for (tag, gone) in [("bn", false), ("bl", true)] {
+            let (driver, listener, _home, her_directory) =
+                a_process_of_alice_where_her_terminals_look(tag);
+            let mut process = Some(Box::pin(serve_on(
+                driver,
+                listener,
+                Vec::new(),
+                "psibase.test".to_string(),
+                Duration::from_secs(60),
+            )));
+            let outside = async {
+                let start = || -> Result<std::process::Child> { bail!("a test starts no process") };
+                let attached = tokio::select! {
+                    _ = process.as_mut().unwrap() => panic!("the broker process ended under its terminal"),
+                    attached = attach(&her_directory, a_hello(), &start) => attached,
+                };
+                let Ok(Attach::Attached(remote)) = attached else {
+                    panic!("the terminal was not attached")
+                };
+                let mut seat = crate::tui::Seat::Remote(remote);
+                let (terminal, mut events) = mpsc::unbounded_channel();
+                let painted = Painted::default();
+                let mut out = painted.clone();
+                let looped = tokio::task::spawn_local(async move {
+                    crate::tui::attended(&mut seat, &mut events, &mut out).await
+                });
+                // THE PROCESS IS GONE (the terminal says so), or runs no more from here on.
+                let mut said_gone = false;
+                if gone {
+                    drop(process.take());
+                    said_gone = painted.shows("Press Enter to start it again.").await;
+                }
+                // THE KEY THAT LEAVES, and the loop's turn at it.
+                terminal.send(the_key_that_leaves()).unwrap();
+                tokio::task::yield_now().await;
+                let waits = !looped.is_finished();
+                // THE KEY AGAIN (to a loop that has ended, it is nobody's).
+                let _ = terminal.send(the_key_that_leaves());
+                let ended = tokio::time::timeout(Duration::from_secs(10), looped).await;
+                (said_gone, waits, matches!(ended, Ok(Ok(Ok(Outcome::Quit)))))
+            };
+            ends.push(tokio::task::LocalSet::new().run_until(outside).await);
+        }
+        assert_eq!(ends, vec![(false, true, true), (true, false, true)]);
     }
 
     #[test]
