@@ -71,15 +71,18 @@ describe("the page's prepared queries and the plugin's own bytes", () => {
                 { index: 1, provider: "sigtwo", address: "22".repeat(20) },
                 { index: 2, provider: "sigtri", address: "33".repeat(20) },
             ],
-            reserve: 1_000_000n,
-            locked: 0n,
             batch: null,
         });
+        // The bridge's coins, each as the plugin says it: ETH, and a coin nobody has named, by its token's number beside its contract's bytes.
+        expect(shown.read().data?.coins).toEqual([
+            { token: 7, name: null, label: "eth", contract: new Uint8Array(0), places: 8, reserve: 1_000_000n, locked: 0n, withdrawalFee: 1000n, said: null },
+            { token: 9, name: null, label: "eth.#9", contract: new Uint8Array(20).fill(0xc0), places: 6, reserve: 0n, locked: 0n, withdrawalFee: 0n, said: null },
+        ]);
         expect(shown.read().data?.batches).toEqual([]);
         expect([shown.read().block, shown.read().followed, shown.read().error]).toEqual([30, true, undefined]);
         opened[0].onItem(item("public.signed.answer", 51));
-        expect(shown.read().data?.batches).toEqual([{ nonce: 0n, status: 0, gathered: 3, block: "" }]);
-        expect([shown.read().data?.bridge?.locked, shown.read().data?.bridge?.batch, shown.read().block]).toEqual([801_000n, 0n, 51]);
+        expect(shown.read().data?.batches).toEqual([{ nonce: 0n, status: 0, gathered: 3, sums: [{ coin: { label: "eth", places: 8 }, total: 800_000n }], block: "" }]);
+        expect([shown.read().data?.coins?.[0].locked, shown.read().data?.bridge?.batch, shown.read().block]).toEqual([801_000n, 0n, 51]);
         expect(told).toBe(2);
         shown.stop();
 
@@ -88,9 +91,15 @@ describe("the page's prepared queries and the plugin's own bytes", () => {
         expect(own.read().data).toEqual({
             user: "alicesmith",
             mine: {
-                held: 198_000n,
-                deposits: [{ id: 1n, amount: 1_000_000n, credited: 999_000n }],
-                withdrawals: [{ id: 1n, address: "ffcf8fdee72ac11b5c542428b35eef5769c409f0", amount: 800_000n, fee: 1000n, status: 1, batch: 0n, canCancel: false, pending: false }],
+                held: [
+                    { coin: { token: 7, name: null, label: "eth", contract: new Uint8Array(0), places: 8, said: null }, amount: 198_000n },
+                    { coin: { token: 9, name: null, label: "eth.#9", contract: new Uint8Array(20).fill(0xc0), places: 6, said: null }, amount: 0n },
+                ],
+                deposits: [{ id: 1n, coin: { label: "eth", places: 8 }, amount: 1_000_000n, credited: 999_000n }],
+                withdrawals: [
+                    { id: 1n, coin: { label: "eth", places: 8 }, address: "ffcf8fdee72ac11b5c542428b35eef5769c409f0", amount: 800_000n, fee: 1000n, status: 1, batch: 0n, canCancel: false, pending: false },
+                ],
+                kept: [],
             },
         });
         own.stop();

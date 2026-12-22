@@ -6,7 +6,7 @@
       "argv": [
         "cmake",
         "--build",
-        "/Users/dlarimer/psibase-foundation-psitri/build-native-psitri",
+        "<home>/psibase-foundation-psitri/build-native-psitri",
         "--target",
         "WatchdogTests",
         "PsitriDatabaseTests",
@@ -23,7 +23,7 @@
     {
       "name": "watchdog-0",
       "argv": [
-        "/Users/dlarimer/psibase-foundation-psitri/build-native-psitri/native/libraries/psibase/native/tests/WatchdogTests"
+        "<home>/psibase-foundation-psitri/build-native-psitri/native/libraries/psibase/native/tests/WatchdogTests"
       ],
       "exit_code": 0,
       "expected_exit_code": 0,
@@ -32,7 +32,7 @@
     {
       "name": "watchdog-1",
       "argv": [
-        "/Users/dlarimer/psibase-foundation-psitri/build-native-psitri/native/libraries/psibase/native/tests/WatchdogTests"
+        "<home>/psibase-foundation-psitri/build-native-psitri/native/libraries/psibase/native/tests/WatchdogTests"
       ],
       "exit_code": 0,
       "expected_exit_code": 0,
@@ -41,7 +41,7 @@
     {
       "name": "watchdog-2",
       "argv": [
-        "/Users/dlarimer/psibase-foundation-psitri/build-native-psitri/native/libraries/psibase/native/tests/WatchdogTests"
+        "<home>/psibase-foundation-psitri/build-native-psitri/native/libraries/psibase/native/tests/WatchdogTests"
       ],
       "exit_code": 0,
       "expected_exit_code": 0,
@@ -50,7 +50,7 @@
     {
       "name": "database",
       "argv": [
-        "/Users/dlarimer/psibase-foundation-psitri/build-native-psitri/native/libraries/psibase/native/tests/PsitriDatabaseTests"
+        "<home>/psibase-foundation-psitri/build-native-psitri/native/libraries/psibase/native/tests/PsitriDatabaseTests"
       ],
       "exit_code": 0,
       "expected_exit_code": 0,
@@ -59,7 +59,7 @@
     {
       "name": "vm-traps",
       "argv": [
-        "/Users/dlarimer/psibase-foundation-psitri/build-native-psitri/native/libraries/psibase/native/tests/DarwinCpuVmTrapTests"
+        "<home>/psibase-foundation-psitri/build-native-psitri/native/libraries/psibase/native/tests/DarwinCpuVmTrapTests"
       ],
       "exit_code": 0,
       "expected_exit_code": 0,
@@ -68,7 +68,7 @@
     {
       "name": "config-help",
       "argv": [
-        "/Users/dlarimer/psibase-foundation-psitri/build-native-psitri/psinode",
+        "<home>/psibase-foundation-psitri/build-native-psitri/psinode",
         "--help"
       ],
       "exit_code": 1,
@@ -78,8 +78,8 @@
     {
       "name": "legacy-cache-rejected",
       "argv": [
-        "/Users/dlarimer/psibase-foundation-psitri/build-native-psitri/psinode",
-        "/Users/dlarimer/psibase-foundation-psitri/build-native-psitri/evidence/20261121T202331Z/storage-config-diovvt_j",
+        "<home>/psibase-foundation-psitri/build-native-psitri/psinode",
+        "<home>/psibase-foundation-psitri/build-native-psitri/evidence/20261121T202331Z/storage-config-diovvt_j",
         "--database-cache-size",
         "256MiB"
       ],
@@ -90,8 +90,8 @@
     {
       "name": "unknown-policy-rejected",
       "argv": [
-        "/Users/dlarimer/psibase-foundation-psitri/build-native-psitri/psinode",
-        "/Users/dlarimer/psibase-foundation-psitri/build-native-psitri/evidence/20261121T202331Z/storage-config-6qk10gjq",
+        "<home>/psibase-foundation-psitri/build-native-psitri/psinode",
+        "<home>/psibase-foundation-psitri/build-native-psitri/evidence/20261121T202331Z/storage-config-6qk10gjq",
         "--database-cache-policy",
         "unqualified"
       ],

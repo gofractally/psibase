@@ -229,6 +229,17 @@
         load(false);
     };
     window.addEventListener("activity-data", start);
+    // A LINK OF THE PAGE IS GONE TO BY THE PAGE (`ways.placeOf` says why): the address is written and the place
+    // drawn, with no move of the frame. Back and Forward, and an address typed, come as the two events after it.
+    document.addEventListener("click", (press) => {
+        const link = press.target instanceof Element ? press.target.closest("a") : null;
+        const place = link && ways.placeOf(press, link.getAttribute("href"), location.hash);
+        if (!place) return;
+        press.preventDefault();
+        if (!place.same) history.pushState(null, "", place.to);
+        draw();
+    });
+    window.addEventListener("popstate", draw);
     window.addEventListener("hashchange", draw);
     // Shown again after being in the back: read once. Nothing is read on a timer.
     document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && !location.hash.replace(/^#\/?/, "") && load(false));

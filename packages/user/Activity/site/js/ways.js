@@ -152,10 +152,25 @@
         list: { text: "This browser only. Another browser or phone keeps a list of its own.", to: "how-device" },
     };
 
+    /**
+     * A PRESS ON A LINK OF THE PAGE: the place of this page it leads to, which the page then goes to ITSELF (it writes
+     * the address and draws), or nothing, which leaves the press to the browser. The page goes itself for a plain
+     * press on a link to `#/...`. Followed as a link, that is a move inside the same document, and in WebKit the
+     * frame around the page fires `load` for such a move, which Home reads as the page having left for another,
+     * and covers it (gofractally/psibase#2723; seen in Playwright's WebKit 27.2, and Chromium fires none).
+     * `history.pushState` to the same address fires none in either. A press with a key held, or with another
+     * button, is the browser's own (a new tab). `same`: the address is that place already, so nothing is written.
+     */
+    const placeOf = (press, href, hash) => {
+        if (!press || press.defaultPrevented || press.button !== 0 || press.metaKey || press.ctrlKey || press.shiftKey || press.altKey) return undefined;
+        if (typeof href !== "string" || !href.startsWith("#/")) return undefined;
+        return { to: href, same: href === hash };
+    };
+
     /** What the page says while Home has its question up. */
     const ASKING = { sentence: "Home is asking you.", more: "Activity reads nothing until you answer." };
 
-    const ways = { where, refusal, count, stateOf, titleOf, underOf, backgroundOf, pageOf, timeOf, tally, earlier, signedWith, clip, TIPS, ASKING, WAITED_MS };
+    const ways = { where, refusal, count, stateOf, titleOf, underOf, backgroundOf, pageOf, timeOf, tally, earlier, signedWith, clip, placeOf, TIPS, ASKING, WAITED_MS };
     if (typeof module === "object" && module.exports) module.exports = ways;
     else root.ActivityWays = ways;
 })(typeof window === "undefined" ? globalThis : window);

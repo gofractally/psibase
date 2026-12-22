@@ -1490,10 +1490,11 @@ export class Supervisor implements AppInterface {
             try {
                 await networkNamePromise;
                 this.setParentOrigination(appOrigin);
-                await this.preload([pluginId("host", "auth"), pluginId("host", "accounts")]);
+                await this.preload([pluginId("host", "auth"), pluginId("host", "login")]);
                 const user = this.supervisorCall(getCallArgs("host", "accounts", "api", "get-current-user", []));
                 const was = typeof user === "string" && user ? user : undefined;
-                if (was === account) this.supervisorCall(getCallArgs("host", "accounts", "active-app", "logout", []));
+                // (The logout is host:login's, as in `hostSignOut`: host:accounts keeps the record and has no logout to call.)
+                if (was === account) this.supervisorCall(getCallArgs("host", "login", "api", "logout", []));
                 return was;
             } finally {
                 this.plugins.disposeAll();

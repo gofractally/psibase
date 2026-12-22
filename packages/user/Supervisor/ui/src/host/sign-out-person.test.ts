@@ -622,8 +622,9 @@ describe("ending the account's session at another app (`endSessionAs`)", () => {
         const source = readFileSync(new URL("../supervisor.ts", import.meta.url), "utf8");
         const body = source.slice(source.indexOf("hostSignOutAs(appOrigin: string, account: string)"), source.indexOf("// The client plugin's transaction being signed"));
         expect(body).toMatch(/this\.setParentOrigination\(appOrigin\);/);
-        expect(body).toMatch(/const user = this\.supervisorCall\(getCallArgs\("host", "accounts", "api", "get-current-user", \[\]\)\);\s*const was = typeof user === "string" && user \? user : undefined;\s*if \(was === account\) this\.supervisorCall\(getCallArgs\("host", "accounts", "active-app", "logout", \[\]\)\);\s*return was;/);
-        expect(body).not.toMatch(/seedFromVault|seedFromDock|login/);
+        expect(body).toMatch(/const user = this\.supervisorCall\(getCallArgs\("host", "accounts", "api", "get-current-user", \[\]\)\);\s*const was = typeof user === "string" && user \? user : undefined;\s*(?:\/\/[^\n]*\s*)?if \(was === account\) this\.supervisorCall\(getCallArgs\("host", "login", "api", "logout", \[\]\)\);\s*return was;/);
+        // (Nothing that signs anybody in: `login` is there only as the name of the plugin whose logout it is.)
+        expect(body).not.toMatch(/seedFromVault|seedFromDock|login-for|loginFor|adopt|"api", "login"/);
         // (One logout in it, and that one behind the comparison.)
         expect(body.match(/"logout"/g)).toHaveLength(1);
     });

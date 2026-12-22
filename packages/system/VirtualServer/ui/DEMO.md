@@ -2,8 +2,8 @@
 
 gofractally/psibase#2445. A chain is running for this on the Rust node
 (`psinode-rs`), booted 2026-12-08 from branch `claude/vserver-ui` (with `claude/vserver-disk-model` c04472e181 merged) (worktree
-`/Users/dlarimer/agents/app/vserver-ui`, build
-`/Users/dlarimer/agents/app/vserver-ui-build`). Node and every package are of
+`<checkout>`, build
+`<build>`). Node and every package are of
 that one tree. DevDefault, billing on.
 
 | what | address |
@@ -29,8 +29,8 @@ that one tree. DevDefault, billing on.
    treasury (100,000 psi), then press "read again" at the top of the page:
 
    ```sh
-   PSIBASE_HOST=vsui.lvh.me bash /Users/dlarimer/agents/app/vserver-ui/tools/apps-demo/fuel.sh \
-       /Users/dlarimer/agents/app/vserver-ui-build /tmp/vserver-ui/chain3 <your account>
+   PSIBASE_HOST=vsui.lvh.me bash tools/apps-demo/fuel.sh \
+       <build> /tmp/vserver-ui/chain3 <your account>
    ```
 
 4. History: the network keeps no record of a transaction unless the
@@ -94,7 +94,7 @@ PID 26721 (also in `/tmp/vserver-ui/chain3/psinode.pid`).
 kill $(cat /tmp/vserver-ui/chain3/psinode.pid)
 
 # start again, with the chain as it was
-/Users/dlarimer/agents/app/vserver-ui-build/rust/rust-node-target/release/psinode-rs /tmp/vserver-ui/chain3 \
+<build>/rust/rust-node-target/release/psinode-rs /tmp/vserver-ui/chain3 \
     --producer prod --host vsui.lvh.me --listen https://127.0.0.1:8809 --listen /tmp/vserver-ui/chain3/socket \
     --tls-cert ~/.psibase-dev-ca-lvh/vsui.lvh.me.pem --tls-key ~/.psibase-dev-ca-lvh/vsui.lvh.me.key \
     >> /tmp/vserver-ui/chain3/node.log 2>&1 &
@@ -108,8 +108,8 @@ Node admin: https://x-admin.vsui.lvh.me:8809 (one-time password in
 ```sh
 cd /tmp/vserver-ui/e2e     # holds page.mjs, signin-lib.mjs and node_modules/playwright-core
 PSIBASE_HOST=vsui.lvh.me NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca-lvh/ca.pem \
-BUILD=/Users/dlarimer/agents/app/vserver-ui-build CHAIN=/tmp/vserver-ui/chain3 SHOTS=/tmp/vserver-ui/shots \
-TREE=/Users/dlarimer/agents/app/vserver-ui node page.mjs 8809
+BUILD=<build> CHAIN=/tmp/vserver-ui/chain3 SHOTS=/tmp/vserver-ui/shots \
+TREE=<checkout> node page.mjs 8809
 ```
 
 Each run signs up a new account, turns its history on (`HISTORY=0`: leaves it
