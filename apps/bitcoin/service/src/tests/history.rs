@@ -2589,3 +2589,633 @@ fn the_worst_complete_removes_96_rows_and_its_cost_is_measured(chain: Chain) -> 
     }
     Ok(())
 }
+
+// ---- what the heaviest reads cost -------------------------------------------
+
+/// THE WORST STATE'S FIGURES, each at the ceiling the bridge sets: the most
+/// batches outstanding at once (`makeBatch`: "Open batch limit"), the most
+/// inputs of a batch (the policy's `max_inputs`), the most requests a batch
+/// pays (the policy's `batch_size`), and the most times a batch's fee is
+/// raised (`bump`: "Fee revision limit").
+const HEAVY_BATCHES: u32 = 16;
+const HEAVY_INPUTS: u32 = 64;
+const HEAVY_PAID: u32 = 32;
+const HEAVY_BUMPS: u32 = 8;
+/// What each output a heavy batch spends is worth, and what each request it
+/// pays asks for: 32 requests are 6,304,000, more than 63 outputs hold, and
+/// 64 outputs (6,400,000) pay that, the dust, and the fee of 64 inputs and 33
+/// outputs (7,766 virtual bytes) at every rate up to 12.
+const HEAVY_OUTPUT: u64 = 100_000;
+const HEAVY_AMOUNT: u64 = 197_000;
+/// How many times each read is asked: seven, or three of one whose first
+/// answer took longer than `SLOW_US`.
+const HEAVY_SAMPLES: usize = 7;
+const FEW_SAMPLES: usize = 3;
+const SLOW_US: u128 = 30_000_000;
+
+/// The same world, for a copy of the chain (`Chain::fork`).
+fn another(world: &World) -> World {
+    World {
+        bitcoin: Bitcoin {
+            tip: world.bitcoin.tip,
+            time: world.bitcoin.time,
+        },
+        alice: world.alice,
+        treasury: world.treasury,
+        publisher: world.publisher,
+        providers: world.providers.clone(),
+        policy: world.policy.clone(),
+    }
+}
+/// `signers` are each asked for their signature of every input of `batch`'s
+/// revision `rev`: 16 inputs a call, the most `requestSigs` takes. How many
+/// calls that was.
+fn links_asked(
+    chain: &Chain,
+    world: &World,
+    batch: u32,
+    rev: u32,
+    signers: u8,
+    inputs: u32,
+) -> Result<usize, Error> {
+    let mut calls = 0;
+    for signer in 0..signers {
+        for _ in 0..inputs.div_ceil(16) {
+            Wrapper::push_from(chain, world.publisher)
+                .requestSigs(batch, rev, signer, 16)
+                .get()?;
+            calls += 1;
+        }
+    }
+    Ok(calls)
+}
+/// How many signing links `batch`'s revision `rev` has.
+fn links_of(chain: &Chain, batch: u32, rev: u32) -> usize {
+    chain
+        .open::<_, SigningLinkTable>()
+        .get_index_pk()
+        .range((batch, rev, 0, 0)..=(batch, rev, u8::MAX, u32::MAX))
+        .count()
+}
+/// The batches that are outstanding, oldest first.
+fn outstanding(chain: &Chain) -> Vec<Batch> {
+    chain
+        .open::<_, BatchTable>()
+        .get_index_pk()
+        .iter()
+        .filter(|b| b.status == 0)
+        .collect()
+}
+/// How many batches are outstanding, how many revisions there are, and how
+/// many signing links.
+fn heavy_counts(chain: &Chain) -> (usize, usize, usize) {
+    (
+        outstanding(chain).len(),
+        chain
+            .open::<_, RevisionTable>()
+            .get_index_pk()
+            .iter()
+            .count(),
+        chain
+            .open::<_, SigningLinkTable>()
+            .get_index_pk()
+            .iter()
+            .count(),
+    )
+}
+/// How many inputs `batch`'s revision `rev` spends.
+fn inputs_of(chain: &Chain, batch: u32, rev: u32) -> usize {
+    let revision = chain
+        .open::<_, RevisionTable>()
+        .get_index_pk()
+        .get(&(batch, rev))
+        .expect("the revision");
+    serde_json::from_str::<btc::Plan>(&revision.plan)
+        .unwrap()
+        .inputs
+        .len()
+}
+
+/// GET `path` at the app's host, as nobody, `HEAVY_SAMPLES` times (or
+/// `FEW_SAMPLES`), EACH TIMED BY THIS TEST'S CLOCK from before the call to
+/// the tester until the reply is in the test's hands, whole. Prints a
+/// `MEASURED` line for each and one for all, with `calls`: how many calls of
+/// `signing.findRequest` the read makes, computed from the rows. Answers the
+/// reply as JSON; `None` if the read was not answered with 200, the words it
+/// was answered with printed.
+fn read_measured(chain: &Chain, state: &str, path: &str, calls: usize) -> Option<Value> {
+    let mut runs = HEAVY_SAMPLES;
+    let mut times = vec![];
+    let mut answer = None;
+    while times.len() < runs {
+        let started = std::time::Instant::now();
+        let reply = chain.get(APP, path);
+        let micros = started.elapsed().as_micros();
+        let run = times.len() + 1;
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(error) => {
+                println!(
+                    "MEASURED {state}: GET {path}: run {run}: NOT ANSWERED after {micros} us; the tester's words: {error:#}"
+                );
+                return None;
+            }
+        };
+        println!(
+            "MEASURED {state}: GET {path}: run {run}: status {}, {} bytes, {micros} us",
+            reply.status,
+            reply.body.len()
+        );
+        if reply.status != 200 {
+            let words = String::from_utf8_lossy(&reply.body);
+            println!(
+                "MEASURED {state}: GET {path}: NOT ANSWERED WITH 200; the reply's words: {}",
+                words.chars().take(2000).collect::<String>()
+            );
+            return None;
+        }
+        if run == 1 && micros > SLOW_US {
+            runs = FEW_SAMPLES;
+        }
+        times.push(micros);
+        answer = Some(reply);
+    }
+    times.sort();
+    let reply = answer.expect("asked at least once");
+    println!(
+        "MEASURED {state}: GET {path}: findRequest calls computed {calls}; status {}; {} bytes; time us least {} median {}; {} runs",
+        reply.status,
+        reply.body.len(),
+        times[0],
+        times[times.len() / 2],
+        times.len()
+    );
+    Some(serde_json::from_slice(&reply.body).expect("the reply is JSON"))
+}
+/// How many members the array `name` of a reply has.
+fn members(reply: &Value, name: &str) -> usize {
+    reply[name]
+        .as_array()
+        .unwrap_or_else(|| panic!("{name} is a list"))
+        .len()
+}
+
+/// `/snapshot` asked once of the state `chain` is in, as nobody.
+struct Probe {
+    /// The state: outstanding batches, revisions, signing links.
+    counts: (usize, usize, usize),
+    /// What was answered: the status (0: the tester gave no reply), the
+    /// reply's bytes, and the time by this test's clock.
+    status: u16,
+    bytes: usize,
+    micros: u128,
+    /// The reply's words where it is not 200 (or the tester's).
+    words: String,
+}
+impl Probe {
+    fn state(&self) -> String {
+        format!(
+            "{} batches, {} revisions, {} signing links",
+            self.counts.0, self.counts.1, self.counts.2
+        )
+    }
+}
+fn snapshot_probed(chain: &Chain) -> Probe {
+    let counts = heavy_counts(chain);
+    let started = std::time::Instant::now();
+    let reply = chain.get(APP, "/snapshot");
+    let micros = started.elapsed().as_micros();
+    match reply {
+        Ok(reply) => Probe {
+            counts,
+            status: reply.status,
+            bytes: reply.body.len(),
+            micros,
+            words: if reply.status == 200 {
+                String::new()
+            } else {
+                String::from_utf8_lossy(&reply.body)
+                    .chars()
+                    .take(2000)
+                    .collect()
+            },
+        },
+        Err(error) => Probe {
+            counts,
+            status: 0,
+            bytes: 0,
+            micros,
+            words: format!("{error:#}"),
+        },
+    }
+}
+
+/// THE FIVE READS, MEASURED on the state `chain` is in (`read_measured`),
+/// and held to what the rows say each must carry. The calls of
+/// `signing.findRequest` each makes are computed from the rows as the query
+/// service's code makes them:
+///
+/// - `/snapshot`, and with an owner: one for every signing link of every
+///   revision of every outstanding batch (of at most 16 batches);
+/// - `/explorer/batch?id=`: one for every link of its current revision,
+///   once for the links and once more for the transaction's summary, and one
+///   for every link of each of its revisions;
+/// - `/explorer/batches?limit=10`: one for every link of the current
+///   revision of each of the ten newest outstanding batches;
+/// - `/explorer/withdrawals?limit=50`: for each of the 50 newest requests
+///   that is in a batch, one for every link of that batch's current revision.
+fn heavy_reads(chain: &Chain, state: &str) {
+    let batches = outstanding(chain);
+    assert!(
+        batches.len() <= 16,
+        "the snapshot reads 16 outstanding batches"
+    );
+    let all_revisions: usize = batches
+        .iter()
+        .map(|b| b.current_revision as usize + 1)
+        .sum();
+    let all_links: usize = batches
+        .iter()
+        .map(|b| {
+            (0..=b.current_revision)
+                .map(|rev| links_of(chain, b.id, rev))
+                .sum::<usize>()
+        })
+        .sum();
+    let current_links = |id: u32| {
+        let b = batch_row(chain, id).expect("the batch");
+        links_of(chain, id, b.current_revision)
+    };
+    // (A read asked before any is timed: the query service runs once.)
+    let (status, _) = get(chain, "/explorer/addresses?limit=1");
+    assert_eq!(status, 200);
+
+    for path in ["/snapshot", "/snapshot?owner=alice"] {
+        if let Some(reply) = read_measured(chain, state, path, all_links) {
+            assert_eq!(members(&reply, "batches"), batches.len(), "{path}");
+            assert_eq!(members(&reply, "revisions"), all_revisions, "{path}");
+            assert_eq!(members(&reply, "signing_links"), all_links, "{path}");
+            // (One answer of `findRequest` for each call made.)
+            assert_eq!(members(&reply, "hash_requests"), all_links, "{path}");
+            println!(
+                "MEASURED {state}: GET {path} carries: {} batches, {} revisions, {} signing links, {} hash requests, {} signatures, {} requests, {} outputs, {} addresses",
+                members(&reply, "batches"),
+                members(&reply, "revisions"),
+                members(&reply, "signing_links"),
+                members(&reply, "hash_requests"),
+                members(&reply, "signatures"),
+                members(&reply, "requests"),
+                members(&reply, "utxos"),
+                members(&reply, "addresses"),
+            );
+        }
+    }
+
+    let newest = batches.last().expect("a batch is outstanding");
+    let calls = 2 * current_links(newest.id)
+        + (0..=newest.current_revision)
+            .map(|rev| links_of(chain, newest.id, rev))
+            .sum::<usize>();
+    let path = format!("/explorer/batch?id={}", newest.id);
+    if let Some(reply) = read_measured(chain, state, &path, calls) {
+        assert_eq!(
+            members(&reply, "inputs"),
+            inputs_of(chain, newest.id, newest.current_revision),
+            "{path}"
+        );
+        assert_eq!(
+            members(&reply, "revisions"),
+            newest.current_revision as usize + 1,
+            "{path}"
+        );
+        assert_eq!(
+            members(&reply, "withdrawals"),
+            newest.requests.len(),
+            "{path}"
+        );
+    }
+
+    let listed: Vec<&Batch> = batches.iter().rev().take(10).collect();
+    let calls = listed.iter().map(|b| current_links(b.id)).sum();
+    let path = "/explorer/batches?limit=10";
+    if let Some(reply) = read_measured(chain, state, path, calls) {
+        assert_eq!(members(&reply, "rows"), listed.len(), "{path}");
+    }
+
+    let mut newest_requests = requests(chain);
+    newest_requests.reverse();
+    newest_requests.truncate(50);
+    let in_batches: Vec<&Withdrawal> = newest_requests.iter().filter(|r| r.batch != 0).collect();
+    let calls = in_batches.iter().map(|r| current_links(r.batch)).sum();
+    let path = "/explorer/withdrawals?limit=50";
+    if let Some(reply) = read_measured(chain, state, path, calls) {
+        let rows = reply["rows"].as_array().expect("rows");
+        assert_eq!(rows.len(), newest_requests.len(), "{path}");
+        assert_eq!(
+            rows.iter().filter(|row| !row["batch"].is_null()).count(),
+            in_batches.len(),
+            "{path}"
+        );
+        println!(
+            "MEASURED {state}: GET {path} carries: {} rows, {} of them in a batch, each batch's transaction of {:?} inputs",
+            rows.len(),
+            in_batches.len(),
+            rows.iter()
+                .filter_map(|row| row["batch"]["transaction"]["input_count"].as_u64())
+                .collect::<std::collections::BTreeSet<_>>(),
+        );
+    }
+}
+
+/// BUILDS `batches` OUTSTANDING BATCHES AT THE BRIDGE'S CEILINGS, by the
+/// bridge's own actions: each spends 64 outputs (`HEAVY_INPUTS`) and pays 32
+/// requests of Alice's (`HEAVY_PAID`), each has its fee raised `bumps` times
+/// (at most 8, 300 seconds apart, the rate one more each time), and of each
+/// of its revisions every signing link is asked for before the next (the
+/// three signers, 16 inputs a call): `batches` x (`bumps` + 1) revisions and
+/// 192 links each. Nobody signs. The batches are numbered 1 to `batches`;
+/// the n-th spends the outputs of the n-th Bitcoin transaction made here.
+///
+/// `after_links(revision, batch)` is called each time one batch's links of
+/// one revision have all been asked for (192 more links).
+///
+/// WHAT IT NEEDS: a chain that `world` and `set_up` just made, with the
+/// policy's `batch_size` set to `HEAVY_PAID` before `set_up` (and its
+/// `max_inputs` 64, as `world` has it), and no output, request or batch on
+/// it yet. At most 16 batches (`makeBatch`: "Open batch limit"). It moves the
+/// chain's clock 300 seconds on for each raise, and Bitcoin with it.
+///
+/// Answers how many transactions it pushed.
+fn heavy_batches(
+    chain: &Chain,
+    world: &mut World,
+    batches: u32,
+    bumps: u32,
+    mut after_links: impl FnMut(u32, u32),
+) -> Result<usize, Error> {
+    assert_eq!(
+        (world.policy.batch_size, world.policy.max_inputs),
+        (HEAVY_PAID, HEAVY_INPUTS)
+    );
+    let alice = world.alice;
+    let first_rate = world.policy.fee_rate;
+    assert!(first_rate + bumps as u64 <= world.policy.max_fee_rate);
+    // For each batch one Bitcoin transaction of 64 outputs, each proven as
+    // a deposit: the outputs are spent oldest first, so the n-th batch
+    // spends the n-th transaction's. And one more output, the newest, that
+    // no batch reaches: with it Alice holds what the requests lock (amount,
+    // fee allowance and service fee).
+    let mut pushes = 0;
+    for _ in 0..batches {
+        let coin = paid(
+            chain,
+            world,
+            alice,
+            &vec![HEAVY_OUTPUT; HEAVY_INPUTS as usize],
+        )?;
+        for vout in 0..HEAVY_INPUTS {
+            coin.deposit(chain, world, vout)?;
+        }
+        pushes += 2 + HEAVY_INPUTS as usize;
+    }
+    let rest = paid(chain, world, alice, &[10_000_000])?;
+    rest.deposit(chain, world, 0)?;
+    pushes += 3;
+    for _ in 0..batches * HEAVY_PAID {
+        withdraw(chain, world, alice, HEAVY_AMOUNT)?;
+        pushes += 1;
+    }
+    for n in 1..=batches {
+        let made = batch(chain, world)?;
+        assert_eq!(made, n);
+        assert_eq!(inputs_of(chain, made, 0), HEAVY_INPUTS as usize);
+        assert_eq!(
+            batch_row(chain, made).unwrap().requests.len(),
+            HEAVY_PAID as usize
+        );
+        pushes += 1;
+    }
+    for rev in 0..=bumps {
+        for batch in 1..=batches {
+            pushes += links_asked(chain, world, batch, rev, 3, HEAVY_INPUTS)?;
+            after_links(rev, batch);
+        }
+        if rev == bumps {
+            break;
+        }
+        // A fee is raised 300 seconds after the revision before it was made
+        // (the newest of them, here): the chain's clock goes there, and
+        // Bitcoin with it (the relay is not stale).
+        let due = (1..=batches)
+            .map(|batch| {
+                chain
+                    .open::<_, RevisionTable>()
+                    .get_index_pk()
+                    .get(&(batch, rev))
+                    .unwrap()
+                    .created
+            })
+            .max()
+            .unwrap()
+            + 300;
+        at(chain, due);
+        bitcoin_goes_on(chain, world, due)?;
+        for batch in 1..=batches {
+            Wrapper::push_from(chain, world.publisher)
+                .bump(batch, first_rate + rev as u64 + 1)
+                .get()?;
+            assert_eq!(
+                inputs_of(chain, batch, rev + 1),
+                HEAVY_INPUTS as usize,
+                "a raised fee spends the same outputs"
+            );
+        }
+        pushes += 1 + batches as usize;
+    }
+    Ok(pushes)
+}
+
+/// THE HEAVIEST READS OF THE QUERY SERVICE, MEASURED, on the worst state
+/// the bridge's own actions reach, beside an ordinary one.
+///
+/// THE WORST STATE (`heavy_batches`): 16 batches outstanding at once (a
+/// 17th is refused), each spending 64 outputs and paying 32 requests (the
+/// policy's `max_inputs` and `batch_size` at their ceilings), each with its
+/// fee raised 8 times (a 9th is refused), and of each of its 9 revisions
+/// every signing link asked for before the next: 144 revisions and 27,648
+/// signing links. Nobody signs: a link's request at the signing service has
+/// no signature, and the bridge has gathered none.
+///
+/// THE ORDINARY STATE, on a copy of the same chain as it is set up: one
+/// batch of one request and three inputs, never raised, two signers asked.
+///
+/// THE READS (`heavy_reads`): `/snapshot`, `/snapshot?owner=alice`,
+/// `/explorer/batch?id=`, `/explorer/batches?limit=10` and
+/// `/explorer/withdrawals?limit=50`, each asked as nobody seven times, on
+/// the ordinary state and on the worst one.
+///
+/// ON THE WAY TO THE WORST STATE `/snapshot` is asked once each time 192
+/// more links are there (`snapshot_probed`). A copy of the chain is kept of
+/// the largest state it answered, and where it stopped answering before the
+/// worst state, the reads are measured on that copy as well.
+///
+/// ITS FIGURES ARE PRINTED, in lines that begin `MEASURED`
+/// (`cargo psibase test -p btcbridge the_heaviest_reads`): for each read its
+/// status, the bytes of its reply, and its time BY THIS TEST'S CLOCK, from
+/// before the call to the tester until the reply is in the test's hands
+/// (the tester's API answers no time and no trace for a request); and of a
+/// read that is not answered with 200, the words it is answered with. The
+/// times are the tester's on the machine it runs on, with what the tester
+/// does around the query service's run.
+///
+/// What is held is the counts: the state's (16 outstanding batches, 144
+/// revisions, 27,648 signing links), that no larger state is answered once
+/// a smaller one was not, and, of a read that is answered, that its reply
+/// carries what the rows say (one `hash_requests` member for every call of
+/// `signing.findRequest` the snapshot makes). WHETHER A READ IS ANSWERED IS
+/// NOT HELD: it is what this measures.
+///
+/// The faults this catches: a state that is not the worst one (a batch of
+/// fewer inputs, a revision with links missing), and a read that leaves out
+/// a batch, a revision or a link it is to answer.
+#[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
+fn the_heaviest_reads_of_the_query_service_are_measured_on_the_worst_state(
+    chain: Chain,
+) -> Result<(), Error> {
+    let began = std::time::Instant::now();
+    let mut world = world(&chain)?;
+    world.policy.batch_size = HEAVY_PAID;
+    set_up(&chain, &world)?;
+    let alice = world.alice;
+    // (The memory a service's run may have on this chain: its row of the
+    // node's limits, or the default where it has none.)
+    let limits = chain
+        .kv_get::<psibase::WasmConfigRow, _>(
+            psibase::WasmConfigRow::DB,
+            &psibase::WasmConfigRow::key(psibase::TRANSACTION_WASM_CONFIG_TABLE),
+        )
+        .unwrap();
+    let pages = limits
+        .as_ref()
+        .map_or(psibase::VMOptions::default().max_pages, |row| {
+            row.vmOptions.max_pages
+        });
+    println!(
+        "MEASURED this chain's limit on a service's memory: {pages} pages of 64 KiB, {} MiB ({})",
+        pages / 16,
+        if limits.is_some() {
+            "its own row"
+        } else {
+            "it has no row: the default"
+        }
+    );
+
+    // AN ORDINARY STATE, on a copy: one batch of one request (due 300
+    // seconds after it) that spends three outputs, two signers asked.
+    {
+        let chain = chain.fork();
+        let mut world = another(&world);
+        let coin = paid(&chain, &mut world, alice, &[HEAVY_OUTPUT; 3])?;
+        for vout in 0..3 {
+            coin.deposit(&chain, &world, vout)?;
+        }
+        let asked = withdraw(&chain, &world, alice, 250_000)?;
+        at(&chain, request(&chain, asked).unwrap().created + 300);
+        let made = batch(&chain, &world)?;
+        assert_eq!(inputs_of(&chain, made, 0), 3);
+        links_asked(&chain, &world, made, 0, 2, 3)?;
+        assert_eq!(heavy_counts(&chain), (1, 1, 6));
+        heavy_reads(
+            &chain,
+            "ordinary state (1 batch, 1 revision, 3 inputs, 6 signing links)",
+        );
+    }
+
+    // THE WORST STATE, and on the way to it `/snapshot` asked once each
+    // time 192 more links are there: the largest state it answers is kept,
+    // as a copy of the chain, and the first it does not answer is
+    // remembered.
+    let mut largest: Option<(Chain, Probe)> = None;
+    let mut first_refused: Option<Probe> = None;
+    let pushes = heavy_batches(&chain, &mut world, HEAVY_BATCHES, HEAVY_BUMPS, |_, _| {
+        let probe = snapshot_probed(&chain);
+        println!(
+            "MEASURED probe: GET /snapshot with {}: status {}, {} bytes, {} us{}",
+            probe.state(),
+            probe.status,
+            probe.bytes,
+            probe.micros,
+            if probe.words.is_empty() {
+                String::new()
+            } else {
+                format!("; the words: {}", probe.words)
+            }
+        );
+        if probe.status == 200 {
+            assert!(
+                first_refused.is_none(),
+                "a larger state is answered after a smaller one was not"
+            );
+            largest = Some((chain.fork(), probe));
+        } else if first_refused.is_none() {
+            first_refused = Some(probe);
+        }
+    })?;
+    // (No more batches than these can be outstanding, and no fee is raised
+    // more often than these were.)
+    assert!(refused(
+        Wrapper::push_from(&chain, world.publisher)
+            .makeBatch()
+            .get()
+    )
+    .contains("Open batch limit"));
+    assert!(refused(
+        Wrapper::push_from(&chain, world.publisher)
+            .bump(1, world.policy.fee_rate + HEAVY_BUMPS as u64 + 1)
+            .get()
+    )
+    .contains("Fee revision limit"));
+    // WHAT IS HELD OF THE STATE: 16 outstanding batches, 144 revisions,
+    // 27,648 signing links.
+    let counts = heavy_counts(&chain);
+    assert_eq!(counts, (16, 144, 27_648));
+    audit_holds(&chain);
+    println!(
+        "MEASURED set-up: the worst state is reached: {} outstanding batches, {} revisions, {} signing links, by {pushes} transactions; {} s since the test began",
+        counts.0,
+        counts.1,
+        counts.2,
+        began.elapsed().as_secs()
+    );
+    heavy_reads(
+        &chain,
+        "worst state (16 batches, 144 revisions, 64 inputs, 27648 signing links)",
+    );
+    // THE LARGEST STATE `/snapshot` ANSWERED on the way, and the first it
+    // did not: the reads again, on the copy kept of the former.
+    match &first_refused {
+        Some(probe) => println!(
+            "MEASURED the first state /snapshot did not answer: {}: status {}, after {} us; the words: {}",
+            probe.state(),
+            probe.status,
+            probe.micros,
+            probe.words
+        ),
+        None => println!("MEASURED /snapshot answered every state on the way"),
+    }
+    if let (Some((kept, probe)), Some(_)) = (&largest, &first_refused) {
+        println!(
+            "MEASURED the largest state /snapshot answered: {}: {} bytes, {} us",
+            probe.state(),
+            probe.bytes,
+            probe.micros
+        );
+        assert_eq!(heavy_counts(kept), probe.counts);
+        heavy_reads(
+            kept,
+            &format!("largest state /snapshot answered ({})", probe.state()),
+        );
+    }
+    println!("MEASURED the whole test: {} s", began.elapsed().as_secs());
+    Ok(())
+}
