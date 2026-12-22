@@ -7,7 +7,7 @@
 // TWO PEOPLE, each in a browser context of their own (their own passkey): A keeps the contacts, B is the contact.
 //
 //   1. A and B sign up by the host's invitation and are in Home; the welcome's page is passed by "Not now";
-//   2. A opens Contacts from Home: the network's button, "Contacts" (under "All apps" where it is no favourite).
+//   2. A opens Contacts from Home: its icon on the home screen.
 //      Home shows the page in its frame; it says there are no contacts yet;
 //   3. A CONTACT ADDED: "Add a contact", B's account typed, "Add". The row shows, and the count, with the window not
 //      loaded again (a mark set in it before the press is still there);
@@ -41,6 +41,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { atRest, menuDrawnForGood } from "../../../../system/MultiAuth/ui/e2e/press.mjs";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
 
@@ -178,15 +179,9 @@ const press = async (view, selector, what, at) => {
             check(Date.now() < end, `${what}: "${label}": the window does not show the frame it is in`);
             await new Promise((go) => setTimeout(go, 50));
         }
-    // (A menu slides in: the thing is looked at where it comes to rest, as a person waits for it.)
-    let box = await loc.boundingBox();
-    for (const end = Date.now() + 3000; Date.now() < end; ) {
-        await p.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
-        const next = await loc.boundingBox();
-        const still = !!box && !!next && box.x === next.x && box.y === next.y && box.width === next.width && box.height === next.height;
-        box = next;
-        if (still) break;
-    }
+    // (A menu slides in: the thing is looked at where it comes to rest, as a person waits for it. By the walks'
+    // library's `atRest` (MultiAuth ui/e2e/press.mjs): two looks that agree before the menu has begun to move are not rest.)
+    let box = await atRest(p, loc);
     if (!inWindow(box, vp)) {
         // (What is further down is scrolled to, as a person does. What is NOT to need scrolling is said by the step
         // that presses it: `at === "first-screen"`.)
@@ -333,24 +328,38 @@ await step(1, `1a. ${NAME_A} (who keeps the contacts) signs up by the host's inv
 await step(1, `1b. ${NAME_B} (the contact) signs up the same way, in a browser context of their own`, () => signUp(B), true);
 
 // ------------------------------------------------------------------ 2: the way to the page
-/** Opens an app from a window that shows Home, as a person does. `menu`: "net" (the network's button, its row; under "All apps" where it is no favourite) or "me" (the account's menu). */
-const openApp = async (d, app, menu) => {
+/**
+ * Opens an app from a window that shows Home, as a person does. `from`: "home" (the app's icon on Home's home screen,
+ * which is brought to the front first where it is not: from the store's list by its "‹ Home", from an app by the
+ * network's button and "Home"; an icon that is not in the window as it stands, on another page or in a folder, is a
+ * RED: this walk's people have few apps and arrange none) or "me" (the account's menu).
+ */
+const openApp = async (d, app, from) => {
     const before = askedOf(d).length;
     const p = d.page;
     await p.bringToFront();
     d.opened = undefined;
     let how;
-    if (menu === "me") {
+    if (from === "me") {
         if (!(await p.locator("#panel-me.open").isVisible().catch(() => false))) await press(p, "#me", "the bar's account button", "end");
         await p.locator("#panel-me.open").waitFor({ state: "visible", timeout: T });
+        // (A row of the account's menu is looked for once the menu is drawn for good, by the library's wait: Home
+        // draws its rows anew whenever what they say changes.)
+        await menuDrawnForGood(p, "#panel-me.open", "the account's menu");
         how = `the account's menu, "${await press(p, `#panel-me [data-open="${app}"]`, "the account's menu")}"`;
     } else {
-        if (!(await p.locator("#panel-net.open").isVisible().catch(() => false))) await press(p, "#net", "the bar's network button");
-        await p.locator("#panel-net.open").waitFor({ state: "visible", timeout: T });
-        const row = p.locator(`#panel-net.open [data-open="${app}"]:visible, #tiles [data-open="${app}"]:visible`).first();
-        how = "the network's menu";
-        if (!(await row.isVisible().catch(() => false))) how += `, "${await press(p, '#panel-net.open [data-do="net-all"]:visible', "the network's menu")}"`;
-        how += `, "${await press(p, row, "the list of apps")}"`;
+        // (The menu's "Home" is in it twice, as a row and as a cell of a phone's grid, and one of the two is shown:
+        // `>> visible=true`, never a colon and "visible", which the page's build would make a rule of its stylesheet from.)
+        const screen = p.locator("#launcher-root:not([hidden]) #track");
+        how = "Home's home screen";
+        if (await p.locator("#store-screen:not([hidden]) #store-back").isVisible().catch(() => false)) how = `the store's list, "${await press(p, "#store-back", "the store's list")}"; ${how}`;
+        else if (!(await screen.isVisible().catch(() => false))) {
+            if (!(await p.locator("#panel-net.open").isVisible().catch(() => false))) await press(p, "#net", "the bar's network button");
+            await p.locator("#panel-net.open").waitFor({ state: "visible", timeout: T });
+            how = `the network's menu, "${await press(p, '#panel-net.open [data-do="desktop"] >> visible=true', "the network's menu")}"; ${how}`;
+        }
+        await screen.waitFor({ state: "visible", timeout: T });
+        how += `, "${await press(p, `#track .slot[data-key="${app}"] .launch`, "the home screen: the app's icon", "first-screen")}"`;
     }
     const view = await until(`the page of ${app}`, async () => appIn(p, app) ?? (d.opened && !d.opened.isClosed() ? appIn(d.opened, app) : undefined));
     return { view, before, said: `${how}; ${view === windowOf(view) ? "in a tab of its own" : "in Home's frame"}` };
@@ -361,7 +370,7 @@ const pageUp = () => until("the Contacts page, drawn for the account", async () 
     return d.none || d.count ? d : undefined;
 });
 await step(2, `2. ${NAME_A} opens Contacts from Home; the page says there are no contacts yet`, async () => {
-    const got = await openApp(A, APP, "net");
+    const got = await openApp(A, APP, "home");
     contacts = got.view;
     const d = await pageUp();
     check(d.none && d.rows.length === 0 && !d.count, `a new account's page shows ${d.rows.length} row(s), "${d.count}"`);

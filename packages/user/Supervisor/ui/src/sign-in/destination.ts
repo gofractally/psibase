@@ -5,11 +5,15 @@
 // the same way, here.
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { rootHost } from "../guest-session";
+import { SUPERVISOR_APP } from "../host/origin";
 
 // The app and path come from the URL, so they are checked here and nothing
 // else is trusted: the app must be a plain service name on this network and
 // the path must stay on that app.
-export const ACCOUNT_NAME = appNamePattern;
+// (AN APP'S NAME: a letter first. An ACCOUNT's name is `accountNamePattern`,
+// beside `appNamePattern` in account-form.ts, and may begin with a digit;
+// nothing that names a person or an account is held to this one.)
+export const APP_NAME = appNamePattern;
 
 export interface Destination {
     app: string;
@@ -23,7 +27,7 @@ export const readDestination = (query: URLSearchParams): Destination => {
     const path = query.get("path") ?? "/";
     const pathOk =
         path.startsWith("/") && !path.startsWith("//") && !path.includes("\\");
-    if (app && ACCOUNT_NAME.test(app) && app !== "supervisor") {
+    if (app && APP_NAME.test(app) && app !== "supervisor") {
         return { app, path: pathOk ? path : "/", explicit: true };
     }
     return { app: "www", path: "/", explicit: false };
@@ -36,6 +40,14 @@ export const siblingOrigin = (service: string) =>
 // node redirects (the home page is one), and a browser strips the origin
 // from a form post that gets redirected to another host, which the app
 // would then refuse. So the redirect is followed here first.
+//
+// THIS HOST IS NEVER THE APP ENTERED BECAUSE ANOTHER NAME'S HOST ANSWERED FROM IT (gofractally/psibase#2801). Any
+// account may have the node redirect its own host to any other (HttpServer `setRedirect`), this host among them, and
+// a link names the app a page here is opened for. Followed, a sign-in page took `supervisor` for the app being
+// entered: it signed this host in as the account chosen, listed it in its record, logged it out by its "Log out",
+// and left the tab here, at a path the link wrote. So a redirect that lands at this host's own name is followed
+// only for this host's own name; asked by any other, the answer is the name that was asked (and the round fails as
+// it does for any name that only redirects). A redirect to any other app's host is followed as before.
 export const resolveAppOrigin = async (app: string): Promise<string> => {
     const direct = siblingOrigin(app);
     try {
@@ -47,7 +59,8 @@ export const resolveAppOrigin = async (app: string): Promise<string> => {
         });
         const landed = new URL(res.url);
         const parent = (host: string) => host.split(".").slice(1).join(".");
-        if (parent(landed.host) === parent(new URL(direct).host)) {
+        const ownForAnother = landed.host.split(".")[0] === SUPERVISOR_APP && app !== SUPERVISOR_APP;
+        if (parent(landed.host) === parent(new URL(direct).host) && !ownForAnother) {
             return landed.origin;
         }
     } catch {

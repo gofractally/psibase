@@ -448,3 +448,218 @@ fn an_apps_grant_reaches_no_site_its_own_users_or_another_accounts(
     );
     Ok(())
 }
+
+/// NOT RUN where it was written (no chain there: it needs `cargo psibase
+/// test`, rs-test-Ipfs). A file of an app's folder whose name begins with
+/// `#` (an account's number written out: what Mail names a file by) or
+/// has one in it: stored by `setAppPath`, listed and resolved by a query
+/// whose argument is a quoted string, read over HTTP at the Files origin
+/// with the `#` written `%23`, and taken out again.
+#[psibase::test_case(packages("Ipfs"))]
+fn an_apps_file_whose_name_begins_with_a_hash_sign_or_has_one_in_it_is_stored_listed_read_and_removed(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    a.grant(SHOP, 2000).get()?;
+    let names = ["#lahl5g6q6hxia", "a#b"];
+    for name in names {
+        let id = store(&chain, alice, name.as_bytes());
+        a.setAppPath(SHOP, format!("to/{name}"), id.to_string())
+            .get()?;
+        let at = entry_at(&chain, alice, &format!("/apps/shop/to/{name}")).unwrap();
+        assert_eq!((at.cid, at.kind), (id, FILE), "{name}");
+    }
+    chain.finish_block();
+    // Listed and resolved by the query service: the name is a quoted string of the query.
+    let listed: Value = chain.graphql(
+        IPFS,
+        r#"query { folder(account: "alice", path: "/apps/shop/to") { entries { name kind } } }"#,
+    )?;
+    let entries = listed["data"]["folder"]["entries"].as_array().unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        names
+    );
+    for name in names {
+        let found: Value = chain.graphql(
+            IPFS,
+            &format!(
+                r#"query {{ resolve(account: "alice", folder: "", path: "/apps/shop/to/{name}") {{ kind handle }} }}"#
+            ),
+        )?;
+        assert_eq!(found["data"]["resolve"]["kind"], "file", "{name}: {found}");
+        // Over HTTP, by its name: the `#` escaped, as a browser must be given it.
+        let escaped = name.replace('#', "%23");
+        let reply = chain.get(IPFS, &format!("/@alice/apps/shop/to/{escaped}"))?;
+        assert_eq!((reply.status, body(&reply).as_str()), (200, name), "{name}");
+        // And under the folder's id.
+        let to = entry_at(&chain, alice, "/apps/shop/to").unwrap().cid;
+        let reply = chain.get(IPFS, &format!("/ipfs/{to}/{escaped}"))?;
+        assert_eq!((reply.status, body(&reply).as_str()), (200, name), "{name}");
+    }
+    // Taken out, each by its name.
+    for name in names {
+        a.setAppPath(SHOP, format!("to/{name}"), String::new())
+            .get()?;
+        assert!(entry_at(&chain, alice, &format!("/apps/shop/to/{name}")).is_none());
+    }
+    Ok(())
+}
+
+/// What `ids` answers for a list of places, as (the answer, the refusal).
+fn ids_of(chain: &Chain, places: &[(&str, &str)]) -> Value {
+    let list: Vec<String> = places
+        .iter()
+        .map(|(account, path)| format!("{{account: {account:?}, path: {path:?}}}"))
+        .collect();
+    // (The text the Files client plugin sends: `client-plugin/src/node.rs`, `ids`.)
+    pql(
+        chain,
+        &format!("query {{ ids(places: [{}]) }}", list.join(", ")),
+    )
+}
+
+/// The content ids of a list of places in one question
+/// (gofractally/psibase#2914): in the order asked, a miss null at its
+/// place, a place asked twice answered twice; a folder's id is another
+/// when a file two levels under it changes and the same when nothing
+/// under it does; more than 64 places and a path that cannot be one
+/// refuse the question whole.
+#[psibase::test_case(packages("Ipfs"))]
+fn the_ids_of_places_are_answered_in_order_and_a_folders_id_follows_what_is_under_it(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, bob) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    let b = Wrapper::push_from(&chain, bob);
+    a.grant(SHOP, 20_000).get()?;
+    b.grant(SHOP, 20_000).get()?;
+    let first = store(&chain, alice, b"first text");
+    let second = store(&chain, alice, b"second text");
+    let index = store(&chain, alice, b"index");
+    let draft = store(&chain, alice, b"draft");
+    let bobs = store(&chain, bob, b"bob's");
+    a.setAppPath(SHOP, "kept/2026/letter".into(), first.to_string())
+        .get()?;
+    a.setAppPath(SHOP, "kept/index".into(), index.to_string())
+        .get()?;
+    a.setAppPath(SHOP, "drafts/one".into(), draft.to_string())
+        .get()?;
+    b.setAppPath(SHOP, "kept/index".into(), bobs.to_string())
+        .get()?;
+    chain.finish_block();
+    let id_at = |path: &str| entry_at(&chain, alice, path).unwrap().cid.to_string();
+
+    // In the order asked; a miss is null at its place; asked twice, answered twice;
+    // a folder is answered by its id; an account with no files (a hashed name's number) has nothing.
+    let reply = ids_of(
+        &chain,
+        &[
+            ("alice", "/apps/shop/kept/index"),
+            ("bob", "/apps/shop/kept/index"),
+            ("alice", "/apps/shop/kept/missing"),
+            ("alice", "/apps/shop/kept"),
+            ("alice", "/apps/shop/kept/index"),
+            ("#lahl5g6q6hxia", "/apps/shop/kept/index"),
+            ("alice", "/apps/shop/kept/2026/letter"),
+            ("bob", "/apps/shop/drafts"),
+            // (A file is not a folder: nothing is under it.)
+            ("alice", "/apps/shop/kept/index/x"),
+        ],
+    );
+    assert!(reply.get("errors").is_none(), "{reply}");
+    assert_eq!(
+        reply["data"]["ids"],
+        json!([
+            index.to_string(),
+            bobs.to_string(),
+            null,
+            id_at("/apps/shop/kept"),
+            index.to_string(),
+            null,
+            first.to_string(),
+            null,
+            null
+        ])
+    );
+
+    // A folder's id and what is under it.
+    let watched = [
+        ("alice", "/apps/shop"),
+        ("alice", "/apps/shop/kept"),
+        ("alice", "/apps/shop/kept/2026"),
+        ("alice", "/apps/shop/kept/index"),
+        ("alice", "/apps/shop/drafts"),
+    ];
+    let ids = |chain: &Chain| -> Vec<String> {
+        let reply = ids_of(chain, &watched);
+        assert!(reply.get("errors").is_none(), "{reply}");
+        reply["data"]["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().expect("there").to_string())
+            .collect()
+    };
+    let before = ids(&chain);
+    // A file OUTSIDE `kept` changes: the app's folder has another id, `kept` and what is under it the same.
+    a.setAppPath(SHOP, "drafts/one".into(), index.to_string())
+        .get()?;
+    chain.finish_block();
+    let outside = ids(&chain);
+    assert_ne!(outside[0], before[0]);
+    assert_ne!(outside[4], before[4]);
+    assert_eq!(outside[1..4], before[1..4]);
+    // The same content put again two levels down: no id changes.
+    a.setAppPath(SHOP, "kept/2026/letter".into(), first.to_string())
+        .get()?;
+    chain.finish_block();
+    assert_eq!(ids(&chain), outside);
+    // The file two levels down changes: `kept` and every folder above the file have another id.
+    a.setAppPath(SHOP, "kept/2026/letter".into(), second.to_string())
+        .get()?;
+    chain.finish_block();
+    let after = ids(&chain);
+    assert_ne!(after[1], outside[1], "kept");
+    assert_ne!(after[2], outside[2], "kept/2026");
+    assert_ne!(after[0], outside[0]);
+    assert_eq!(after[3], outside[3], "kept/index did not change");
+    assert_eq!(after[4], outside[4], "drafts did not change");
+    // Back to the first content: the first id of `kept` again. (Nothing
+    // named the first content once the letter was the second: the store
+    // released it, and a path is set only to what is stored. It is put
+    // again, as an app's write puts it, and is the same content: the same id.)
+    assert!(
+        refused(a.setAppPath(SHOP, "kept/2026/letter".into(), first.to_string()))
+            .contains("that is not stored")
+    );
+    assert_eq!(store(&chain, alice, b"first text"), first);
+    a.setAppPath(SHOP, "kept/2026/letter".into(), first.to_string())
+        .get()?;
+    chain.finish_block();
+    assert_eq!(ids(&chain)[1], before[1]);
+
+    // 64 places are answered; 65 are refused, and nothing is answered.
+    let many: Vec<(&str, &str)> = (0..65).map(|_| ("alice", "/apps/shop/kept")).collect();
+    let reply = ids_of(&chain, &many[..64]);
+    assert_eq!(reply["data"]["ids"].as_array().map(Vec::len), Some(64));
+    let reply = ids_of(&chain, &many);
+    assert!(
+        reply["errors"].to_string().contains("at most 64"),
+        "{reply}"
+    );
+    assert!(reply["data"]["ids"].is_null(), "{reply}");
+    // A path that cannot be one, among places that are there: refused whole.
+    let deep = ["n"; 17].join("/");
+    let reply = ids_of(
+        &chain,
+        &[("alice", "/apps/shop/kept"), ("alice", deep.as_str())],
+    );
+    assert!(reply["errors"].to_string().contains("place 2"), "{reply}");
+    assert!(reply["data"]["ids"].is_null(), "{reply}");
+    Ok(())
+}

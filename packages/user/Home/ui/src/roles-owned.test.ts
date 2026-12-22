@@ -3,7 +3,16 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { MAX_SHOWN_BYTES, MORE_WORDS, approvalOf, entered, enteredFrom, keysAfterApproval, mustApprove, ranOrWaits, relayAnswerAsked, relayOn, relayStart, roleRowLabel, roleRowWords, rowsListed, type Entered, type Relay, type WorkingState } from "./roles-core";
+import { hooksLive } from "./hooks-live";
 import { type Action, connectRoles, connectRolesSend, roles } from "./roles-hooks";
+
+/** The registry's client plugin, answered by the test: the dock's live hooks ask it, as the dock does (hooks-live.ts `rolesOf`). */
+const registry = (answer: () => Promise<unknown>) => {
+    const live = hooksLive();
+    // (Nothing of background transactions, or of who may read the record of what was sent, is asked here: the door's part for them answers nothing.)
+    live.connect({ ask: () => answer(), intent: () => Promise.reject(new Error("nothing is pressed here")), on: () => undefined, listen: () => undefined, live: () => () => undefined, backgroundHeard: () => () => undefined, backgroundAnswer: () => Promise.resolve({ ok: true }), backgroundList: () => () => undefined, backgroundSet: () => Promise.resolve({ ok: true }), signedHeard: () => () => undefined, signedAnswer: () => Promise.resolve({ ok: true }), signedList: () => () => undefined, signedSet: () => Promise.resolve({ ok: true }), signedMissed: () => Promise.resolve({ ok: true, missed: [], more: false }), signedTold: () => Promise.resolve({ ok: true }) });
+    return live.rolesOf;
+};
 
 const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
 const shop: Entered = { account: "shop-2026", name: "shop-2026", level: "approve", ownedBy: "alice" };
@@ -187,13 +196,27 @@ describe("5. a list that was cut off, and the order of the rows", () => {
     });
     it("the registry's `more` is read from its last row, whichever account that row is of", async () => {
         const base = { auth_service: "auth-delg", level: "approve", owned: true };
-        connectRoles(async () => [{ account: "union", auth_service: "auth-multi", level: "approve" }, { ...base, account: "shop-2026" }, { ...base, account: "kiosk-777", via: "shop-2026", more: true }], () => "alice");
+        connectRoles(registry(async () => [{ account: "union", auth_service: "auth-multi", level: "approve" }, { ...base, account: "shop-2026" }, { ...base, account: "kiosk-777", via: "shop-2026", more: true }]), () => "alice");
         const rows = await roles.rolesOf("alice");
         expect(rows.map((r) => [r.account, r.more])).toEqual([["union", undefined], ["shop-2026", true]]);
         // (Not cut off: no row says so. A `more` that is not on the last row is not the registry's word.)
-        connectRoles(async () => [{ ...base, account: "shop-2026", more: true }, { ...base, account: "pear-9" }], () => "alice");
+        connectRoles(registry(async () => [{ ...base, account: "shop-2026", more: true }, { ...base, account: "pear-9" }]), () => "alice");
         expect((await roles.rolesOf("alice")).some((r) => r.more)).toBe(false);
-        connectRoles(async () => [{ ...base, account: "shop-2026", more: null }], () => "alice");
+        connectRoles(registry(async () => [{ ...base, account: "shop-2026", more: null }]), () => "alice");
         expect((await roles.rolesOf("alice"))[0].more).toBeUndefined();
+    });
+});
+
+// A SERVICE'S NAME IS HELD TO AN APP'S, BY THE TREE'S SHARED RULE (gofractally/psibase#2845).
+describe("the service that answered working-on, by the tree's shared rule for an app's name (#2845)", () => {
+    const said = (service: unknown) => ({ service, state: "deciding", headline: "1 of 2 approved", link: "/?proposal=4" });
+    it("what is no service's name was taken for the service (a hyphen at its end, two together), and a page was sent to it: with it, a digit first, more than 24 characters, none or what is not text, it could not be asked", async () => {
+        for (const service of ["auth-", "auth--multi", "4auth", "a".repeat(25), "", null]) {
+            connectRolesSend(() => Promise.resolve(said(service)));
+            expect({ state: await roles.workingState("acme", act("a", "b")), on: await roles.workingOn("acme", act("a", "b")) }, String(service)).toEqual({ state: undefined, on: undefined });
+        }
+        const longest = "abcdefghijklmnopqrstuvwx";
+        connectRolesSend(() => Promise.resolve(said(longest)));
+        expect(await roles.workingOn("acme", act("a", "b"))).toEqual({ state: "waiting", line: "1 of 2 approved", link: { app: longest, path: "/?proposal=4" } });
     });
 });

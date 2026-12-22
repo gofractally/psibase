@@ -141,6 +141,7 @@ impl Compiled {
             .map_err(|e| format!("the service's answer cannot be read: {e}"))
     }
 
+    #[cfg(test)]
     pub fn schema_hash(&self) -> u32 {
         self.published.hash
     }

@@ -60,6 +60,8 @@ export type SharedData = {
                   approved: string[];
                   needed: number;
                   yours: boolean;
+                  ready: boolean;
+                  sendable: boolean;
               }[];
           }[]
         | null;
@@ -89,6 +91,9 @@ export const groupsOf = (data: SharedData): Group[] | undefined => {
                 approvals: waiting.approved.length,
                 needed: waiting.needed,
                 yours: waiting.yours,
+                // (Whether it has its approvals, and whether the person may send it, are the plugin's to say.)
+                ready: waiting.ready,
+                sendable: waiting.sendable,
             })),
         };
     });

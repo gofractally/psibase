@@ -16,6 +16,7 @@
 //      under it, what falls due: a column for each closing at which bonds mature, the two sums that make what is
 //      owed, and the terminal view's line of the same;
 //      History's chart has a point for each closing at which its term sold, and says the table's newest figure;
+//      and a calendar that is not the moon's is said to be a test calendar by the page and the terminal view alike;
 //   6. THE PAGE TO THE TERMINAL: with the terminal view open (dumped each second, no key sent), psi is paid into the
 //      first pool on the page. The Wallet's own page comes up in Home to ask; it is approved there. The page says
 //      "Paid in." and shows the payment; the time until a dump of the terminal has it is measured, and that dump's
@@ -29,21 +30,34 @@
 // Held to: 6 and 7 within 5 s of the other side's "Paid in.", the page not loaded again, its note "not followed"
 // not shown, no error on the page's console. The last line is "<n> ok, <m> FAIL"; the exit code is 0 only with no
 // FAIL. The terminal's broker and vault are stopped by the walk at its end; its home is left for a look.
-// WITH WALK_LATER=1, the page's other presses, which need closings to pass and bonds to mature (about half an hour
-// where a moon is ten minutes):
+// WITH WALK_LATER=1, the page's other presses, which need a closing to pass and three maturities (about forty minutes
+// where closings are ten minutes apart and a moon is one closing):
 //  12. the closing passes: "Take the bonds" appears by itself; pressed, the bonds are a token under Bonds;
 //  13. a second payment, into the first pool of the closing then open;
 //  14. Budget: "Pay it"; the line is due less and the reserves fell by what it was due;
-//  15. the bond matures: "Redeem for ..." appears by itself; pressed, its psi is held at psi, and the terminal view,
-//      open beside with no key sent, shows what is owed, what has matured and the reserves each less by it;
-//  16. "Take out": what was held at psi is in the account's own balance (the Wallet's terminal view);
-//  17. the second pool matures: its bonds, never taken as a token, are redeemed straight from the pool.
+//  15. the bond matures: "Redeem for ..." appears by itself. A new account's Wallet asks before it lets in what
+//      another account sends, so pressed, THE WALLET'S OWN PAGE COMES UP IN HOME AND ASKS before anything is sent.
+//      Approved there, the redemption and the account's own transfer of the psi home are one transaction: the psi is
+//      in its balance, nothing waits, nothing is left at psi; and the terminal view, open beside with no key sent,
+//      shows what is owed, what has matured and the reserves each less by it. (A third payment is then paid in, for
+//      step 18.)
+//  16. the second pool matures: its bonds, never taken as a token, are redeemed straight from the pool, and THE
+//      WALLET'S QUESTION IS DECLINED: the bond is redeemed all the same, its psi is held at psi, nothing reached the
+//      balance and nothing waits. "Take out" then moves it to the balance, the Wallet's question approved;
+//  17. the account sets its Wallet to accept psi (the Wallet's own setting, by its plugin, called from the terminal);
+//  18. the third pool matures: redeemed straight from the pool. The Wallet lets psi in now: no question is asked, the
+//      psi is in the account's own balance in the one press, nothing waits and nothing is held at psi.
+// A press on the Wallet's question is made only once Home lets one through to the sheet (`#ask` without `hold`).
+// One that does not land all the same (it threw, or the sheet still asks after it) is said, with its reason, and
+// made again (`press`); the walk names every such press in a NOTE line above its count, and an answer the sheet
+// REFUSED in its own words is a FAIL line besides.
 // NOT WALKED HERE: Supply while nobody is signed in or the Wallet cannot say; btc paid into the day's pool; the page
 // while the node sends no changes; WebKit's own passkey. The unit tests in ../src/page.test.ts draw the first two
 // from recorded answers. WebKit is Playwright's WebKit: NOT Safari.
 //
 //   PSIBASE_HOST=<host> PSIBASE_CA=<the CA's directory> CLPSI=<the clpsi built from this tree>
 //   [WALK_BROWSER=webkit] [VIEW=1280x800] [SHOTS=<dir>] [WALK_LATER=1 [WALK_LATER_WAIT=<seconds, 900>]]
+//   [WALK_NAME=<a free account name: the new account's, drawn where it is not given>]
 //   [PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core>] [CHROME=<Chromium's executable>]
 //       node live.mjs <https-port>
 import { execFile, execFileSync, spawn } from "node:child_process";
@@ -69,7 +83,10 @@ if (shots) fs.mkdirSync(shots, { recursive: true });
 const pw = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : path.join(process.cwd(), "/"))("playwright-core");
 const words = (t) => (t ?? "").replace(/\s+/g, " ").trim();
 const letters = (n) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
-const NAME = `t${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
+// (WALK_NAME: a walk as an account of a chosen kind. A name that does not fit an account number is HASHED, and its
+// number's text is never the name (gofractally/psibase#2718). Of the names drawn here about 6 in 100 are hashed: the
+// walk is to pass as either, and step 7 is where a plugin that takes an event's account by its text fails as one.)
+const NAME = process.env.WALK_NAME || `t${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
 const HOME = `https://home.${root}`;
 const say = (...a) => console.log(...a);
 const exe = process.env.CHROME ?? path.join(process.env.HOME, "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
@@ -216,10 +233,12 @@ await view.evaluate(() => {
 const moonOf = () => view.evaluate(() => {
     const d = document.querySelector(".moon .moon-dark")?.getAttribute("d") ?? "";
     const turns = (Date.now() / 1000 - 1798075680) / 2551443, f = turns - Math.floor(turns);
-    return { rx: Number(/A([\d.]+),15 0 0,[01] 0,-15Z$/.exec(d)?.[1] ?? NaN), sky: Math.abs(Math.cos(2 * Math.PI * Math.min(f, 1 - f))) * 15, phase: f, waxing: !!document.querySelector(".moon .moon-dark")?.getAttribute("transform"), note: document.getElementById("test-calendar")?.textContent ?? "" };
+    return { rx: Number(/A([\d.]+),15 0 0,[01] 0,-15Z$/.exec(d)?.[1] ?? NaN), sky: Math.abs(Math.cos(2 * Math.PI * Math.min(f, 1 - f))) * 15, phase: f, waxing: !!document.querySelector(".moon .moon-dark")?.getAttribute("transform"), note: [...document.querySelectorAll("#test-calendar .badge, #test-calendar .words")].map((part) => part.textContent.trim()).join(": ") };
 });
 const moonFirst = await moonOf();
-const forSalePage = words(await view.evaluate(() => document.querySelector('.markets tbody tr td[data-label="For sale"]')?.firstChild?.textContent ?? ""));
+// (What the page says the first pool has for sale. It is read beside the terminal view's figure, just before and just
+// after the terminal's dump: what a pool did not sell is for sale in the next, so the figure moves at a closing.)
+const forSaleOnPage = async () => words(await view.evaluate(() => document.querySelector('.markets tbody tr td[data-label="For sale"]')?.firstChild?.textContent ?? ""));
 const pageShows = () => view.evaluate(() => ({ mark: window.__probeMark, log: window.__probeLog, now: window.__probeLog.at(-1), standing: document.getElementById("standing").textContent, closes: Number(document.querySelector(".hero [data-left]")?.dataset.left ?? 0), closing: document.querySelector(".hero .eyebrow")?.firstChild?.textContent ?? "" }));
 const shot = async (name) => { if (shots) await picture(path.join(shots, `${name}-${VW}.png`)); };
 await shot("auctions");
@@ -262,7 +281,7 @@ const priced = await view.evaluate(() => {
     const table = document.querySelector("#view table.rtable");
     const column = [...table.querySelectorAll("thead th")].findIndex((th) => th.textContent.trim() === term);
     const cells = [...table.querySelectorAll("tbody tr")].map((row) => row.children[column]?.firstChild?.textContent.trim() ?? "?");
-    return { term, points: chart.querySelectorAll("circle.dot.main").length, sold: cells.filter((c) => /^[\d,.]+$/.test(c)).length, newest: cells[0], closings: cells.length };
+    return { term, points: chart.querySelectorAll("circle.dot.main").length, sold: cells.filter((c) => /^<?[\d,.]+$/.test(c)).length, newest: cells[0], closings: cells.length };
 });
 if (!priced.none) {
     await view.locator("#prices .chart").focus();
@@ -300,7 +319,9 @@ if (due.columns) {
 }
 await go("auctions");
 await unlock();
+const forSaleBefore = await forSaleOnPage();
 const termA = await clpsi(["open", "psi", "--headless", "--size", "130x44", "--keys", "until:Bond_pools until:Reserves wait:2500 dump"]);
+const forSaleAfter = await forSaleOnPage();
 const reservesTerm = words(termA.out.split("----\n")[0]).match(/Reserves ([\d,.]+)/)?.[1] ?? "?";
 const supplyTerm = words(termA.out.split("----\n")[0]).match(/Liquid ([\d,.]+) \S+ in bonds ([\d,.]+) \S+ retired ([\d,.]+) /)?.slice(1) ?? [];
 // (Its line of what falls due: what has matured, the next closing's, and all that is to come; a part that is nothing is not said.)
@@ -312,7 +333,11 @@ const dueTerm = { matured: /matured ([\d,.]+)/.exec(dueLine)?.[1] ?? "0.0000", n
 // (What the terminal view says the first pool has for sale: the first figure of its row.)
 const moonRowA = termA.out.split("----\n")[0].split("\n").find((l) => /\b1 moon\b/.test(l)) ?? "";
 const forSaleTerm = words(moonRowA).split("moon ")[1]?.split(" ")[0] ?? "?";
-say(`4b. the first pool has for sale: the page "${forSalePage}", the terminal view "${forSaleTerm}"; the moon: drawn ${moonFirst.rx} (the sky's ${moonFirst.sky.toFixed(2)}, phase ${moonFirst.phase.toFixed(3)}, ${moonFirst.waxing ? "waxing" : "waning"}); "${moonFirst.note}"`);
+const forSalePage = forSaleAfter === forSaleTerm ? forSaleAfter : forSaleBefore;
+// (What the terminal view says of the calendar on the line of the closing: nothing on a network that closes at each
+// full moon, "Test calendar: a closing every ..." on a chain started with a calendar of its own.)
+const calendarTerm = /Test calendar: a closing every .*$/.exec(words(termA.out.split("----\n")[0].split("\n").find((l) => /Bond pools/.test(l)) ?? ""))?.[0] ?? "";
+say(`4b. the first pool has for sale: the page "${forSalePage}", the terminal view "${forSaleTerm}"; the moon: drawn ${moonFirst.rx} (the sky's ${moonFirst.sky.toFixed(2)}, phase ${moonFirst.phase.toFixed(3)}, ${moonFirst.waxing ? "waxing" : "waning"}); the calendar: the page "${moonFirst.note || "the moon's"}", the terminal view "${calendarTerm || "the moon's"}"`);
 
 // 5b. Terms: the two documents, and psi accepted at their foot
 await go("terms");
@@ -373,7 +398,8 @@ await rows.nth(0).locator("button").click();
 await view.locator("#pay-amount").fill(String(PAGE_PAYS));
 // (Under the amount the page says what the plugin answers it would buy: looked at before the press.)
 const toldC = await until("what the amount typed would buy, under it", async () => { const t = words(await view.locator(".panel .estimate").innerText()); return /^As the pool stands: ≈ /.test(t) ? t : undefined; }, 20000);
-const quotedC = toldC.match(/≈ ([\d,.]+) bonds at ([\d.]+) psi a bond/) ?? [];
+// (A price under the token's smallest unit is said "<0.0001": that is the figure then.)
+const quotedC = toldC.match(/≈ ([\d,.]+) bonds at (<?[\d.]+) psi a bond/) ?? [];
 await shot("typed");
 const payButton = view.locator(".panel button.primary");
 const payWords = words(await payButton.innerText());
@@ -418,7 +444,7 @@ const endB = Date.now();
 const saidB = /Paid in\./.test(bid.out);
 // (The first dump: the amount typed, and under it what the plugin says it would buy. The last: after "Paid in.".)
 const toldB = words(bid.out.split("----\n")[0].split("\n").find((l) => l.includes("As the pool stands")) ?? "");
-const quotedB = toldB.match(/≈ ([\d,.]+) bonds at ([\d.]+) psi a bond/) ?? [];
+const quotedB = toldB.match(/≈ ([\d,.]+) bonds at (<?[\d.]+) psi a bond/) ?? [];
 // (The pool's row in the terminal: what it has for sale, what was paid in, the price.)
 const thenB = words(moonRow(bid.out.split("----\n").at(-2) ?? "")).split("moon ")[1]?.split(" ")[2] ?? "?";
 // (The moon again, minutes and maybe a closing later, the page never loaded again.)
@@ -485,37 +511,122 @@ const dark = await lookIs("dark");
 const light = await lookIs("light");
 say(`11. Home's Appearance (ground / words / table): Dark, the page is ${dark.said}; Light, ${light.said}`);
 
-// 12 to 17, ONLY WITH WALK_LATER=1: the page's other presses, beside the terminal view. They wait for two closings and
-// two maturities: about half an hour where closings are ten minutes apart and a moon is one closing, and not to be
+// 12 to 18, ONLY WITH WALK_LATER=1: the page's other presses, beside the terminal view. They wait for a closing and
+// three maturities: about forty minutes where closings are ten minutes apart and a moon is one closing, and not to be
 // waited for on a network of real moons. They want the Wallet's `heldBy` to be current (PR 2658 at f096df3ee5 or
 // later under this package): on an older base what is held at psi is one change behind, and step 12 stops.
 const later = [];
+/** Presses on the Wallet's question that did not land at first and were made again: each with its reason. */
+const missedPresses = [];
+/** Answers the Wallet's sheet refused in its own words ("Not declined: ..."): each is a FAIL line of the walk. */
+const sheetRefused = [];
 if (process.env.WALK_LATER === "1") {
     const LATER_PAYS = 10, LONG = 1000 * Number(process.env.WALK_LATER_WAIT ?? 900);
     view = await until("psi's page in Home's frame, for the later steps", async () => psiFrame());
     await until("the page, drawn for the account again", async () => (await view.locator(".markets tbody tr:not(.panel-row)").count()) === 7 && (await view.locator("#who").textContent()) === `@${NAME}`);
     const markL = await view.evaluate(() => (window.__laterMark = `${Date.now()}`));
     const saidNow = () => view.evaluate(() => { const s = document.getElementById("said"); return s && !s.hidden ? s.textContent : ""; });
-    // (A press, the Wallet's question approved where it asks one, and the sentence the page then says.)
-    const press = async (button, sentence, what) => {
+    // (A press, the Wallet's question answered where it asks one (approved, or with `answer` "decline" declined), and
+    // the sentence the page then says.
+    // A PRESS IS MADE IN THE SHEET ONLY ONCE HOME LETS ONE THROUGH. Home takes no press for a sheet in its first
+    // moment (`#ask.hold`: the sheet's frame has `pointer-events: none`) and slides the sheet's box in for the first
+    // fifth of a second. A press Playwright makes in that fifth of a second is LOST: while anything above a frame is
+    // transformed, Playwright does not ask whether the frame can take the pointer; it sends the press, the browser
+    // gives it to Home's own page, the click is reported as made, and the sheet never hears of it. The Wallet's
+    // Decline is live from the instant the question is drawn (its Approve is held back for a second), so it was the
+    // first Decline of the walk, step 16, that lost its press once in a while, and the walk stopped two minutes on
+    // with nothing said of why. Shown on 21 Dec 2026 with a page of Home's three styles and one button in a frame
+    // (gofractally/psibase#2945). So: no press before `#ask` has lost `hold`.
+    // AND AN ANSWER HAS LANDED ONLY WHEN THE SHEET NO LONGER ASKS WITH ITS BUTTON LIVE. `until` drops what a look
+    // throws, and this once recorded the answer BEFORE the picture and the press, so a press that threw, or that
+    // was made and not taken, was never made again. Every look that finds the question standing with its button
+    // live asks what became of the press before it:
+    //   - IT THREW: said at once with its reason; a miss, and the press is made again. (A press that threw and whose
+    //     question is gone, or whose button is not live, at the next look did land: nothing more is said of it.)
+    //   - IT WAS MADE, AND `STANDS_MS` LATER THE SHEET STILL ASKS: a miss, and the press is made again. Where the
+    //     sheet says in its own words that it did not take the answer (its `#status`, marked bad), that is THE
+    //     WALLET REFUSING AN ANSWER, the page's fault and not the press's: a FAIL line of the walk, with the words.
+    // Every miss is kept for the NOTE at the walk's end. `MAX_PRESSES` presses on one question, and the walk stops.)
+    // (WHERE THE SHEET'S ANSWER BUTTON STANDS, from the first sight of the question on: kept in the sheet's own
+    // window, each change with its time, and read only when a press did not land, so that a miss says whether the
+    // button moved. Home makes the sheet's frame taller in steps for about a tenth of a second after the question is
+    // drawn; no button was seen to move under a press.)
+    const watchButton = (f, id) => f.evaluate((id) => {
+        const el = document.getElementById(id);
+        if (!el || window.__stood) return;
+        const t0 = performance.now();
+        window.__stood = [];
+        const look = () => {
+            const top = Math.round(el.getBoundingClientRect().top), view = window.innerHeight, scrolled = Math.round(window.scrollY);
+            const last = window.__stood[window.__stood.length - 1];
+            if (!last || last.top !== top || last.view !== view || last.scrolled !== scrolled) window.__stood.push({ ms: Math.round(performance.now() - t0), top, view, scrolled });
+            if (performance.now() - t0 < 20000 && window.__stood.length < 40) requestAnimationFrame(look);
+        };
+        look();
+    }, id).catch(() => {});
+    const stood = async (f) => {
+        const seen = await f.evaluate(() => window.__stood ?? []).catch(() => []);
+        if (seen.length < 2) return seen.length ? "; its button did not move after the question was first seen" : "";
+        const moved = seen.some((x) => x.top !== seen[0].top);
+        return `; ${moved ? "ITS BUTTON MOVED" : "THE SHEET WAS MADE ANOTHER HEIGHT, its button where it was,"} after the question was first seen (ms after: the button's top, the sheet's height, scrolled): ${seen.map((x) => `${x.ms}: ${x.top}, ${x.view}, ${x.scrolled}`).join(" / ")}`;
+    };
+    const STANDS_MS = 1500, MAX_PRESSES = 4;
+    const press = async (button, sentence, what, answer = "approve") => {
         await uncovered(`before ${what}`);
         const t0 = Date.now();
-        let asked = "";
+        let asked = "", pressedAt = 0, threw = "", misses = 0;
         await button.click();
         await until(`"${sentence}" after ${what}`, async () => {
             const f = home.frames().find((x) => x.parentFrame() === home.mainFrame() && hostOf(x) === `tokens.${root}` && x.url().includes("/approve.html"));
-            if (f && !asked && (await f.locator("#decide:not([hidden]) #approve").isVisible().catch(() => false))) { asked = `${words(await f.locator("#asker").innerText())} ${words(await f.locator("#asks").innerText())}`; await f.locator("#approve").click(); }
+            if (f && (await f.locator("#decide:not([hidden]) #approve").isVisible().catch(() => false))) {
+                if (!asked) { await watchButton(f, answer); asked = `${words(await f.locator("#asker").innerText())} ${words(await f.locator("#asks").innerText())}`; await shot(`later-wallet-asks-${answer}`).catch(() => {}); }
+                // (Its button live: not while the sheet holds Approve back for a moment, and not while an answer is on its way.)
+                if (await f.locator(`#${answer}`).isEnabled().catch(() => false)) {
+                    let why = "";
+                    if (threw) why = threw;
+                    else if (pressedAt && Date.now() - pressedAt >= STANDS_MS) {
+                        const status = await f.locator("#status").evaluate((s) => ({ bad: s.classList.contains("bad"), text: s.textContent ?? "" })).catch(() => ({ bad: false, text: "" }));
+                        const said = words(status.text).slice(0, 200);
+                        why = said ? `the press was made and the sheet ${status.bad ? "refused it, saying" : "still asks, saying"} "${said}"` : "the press was made and the sheet did nothing";
+                        if (said && status.bad) sheetRefused.push(`${what}, "${answer}": "${said}"`);
+                    }
+                    if (why) {
+                        why += await stood(f);
+                        misses++;
+                        missedPresses.push(`${what}, "${answer}", time ${misses}: ${why}`);
+                        if (misses >= MAX_PRESSES) {
+                            say(`WALK STOPPED: the Wallet's "${answer}" was pressed ${misses} times ${what} and the question still stands: ${why}`);
+                            if (shots) await home.screenshot({ path: path.join(shots, "stopped.png") }).catch(() => {});
+                            await stop(1);
+                        }
+                        say(`    THE PRESS ON THE WALLET'S "${answer}" DID NOT LAND (${what}, time ${misses}): ${why}; the question still stands, pressed again`);
+                        threw = "";
+                        pressedAt = 0;
+                    }
+                    // (Not while Home holds the sheet: a press made then can go to Home's own page. See above.)
+                    if (!pressedAt && !(await home.locator("#ask.hold").count().catch(() => 1))) {
+                        try {
+                            await f.locator(`#${answer}`).click({ timeout: 10000 });
+                            pressedAt = Date.now();
+                        } catch (e) {
+                            threw = words(String(e?.message ?? e)).slice(0, 240) || "the press threw with no word";
+                            say(`    (the press on the Wallet's "${answer}" threw, ${what}: ${threw}; looked at again)`);
+                        }
+                    }
+                }
+            }
             const s = await saidNow();
             if (s && s !== sentence) { say(`WALK STOPPED: after ${what} the page said "${s}"`); await stop(1); }
             return s === sentence;
         }, 120000);
-        return { ms: Date.now() - t0, asked };
+        return { ms: Date.now() - t0, asked, misses };
     };
     // (The terminal view's screen, opened anew and read once; and what it says of psi's totals and of the account.)
     const screen = async () => { await unlock(); return (await clpsi(["open", "psi", "--headless", "--size", "130x60", "--keys", "until:Bond_pools until:Reserves wait:2500 dump"])).out.split("----\n")[0]; };
     const grab = (dump, re) => re.exec(words(dump))?.[1] ?? "";
     const termSays = (dump) => ({ reserves: grab(dump, /Reserves ([\d,.]+)/), owed: grab(dump, /owed on bonds ([\d,.]+)/), matured: /matured ([\d,.]+)/.exec(fallsDueOf(dump))?.[1] ?? "0.0000" });
-    const walletHas = async () => { await unlock(); const out = (await clpsi(["open", "tokens", "--headless", "--size", "130x30", "--keys", "until:Balances wait:3000 dump"])).out; return num(words(out.split("----\n")[0].split("\n").find((l) => /^\s*psi\s/.test(l)) ?? "").split(" ")[1] ?? "0"); };
+    // (The Wallet's own terminal view, opened anew and read once: the account's psi ("Yours"), and what it says waits.)
+    const walletView = async () => { await unlock(); const lines = (await clpsi(["open", "tokens", "--headless", "--size", "130x30", "--keys", "until:Balances wait:3000 dump"])).out.split("----\n")[0].split("\n"); return { own: num(words(lines.find((l) => /^\s*psi\s/.test(l)) ?? "").split(" ")[1] ?? "0"), waiting: words(lines.find((l) => /waiting for you/.test(l)) ?? "").split(" · ").find((part) => /waiting for you/.test(part)) ?? "", sent: words(lines.find((l) => /sent you/.test(l)) ?? "") }; };
     const tableRows = view.locator("#view table.rtable tbody tr");
     const heldPsi = async () => words(await tableRows.filter({ has: view.locator("th", { hasText: /^\s*psi\s*$/ }) }).first().locator('td[data-label="Held at psi"]').innerText().catch(() => ""));
 
@@ -550,6 +661,15 @@ if (process.env.WALK_LATER === "1") {
     await until("what the second amount would buy, under it", async () => /^As the pool stands: ≈ /.test(words(await view.locator(".panel .estimate").innerText())), 20000);
     const paid2 = await press(view.locator(".panel button.primary"), "Paid in.", "the second payment");
     say(`13. ${LATER_PAYS} psi paid into the first pool of the closing now open (${words(await closingNow())}): "Paid in." ${paid2.ms} ms after the press${paid2.asked ? "; the Wallet asked" : ""}`);
+    // (A payment into the first pool of whatever closing is open, and "Paid in.": the third is made the same way.)
+    const payFirstPool = async (amount, what) => {
+        await go("auctions");
+        if ((await leftNow()) < 120) { const was = await closingNow(); await until("the next closing", async () => (await closingNow()) !== was, 400000, 1000); }
+        await view.locator(".markets tbody tr:not(.panel-row)").nth(0).locator("button").click();
+        await view.locator("#pay-amount").fill(String(amount));
+        await until(`what ${what} would buy, under it`, async () => /^As the pool stands: ≈ /.test(words(await view.locator(".panel .estimate").innerText())), 20000);
+        return press(view.locator(".panel button.primary"), "Paid in.", what);
+    };
 
     // 14. a budget line paid by whoever asks
     await go("budget");
@@ -563,12 +683,39 @@ if (process.env.WALK_LATER === "1") {
     say(`14. Budget, "Pay it": due "${dueShown}" before, "${dueAfter}" after; the page said so ${paidLine.ms} ms after the press; the terminal view's reserves ${beforeLine.reserves} then ${afterLine.reserves} (${fix(fell)} less)`);
     later.push([`14 a line paid on the page is due less after, and the reserves fell by what it was due and no more than a minute's worth over (${dueShown} due; ${fix(fell)} less)`, num(dueAfter) < num(dueShown) && fell >= num(dueShown) - 0.0001 && fell <= num(dueShown) + 60]);
 
-    // 15. the bond matures: its tokens are redeemed, the terminal view open beside with no key sent
+    // (THE WALLET'S PLUGIN, CALLED FROM THE TERMINAL as the account: its psi (its own balance, what is held for it, and
+    // what its Wallet does with psi another account sends: "ask", "accept" or "reject"), and the transfers of psi that
+    // wait for it. And a look that is given up after a while, where the walk goes on to say what it did not see.)
+    const walletCall = async (method, args) => {
+        await unlock();
+        const r = await clpsi(["call", "tokens", method, JSON.stringify(args), "--yes"]);
+        let said;
+        try { said = JSON.parse(r.out.split("\n").find((line) => line.startsWith("{")) ?? ""); } catch {}
+        return { code: r.code, said, text: words(`${r.out} ${r.err}`) };
+    };
+    const walletPsi = async () => {
+        const row = (await walletCall("balances", { page: { first: 50 } })).said?.edges?.map((edge) => edge.node).find((node) => node.token?.name === "psi");
+        if (!row) { say("WALK STOPPED: the Wallet's plugin said no row of psi for the account"); await stop(1); }
+        return { token: row.token.id, own: num(row.amount), heldFor: num(row.held_for_me), state: row.state };
+    };
+    const waitsFromPsi = async () => ((await walletCall("waiting_rows", { page: { first: 50 }, from_now_on: false })).said?.edges ?? []).map((edge) => edge.node.transfer).filter((t) => t.incoming && t.token === "psi" && t.creditor === "psi").map((t) => num(t.amount));
+    const within = async (fn, ms, every = 500) => { for (const end = Date.now() + ms; ; ) { const got = await fn().catch(() => undefined); if (got || Date.now() > end) return got; await new Promise((r) => setTimeout(r, every)); } };
+    const same = (a, b) => Math.abs(a - b) < 1e-6;
+    const sum = (list) => list.reduce((all, x) => all + x, 0);
+    const REDEEMED = "Redeemed. The psi is in your balance, or held at psi if you said no.";
+
+    // 15. the bond matures: its tokens are redeemed, the terminal view open beside with no key sent. A new account's
+    // Wallet asks before it lets in what another account sends, so psi does not send the psi to the balance by itself:
+    // THE WALLET'S OWN PAGE COMES UP IN HOME AND ASKS, before anything is sent. Approved there, the redemption and the
+    // account's own transfer of the psi home are ONE transaction: the psi is in its balance, nothing waits, nothing is
+    // left at psi.
     await go("yours");
     const redeemBond = bondRow.locator("button", { hasText: /^Redeem for/ });
     say(`15. Yours, before the maturity: "${words(await bondRow.innerText())}"; waiting for it`);
     await until('"Redeem for ..." on the bond, by itself', async () => redeemBond.isVisible(), LONG, 1000);
     const redeemWords = words(await redeemBond.innerText());
+    const wallet15 = await walletPsi();
+    const waited15 = await waitsFromPsi();
     await unlock();
     watching = spawn(CLPSI, [...node, "open", "psi", "--headless", "--size", "130x60", "--keys", `until:Bond_pools until:Reserves dump ${waits}`], { env, stdio: ["ignore", "pipe", "pipe"] });
     let outR = "";
@@ -576,47 +723,90 @@ if (process.env.WALK_LATER === "1") {
     await until("the terminal view, open beside the page", async () => outR.split("----\n").length > 4, 60000);
     const beforeR = termSays(outR.split("----\n").at(-2));
     const heldBefore = num((await heldPsi()) || "0");
-    const redeemed = await press(redeemBond, "Redeemed for psi, held at psi.", `"${redeemWords}"`);
-    const wantHeld = fix(heldBefore + num(bought));
-    await until("the psi under Held at psi", async () => (await heldPsi()) === wantHeld, 30000);
+    const redeemed = await press(redeemBond, REDEEMED, `"${redeemWords}"`);
     await until("the bond gone from Bonds", async () => (await tableRows.filter({ hasText: bondName }).count()) === 0, 30000);
     const wantOwed = fix(num(beforeR.owed) - num(bought));
     const afterR = await until("the open terminal view to show the redemption", async () => { const now = termSays(outR.split("----\n").at(-2) ?? ""); return now.owed === wantOwed ? now : undefined; }, 60000, 200);
     watching.kill();
+    // (The Wallet's figures come a moment after psi's own events: looked for a while, then said as they are.)
+    const walletYes = (await within(async () => { const now = await walletPsi(); return same(now.own, wallet15.own + num(bought)) ? now : undefined; }, 20000)) ?? (await walletPsi());
+    const waits15 = await waitsFromPsi();
+    const viewYes = await walletView();
+    const heldAfter = num((await heldPsi()) || "0");
     await shot("later-redeemed");
-    say(`    "${redeemWords}": the page said so ${redeemed.ms} ms after the press; Held at psi: ${wantHeld} psi; THE OPEN TERMINAL VIEW, no key sent: owed on bonds ${beforeR.owed} then ${afterR.owed}, matured and not redeemed ${beforeR.matured} then ${afterR.matured}, reserves ${beforeR.reserves} then ${afterR.reserves}`);
-    later.push([`15 a matured bond's tokens redeemed on the page are paid one psi each, held at psi (${bought} bonds; ${fix(heldBefore)} then ${wantHeld} psi)`, redeemWords === `Redeem for ${bought} psi`]);
+    say(`    "${redeemWords}": THE WALLET'S PAGE IN HOME ASKED: "${redeemed.asked.slice(0, 200) || "NOTHING"}"; approved; the page said "${REDEEMED}" ${redeemed.ms} ms after the press; held at psi: ${fix(heldBefore)} psi then ${fix(heldAfter)}; THE OPEN TERMINAL VIEW, no key sent: owed on bonds ${beforeR.owed} then ${afterR.owed}, matured and not redeemed ${beforeR.matured} then ${afterR.matured}, reserves ${beforeR.reserves} then ${afterR.reserves}`);
+    say(`    THE WALLET (its plugin, called from the terminal): psi sent by another "${wallet15.state}"; the account's own ${fix(wallet15.own)} psi then ${fix(walletYes.own)}; waiting, sent by psi: ${waits15.length ? waits15.map(fix).join(" + ") : "nothing"} (before the press: ${waited15.length ? waited15.map(fix).join(" + ") : "nothing"}); held for the account ${fix(wallet15.heldFor)} then ${fix(walletYes.heldFor)}; ITS TERMINAL VIEW: Yours ${fix(viewYes.own)} psi, "${viewYes.waiting}"`);
+    later.push([`15 a matured bond's tokens are redeemed on the page for one psi each (${bought} bonds: "${redeemWords}")`, redeemWords === `Redeem for ${bought} psi`]);
     later.push([`15 the open terminal view followed the redemption, no key sent: owed, matured and reserves each less by it (${afterR.owed} / ${afterR.matured} / ${afterR.reserves})`, afterR.matured === fix(num(beforeR.matured) - num(bought)) && afterR.reserves === fix(num(beforeR.reserves) - num(bought))]);
+    later.push([`15 where the Wallet asks first ("${wallet15.state}") its own page asked before anything was sent, naming psi and the psi redeemed ("${redeemed.asked.slice(0, 120)}")`, wallet15.state === "ask" && /psi/.test(redeemed.asked) && redeemed.asked.replaceAll(",", "").includes(bought.replaceAll(",", ""))]);
+    later.push([`15 approved there, the psi is the account's own in the one press: its balance rose by the bonds redeemed, nothing waits and nothing is left at psi (${fix(wallet15.own)} + ${bought} = ${fix(walletYes.own)}; waiting ${fix(sum(waits15))}; at psi ${fix(heldBefore)} then ${fix(heldAfter)})`, same(walletYes.own, wallet15.own + num(bought)) && waited15.length === 0 && waits15.length === 0 && heldAfter === heldBefore]);
 
-    // 16. what is held at psi is taken out to the account's own balance
-    const hadOwn = await walletHas();
-    const out = await press(tableRows.filter({ has: view.locator("th", { hasText: /^\s*psi\s*$/ }) }).first().locator("button", { hasText: "Take out" }), "Moved to your balance.", '"Take out"');
-    await until("nothing of psi held at psi", async () => (await heldPsi()) === "", 30000);
-    const hasOwn = await walletHas();
-    say(`16. "Take out": the page said so ${out.ms} ms after the press${out.asked ? `; the Wallet asked: "${out.asked.slice(0, 140)}"` : "; the Wallet asked nothing"}; the Wallet's terminal view: ${fix(hadOwn)} psi then ${fix(hasOwn)}`);
-    later.push([`16 what was held at psi is in the account's own balance after "Take out" (${fix(hadOwn)} + ${wantHeld} = ${fix(hasOwn)})`, Math.abs(hasOwn - hadOwn - num(wantHeld)) < 1e-6]);
+    // (A third payment, into the first pool of the closing now open: redeemed in step 18.)
+    const THIRD_PAYS = LATER_PAYS + 1;
+    const paid3 = await payFirstPool(THIRD_PAYS, "the third payment");
+    say(`    ${THIRD_PAYS} psi paid into the first pool of the closing now open (${words(await closingNow())}), for step 18: "Paid in." ${paid3.ms} ms after the press`);
 
-    // 17. the second payment's pool matures: redeemed straight from the pool
-    const paid2Words = `${fix(LATER_PAYS)} psi`;
-    const bid2 = tableRows.filter({ hasText: paid2Words }).filter({ hasText: "moon" }).first();
+    // 16. the second payment's pool matures: redeemed straight from the pool, AND THE WALLET'S QUESTION DECLINED. The
+    // bond is redeemed all the same: its psi is held at psi, nothing reached the balance, nothing waits.
+    await go("yours");
+    const rowPaying = (amount) => tableRows.filter({ hasText: `${fix(amount)} psi` }).filter({ hasText: "moon" }).first();
+    const bid2 = rowPaying(LATER_PAYS);
     const redeemPool = bid2.locator("button", { hasText: /^Redeem for/ });
-    say(`17. Yours, before the second pool's maturity: "${words(await bid2.innerText())}"; waiting for it`);
+    say(`16. Yours, before the second pool's maturity: "${words(await bid2.innerText())}"; waiting for it`);
     await until('"Redeem for ..." on the second payment\'s row, by itself', async () => redeemPool.isVisible(), LONG, 1000);
     const bought2 = (words(await bid2.innerText()).match(/([\d,.]+) bonds/) ?? [])[1] ?? "?";
-    const redeemed2 = await press(redeemPool, "Redeemed for psi, held at psi.", "the pool's \"Redeem for ...\"");
-    await until("the psi of the second pool under Held at psi", async () => (await heldPsi()) === bought2, 30000);
-    await until("the second payment's row gone from the pools", async () => (await tableRows.filter({ hasText: paid2Words }).filter({ hasText: "moon" }).count()) === 0, 30000);
-    await shot("later-redeemed-pool");
+    const wallet16 = await walletPsi();
+    const held16 = num((await heldPsi()) || "0");
+    const redeemed2 = await press(redeemPool, REDEEMED, "the pool's \"Redeem for ...\"", "decline");
+    await until("the second payment's row gone from the pools", async () => (await rowPaying(LATER_PAYS).count()) === 0, 30000);
+    const held16After = (await within(async () => { const now = num((await heldPsi()) || "0"); return same(now, held16 + num(bought2)) ? now : undefined; }, 20000)) ?? num((await heldPsi()) || "0");
+    const walletNo = await walletPsi();
+    const waits16 = await waitsFromPsi();
+    await shot("later-redeemed-declined");
     const noToken = (await tableRows.filter({ hasText: /\bb\d{6,}\b/ }).count()) === 0;
-    say(`    redeemed from the pool, its bonds never taken as a token: the page said so ${redeemed2.ms} ms after the press; Held at psi: ${await heldPsi()} psi; a bond's token under Bonds: ${noToken ? "none" : "ONE"}`);
-    later.push([`17 a matured pool's bonds never taken as a token are redeemed straight from it, one psi each (${bought2} bonds; held at psi ${await heldPsi()})`, bought2 !== "?" && noToken]);
-    later.push(["12 to 17 the page was not loaded again", (await view.evaluate(() => window.__laterMark)) === markL]);
+    say(`    redeemed from the pool, its bonds never taken as a token; THE WALLET'S PAGE ASKED: "${redeemed2.asked.slice(0, 200) || "NOTHING"}"; DECLINED; the page said "${REDEEMED}" ${redeemed2.ms} ms after the press; held at psi: ${fix(held16)} psi then ${fix(held16After)}; the account's own ${fix(wallet16.own)} psi then ${fix(walletNo.own)}; waiting, sent by psi: ${waits16.length ? waits16.map(fix).join(" + ") : "nothing"}; a bond's token under Bonds: ${noToken ? "none" : "ONE"}`);
+    later.push([`16 a matured pool's bonds never taken as a token are redeemed straight from it, and no token of the bond is made (${bought2} bonds)`, bought2 !== "?" && noToken]);
+    later.push([`16 declined in the Wallet, the bond is redeemed all the same and its psi is held at psi: the figure at psi rose by it, the balance did not, nothing waits (at psi ${fix(held16)} + ${bought2} = ${fix(held16After)}; own ${fix(wallet16.own)} then ${fix(walletNo.own)}; waiting ${fix(sum(waits16))})`, bought2 !== "?" && !!redeemed2.asked && same(held16After, held16 + num(bought2)) && same(walletNo.own, wallet16.own) && waits16.length === 0]);
+    // What is held at psi is taken out when the account likes: "Take out", the Wallet's question approved.
+    const heldRow = tableRows.filter({ has: view.locator("th", { hasText: /^\s*psi\s*$/ }) }).first();
+    const tookOut = await press(heldRow.locator("button", { hasText: "Take out" }), "Moved to your balance.", '"Take out" on the psi held at psi');
+    const walletOut = (await within(async () => { const now = await walletPsi(); return same(now.own, wallet16.own + held16After) ? now : undefined; }, 20000)) ?? (await walletPsi());
+    say(`    "Take out" on what is held at psi${tookOut.asked ? "; the Wallet asked; approved" : ""}: the account's own ${fix(walletNo.own)} psi then ${fix(walletOut.own)}`);
+    later.push([`16 what was left at psi is taken out to the balance afterwards (${fix(walletNo.own)} + ${fix(held16After)} = ${fix(walletOut.own)})`, same(walletOut.own, walletNo.own + held16After)]);
+
+    // 17. the account sets its Wallet to accept psi: from then on what another account sends it of psi lands
+    const setting = await walletCall("set_token_state", { token: wallet15.token, state: "accept" });
+    const wallet17 = await within(async () => { const now = await walletPsi(); return now.state === "accept" ? now : undefined; }, 20000);
+    if (!wallet17) { say(`WALK STOPPED: the Wallet did not take the setting: ${setting.text.slice(0, 300)}`); await stop(1); }
+    say(`17. the Wallet set to accept psi (its plugin's set_token_state, called from the terminal): "${setting.said?.text ?? ""}"; psi sent by another: "${wallet17.state}"`);
+
+    // 18. the third payment's pool matures: redeemed straight from the pool. The Wallet lets psi in now: NO QUESTION IS
+    // ASKED, psi pays the balance itself in the one press, nothing waits and nothing is held at psi.
+    const bid3 = rowPaying(THIRD_PAYS);
+    const redeemPool3 = bid3.locator("button", { hasText: /^Redeem for/ });
+    say(`18. Yours, before the third pool's maturity: "${words(await bid3.innerText())}"; waiting for it`);
+    await until('"Redeem for ..." on the third payment\'s row, by itself', async () => redeemPool3.isVisible(), LONG, 1000);
+    const bought3 = (words(await bid3.innerText()).match(/([\d,.]+) bonds/) ?? [])[1] ?? "?";
+    const wallet18 = await walletPsi();
+    const held18 = num((await heldPsi()) || "0");
+    const redeemed3 = await press(redeemPool3, REDEEMED, "the third pool's \"Redeem for ...\"");
+    await until("the third payment's row gone from the pools", async () => (await rowPaying(THIRD_PAYS).count()) === 0, 30000);
+    const walletLanded = (await within(async () => { const now = await walletPsi(); return same(now.own, wallet18.own + num(bought3)) ? now : undefined; }, 20000)) ?? (await walletPsi());
+    const waits18 = await waitsFromPsi();
+    const view18 = await walletView();
+    const held18After = num((await heldPsi()) || "0");
+    await shot("later-redeemed-pool");
+    say(`    redeemed from the pool: the Wallet asked ${redeemed3.asked ? `"${redeemed3.asked.slice(0, 120)}"` : "nothing"}; the page said so ${redeemed3.ms} ms after the press; the account's own ${fix(wallet18.own)} psi then ${fix(walletLanded.own)}; waiting, sent by psi: ${waits18.length ? waits18.map(fix).join(" + ") : "nothing"}; the Wallet's terminal view: Yours ${fix(view18.own)} psi, "${view18.waiting}"; held at psi: ${fix(held18)} psi then ${fix(held18After)}`);
+    later.push([`18 where the Wallet accepts psi it is asked nothing and the redeemed psi is the account's own in the one press: its balance rose by the bonds redeemed, nothing waits, and the figure at psi did not rise (${fix(wallet18.own)} + ${bought3} = ${fix(walletLanded.own)}; waiting ${fix(sum(waits18))}; at psi ${fix(held18)} then ${fix(held18After)})`, bought3 !== "?" && !redeemed3.asked && same(walletLanded.own, wallet18.own + num(bought3)) && waits18.length === 0 && held18After === held18]);
+    later.push(["12 to 18 the page was not loaded again", (await view.evaluate(() => window.__laterMark)) === markL]);
+    if (sheetRefused.length) later.push([`12 to 18 the Wallet's sheet took every answer it was given (it refused ${sheetRefused.length}, and took the same answer when it was pressed again: ${sheetRefused.join(" | ")})`, false]);
     await uncovered("after the later steps");
 }
 
 const checks = [
     ["4 the page is in Home's frame, drawn for the account, its own top bar hidden", inDock.dock === "1" && inDock.chrome.every((d) => d === "none")],
     [`4 the moon drawn is the sky's, and stays it across the walk (drawn ${moonFirst.rx} then ${moonLater.rx}; the sky's ${moonFirst.sky.toFixed(2)} then ${moonLater.sky.toFixed(2)})`, Math.abs(moonFirst.rx - moonFirst.sky) < 0.05 && Math.abs(moonLater.rx - moonLater.sky) < 0.05 && Math.abs(moonLater.rx - moonFirst.rx) < 0.1],
+    [`4 a calendar that is not the moon's is said to be a test calendar, by the page and the terminal view alike ("${moonFirst.note || "the moon's"}" / "${calendarTerm || "the moon's"}")`, moonFirst.note === (calendarTerm && `${calendarTerm}, not at the full moon`)],
     [`4 what the first pool has for sale is the terminal view's (${forSalePage} / ${forSaleTerm})`, !!forSalePage && forSalePage === forSaleTerm],
     ["5 every section draws and says no error", first.every((s) => s.head && !s.notice)],
     [`5 Terms shows the issuer's two documents with their parts, none of the source's marks (${termsShown.titles.join(" / ")})`, termsShown.titles.join("|") === "PSI Token Terms|PSI Bond Terms" && termsShown.parts >= 9 && !termsShown.marks],
@@ -645,6 +835,7 @@ const checks = [
     [`no error on the page's console (${problems.length}${problems.length ? `: ${problems.slice(0, 4).join(" | ")}` : ""}${toolsOwn ? `; apart from ${toolsOwn} refusals of the picture tool's own style element, heard only while it took a picture` : ""})`, problems.length === 0],
 ];
 for (const [what, ok] of checks) say(`${ok ? "ok  " : "FAIL"} ${what}`);
+if (missedPresses.length) say(`NOTE ${missedPresses.length} press(es) on the Wallet's question did not land at first and were made again: ${missedPresses.join(" | ")}`);
 const bad = checks.filter(([, ok]) => !ok).length;
 say(`FELT page to terminal: ${felt(seenAtC - paidC.at)} the page said "Paid in."; terminal to page: ${atB - startB} ms after the terminal's command began, which took ${endB - startB} ms`);
 say(`${checks.length - bad} ok, ${bad} FAIL`);

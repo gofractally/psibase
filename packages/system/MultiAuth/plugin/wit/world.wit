@@ -113,6 +113,28 @@ interface api {
 
     /// The send of proposal `id` of `account`, which has the approvals it needs: one
     /// transaction with no signature whose one action is `account -> sendPreApproved(id)`,
-    /// charged to `account`. Nothing of the current user's is signed.
+    /// charged to `account`. Nothing of the current user's is signed. THIS IS THE SEND THAT IS
+    /// TRIED FIRST.
+    /// Where the node refuses it because `account` has no fuel, the error is this plugin's own and
+    /// its message begins with the kind `out-of-fuel: ` (then "<account> is out of fuel"): a page
+    /// goes by that kind, and may then offer the current user to pay (`pay-and-send`). Any other
+    /// refusal is the host's error as it came ("node-refused: ..." and the others).
     send-pre-approved: func(account: string, id: u64) -> result<_, error>;
+
+    /// The current user sends proposal `id` THEMSELVES AND PAYS FOR IT: their own transaction,
+    /// `sendPreApproved(id)`, signed and billed like any other of theirs. For an account that is out
+    /// of fuel; a page calls it only after the person pressed its offer to pay. Its actions run as
+    /// the proposal's account; the sender brings no authority (the approvals are the authority).
+    /// The service takes it from a member of that account who may propose or approve, whether or
+    /// not they approved it, and from nobody else.
+    /// THAT ONE ACTION IS THE WHOLE TRANSACTION, and has to be: the service refuses a member's send
+    /// that has any other action with it ("a member's send must be the only action of its
+    /// transaction"), so that nobody puts actions of their own around what the account does. This
+    /// adds the one action and nothing else; a caller makes no other call that adds an action
+    /// beside it.
+    /// WHAT THE USER PAYS FOR: the transaction's time and size, AND THE SPACE ITS ACTIONS STORE
+    /// (whoever pays for a transaction pays for what it stores). That space is then the user's
+    /// own, not the account's: it does not come back to them when the account later removes what
+    /// was stored. A page that offers this send says so in its offer.
+    pay-and-send: func(id: u64) -> result<_, error>;
 }

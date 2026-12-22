@@ -18,7 +18,6 @@ pub struct PackageSource {
 #[allow(non_snake_case, unused_variables)]
 mod service {
     use super::PackageSource;
-    use crate as psibase;
     use crate::package::Meta;
     use crate::{AccountNumber, PackageExport, PackageHandle, PackageRef, ServiceSchema};
 

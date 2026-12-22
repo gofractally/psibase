@@ -7,7 +7,9 @@ query ($now: UInt64!, $term: Int!, $amount: UInt64!) {
         room
         fits
         price
+        priceTiny
         yearly
+        yearlyAtLeast
         bonds
     }
 }

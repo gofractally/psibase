@@ -11,8 +11,8 @@ mod common;
 
 use common::*;
 use psi_cli_view::model::{
-    lines, share, Ask, Asked, Kind, Model, Refusal, Target, APPROVE_FIRST, DUE_EVERY, NOT_FOLLOWED,
-    NOT_STARTED, SIGN_IN,
+    lines, share, test_calendar, Ask, Asked, Kind, Model, Refusal, Target, APPROVE_FIRST,
+    DUE_EVERY, NOT_FOLLOWED, NOT_STARTED, SIGN_IN,
 };
 use psi_cli_view::queries;
 use psi_core::ui::PsiUi;
@@ -296,15 +296,15 @@ fn the_screen_says_what_is_open_what_is_yours_and_the_budget() {
         vec![
             "psi",
             "",
-            // (The played calendar: closing 0 is 10,000 seconds after 1970.)
-            "Bond pools   close 1970-01-01 02:46 UTC, in 8m 20s",
+            // (The played calendar: closing 0 is 10,000 seconds after 1970, and a closing comes every 1,000.)
+            "Bond pools   close 1970-01-01 02:46 UTC, in 8m 20s   Test calendar: a closing every 16.67 minutes",
             "   term          bonds for sale         psi paid in       price           a year               yours",
             " ▸   1 moon          1,000.0000              0.0000           -                -                    ",
             "     3 moons         1,000.0000              0.0000           -                -                    ",
             "     6 moons         1,000.0000              0.0000           -                -                    ",
             // 300 psi for 1,000 bonds; 100 of the 300 are hers. (On the played calendar a moon is 1,000
             // seconds, so 0.3 psi for a psi twelve of them later is more a year than the plugin says.)
-            "    12 moons         1,000.0000            300.0000      0.3000    1,000,000.00%            100.0000",
+            "    12 moons         1,000.0000            300.0000      0.3000   ≥1,000,000.00%            100.0000",
             "    24 moons         1,000.0000              0.0000           -                -                    ",
             "    60 moons         1,000.0000              0.0000           -                -                    ",
             "   120 moons         1,000.0000              0.0000           -                -                    ",
@@ -387,6 +387,113 @@ fn what_rolled_over_is_said_with_the_pool_it_rolled_into() {
     );
 }
 
+// THE FAULT THIS CATCHES (the owner's pool, 2026-12-19: 10 psi alone in a pool of 260,000 bonds read "price 0.0000"
+// and no yield): a price that is something and under the token's smallest unit said as nothing or as a row of zeros,
+// with no yield beside it; and the most the plugin says of a yield said as if it were the yield. The view says what
+// the plugin says of each (`priceTiny`, `yearlyAtLeast`) and keeps no figure of its own.
+#[test]
+fn a_price_under_the_smallest_unit_is_said_as_less_than_it_and_the_most_of_a_yield_as_at_least_that(
+) {
+    let mut host = Host::start();
+    // 10 psi alone in the pool of 1 moon, which sells 260,000 bonds (259,000 of them rolled over): 0.38 of the
+    // smallest unit a bond. And 3 of btc's smallest unit in today's pool of 70,000 psi.
+    host.node.pools.insert((0, 1), (10 * UNIT, 260_000 * UNIT));
+    host.node.days.insert(95, (3, 70_000 * UNIT));
+    let mut open = Open::new(host, 9_500);
+    assert_eq!(
+        figures(&open.line("1 moon")),
+        [
+            "1",
+            "moon",
+            "260,000.0000",
+            "10.0000",
+            "<0.0001",
+            "≥1,000,000.00%"
+        ]
+    );
+    // A pool nobody paid into has no price and no yield: that is not a small one.
+    assert_eq!(
+        figures(&open.line("3 moons")),
+        ["3", "moons", "1,000.0000", "0.0000", "-", "-"]
+    );
+    assert_eq!(
+        open.line("70,000.0000 psi"),
+        "70,000.0000 psi (69,300.0000 rolled over) for 0.00000003 btc paid in   <0.00000001 btc a psi"
+    );
+    // 5 psi more: 15 for 260,000 bonds is still under the unit, and the payment buys a third of the bonds.
+    open.point_at(Target::Pool(1));
+    open.keys("5");
+    assert_eq!(
+        open.under_the_amount(),
+        Some((
+            "As the pool stands: ≈ 86,666.6666 bonds at <0.0001 psi a bond, at least 1,000,000.00% a year."
+                .to_string(),
+            Kind::Dim
+        ))
+    );
+    assert_eq!(open.key("Esc"), vec![]);
+    // 2 more of btc's smallest unit into the day's pool: 5 for 70,000 psi, two fifths of it.
+    open.point_at(Target::Today);
+    open.tick(9_500);
+    open.keys("0.00000002");
+    assert_eq!(
+        open.under_the_amount(),
+        Some((
+            "As the pool stands: ≈ 28,000.0000 psi at <0.00000001 btc a psi.".to_string(),
+            Kind::Dim
+        ))
+    );
+}
+
+// THE FAULT THIS CATCHES (the owner, 2026-12-19, of "in 4m 17s" beside the moon as it is in the sky: "what is going
+// on.. test mode?"): a chain started with a calendar of its own closing every few minutes with nothing on the line
+// that says when to tell it from a network that closes at the full moon; or a real network said to be a test.
+#[test]
+fn a_calendar_that_is_not_the_moons_is_said_to_be_a_test_calendar() {
+    // The played chain closes every 1,000 seconds: the line that says when says so, in the style kept for it.
+    let open = Open::new(a_chain(), 9_500);
+    let rows = lines(&open.model).0;
+    let closes = rows
+        .iter()
+        .find(|row| row.text().starts_with("Bond pools"))
+        .unwrap();
+    assert_eq!(
+        closes.parts,
+        vec![
+            (
+                Kind::Head,
+                "Bond pools   close 1970-01-01 02:46 UTC, in 8m 20s".to_string()
+            ),
+            (
+                Kind::Warn,
+                "   Test calendar: a closing every 16.67 minutes".to_string()
+            ),
+        ]
+    );
+    // What it says of a calendar: nothing of the moon's own (the service's), the length of any other.
+    assert_eq!(test_calendar(u64::from(psi_core::PERIOD)), None);
+    assert_eq!(
+        test_calendar(600).as_deref(),
+        Some("Test calendar: a closing every 10 minutes")
+    );
+    assert_eq!(
+        test_calendar(60).as_deref(),
+        Some("Test calendar: a closing every 60 seconds")
+    );
+    assert_eq!(
+        test_calendar(3_600).as_deref(),
+        Some("Test calendar: a closing every 60 minutes")
+    );
+    assert_eq!(
+        test_calendar(86_400).as_deref(),
+        Some("Test calendar: a closing every 24 hours")
+    );
+    assert_eq!(
+        test_calendar(7 * 86_400).as_deref(),
+        Some("Test calendar: a closing every 7 days")
+    );
+}
+
 #[test]
 fn an_amount_typed_is_said_back_and_paid_in_at_the_second_enter() {
     let mut open = Open::new(a_chain(), 9_500);
@@ -437,7 +544,7 @@ fn an_amount_typed_is_said_back_and_paid_in_at_the_second_enter() {
     assert!(open.has("psi   (sending…)"));
     assert_eq!(
         figures(&open.pointed()),
-        figures("12 moons 1,000.0000 325.5000 0.3255 1,000,000.00% 125.5000")
+        figures("12 moons 1,000.0000 325.5000 0.3255 ≥1,000,000.00% 125.5000")
     );
     assert_eq!(
         open.line("125.5000 psi in the pool"),
@@ -470,7 +577,7 @@ fn an_amount_typed_is_said_back_and_paid_in_at_the_second_enter() {
     assert!(open.has("psi") && !open.has("psi   (sending…)"));
     assert_eq!(
         figures(&open.pointed()),
-        figures("12 moons 1,000.0000 325.5000 0.3255 1,000,000.00% 125.5000")
+        figures("12 moons 1,000.0000 325.5000 0.3255 ≥1,000,000.00% 125.5000")
     );
     assert_eq!(open.said(), ("Paid in.".to_string(), Kind::Good));
     // What was typed is gone.
@@ -495,7 +602,7 @@ fn what_an_amount_typed_would_buy_is_said_under_it_as_the_plugin_says() {
     assert_eq!(
         open.under_the_amount(),
         Some((
-            "As the pool stands: ≈ 76.9230 bonds at 0.3250 psi a bond, 1,000,000.00% a year."
+            "As the pool stands: ≈ 76.9230 bonds at 0.3250 psi a bond, at least 1,000,000.00% a year."
                 .to_string(),
             Kind::Dim
         ))
@@ -510,7 +617,7 @@ fn what_an_amount_typed_would_buy_is_said_under_it_as_the_plugin_says() {
     open.pushed();
     assert_eq!(
         open.under_the_amount().unwrap().0,
-        "As the pool stands: ≈ 62.5000 bonds at 0.4000 psi a bond, 1,000,000.00% a year."
+        "As the pool stands: ≈ 62.5000 bonds at 0.4000 psi a bond, at least 1,000,000.00% a year."
     );
     // The same amount written another way is the same question.
     open.keys(".0");
@@ -532,7 +639,7 @@ fn what_an_amount_typed_would_buy_is_said_under_it_as_the_plugin_says() {
     );
     assert_eq!(
         open.under_the_amount().unwrap().0,
-        "As the pool stands: ≈ 62.5000 bonds at 0.4000 psi a bond, 1,000,000.00% a year."
+        "As the pool stands: ≈ 62.5000 bonds at 0.4000 psi a bond, at least 1,000,000.00% a year."
     );
 
     // What was typed is let go of: so is the question, and nothing stands of it.
@@ -543,7 +650,7 @@ fn what_an_amount_typed_would_buy_is_said_under_it_as_the_plugin_says() {
     open.keys("33.3333");
     assert_eq!(
         open.under_the_amount().unwrap().0,
-        "As the pool stands: ≈ 81.6325 bonds at 0.4083 psi a bond, 1,000,000.00% a year."
+        "As the pool stands: ≈ 81.6325 bonds at 0.4083 psi a bond, at least 1,000,000.00% a year."
     );
     for _ in 0.."33.3333".len() {
         open.key("Backspace");
@@ -635,7 +742,7 @@ fn what_was_said_of_a_closing_that_is_over_does_not_stand_under_the_amount() {
     );
     assert_eq!(
         open.under_the_amount().unwrap().0,
-        "As the pool stands: ≈ 1,000.0000 bonds at 0.0250 psi a bond, 1,000,000.00% a year."
+        "As the pool stands: ≈ 1,000.0000 bonds at 0.0250 psi a bond, at least 1,000,000.00% a year."
     );
     // An answer about the closing before, should one still come, is not said in this one's place: neither
     // as the answer of the question before, nor as this one's.
@@ -644,7 +751,7 @@ fn what_was_said_of_a_closing_that_is_over_does_not_stand_under_the_amount() {
     open.model.quoted(old, Ok(item.clone()));
     assert_eq!(
         open.under_the_amount().unwrap().0,
-        "As the pool stands: ≈ 1,000.0000 bonds at 0.0250 psi a bond, 1,000,000.00% a year."
+        "As the pool stands: ≈ 1,000.0000 bonds at 0.0250 psi a bond, at least 1,000,000.00% a year."
     );
     open.model.quoted(asked, Ok(item));
     assert_eq!(open.under_the_amount(), None);
@@ -778,11 +885,19 @@ fn what_a_payment_can_be_taken_as_follows_the_clock() {
     let asks = open.press("c");
     assert_eq!(asks, vec![Ask::ClaimDay { day: 95 }]);
     open.run(asks);
-    assert_eq!(open.sent(), vec![("psi", "claimDay".to_string())]);
+    // (One transaction: the service's action, and after it the person's own transfer of the
+    // day's psi home, which the wallet added when they said yes.)
+    assert_eq!(
+        open.sent(),
+        vec![
+            ("psi", "claimDay".to_string()),
+            ("tokens", "transfer".to_string())
+        ]
+    );
     assert_eq!(
         open.said(),
         (
-            "The day's psi is yours, held at psi.".to_string(),
+            "The day's psi is yours: in your balance, or held at psi if you said no.".to_string(),
             Kind::Good
         )
     );
@@ -827,7 +942,23 @@ fn what_a_payment_can_be_taken_as_follows_the_clock() {
         }]
     );
     open.run(asks);
-    assert_eq!(open.sent(), vec![("psi", "redeem".to_string())]);
+    // (One transaction: the redemption, and after it the person's own transfer of the psi home.)
+    assert_eq!(
+        open.sent(),
+        vec![
+            ("psi", "redeem".to_string()),
+            ("tokens", "transfer".to_string())
+        ]
+    );
+    // What is said of it is true whether they said yes in the wallet or no (the plugin's answer
+    // does not say which).
+    assert_eq!(
+        open.said(),
+        (
+            "Redeemed. The psi is in your balance, or held at psi if you said no.".to_string(),
+            Kind::Good
+        )
+    );
 }
 
 #[test]
@@ -879,7 +1010,9 @@ fn when_the_day_or_the_closing_is_over_the_view_asks_about_the_time_it_is() {
 
     // The closing is over the second after it: the pools shown are the next closing's.
     open.tick(10_000);
-    assert!(open.line("Bond pools").ends_with("02:46 UTC, now"));
+    assert!(open
+        .line("Bond pools")
+        .starts_with("Bond pools   close 1970-01-01 02:46 UTC, now   "));
     let asked = open.asked;
     open.host.hold_reads = true;
     open.tick(10_001);
@@ -892,7 +1025,7 @@ fn when_the_day_or_the_closing_is_over_the_view_asks_about_the_time_it_is() {
     assert_eq!(open.asked, asked + 1);
     assert_eq!(
         open.line("Bond pools"),
-        "Bond pools   close 1970-01-01 03:03 UTC, in 16m 39s"
+        "Bond pools   close 1970-01-01 03:03 UTC, in 16m 39s   Test calendar: a closing every 16.67 minutes"
     );
     // Her payment is into the closing before: no pool of this one has anything of hers.
     assert_eq!(
@@ -1014,7 +1147,14 @@ fn what_is_held_at_psi_is_taken_out_and_a_matured_bond_redeemed() {
         }]
     );
     open.run(asks);
-    assert_eq!(open.sent(), vec![("psi", "redeemBonds".to_string())]);
+    // (One transaction: the redemption, and after it the person's own transfer of the psi home.)
+    assert_eq!(
+        open.sent(),
+        vec![
+            ("psi", "redeemBonds".to_string()),
+            ("tokens", "transfer".to_string())
+        ]
+    );
     assert_eq!(
         open.press("t"),
         vec![Ask::TakeOut {
@@ -1195,7 +1335,7 @@ fn before_psi_is_started_and_with_nobody_signed_in_the_view_says_so() {
     let mut open = Open::new(host, 9_500);
     assert_eq!(
         figures(&open.line("12 moons")),
-        figures("12 moons 1,000.0000 300.0000 0.3000 1,000,000.00%")
+        figures("12 moons 1,000.0000 300.0000 0.3000 ≥1,000,000.00%")
     );
     let text = open.text();
     let yours = text.iter().position(|l| l == "Yours").unwrap();

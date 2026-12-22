@@ -6,6 +6,8 @@
 //     ENGINE=webkit|chromium   (webkit)   the same walk in Chromium says a failure is the pages', not WebKit's
 //     VIEWS=wide,phone         (both)
 //     STEPS=sign-up            (all)      only the sign-up and what Home says after it
+//     HASHED_USER=1            (off)      the person's name is one that is stored HASHED (Tokens ui/e2e/names.mjs);
+//                                         else it is a readable one. Never left to chance: see THE PERSON'S NAME.
 //     INVITE_LINKS=<link>[,<link>] INVITE_MAKER=<account>   (none)   A PERSON'S INVITE, taken by a second new person:
 //                                         open invites that account made in the Invite app, one for each view (an
 //                                         invite is used once). With none, that step is said NOT RUN.
@@ -65,6 +67,8 @@ import fs from "node:fs";
 import path from "node:path";
 import tls from "node:tls";
 import { createHash } from "node:crypto";
+import { accountNumber, accountNumberFromString } from "../../../../shared-ui/lib/account-codec.ts";
+import { hashedName, kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 
 const port = process.argv[2];
@@ -210,27 +214,33 @@ const walk = async (view) => {
     let context = await browser.newContext({ ...VIEWS[view], ignoreHTTPSErrors: engineName === "webkit" });
     const device = await softPasskeys(context, { prf: true, needsPress: true });
     await firstContact(context);
-    const A = `s${rand()}${view === "phone" ? "ph" : "wd"}`;
+    // THE PERSON'S NAME IS OF A KIND CHOSEN ON PURPOSE (gofractally/psibase#2608): a readable one, or, with
+    // HASHED_USER=1, one that is stored hashed. In a token's `sub` the node writes a hashed account as `#` and thirteen
+    // letters (its number), never as its name; the directory of keys answers with the name. Drawn at random, as `s`,
+    // six letters and `wd`, 58 names in 100 are hashed, and a run would differ from the next by that alone.
+    const A = (process.env.HASHED_USER === "1" ? hashedName : readableName)(view === "phone" ? "sp" : "sw");
+    /** Whether `text`, an account as the node writes it (its name, or its number as `#` and letters), is the person: by the account's NUMBER, never by its spelling. */
+    const isA = (text) => typeof text === "string" && accountNumberFromString(text) === accountNumber(A);
     /** What the node refused, of what a sign-in ends with; and every page's console errors, for a failure's report. */
     const refused = [];
     const said = [];
     const went = [];
-    /** The account's token, where a page's request is seen to carry one: for asking the chain what only a signed-in reader is told. */
+    /** The account's token, for asking the chain what only a signed-in reader is told: taken in the wallet's step, from the one request made for it there. */
     let token;
-    context.on("request", async (r) => {
-        const a = (await r.allHeaders().catch(() => ({})))["authorization"];
-        if (!a?.startsWith("Bearer ")) return;
+    /** The person's token on a request, where it carries one. */
+    const tokenOn = async (r) => {
+        const a = (await r.allHeaders().catch(() => r.headers()))["authorization"];
+        if (!a?.startsWith("Bearer ")) return undefined;
         try {
-            if (JSON.parse(Buffer.from(a.slice(7).split(".")[1], "base64url").toString()).sub === A) token = a.slice(7);
+            return isA(JSON.parse(Buffer.from(a.slice(7).split(".")[1], "base64url").toString()).sub) ? a.slice(7) : undefined;
         } catch {
-            /* not a token of an account */
+            return undefined; // (not a token of an account)
         }
-    });
+    };
     /** What the chain's directory of keys says of the account: its key roots, and its first-contact key (`publishAccount`). */
     const published = async () => {
         // (Asked by the walk itself with the account's token: the directory answers a signed-in reader only. The
         // certificate is the scratch chain's own.)
-        if (!token) throw new Error(`no request of this browser's pages carried ${A}'s token: the chain's directory of keys cannot be asked`);
         const asker = await pw.request.newContext({ ignoreHTTPSErrors: true });
         const r = await asker.post(`${originOf("key-roots")}/graphql`, {
             headers: { "Content-Type": "application/graphql", Authorization: `Bearer ${token}` },
@@ -244,7 +254,7 @@ const walk = async (view) => {
         } catch {
             /* said below */
         }
-        if (data?.roots?.account !== A || data?.account?.account !== A) throw new Error(`the directory of keys answered ${r.status()}: ${body.slice(0, 300)}`);
+        if (!isA(data?.roots?.account) || !isA(data?.account?.account)) throw new Error(`the directory of keys answered ${r.status()}: ${body.slice(0, 300)}`);
         return { roots: data.roots.state, account: data.account.state };
     };
     const hear = (context) => context.on("page", (page) => {
@@ -422,7 +432,7 @@ const walk = async (view) => {
             check(made.length === 1, `the device has ${made.length} passkeys after the sign-up`);
             check(made[0].rpId === `vault.${name}` || made[0].rpId === name, `the passkey is for ${made[0].rpId}`);
             check(device.asked.every((a) => new URL(a.top).host === `vault.${root}`), `a passkey was asked for under ${device.asked.map((a) => a.top).join(", ")}`);
-            return `${A}: ${did.join("; ")}; in Home ${(came.took / 1000).toFixed(1)} s after their last press`;
+            return `${kindOf(A)}: ${did.join("; ")}; in Home ${(came.took / 1000).toFixed(1)} s after their last press`;
         });
 
         await step(`the node refused nothing of the sign-in, and Home does not say this browser cannot act as them`, async () => {
@@ -479,15 +489,19 @@ const walk = async (view) => {
             // The wallet is not one of a new account's apps: Home shows the App Store's page for it, and its button
             // adds it. That is the App Store, an app in the dock, sending a transaction as the person.
             // BEFORE IT the chain has none of the account's keys.
-            // (The account's token is seen on a page's request when Home's account panel reads the account's key rows:
-            // a read, and nothing is pushed.)
-            if (!token) {
-                await press(page.locator("#me"));
-                const until = Date.now() + 20000;
-                while (!token && Date.now() < until) await page.waitForTimeout(200);
-                await page.keyboard.press("Escape");
-                await page.waitForTimeout(300);
-            }
+            // THE ACCOUNT'S TOKEN, for the walk's own question to the chain's directory of keys. No request of a page
+            // carries it until Home's account panel is opened: the supervisor's frame under Home then reads the
+            // account's published keys from that directory, with the token (a read: nothing is pushed). The panel is
+            // opened as a person opens it, and THAT request is waited for, by a wait armed before the press.
+            const [asked] = await Promise.all([
+                page.waitForRequest(async (r) => new URL(r.url()).host === `key-roots.${root}` && !!(await tokenOn(r)), { timeout: T }).catch(() => {
+                    throw new Error(`Home's account panel was opened, and in ${T / 1000} s no request to the chain's directory of keys carried ${A}'s token: the directory cannot be asked`);
+                }),
+                press(page.locator("#me")),
+            ]);
+            token = await tokenOn(asked);
+            await page.keyboard.press("Escape");
+            await page.waitForFunction(() => window.__home.panel === null, null, { timeout: T });
             const before = await published();
             check(before.roots === "no-roots" && before.account !== "first-contact", `before its first transaction the chain already has keys of ${A}: ${JSON.stringify(before)}`);
             const end = Date.now() + 60000;

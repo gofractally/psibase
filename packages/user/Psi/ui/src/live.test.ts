@@ -46,18 +46,23 @@ describe("the page's prepared queries and the plugin's own bytes", () => {
         expect([totals.reserves, totals.owed, totals.minted]).toEqual([9000000n, 49000000n, 50000n]);
         expect(open && [open.closing, open.closesAt, open.day, open.pools.length, open.today?.endsAt]).toEqual([3, 13000n, 123, 7, 12400n]);
         // (A moon is 1,000 seconds on the played calendar: a quarter of a psi for a psi a moon later is more a year than the plugin says.)
-        expect(open?.pools[0]).toEqual({ term: 1, paid: 2500000n, bonds: 10000000n, carried: 0n, price: 2500n, yearly: 100000000n, maturesAt: 14000n });
+        expect(open?.pools[0]).toEqual({ term: 1, paid: 2500000n, bonds: 10000000n, carried: 0n, price: 2500n, priceTiny: false, yearly: 100000000n, yearlyAtLeast: true, maturesAt: 14000n });
         expect(open?.pools.map((pool) => pool.yearly)).toEqual([100000000n, null, null, 100000000n, null, 540n, 0n]);
         expect(lines.map((line) => [line.id, line.beneficiary, line.rate])).toEqual([
             [0, "producers", 700000n],
             [1, "carol", 0n],
         ]);
         const quote = quoteQuery.read(fixture("quote.answer"));
-        expect(quote.kind === "data" && quote.data?.quote).toEqual({ closing: 3, room: 7500000n, fits: true, price: 2750n, yearly: 100000000n, bonds: 909090n });
+        expect(quote.kind === "data" && quote.data?.quote).toEqual({ closing: 3, room: 7500000n, fits: true, price: 2750n, priceTiny: false, yearly: 100000000n, yearlyAtLeast: true, bonds: 909090n });
         const much = quoteQuery.read(fixture("quote.much.answer"));
-        expect(much.kind === "data" && much.data?.quote).toEqual({ closing: 3, room: 7500000n, fits: false, price: 0n, yearly: null, bonds: 0n });
+        expect(much.kind === "data" && much.data?.quote).toEqual({ closing: 3, room: 7500000n, fits: false, price: 0n, priceTiny: false, yearly: null, yearlyAtLeast: false, bonds: 0n });
         const sats = btcQuoteQuery.read(fixture("btcQuote.answer"));
-        expect(sats.kind === "data" && sats.data?.quoteBtc).toEqual({ day: 123, price: 577n, psi: 6930693n });
+        expect(sats.kind === "data" && sats.data?.quoteBtc).toEqual({ day: 123, price: 577n, priceTiny: false, psi: 6930693n });
+        // (A PRICE UNDER THE SMALLEST UNIT, and a yield that is at least the most said: the plugin's word, read as it is packed.)
+        const small = quoteQuery.read(fixture("quote.small.answer"));
+        expect(small.kind === "data" && small.data?.quote).toEqual({ closing: 3, room: 2599900000n, fits: true, price: 0n, priceTiny: true, yearly: 100000000n, yearlyAtLeast: true, bonds: 866666666n });
+        const smallSats = btcQuoteQuery.read(fixture("btcQuote.small.answer"));
+        expect(smallSats.kind === "data" && smallSats.data?.quoteBtc).toEqual({ day: 123, price: 0n, priceTiny: true, psi: 280000000n });
         const supply = supplyQuery.read(fixture("supply.answer"));
         expect(supply.kind === "data" && supply.data?.supply).toEqual({ issued: 10000000000n, retired: 130000000n, existing: 9870000000n, reserves: 9000000n, liquid: 9861000000n, bonds: 49000000n, whole: 10040000000n });
         const falling = maturingQuery.read(fixture("maturing.answer"));

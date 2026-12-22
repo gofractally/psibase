@@ -9,7 +9,7 @@
 
 use crate::services::transact::ServiceMethod;
 use crate::{AccountNumber, Action, DbId, MethodNumber, SchemaMap};
-use psio::pssz::dynamic::{self, Compare, CustomHandlers, JsonContext};
+use psio::pssz::dynamic::{self, CustomHandlers, JsonContext};
 use psio::pssz::schema_ir::{AnyType, FunctionType, SchemaBuilder};
 use psio::pssz::PsszError;
 use std::collections::BTreeMap;
@@ -172,6 +172,7 @@ impl ServiceSchema {
 /// declaration and its twin are one contract.
 #[cfg(test)]
 pub(crate) fn assert_schemas_equivalent(lhs: &ServiceSchema, rhs: &ServiceSchema) {
+    use psio::pssz::dynamic::Compare;
     let same = |what: String, lty: &AnyType, rty: &AnyType| {
         let result = dynamic::equivalent(&lhs.types, lty, &rhs.types, rty, Compare::Contract);
         if !result.ok {

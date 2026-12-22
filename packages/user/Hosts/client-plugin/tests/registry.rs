@@ -3,6 +3,7 @@
 //! is not about what was asked is an error.
 
 use hosts_client_plugin::{claimants_query, host_query, is_domain, read_accounts, read_host};
+use psibase_names::MAX_ACCOUNT_NAME_LENGTH;
 
 const ROW: &str = r#"{"data":{"host":{"account":"hosta","name":"Host A","pitch":"p","props":["a","b"],"about":"t","services":["files","relay"],"countries":["US"],"domains":["psinet.example"],"hostKey":"03657ea61ff28bbaf0d4651cb9b6e7d6d4c4274ac73d1bdc133bb9a708841ae4fc","storagePrice":"8000","netPrice":"200","cpuPrice":"4","creditLimit":"20000","since":1795342530,"rating":{"reviews":3,"tenths":43,"bars":[2,0,1,0,0]},"primary":7,"listed":9,"producer":false}}}"#;
 
@@ -55,6 +56,13 @@ fn only_names_go_into_a_query() {
     assert!(host_query("hosta")
         .unwrap()
         .contains("host(account: \"hosta\")"));
+    // A name is as long as the rule for names says and no longer: the
+    // longest goes into a query, one character more does not.
+    let longest = "a".repeat(MAX_ACCOUNT_NAME_LENGTH as usize);
+    let too_long = format!("{longest}a");
+    assert!(host_query(&longest)
+        .unwrap()
+        .contains(&format!("host(account: \"{longest}\")")));
     for bad in [
         "",
         "Host",
@@ -62,7 +70,8 @@ fn only_names_go_into_a_query() {
         "a b",
         "a.b",
         "a\\",
-        "waytoolongaccountname",
+        "waytoolongaccountname-xyz",
+        &too_long,
     ] {
         assert!(host_query(bad).is_err(), "{bad:?}");
     }

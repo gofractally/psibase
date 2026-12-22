@@ -1,4 +1,4 @@
-//! TEST ONLY: synthetic beacon commitments around a private local EVM.
+//! TEST ONLY: synthetic beacon commitments around a block of a test chain.
 //! Never configure this known committee or network as an Ethereum mainnet anchor.
 #[allow(dead_code)]
 #[path = "make_fixture.rs"]

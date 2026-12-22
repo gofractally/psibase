@@ -1,0 +1,24 @@
+# What is the signed-in account's own: what the bridge holds for it, its
+# deposits and its withdrawals (the Bridge screen). `user` says whose the
+# answer is: an answer that names another account is shown to nobody.
+{
+    user
+    mine {
+        held
+        deposits {
+            id
+            amount
+            credited
+        }
+        withdrawals {
+            id
+            address
+            amount
+            fee
+            status
+            batch
+            canCancel
+            pending
+        }
+    }
+}

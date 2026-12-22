@@ -90,6 +90,11 @@ pub struct Waiting {
     pub pending: bool,
     /// What it would send, in order.
     pub sends: Vec<Sends>,
+    /// It has the approvals it needs and waits to be sent.
+    pub ready: bool,
+    /// The signed-in person may send it: it is ready, and they may
+    /// propose or approve.
+    pub sendable: bool,
 }
 
 /// Somebody a shared account has invited, who has not

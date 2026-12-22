@@ -7,6 +7,19 @@
 //
 // WORDS. On the screen: union, member, votes, motion. What the plumbing calls things (auth service, action, the
 // packed arguments) is said only inside Details.
+//
+// WHO THE READER IS AMONG A UNION'S MEMBERS IS THE CLIENT PLUGIN'S TO SAY (gofractally/psibase#2718). `me` is the
+// NAME signed in with. The union's record names every account by the text of its NUMBER, which for an account whose
+// name does not fit the number is `#…` and never the name. So nothing here compares `me` with an account of the
+// record. The client plugin knows who is signed in and says it by number: `you` on a member's row, `yours` (the
+// votes held), and on a motion `voted` and `you_moved` (`seen`, `partIn`). `me` is only shown, and put into a
+// question as the name it is.
+//
+// AN ACCOUNT HAS TWO TEXTS, AND THIS PAGE IS HANDED BOTH. What the client plugin answers (`seen`, `unions`) comes
+// through the network's host, which words an account by its NAME; what this page asks the query service itself
+// (`ask`), and what an event says, is the text of the account's NUMBER. For most accounts the two are one text. So
+// an account of the plugin's is never looked for in the record by `account` (that is for showing), but by `number`:
+// the text of its number, which the plugin says beside it.
 import { account, clientPlugin, ownsTab } from "/common/common-lib.js";
 import { MOTION, SERVICE, UNION, ask, redrawsOn, count, details, f, face, h, plugin, proposedNotice, reasonOf, span, standing, time, top, when } from "/lib.js";
 
@@ -20,6 +33,13 @@ const say = (text, kind = "done") => void (said = text ? { text, kind } : undefi
 const saidLine = () => said && h("p", { id: "said", class: `uv-said${said.kind === "done" ? "" : ` ${said.kind}`}`, role: "status", data: { kind: said.kind }, text: said.text });
 
 const link = (label, query, cls = "") => h("a", { class: cls, href: `/${query}`, text: label });
+/** The way to a union's page. (An account's text may begin with `#`, which an address would take for its own.) */
+const toUnion = (account) => `?union=${encodeURIComponent(account)}`;
+
+/** A union as the reader reads it, by the client plugin: its members (`you`: the reader's own row) and its motions. */
+const seen = (account) => clientPlugin().call("union", { account });
+/** The motion `m` as the reader reads it: what the reader voted (`voted`) and whether the reader moved it (`you_moved`). */
+const partIn = (union, m) => union.motions.find((x) => String(x.id) === String(m.id));
 
 // ------------------------------------------------------------------ a motion
 
@@ -62,10 +82,10 @@ const does = async (m) => {
     return h("div", { class: "uv-says", data: { says: "" } }, lines.map((l) => h("div", { text: l.headline }, h("small", { text: `sent as ${m.account} · described by ${l.service}` }))));
 };
 
-/** What each member who has not voted is doing about it, by its own service's answer. */
-const seatsOf = async (m) => {
+/** What each member who has not voted is doing about it, by its own service's answer, under the record's text of the member. Not the reader: `yours` is the reader's own row, if it has one. */
+const seatsOf = async (m, yours) => {
     const seats = new Map();
-    const asked = m.notVoted.map((x) => x.account).filter((a) => a !== me);
+    const asked = m.notVoted.map((x) => x.account).filter((a) => a !== yours?.number);
     if (m.closed || asked.length === 0) return seats;
     try {
         for (const s of await plugin("seats", [Number(m.id), asked])) seats.set(f(s, "member"), { state: f(s, "state"), headline: f(s, "headline"), service: f(s, "service"), link: f(s, "link") });
@@ -77,10 +97,11 @@ const seatsOf = async (m) => {
 
 const appAddress = (service, path) => `${location.protocol}//${service}.${location.host.split(".").slice(1).join(".")}${path}`;
 
-const memberRow = (union, m, x, seats) => {
-    const vote = m.votes.find((v) => v.member === x.account);
-    const you = x.account === me;
-    const seat = seats.get(x.account);
+/** `m`: the motion's record; `x`: a member as the client plugin says it; `seats`: by the record's text of each member. */
+const memberRow = (m, x, seats) => {
+    const vote = m.votes.find((v) => v.member === x.number);
+    const you = x.you;
+    const seat = seats.get(x.number);
     const sayIt = vote
         ? h("span", { class: `uv-v ${vote.yes ? "yes" : "no"}`, text: vote.yes ? "Yes" : "No" })
         : seat && seat.state !== "none"
@@ -114,9 +135,9 @@ const send = async (button, sending, method, params, done) => {
     await draw();
 };
 
-const yourPart = (union, m) => {
-    const mine = union.members.find((x) => x.account === me);
-    const voted = m.votes.find((v) => v.member === me);
+/** `mine`: the reader's own row among the members, if it has one; `part`: the motion as the reader reads it (`partIn`). */
+const yourPart = (m, mine, part) => {
+    const voted = part?.voted;
     const parts = [];
     if (m.closed) {
         // (Past its voting period and not filed yet: it reads `expired` already, and has no time of ending.)
@@ -132,7 +153,7 @@ const yourPart = (union, m) => {
     }
     if (!me) parts.push(h("p", { class: "uv-fee", text: "Sign in as a member to vote." }));
     else if (!mine) parts.push(h("p", { class: "uv-fee", text: `You are not a member of ${m.account}, so you have no vote here.` }));
-    else if (voted) parts.push(h("p", { class: "uv-fee", text: `You voted ${voted.yes ? "yes" : "no"} with ${count(mine.votes, "vote")}. Nothing more is needed from you.` }));
+    else if (voted) parts.push(h("p", { class: "uv-fee", text: `You voted ${voted} with ${count(mine.votes, "vote")}. Nothing more is needed from you.` }));
     else {
         if ((Number(m.yes) + mine.votes) * 2 > Number(m.total)) parts.push(h("p", { class: "uv-note" }, h("b", { text: `Your ${count(mine.votes, "vote")} would pass this motion.` })));
         parts.push(
@@ -145,7 +166,7 @@ const yourPart = (union, m) => {
         );
         parts.push(h("p", { class: "uv-fee", text: `Voting uses your own network allowance. Your vote counts for ${count(mine.votes, "vote")} and cannot be changed.` }));
     }
-    if (me && m.proposer === me) parts.push(h("div", { class: "uv-acts one" }, h("button", { class: "uv-btn", type: "button", data: { act: "withdraw" }, text: "Withdraw this motion", onclick: (e) => send(e.currentTarget, "Withdrawing…", "close", [Number(m.id)], "Withdrawn.") })));
+    if (part?.you_moved) parts.push(h("div", { class: "uv-acts one" }, h("button", { class: "uv-btn", type: "button", data: { act: "withdraw" }, text: "Withdraw this motion", onclick: (e) => send(e.currentTarget, "Withdrawing…", "close", [Number(m.id)], "Withdrawn.") })));
     return parts;
 };
 
@@ -153,16 +174,21 @@ const motionPage = async (id) => {
     const { motion: m } = await ask(`query { motion(id: "${id}") { ${MOTION} } }`);
     if (!m) return [top(null, me), h("div", { class: "uv-body" }, link("‹ Your unions", "", "uv-back"), h("p", { class: "uv-note bad", text: `There is no motion ${id}. Motions that ended long ago are not kept.` }))];
     shows = [m.account];
-    const { union } = await ask(`query { union(account: "${m.account}") { ${UNION} } }`);
-    const [described, seats] = await Promise.all([does(m), seatsOf(m)]);
+    // (What the motion does is asked for first: at the page's own address the supervisor's frame is then there for the
+    // client plugin to share. In the dock, where the dock carries, the client plugin is carried by the dock all the same:
+    // common-lib client-plugin.ts.)
+    const describing = does(m);
+    const union = await seen(m.account);
     const everyone = union.members;
+    const mine = everyone.find((x) => x.you);
+    const [described, seats] = await Promise.all([describing, seatsOf(m, mine)]);
     document.title = `${m.title} · ${m.account}`;
     return [
-        top(union, me),
+        top(union, me, mine),
         h(
             "div",
             { class: "uv-body", data: { motion: m.id, state: m.state, passed: String(m.passed) } },
-            link(`‹ ${m.account}`, `?union=${m.account}`, "uv-back"),
+            link(`‹ ${m.account}`, toUnion(m.account), "uv-back"),
             h("div", { class: "uv-kick", text: `Motion ${m.id} · moved by ${m.proposer} · ${when(time(m.opened))}` }),
             h("div", { class: "uv-grid" }, h("h2", { class: "uv-motion", text: m.title }), clock(m)),
             saidLine(),
@@ -171,9 +197,9 @@ const motionPage = async (id) => {
             h("h2", { class: "uv-h", text: "Tally, by votes held" }),
             tally(m),
             h("h2", { class: "uv-h", text: "Your part" }),
-            yourPart(union, m),
+            yourPart(m, mine, partIn(union, m)),
             h("h2", { class: "uv-h", text: "Members" }),
-            h("div", { class: "uv-rows" }, everyone.map((x) => memberRow(union, m, x, seats))),
+            h("div", { class: "uv-rows" }, everyone.map((x) => memberRow(m, x, seats))),
             details(`motion-${m.id}`, [
                 ["Governed with", `Union Vote (auth service ${SERVICE})`],
                 ["Rule", `yes votes × 2 > all votes (${m.needed} of ${m.total}), before ${m.closes}`],
@@ -193,14 +219,16 @@ const motionItem = (m) => {
 };
 
 const unionPage = async (name) => {
-    const { union, motionsOf } = await ask(`query { union(account: "${name}") { ${UNION} } motionsOf(account: "${name}") { ${MOTION} } }`);
+    const [{ union, motionsOf }, { members }] = await Promise.all([ask(`query { union(account: "${name}") { ${UNION} } motionsOf(account: "${name}") { ${MOTION} } }`), seen(name)]);
     if (!union) return [top(null, me), h("div", { class: "uv-body" }, link("‹ Your unions", "", "uv-back"), h("p", { class: "uv-note bad", text: `${name} is not a union here.` }))];
-    shows = [name];
+    // (As the record writes the union: it may have been asked for by its name, and an event names it by its number.)
+    shows = [union.account];
+    const mine = members.find((x) => x.you);
     const open = motionsOf.filter((m) => !m.closed);
     const past = motionsOf.filter((m) => m.closed);
     document.title = `${union.account} · Union Vote`;
     return [
-        top(union, me),
+        top(union, me, mine),
         h(
             "div",
             { class: "uv-body", data: { union: union.account, total: union.totalVotes } },
@@ -214,7 +242,7 @@ const unionPage = async (name) => {
             h(
                 "div",
                 { class: "uv-rows" },
-                union.members.map((x) => h("div", { class: `uv-row${x.account === me ? " mine" : ""}`, data: { member: x.account, votes: x.votes } }, h("div", { class: "uv-who" }, face(x.account), h("span", { text: x.account }), x.account === me && h("i", { text: "you" })), h("div", { class: "uv-w" }, String(x.votes), h("small", { text: " votes" })), h("div", { class: "uv-say uv-dim", text: `${Math.round((x.votes / Number(union.totalVotes)) * 1000) / 10}% of all votes` }))),
+                members.map((x) => h("div", { class: `uv-row${x.you ? " mine" : ""}`, data: { member: x.account, votes: x.votes } }, h("div", { class: "uv-who" }, face(x.account), h("span", { text: x.account }), x.you && h("i", { text: "you" })), h("div", { class: "uv-w" }, String(x.votes), h("small", { text: " votes" })), h("div", { class: "uv-say uv-dim", text: `${Math.round((x.votes / Number(union.totalVotes)) * 1000) / 10}% of all votes` }))),
             ),
             h("h2", { class: "uv-h", text: "Past motions" }),
             past.length ? h("div", { class: "uv-list" }, past.map(motionItem)) : h("p", { class: "uv-dim", text: "None yet." }),
@@ -234,8 +262,10 @@ const homePage = async () => {
     const find = h("input", { class: "uv-box", name: "union", placeholder: "A union's account name", autocomplete: "off", autocapitalize: "none", maxlength: "18", "aria-label": "A union's account name" });
     const finder = h("form", { class: "uv-find", onsubmit: (e) => (e.preventDefault(), find.value.trim() && location.assign(`/?union=${encodeURIComponent(find.value.trim().toLowerCase())}`)) }, find, h("button", { class: "uv-btn", type: "submit", text: "Open" }));
     if (!me) return [top(null, me), h("div", { class: "uv-body" }, h("p", { class: "uv-note", text: "Sign in to see the unions you are a member of and what waits for your vote." }), h("h2", { class: "uv-h", text: "Open a union" }), finder)];
-    const { awaiting, unionsOf } = await ask(`query { awaiting(member: "${me}") { ${MOTION} } unionsOf(member: "${me}") { ${UNION} } }`);
-    shows = unionsOf.map((u) => u.account);
+    // (The reader's unions are the client plugin's to say, each with the votes the reader holds in it.)
+    const [{ awaiting }, unions] = await Promise.all([ask(`query { awaiting(member: "${me}") { ${MOTION} } }`), clientPlugin().call("unions", {})]);
+    // (By the text of each union's number: an event names it so.)
+    shows = unions.map((u) => u.number);
     return [
         top(null, me),
         h(
@@ -244,8 +274,8 @@ const homePage = async () => {
             h("h2", { class: "uv-h", text: "Waiting for your vote" }),
             awaiting.length ? h("div", { class: "uv-list" }, awaiting.map(motionItem)) : h("p", { class: "uv-dim", text: "Nothing waits for you." }),
             h("h2", { class: "uv-h", text: "Your unions" }),
-            unionsOf.length
-                ? h("div", { class: "uv-list" }, unionsOf.map((u) => h("a", { class: "uv-item", href: `/?union=${u.account}`, data: { union: u.account } }, h("b", { text: u.account }), h("span", { class: "uv-chip", text: count(u.members.find((x) => x.account === me)?.votes ?? 0, "vote") }), h("small", { text: `${count(u.members.length, "member")} · ${u.totalVotes} votes · a motion passes at ${u.needed}` }))))
+            unions.length
+                ? h("div", { class: "uv-list" }, unions.map((u) => h("a", { class: "uv-item", href: `/${toUnion(u.account)}`, data: { union: u.account } }, h("b", { text: u.account }), h("span", { class: "uv-chip", text: count(u.yours, "vote") }), h("small", { text: `${count(u.members.length, "member")} · ${u.total} votes · a motion passes at ${u.needed}` }))))
                 : h("p", { class: "uv-dim", text: "You are not a member of a union." }),
             h("h2", { class: "uv-h", text: "Open a union" }),
             finder,
@@ -262,7 +292,7 @@ let shown;
 
 async function draw() {
     try {
-        const body = here.has("motion") ? await motionPage(here.get("motion").replace(/\D/g, "")) : here.has("union") ? await unionPage(here.get("union").toLowerCase().replace(/[^a-z0-9-]/g, "")) : await homePage();
+        const body = here.has("motion") ? await motionPage(here.get("motion").replace(/\D/g, "")) : here.has("union") ? await unionPage(here.get("union").toLowerCase().replace(/[^a-z0-9#-]/g, "")) : await homePage();
         page.replaceChildren(...body);
     } catch (e) {
         page.replaceChildren(top(null, me), h("div", { class: "uv-body" }, h("p", { class: "uv-note bad", role: "alert", text: `This page could not be read. ${reasonOf(e)}` }), h("div", { class: "uv-acts one" }, h("button", { class: "uv-btn", type: "button", text: "Try again", onclick: () => void draw() }))));
