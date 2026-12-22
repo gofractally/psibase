@@ -1866,6 +1866,15 @@ impl crate::model::Model {
         market: u32,
         action: &crate::model::Action,
     ) -> Result<Option<CoverLine>, String> {
+        // PLANTED (JnQuoteFreeStep): the line he would have were a step free for him.
+        if self.faults.has(Fault::JnQuoteFreeStep) {
+            let mut free = self.clone();
+            if let Some(m2) = free.s2.markets.get_mut(&market) {
+                m2.params.pos.steps_max = m2.params.pos.steps_max.saturating_add(1);
+            }
+            let (next, _) = free.step(time, account, action)?;
+            return Ok(next.cover_line(account, market, time));
+        }
         let (next, _) = self.step(time, account, action)?;
         Ok(next.cover_line(account, market, time))
     }

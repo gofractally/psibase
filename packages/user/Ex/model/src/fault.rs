@@ -325,6 +325,12 @@ faults! {
     RaDebtNotCounted = "", "the filing counts the collateral for what is owed alone, not for the atom more a cover buys when it rounds the debt up";
     RaNotLocked = "", "the atoms the filing did not count are not written as the group's: no cover finds them";
     RaSpentInPart = "", "a cover in part folds its group's rounding allowance into the collateral it leaves counted: the group stands at its line with none";
+    JnLowest = "", "no step is free: he joins the group in use that counts the least collateral, not the nearest under what he has";
+    JnHigher = "", "no step is free: he joins the nearest group in use above him, which counts more collateral than he has";
+    JnFigureOff = "", "no step is free and every group counts more than he has: the refusal's figure forgets the atoms no test counts";
+    JnAlways = "", "he joins a group in use though a step is free";
+    JnExtraLocked = "", "no step is free: only a loan joins a group in use; a take-out of what he holds beyond his group's count is refused";
+    JnQuoteFreeStep = "", "the forced-cover price quoted before he confirms is worked out as if a step were free, not for the group he would join";
 }
 
 /// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault

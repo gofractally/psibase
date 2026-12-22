@@ -11123,3 +11123,72 @@ parameter list (the two new names). 21 also in figures of positions, covers and 
 follows from them, because every position now holds its allowance: `play-*` (13),
 `cover-stream-falling`, `-interest`, `-loan`, `-orders`, `-quiet`, `-rising`, `chase-again`
 and `margin-pool-before-trade`.
+
+## 22 Dec, 03:40: NO STEP IS FREE: A BORROWER JOINS THE NEAREST GROUP IN USE (the cap on occupied steps refuses nobody who has the collateral)
+
+**THE OWNER, 22 Dec.** "He joins the nearest group in use that counts LESS collateral than he
+has. The extra stays his and is free to take out, and the form shows the forced-cover price
+he gets before he confirms. Only if he has less than every group in use is he told how much
+more collateral he needs."
+
+**WHAT IT WAS.** T's "position: ratio level cap": a loan or a move down that needed a step
+of its own while `stepsMax` steps of the token were occupied was refused, `too many steps`.
+Any other filing took a step past the cap.
+
+**WHAT IT IS** (`margin_end`, where the filing has found the ladder's step for the
+collateral). While a step is free nothing changes. When the step would be a new one and
+`stepsMax` are occupied:
+
+- the position is filed on THE OCCUPIED STEP WITH THE MOST COLLATERAL A UNIT THAT ITS
+  COLLATERAL STILL REACHES: `counted(units + extra, that step's ratio) <= collateral -
+  roundingAtoms`. The steps are compared by what they count, not by their numbers: a step
+  whose ratio a cover in part wrote is a step in use like any other;
+- what is counted, and locked, is that step's figure (`held = counted(units + extra, ratio)
+  + allow`, as for anybody on the step). What the margin row holds beyond it is NOT counted:
+  it is no part of the group's collateral, no cover takes it, and `toSpot` lets it go;
+- the step's capacity, the opening test, the line and every other test read the step joined;
+- only if EVERY occupied step counts more than the collateral is the action refused, with
+  the text `needs more collateral: N`: N is the atoms of collateral more that join the
+  lowest occupied step (`counted(units + extra, lowest ratio) + roundingAtoms - collateral`).
+  With N more the filing joins that step; with N - 1 the refusal says 1.
+
+A walk of the token's occupied steps: at most `stepsMax` rows, and only when no step is free.
+
+**THE READ BEFORE HE CONFIRMS** is `coverLineAfter(account, market, the action)`, unchanged:
+it steps a copy with the action, so it answers with the line of the step he WOULD join (the
+group's own line), or with the refusal and its figure.
+
+**THE TEXT.** `too many steps` is gone; `needs more collateral: N` takes its place in the
+list of a `take`'s refusals (the coverage list matches it up to the colon). The text
+constant is `margin::text::NEEDS_MORE`.
+
+**CHOICES THE OWNER'S WORDS DO NOT SETTLE** (the pool's side each time):
+
+1. EVERY filing that would need a step past the cap joins a group in use, not only a loan
+   and a move down. T let a pay-back or a top-up take a new step past the cap, so the cap
+   bound nothing: the steps could grow with the borrowers, and with them every walk "of at
+   most `stepsMax` rows". Now the cap holds. Nobody is refused by this who was not before:
+   a position that neither borrows nor falls reaches a group in use, its own.
+2. The tests read the step joined, so a borrower with much collateral who joins a low group
+   is tested, and later covered, as that group is. If the group joined fails the opening
+   test he is refused `under the opening margin` though he holds more: more collateral
+   helps him only where it reaches a higher group in use. The refusal does not say so.
+3. He is refused with the figure only when he reaches no group. The figure is to the lowest
+   group in use; it does not promise the loan (the opening test of that group comes after).
+4. After a change of `roundingAtoms` or `roundingDebt` a position counted to its last atom
+   may not reach its own group any more: its next action joins a lower group, or is refused
+   with the figure, as anybody's.
+
+**PLANTED FAULTS**, 6 new, family "", each red at its own check of the play `joining`
+(`tests/margin.rs`): `JnAlways` (joins though a step is free), `JnLowest` (the group that
+counts the least), `JnHigher` (the nearest group above), `JnQuoteFreeStep` (the read before
+he confirms worked out as if a step were free), `JnExtraLocked` (what he holds beyond his
+group's count cannot leave), `JnFigureOff` (the figure forgets `roundingAtoms`).
+`MgStepsMaxOff` still turns the play of a loan's tests red: with one step allowed Dan now
+stands in Bea's group, and with the fault on a step of his own.
+
+**THE VECTORS** (`ex-vec gen`): one file changed, `margin-loan-refusals`: with one occupied
+step allowed carol's loan, whose collateral is under what bob's group counts, is refused
+`needs more collateral: 230807948` (it was dave's, refused `too many steps`; dave has more
+than bob's group counts and would now join it), and the step that follows sets `stepsMax`
+back so that alice's order is tested as before.

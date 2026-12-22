@@ -480,8 +480,11 @@ pub mod text {
     /// T "borrow: the level is at its capacity, pick a higher one" and
     /// "withdraw: the level is at its capacity".
     pub const STEP_FULL: &str = "step full";
-    /// T "position: ratio level cap".
-    pub const STEPS_MAX: &str = "too many steps";
+    /// No step is free and every group in use counts more collateral than he has (T
+    /// "position: ratio level cap", which refused whoever needed a step of his own). The
+    /// refusal is this text and THE FIGURE: the atoms of collateral more that join the
+    /// lowest group in use, e.g. `needs more collateral: 1234`.
+    pub const NEEDS_MORE: &str = "needs more collateral:";
     /// T "borrow: its own level would be past the edge", "withdraw: its own
     /// level would be past the edge", "the action leaves its own position
     /// past the edge".
@@ -1664,19 +1667,81 @@ impl Run {
                 text::PAST_LINE
             });
         };
+        let mut step = step;
         let book = &mut self.m.s2.margin;
-        let ratio = book.ratio(mk, d, step, f);
         let was = self.x2.mg.off.and_then(|(_, r)| r);
-        let fell = was.is_some_and(|r| ratio < r);
+        let mut ratio = book.ratio(mk, d, step, f);
+        let mut fell = was.is_some_and(|r| ratio < r);
+        let fresh = !book.steps.contains_key(&(mk, d, step));
+        let occupied = book.debts[&(mk, d)].steps;
+        // NO STEP IS FREE (the owner, 22 Dec): he JOINS THE NEAREST GROUP IN USE THAT COUNTS
+        // LESS COLLATERAL THAN HE HAS: of the token's occupied steps, the one with the most
+        // collateral a unit that his collateral still reaches (a step a cover in part wrote
+        // is a step in use like any other, so they are compared by what they count, not by
+        // their numbers). What he holds beyond what that group counts is not counted and
+        // stays free to take out; the capacity and every test below are the step's he
+        // joins. Only if every group in use counts more than he has is he refused, and the
+        // refusal says how many atoms of collateral more join the lowest of them. A walk of
+        // at most `stepsMax` rows. While a step is free nothing of this runs.
+        // (T refused a loan and a move down that needed a step past the cap, and let any
+        // other filing take one: the cap was soft. Here EVERY filing that would need a step
+        // past the cap joins a group in use, so the cap holds; and one that neither borrows
+        // nor falls always reaches a group, its own.)
+        // PLANTED (MgStepsMaxOff): the cap is not held. (JnAlways): he joins a group in use
+        // though a step is free. (JnExtraLocked): only a loan joins; what else would need
+        // a step is refused, so what he holds beyond his group's count cannot leave.
+        let capped = occupied >= pp.steps_max && !f.has(Fault::MgStepsMaxOff);
+        let always = f.has(Fault::JnAlways) && occupied > 0;
+        if fresh && (capped || always) {
+            if !loaned && f.has(Fault::JnExtraLocked) {
+                return Err(format!("{} 0", text::NEEDS_MORE));
+            }
+            let has = counts.expect("it was filed");
+            let (mut joins, mut lowest): (Option<(i32, W)>, Option<W>) = (None, None);
+            let mut above: Option<(i32, W)> = None;
+            for ((_, _, at), st) in book.steps.range((mk, d, i32::MIN)..=(mk, d, i32::MAX)) {
+                let r = if st.ratio.is_zero() {
+                    rung(*at, f)
+                } else {
+                    st.ratio
+                };
+                if lowest.is_none_or(|l| r < l) {
+                    lowest = Some(r);
+                }
+                if counted(answers, r).is_some_and(|c| c <= has) {
+                    // PLANTED (JnLowest): the group that counts the least.
+                    let nearer = if f.has(Fault::JnLowest) {
+                        joins.is_none_or(|(_, j)| r < j)
+                    } else {
+                        joins.is_none_or(|(_, j)| r > j)
+                    };
+                    if nearer {
+                        joins = Some((*at, r));
+                    }
+                } else if above.is_none_or(|(_, a)| r < a) {
+                    above = Some((*at, r));
+                }
+            }
+            // PLANTED (JnHigher): the nearest group whatever it counts, the one above him.
+            if let (true, Some(up)) = (f.has(Fault::JnHigher), above) {
+                joins = Some(up);
+            }
+            let Some((at, r)) = joins else {
+                // PLANTED (JnFigureOff): the figure forgets the atoms no test counts.
+                let aside = if f.has(Fault::JnFigureOff) { 0 } else { allow };
+                let needs = lowest
+                    .and_then(|l| counted(answers, l))
+                    .and_then(|c| c.checked_add(aside))
+                    .map_or(u64::MAX, |c| c.saturating_sub(collateral));
+                return Err(format!("{} {needs}", text::NEEDS_MORE));
+            };
+            (step, ratio) = (at, r);
+            fell = was.is_some_and(|w| ratio < w);
+        }
         let sk = (mk, d, step);
         let round = book.round(mk, d, step);
-        let debt = book.debts.get_mut(&(mk, d)).expect("row");
         let fresh = !book.steps.contains_key(&sk);
-        // T: a loan and a move down are held to the cap on occupied steps.
-        // PLANTED (MgStepsMaxOff): not held.
-        if (loaned || fell) && fresh && debt.steps >= pp.steps_max && !f.has(Fault::MgStepsMaxOff) {
-            return no(text::STEPS_MAX);
-        }
+        let debt = book.debts.get_mut(&(mk, d)).expect("row");
         let st = book.steps.entry(sk).or_insert_with(|| Step::made(round));
         // What of its own row is the group's: the collateral counted, and the atoms no
         // test counted.

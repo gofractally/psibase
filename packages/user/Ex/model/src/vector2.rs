@@ -480,7 +480,8 @@ pub const REFUSALS2: &[(&str, &str)] = &[
     ("take", "under the opening margin"),
     ("take", "over the debt limit"),
     ("take", "step full"),
-    ("take", "too many steps"),
+    // (A refusal with a figure: the text up to the colon.)
+    ("take", "needs more collateral:"),
     ("placeLimit", "owes the other token"),
     ("placeLimit", "collateral in use"),
     ("placeLimit", "under the maintenance margin"),
@@ -515,7 +516,12 @@ pub fn coverage(all: &[Value]) -> Vec<(String, Option<String>)> {
                         }
                         other => named == other,
                     };
-                    is && x["expect"]["refused"].as_str() == Some(text)
+                    let said = x["expect"]["refused"].as_str();
+                    is && if text.ends_with(':') {
+                        said.is_some_and(|t| t.starts_with(text))
+                    } else {
+                        said == Some(text)
+                    }
                 })
             })
         };

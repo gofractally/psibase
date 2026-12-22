@@ -432,11 +432,24 @@ fn loans_are_tested(f: Faults) -> Play {
         p.step_cap_ppm = 1_000_000;
         p.steps_max = 1;
     });
-    w.no(
+    // (No step is free: Dan, who has more than Bea's group counts, joins it.)
+    w.ok(
         "the cap on occupied steps",
         "dan",
         take(1, SELL, 10_000_000),
-        text::STEPS_MAX,
+    )?;
+    let step = |who: &str| w.m.s2.margin.positions[&(who.to_string(), MK)].step;
+    check(
+        "the cap on occupied steps",
+        step("dan") == step("bea") && w.debt(BASE).steps == 1,
+        || {
+            format!(
+                "one occupied step is allowed; Dan stands on {} and Bea on {}, and {} are occupied",
+                step("dan"),
+                step("bea"),
+                w.debt(BASE).steps
+            )
+        },
     )
 }
 
@@ -3064,4 +3077,179 @@ fn the_cost_of_one_cover() {
         cost_of_one_cover(n, false);
         cost_of_one_cover(n, true);
     }
+}
+
+// ----- no step is free: the nearest group in use --------------------------------------
+
+/// The figure of the refusal `needs more collateral: N`.
+fn needs_more(t: &str) -> Option<u64> {
+    t.strip_prefix(text::NEEDS_MORE)?.trim().parse().ok()
+}
+
+/// NO STEP IS FREE (the owner, 22 Dec): "He joins the nearest group in use that counts LESS
+/// collateral than he has. The extra stays his and is free to take out, and the form shows
+/// the forced-cover price he gets before he confirms. Only if he has less than every group
+/// in use is he told how much more collateral he needs."
+///
+/// Ann, Bea and Dan owe the same 10,000,000 base with 900, 1,500 and 2,400 million quote of
+/// their own: three groups. Eve brings 2,000 million, between Bea's and Dan's; Fay 300
+/// million, under Ann's.
+fn joining(f: Faults) -> Play {
+    let mut w = World::among(f, X, Y, (4, 4), &["eve".to_string(), "fay".to_string()]);
+    let loan = take(1, SELL, 10_000_000);
+    for (who, own) in [
+        ("ann", 900_000_000u64),
+        ("bea", 1_500_000_000),
+        ("dan", 2_400_000_000),
+    ] {
+        w.ok("the play: the groups", who, to_margin(QUOTE, own))?;
+        w.ok("the play: the groups", who, loan.clone())?;
+        // (Each sale moves the pool; the average follows before the next.)
+        w.now += 3_000;
+        w.poke("the play: the average follows")?;
+    }
+    let step = |m: &Model, who: &str| m.s2.margin.positions[&(who.to_string(), MK)].step;
+    let members = |m: &Model, at: i32| m.s2.margin.steps[&(MK, BASE, at)].members;
+    let (low, mid, high) = (step(&w.m, "ann"), step(&w.m, "bea"), step(&w.m, "dan"));
+    // WHILE A STEP IS FREE NOTHING CHANGES: each stands on the ladder's own step for his
+    // collateral, and so does Eve, between Bea's and Dan's.
+    let label = "while a step is free a borrower is filed by the ladder, on a step of his own";
+    check(label, low < mid && mid < high, || {
+        format!("Ann, Bea and Dan stand on {low}, {mid} and {high}")
+    })?;
+    w.ok(
+        "the play: eve's collateral",
+        "eve",
+        to_margin(QUOTE, 2_000_000_000),
+    )?;
+
+    let (free, _) =
+        w.m.step(w.now, "eve", &loan)
+            .map_err(|t| format!("[{label}] her loan was refused: {t}"))?;
+    let own = step(&free, "eve");
+    check(
+        label,
+        mid < own && own < high && members(&free, own) == 1,
+        || format!("eve stands on step {own}; the groups on {low}, {mid} and {high}"),
+    )?;
+
+    // NO STEP IS FREE: three occupied steps are allowed, and three are occupied.
+    w.params(|p| p.steps_max = 3);
+    let label = "she joins the nearest group that counts less than she has";
+    let shown =
+        w.m.cover_line_after(w.now, "eve", MK, &loan)
+            .map_err(|t| format!("[{label}] the read before she confirms was refused: {t}"))?;
+    let (next, _) =
+        w.m.step(w.now, "eve", &loan)
+            .map_err(|t| format!("[{label}] her loan was refused: {t}"))?;
+    let at = step(&next, "eve");
+    check(label, at == mid && members(&next, mid) == 2, || {
+        format!("eve stands on step {at}; the groups on {low} (Ann), {mid} (Bea) and {high} (Dan)")
+    })?;
+    w.ok("eve's loan", "eve", loan.clone())?;
+    // THE FORCED-COVER PRICE SHE WAS SHOWN before she confirmed is the one she has, and it
+    // is her group's.
+    let (has, beas) = (
+        w.m.cover_line("eve", MK, w.now),
+        w.m.cover_line("bea", MK, w.now),
+    );
+    check(
+        "the forced-cover price she is shown before she confirms is the one she then has",
+        shown.is_some() && shown == has && has == beas,
+        || format!("she was shown {shown:?}; she has {has:?}; Bea, of her group, has {beas:?}"),
+    )?;
+
+    // WHAT SHE HOLDS BEYOND HER GROUP'S COUNT is not counted, and leaves when she says so.
+    let eve = w.m.s2.margin.positions[&("eve".to_string(), MK)].clone();
+    let extra = w.held("eve", QUOTE) - eve.held;
+    check(
+        "her group's collateral a unit is all that is counted of hers",
+        extra > 0
+            && margin::counted(eve.units + eve.extra, rung(mid)) == Some(eve.held - eve.allow),
+        || {
+            format!(
+                "her row holds {} and {} of it is counted for {eve:?}",
+                w.held("eve", QUOTE),
+                eve.held
+            )
+        },
+    )?;
+    let label = "what she holds beyond her group's count is free to take out";
+    w.ok(label, "eve", to_spot(QUOTE, extra / 2))?;
+    w.ok(label, "eve", to_spot(QUOTE, extra - extra / 2))?;
+    check(label, step(&w.m, "eve") == mid, || {
+        format!(
+            "after taking it out eve stands on step {}",
+            step(&w.m, "eve")
+        )
+    })?;
+
+    // ONLY WITH LESS THAN EVERY GROUP COUNTS IS SHE REFUSED, and the refusal says how much
+    // more joins the lowest: with that much she stands in Ann's group, with an atom fewer
+    // she is told one atom.
+    let label = "with less than every group counts she is told how much more she needs";
+    w.now += 3_000;
+    w.poke("the play: the average follows")?;
+    w.ok(
+        "the play: fay's collateral",
+        "fay",
+        to_margin(QUOTE, 300_000_000),
+    )?;
+    let told = match w.m.step(w.now, "fay", &loan) {
+        Err(t) => needs_more(&t).ok_or(format!("[{label}] her loan was refused: {t}"))?,
+        Ok(_) => return Err(format!("[{label}] her loan was accepted")),
+    };
+    let with = |more: u64| -> Result<i32, String> {
+        let mut m = w.m.clone();
+        m.apply(w.now, "fay", &to_margin(QUOTE, more))?;
+        let (next, _) = m.step(w.now, "fay", &loan)?;
+        Ok(step(&next, "fay"))
+    };
+    check(
+        label,
+        told > 1
+            && with(told) == Ok(low)
+            && with(told - 1).is_err_and(|t| needs_more(&t) == Some(1)),
+        || {
+            format!(
+                "she is told {told}; with that much more: {:?} (Ann's group is on {low}); with an atom fewer: {:?}",
+                with(told),
+                with(told - 1)
+            )
+        },
+    )
+}
+
+#[test]
+fn with_no_step_free_a_borrower_joins_the_nearest_group_that_counts_less_than_he_has() {
+    red(
+        "joining a group in use",
+        joining,
+        &[
+            (
+                Fault::JnAlways,
+                "while a step is free a borrower is filed by the ladder, on a step of his own",
+            ),
+            (
+                Fault::JnLowest,
+                "she joins the nearest group that counts less than she has",
+            ),
+            (
+                Fault::JnHigher,
+                "she joins the nearest group that counts less than she has",
+            ),
+            (
+                Fault::JnQuoteFreeStep,
+                "the forced-cover price she is shown before she confirms is the one she then has",
+            ),
+            (
+                Fault::JnExtraLocked,
+                "what she holds beyond her group's count is free to take out",
+            ),
+            (
+                Fault::JnFigureOff,
+                "with less than every group counts she is told how much more she needs",
+            ),
+        ],
+    );
 }
