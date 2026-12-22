@@ -664,3 +664,17 @@ test("ONLY THE PERSON'S PRESS ON \"Save\" asks for a change, and only a press as
     assert.match(page, /el\("a", \{ href: "#\/storage", text: ways\.spaceOf\(space, now, level\)\.line \}\)/);
     assert.match(page, /parts\[0\] === "storage" \? storageView\(\) : listView\(\)/);
 });
+
+test("a plain press on a link to a place of the page is gone to by the page; any other press is the browser's", () => {
+    const plain = { button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, defaultPrevented: false };
+    assert.deepEqual(ways.placeOf(plain, "#/tx/1700000000000/aa", "#/"), { to: "#/tx/1700000000000/aa", same: false });
+    assert.deepEqual(ways.placeOf(plain, "#/", ""), { to: "#/", same: false });
+    // (At that place already: nothing is written, the place is drawn again.)
+    assert.deepEqual(ways.placeOf(plain, "#/how/how-word", "#/how/how-word"), { to: "#/how/how-word", same: true });
+    // A key held, another button, a press something else took already: the browser's own.
+    for (const held of ["metaKey", "ctrlKey", "shiftKey", "altKey", "defaultPrevented"]) assert.equal(ways.placeOf({ ...plain, [held]: true }, "#/how/how-word", "#/"), undefined, held);
+    for (const button of [1, 2]) assert.equal(ways.placeOf({ ...plain, button }, "#/how/how-word", "#/"), undefined, `button ${button}`);
+    // Not a place of this page: nothing of the page's.
+    for (const href of ["https://elsewhere.example/", "/other", "#top", "", null, undefined]) assert.equal(ways.placeOf(plain, href, "#/"), undefined, String(href));
+    assert.equal(ways.placeOf(undefined, "#/how/how-word", "#/"), undefined);
+});
