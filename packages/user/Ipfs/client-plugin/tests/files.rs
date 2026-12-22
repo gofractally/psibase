@@ -1933,6 +1933,95 @@ fn the_commands_upload_list_publish_and_keep_and_say_what_they_did_in_lines() {
         .contains("alice has no file /none.bin"));
 }
 
+/// A file whose name begins with `#` or has one in it, in the Files app's
+/// own view and its commands. A path goes to the store in a query as a
+/// quoted string and in an action as PSSZ; a place a person types
+/// (`@alice/to/#lahl5g6q6hxia`) is split at its first `/` and then into
+/// names at each `/`: nothing reads `#` as anything but a character.
+#[test]
+fn a_file_whose_name_begins_with_a_hash_sign_or_has_one_in_it_is_stored_listed_renamed_kept_and_unpinned_by_that_name(
+) {
+    let mut host = Host::start("alice");
+    let _: Opened = host.ok(
+        "open_folder",
+        psio::to_pssz(&(String::new(), "/".to_string())),
+    );
+    let _: String = host.ok("make_folder", psio::to_pssz(&("/to".to_string(),)));
+    for name in ["#lahl5g6q6hxia", "a#b"] {
+        let words = name.as_bytes().to_vec();
+        let upload = host.hashed(&format!("/to/{name}"), &words, "");
+        host.send(&upload.id, &words).unwrap();
+        assert!(
+            host.files.contains_key(&format!("/to/{name}")),
+            "{:?}",
+            host.files.keys()
+        );
+    }
+    let opened: Opened = host.ok(
+        "open_folder",
+        psio::to_pssz(&(String::new(), "/to".to_string())),
+    );
+    assert!(opened.found && opened.path == "/to", "{opened:?}");
+    let names = |host: &mut Host| -> Vec<String> {
+        host.entries().iter().map(|e| e.name.clone()).collect()
+    };
+    assert_eq!(names(&mut host), ["#lahl5g6q6hxia", "a#b"]);
+
+    // By name: the file's bytes.
+    let download: Option<Download> = host.ok(
+        "download_open",
+        psio::to_pssz(&(String::new(), "/to/#lahl5g6q6hxia".to_string())),
+    );
+    let download = download.unwrap();
+    let chunk: Vec<u8> = host.ok(
+        "download_chunk",
+        psio::to_pssz(&(download.id.clone(), 0u32)),
+    );
+    assert_eq!(chunk, b"#lahl5g6q6hxia");
+    // The path cut at the `#` is the folder, which is not a file to download.
+    let cut: Option<Download> = host.ok(
+        "download_open",
+        psio::to_pssz(&(String::new(), "/to/".to_string())),
+    );
+    assert!(cut.is_none());
+
+    // Renamed from one such name to another, then unpinned by it.
+    let _: String = host.ok(
+        "move_to",
+        psio::to_pssz(&("/to/a#b".to_string(), "/to/#b".to_string())),
+    );
+    assert_eq!(names(&mut host), ["#b", "#lahl5g6q6hxia"]);
+    let _: String = host.ok("unpin", psio::to_pssz(&("/to/#b".to_string(),)));
+    assert_eq!(names(&mut host), ["#lahl5g6q6hxia"]);
+
+    // The commands, with the place as a person types it.
+    for place in ["@alice/to", "@me/to", "to", "/to"] {
+        let lines = host
+            .command("cmd_ls", psio::to_pssz(&(place.to_string(),)))
+            .unwrap();
+        assert_eq!(lines[0], "@alice/to   1 entry", "{place}");
+        assert!(
+            lines[1].starts_with("#lahl5g6q6hxia "),
+            "{place}: {lines:?}"
+        );
+    }
+    host.device.keep_as = Some(String::new());
+    let lines = host
+        .command(
+            "cmd_download",
+            psio::to_pssz(&("@alice/to/#lahl5g6q6hxia".to_string(),)),
+        )
+        .unwrap();
+    assert_eq!(
+        lines,
+        [
+            "@alice/to/#lahl5g6q6hxia  14 B: keeping it as #lahl5g6q6hxia",
+            "kept #lahl5g6q6hxia  14 B"
+        ]
+    );
+    assert!(host.device.finished && host.device.kept == b"#lahl5g6q6hxia");
+}
+
 // ------------------------------ an account whose name does not fit its number
 //
 // gofractally/psibase#2718 item 9. An account is a NUMBER. A name that does

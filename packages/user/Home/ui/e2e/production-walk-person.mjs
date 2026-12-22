@@ -188,8 +188,11 @@ export const personWalk = async (handOff, { plant, operator } = {}) => {
         return `${how}; ${A}: ${hadA} -> ${left}`;
     });
 
-    // A SEND THAT CANNOT BE: to a name that has the form of an account's and is no account. The wallet's own check
-    // passes it (a name of another form it refuses itself: "Not an account name: …"), so the refusal is the node's.
+    // A SEND THAT CANNOT BE: to a name that has the form of an account's and is no account. THE REFUSAL IS THE WALLET'S
+    // OWN, BEFORE ANYTHING IS PUSHED: a name a person types is the account stored under exactly that spelling, which
+    // the wallet asks its host for (Tokens client-plugin/src/names.rs `typed`); where none is, it says so, naming
+    // what was typed, "No account is registered as @<name>.", and makes no transaction. (A name of another form it
+    // refuses before that: "Not an account name: …".) The node is not asked, and has nothing to answer.
     const nobody = `nb${rand()}`;
     await step(a, `${A} sends 1 to @${nobody}, which is no account: the wallet says "Could not send" AND WHY, in words, and ${A} has what they had`, async () => {
         const had = await amountOf(await wallet(a, A));
@@ -202,18 +205,23 @@ export const personWalk = async (handOff, { plant, operator } = {}) => {
         await page.locator("main").getByRole("button", { name: "Send", exact: true }).click();
         const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Could not send" }).first();
         await toast.waitFor({ timeout: T });
-        // THE REASON, IN WORDS: what follows "Could not send" in the same toast.
-        // (The faults: a refusal with no reason, the words alone; one for another cause, e.g. fuel, taken for this one.)
+        // THE REASON, IN WORDS: what follows "Could not send" in the same toast. It is the wallet's own sentence, WITH
+        // THE NAME THAT WAS TYPED: the refusal is of that name and of no other.
+        // (The faults: a refusal with no reason, the words alone; one for another cause, e.g. fuel, taken for this
+        // one; the sentence about another name than the one typed.)
+        const sentence = `No account is registered as @${nobody}.`;
         let said = "", why = "";
         for (const end = Date.now() + 3000; !why && Date.now() < end; await page.waitForTimeout(200)) {
             said = (await toast.innerText().catch(() => said)).replace(/\s+/g, " ").trim();
             why = said.slice(said.indexOf("Could not send") + "Could not send".length).trim();
         }
         check(why.length > 0, `the wallet says "Could not send" and not why: "${said}"`);
-        check(/account does not exist/.test(why), `the reason is not that the account does not exist: "${why}"`);
+        check(why.includes(sentence), `the reason is not the wallet's "${sentence}": "${why}"`);
         const has = await amountOf(await wallet(a, A));
         check(has === had, `${A} had ${had} and has ${has} after a send that was refused`);
-        return `"${said}"; the node answered the push ${a.pushes.slice(from).map((push) => `${push.status}: ${push.text.replace(/\s+/g, " ").slice(0, 160)}`).join(" | ") || "(none was pushed)"}; ${A}: ${had} -> ${has}`;
+        // (What was pushed for it is SAID, whichever it was: nothing, where the wallet refused by itself.)
+        const pushed = a.pushes.slice(from);
+        return `"${said}"; ${pushed.length ? `${A}'s browser pushed ${pushed.length} transaction(s) for it, which the node answered ${pushed.map((push) => `${push.status}: ${push.text.replace(/\s+/g, " ").slice(0, 160)}`).join(" | ")}` : `nothing was pushed: the refusal is the wallet's own`}; ${A}: ${had} -> ${has}`;
     });
 
     const used = async (p) => (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials[0]?.signCount ?? 0;

@@ -1,0 +1,25 @@
+<!doctype html>
+<!--
+    Ethereum: the page of the `eth` app, at eth.<network>, drawn in Home's
+    frame. A VIEW of the app's client plugin (/client/client-plugin.wasm,
+    under the supervisor): it shows what the plugin answers its live queries
+    (src/queries) and tells it what the person did. It makes no request of
+    its own, keeps no figure, runs no timer and holds no key (../README.md).
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+        <meta name="color-scheme" content="dark light" />
+        <meta name="referrer" content="no-referrer" />
+        <!-- This page uses only the host (shared-ui/lib/host-only.ts). -->
+        <meta name="psibase-plugins" content="host-only" />
+        <title>Ethereum</title>
+        <!-- The person's scheme before the first picture (common-lib `preferences.ts`). -->
+        <script src="/common/preferences.js"></script>
+    </head>
+    <body>
+        <div id="root"></div>
+        <script type="module" src="/src/main.tsx"></script>
+    </body>
+</html>

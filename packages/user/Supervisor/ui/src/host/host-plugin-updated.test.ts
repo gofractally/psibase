@@ -15,7 +15,7 @@ import * as psio from "../../../../../../external/psio/js/src/index";
 import { accountNumber } from "../sign-in/account-keys";
 import type { HostCall, Outcome, Outside } from "./broker";
 import { type SocketRequest, socketCodec } from "./codec";
-import { type Channel, ClientHost, type HostDeps, type Payload, reloadWords, toHex } from "./host";
+import { type Channel, ClientHost, HELD_REASON, type HostDeps, type Payload, reloadWords, toHex } from "./host";
 import { SHELL_APP } from "./shell";
 import { memorySubscribed } from "./subscribed";
 
@@ -162,6 +162,8 @@ const made = (user = "alice") => {
     const connections: Fake[] = [];
     const logs: string[] = [];
     const timers: { run: () => void; ms: number }[] = [];
+    /** The host's clock, which a test moves (nothing runs because it moved: the timers are kept, not run). */
+    const clock = { now: 0 };
     const host = new ClientHost({
         user,
         chain: "c0ffee",
@@ -181,7 +183,7 @@ const made = (user = "alice") => {
                 return socket;
             },
         },
-        now: () => 0,
+        now: () => clock.now,
         setTimeout: (run: () => void, ms: number) => timers.push({ run, ms }),
         clearTimeout: () => undefined,
         log: (line: string) => void logs.push(line),
@@ -241,6 +243,8 @@ const made = (user = "alice") => {
         /** The node published `block`: the head a request is answered from. */
         head: (block: number) => tell("EventsOfBlock", { block, sub: 0, events: [headIs(block)] }),
         answer: (sub: number, block: number) => tell("QueryResult", { sub, block, status: 200, body: new TextEncoder().encode("{}") }),
+        /** The service refused the query of `sub`: a status that is not 200. */
+        refuses: (sub: number, block: number) => tell("QueryResult", { sub, block, status: 403, body: new TextEncoder().encode("permission denied") }),
         /** The events of `block` under the subscription `sub` (0: the host's own filters). */
         events: (block: number, bodies: Body[], sub = 0) => tell("EventsOfBlock", { block, sub, events: bodies }),
         reset: (block: number) => tell("EventsReset", { block }),
@@ -253,9 +257,12 @@ const made = (user = "alice") => {
         inner.hostCall({ id, from, app, origin: app, root: 0, own: false, notification: from === "host", confirm: false, method, json: JSON.stringify(args) });
     /** `app`'s plugin subscribes to its own service with a query: the host's subscription number is the count of those made. */
     const subscribes = (app: string, id: number) => hostCall(app, id, "subscribe", { request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode("{ q }")) } });
+    /** A TURN OF `app`'s PLUGIN in which it lets go of the stream of its call `id` (the broker's word for it): one outcome, as the broker hands it over. */
+    const letsGo = (app: string, id: number) =>
+        inner.process(outcome({ hostCalls: [{ id, from: app, app, origin: app, root: 0, own: false, notification: true, confirm: false, method: "cancelled", json: "{}" }] }));
     /** What was sent on the connection now, each request as it was asked. */
     const sent = () => connections.at(-1)!.sent;
-    return { host, inner, node, broker, runs, starts, page, socket, connections, logs, timers, hostCall, subscribes, sent };
+    return { host, inner, node, broker, runs, starts, page, socket, connections, logs, timers, clock, hostCall, subscribes, letsGo, sent };
 };
 
 /** The app's page is open and answered by version 1; the host hears the node from block 10 on. */
@@ -545,6 +552,29 @@ describe("a page of a marked app connects: the file is asked for again, conditio
         expect(next.states().at(-1)).toMatch(/^stale: lost: /);
     });
 
+    it("A SUBSCRIPTION OF THE NEW PLUGIN'S THAT IS HELD is said to the page it answers, and NOT to a page that was told to load again (it would read as served again); nor is it told `live` when the hold is over", async () => {
+        const { h, open } = await running();
+        upgraded(h, "shop", 12);
+        const next = h.page("shop");
+        await next.connect();
+        const words = reloadWords("shop");
+        expect(open.states()).toEqual([`stale: ${words}`]);
+        const queries = () => h.sent().flatMap((r) => (r.query ? [r.query.sub] : []));
+        const before = queries().length;
+        h.subscribes("shop", 41);
+        await until(() => queries().length === before + 1, "the new plugin's subscription is on the socket");
+        // The service refuses it; the plugin subscribes again at once: that one is held, and the host says so to the app's pages.
+        h.socket.refuses(queries().at(-1)!, 13);
+        h.subscribes("shop", 42);
+        await idle();
+        expect(next.states().at(-1)).toBe(`not live: ${HELD_REASON}`);
+        expect(open.states()).toEqual([`stale: ${words}`]);
+        // The plugin lets go of the one that is held: nothing of the app is held any more, and the page it answers is told so.
+        h.letsGo("shop", 42);
+        expect(next.states().at(-1)).toBe("live");
+        expect(open.states()).toEqual([`stale: ${words}`]);
+    });
+
     it("AN EVENT WHOSE ACCOUNT NAMES ARE STILL BEING LOOKED UP when the page is set apart is not sent to it once the names are there", async () => {
         const { h, open } = await running();
         // The names in an event's body are looked up (pql.ts `displayAccounts`), and here the answer waits.
@@ -618,6 +648,74 @@ describe("a page of a marked app connects: the file is asked for again, conditio
         await until(() => terminal.said.some((p) => p.kind === "view-module"), "the terminal is given the view");
         const view = terminal.said.find((p) => p.kind === "view-module")!;
         expect(view.kind === "view-module" && view.ok && view.schema.length).toBe(2);
+    });
+
+    it("A SUBSCRIPTION OF THE INSTANCE THAT ENDED WHICH WAS HELD (one of its came to nothing before) is dropped with it: the app's next moment asks the node for nothing of it, and nothing is answered to its call", async () => {
+        const { h } = await running();
+        const queries = () => h.sent().flatMap((r) => (r.query ? [r.query.sub] : []));
+        h.subscribes("shop", 41);
+        await until(() => queries().length === 1, "the plugin's subscription is on the socket");
+        // The service refuses it; the plugin, which keeps its subscription up, subscribes again at once: that one is held.
+        h.socket.refuses(queries()[0], 10);
+        h.subscribes("shop", 42);
+        await idle();
+        expect(queries().length).toBe(1);
+        const answered = h.broker.answered.length;
+        // The app is upgraded, and a page of it connects: the instance that made call 42 is over.
+        upgraded(h, "shop", 12);
+        const next = h.page("shop");
+        await next.connect();
+        // A MOMENT OF THE APP, with the new instance running: its page calls its plugin.
+        expect(await next.call()).toBe('1 ok "v2"');
+        await idle();
+        expect(queries().length).toBe(1);
+        expect(h.broker.answered.length).toBe(answered);
+    });
+
+    it("WHAT THE APP'S PAGE WAS TOLD OF THAT HELD SUBSCRIPTION (`not live`) IS OVER WITH THE INSTANCE: the page that was open is told to load again and nothing after it, and the page that connects is told ONCE that it is live", async () => {
+        const { h, open } = await running();
+        const queries = () => h.sent().flatMap((r) => (r.query ? [r.query.sub] : []));
+        h.subscribes("shop", 41);
+        await until(() => queries().length === 1, "the plugin's subscription is on the socket");
+        h.socket.refuses(queries()[0], 10);
+        h.subscribes("shop", 42);
+        await idle();
+        expect(open.states()).toEqual([`not live: ${HELD_REASON}`]);
+        upgraded(h, "shop", 12);
+        const next = h.page("shop");
+        await next.connect();
+        await idle();
+        expect(open.states()).toEqual([`not live: ${HELD_REASON}`, `stale: ${reloadWords("shop")}`]);
+        expect(next.states()).toEqual(["starting", "live"]);
+        // A later turn of the host's says nothing more of it either.
+        expect(await next.call()).toBe('1 ok "v2"');
+        expect(open.states()).toEqual([`not live: ${HELD_REASON}`, `stale: ${reloadWords("shop")}`]);
+        expect(next.states()).toEqual(["starting", "live"]);
+    });
+
+    it("A HELD SUBSCRIPTION OF THE INSTANCE THAT ENDED WHICH THE CONNECT ITSELF PASSED ON (a page that connects is a moment of the app, and the wait was over) and the node had not answered is dropped with it: the page that connects is told that it is live, not that updates are on hold", async () => {
+        const { h, open } = await running();
+        const queries = () => h.sent().flatMap((r) => (r.query ? [r.query.sub] : []));
+        h.subscribes("shop", 41);
+        await until(() => queries().length === 1, "the plugin's subscription is on the socket");
+        h.socket.refuses(queries()[0], 10);
+        h.subscribes("shop", 42);
+        await idle();
+        expect(open.states()).toEqual([`not live: ${HELD_REASON}`]);
+        // The wait since the refusal (2 s after the first) is over when the next page of the app connects.
+        h.clock.now = 5000;
+        upgraded(h, "shop", 12);
+        const next = h.page("shop");
+        await next.connect();
+        await idle();
+        // (The connect passed the held one on: the node was asked, for the instance that ran then.)
+        expect(queries().length).toBe(2);
+        expect(next.states()).toEqual(["starting", "live"]);
+        // What the node answers to it now is nobody's: no page is told anything for it, and the page that connected stays live through its next action.
+        h.socket.answer(queries()[1], 12);
+        expect(await next.call()).toBe('1 ok "v2"');
+        expect(next.states()).toEqual(["starting", "live"]);
+        expect(open.states()).toEqual([`not live: ${HELD_REASON}`, `stale: ${reloadWords("shop")}`]);
     });
 
     it("THE APP'S VIEW IN THE NETWORK'S TERMINAL is the app's code too: it is told to load again, and is given no view file for a plugin it was not built for; the view file is asked for again once the app's file was", async () => {
@@ -864,6 +962,26 @@ describe("an app that had no client plugin has one now; an app whose plugin runs
             '56 error "host: shop has no client plugin on the network any more"',
         ]);
         expect(h.starts).toEqual(["shop v1"]);
+    });
+
+    it("NONE NOW, and the app's page had been told that a subscription of the plugin that ran was held: the page that connects is told that the app has no client plugin and NOTHING AFTER IT (no `live` for an app that has no plugin), whatever the host does next", async () => {
+        const { h, open } = await running();
+        const queries = () => h.sent().flatMap((r) => (r.query ? [r.query.sub] : []));
+        h.subscribes("shop", 41);
+        await until(() => queries().length === 1, "the plugin's subscription is on the socket");
+        h.socket.refuses(queries()[0], 10);
+        h.subscribes("shop", 42);
+        await idle();
+        expect(open.states()).toEqual([`not live: ${HELD_REASON}`]);
+        upgraded(h, "shop", 12, null);
+        const next = h.page("shop");
+        await next.connect();
+        expect(next.states()).toEqual(["starting", "stale: shop has no client plugin"]);
+        // A LATER TURN OF THE HOST'S (the module, still in the broker, asks the host for something and is refused).
+        h.hostCall("shop", 55, "table_get", { table: "t", key: "k" });
+        await idle();
+        expect(next.states()).toEqual(["starting", "stale: shop has no client plugin"]);
+        expect(open.states()).toEqual([`not live: ${HELD_REASON}`, `stale: ${reloadWords("shop")}`]);
     });
 });
 

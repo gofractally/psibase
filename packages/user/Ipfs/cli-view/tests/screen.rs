@@ -394,6 +394,157 @@ fn the_keys_go_through_folders_and_esc_at_the_top_leaves() {
     assert!(told("quit").is_some());
 }
 
+/// The folder `to` of alice's files, with a folder and two files whose
+/// names begin with `#` or have one in them, is opened from the top.
+fn hashed_names() -> Vec<api::Entry> {
+    vec![
+        folder("#box", 3),
+        file("#lahl5g6q6hxia", 12, "application/octet-stream"),
+        file("a#b", 7, "application/octet-stream"),
+    ]
+}
+
+fn open_to() {
+    open(vec![folder("to", 100)], vec![]);
+    let asked = one(key("Enter"), "open_folder");
+    let a = psio::from_pssz::<args::open_folder>(&asked.body).unwrap();
+    assert_eq!((a.account.as_str(), a.path.as_str()), ("alice", "/to"));
+    let asked = reply(&asked, &opened("alice", "/to"));
+    assert!(shows(asked, &opened("alice", "/to"), hashed_names(), false).is_empty());
+}
+
+/// A name that begins with `#` or has one in it: what the view lists and
+/// what it asks of the plugin has the name as it is. (The view takes no
+/// address but an account's name, at `g`.)
+#[test]
+fn a_name_that_begins_with_a_hash_sign_or_has_one_in_it_is_listed_opened_kept_and_made_by_that_name(
+) {
+    open_to();
+    let screen_now = screen();
+    let lines: Vec<&str> = screen_now.lines().collect();
+    assert_eq!(lines[0], "Your files / to");
+    assert!(
+        screen_now.contains("\n▸ ▸ #box 3 B folder")
+            && screen_now.contains("\n#lahl5g6q6hxia 12 B ")
+            && screen_now.contains("\na#b 7 B "),
+        "{screen_now}"
+    );
+    // Kept on this computer: the path the plugin is asked for.
+    assert!(key("Down").is_empty());
+    let asked = one(key("d"), "keep");
+    let a = psio::from_pssz::<local::api::args::keep>(&asked.body).unwrap();
+    assert_eq!(
+        (a.account.as_str(), a.path.as_str()),
+        ("alice", "/to/#lahl5g6q6hxia")
+    );
+    let asked = reply(&asked, &Some("#lahl5g6q6hxia".to_string()));
+    assert!(screen().contains("Keeping \"#lahl5g6q6hxia\" on this computer as #lahl5g6q6hxia."));
+    assert!(reply(&one(asked, "work"), &false).is_empty());
+    // A folder made by a name typed with a `#` first.
+    assert!(key("n").is_empty());
+    typing("#new");
+    assert!(screen().contains("Name: #new"));
+    let call = one(key("Enter"), "make_folder");
+    assert_eq!(
+        psio::from_pssz::<args::make_folder>(&call.body)
+            .unwrap()
+            .path,
+        "/to/#new"
+    );
+    let asked = reply(&call, &"ab".repeat(32));
+    assert!(shows(asked, &opened("alice", "/to"), hashed_names(), false).is_empty());
+    // Renamed from a name with a `#` in it to one that begins with it.
+    key("End");
+    assert!(key("r").is_empty());
+    assert!(screen().contains("Rename \"a#b\"") && screen().contains("New name: a#b"));
+    for _ in 0..3 {
+        key("Backspace");
+    }
+    typing("#b");
+    let call = one(key("Enter"), "move_to");
+    let a = psio::from_pssz::<args::move_to>(&call.body).unwrap();
+    assert_eq!((a.from.as_str(), a.to.as_str()), ("/to/a#b", "/to/#b"));
+    let asked = reply(&call, &"ab".repeat(32));
+    assert!(shows(asked, &opened("alice", "/to"), hashed_names(), false).is_empty());
+    // Enter opens the folder of such a name.
+    key("Home");
+    let asked = one(key("Enter"), "open_folder");
+    let a = psio::from_pssz::<args::open_folder>(&asked.body).unwrap();
+    assert_eq!((a.account.as_str(), a.path.as_str()), ("alice", "/to/#box"));
+    let asked = reply(&asked, &opened("alice", "/to/#box"));
+    assert!(shows(
+        asked,
+        &opened("alice", "/to/#box"),
+        vec![file("inner.txt", 3, "text/plain")],
+        false
+    )
+    .is_empty());
+    assert_eq!(screen().lines().next(), Some("Your files / to / #box"));
+    // An account named by the text of its number (`#` and 13 characters), typed at `g`, with or without the `@`.
+    for typed in ["#lahl5g6q6hxia", "@#lahl5g6q6hxia"] {
+        assert!(key("g").is_empty());
+        typing(typed);
+        let asked = one(key("Enter"), "open_folder");
+        let a = psio::from_pssz::<args::open_folder>(&asked.body).unwrap();
+        assert_eq!(
+            (a.account.as_str(), a.path.as_str()),
+            ("#lahl5g6q6hxia", "/"),
+            "{typed}"
+        );
+        let asked = reply(&asked, &opened("#lahl5g6q6hxia", "/"));
+        assert!(shows(asked, &opened("#lahl5g6q6hxia", "/"), vec![], false).is_empty());
+    }
+}
+
+/// THE FAULT THIS CATCHES (`l`, the link by name): the name is written
+/// into the address as it is, so for a name with a `#` the address a
+/// browser opens is cut there: `…/@alice/to/#lahl5g6q6hxia` is the folder
+/// `to` and a fragment. The web page writes `%23` (`ui/src/lib/words.ts`).
+#[test]
+fn the_link_by_name_of_a_name_with_a_hash_sign_is_an_address_that_is_not_cut_at_it() {
+    open_to();
+    for (down, link) in [
+        (0, "https://ipfs.psibase.test/@alice/to/%23box/"),
+        (1, "https://ipfs.psibase.test/@alice/to/%23lahl5g6q6hxia"),
+        (2, "https://ipfs.psibase.test/@alice/to/a%23b"),
+    ] {
+        key("Home");
+        for _ in 0..down {
+            key("Down");
+        }
+        assert!(key("l").is_empty());
+        assert!(screen().contains(link), "wanted {link} in:\n{}", screen());
+        assert!(key("Esc").is_empty());
+    }
+    // THE ACCOUNT TOO (gofractally/psibase#2718): the text of an account
+    // whose name is hashed is `#` and 13 characters, which is what the
+    // plugin answers as the opened account. Written as it is the address
+    // is `…/@` and a fragment: nobody's files.
+    assert!(key("g").is_empty());
+    typing("#lahl5g6q6hxia");
+    let asked = one(key("Enter"), "open_folder");
+    let asked = reply(&asked, &opened("#lahl5g6q6hxia", "/"));
+    assert!(shows(
+        asked,
+        &opened("#lahl5g6q6hxia", "/"),
+        vec![folder("a b", 1), file("100%.txt", 2, "text/plain")],
+        false
+    )
+    .is_empty());
+    for (down, link) in [
+        (0, "https://ipfs.psibase.test/@%23lahl5g6q6hxia/a%20b/"),
+        (1, "https://ipfs.psibase.test/@%23lahl5g6q6hxia/100%25.txt"),
+    ] {
+        key("Home");
+        for _ in 0..down {
+            key("Down");
+        }
+        assert!(key("l").is_empty());
+        assert!(screen().contains(link), "wanted {link} in:\n{}", screen());
+        assert!(key("Esc").is_empty());
+    }
+}
+
 #[test]
 fn a_folder_that_is_not_there_says_so_and_a_long_one_is_read_on_at_its_end() {
     open(vec![folder("a", 1), file("b", 2, "")], vec![]);
