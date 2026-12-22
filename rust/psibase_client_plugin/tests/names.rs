@@ -95,6 +95,57 @@ fn a_number_and_its_text_are_the_shared_coders() {
     assert_eq!(u64::from(AccountNumber::from(7u64 << 8)), 7 << 8);
 }
 
+/// IN A RECORD an account is its number: 8 bytes, low byte first, and
+/// nothing around them. In JSON it is the number's own text, and only the
+/// text of an account is read back. A schema names it as the custom type
+/// the chain's own crates name.
+#[test]
+fn an_account_number_packs_as_its_eight_bytes_and_is_its_text_in_json() {
+    for row in &vectors().names {
+        let n = AccountNumber::new(number(&row.number));
+        let bytes = n.value.to_le_bytes();
+        assert_eq!(
+            (psio::to_pssz(&n), psio::from_pssz::<AccountNumber>(&bytes)),
+            (bytes.to_vec(), Ok(n)),
+            "{}",
+            row.spelling
+        );
+        let text = format!("\"{}\"", row.text);
+        assert_eq!(psio::to_ijson(&n), text, "{}", row.spelling);
+        assert_eq!(
+            psio::from_ijson::<AccountNumber>(&text).ok(),
+            Some(n),
+            "{text}"
+        );
+    }
+    // The null account is the empty text, both ways.
+    let nobody = AccountNumber::default();
+    assert_eq!(
+        (
+            psio::to_ijson(&nobody),
+            psio::from_ijson::<AccountNumber>("\"\"").ok()
+        ),
+        ("\"\"".to_string(), Some(nobody))
+    );
+    // No account's text is no number.
+    for text in ["\"Alice\"", "\"a--b\"", "\"alice+0\"", "\"#nothing\""] {
+        assert_eq!(psio::from_ijson::<AccountNumber>(text).ok(), None, "{text}");
+    }
+    // The schema: the custom type `AccountNumber` over its one member, a
+    // record whose definition will not change.
+    let (schema, _) = psio::pssz::schema_ir::schema_for::<AccountNumber>().expect("a schema");
+    assert_eq!(
+        psio::to_json(&schema.types),
+        concat!(
+            r#"[{"name":"AccountNumber","type":{"value":[11,{"type":{"value":[1,{"members":"#,
+            r#"[{"name":"value","type":{"value":[13,{"type":"@1"}]},"attributes":[]}],"#,
+            r#""attributes":[{"name":"definitionWillNotChange","value":""}]}]},"#,
+            r#""id":"AccountNumber"}]},"attributes":[]},"#,
+            r#"{"name":"@1","type":{"value":[8,{"bits":64,"isSigned":false}]},"attributes":[]}]"#
+        )
+    );
+}
+
 /// Every case of the vector file against the played host (the rule as it
 /// is, with a node that has the rows the case gives it).
 #[test]

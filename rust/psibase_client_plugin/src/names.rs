@@ -42,10 +42,48 @@ const SUB: u64 = 0xff;
 /// name (it is built into the broker, for a target the `psibase` crate's
 /// dependencies refuse): a plugin that holds that type passes its `value`
 /// (`AccountNumber::new(account.value)`), and reads `value` back.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+///
+/// IN A RECORD it is what that type is, declared in the same words: 8
+/// bytes, the number with its low byte first and nothing around it; the
+/// custom type `AccountNumber` in a schema; its own text
+/// ([`AccountNumber::text`]) in JSON, and no other text read back. As the
+/// key of a map or the element of a set it is ordered BY THE NUMBER, which
+/// is not the order of the names.
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::Key,
+)]
+#[psio(definition_will_not_change, custom = "AccountNumber")]
 pub struct AccountNumber {
     pub value: u64,
 }
+
+/// The text of a number in JSON: [`AccountNumber::text`] out, and in the
+/// text of an account or the empty text of the null account, as
+/// `psibase::AccountNumber` reads it. Any other text is refused.
+impl psio::json::TextForm for AccountNumber {
+    fn to_text(&self, out: &mut String) {
+        out.push_str(&self.text());
+    }
+    fn from_text(text: &str) -> Option<Self> {
+        match codec::account_number_from_str(text) {
+            0 if !text.is_empty() => None,
+            value => Some(AccountNumber { value }),
+        }
+    }
+}
+psio::json_text_form!(AccountNumber);
 
 impl AccountNumber {
     pub const fn new(value: u64) -> AccountNumber {
