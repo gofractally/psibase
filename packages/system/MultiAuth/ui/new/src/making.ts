@@ -16,7 +16,7 @@
 //   LENGTH (names are bought by their length: a short one is dear, not forbidden) a short name's only gate is its
 //   price against what the person has
 //   then THE OWNERS, a group that is there from the start: its first row is whoever makes the account (their
-//   face, their handle, "You", and no remove), and in the group is the way to add another ("Add owner"). Somebody
+//   face, which is their account's image as the name's is; their handle, "You", and no remove), and in the group is the way to add another ("Add owner"). Somebody
 //   added is the next row of the same kind, with a remove: so the shape says that they own it together.
 //   THE PLAIN CASE, an account of the person's own, needs nothing more than the name
 //   ONCE THERE ARE TWO OWNERS the group also has "Approvals needed N of M". With the last added one removed that
@@ -54,14 +54,14 @@
 //
 // AFTER THE PRESS THE PERSON IS BACK ON THE LIST AT ONCE (`leave`): the account is a row there, being made. The form
 // waits for nothing, and another account can be started while that one is on its way.
-import { type NamePreviewOptions, namePreview } from "../../../../../user/CommonApi/common/packages/common-lib/src/name-preview";
+import { namePreview } from "../../../../../user/CommonApi/common/packages/common-lib/src/name-preview";
 import type { FieldWords } from "../../../../../user/CommonApi/common/packages/common-lib/src/quiet-field";
 import type { RobotParts } from "../../../../../user/CommonApi/common/packages/common-lib/src/robot-parts";
 import { cleanName, keepTyped } from "../../../../../user/CommonApi/common/packages/common-lib/src/typed-name";
 
-import { opensImageGuide } from "./account-image";
+import { type Drawn, face, opensImageGuide, partsOf, redrawFaces } from "./account-image";
 import { type Amount, type Draft, type NameRule, type SharedHooks, why } from "./hooks";
-import { CROSS, type Child, avatar, clampNeeded, cleanPerson, el, fits, handle, icon, majority, reasonOf } from "./page";
+import { CROSS, type Child, clampNeeded, cleanPerson, el, fits, handle, icon, majority, reasonOf } from "./page";
 import { CALLED_WORDS, PERSON_WORDS, leaveField, quietField } from "./quiet";
 import { type Making, answered, isMaking, removed, started } from "./welcome-core";
 import { CHEVRON, MORE, SEPARATE } from "./welcome-words";
@@ -148,8 +148,8 @@ export const ADDED = { example: PERSON_WORDS.example, id: "add-owner", label: "A
 const FACTS_ID = `${CALLED.id}-facts`;
 /** Beside the field: the image the account of that name would have. Its place's id, and its side in pixels. */
 export const NAME_IMAGE = { id: `${CALLED.id}-image`, size: 64 } as const;
-/** What the build hands the form to draw with: the robots' parts, or the promise of them. None: an image is its rim alone. */
-export type Drawn = { robots?: NamePreviewOptions["robots"] };
+/** What the build hands the form to draw with (account-image.ts): the robots' parts, or the promise of them. */
+export type { Drawn };
 
 // ---------------------------------------------------------------- what makes a name dear, by example
 
@@ -217,22 +217,22 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
     let stopImage = () => {};
     /** The image is the way to its guide: the end of that, for the image as it was last built. */
     let stopGuide = () => {};
-    /** The robots' parts once they are here: what the guide's examples are drawn with. */
-    let parts: RobotParts | undefined;
-    if (drawn.robots && typeof (drawn.robots as Promise<RobotParts>).then === "function") {
-        (drawn.robots as Promise<RobotParts>).then(
-            (arrived) => void (parts = arrived),
-            // (They could not be fetched: each image is its rim alone, here as beside the name.)
-            () => {},
-        );
-    } else parts = drawn.robots as RobotParts | undefined;
+    const card = el("div", { id: "card" });
+    /**
+     * The robots' parts once they are here: what the owners' faces and the guide's examples are drawn with. They
+     * arrive while the form is up: each face is drawn anew in its own place, and the form is not. (They could not
+     * be fetched: each image is its rim alone, here as beside the name.)
+     */
+    let parts: RobotParts | undefined = partsOf(drawn, (arrived) => {
+        parts = arrived;
+        redrawFaces(card, arrived);
+    });
 
     const again = makings.list().find((one) => one.refused !== null && one.draft.name === edit)?.draft;
     let at: Form = again
         ? { name: again.name, people: [me, ...again.people.filter((person) => person !== me)], adding: "", open: false, needed: again.needed, chosen: true }
         : { name: "", people: [me], adding: "", open: false, needed: 1, chosen: false };
 
-    const card = el("div", { id: "card" });
     root.replaceChildren(
         el("a", { class: "back", id: "back", href: to.list }, "‹ Your accounts"),
         card,
@@ -448,7 +448,7 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
                         el(
                             "div",
                             { class: "person", "data-owner": person },
-                            avatar(person, "large"),
+                            face(person, "row", parts),
                             el("span", { class: "grow" }, handle(person), person === me ? el("span", { class: "badge" }, "You") : null),
                             // (Whoever makes it owns it: theirs is the one row with no remove.)
                             person === me ? null : button(icon(CROSS, "cross"), "", () => setPeople(at.people.filter((one) => one !== person)), "icon-only", false, `Remove @${person}`),

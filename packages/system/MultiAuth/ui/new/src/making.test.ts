@@ -67,7 +67,7 @@ describe("the plain case, an account of the person's own", () => {
         // The Owners are there from the start, and the one row is whoever makes it: "You", with no remove.
         expect.soft(page.q("#owners h2")!.textContent).toBe("Owners");
         expect.soft(page.people()).toEqual([ME]);
-        expect.soft(page.q('[data-owner="alice1"]')!.textContent).toBe("A@alice1You");
+        expect.soft(page.q('[data-owner="alice1"]')!.textContent).toBe("@alice1You");
         expect.soft(page.q('[data-owner="alice1"] button')).toBeNull();
         expect.soft(page.q("#needed")).toBeNull();
         expect.soft(page.q("#add-owner")).toBeNull();
@@ -489,6 +489,55 @@ describe("the image beside the name", () => {
         // (What was the form's field is typed into still: nothing draws for it.)
         page.type("#handle", "rent-fund-9");
         expect.soft(page.q(IMAGE)!.innerHTML).toBe(drawnAs(imageOf("rent-fund", ROBOT_PARTS)));
+    });
+});
+
+describe("the owners' faces", () => {
+    /** Markup as an element holds it once it is placed there. */
+    const drawnAs = (markup: string) => {
+        const place = document.createElement("span");
+        place.innerHTML = markup;
+        return place.innerHTML;
+    };
+    /** The image the library draws for `account` at a row's size: with the robots' parts, or its rim alone. */
+    const image = (account: string, robots?: RobotParts) => drawnAs(personCoin(account, { size: 44, robots }).svg);
+    const faces = (page: Awaited<ReturnType<typeof open>>) => [...page.root.querySelectorAll<HTMLElement>("#owners [data-owner]")].map((row) => [row.dataset.owner, row.firstElementChild!.className, row.firstElementChild!.innerHTML, row.firstElementChild!.textContent]);
+
+    it("are the owners' own images, the maker's and each added one's: the image every page draws for that account, no letter, and nothing said to somebody who hears the page", async () => {
+        const page = await open({}, { robots: ROBOT_PARTS });
+        expect.soft(faces(page)).toEqual([[ME, "avatar large image", image(ME, ROBOT_PARTS), ""]]);
+        // (An owner's face is their image and not the new account's: a name is typed first, and the owners are drawn with it there.)
+        page.type("#handle", "ourteam12");
+        await page.add("bob2");
+        await page.add("carol3");
+        expect.soft(faces(page)).toEqual([ME, "bob2", "carol3"].map((person) => [person, "avatar large image", image(person, ROBOT_PARTS), ""]));
+        expect.soft(new Set(faces(page).map((face) => face[2])).size).toBe(3);
+        expect.soft([...page.root.querySelectorAll("#owners .avatar")].map((face) => face.getAttribute("aria-hidden"))).toEqual(["true", "true", "true"]);
+    });
+
+    it("are their rims alone where the build hands over no robots' parts", async () => {
+        const page = await open();
+        await page.add("bob2");
+        expect.soft(faces(page).map((face) => face[2])).toEqual([image(ME), image("bob2")]);
+        expect.soft(image(ME).includes("<g transform=")).toBe(false);
+    });
+
+    it("with the parts only promised are rims at once and get their robots when the parts are here, in place: the form is not drawn anew, and what is typed stays where the person is", async () => {
+        let arrive: (parts: RobotParts) => void = () => {};
+        const page = await open({}, { robots: new Promise<RobotParts>((done) => (arrive = done)) });
+        await page.add("bob2");
+        const [form, field, row] = [page.q("#new-account")!, page.q<HTMLInputElement>("#add-owner")!, page.q('[data-owner="bob2"]')!];
+        page.type("#add-owner", "car");
+        field.focus();
+        field.setSelectionRange(1, 1);
+        expect.soft(faces(page).map((face) => face[2])).toEqual([image(ME), image("bob2")]);
+        arrive(ROBOT_PARTS);
+        await settle();
+        expect.soft(faces(page).map((face) => face[2])).toEqual([image(ME, ROBOT_PARTS), image("bob2", ROBOT_PARTS)]);
+        expect.soft([page.q("#new-account") === form, page.q('[data-owner="bob2"]') === row, page.q("#add-owner") === field, field.value, document.activeElement === field, field.selectionStart]).toEqual([true, true, true, "car", true, 1]);
+        // Somebody added after they arrived has their robot from the start.
+        await page.add("carol3");
+        expect.soft(faces(page).map((face) => face[2])).toEqual([ME, "bob2", "carol3"].map((person) => image(person, ROBOT_PARTS)));
     });
 });
 

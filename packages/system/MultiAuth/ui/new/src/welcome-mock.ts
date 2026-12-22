@@ -5,9 +5,9 @@
 //
 // WHAT IS THE MOCK'S OWN, and not the page's: the strip above it (it says it is sample data, and shows each state),
 // the stand-ins below, the notes at the foot, how long its network takes, and WHAT A NAME COSTS (a stand-in for the
-// rule, name-price-stand-in.ts, handed to the page through its hooks as the rule will be). THE IMAGE BESIDE THE NAME
-// is the page's and the library's (the image every page draws for an account); the mock only hands over the
-// robots' parts, which it carries in its one file.
+// rule, name-price-stand-in.ts, handed to the page through its hooks as the rule will be). THE IMAGE BESIDE THE NAME,
+// AND EVERY ACCOUNT'S FACE, is the page's and the library's (the image every page draws for an account); the mock
+// only hands over the robots' parts, which it carries in its one file.
 //
 // THE STATES (`?show=<state>` in the address):
 //   none      no account here yet, invited to none: the welcome is the page (this, where none is asked for)
@@ -140,6 +140,8 @@ if (show === "making") makings.start(BEING_MADE);
 if (show === "refused") makings.start(REFUSED);
 opening = false;
 
+/** What the faces are drawn with: the robots' parts, which the mock carries in its one file. */
+const DRAWN = { robots: ROBOT_PARTS };
 const WAYS: Ways = { making: "#new", edit: (name) => `#new/${name}`, guide: "#how", account: (name, tab) => `#/${name}/${tab}` };
 /** The first page itself, from any of its views. */
 const LIST = "#";
@@ -193,7 +195,7 @@ const route = () => {
     window.scrollTo(0, 0);
     if (at === "#how") {
         document.body.dataset.view = "guide";
-        page.replaceChildren(guide({ back: LIST, making: WAYS.making, details: "#details" }));
+        page.replaceChildren(guide({ back: LIST, making: WAYS.making, details: "#details" }, DRAWN));
     } else if (at === "#details") {
         document.body.dataset.view = "guide";
         page.replaceChildren(details({ back: WAYS.guide }));
@@ -205,7 +207,7 @@ const route = () => {
         page.replaceChildren(standIn("Mock: here Invite's own page opens (“New account”), told that the account is for you. It is not part of this mock."));
     } else if (form) {
         document.body.dataset.view = "form";
-        shown = mountMaking(page, { session: dummy.session, making: { ...making, create }, watchShared: hooks.watchShared }, makings, { list: LIST, leave: () => void (window.location.hash = ""), separate: "#separate" }, form[1], { robots: ROBOT_PARTS });
+        shown = mountMaking(page, { session: dummy.session, making: { ...making, create }, watchShared: hooks.watchShared }, makings, { list: LIST, leave: () => void (window.location.hash = ""), separate: "#separate" }, form[1], DRAWN);
         // (`name` in the address: typed into the form as a person would type it, the first time the form opens.)
         const name = page.querySelector<HTMLInputElement>(`#${CALLED.id}`);
         if (typed && name && !form[1]) {
@@ -219,7 +221,7 @@ const route = () => {
     } else {
         document.body.dataset.view = "welcome";
         opened = 0;
-        shown = mountWelcome(page, hooks, WAYS, makings);
+        shown = mountWelcome(page, hooks, WAYS, makings, DRAWN);
     }
 };
 window.addEventListener("hashchange", route);

@@ -108,6 +108,10 @@ small.state { color: var(--muted); font-size: 0.9rem; }
 #new-account > .name-image { grid-column: 1; width: var(--face); height: var(--face); }
 button.name-image { min-width: 0; min-height: 0; padding: 0; border: 0; background: none; border-radius: 50%; }
 .name-image svg { display: block; }
+/* AN ACCOUNT'S FACE (account-image.ts `face`): the account's image in the place of the round letter, and of its size
+   wherever it stands (a row's 44 px, 22 px beside a handle among several). No ground of its own: nothing shows
+   behind the image where its rim is not round. */
+.avatar.image { background: none; border-radius: 0; }
 /* THE GUIDE OF AN ACCOUNT'S IMAGE (account-image.ts): over the page, in the middle of the window. Each example is
    what it shows and its one line beside it; the credit is last and small. */
 dialog.image-guide { width: min(24rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); overflow: auto; padding: 0.6rem 0.7rem 1.1rem 1.1rem; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); color: var(--ink); box-shadow: 0 10px 40px rgb(0 0 0 / 0.3); }

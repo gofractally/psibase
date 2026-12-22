@@ -25,6 +25,12 @@
 // (Two controls stand under the list: there the walk first scrolls down to them, as a person reading down does.)
 // It waits for what the page shows and on no clock.
 //
+// EVERY ACCOUNT AND PERSON DRAWN HAS ITS FACE, the account's own image (its rim and its robot) where a round letter
+// stood: held for the owners of the form (the added one too), for each account of the list and each person of an
+// invitation, and in the cards of "How it works": whose it is, that it is of the letter's size (44 px in a row, 22
+// beside a handle among several, so nothing moved for it), that a robot is drawn in it, and that no two accounts
+// have one image.
+//
 // AT EACH PICTURE IT ALSO SAYS WHETHER EVERY TEXT FIELD IN SIGHT IS NOBODY'S SIGN-IN to the engine that drew it
 // (`loud`, below): what the library has such a field say, no `name`, none of a password manager's words. THE LIST A
 // PASSWORD MANAGER DRAWS IS NOT SOMETHING A HEADLESS ENGINE HAS (Playwright's WebKit is not Safari, and has no
@@ -159,7 +165,8 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
             };
             const list = getComputedStyle(row.closest("ul"));
             return {
-                picture: look(".avatar", "width", "backgroundColor", "color", "fontSize", "fontWeight", "borderRadius"),
+                // (The account's image: its place's size and ground, and the size of what is drawn in it. Whose image it is, is the account's.)
+                picture: `${look(".avatar", "width", "backgroundColor", "borderRadius")} drawn ${["width", "height"].map((side) => Math.round(row.querySelector(".avatar svg")?.getBoundingClientRect()[side] ?? 0)).join(" by ")}`,
                 name: look(".account-name", "fontSize", "fontWeight", "color"),
                 runs: look(".chip.count", "fontSize", "fontWeight", "color", "backgroundColor", "borderTopColor", "borderRadius"),
                 waits: look(".wait", "fontSize", "fontWeight", "color", "backgroundColor", "borderRadius"),
@@ -212,6 +219,30 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
                 markup: image.innerHTML,
             };
         });
+    /**
+     * The faces `selector` finds, as this engine drew them: whose each is, the size of its place and of what is drawn
+     * in it, how much of a robot is in it, any letter left in it, and the drawing itself.
+     */
+    const facesOf = (selector) =>
+        page.locator(selector).evaluateAll((all) =>
+            all.map((face) => {
+                const by = (box) => (box ? `${Math.round(box.width * 2) / 2} by ${Math.round(box.height * 2) / 2}` : "not drawn");
+                const svg = face.querySelector("svg");
+                return { of: face.dataset.imageOf ?? "", place: by(face.getBoundingClientRect()), drawn: by(svg?.getBoundingClientRect()), robot: svg ? svg.querySelectorAll("g path").length : 0, letter: face.textContent.trim(), ground: getComputedStyle(face).backgroundColor, markup: face.innerHTML };
+            }),
+        );
+    /**
+     * Whether each of `faces` is an account's image of `side` px with its robot, no letter and no ground of its own
+     * (nothing shows behind the image), and no two alike. What is not so, in words.
+     */
+    const facesHeld = (faces, side) => {
+        const clear = (ground) => /^(transparent|rgba\(0, 0, 0, 0\))$/.test(ground);
+        const wrong = faces
+            .filter((face) => face.place !== `${side} by ${side}` || face.drawn !== `${side} by ${side}` || face.robot < 3 || face.letter || !clear(face.ground))
+            .map((face) => `${face.of || "nobody's"}: ${face.place}, drawn ${face.drawn}, ${face.robot} of a robot's parts${face.letter ? `, the letter ${face.letter}` : ""}${clear(face.ground) ? "" : `, on a ground of ${face.ground}`}`);
+        if (new Set(faces.map((face) => face.markup)).size !== new Set(faces.map((face) => face.of)).size) wrong.push("two accounts have one image, or one account two");
+        return wrong;
+    };
     const hash = () => page.evaluate(() => window.location.hash);
     const rows = () => page.locator("#accounts [data-account]").evaluateAll((all) => all.map((row) => `${row.dataset.account} ${row.dataset.state}`));
     const runs = (account) => page.locator(`#accounts [data-account="${account}"] [data-runs]`).textContent();
@@ -442,6 +473,10 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     });
     held(grid.one, `the two field boxes are one width and start at one edge: ${grid.fields}`);
     held(grid.faces, "each owner's face stands under the image of the name");
+    // EACH OWNER'S FACE IS THAT OWNER'S IMAGE, the added one's too: of the round letter's size, with its robot.
+    const ownerFaces = await facesOf("#owners [data-owner] .avatar");
+    const ownersWrong = facesHeld(ownerFaces, 44);
+    held(ownerFaces.map((face) => face.of).join() === "alice1,bob2" && !ownersWrong.length, `each owner's face is that owner's own image, 44 px with its robot, the added one's too: ${ownerFaces.map((face) => face.of).join()}${ownersWrong.length ? `; not ${ownersWrong.join("; ")}` : ""}`);
     held(grid.lines === 1 && grid.level, `“Approvals needed” is one line, level with its count (${grid.lines} lines)`);
     held(grid.clear.every((gap) => gap >= 8), `the field an owner is added in stands clear of the row above it and of the approvals under it: ${grid.clear.join(" and ")} px`);
     held((await shot("form-owners")) === 2, "with somebody added there are two text fields, and each is nobody's sign-in");
@@ -490,6 +525,14 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     const said = await page.locator("#accounts [data-account]").evaluateAll((all) => all.map((row) => `${row.dataset.account}: ${row.querySelector("[data-runs]").dataset.runs} ${[...row.querySelectorAll(".wait")].map((one) => one.textContent).join(", ")}`.trim()));
     held(said.join("; ") === "savings2: you; team7: some 2 to approve; shop4: you; garden2: some 1 to send; book-club9: some", `who runs each, and what waits for the person: ${said.join("; ")}`);
     held(await inView("#new"), "New account is in the window, however long the list is");
+    // EACH ACCOUNT OF THE LIST HAS ITS FACE, and so has the invitation's account; the people of the invitation theirs, small.
+    const listFaces = await facesOf("#accounts [data-account] .avatar, #invites .invite-row > .avatar");
+    const listWrong = facesHeld(listFaces, 44);
+    // (As they stand on the page: the invitation first.)
+    held(listFaces.map((face) => face.of).join() === "bakery5,savings2,team7,shop4,garden2,book-club9" && !listWrong.length, `the account the person is invited to, and each account of the list, has its own image, 44 px with its robot: ${listFaces.map((face) => face.of).join()}${listWrong.length ? `; not ${listWrong.join("; ")}` : ""}`);
+    const invitedFaces = await facesOf("#invites [data-face] .avatar");
+    const invitedWrong = facesHeld(invitedFaces, 22);
+    held(invitedFaces.map((face) => face.of).join() === "bob2,dave4" && !invitedWrong.length, `each person of the invitation has their own image, 22 px, beside their handle: ${invitedFaces.map((face) => face.of).join()}${invitedWrong.length ? `; not ${invitedWrong.join("; ")}` : ""}`);
     // (How a row with something waiting looks here: "How it works" is held against it below.)
     const listLook = await lookOf('#accounts [data-account="team7"]');
     await shot("mixed");
@@ -612,6 +655,12 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     held(lines.join() === "case-line,case-line,case-line,case-line,case-line", `no running text: what is said is each card's one line (${lines.length} paragraphs in sight)`);
     const tops = await page.locator("#cases [data-case]").evaluateAll((all) => all.map((card) => Math.round(card.getBoundingClientRect().top)));
     held(width >= 720 ? tops[0] === tops[1] && tops[2] === tops[3] && tops[2] > tops[0] && tops[4] > tops[2] : tops.every((top, at) => !at || top > tops[at - 1]), `the cards stand ${width >= 720 ? "two abreast" : "one under another"}: their tops ${tops.join(", ")}`);
+    // In the cards: the account of each row and the account apart have their images, each owner under a row theirs,
+    // small; and each card keeps its own drawing at its head.
+    const cardFaces = await facesOf("#cases .account-row > .avatar, #cases .apart-row > .avatar");
+    const cardWrong = [...facesHeld(cardFaces, 44), ...facesHeld(await facesOf("#cases [data-face] .avatar"), 22)];
+    const heads = await page.locator("#cases .case-head").evaluateAll((all) => all.filter((head) => head.querySelector(".case-icon")?.getBoundingClientRect().width > 0 && !head.querySelector(".avatar")).length);
+    held(cardFaces.map((face) => face.of).join() === "savings2,corner-shop4,chess-club7,chess-club7,trips9" && !cardWrong.length && heads === 5, `in the cards each account and each owner has their own image, and each card keeps its own drawing: ${cardFaces.map((face) => face.of).join()}${cardWrong.length ? `; not ${cardWrong.join("; ")}` : ""}`);
     // The example and the real list look alike: the row with something waiting, part by part, as this engine drew both.
     const caseLook = await lookOf('[data-case="waits"] .accounts.example [data-account]');
     const unlike = Object.keys(listLook).filter((part) => listLook[part] !== caseLook[part]);

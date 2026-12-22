@@ -1,8 +1,13 @@
 // The app's first page with the dummy hooks, drawn in happy-dom: the welcome, "Your accounts" and its rows (made,
-// being made, refused), "How it works" (its cases, each the list's own row) and the long text behind it, and that
+// being made, refused), "How it works" (its cases, each the list's own row) and the long text behind it, that every
+// account and person drawn has its face (the image every page draws for that account), and that
 // nothing drawn says what an account is made of, or says anything in words a person does not have (welcome.ts).
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { personCoin } from "../../../../../user/CommonApi/common/packages/common-lib/src/person-coin";
+import { ROBOT_PARTS, type RobotParts } from "../../../../../user/CommonApi/common/packages/common-lib/src/robot-parts";
+
+import type { Drawn } from "./account-image";
 import type { Group, Live } from "./hooks";
 import { type DummyOptions, type SampleGroup, makeDummy } from "./hooks-dummy";
 import { makingsOf } from "./making";
@@ -19,13 +24,13 @@ const GUIDE_WAYS = { back: "#", making: "#new", details: "#details" };
 const alone = (account: string, kind?: Group["kind"]): SampleGroup => ({ account, kind, people: [ME], needed: 1, approvers: 1 });
 const TEAM: SampleGroup = { account: "team7", kind: "shared", people: [ME, "bob2", "carol3"], needed: 2, approvers: 3, waiting: [{ id: 7, proposer: "bob2", reason: "", approvals: 1, needed: 2 }] };
 
-const open = async (options: DummyOptions = {}, wrap: (hooks: WelcomeHooks) => WelcomeHooks = (hooks) => hooks) => {
+const open = async (options: DummyOptions = {}, wrap: (hooks: WelcomeHooks) => WelcomeHooks = (hooks) => hooks, drawn?: Drawn) => {
     const root = document.createElement("main");
     document.body.replaceChildren(root);
     const hooks = makeDummy({ user: ME, accounts: [ME, "bob2", "carol3"], ...options });
     if (!hooks.making || !hooks.watchShared || !hooks.invites) throw new Error("the dummy lists no accounts, or makes none");
     const makings = makingsOf(hooks.making.create);
-    const mounted = mount(root, wrap(hooks as typeof hooks & WelcomeHooks), WAYS, makings);
+    const mounted = mount(root, wrap(hooks as typeof hooks & WelcomeHooks), WAYS, makings, drawn);
     await settle();
     const q = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector);
     const row = (account: string) => q(`#accounts [data-account="${account}"]`);
@@ -61,7 +66,7 @@ describe("your accounts", () => {
         const page = await open({ groups: [alone("savings2")] });
         expect.soft(page.q("#list-title")!.textContent).toBe("Your accounts");
         const row = page.row("savings2")!;
-        expect.soft(row.textContent).toBe("S@savings2Only you");
+        expect.soft(row.textContent).toBe("@savings2Only you");
         expect.soft(row.querySelector("[data-runs]")!.getAttribute("data-runs")).toBe("you");
         expect.soft(row.querySelectorAll("[data-face], .faces, .wait").length).toBe(0);
         expect.soft(row.getAttribute("href")).toBe("#/savings2/people");
@@ -287,8 +292,8 @@ describe("how it works", () => {
         // (Nothing of the list's: no list box, no row, nobody's faces under it.)
         expect.soft(card.querySelectorAll(".accounts, .account-row, [data-account], .faces, [data-runs]").length).toBe(0);
         const box = card.querySelector<HTMLElement>("[data-apart]")!;
-        expect.soft([box.tagName, box.className, [...box.children].map((part) => part.className)]).toEqual(["DIV", "apart-row", ["avatar large", "name", "chip count"]]);
-        expect.soft([box.querySelector(".avatar")!.textContent, box.querySelector(".account-name")!.textContent]).toEqual(["T", "@trips9"]);
+        expect.soft([box.tagName, box.className, [...box.children].map((part) => part.className)]).toEqual(["DIV", "apart-row", ["avatar large image", "name", "chip count"]]);
+        expect.soft([box.querySelector<HTMLElement>(".avatar")!.dataset.imageOf, box.querySelector(".account-name")!.textContent]).toEqual(["trips9", "@trips9"]);
         // (The key is drawn beside the words: the same drawing as the card's own.)
         expect.soft(box.querySelector(".chip path")!.getAttribute("d")).toBe(card.querySelector(".case-head path")!.getAttribute("d"));
         // (And the four that are rows of the list have no such box.)
@@ -348,6 +353,124 @@ describe("how it works", () => {
         expect.soft(page.querySelector('[data-section="own"] p')!.textContent).toContain("You act for it by yourself; nobody else has to approve.");
         expect.soft([page.querySelector("#back")!.textContent, page.querySelector("#back")!.getAttribute("href")]).toEqual(["‹ How it works", "#how"]);
         expect.soft(page.querySelectorAll(".primary").length).toBe(0);
+    });
+});
+
+describe("an account's face", () => {
+    /** Markup as an element holds it once it is placed there. */
+    const drawnAs = (markup: string) => {
+        const place = document.createElement("span");
+        place.innerHTML = markup;
+        return place.innerHTML;
+    };
+    /** The image the library draws for `account` at `size`: with the robots' parts, or its rim alone. */
+    const image = (account: string, size: number, robots?: RobotParts) => drawnAs(personCoin(account, { size, robots }).svg);
+    /** The faces under `root` (or what else is asked for there). */
+    const faces = (root: ParentNode, selector = ".avatar") => [...root.querySelectorAll<HTMLElement>(selector)];
+    const invited: SampleGroup = { account: "bakery5", people: ["bob2", "carol3"], invited: [ME], needed: 2, approvers: 2 };
+
+    it("in each row of the list is the image every page draws for that account, at the row's size: no letter, and nothing said to somebody who hears the page", async () => {
+        const page = await open({ groups: [alone("savings2"), TEAM] }, undefined, { robots: ROBOT_PARTS });
+        for (const account of ["savings2", "team7"]) {
+            const row = page.row(account)!;
+            expect.soft(faces(row).length, account).toBe(1);
+            const face = row.firstElementChild as HTMLElement;
+            expect.soft(face.innerHTML, account).toBe(image(account, 44, ROBOT_PARTS));
+            expect.soft([face.className, face.textContent, face.getAttribute("aria-hidden")], account).toEqual(["avatar large image", "", "true"]);
+        }
+        // (Two accounts, two images; and an image with the parts has a robot in it.)
+        expect.soft(image("savings2", 44, ROBOT_PARTS)).not.toBe(image("team7", 44, ROBOT_PARTS));
+        expect.soft(image("savings2", 44, ROBOT_PARTS)).toContain("<g transform=");
+    });
+
+    it("without the robots' parts is the account's rim alone, and no letter", async () => {
+        const page = await open({ groups: [alone("savings2")] });
+        const face = page.row("savings2")!.querySelector<HTMLElement>(".avatar")!;
+        expect.soft(face.innerHTML).toBe(image("savings2", 44));
+        expect.soft([face.innerHTML.includes("<g transform="), face.textContent]).toEqual([false, ""]);
+    });
+
+    it("of an account that is being made, and of one the network refused, is that account's too", async () => {
+        const page = await open({ hold: true, groups: [alone("savings2")] }, undefined, { robots: ROBOT_PARTS });
+        page.makings.start({ name: "cafe-club6", people: [ME], needed: 1 });
+        page.makings.start({ name: "trip-fund8", people: [ME], needed: 1 });
+        page.hooks.refuse("chain: The name cafe-club6 is already taken. Choose another.");
+        await settle();
+        expect.soft(page.rows()).toEqual(["cafe-club6 refused", "trip-fund8 making", "savings2 made"]);
+        for (const account of ["cafe-club6", "trip-fund8"]) expect.soft(faces(page.row(account)!).map((face) => face.innerHTML), account).toEqual([image(account, 44, ROBOT_PARTS)]);
+    });
+
+    it("in an invitation: the account's at the row's size, and each of its people's small beside their handle", async () => {
+        const page = await open({ groups: [invited] }, undefined, { robots: ROBOT_PARTS });
+        const invite = page.q('[data-invite="bakery5"]')!;
+        expect.soft((invite.querySelector(".invite-row")!.firstElementChild as HTMLElement).innerHTML).toBe(image("bakery5", 44, ROBOT_PARTS));
+        expect.soft(faces(invite, "[data-face]").map((one) => [one.dataset.face, one.firstElementChild!.className, one.firstElementChild!.innerHTML, one.textContent])).toEqual([
+            ["bob2", "avatar image", image("bob2", 22, ROBOT_PARTS), "@bob2"],
+            ["carol3", "avatar image", image("carol3", 22, ROBOT_PARTS), "@carol3"],
+        ]);
+        // (All of the invitation's faces: the account's and its two people's.)
+        expect.soft(faces(invite).length).toBe(3);
+    });
+
+    it("is drawn as its rim at once where the robots' parts are only promised, and with its robot once they are here: in place, the rows are not drawn anew", async () => {
+        let arrive: (parts: RobotParts) => void = () => {};
+        const page = await open({ groups: [alone("savings2"), invited] }, undefined, { robots: new Promise<RobotParts>((kept) => (arrive = kept)) });
+        const row = page.row("savings2")!;
+        const person = page.q('[data-face="bob2"] .avatar')!;
+        expect.soft([row.querySelector(".avatar")!.innerHTML, person.innerHTML]).toEqual([image("savings2", 44), image("bob2", 22)]);
+        row.focus();
+        arrive(ROBOT_PARTS);
+        await settle();
+        expect.soft([row.querySelector(".avatar")!.innerHTML, person.innerHTML]).toEqual([image("savings2", 44, ROBOT_PARTS), image("bob2", 22, ROBOT_PARTS)]);
+        // (The same row and the same face as before, still on the page; and the person is where they were.)
+        expect.soft([page.row("savings2") === row, person.isConnected, document.activeElement === row]).toEqual([true, true, true]);
+        // What is drawn after they arrived has its robot from the start.
+        page.makings.start({ name: "trip-fund8", people: [ME], needed: 1 });
+        expect.soft(page.row("trip-fund8")!.querySelector(".avatar")!.innerHTML).toBe(image("trip-fund8", 44, ROBOT_PARTS));
+    });
+
+    it("stays its rim where the robots' parts could not be fetched: nothing is said, and nothing is thrown", async () => {
+        // (What nobody took of a promise that failed is told to the process: heard here.)
+        const thrown: string[] = [];
+        const heard = (reason: unknown) => void thrown.push(String(reason));
+        process.on("unhandledRejection", heard);
+        const page = await open({ groups: [alone("savings2")] }, undefined, { robots: Promise.reject(new Error("no parts")) });
+        const cards = guide(GUIDE_WAYS, { robots: Promise.reject(new Error("no parts")) });
+        await settle();
+        process.off("unhandledRejection", heard);
+        expect.soft(thrown).toEqual([]);
+        expect.soft([page.row("savings2")!.querySelector(".avatar")!.innerHTML, cards.querySelector('[data-case="own"] .avatar')!.innerHTML]).toEqual([image("savings2", 44), image("savings2", 44)]);
+        expect.soft(`${page.root.textContent} ${cards.textContent}`).not.toMatch(/no parts|robot/i);
+    });
+
+    it("is not drawn on a page that was taken away, when the parts arrive late", async () => {
+        let arrive: (parts: RobotParts) => void = () => {};
+        const page = await open({ groups: [alone("savings2")] }, undefined, { robots: new Promise<RobotParts>((kept) => (arrive = kept)) });
+        page.mounted.stop();
+        const before = page.root.innerHTML;
+        arrive(ROBOT_PARTS);
+        await settle();
+        expect.soft(page.root.innerHTML).toBe(before);
+    });
+
+    it("in “How it works”: the account of each card's row and of the account apart at the row's size, and each owner's small; a card's own drawing stays", async () => {
+        const page = guide(GUIDE_WAYS, { robots: ROBOT_PARTS });
+        const card = (id: string) => page.querySelector<HTMLElement>(`[data-case="${id}"]`)!;
+        expect.soft((card("own").querySelector("[data-account]")!.firstElementChild as HTMLElement).innerHTML).toBe(image("savings2", 44, ROBOT_PARTS));
+        expect.soft((card("apart").querySelector("[data-apart]")!.firstElementChild as HTMLElement).innerHTML).toBe(image("trips9", 44, ROBOT_PARTS));
+        expect.soft(faces(card("club"), "[data-face]").map((one) => [one.dataset.face, one.firstElementChild!.innerHTML])).toEqual(["ann3", "ben5", "cleo8"].map((person) => [person, image(person, 22, ROBOT_PARTS)]));
+        // (Each card: its row's or its box's one face, and one for each owner drawn under it.)
+        expect.soft([...page.querySelectorAll<HTMLElement>("[data-case]")].map((one) => [one.dataset.case, faces(one).length])).toEqual([["own", 1], ["either", 3], ["club", 4], ["waits", 1], ["apart", 1]]);
+        // (The card's own drawing is the card's, not an account's image.)
+        expect.soft([...page.querySelectorAll(".case-head")].every((head) => head.querySelector(".case-icon") && !head.querySelector(".avatar"))).toBe(true);
+        // Promised: the rims at once, the robots when the parts are here, in the same places.
+        let arrive: (parts: RobotParts) => void = () => {};
+        const later = guide(GUIDE_WAYS, { robots: new Promise<RobotParts>((kept) => (arrive = kept)) });
+        const face = later.querySelector<HTMLElement>('[data-case="own"] .avatar')!;
+        expect.soft(face.innerHTML).toBe(image("savings2", 44));
+        arrive(ROBOT_PARTS);
+        await settle();
+        expect.soft([face.innerHTML, later.contains(face)]).toEqual([image("savings2", 44, ROBOT_PARTS), true]);
     });
 });
 

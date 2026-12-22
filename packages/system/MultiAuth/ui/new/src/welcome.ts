@@ -16,6 +16,9 @@
 //                account's own page. Then the welcome as A SLIM STRIP: the title and the line, an "i" that opens
 //                the key points, the link
 //   invited only the invitations, then the welcome whole
+// EVERY ACCOUNT AND EVERY PERSON DRAWN HAS ITS FACE: the image every page draws for that account (account-image.ts
+// `face`), a row's at the row's size and small beside a handle among several. A plain picture, not a control: a row
+// is the way to its account.
 //   not known    the list's place is held (loading), or says "Not available" with Refresh (it could not be read:
 //                never drawn as "none"); the welcome is the slim strip
 //
@@ -31,9 +34,12 @@
 // THE THING ITSELF (the row as the list draws it: `rowParts`, the same for both) and ONE line; what is longer is
 // behind the card's "i". No running text. The way back first; one link to the long text (`details`) and the same
 // one action at its end.
+import type { RobotParts } from "../../../../../user/CommonApi/common/packages/common-lib/src/robot-parts";
+
+import { type Drawn, face, partsOf, redrawFaces } from "./account-image";
 import { type Group, type Invite, type SharedHooks, why } from "./hooks";
 import type { Makings } from "./making";
-import { CHECK, type Child, avatar, el, handle, icon } from "./page";
+import { CHECK, type Child, el, handle, icon } from "./page";
 import { type Known, LOADING, type Page, type Row, type Runs, after, pageOf, runsWords, waitsOf, welcomeOf } from "./welcome-core";
 import { CASES, CHEVRON, type Case, DETAILS_TITLE, GUIDE, GUIDE_TITLE, KEY, LINE, MORE, PERSON, POINTS, SEPARATE, TITLE } from "./welcome-words";
 
@@ -64,14 +70,21 @@ const runs = (by: Runs) => {
 };
 
 /** What a row says, as the list draws it: the account's face and handle, who runs it, and what waits there for the person. */
-const rowParts = (row: Row): Child[] => [
-    avatar(row.account, "large"),
+const rowParts = (row: Row, robots?: RobotParts): Child[] => [
+    face(row.account, "row", robots),
     el("span", { class: "name" }, handle(row.account)),
     runs(row.runs),
     el("span", { class: "waits" }, ...waitsOf(row).map((one) => el("span", { class: "wait", "data-wait": one.kind }, one.words))),
 ];
 
-export const mount = (root: HTMLElement, hooks: WelcomeHooks, ways: Ways, makings: Makings): Mounted => {
+/** `drawn`: what the faces are drawn with (the robots' parts, or the promise of them). */
+export const mount = (root: HTMLElement, hooks: WelcomeHooks, ways: Ways, makings: Makings, drawn: Drawn = {}): Mounted => {
+    let stopped = false;
+    /** The robots' parts once they are here. They arrive while the page is up: each face is drawn anew in its own place. */
+    let parts: RobotParts | undefined = partsOf(drawn, (arrived) => {
+        parts = arrived;
+        if (!stopped) redrawFaces(root, arrived);
+    });
     let shared: Known<Group[]> = LOADING;
     let invites: Known<Invite[]> = LOADING;
     /** Why an answer to an invitation was not taken, by account; and the ones on their way. */
@@ -142,13 +155,13 @@ export const mount = (root: HTMLElement, hooks: WelcomeHooks, ways: Ways, making
                     el(
                         "div",
                         { class: "invite-row" },
-                        avatar(invite.account, "large"),
+                        face(invite.account, "row", parts),
                         el(
                             "div",
                             { class: "who" },
                             el("div", { class: "line" }, handle(invite.account), invite.approvers > 1 ? runs({ by: "some", needed: invite.needed, of: invite.approvers }) : null),
                             el("small", {}, "Invited by ", handle(invite.by)),
-                            invite.people.length ? el("span", { class: "faces" }, ...invite.people.map((person) => el("span", { class: "face", "data-face": person }, avatar(person), handle(person)))) : null,
+                            invite.people.length ? el("span", { class: "faces" }, ...invite.people.map((person) => el("span", { class: "face", "data-face": person }, face(person, "small", parts), handle(person)))) : null,
                         ),
                         busy
                             ? el("small", { class: "state" }, invite.pending === "declining" ? "Declining…" : "Joining…")
@@ -166,7 +179,7 @@ export const mount = (root: HTMLElement, hooks: WelcomeHooks, ways: Ways, making
 
     /** One of the person's accounts: the account, who runs it, what waits there for them; made, it leads to the account's page. */
     const accountRow = (row: Row) => {
-        const start: Child[] = [avatar(row.account, "large"), el("span", { class: "name" }, handle(row.account))];
+        const start: Child[] = [face(row.account, "row", parts), el("span", { class: "name" }, handle(row.account))];
         if (row.state === "refused")
             return el(
                 "li",
@@ -196,7 +209,7 @@ export const mount = (root: HTMLElement, hooks: WelcomeHooks, ways: Ways, making
                 "a",
                 // ("two": the row has a second line where the window is narrow.)
                 { class: `account-row${waits.length ? " two" : ""}`, href: ways.account(row.account, row.tab), "data-account": row.account, "data-state": "made", "data-tab": row.tab },
-                ...rowParts(row),
+                ...rowParts(row, parts),
                 icon(CHEVRON, "chevron"),
             ),
         );
@@ -248,6 +261,7 @@ export const mount = (root: HTMLElement, hooks: WelcomeHooks, ways: Ways, making
     watch();
     return {
         stop: () => {
+            stopped = true;
             stops.forEach((end) => end());
             stopMakings();
         },
@@ -259,7 +273,7 @@ export const mount = (root: HTMLElement, hooks: WelcomeHooks, ways: Ways, making
  * its one line. THE CASE THAT IS NO ROW OF THE LIST (an account apart, `one.apart`) IS DRAWN AS NONE: a face and a
  * handle in a box of its own outline, and where a row says who runs it, that it has its own passkey.
  */
-const caseCard = (one: Case): HTMLElement => {
+const caseCard = (one: Case, robots?: RobotParts): HTMLElement => {
     const more = el("p", { class: "more", id: `more-case-${one.id}`, hidden: true }, one.more);
     const info = el("button", { class: "info", id: `info-case-${one.id}`, type: "button", "aria-expanded": "false", "aria-controls": more.id, "aria-label": `About: ${one.title}` }, el("span", { "aria-hidden": "true" }, "i"));
     info.addEventListener("click", () => {
@@ -272,27 +286,34 @@ const caseCard = (one: Case): HTMLElement => {
         { class: `case ${one.hue}`, "data-case": one.id },
         el("div", { class: "case-head" }, icon(one.drawing, "case-icon"), el("h2", {}, one.title), info),
         // THE THING ITSELF: the list's own box and row, so that the example and the real list look alike.
-        one.row ? el("ul", { class: "accounts example" }, el("li", {}, el("div", { class: `account-row${waitsOf(one.row).length ? " two" : ""}`, "data-account": one.row.account }, ...rowParts(one.row)))) : null,
+        one.row ? el("ul", { class: "accounts example" }, el("li", {}, el("div", { class: `account-row${waitsOf(one.row).length ? " two" : ""}`, "data-account": one.row.account }, ...rowParts(one.row, robots)))) : null,
         one.apart
-            ? el("div", { class: "apart-row", "data-apart": one.apart }, avatar(one.apart, "large"), el("span", { class: "name" }, handle(one.apart)), el("span", { class: "chip count" }, icon(KEY, "tick"), SEPARATE.has))
+            ? el("div", { class: "apart-row", "data-apart": one.apart }, face(one.apart, "row", robots), el("span", { class: "name" }, handle(one.apart)), el("span", { class: "chip count" }, icon(KEY, "tick"), SEPARATE.has))
             : null,
-        one.owners.length ? el("span", { class: "faces" }, ...one.owners.map((person) => el("span", { class: "face", "data-face": person }, avatar(person), handle(person)))) : null,
+        one.owners.length ? el("span", { class: "faces" }, ...one.owners.map((person) => el("span", { class: "face", "data-face": person }, face(person, "small", robots), handle(person)))) : null,
         el("p", { class: "case-line" }, one.line),
         more,
     );
 };
 
-/** "HOW IT WORKS": the cases; the way back first, one link to the long text and the page's one action last. */
-export const guide = (ways: { back: string; making: string; details: string }): HTMLElement =>
-    el(
+/**
+ * "HOW IT WORKS": the cases; the way back first, one link to the long text and the page's one action last. `drawn`:
+ * what the faces in the cards are drawn with.
+ */
+export const guide = (ways: { back: string; making: string; details: string }, drawn: Drawn = {}): HTMLElement => {
+    const cases = el("div", { class: "cases", id: "cases" });
+    const robots = partsOf(drawn, (arrived) => redrawFaces(cases, arrived));
+    cases.append(...CASES.map((one) => caseCard(one, robots)));
+    return el(
         "article",
         { class: "guide", id: "guide" },
         el("a", { class: "back", id: "back", href: ways.back }, "‹ Your accounts"),
         el("h1", {}, GUIDE_TITLE),
-        el("div", { class: "cases", id: "cases" }, ...CASES.map(caseCard)),
+        cases,
         el("a", { class: "guide-link", id: "details-link", href: ways.details }, DETAILS_TITLE, icon(CHEVRON, "chevron")),
         action(ways.making),
     );
+};
 
 /** THE LONG TEXT, in sections, one link away from the cases; the way back to them first. */
 export const details = (ways: { back: string }): HTMLElement =>
