@@ -90,6 +90,12 @@ device be able to revoke it?
   Plan removal of the legacy `transact` dependency and its [proof limit](evidence.md).
   Resolve the [frame policy](#signing-and-frame-policy) as part of that work.
 
+- **Test [broker behavioral parity](hosts.md#broker-behavioral-parity).** Run one set
+  of conformance cases against native `psibase_broker` and `supervisor.wasm`. Give
+  both the same initial state, host capabilities and sequence of requests. Check
+  both against the same expected recipients, sender identities, refusals and
+  confirmation requirements. Include allowed and denied requests.
+
 - **Research permission granting.** Trace the [approval flow](permissions.md) from
   the owning plugin's decision on each call through the broker's transaction tags
   and the host's denylist. When should a standing grant give way to a fresh prompt?

@@ -20,6 +20,10 @@ Keep each entry with its test coverage and outstanding gaps.
 - `rust/psibase_broker`: the broker as its own crate, linked by `clpsi` and built as
   `supervisor.wasm`; no question per transaction for a user's own view on its own service; one
   transaction across plugins.
+- **[Broker behavioral parity](hosts.md#broker-behavioral-parity):** `rs-test-broker`
+  runs the native tests. The browser host's `live-wasm.test.ts` exercises live queries
+  through `supervisor.wasm` when the test modules are available. These are separate tests;
+  [running the same policy cases against both builds](work.md#engineering-tasks) is open work.
 
 - **[What an account is called](hosts.md#what-an-account-is-called)** (#2699, 18 December 2026): `host::account_names`, `host::account_of` and
   `rt::user_number` in the runtime (`psibase_client_plugin/src/host.rs`, `rt.rs`; the rule
@@ -51,7 +55,7 @@ Keep each entry with its test coverage and outstanding gaps.
 
 Packaging is partial: `packages/system/MultiAuth/ui/roles-ui.cmake` ships
 `/client/client-plugin.wasm` for MultiAuth, Roles and AuthSig. Other apps still use
-`tools/clpsi-demo` to upload modules. The native host `gupsi` is not built.
+`tools/clpsi-demo` to upload modules. The desktop host `gupsi` is not built.
 
 ## Live queries
 

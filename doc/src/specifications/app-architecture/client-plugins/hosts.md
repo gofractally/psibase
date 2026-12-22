@@ -2,9 +2,8 @@
 
 [Client plugins](../client-plugins.md)
 
-- **`supervisor.wasm`** is the policy and is the same code everywhere; a host only
-  instantiates modules and carries bytes. That is what makes a browser, a terminal and a
-  native window enforce the same rules.
+- **The [broker](#broker-behavioral-parity)** sets the rules for communication between
+  modules. Each host instantiates modules and carries messages between them.
 - **`clpsi`**: full-screen terminal. It owns the frame around the view in front, the event
   socket, HTTP, storage under `~/.clpsi`, and its vault process. Keys in its vault are
   exportable to start with.
@@ -16,6 +15,22 @@
 - [Files and commands](files.md) — choosing files and invoking app commands.
 - [Browser sign-in for the terminal](handoff.md) — the passkey hand-off and its limits.
 - [Legacy coexistence](migration.md) — which dependencies work during migration.
+
+## Broker behavioral parity
+
+The browser loads `supervisor.wasm` and `clpsi` links `psibase_broker` directly.
+Both builds use the same [Rust implementation](../client-plugins.md#shared-client-infrastructure). The WebAssembly interface lets
+JavaScript call the broker; a Rust host can call it directly. The planned desktop
+host would follow the same [policy](../client-plugins.md#the-principles).
+
+**The broker decides whether confirmation is required. The host decides how to
+ask.** For example, if a transaction requires confirmation, `clpsi` can prompt the
+user. The [browser has no prompt yet](browser-status.md#consent), so it must refuse
+the transaction. Neither host may treat a missing prompt as approval.
+
+The [planned conformance tests](work.md#engineering-tasks) should check that both
+builds require confirmation for the same transaction under the same conditions.
+Host tests should check the prompt or refusal separately.
 
 ## The vault
 

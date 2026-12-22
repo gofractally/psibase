@@ -103,13 +103,27 @@ See [when the policy can narrow](work.md#signing-and-frame-policy).
 
 ## Signing and the legacy bridge
 
-- _Signing in the browser:_ the user's keys are in the vault, on its own origin
-  (`vault.<network>`, `packages/user/Vault`), and nothing else holds them. A client plugin's
-  transaction is still packed by the legacy `transact` plugin (`Supervisor.hostSubmit`).
-  The vault signs its digest (`ks/sign`), and the frame compares the bytes with the checked
-  list before the push. In the host-only frame the legacy supervisor is imported at the
-  first transaction (`src/legacy-start.ts`). The vault being shown the transaction itself
-  (`ks/sign-tx`) is not built.
+**Today, the vault signs a digest, not a transaction it has inspected.** The browser
+host can start without the legacy [Supervisor](../supervisor.md)
+or [plugin runtime](../plugins.md). Even if the app uses only client plugins, the
+host-only frame loads the legacy Supervisor on the first transaction if it hasn't
+already done so (`src/legacy-start.ts`).
+
+1. The broker coordinates the actions and enforces permissions. It does not sign.
+2. `Supervisor.hostSubmit` uses the legacy `transact` plugin to pack the transaction
+   and compute its digest.
+3. The Supervisor sends the digest to the vault on `vault.<network>` (`ks/sign`).
+   The vault signs it and returns the signature, never the private key.
+4. The frame checks the packed actions against the approved list before the
+   `transact` plugin submits the signed transaction to the node.
+
+**Planned, not built:** [Replace the signing bridge](work.md#engineering-tasks)
+so the broker sends the full transaction to the vault (`ks/sign-tx`). The vault
+would check the transaction, hash it and sign the digest. The host would submit
+the signed transaction to the node without the legacy `transact` **plugin**.
+The on-chain `transact` **service** stays in place. Removing this bridge would
+not by itself remove the Supervisor's other uses, such as running legacy plugins
+and handling [session fallbacks](#sessions-and-query-tokens).
 
 `packages/user/Vault/ui/src/keystore.ts` keeps active and imported keys in IndexedDB
 under non-exportable wrapping keys. `sign()` in `Supervisor/ui/src/supervisor.ts`
