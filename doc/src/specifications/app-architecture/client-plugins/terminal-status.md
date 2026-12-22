@@ -88,7 +88,10 @@ import` / `export [--pem|--wif]`. Signing in is signed through the broker like e
   any answer, and one the node ended, count nothing. WHICH of the app's next subscriptions
   a host holds:
   after one the node refused, one whose query could not be made ready, and a guest's, every
-  one, whatever it asks. After one its plugin let go of within a second of its answer, only
+  one, whatever it asks. (In the terminal a node that refuses the caller the question how
+  the service takes a query, `/pql-schema` with 401 or 403, has refused the query: it is
+  asked once for a subscription, which fails as one the node refused.) After one its plugin
+  let go of within a second of its answer, only
   THE SAME QUERY asked again (the request as the plugin made it, content type and body,
   compared exactly): that answer was of no use to the plugin, and the same question would
   get the same. A DIFFERENT query is passed on at once and is no failure: a plugin that
