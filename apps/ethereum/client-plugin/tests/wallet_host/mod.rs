@@ -905,6 +905,16 @@ impl Played {
         self.pump();
     }
 
+    /// Lets the requests to outside hosts that wait go, AND HOLDS THE NEXT:
+    /// what the plugin asks on hearing their answers waits in turn.
+    pub fn step(&mut self) {
+        for e in std::mem::take(&mut self.held) {
+            let (how, body) = self.answer("outside", &e);
+            reply(e.request, how, body);
+        }
+        self.pump();
+    }
+
     /// How many requests to outside hosts wait.
     pub fn waiting(&self) -> usize {
         self.held.len()

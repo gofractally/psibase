@@ -49,9 +49,10 @@ pub type Said<T> = std::result::Result<T, String>;
 /// that finality proves, to the deposit's block (what `prove` takes at
 /// once, less the update and the receipt: `logic::MAX_STEPS`).
 pub const MAX_HEADERS: u64 = 128;
-/// The most sync-committee periods the relay may be behind for a proof to
-/// bring it up to date: beyond its window of trust (seven periods on a
-/// network set up as the walk's is) it takes no update at all.
+/// The most sync-committee periods a beacon node's newest finality may be
+/// after the relay's: a relay's window of trust is seven periods at most
+/// (its own rule), and one that has not expired is within it of now. It
+/// is also the bound on the updates one read asks a beacon node for.
 pub const MAX_PERIODS: u64 = 7;
 
 // ---------------------------------------------------------------------------

@@ -68,6 +68,8 @@ pub const ALLOWANCE_SELECTOR: [u8; 4] = [0xdd, 0x62, 0xed, 0x3e];
 /// How long before the relay goes stale (by this device's clock) a proof
 /// brings it a newer finality with it: publishing takes a while.
 const STALE_MARGIN_S: u64 = 120;
+/// What is said of a relay that takes no finality any more.
+const EXPIRED_WORDS: &str = "The Ethereum relay has gone longer without a finality than it trusts one for, and takes none any more: nothing can be brought over until its operator sets it up anew.";
 
 const FINALITY_ROUTE: &str = "/eth/v1/beacon/light_client/finality_update";
 
@@ -571,11 +573,14 @@ impl Asking {
                 "its newest finality is of period {signed}, and the relay is in period {held} already"
             )));
         }
+        // (A relay that has not expired is within its window of trust of
+        // now, which is seven periods at most: a finality further on is
+        // not one of now.)
         if signed - held > evidence::MAX_PERIODS {
-            return Err(format!(
-                "The relay is {} sync-committee periods behind Ethereum: more than a person's proof brings it through. Its operator has to set it up anew.",
+            return Err(failing(format!(
+                "its newest finality is {} sync-committee periods after the relay's: more than the relay takes",
                 signed - held
-            ));
+            )));
         }
         // The committees: that of a period is the one the period before
         // it names as the next.
@@ -761,7 +766,8 @@ impl Asking {
         }
         // What the relay holds at or after the deposit's block: the
         // lowest such block is the nearest to walk back from.
-        let stale = pcp::now_ms() / 1000 + STALE_MARGIN_S >= shown.stale_at;
+        let soon = pcp::now_ms() / 1000 + STALE_MARGIN_S;
+        let stale = soon >= shown.stale_at;
         // (`lost`: how many of the headers shown, counted from the one
         // the relay took first, are not to be walked back from.)
         let held = |lost: usize| {
@@ -780,6 +786,15 @@ impl Asking {
                 Base::Header(header.hash),
             ),
             covered => {
+                // (THE RELAY'S OWN WORD: from `expires_at` on it takes no
+                // finality at all, and nothing a person publishes moves
+                // it. No beacon node is asked for what it would refuse.)
+                if soon >= shown.expires_at {
+                    return match covered {
+                        Some(_) => Found::Final(EXPIRED_WORDS.to_string()),
+                        None => Found::NotFinal(EXPIRED_WORDS.to_string()),
+                    };
+                }
                 let tip = match self.tip().await {
                     Ok(tip) => tip,
                     Err(why) => {

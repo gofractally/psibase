@@ -998,6 +998,8 @@ pub struct RelayPlayed {
     pub capacity: u32,
     /// When it goes stale (seconds since 1970).
     pub stale_at: u64,
+    /// From when it takes no finality any more (seconds since 1970).
+    pub expires_at: u64,
     pub paused: bool,
     /// The headers it took last, the newest taken first: each block's
     /// number and its hash (64 hex digits).
@@ -1028,7 +1030,7 @@ pub fn relay_answer_of(ready: bool, played: &RelayPlayed) -> Vec<u8> {
             kept: played.kept as _,
             capacity: played.capacity as _,
             stale_at: played.stale_at as _,
-            expires_at: (1_700_000_000 + (slot + 57344) * 12) as _,
+            expires_at: played.expires_at as _,
             paused: played.paused,
             reason: if played.paused {
                 "stopped for a test".to_string()
@@ -1062,6 +1064,7 @@ pub fn relay_answer(ready: bool, slot: u64, first: u64, last: u64, paused: bool)
             kept: headers.len() as u32,
             capacity: 32,
             stale_at: 1_700_000_000 + (slot + 257) * 12,
+            expires_at: 1_700_000_000 + (slot + 57344) * 12,
             paused,
             headers,
         },
