@@ -11,7 +11,7 @@
 # which is why the providers' daemons are given those seeds here). The
 # beacon chain is the relay's TEST one (one known key, 512 times) at this
 # run's clock. Every proof and signature is really checked on the chain.
-: "${BUILD:?}" "${CHAIN:?}" "${PSIBASE_HOST:?}" "${HTTP_PORT:?}" "${APP_DIR:?}" "${LOGS:?}" "${REPO:?}"
+: "${BUILD:?}" "${CHAIN:?}" "${PSIBASE_HOST:?}" "${PORT:?}" "${PSIBASE_CA:?}" "${APP_DIR:?}" "${LOGS:?}" "${REPO:?}"
 PSIBASE=$BUILD/rust/release/psibase
 RELAY_DIR=$REPO/apps/eth-relay
 SIGNING_DIR=$REPO/apps/signing
@@ -21,7 +21,8 @@ DAEMON=$SIGNING_DIR/offchain/daemon/target/release/signing-daemon
 RELAYER=$RELAY_DIR/offchain/relayer/target/release/eth-relayer
 BEACON=$RELAY_DIR/target/release/examples/dev_beacon
 export ETH_RELAYER_SCHEMAS="ethrelay=$RELAY_DIR/eth-relay.app/server/service.schema.json,eth=$APP_DIR/ethereum.app/server/service.schema.json"
-NODE_URL="http://$PSIBASE_HOST:$HTTP_PORT/"
+# (The relayer speaks https only, and trusts the authority PSIBASE_CA names.)
+NODE_URL="https://$PSIBASE_HOST:$PORT/"
 P() { "$PSIBASE" "$@" -a "http://$PSIBASE_HOST/" --proxy "unix:$CHAIN/socket"; }
 push() { echo "$1" | P push --trace error -; }
 fuel() { bash "$REPO/tools/apps-demo/fuel.sh" "$BUILD" "$CHAIN" "$1"; }

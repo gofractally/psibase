@@ -20,8 +20,11 @@
 //
 // This file imports nothing: a plain page and a React page both carry it from its source.
 
-/** The words that make a password manager take a field for a sign-in's. */
-export const WORDS_A_MANAGER_READS = /user|name|account|login|log-in|sign-?in|e-?mail|password|passkey/i;
+/**
+ * The words that make a password manager take a field for a sign-in's. "Log in" and "sign in" however they are
+ * written: joined, with a hyphen, or as two words with a space between them.
+ */
+export const WORDS_A_MANAGER_READS = /user|name|account|log[\s-]?in|sign[\s-]?in|e-?mail|password|passkey/i;
 
 /** What such a field says, as attributes of the element (a plain page sets them; `quietProps` gives React's names). */
 export const QUIET_ATTRIBUTES = {
