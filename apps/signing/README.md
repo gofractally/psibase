@@ -20,7 +20,7 @@ apps/signing/
 
 ```sh
 ./build.sh                       # the two services, then signing.app/
-./build.sh test                  # core's test, the daemon's 5, and 5 tests on a simulated chain
+./build.sh test                  # core's test, the daemon's 9, and 6 tests on a simulated chain
 ../../tools/check-app signing    # the four checks, on a fresh chain
 ```
 
@@ -94,6 +94,46 @@ application's hardened branch. No private key is published on chain.
 | `getKey(key) -> Key`, `getRequest(request) -> HashRequest` | anyone | the row; fails if there is none |
 | `findRequest(request) -> Option<HashRequest>` | anyone | the row, or none. For another app's query service, which cannot open this service's tables |
 
+### An owner that is told
+
+The service calls nobody: `publishSig` stores a signature and that is all.
+It is a provider's DAEMON that can tell a key's owner. Its configuration's
+`tell` lists the owners this provider tells (none unless set). For a request
+under a key of such an owner the daemon sends ONE transaction of two
+actions, both from the provider's account: `signhash.publishSig(request,
+signature)`, then `<owner>.sigPublished(request)`. So an owner need not be
+asked again and again whether its signatures are there. What a provider and
+an owner must know:
+
+- **A telling never holds a signature back.** Where the chain refuses the
+  two together (the owner's action aborts, or the owner has no such
+  action), the daemon sends the publication alone, in the same look. Only
+  a refusal of that one counts against the request.
+- **The provider pays for what the owner does there.** That is why it tells
+  only the owners its operator listed: anybody can be a key's owner
+  (`newKey` takes any sender), and an owner nobody listed has nothing of
+  its own run at a provider's cost.
+- **The owner takes nothing on the sender's word.** `sigPublished` comes
+  from a provider's account, not from this service, and anybody can send
+  the same action: the owner reads the request here (`findRequest`) and
+  acts on what it finds.
+- **An owner that is not told loses time and nothing else.** The signature
+  is published; what the owner does with it waits for whoever calls the
+  owner next.
+
+Why the service itself does not call the owner: an action called from
+`publishSig` could abort it, and psibase has no call that cannot abort its
+caller. An owner whose action aborts would keep every signature under its
+keys unpublished and its requests would wait for ever. A daemon is shown
+the 256 oldest waiting requests of its provider a look, so 256 requests
+that can never be published would hide every other owner's from it for good.
+
+The daemon does not stop at a publication that was not taken: it goes on to
+its other requests, offers that one again after 1, 2, 4 … up to 64 of its
+looks, forgets it once the request waits no longer, and ends a single pass
+(`once`) with the first failure as its error. It cannot tell a refusal by
+the chain from a transaction that did not reach it, and treats both so.
+
 ## Security boundary
 
 The application contract is the spending/attestation authority. The daemon does
@@ -148,7 +188,10 @@ command (and, with `cli_proxy`, the node's own socket for it), the provider's ac
 of its psibase account key (`auth_key_path`), the deployment identity and
 the journal's path. Publication is signed with the provider's own account
 key. The configuration holds no Bitcoin or Ethereum setting: the daemon
-signs digests and knows nothing of what they are for.
+signs digests and knows nothing of what they are for. `poll_seconds` (3
+unless set) is how often `watch` looks. `tell` (nobody unless set) lists
+the key owners this provider tells of each signature it publishes for them
+("An owner that is told", above): for the Bitcoin bridge, `"tell": ["btc"]`.
 
 ## A daemon that signs in (not built)
 

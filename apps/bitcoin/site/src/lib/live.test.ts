@@ -12,9 +12,10 @@ import { describe, expect, it } from "vitest";
 import { bridgeQuery } from "../generated/bridge.pql";
 import { creditedQuery } from "../generated/credited.pql";
 import { payoutQuery } from "../generated/payout.pql";
-import { depositFeeText, depositsInProgress, signedPayouts, withdrawalProgressText } from "./bridge";
+import { depositFeeText, depositsInProgress, queuedWithdrawals, signedPayouts, withdrawalProgressText } from "./bridge";
 import type { LiveItem, LivePlugin } from "./bridge-plugin";
 import { watchLive } from "./live";
+import { batchStateText } from "./proofs";
 
 const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "../fixtures", `${name}.bin`)));
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
@@ -100,6 +101,7 @@ describe("the page's prepared queries and the plugin's own bytes", () => {
                 batch: 3,
                 signed: 1,
                 txid: "cd".repeat(32),
+                due: 0n,
                 canCancel: false,
             },
         ]);
@@ -138,6 +140,30 @@ describe("the page's prepared queries and the plugin's own bytes", () => {
         credited.stop();
     });
 
+    // THE FAULTS THIS CATCHES: the plugin's word on who starts a batch, and when, read as another field's (the line
+    // would promise a start nobody makes, or offer a press the bridge refuses); the plugin's refused start not shown.
+    it("reads what the plugin says of starting a withdrawal's batch, and the line says it", () => {
+        const { plugin, opened } = stub();
+        const bridge = watchLive(plugin, "bridge", bridgeQuery, {}, "alice", () => undefined, 0);
+        const at = (seconds: number) => `t${seconds}`;
+        const line = () => {
+            const mine = bridge.read().data!.mine!;
+            const [next] = queuedWithdrawals(mine.withdrawals);
+            return withdrawalProgressText(mine.withdrawals[0], undefined, batchStateText(undefined, mine.background, mine.startSaid, next.due, mine.startable, at));
+        };
+        // She allowed the app to start it, and its time has not come.
+        opened[0].onItem(item("bridge.waiting.answer", 40));
+        expect([bridge.read().data?.mine?.startable, bridge.read().data?.mine?.background, bridge.read().data?.mine?.startSaid]).toEqual([false, true, ""]);
+        expect(line()).toBe("waiting for the next batch, from t1766000300, started for you then");
+        // The time came, and her client refused the app's own start: the line says why, and the press is hers.
+        opened[0].onItem(item("bridge.startable.answer", 40));
+        expect([bridge.read().data?.mine?.startable, bridge.read().data?.mine?.background]).toEqual([true, true]);
+        expect(line()).toBe(
+            "waiting for the next batch, it was not started for you: host: no page asked for this transaction: it needs fuel: a refill is not bought in the background",
+        );
+        bridge.stop();
+    });
+
     // THE FAULTS THIS CATCHES: a bridge that is not set up read as "could not be read" (or the other way round); a
     // failed read shown as an empty page with no reason.
     it("tells a bridge that is not set up from one that could not be read", () => {
@@ -145,7 +171,7 @@ describe("the page's prepared queries and the plugin's own bytes", () => {
         const none = watchLive(plugin, "bridge", bridgeQuery, {}, null, () => undefined);
         opened[0].onItem(item("bridge.not-set-up.answer"));
         expect([none.read().data?.user, none.read().data?.bridge?.ready, none.read().error]).toEqual(["", false, undefined]);
-        expect(none.read().data?.mine).toEqual({ held: 0n, addresses: [], withdrawals: [] });
+        expect(none.read().data?.mine).toEqual({ held: 0n, startable: false, background: false, startSaid: "", addresses: [], withdrawals: [] });
         none.stop();
 
         const failed = watchLive(plugin, "bridge", bridgeQuery, {}, "alice", () => undefined);

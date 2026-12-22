@@ -28,6 +28,54 @@ struct Config {
     auth_key_path: PathBuf,
     deployment: String,
     journal: PathBuf,
+    /// Seconds between two looks at the chain under `watch`; 3 if not given.
+    #[serde(default)]
+    poll_seconds: Option<u64>,
+    /// THE KEY OWNERS THIS PROVIDER TELLS of each signature it publishes
+    /// under their keys: the owner's action `sigPublished(request)`, sent
+    /// by this provider after `publishSig` in the same transaction. None
+    /// if not given. An owner's action runs at this provider's cost, and
+    /// anybody can be a key's owner: so only the owners named here are
+    /// told, and no other owner has anything of its own run.
+    #[serde(default)]
+    tell: Vec<String>,
+}
+/// One action of a transaction this provider sends: the service, its
+/// method, and the arguments.
+type Action = (String, &'static str, Value);
+impl Config {
+    /// How long `watch` waits between two looks at the chain: at least a
+    /// second.
+    fn pause(&self) -> Duration {
+        Duration::from_secs(self.poll_seconds.unwrap_or(3).max(1))
+    }
+}
+/// Requests whose signature the chain refused, and for how many looks each
+/// is left alone before it is offered again: 1 after its first refusal,
+/// then 2, 4, and so on to 64. A refusal is one request's: the others are
+/// signed and published all the same.
+#[derive(Default)]
+struct Refused {
+    /// By request: how often it was refused, and for how many more looks
+    /// it is left alone.
+    requests: BTreeMap<u64, (u32, u32)>,
+}
+impl Refused {
+    /// Whether `id` is left alone this look.
+    fn waits(&mut self, id: u64) -> bool {
+        match self.requests.get_mut(&id) {
+            Some((_, left)) if *left > 0 => {
+                *left -= 1;
+                true
+            }
+            _ => false,
+        }
+    }
+    fn refused(&mut self, id: u64) {
+        let times = self.requests.get(&id).map_or(0, |(times, _)| *times) + 1;
+        self.requests
+            .insert(id, (times, 1u32 << (times - 1).min(6)));
+    }
 }
 #[derive(Serialize, Deserialize)]
 struct Secret {
@@ -88,9 +136,15 @@ fn generate(dir: &Path) -> Result<()> {
 fn encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
-fn submit(c: &Config, method: &str, data: Value) -> Result<()> {
+/// One transaction of `actions`, each sent by this provider.
+fn submit(c: &Config, actions: &[Action]) -> Result<()> {
     secure_read(&c.auth_key_path)?;
-    let actions = json!([{"sender":c.provider,"service":"signhash","method":method,"data":data}]);
+    let actions: Vec<Value> = actions
+        .iter()
+        .map(|(service, method, data)| {
+            json!({"sender":c.provider,"service":service,"method":method,"data":data})
+        })
+        .collect();
     let mut command = Command::new(&c.cli);
     command.args(["push", "-a", &c.chain_url]);
     if let Some(proxy) = &c.cli_proxy {
@@ -183,14 +237,15 @@ fn snapshot(c: &Config) -> Result<String> {
     }
     Ok(body)
 }
-fn once(c: &Config, secret: &Secret, journal: &mut Journal) -> Result<()> {
+fn once(c: &Config, secret: &Secret, journal: &mut Journal, refused: &mut Refused) -> Result<()> {
     let body = snapshot(c)?;
-    pass(c, &body, secret, journal, &mut |method, data| {
-        submit(c, method, data)
+    pass(c, &body, secret, journal, refused, &mut |actions| {
+        submit(c, actions)
     })
 }
 /// One look at what the chain asks of this provider (`body`: the signing
-/// service's snapshot), and what is published for it through `publish`.
+/// service's snapshot), and what is published for it through `publish`
+/// (one transaction of the actions it is given).
 ///
 /// WHAT KEEPS THIS PROVIDER FROM SIGNING ANOTHER'S ROWS IS THE KEY, not the
 /// name on a row: each key is derived here from this provider's own
@@ -210,8 +265,10 @@ fn pass(
     body: &str,
     secret: &Secret,
     journal: &mut Journal,
-    publish: &mut dyn FnMut(&str, Value) -> Result<()>,
+    refused: &mut Refused,
+    publish: &mut dyn FnMut(&[Action]) -> Result<()>,
 ) -> Result<()> {
+    const SIGNING: &str = "signhash";
     let s: Value = serde_json::from_str(body)?;
     if s["config"]["deployment"] != c.deployment {
         return Err("Signing deployment identity mismatch".into());
@@ -240,7 +297,11 @@ fn pass(
         let id = u32::try_from(number(k, "id")?)?;
         let public = signing_core::public_key(&secret.seed, id)?;
         if k["public_root"] == "" {
-            publish("publishKey", json!({"key":id,"public_root":public}))?;
+            publish(&[(
+                SIGNING.into(),
+                "publishKey",
+                json!({"key":id,"public_root":public}),
+            )])?;
             println!("Published public key {id}");
         } else if k["public_root"] != public {
             // THE GUARD for a key: it is this provider's only if it is the
@@ -248,11 +309,20 @@ fn pass(
             return Err("Published public key differs from local custody key".into());
         }
     }
-    for request in s["requests"].as_array().ok_or("Missing signing requests")? {
+    let mut first_refusal = None;
+    let requests = s["requests"].as_array().ok_or("Missing signing requests")?;
+    // (A refused request that waits no longer is forgotten.)
+    refused
+        .requests
+        .retain(|id, _| requests.iter().any(|request| request["id"] == *id));
+    for request in requests {
         if number(request, "requested_block")? > number(&s, "commit_num")? {
             continue;
         }
         let id = number(request, "id")?;
+        if refused.waits(id) {
+            continue;
+        }
         let key = u32::try_from(number(request, "key")?)?;
         let k = keys
             .iter()
@@ -284,10 +354,44 @@ fn pass(
         journal.requests.insert(id, request.clone());
         store(&c.journal, journal)?;
         let signature = signing_core::sign(&secret.seed, key, &path, hash)?;
-        publish("publishSig", json!({"request":id,"signature":signature}))?;
+        let publication: Action = (
+            SIGNING.into(),
+            "publishSig",
+            json!({"request":id,"signature":signature}),
+        );
+        // THE KEY'S OWNER IS TOLD, where this provider names it (`tell`):
+        // its `sigPublished(request)` follows the publication in the same
+        // transaction, so the owner finds the signature published.
+        let telling: Option<Action> = k["owner"]
+            .as_str()
+            .filter(|owner| c.tell.iter().any(|told| told == owner))
+            .map(|owner| (owner.to_string(), "sigPublished", json!({"request":id})));
+        let mut sent = match &telling {
+            Some(telling) => publish(&[publication.clone(), telling.clone()]),
+            None => publish(std::slice::from_ref(&publication)),
+        };
+        // A TELLING NEVER HOLDS A SIGNATURE BACK: a transaction the chain
+        // refuses with the owner told is sent again as the publication
+        // alone. (Which of the two it refused is not asked: where it was
+        // the publication, this one is refused too.)
+        if let (Err(e), Some((owner, ..))) = (&sent, &telling) {
+            eprintln!("Request {id} was not taken with {owner} told ({e}): published alone");
+            sent = publish(std::slice::from_ref(&publication));
+        }
+        // A refusal is this request's alone: the others are still signed.
+        if let Err(e) = sent {
+            eprintln!("Signature for request {id} was not taken: {e}");
+            refused.refused(id);
+            first_refusal.get_or_insert(format!("request {id}: {e}"));
+            continue;
+        }
+        refused.requests.remove(&id);
         println!("Published signature for request {id}, key {key}");
     }
-    Ok(())
+    match first_refusal {
+        Some(e) => Err(e.into()),
+        None => Ok(()),
+    }
 }
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
@@ -329,15 +433,16 @@ fn run() -> Result<()> {
     } else {
         Journal::default()
     };
+    let mut refused = Refused::default();
     loop {
         if args[1] == "once" {
-            once(&c, &secret, &mut journal)?;
+            once(&c, &secret, &mut journal, &mut refused)?;
             return Ok(());
         }
-        if let Err(e) = once(&c, &secret, &mut journal) {
+        if let Err(e) = once(&c, &secret, &mut journal, &mut refused) {
             eprintln!("Signing cycle withheld: {e}");
         }
-        std::thread::sleep(Duration::from_secs(3));
+        std::thread::sleep(c.pause());
     }
 }
 fn main() {
@@ -359,7 +464,7 @@ mod tests {
 
     /// A provider `sigone` with the secret MINE and an empty journal in a
     /// directory of this test's own.
-    fn provider() -> (Config, Secret, Journal) {
+    fn provider() -> (Config, Secret, Journal, Refused) {
         static N: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
             "signing-daemon-test-{}-{}",
@@ -379,12 +484,14 @@ mod tests {
             auth_key_path: dir.join("account.key"),
             deployment: "d".into(),
             journal: dir.join("journal.json"),
+            poll_seconds: None,
+            tell: vec![],
         };
         let secret = Secret {
             deployment: "d".into(),
             seed: MINE.into(),
         };
-        (c, secret, Journal::default())
+        (c, secret, Journal::default(), Refused::default())
     }
     /// The service's snapshot for `sigone`: key 1, whose published key is
     /// derived from `key_seed`, and one final request for a signature of
@@ -407,15 +514,66 @@ mod tests {
         })
         .to_string()
     }
-    /// One pass over `body`: how it ended, and what it published.
+    /// One pass over `body`: how it ended, and what it published: each a
+    /// transaction of one action, at the signing app.
     fn passed(body: &str) -> (Result<()>, Vec<(String, Value)>, Journal, Config) {
-        let (c, secret, mut journal) = provider();
+        let (c, secret, mut journal, mut refused) = provider();
         let mut published = vec![];
-        let ended = pass(&c, body, &secret, &mut journal, &mut |method, data| {
-            published.push((method.to_string(), data));
-            Ok(())
-        });
+        let ended = pass(
+            &c,
+            body,
+            &secret,
+            &mut journal,
+            &mut refused,
+            &mut |actions| {
+                let [(service, method, data)] = actions else {
+                    panic!("a transaction of {} actions", actions.len());
+                };
+                assert_eq!(service, "signhash");
+                published.push((method.to_string(), data.clone()));
+                Ok(())
+            },
+        );
         (ended, published, journal, c)
+    }
+    /// One pass over `body` by a provider that tells the owners `tell`, at
+    /// a chain that takes a transaction or not as `takes` says: how it
+    /// ended, the transactions it sent (each action's service and method),
+    /// and what it keeps of refusals.
+    fn told(
+        tell: &[&str],
+        body: &str,
+        takes: &dyn Fn(&[Action]) -> bool,
+    ) -> (Result<()>, Vec<Vec<Action>>, Refused) {
+        let (mut c, secret, mut journal, mut refused) = provider();
+        c.tell = tell.iter().map(|owner| owner.to_string()).collect();
+        let mut sent = vec![];
+        let ended = pass(
+            &c,
+            body,
+            &secret,
+            &mut journal,
+            &mut refused,
+            &mut |actions| {
+                sent.push(actions.to_vec());
+                match takes(actions) {
+                    true => Ok(()),
+                    false => Err("refused".into()),
+                }
+            },
+        );
+        (ended, sent, refused)
+    }
+    /// Each transaction's actions, as service and method.
+    fn names(sent: &[Vec<Action>]) -> Vec<Vec<(&str, &str)>> {
+        sent.iter()
+            .map(|actions| {
+                actions
+                    .iter()
+                    .map(|(service, method, _)| (service.as_str(), *method))
+                    .collect()
+            })
+            .collect()
     }
 
     /// The control for the two refusals below: the same snapshot with this
@@ -501,5 +659,180 @@ mod tests {
             "Snapshot key row is not of the provider asked for"
         );
         assert!(published.is_empty());
+    }
+
+    /// The service's snapshot for `sigone` with two final requests under
+    /// its own key: 9 and 10.
+    fn two_requests() -> String {
+        let mut s: Value = serde_json::from_str(&snapshot_of(MINE, MINE)).unwrap();
+        let mut second = s["requests"][0].clone();
+        second["id"] = json!(10);
+        s["requests"].as_array_mut().unwrap().push(second);
+        s.to_string()
+    }
+    /// A SIGNATURE THE CHAIN REFUSES IS ONE REQUEST'S ALONE, AND IS OFFERED
+    /// AGAIN LESS AND LESS OFTEN. The look goes on to the other requests,
+    /// and ends with the first refusal as its error (what `once` answers).
+    /// The refused request is left alone for 1 look, then for 2, 4, and so
+    /// on to 64, and for 64 from then on. Once it is taken it is
+    /// forgotten: a later refusal waits 1 look again. So is one that waits
+    /// no longer (somebody else published it).
+    ///
+    /// The faults this catches: one refusal stopping every signature
+    /// after it in the same look, for ever; a refused signature sent again
+    /// at every look (a transaction every three seconds, each refused); a
+    /// wait that does not grow, or grows past 64 looks; a look that ends
+    /// as if nothing had been refused; a refusal kept of a request that
+    /// is gone.
+    #[test]
+    fn a_refused_signature_stops_no_other_and_is_offered_again_less_and_less_often() {
+        let (c, secret, mut journal, mut refused) = provider();
+        let body = two_requests();
+        // One look: which requests' signatures it offered the chain, and
+        // how it ended. The chain refuses request 9's while `refusing`.
+        let look = |refusing: bool, journal: &mut Journal, refused: &mut Refused| {
+            let mut offered = vec![];
+            let ended = pass(&c, &body, &secret, journal, refused, &mut |actions| {
+                let [(_, "publishSig", data)] = actions else {
+                    panic!("not one publication: {actions:?}");
+                };
+                let id = data["request"].as_u64().unwrap();
+                offered.push(id);
+                match refusing && id == 9 {
+                    true => Err("the chain said no".into()),
+                    false => Ok(()),
+                }
+            });
+            (offered, ended.map_err(|e| e.to_string()))
+        };
+        // THE FIRST LOOK: 9 is refused, 10 is offered all the same, and the
+        // look ends with the refusal.
+        let (offered, ended) = look(true, &mut journal, &mut refused);
+        assert_eq!(offered, [9, 10]);
+        assert_eq!(ended.unwrap_err(), "request 9: the chain said no");
+        // LEFT ALONE FOR 1, 2, 4 ... 64 LOOKS, and 64 from then on. (The
+        // other request, which this test's chain never takes off the
+        // snapshot, is offered at every look.)
+        let mut left_alone = vec![];
+        for _ in 0..8 {
+            let mut looks = 0;
+            loop {
+                let (offered, ended) = look(true, &mut journal, &mut refused);
+                if offered == [9, 10] {
+                    assert_eq!(ended.unwrap_err(), "request 9: the chain said no");
+                    break;
+                }
+                assert_eq!(offered, [10]);
+                ended.unwrap();
+                looks += 1;
+            }
+            left_alone.push(looks);
+        }
+        assert_eq!(left_alone, [1, 2, 4, 8, 16, 32, 64, 64]);
+        // TAKEN AT LAST, it is forgotten.
+        for _ in 0..64 {
+            assert_eq!(look(false, &mut journal, &mut refused).0, [10]);
+        }
+        let (offered, ended) = look(false, &mut journal, &mut refused);
+        assert_eq!(offered, [9, 10]);
+        ended.unwrap();
+        assert!(refused.requests.is_empty());
+        // A later refusal waits one look again.
+        assert_eq!(look(true, &mut journal, &mut refused).0, [9, 10]);
+        assert_eq!(look(true, &mut journal, &mut refused).0, [10]);
+        assert_eq!(look(true, &mut journal, &mut refused).0, [9, 10]);
+        // A REFUSED REQUEST THAT WAITS NO LONGER IS FORGOTTEN: the chain
+        // asks for 10 alone now.
+        assert!(refused.requests.contains_key(&9));
+        let mut alone: Value = serde_json::from_str(&body).unwrap();
+        alone["requests"].as_array_mut().unwrap().remove(0);
+        let ended = pass(
+            &c,
+            &alone.to_string(),
+            &secret,
+            &mut journal,
+            &mut refused,
+            &mut |_| Ok(()),
+        );
+        ended.unwrap();
+        assert!(refused.requests.is_empty());
+    }
+    /// THE KEY'S OWNER IS TOLD ONLY WHERE THIS PROVIDER NAMES IT, and then
+    /// in the transaction that publishes the signature, after the
+    /// publication: its `sigPublished` with the request's number. (The
+    /// snapshot's key is `btc`'s.)
+    ///
+    /// The faults this catches: an owner told that the provider did not
+    /// name (anybody can be a key's owner, and its action runs at the
+    /// provider's cost); a named owner not told (its payments would wait
+    /// for somebody to collect the signatures by hand); the owner told in
+    /// a transaction of its own, or before the publication (it would not
+    /// find the signature published); another request's number.
+    #[test]
+    fn an_owner_this_provider_names_is_told_in_the_transaction_that_publishes() {
+        let body = snapshot_of(MINE, MINE);
+        for tell in [&[][..], &["other"], &["bt"], &["btcx"]] {
+            let (ended, sent, _) = told(tell, &body, &|_| true);
+            ended.unwrap();
+            assert_eq!(names(&sent), [[("signhash", "publishSig")]], "{tell:?}");
+        }
+        let (ended, sent, _) = told(&["other", "btc"], &body, &|_| true);
+        ended.unwrap();
+        assert_eq!(
+            names(&sent),
+            [[("signhash", "publishSig"), ("btc", "sigPublished")]]
+        );
+        assert_eq!(sent[0][0].2["request"], 9);
+        assert_eq!(sent[0][1].2, json!({"request": 9}));
+        // (A key is published to the signing app and nobody is told.)
+        let mut unpublished: Value = serde_json::from_str(&body).unwrap();
+        unpublished["keys"][0]["public_root"] = json!("");
+        unpublished["requests"] = json!([]);
+        let (ended, sent, _) = told(&["btc"], &unpublished.to_string(), &|_| true);
+        ended.unwrap();
+        assert_eq!(names(&sent), [[("signhash", "publishKey")]]);
+    }
+    /// A TELLING NEVER HOLDS A SIGNATURE BACK. A transaction the chain
+    /// refuses with the owner told is sent again at once as the
+    /// publication alone, the same signature; taken so, nothing is kept
+    /// against the request. Where the chain refuses that too it is ONE
+    /// refusal of the request's: it is left alone for one look, as any
+    /// refused signature.
+    ///
+    /// The faults this catches: an owner whose action aborts (or costs
+    /// more than a transaction may) keeping its signatures from being
+    /// published at all; the publication sent a second time where the
+    /// first was taken; a refusal counted twice.
+    #[test]
+    fn a_transaction_refused_with_the_owner_told_is_sent_again_as_the_publication_alone() {
+        let body = snapshot_of(MINE, MINE);
+        let both = [("signhash", "publishSig"), ("btc", "sigPublished")];
+        let alone = [("signhash", "publishSig")];
+        // The chain takes no transaction that tells.
+        let (ended, sent, refused) = told(&["btc"], &body, &|actions| actions.len() == 1);
+        ended.unwrap();
+        assert_eq!(names(&sent), [both.to_vec(), alone.to_vec()]);
+        assert_eq!(sent[0][0], sent[1][0]);
+        assert!(refused.requests.is_empty());
+        // The chain takes neither.
+        let (ended, sent, refused) = told(&["btc"], &body, &|_| false);
+        assert_eq!(ended.unwrap_err().to_string(), "request 9: refused");
+        assert_eq!(names(&sent), [both.to_vec(), alone.to_vec()]);
+        assert_eq!(refused.requests.get(&9), Some(&(1, 1)));
+        // (Taken with the owner told: sent once.)
+        let (ended, sent, _) = told(&["btc"], &body, &|_| true);
+        ended.unwrap();
+        assert_eq!(names(&sent), [both.to_vec()]);
+    }
+    /// `watch` looks every three seconds unless the provider says
+    /// otherwise, and never without a pause.
+    #[test]
+    fn watch_pauses_three_seconds_unless_told_and_never_less_than_one() {
+        let (mut c, ..) = provider();
+        assert_eq!(c.pause(), Duration::from_secs(3));
+        c.poll_seconds = Some(10);
+        assert_eq!(c.pause(), Duration::from_secs(10));
+        c.poll_seconds = Some(0);
+        assert_eq!(c.pause(), Duration::from_secs(1));
     }
 }

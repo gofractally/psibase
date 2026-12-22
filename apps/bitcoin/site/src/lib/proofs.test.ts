@@ -5,6 +5,9 @@ import { loadOwnProofs, saveOwnProofs } from "./prefs";
 import {
     type ProofState,
     type Sends,
+    batchKey,
+    backgroundText,
+    batchStateText,
     depositStep,
     lastShared,
     missingHeaders,
@@ -153,6 +156,39 @@ describe("a person's own payment out, once two have signed it", () => {
         expect(payoutStateText(undefined, false)).toBe("waiting for you to send it to Bitcoin");
         expect(payoutStateText({ kind: "waiting", why: "Sent to Bitcoin, waiting for a block." }, true)).toBe("Sent to Bitcoin, waiting for a block");
         expect(payoutStateText({ kind: "failed", why: "bad-txns-inputs-missingorspent" }, true)).toBe("it failed: bad-txns-inputs-missingorspent");
+    });
+});
+
+describe("a withdrawal that waits for its batch", () => {
+    const at = (seconds: number) => `t${seconds}`;
+
+    // THE FAULTS THIS CATCHES: nothing said of when; "started for you" promised where the person did not allow it
+    // (their withdrawal then waits with nobody starting it); a batch that waits for the person's press not saying
+    // so, or not saying that it is on their fuel; the app's own refused start kept from them; a refusal of their
+    // press shown as if it were still on its way.
+    it("says from when the batch can be started and by whom, and then how far starting it is", () => {
+        expect(batchStateText(undefined, false, "", 900, false, at)).toBe("from t900");
+        expect(batchStateText(undefined, true, "", 900, false, at)).toBe("from t900, started for you then");
+        // (The plugin offers the press: it waits for the person, whoever would have started it, and says what it costs.)
+        expect(batchStateText(undefined, false, "", 900, true, at)).toBe("waiting for you to start it (uses your fuel)");
+        expect(batchStateText(undefined, true, "", 900, true, at)).toBe("waiting for you to start it (uses your fuel)");
+        expect(batchStateText(undefined, true, "it needs fuel", 900, true, at)).toBe("it was not started for you: it needs fuel");
+        expect(batchStateText({ kind: "working", what: "starting the batch…" }, true, "it needs fuel", 900, true, at)).toBe("starting the batch…");
+        expect(batchStateText({ kind: "failed", why: "Withdrawal batch is not due" }, false, "", 900, true, at)).toBe(
+            "it could not be started: Withdrawal batch is not due",
+        );
+        expect(batchKey(7n)).toBe("batch:7");
+    });
+
+    // THE FAULTS THIS CATCHES: "On" said where the person said no (they wait for a start that never comes); a person
+    // who said no left with a button that asks nothing and no word on where the setting is; a question that could
+    // not be put shown as their "no".
+    it("says whether the app starts payments out itself, and what became of asking", () => {
+        expect(backgroundText(false, undefined)).toBe("Off: each waits for your press.");
+        expect(backgroundText(true, undefined)).toMatch(/^On: started when each is due, while this app is open \(uses your fuel\)/);
+        expect(backgroundText(true, { on: true })).toMatch(/^On: /);
+        expect(backgroundText(false, { on: false })).toMatch(/^Off: .*switch on Background transactions for this app in Home's settings\.$/);
+        expect(backgroundText(false, { failed: "the app is not open in Home" })).toBe("Off: you could not be asked: the app is not open in Home");
     });
 });
 

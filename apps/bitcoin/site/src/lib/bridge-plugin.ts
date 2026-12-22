@@ -5,7 +5,7 @@
 //
 // The page is a VIEW of the plugin. Everything it SHOWS of the bridge is
 // the answer of a live query (lib/live.ts, src/queries); what it DOES is
-// one of the five intents below. The wallet's keys are asked for by the
+// one of the intents below. The wallet's keys are asked for by the
 // `wallet_` methods (keys-plugin.ts reads the answers).
 import { type ClientPluginState, clientPlugin } from "@psibase/common-lib";
 
@@ -23,6 +23,10 @@ type Methods = {
     prove_deposit: { args: { headers: string[]; raw: string; block: string; siblings: string[]; position: number; vout: number }; result: string };
     bring_headers: { args: { headers: string[] }; result: string };
     prove_payout: { args: { headers: string[]; raw: string; block: string; siblings: string[]; position: number }; result: string };
+    // Has the bridge fix the next batch's payment and ask its signers: anybody's to send once a withdrawal's batch is due.
+    make_batch: { args: Record<string, never>; result: string };
+    // Has the person's client ask them, once, whether this app may start batches in the background; whether that is on.
+    ask_background: { args: Record<string, never>; result: boolean };
     // The wallet's keys (bytes are hex text here).
     wallet_status: { args: Record<string, never>; result: number };
     wallet_xpub: { args: { key: VaultKey }; result: string };

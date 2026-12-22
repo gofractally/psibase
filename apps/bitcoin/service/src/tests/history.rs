@@ -22,6 +22,11 @@ use crate::{
 };
 use serde_json::{json, Value};
 
+/// The bridge asks its signers and is told of each signature: with the
+/// helpers here.
+#[path = "signers.rs"]
+mod signers;
+
 /// The next block of the chain is at `seconds` (since 1970): the action
 /// pushed next runs then.
 fn at(chain: &Chain, seconds: u64) {
@@ -150,9 +155,13 @@ fn batch(chain: &Chain, world: &World) -> Result<u32, Error> {
     assert_ne!(id, 0, "a batch was made");
     Ok(id)
 }
-/// `signers` are asked for their signatures of `batch`'s first revision,
-/// sign as their daemons do, and the bridge gathers them. With two the
-/// transaction is whole: answers it.
+/// `signers` sign `batch`'s first revision as their daemons do, telling the
+/// bridge of each signature in the transaction that publishes it. The
+/// bridge asked its three signers itself when it made the batch (16
+/// signatures in that transaction; `requestSigs` asks for the rest of a
+/// signer's, and asks for nothing twice), and it takes a signer's
+/// signatures when it is told of the last of them: nobody sends `gather`.
+/// With two the transaction is whole: answers it.
 fn signed(chain: &Chain, world: &World, batch: u32, signers: &[u8]) -> Result<Transaction, Error> {
     for signer in signers {
         Wrapper::push_from(chain, world.publisher)
@@ -168,19 +177,8 @@ fn signed(chain: &Chain, world: &World, batch: u32, signers: &[u8]) -> Result<Tr
             .range((batch, 0, *signer, 0)..=(batch, 0, *signer, u32::MAX))
             .collect();
         for link in links {
-            let asked = signing::Wrapper::push_from(chain, world.publisher)
-                .getRequest(link.request)
-                .get()?;
-            let signature =
-                signing_core::sign(&seed(*signer as usize), asked.key, &asked.path, &asked.hash)
-                    .unwrap();
-            signing::Wrapper::push_from(chain, world.providers[*signer as usize])
-                .publishSig(link.request, signature)
-                .get()?;
+            publish_told(chain, world, *signer, link.request)?;
         }
-        Wrapper::push_from(chain, world.publisher)
-            .gather(batch, 0, *signer)
-            .get()?;
     }
     let revision = chain
         .open::<_, RevisionTable>()
@@ -887,21 +885,22 @@ fn a_newly_settled_batch_removes_two_expired_batches_and_never_an_outstanding_on
         asked.push(withdraw(&chain, &world, alice, 50_000)?);
         made.push(batch(&chain, &world)?);
     }
-    // Three are signed, paid on Bitcoin and settled now: six rows each (two
-    // signing links, two signatures, one revision, its own).
+    // Three are signed, paid on Bitcoin and settled now: seven rows each
+    // (three signing links, for the bridge asked its three signers when it
+    // made the batch; two signatures, one revision, its own).
     let mut proofs = vec![];
     for n in 0..3 {
         let payment = signed(&chain, &world, made[n], &[0, 1])?;
         let proof = confirmed(&chain, &mut world, &payment)?;
         proof.complete(&chain, &world)?;
-        assert_eq!(batch_rows(&chain, made[n]), (2, 2, 1, 1));
+        assert_eq!(batch_rows(&chain, made[n]), (3, 2, 1, 1));
         proofs.push(proof);
     }
     // The fourth is signed and paid on Bitcoin, and not proven here yet;
     // the fifth was only made. Both are OUTSTANDING.
     let payment = signed(&chain, &world, made[3], &[0, 1])?;
     let fourth = confirmed(&chain, &mut world, &payment)?;
-    assert_eq!(batch_rows(&chain, made[4]), (0, 0, 1, 1));
+    assert_eq!(batch_rows(&chain, made[4]), (3, 0, 1, 1));
     let transactions = bridge_transactions(&chain);
     assert_eq!(transactions.len(), 5);
     audit_holds(&chain);
@@ -912,10 +911,11 @@ fn a_newly_settled_batch_removes_two_expired_batches_and_never_an_outstanding_on
     bitcoin_goes_on(&chain, &mut world, later - 600)?;
     at(&chain, later);
     fourth.complete(&chain, &world)?;
-    // THE OUTSTANDING ONE, older than 548 days, IS THERE, with its revision,
+    // THE OUTSTANDING ONE, older than 548 days, IS THERE, with its revision
+    // and what its signers were asked,
     assert_eq!(
         batch_rows(&chain, made[4]),
-        (0, 0, 1, 1),
+        (3, 0, 1, 1),
         "an outstanding batch was cleaned up"
     );
     assert_eq!(batch_row(&chain, made[4]).unwrap().status, 0);
@@ -923,9 +923,9 @@ fn a_newly_settled_batch_removes_two_expired_batches_and_never_an_outstanding_on
     // (though the step's 32 rows were not used up: two batches is the bound).
     assert_eq!(batch_rows(&chain, made[0]), (0, 0, 0, 0));
     assert_eq!(batch_rows(&chain, made[1]), (0, 0, 0, 0));
-    assert_eq!(batch_rows(&chain, made[2]), (2, 2, 1, 1));
+    assert_eq!(batch_rows(&chain, made[2]), (3, 2, 1, 1));
     // The newly settled one is there, with its time.
-    assert_eq!(batch_rows(&chain, made[3]), (2, 2, 1, 1));
+    assert_eq!(batch_rows(&chain, made[3]), (3, 2, 1, 1));
     assert_eq!(batch_row(&chain, made[3]).unwrap().settled, later);
     assert_eq!(batch_ids(&chain), made[2..]);
     // Its one paid request removed the two finished longest ago; the third
@@ -992,7 +992,7 @@ fn a_newly_settled_batch_removes_at_most_32_rows_a_batchs_own_row_last(
     let third = confirmed(&chain, &mut world, &payment)?;
     audit_holds(&chain);
     let rows = all_batch_rows(&chain);
-    assert_eq!(rows, 17 + 17 + 6);
+    assert_eq!(rows, 17 + 17 + 7);
 
     // 548 DAYS AND MORE LATER it is proven: 32 rows go and no more. The
     // first batch whole (17), and of the second its signing links and its
@@ -1005,7 +1005,7 @@ fn a_newly_settled_batch_removes_at_most_32_rows_a_batchs_own_row_last(
     assert_eq!(rows - all_batch_rows(&chain), 32);
     assert_eq!(batch_rows(&chain, made[0]), (0, 0, 0, 0));
     assert_eq!(batch_rows(&chain, made[1]), (0, 0, 1, 1));
-    assert_eq!(batch_rows(&chain, made[2]), (2, 2, 1, 1));
+    assert_eq!(batch_rows(&chain, made[2]), (3, 2, 1, 1));
     assert_eq!(request_ids(&chain), asked[2..], "its two requests went");
     audit_holds(&chain);
     // The reads answer of a batch whose rows are partly gone: it is being
@@ -1085,16 +1085,13 @@ fn clean_removes_up_to_64_expired_rows_of_any_kind_for_anyone_and_says_how_many(
     let payment = signed(&chain, &world, settled, &[0, 1])?;
     let proof = confirmed(&chain, &mut world, &payment)?;
     proof.complete(&chain, &world)?;
-    assert_eq!(batch_rows(&chain, settled), (2, 2, 1, 1));
-    // NOT HISTORY: a request in an outstanding batch (one signer asked: a
-    // signing link), and a queued request.
+    assert_eq!(batch_rows(&chain, settled), (3, 2, 1, 1));
+    // NOT HISTORY: a request in an outstanding batch (its three signers
+    // asked: three signing links), and a queued request.
     let in_batch = withdraw(&chain, &world, alice, 60_000)?;
     let outstanding = batch(&chain, &world)?;
-    Wrapper::push_from(&chain, world.publisher)
-        .requestSigs(outstanding, 0, 0, 16)
-        .get()?;
     let queued = withdraw(&chain, &world, alice, 70_000)?;
-    assert_eq!(batch_rows(&chain, outstanding), (1, 0, 1, 1));
+    assert_eq!(batch_rows(&chain, outstanding), (3, 0, 1, 1));
     assert_eq!(requests(&chain).len(), 6);
     let guard = outputs(&chain);
     assert_eq!(guard.len(), 71, "70 deposits and the batch's change");
@@ -1116,7 +1113,7 @@ fn clean_removes_up_to_64_expired_rows_of_any_kind_for_anyone_and_says_how_many(
     assert_eq!((deposits(&chain).len(), requests(&chain).len()), (70, 6));
 
     // 548 DAYS AFTER THE LAST OF THEM, every history row is expired: 70
-    // receipts, 4 finished requests, 6 rows of the settled batch. (Bitcoin
+    // receipts, 4 finished requests, 7 rows of the settled batch. (Bitcoin
     // has not gone on and the relay is stale: `clean` asks neither.)
     at(&chain, NOW as u64 + HISTORY_SECONDS + 10_000);
     // (What the bridge has said so far is taken: see the end of the clean-up.)
@@ -1140,18 +1137,18 @@ fn clean_removes_up_to_64_expired_rows_of_any_kind_for_anyone_and_says_how_many(
         "64 more receipts went, and no more"
     );
     assert_eq!(requests(&chain).len(), 6);
-    assert_eq!(batch_rows(&chain, settled), (2, 2, 1, 1));
+    assert_eq!(batch_rows(&chain, settled), (3, 2, 1, 1));
     audit_holds(&chain);
-    // THE REST, OF EVERY KIND: 5 receipts, 4 finished requests, 6 rows of
+    // THE REST, OF EVERY KIND: 5 receipts, 4 finished requests, 7 rows of
     // the settled batch.
-    assert_eq!(clean(&chain, nobody, 64), 15);
+    assert_eq!(clean(&chain, nobody, 64), 16);
     assert!(deposits(&chain).is_empty());
     assert_eq!(batch_rows(&chain, settled), (0, 0, 0, 0));
     assert!(request(&chain, paid_request).is_none());
     assert_eq!(clean(&chain, nobody, 64), 0, "and then nothing");
     audit_holds(&chain);
     // REMOVING A ROW SAYS NOTHING: the bridge emitted no event of any kind
-    // in the blocks of those calls, which removed 80 rows.
+    // in the blocks of those calls, which removed 81 rows.
     chain.finish_block();
     chain.start_block();
     let said = chain
@@ -1166,7 +1163,7 @@ fn clean_removes_up_to_64_expired_rows_of_any_kind_for_anyone_and_says_how_many(
     // locked and what is held.
     assert_eq!(request_ids(&chain), [in_batch, queued]);
     assert_eq!(batch_ids(&chain), [outstanding]);
-    assert_eq!(batch_rows(&chain, outstanding), (1, 0, 1, 1));
+    assert_eq!(batch_rows(&chain, outstanding), (3, 0, 1, 1));
     assert_eq!(outputs(&chain), guard);
     assert_eq!(bridge_transactions(&chain), transactions);
     assert_eq!(config(&chain).escrow, locked);
@@ -1958,25 +1955,6 @@ fn no_open_request_is_in_the_retired_answers_whatever_its_state(chain: Chain) ->
     );
     audit_holds(&chain);
     Ok(())
-}
-
-/// One transaction of several actions, each its sender's own.
-fn push_together(chain: &Chain, actions: Vec<psibase::Action>) -> Result<(), Error> {
-    let mut trx = psibase::Transaction {
-        tapos: Default::default(),
-        actions,
-        claims: vec![],
-    };
-    chain.fill_tapos(&mut trx, 2);
-    let trace = chain.push(&psibase::SignedTransaction {
-        transaction: psio::pssz::Nested::new(&trx).unwrap(),
-        proofs: Default::default(),
-        subjectiveData: None,
-    });
-    match trace.error_text() {
-        Some(error) => Err(psibase::anyhow!("{error}")),
-        None => Ok(()),
-    }
 }
 
 /// The faults this catches: A PAGE BOUNDARY AMONG REQUESTS THAT FINISHED IN
@@ -2834,9 +2812,10 @@ fn inputs_of(chain: &Chain, batch: u32, rev: u32) -> usize {
         .len()
 }
 /// The first `signers` of the three sign `batch`'s revision `rev`, whose
-/// links were asked for: each publishes its signature of every input, as its
-/// daemon does (one transaction for all of a signer's), and the bridge
-/// gathers them. With two the revision's transaction is whole.
+/// links were asked for: each publishes its signature of every input (one
+/// transaction for all of a signer's, to keep these tests short) and tells
+/// the bridge of the last, and the bridge takes them in that transaction.
+/// With two the revision's transaction is whole.
 fn revision_signed(
     chain: &Chain,
     world: &World,
@@ -2850,27 +2829,21 @@ fn revision_signed(
     chain.start_block();
     for signer in 0..signers {
         let provider = world.providers[signer as usize];
-        let published = chain
+        let links: Vec<_> = chain
             .open::<_, SigningLinkTable>()
             .get_index_pk()
             .range((batch, rev, signer, 0)..=(batch, rev, signer, u32::MAX))
+            .collect();
+        assert_eq!(links.len(), HEAVY_INPUTS as usize);
+        let mut sent: Vec<_> = links
+            .iter()
             .map(|link| {
-                let asked = chain
-                    .open::<_, signing::HashRequestTable>()
-                    .get_index_pk()
-                    .get(&link.request)
-                    .expect("the signing request");
-                let signature =
-                    signing_core::sign(&seed(signer as usize), asked.key, &asked.path, &asked.hash)
-                        .unwrap();
-                signing::Wrapper::pack_from(provider).publishSig(link.request, signature)
+                signing::Wrapper::pack_from(provider)
+                    .publishSig(link.request, signature_of(chain, signer, link.request))
             })
-            .collect::<Vec<_>>();
-        assert_eq!(published.len(), HEAVY_INPUTS as usize);
-        push_together(chain, published)?;
-        Wrapper::push_from(chain, world.publisher)
-            .gather(batch, rev, signer)
-            .get()?;
+            .collect();
+        sent.push(Wrapper::pack_from(provider).sigPublished(links.last().unwrap().request));
+        push_together(chain, sent)?;
     }
     Ok(())
 }
@@ -3209,9 +3182,13 @@ fn the_worst_complete_removes_96_rows_the_heaviest_a_batch_has_and_its_cost_is_h
     // that go to the pool.
     for (samples, gone, left, removed, pooled) in [
         // 64 requests, 23 signature rows and 9 revisions: its own row is left.
-        (&heaviest, (64, 32), (0, 0, 0, 1), 885_570, 884_794),
-        // 64 requests and 32 signing links.
-        (&links, (64, 32), (1696, 27, 9, 1), 128_511, 127_735),
+        // (A request's row has the time the bridge names it, `due`: 8 bytes
+        // go with each of the 64.)
+        (&heaviest, (64, 32), (0, 0, 0, 1), 886_082, 885_306),
+        // 64 requests and 32 signing links. (A link is found by its signing
+        // request too, `by_request`: 49 billed bytes of a second index entry
+        // go with each of the 32, beside the 8 of each request.)
+        (&links, (64, 32), (1696, 27, 9, 1), 130_591, 129_815),
         // Nothing. (What it removes is what it rewrites: the bytes of rows
         // and index entries written again at another size or key.)
         (&plain, (0, 0), (1728, 27, 9, 1), 23_565, 22_789),
@@ -3288,12 +3265,12 @@ fn request_billed_bytes(chain: &Chain, id: u64) -> (u64, Vec<u64>) {
 /// to that account's disk, in billed bytes, and what it cost in the billing
 /// token's smallest unit.
 ///
-/// `withdraw` adds 917 billed bytes and removes none, ALL BILLED TO THE
-/// ACCOUNT THAT ASKS. Of them the request's row is 328 and its four index
+/// `withdraw` adds 925 billed bytes and removes none, ALL BILLED TO THE
+/// ACCOUNT THAT ASKS. Of them the request's row is 336 and its four index
 /// entries 213 (44, 53, 53 and 63); the other 376 are what the action wrote
 /// beside them (by the code, the token service's rows for the transfer that
 /// locks the funds: not looked at here). The account has no reserved disk:
-/// all 917 are bought from the market, 24,121 at a new chain's price.
+/// all 925 are bought from the market, 24,332 at a new chain's price.
 ///
 /// `cancel` adds 533 and removes 160. The row is rewritten in place, 5 bytes
 /// larger; three of its entries move (by status, by the time it finished, by
@@ -3303,7 +3280,7 @@ fn request_billed_bytes(chain: &Chain, id: u64) -> (u64, Vec<u64>) {
 /// and are used again at once; the 373 beyond them are bought, 9,812.
 /// NOTHING IS FREED into the account's reserved disk, nothing goes to the
 /// pool, nothing is paid back: after the cancel the account has paid for
-/// 917 + 373 bytes, and the row is there, for 548 days.
+/// 925 + 373 bytes, and the row is there, for 548 days.
 ///
 /// The figures are the node's count of the rows this test writes (the same
 /// in every run) and the billing service's price for them on a chain where
@@ -3348,17 +3325,17 @@ fn whoever_asks_is_billed_for_its_requests_row_and_a_cancel_gives_nothing_back(
     let asked = record(alice);
     println!("MEASURED withdraw, billed to who asks: {asked:?}");
     assert_eq!(request(&chain, id).unwrap().status, status::QUEUED);
-    assert_eq!((asked.disk_added, asked.disk_removed), (917, 0));
-    // (Of the 917: the row, and its entries by status, by owner, by the
+    assert_eq!((asked.disk_added, asked.disk_removed), (925, 0));
+    // (Of the 925: the row, and its entries by status, by owner, by the
     // time it finished, by owner and that time.)
     assert_eq!(
         request_billed_bytes(&chain, id),
-        (328, vec![44, 53, 53, 63])
+        (336, vec![44, 53, 53, 63])
     );
-    assert_eq!((asked.disk_from_reserve, asked.disk_from_market), (0, 917));
-    assert_eq!((asked.disk_curve, asked.disk_surge), (24_121, 0));
-    assert_eq!(asked.disk_cost, 24_121);
-    assert_eq!((asked.reserved, asked.paid), (0, 917));
+    assert_eq!((asked.disk_from_reserve, asked.disk_from_market), (0, 925));
+    assert_eq!((asked.disk_curve, asked.disk_surge), (24_332, 0));
+    assert_eq!(asked.disk_cost, 24_332);
+    assert_eq!((asked.reserved, asked.paid), (0, 925));
     assert_eq!(
         asked.cost,
         asked.disk_cost + (asked.net_cost + asked.cpu_cost) as i64
@@ -3372,7 +3349,7 @@ fn whoever_asks_is_billed_for_its_requests_row_and_a_cancel_gives_nothing_back(
     // (The row is 5 bytes larger, and its entries are as large as before.)
     assert_eq!(
         request_billed_bytes(&chain, id),
-        (333, vec![44, 53, 53, 63])
+        (341, vec![44, 53, 53, 63])
     );
     assert_eq!((back.disk_from_reserve, back.disk_from_market), (0, 373));
     assert_eq!(
@@ -3387,7 +3364,7 @@ fn whoever_asks_is_billed_for_its_requests_row_and_a_cancel_gives_nothing_back(
     );
     assert_eq!((back.disk_curve, back.disk_surge), (9_812, 0));
     assert_eq!(back.disk_cost, 9_812);
-    assert_eq!((back.reserved, back.paid), (0, 917 + 373));
+    assert_eq!((back.reserved, back.paid), (0, 925 + 373));
     assert_eq!(
         back.cost,
         back.disk_cost + (back.net_cost + back.cpu_cost) as i64

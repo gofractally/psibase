@@ -123,6 +123,7 @@ pub fn reset() {
     LISTENING.with(|l| l.set(false));
     READING.with(|r| r.borrow_mut().clear());
     RELAY_WATCH.with(|r| *r.borrow_mut() = None);
+    crate::start::reset();
 }
 
 /// One read of the bridge's query service that a field is answered from.
@@ -293,7 +294,7 @@ impl Kept {
     }
 }
 
-fn tell() {
+pub(crate) fn tell() {
     let _ = CHANGED.try_with(Signal::notify_all);
 }
 
@@ -365,6 +366,48 @@ pub fn newest_address() -> Option<Option<String>> {
             _ => None,
         }
     })
+}
+
+/// The earliest time the bridge named for a withdrawal among these that
+/// waits for its batch (`due`); 0: none waits.
+pub fn earliest_due(mine: &Mine) -> u64 {
+    mine.withdrawals
+        .iter()
+        .filter(|w| w.status == status::QUEUED && w.due != 0)
+        .map(|w| w.due)
+        .min()
+        .unwrap_or(0)
+}
+
+/// The bridge is set up, and neither it nor its relay is stopped: as far
+/// as is kept (the relay's own word where it is in force).
+fn open() -> bool {
+    let bridge = KEPT.with(|kept| match kept.borrow().reads.get(&Need::Bridge) {
+        Some(Read {
+            value: Ok(Value::Bridge(bridge)),
+            ..
+        }) => Some(bridge.clone()),
+        _ => None,
+    });
+    bridge.is_some_and(|bridge| {
+        bridge.ready
+            && !bridge.paused
+            && !relay_held().map_or(bridge.relay_paused, |relay| relay.paused)
+    })
+}
+
+/// A withdrawal of `user`'s still waits for a batch, the earliest from
+/// `due`, at a bridge that is open: as far as is kept.
+pub(crate) fn waits(user: &str, due: u64) -> bool {
+    open()
+        && KEPT.with(|kept| {
+            let k = kept.borrow();
+            k.user == user
+                && matches!(
+                    k.reads.get(&Need::Mine),
+                    Some(Read { value: Ok(Value::Mine(mine)), .. }) if earliest_due(mine) == due
+                )
+        })
 }
 
 /// Whether a withdrawal in this state may still be cancelled: the
@@ -507,6 +550,7 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
                 service_fee,
                 status: state,
                 batch,
+                due,
                 ..
             } if own(owner) => {
                 let changed = mine(k, &|mine| {
@@ -535,6 +579,7 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
                             .map(|at| &mine.withdrawals[at])
                             .filter(|was| was.batch == batch)
                             .map_or_else(String::new, |was| was.txid.clone()),
+                        due,
                         can_cancel: can_cancel(state),
                     };
                     match at {
@@ -1049,6 +1094,10 @@ impl Root {
                 if let Some(held) = KEPT.with(|kept| kept.borrow().wallet_held()) {
                     mine.held = held;
                 }
+                // (The start of the next batch is the plugin's own to say:
+                // by its clock, its client's word and what it sent.)
+                (mine.startable, mine.background, mine.start_said) =
+                    crate::start::shown(&host::user(), earliest_due(&mine), open());
                 Some(mine)
             }
             _ => None,

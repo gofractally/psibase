@@ -235,6 +235,48 @@ export const COSTS = "(uses your fuel)";
 /** How a payment out that is signed is named among the proofs' states: by its batch. */
 export const payoutKey = (batch: number) => `payout:${batch}`;
 
+/** How a withdrawal that waits for its batch is named among the proofs' states: by its number. */
+export const batchKey = (id: bigint) => `batch:${id}`;
+
+/**
+ * What is said after "waiting for the next batch": from when it can be
+ * started (`at` writes that time) and whether the app starts it then
+ * (`background`: the person allowed that in their client), or how far
+ * the person's own start is, or why the app's own was refused (`said`,
+ * the plugin's word). `startable`: the plugin says the press is offered.
+ */
+export const batchStateText = (
+    state: ProofState | undefined,
+    background: boolean,
+    said: string,
+    due: number,
+    startable: boolean,
+    at: (seconds: number) => string,
+) =>
+    state?.kind === "working"
+        ? state.what
+        : state?.kind === "failed"
+          ? `it could not be started: ${state.why}`
+          : said !== ""
+            ? `it was not started for you: ${said}`
+            : startable
+              ? `waiting for you to start it ${COSTS}`
+              : `from ${at(due)}${background ? ", started for you then" : ""}`;
+
+/**
+ * What "Your part" says of the app starting payments out itself: whether
+ * the person allowed it (`on`, the plugin's word of their client's
+ * setting), and what became of their last "Allow".
+ */
+export const backgroundText = (on: boolean, allowed: { on: boolean } | { failed: string } | undefined) =>
+    on
+        ? `On: started when each is due, while this app is open ${COSTS}. Home tells you of each.`
+        : allowed !== undefined && "failed" in allowed
+          ? `Off: you could not be asked: ${allowed.failed}`
+          : allowed !== undefined
+            ? "Off: each waits for your press. To allow it, switch on Background transactions for this app in Home's settings."
+            : "Off: each waits for your press.";
+
 /** How far a signed payment out is on its way to Bitcoin and back, as the Bridge screen says it. */
 export const payoutStateText = (state: ProofState | undefined, own: boolean) =>
     state?.kind === "working"

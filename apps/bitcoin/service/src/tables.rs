@@ -166,8 +166,16 @@ pub mod tables {
         /// When it finished: the time (seconds since 1970) of the block that proved its payment
         /// (`complete`) or cancelled it (`cancel`). 0: open.
         pub finished: u64,
+        /// THE TIME THE BRIDGE NAMES for a waiting request (status 0): from then on
+        /// `makeBatch` does not refuse whoever sends it as "not due", for as long as this
+        /// request waits. Named when it is asked for (at once where a batch takes one
+        /// request, else when it has waited the policy's time), and named anew when a
+        /// batch is made without it after that time. Its owner is said it (the UI event
+        /// `Request`) while the request waits; in any other state it means nothing.
+        pub due: u64,
         /// The state it was cancelled from (0 queued, 4 fee allowance too low, 5 waiting for the
-        /// reserve). None unless `status` is 3 (cancelled).
+        /// reserve). None unless `status` is 3 (cancelled). (THE ROW'S LAST FIELD: none, it
+        /// takes no bytes there.)
         pub cancelled_from: Option<u8>,
     }
     impl Withdrawal {
@@ -324,7 +332,9 @@ pub mod tables {
         pub revision: u32,
     }
     /// The signing app's request for one signer's signature of one input of a batch's revision.
-    /// Its batch's row: removed with it.
+    /// Its batch's row: removed with it. FOUND BY ITS REQUEST too (`by_request`): when the
+    /// bridge is told a signature was published (`sigPublished`) it finds the batch, its
+    /// revision and the signer with one read.
     #[table(name = "SigningLinkTable", index = 9)]
     #[derive(
         Clone,
@@ -347,6 +357,11 @@ pub mod tables {
         #[primary_key]
         fn pk(&self) -> (u32, u32, u8, u32) {
             (self.batch, self.revision, self.signer, self.input)
+        }
+        /// (A request is one link's: the signing app numbers them.)
+        #[secondary_key(1)]
+        fn by_request(&self) -> u64 {
+            self.request
         }
     }
     /// One of the three custody keys, at the signing app. NEVER REMOVED.

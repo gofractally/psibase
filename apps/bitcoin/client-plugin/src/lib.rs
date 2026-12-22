@@ -23,12 +23,19 @@
 //! Bitcoin block headers the relay lacks) and headers alone. What they
 //! change comes back to every open view through its queries.
 //!
+//! THE NEXT BATCH'S START (`start`) is the one thing the plugin may send
+//! of its own accord: a withdrawal's batch is started by the person's
+//! press (`make_batch`) once its time has come, or by the plugin at that
+//! time where the person switched "Background transactions" on for this
+//! app in their client (`ask_background` has the client ask them, once).
+//!
 //! Only this app's own view is answered: another app's plugin is refused.
 
 pub use bitcoin_client_api as api;
 
 pub mod live;
 mod queries;
+pub mod start;
 
 use api::{ApiHandler, Bridge, DepositAddress, Mine, VaultKey, VaultSignItem, Withdrawal};
 use btcbridge::Wrapper as Service;
@@ -188,9 +195,14 @@ pub fn value_of(need: &Need, text: &str) -> Result<Value> {
                         batch: w.batch,
                         signed: w.signed,
                         txid: w.txid,
+                        due: w.due,
                         can_cancel: live::can_cancel(w.status),
                     })
                     .collect(),
+                // (The plugin's own to say, as a query is answered.)
+                startable: false,
+                background: false,
+                start_said: String::new(),
             }))
         }
         Need::Payout(_) => Ok(Value::Payout(data.payout.ok_or_else(unreadable)?)),
@@ -467,6 +479,22 @@ impl ApiHandler for Bitcoin {
         signed_in()?;
         send(Service::pack().cancel(request)).await?;
         Ok(format!("Cancelled withdrawal {request}"))
+    }
+
+    async fn make_batch(&self) -> Result<String> {
+        own_view_only()?;
+        let user = signed_in()?;
+        // (The person's own start takes the place of what the plugin's
+        // was refused with.)
+        start::pressed(&user);
+        send(Service::pack().makeBatch()).await?;
+        Ok("Had the bridge make the next batch of withdrawals".to_string())
+    }
+
+    async fn ask_background(&self) -> Result<bool> {
+        own_view_only()?;
+        let user = signed_in()?;
+        start::ask(&user).await
     }
 
     async fn prove_deposit(

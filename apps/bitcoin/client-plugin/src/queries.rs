@@ -15,7 +15,7 @@ pub const BRIDGE_QUERY: &str = "query { bridge { ready network token paused reas
 
 /// What is asked of an account's own (`mine(owner: "<account>")`),
 /// answered to that account only.
-pub const MINE_FIELDS: &str = "{ held addresses { index address } withdrawals { id address amount maxFee serviceFee status batch signed txid } }";
+pub const MINE_FIELDS: &str = "{ held addresses { index address } withdrawals { id address amount maxFee serviceFee status batch signed txid due } }";
 
 /// A 64-bit number of an answer. The text door writes one as a JSON
 /// number or as its digits in a string, by who compiled the query: both
@@ -79,6 +79,8 @@ pub struct RawWithdrawal {
     pub batch: u32,
     pub signed: u8,
     pub txid: String,
+    #[serde(default, deserialize_with = "u64_said")]
+    pub due: u64,
 }
 
 #[derive(Deserialize)]

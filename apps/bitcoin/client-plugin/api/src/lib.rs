@@ -136,6 +136,10 @@ pub struct Withdrawal {
     /// Empty: in no batch yet. With two signatures the transaction is
     /// whole (`payout`), and anybody may send it to Bitcoin.
     pub txid: String,
+    /// While it waits for a batch (status 0): from when (seconds since
+    /// 1970) its batch may be made, by anybody (`make_batch`). The bridge
+    /// says it; 0 otherwise.
+    pub due: u64,
     /// The signed-in account may still cancel it: it is in no batch.
     pub can_cancel: bool,
 }
@@ -161,6 +165,26 @@ pub struct Mine {
     pub addresses: Vec<DepositAddress>,
     /// Its withdrawals that are not settled yet, newest first (at most 50).
     pub withdrawals: Vec<Withdrawal>,
+    /// The next batch may be started now (`make_batch`, the person's
+    /// press): a withdrawal of the account's waits for one (status 0),
+    /// the time the bridge named for it (`due`) has come (the plugin has
+    /// its client wake it then, three seconds late rather than early,
+    /// and reads nothing), the plugin's own start for that time, where
+    /// the person allowed one, is over, and neither the bridge nor its
+    /// relay is stopped. (In a client that cannot wake a plugin:
+    /// whenever a withdrawal waits; the bridge refuses a start before
+    /// the time.)
+    pub startable: bool,
+    /// The person switched "Background transactions" on for this app
+    /// (their client's own setting, for this account on this device),
+    /// as the client last said. Then the plugin starts the batch itself
+    /// when a withdrawal's time comes while the app is open, once for
+    /// each such time; the client tells the person of each.
+    pub background: bool,
+    /// Why the batch the plugin started itself was not made, in the
+    /// client's words or the bridge's; empty: nothing was refused. It
+    /// is not started again by itself: a press (`make_batch`) is next.
+    pub start_said: String,
 }
 
 /// A Bitcoin block of the chain the relay selected.
@@ -304,6 +328,22 @@ interface! {
         /// `siblings`. Anybody may prove it. Answers a sentence saying
         /// what was done.
         fn prove_payout(headers: Vec<String>, raw: String, block: String, siblings: Vec<String>, position: u32) -> String;
+
+        /// HAS THE NEXT BATCH OF WITHDRAWALS MADE (ONE transaction, the
+        /// bridge's `makeBatch`): the bridge fixes the Bitcoin transaction
+        /// that pays the withdrawals that are due and asks its signers
+        /// for it; everything after follows from the signers' own
+        /// transactions. Anybody may send it once a batch is due (a
+        /// withdrawal's `due`); before that the bridge refuses it.
+        fn make_batch() -> String;
+        /// ASKS THE PERSON, ONCE, WHETHER THIS APP MAY START BATCHES IN
+        /// THE BACKGROUND: their client's own question ("Background
+        /// transactions"), with this app's purpose beside it. Answers
+        /// whether it is on; a person who said no is not asked again
+        /// (they switch it on in their client's settings). With it on,
+        /// the plugin sends `make_batch` itself when a withdrawal's time
+        /// comes while the app is open (`mine`'s `background`).
+        fn ask_background() -> bool;
 
         // THE WALLET'S KEYS: this app's own sub-seeds in the account's
         // vault (`psibase_client_plugin::host::vault_sign` says what they

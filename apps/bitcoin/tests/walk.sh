@@ -63,7 +63,7 @@ providers() {
         cat > "$W/daemon-$i.json" <<JSON
 {"node_url":"unix:$CHAIN/socket","host":"signhash.$PSIBASE_HOST","chain_url":"http://$PSIBASE_HOST/","cli_proxy":"unix:$CHAIN/socket",
  "cli":"$PSIBASE","provider":"$name","key_path":"$W/secrets/signer-$i.key","auth_key_path":"$W/$name.key",
- "deployment":"$DEPLOYMENT","journal":"$W/journal-$i.json"}
+ "deployment":"$DEPLOYMENT","journal":"$W/journal-$i.json","tell":["btc"]}
 JSON
     done
     # FOR THIS THROW-AWAY DEVELOPMENT CHAIN ONLY: signhash's host answers the

@@ -6,8 +6,8 @@
     minDeposit minWithdrawal serviceFee depositFeeBps nextFeeBps nextFeeAt
   }
   mine {
-    held
+    held startable background startSaid
     addresses { index address }
-    withdrawals { id address amount maxFee serviceFee status batch signed txid canCancel }
+    withdrawals { id address amount maxFee serviceFee status batch signed txid due canCancel }
   }
 }

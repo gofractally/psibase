@@ -18,10 +18,13 @@
 //     this script: the wallet's requests are answered below from that same
 //     chain, the coin this script says the wallet was paid, and what the
 //     wallet broadcasts.
-//   - WHOEVER MAKES THE BATCH AND GATHERS THE SIGNERS' SIGNATURES (anyone
-//     may) is side.sh, as the account `publisher`. NOBODY brings a header
-//     or a proof for the person, and nobody sends the signed payment to
-//     Bitcoin: the page does each itself.
+//   - NOBODY makes the batch, asks the signers, gathers their signatures,
+//     brings a header or a proof for the person, or sends the signed
+//     payment to Bitcoin: the page has the batch made, the bridge asks its
+//     signers and takes each signature as a provider's daemon publishes it
+//     and tells the bridge, and the page does the rest itself. side.sh
+//     only runs two of the providers' real daemons (the third is away), as
+//     their operators would keep them.
 // What is NOT played: the chain (a real node), the relay's check of every
 // header, the bridge's check of every proof, the three providers (their
 // real daemons, each with a secret of its own), the vault (it signs the
@@ -103,7 +106,7 @@ const txs = [];
 /**
  * Coins of BEFORE THIS RUN: outputs the bridge held when the walk began, on a chain that stays up (what an earlier
  * walk left it), which a payout may spend beside this run's deposit. Their values are the bridge's own plan's
- * (side.sh gather); a real Esplora knows every coin, and says no transaction's fee without them.
+ * (side.sh sign); a real Esplora knows every coin, and says no transaction's fee without them.
  */
 const before = new Map();
 const coinAt = (txid, vout) => txs.find((t) => t.txid === txid)?.vout[vout] ?? before.get(`${txid}:${vout}`);
@@ -527,13 +530,17 @@ await step(a, 'NOTHING IS SENT WITH NOBODY PRESSING: when Bitcoin has made the p
     return `nothing sent until the press; then ${now} held, and the relay went from block ${relayBefore} to ${second.height} by the page's own transaction`;
 });
 
-await step(a, "a withdrawal that is in no batch yet can be taken back: Cancel is on its line, and what was set aside is held for the account again", async () => {
+await step(a, 'a withdrawal that is in no batch yet can be taken back: Cancel is on its line, and what was set aside is held for the account again. NOTHING HAS ITS BATCH STARTED WITH NOBODY PRESSING: once the time the bridge named has come (here a batch takes one request, so at once: the plugin has Home wake it three seconds after) the line says that it waits for the person to start it and what that costs them, and offers "Start it now"', async () => {
     const f = app();
     await f.getByTestId("move-out").click();
     await f.getByTestId("move-out-amount").fill("0.002");
     await f.getByTestId("move-out-ask").click();
     await f.getByTestId("move-out-done").waitFor({ timeout: 90000 });
-    await progressIs("asked for", ["Withdraw 0.002 waiting for the next batch"], false);
+    // FAULT CAUGHT: the time the bridge names for the batch does not reach the plugin, or its wake never comes (the
+    // line never says the batch waits for the person); a batch started for a person who allowed nothing (the line
+    // would name a batch).
+    await progressIs("asked for", ["Withdraw 0.002 waiting for the next batch, waiting for you to start it (uses your fuel)"], false);
+    check((await text(app().getByTestId("make-batch"))) === "Start it now", `the withdrawal's line offers "${await text(app().getByTestId("make-batch"))}"`);
     await shows("what the bridge still holds", held, `${btcText(credited - 210100n)} btc`);
     // FAULT CAUGHT: Cancel sends another request's number, or what the chain said of it does not reach the page: the line
     // stays, or what is held stays short.
@@ -561,20 +568,26 @@ await step(a, "Move bitcoin out pays the wallet's own next address unless anothe
     // refuses and the screen says "The bridge did not take it".
     await shows("what was done", () => text(f.getByTestId("move-out-done")), (have) => have.startsWith(`Asked the bridge to pay 0.005 bitcoin to ${to}, with at most 0.0001 in network fees.`), 90000);
     payout = { to };
-    await progressIs("asked for", ["Withdraw 0.005 waiting for the next batch"], false);
+    await progressIs("asked for", ["Withdraw 0.005 waiting for the next batch, waiting for you to start it (uses your fuel)"], false);
     // Less 500,000 + 10,000 + 100.
     await shows("what the bridge still holds", held, `${btcText(credited - 510100n)} btc`);
 });
 
-await step(a, 'the withdrawal in progress names its batch and its signatures: "batch 1, signed 0 of 3"; when two providers have signed, the line says the payment waits for the person and NOTHING IS SENT TO BITCOIN; at "Send it now" THE PAGE SENDS THE PAYMENT TO BITCOIN: nobody else broadcasts it', async () => {
-    const { batch } = side("batch");
-    // FAULT CAUGHT: the batch or the count of signatures is not read from the chain (a fixed text, or the count of
-    // signing REQUESTS, which is 2 as soon as they are asked for).
+await step(a, 'NOBODY ELSE STARTS A PAYMENT OUT: at "Start it now" the page has the batch made, in one transaction as her (the bridge fixes the payment and asks its three signers in it); the line names its batch and its signatures, "batch 1, signed 0 of 3". When two providers\' daemons have signed, the bridge has their signatures with nobody gathering them, the line says the payment waits for the person and NOTHING IS SENT TO BITCOIN; at "Send it now" THE PAGE SENDS THE PAYMENT TO BITCOIN', async () => {
+    // FAULT CAUGHT: nobody makes the batch (the withdrawal waits for ever: no step of this walk sends makeBatch or
+    // requestSigs, and nothing here is pressed but this); the batch or the count of signatures is not read from the
+    // chain (a fixed text, or the count of signing REQUESTS, which is 3 as soon as the batch is made).
+    await shows("the line's button", () => text(app().getByTestId("make-batch")), "Start it now");
+    await app().getByTestId("make-batch").click();
+    const line = await shows("the withdrawal, in the batch her press started", async () => (await inProgress())[0] ?? "", (have) => /^Withdraw 0\.005 batch \d+, signed 0 of 3$/.test(have), 90000);
+    const batch = Number(/batch (\d+)/.exec(line)[1]);
     await progressIs("in a batch", [`Withdraw 0.005 batch ${batch}, signed 0 of 3`], false);
     // FAULT CAUGHT: Cancel is still offered for a withdrawal the bridge has committed to (the chain would refuse it).
     check((await app().getByTestId("cancel-withdrawal").count()) === 0, "Cancel is offered for a withdrawal that is in a batch");
     const sentBefore = posted.length;
-    const gathered = side("gather");
+    // (The providers' daemons, one pass each until two signers' signatures are the bridge's. No gather is sent:
+    // a daemon tells the bridge of each signature in the transaction that publishes it.)
+    const gathered = side("sign", String(batch));
     payout.raw = gathered.raw;
     payout.batch = batch;
     payout.txid = txidOf(btc.Transaction.fromRaw(hex.decode(gathered.raw), PARSE));
@@ -639,6 +652,60 @@ await step(a, 'OUT AS IN: Bitcoin confirms the payment in blocks NOBODY brings t
     await shows("the newest line of activity", () => text(f.locator("#wallet ul li").first()), (have) => have.includes("Received") && have.includes("+0.005"), 90000);
     await shot("09-settled");
     return `the bridge holds ${now}; the wallet received 0.005`;
+});
+
+/** Home's question about background transactions is up and drawn whole (nothing of it still moving): only then is an answer pressed. */
+const homeAsks = () =>
+    shows(
+        "Home's question about background transactions, drawn whole",
+        () =>
+            page.evaluate(
+                () =>
+                    document.querySelectorAll("#bg-ask").length === 1 &&
+                    ["#bg-ask > header", "#bg-ask-body"].every((part) => document.querySelector(part)?.getAnimations().length === 0) &&
+                    ["bg-ask-allow", "bg-ask-not-now"].every((id) => document.getElementById(id) && getComputedStyle(document.getElementById(id)).opacity === "1"),
+            ),
+        (have) => have === true,
+    );
+/** Home's notice of a transaction this app sent in the background, if it is up: Home's sentence, and the app's words in their own block. */
+const homeTold = () =>
+    page.evaluate((app) => {
+        const line = document.querySelector(`#bg-notices .bg-notice[data-app="${app}"]`);
+        return line ? { what: line.querySelector(".bg-notice-what")?.textContent ?? "", said: line.querySelector(".app-said")?.textContent ?? "" } : null;
+    }, APP);
+
+await step(a, 'SHE ALLOWS THE APP TO START HER PAYMENTS OUT. "Allow", under "Your part" on the Relay screen, has HOME ask her, in Home\'s own sheet, with the app\'s purpose set apart; she allows it and the Relay screen says it is on. A withdrawal asked after that IS STARTED BY THE APP ITSELF when its time comes, WITH NOTHING PRESSED: its line names its batch; Home says that Bitcoin submitted a transaction in the background, with the app\'s own words for it; nobody is asked for a passkey', async () => {
+    const f = app();
+    await f.getByTestId("tab-relay").click();
+    // FAULT CAUGHT: "On" said for a person who was never asked.
+    await shows("what it says before", () => text(f.getByTestId("background-says")), "Off: each waits for your press.");
+    check((await homeTold()) === null, `Home already tells of a background transaction: ${JSON.stringify(await homeTold())}`);
+    await f.getByTestId("allow-background").click();
+    await homeAsks();
+    // FAULT CAUGHT: the question put with other words than the app's purpose (a person allows what they were not told).
+    const reason = await page.evaluate(() => document.querySelector("#bg-ask-reason")?.textContent ?? "");
+    check(reason === "Start the Bitcoin payment of your withdrawals when it is due", `Home shows the app's purpose as "${reason}"`);
+    await shot("09b-background-asked");
+    await page.locator("#bg-ask-allow").click();
+    // FAULT CAUGHT: her answer does not reach the page (it would still say Off and offer Allow).
+    await shows("what it says, allowed", () => text(f.getByTestId("background-says")), (have) => have.startsWith("On: started when each is due, while this app is open (uses your fuel)."));
+    check((await f.getByTestId("allow-background").count()) === 0, '"Allow" is still offered');
+    await f.getByTestId("tab-bridge").click();
+    const asked = prompts();
+    await f.getByTestId("move-out").click();
+    await f.getByTestId("move-out-amount").fill("0.003");
+    await f.getByTestId("move-out-ask").click();
+    await f.getByTestId("move-out-done").waitFor({ timeout: 90000 });
+    // NOTHING IS PRESSED FROM HERE. FAULT CAUGHT: the plugin does not start the batch (the line would wait for her,
+    // with "Start it now"); it is started as a transaction Home must ask about (a sheet would be up, and the line
+    // would wait); Home is not told what was sent in her name.
+    const line = await shows("the withdrawal, in a batch the app started itself", async () => (await inProgress())[0] ?? "", (have) => /^Withdraw 0\.003 batch \d+, signed 0 of 3$/.test(have), 90000);
+    const told = await shows("Home's notice of it", homeTold, (have) => have !== null && typeof have === "object", 30000);
+    check(told.what === "Bitcoin submitted a transaction in the background", `Home's notice says "${told.what}"`);
+    check(told.said === "Start the Bitcoin payment that pays your withdrawal", `the app's words in Home's notice are "${told.said}"`);
+    check(prompts() === asked, `the passkey was asked for ${prompts() - asked} times`);
+    await shot("09c-background-started");
+    return `${line}; Home: "${told.what}", the app's words "${told.said}"`;
 });
 
 await step(a, "the Relay screen shows the Bitcoin headers this network has, newest first, each with whether a proof may name it yet; a block mined now arrives with nothing pressed; its i says what the relay is and links to the write-up", async () => {

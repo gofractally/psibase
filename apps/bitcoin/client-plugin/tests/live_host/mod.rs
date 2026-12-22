@@ -69,13 +69,27 @@ pub fn take(method: &str) -> Vec<Envelope> {
 
 /// A new client with `user` signed in ("": a visitor), with nothing asked yet.
 pub fn start(user: &str) {
+    fresh();
+    login(user);
+}
+
+/// A new client whose clock says `seconds` (since 1970) from the first,
+/// with `user` signed in. (A clock set after the sign-in is a clock that
+/// jumped: what the plugin asked at the sign-in is past its time to be
+/// answered, and the plugin asks it again.)
+pub fn start_at(seconds: u64, user: &str) {
+    fresh();
+    clock(seconds);
+    login(user);
+}
+
+fn fresh() {
     broker::reset();
     bitcoin_client_plugin::live::reset();
     OUT.with(|o| o.borrow_mut().clear());
     ITEMS.with(|i| i.borrow_mut().clear());
     ENDED.with(|x| x.borrow_mut().clear());
     HEAD.with(|h| h.set(30));
-    login(user);
 }
 
 /// The block the node's reads are as of from here on.
@@ -393,4 +407,92 @@ pub fn serve_with(node: &dyn Fn(&str) -> Result<String, String>) -> Vec<String> 
         }
     }
     asked
+}
+
+// ---------------------------------------------------------------------------
+// THE CLIENT'S CLOCK, ITS WAKES AND "BACKGROUND TRANSACTIONS"
+// ---------------------------------------------------------------------------
+
+/// The client's clock says `seconds` (since 1970) from here on.
+pub fn clock(seconds: u64) {
+    broker::set_now(seconds * 1000);
+}
+
+/// The wakes the plugin asked its client for and nobody took yet: each
+/// request, and the time it is asked for.
+pub fn wakes() -> Vec<(u64, u64)> {
+    take("wake_at")
+        .into_iter()
+        .map(|e| {
+            (
+                e.request,
+                psio::from_pssz::<args::wake_at>(&e.body)
+                    .unwrap()
+                    .unix_seconds,
+            )
+        })
+        .collect()
+}
+
+/// The plugin's one wake that nobody took yet.
+pub fn wake() -> (u64, u64) {
+    let found = wakes();
+    assert_eq!(found.len(), 1, "one wake: {found:?}");
+    found[0]
+}
+
+/// The client's clock reaches the time of the wake `request`, which comes.
+pub fn woke(request: u64, at: u64) {
+    clock(at);
+    // (A call with no result is answered with no bytes.)
+    reply(request, OK, Vec::new());
+}
+
+/// The plugin's questions of the person's switch that nobody answered yet:
+/// each is answered `on`. How many there were.
+pub fn switch(on: bool) -> usize {
+    let asked = take("background");
+    for e in &asked {
+        reply(e.request, OK, psio::to_pssz(&on));
+    }
+    asked.len()
+}
+
+/// The transactions the plugin sent in the background (`submit_under`)
+/// that nobody answered yet: each request, the words it was sent under,
+/// and the methods of its actions.
+pub fn sent_under() -> Vec<(u64, String, Vec<String>)> {
+    take("submit_under")
+        .into_iter()
+        .map(|e| {
+            let sent = psio::from_pssz::<args::submit_under>(&e.body).unwrap();
+            (
+                e.request,
+                sent.permission,
+                sent.actions.into_iter().map(|a| a.method).collect(),
+            )
+        })
+        .collect()
+}
+
+/// The questions the plugin had its client put to the person
+/// (`background_ask`) that nobody answered yet: each request, and the
+/// app's purpose.
+pub fn background_asks() -> Vec<(u64, String)> {
+    take("background_ask")
+        .into_iter()
+        .map(|e| {
+            (
+                e.request,
+                psio::from_pssz::<args::background_ask>(&e.body)
+                    .unwrap()
+                    .reason,
+            )
+        })
+        .collect()
+}
+
+/// The client refuses the plugin's request `request`, in these words.
+pub fn refused(request: u64, why: &str) {
+    reply(request, ERROR, psio::to_pssz(&why.to_string()));
 }

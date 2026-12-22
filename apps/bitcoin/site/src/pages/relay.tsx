@@ -12,7 +12,7 @@ import { NETWORKS } from "@/lib/bitcoin/networks";
 import { bridgeNetworkName } from "@/lib/bridge";
 import { bridgePlugin } from "@/lib/bridge-plugin";
 import { isMock } from "@/lib/keys-select";
-import { MAX_HEADERS, missingHeaders } from "@/lib/proofs";
+import { MAX_HEADERS, backgroundText, missingHeaders } from "@/lib/proofs";
 import { type Relay, blockProofText, headersKept, provableText, shortId } from "@/lib/relay";
 import { dateTime, relativeTime } from "@/lib/words";
 
@@ -74,12 +74,18 @@ const YourPart = ({ relay }: { relay: Relay }) => {
                 <InfoNote label="About your part" more="/about#relay" testId="your-part-info">
                     <p>
                         When a deposit of yours is deep enough on Bitcoin, you prove it here yourself, with any headers the
-                        relay lacks, in one transaction signed as you. A payment out that two signers have signed you send to
-                        Bitcoin and prove the same way. Neither waits for anybody&apos;s relayer.
+                        relay lacks, in one transaction signed as you. A payment out you start from here as soon as the
+                        bridge allows (its batch is made), and once two signers have signed you send it to Bitcoin and prove
+                        it the same way. None of it waits for anybody&apos;s relayer.
                     </p>
                     <p>
                         Each waits for your press on the Bridge screen, and each transaction uses your fuel. Switched on,
-                        this page sends them itself as soon as it can, without asking each time, while it is open.
+                        this page sends your proofs itself as soon as it can, without asking each time, while it is open.
+                    </p>
+                    <p>
+                        Starting a payment out is separate: allow it, and this app starts each when its time comes, while it
+                        is open. Home asks you once, tells you of each one sent, and keeps the setting (Background
+                        transactions).
                     </p>
                     <p>Headers and proofs are read from your wallet&apos;s Bitcoin servers, and every one is checked on the chain.</p>
                 </InfoNote>
@@ -93,6 +99,19 @@ const YourPart = ({ relay }: { relay: Relay }) => {
                         </span>
                     </label>
                     <Switch id="own-proofs" checked={own.own} onCheckedChange={own.setOwn} data-testid="own-proofs" />
+                </div>
+                <div className="flex items-center justify-between gap-4 py-2.5 text-sm">
+                    <span className="text-muted-foreground">
+                        Start my payments out when they are due
+                        <span className="block text-xs" data-testid="background-says">
+                            {backgroundText(own.background, own.allowed)}
+                        </span>
+                    </span>
+                    {!own.background && (
+                        <Button variant="outline" size="sm" className="h-7 rounded-lg" onClick={own.allow} data-testid="allow-background">
+                            Allow
+                        </Button>
+                    )}
                 </div>
                 {bridge.sameNetwork ? (
                     <>

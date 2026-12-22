@@ -15,7 +15,10 @@
 //! sign it, and when it is proven in a block the paid tokens are retired
 //! and what is left of the fee allowance is given back.
 
-use crate::{held_for, BatchTable, Config, ConfigTable, RevisionTable, SigningLinkTable, Wrapper};
+use crate::{
+    held_for, BatchTable, Config, ConfigTable, RequestTable, RevisionTable, SignatureTable,
+    SigningLink, SigningLinkTable, Wrapper,
+};
 use btc::bitcoin::absolute::LockTime;
 use btc::bitcoin::bip32::Xpub;
 use btc::bitcoin::block::{Header, Version};
@@ -39,6 +42,54 @@ const FIRST: u32 = 1_699_990_000;
 
 fn refused<T: std::fmt::Debug>(result: Result<T, psibase::Error>) -> String {
     format!("{:#}", result.expect_err("the call was not refused"))
+}
+/// One transaction of several actions, each its sender's own.
+fn push_together(chain: &Chain, actions: Vec<psibase::Action>) -> Result<(), psibase::Error> {
+    let mut trx = psibase::Transaction {
+        tapos: Default::default(),
+        actions,
+        claims: vec![],
+    };
+    chain.fill_tapos(&mut trx, 2);
+    let trace = chain.push(&psibase::SignedTransaction {
+        transaction: psio::pssz::Nested::new(&trx).unwrap(),
+        proofs: Default::default(),
+        subjectiveData: None,
+    });
+    match trace.error_text() {
+        Some(error) => Err(psibase::anyhow!("{error}")),
+        None => Ok(()),
+    }
+}
+/// WHAT A SIGNER'S PROGRAM SENDS for one signing request of a key whose
+/// owner it tells (its `tell` names the bridge): the signature, published
+/// at the signing app, and then the bridge told of it, in one transaction
+/// of the provider's.
+fn publish_told(
+    chain: &Chain,
+    world: &World,
+    signer: u8,
+    request: u64,
+) -> Result<(), psibase::Error> {
+    let provider = world.providers[signer as usize];
+    push_together(
+        chain,
+        vec![
+            signing::Wrapper::pack_from(provider)
+                .publishSig(request, signature_of(chain, signer, request)),
+            Wrapper::pack_from(provider).sigPublished(request),
+        ],
+    )
+}
+/// `signer`'s signature of what `request` asks for, as its program makes
+/// it.
+fn signature_of(chain: &Chain, signer: u8, request: u64) -> String {
+    let asked = chain
+        .open::<_, signing::HashRequestTable>()
+        .get_index_pk()
+        .get(&request)
+        .expect("the signing request");
+    signing_core::sign(&seed(signer as usize), asked.key, &asked.path, &asked.hash).unwrap()
 }
 /// A provider's secret, as its daemon holds it: never on the chain.
 fn seed(provider: usize) -> String {
@@ -539,40 +590,61 @@ fn a_withdrawal_is_locked_signed_by_two_providers_proven_and_retired(
     assert!(refused(alice().cancel(request).get())
         .contains("Committed withdrawals cannot be cancelled"));
 
-    // Two of the three providers sign each input's digest, as their daemons do.
-    for signer in 0..2u8 {
+    // THE BRIDGE HAS ASKED ITS THREE SIGNERS ITSELF, in the transaction that
+    // made the batch: nobody sends `requestSigs`, and sending it asks for
+    // nothing twice.
+    let links_of = |signer: u8| -> Vec<SigningLink> {
+        chain
+            .open::<_, SigningLinkTable>()
+            .get_index_pk()
+            .range((batch, rev, signer, 0)..=(batch, rev, signer, u32::MAX))
+            .collect()
+    };
+    let inputs = links_of(0).len();
+    assert!(inputs > 0);
+    for signer in 0..3u8 {
+        assert_eq!(links_of(signer).len(), inputs, "signer {signer} was asked");
         Wrapper::push_from(&chain, world.publisher)
             .requestSigs(batch, rev, signer, 16)
             .get()?;
+        assert_eq!(links_of(signer).len(), inputs);
     }
     chain.start_block();
     chain.start_block();
+    let gathered = |signer: u8| {
+        chain
+            .open::<_, SignatureTable>()
+            .get_index_pk()
+            .get(&(batch, rev, signer))
+            .is_some()
+    };
+    // ANYONE MAY TELL THE BRIDGE THAT A SIGNATURE IS PUBLISHED, and it takes
+    // nothing on their word: told of one that is not, it has no signer's.
+    Wrapper::push_from(&chain, world.publisher)
+        .sigPublished(links_of(0)[0].request)
+        .get()?;
+    assert!(!gathered(0));
+    // Two of the three providers sign each input's digest, as their daemons
+    // do, and tell the bridge of each. WHEN A PROVIDER HAS PUBLISHED ITS
+    // LAST SIGNATURE THE BRIDGE HAS THEM, in that provider's own
+    // transaction: nobody sends `gather`.
     for signer in 0..2u8 {
         // Before the provider has signed there is nothing to gather.
         assert!(Wrapper::push_from(&chain, world.publisher)
             .gather(batch, rev, signer)
             .get()
             .is_err());
-        let links: Vec<_> = chain
-            .open::<_, SigningLinkTable>()
-            .get_index_pk()
-            .range((batch, rev, signer, 0)..=(batch, rev, signer, u32::MAX))
-            .collect();
-        assert!(!links.is_empty());
-        for link in links {
-            let asked = signing::Wrapper::push_from(&chain, world.publisher)
-                .getRequest(link.request)
-                .get()?;
-            let signature =
-                signing_core::sign(&seed(signer as usize), asked.key, &asked.path, &asked.hash)
-                    .unwrap();
-            signing::Wrapper::push_from(&chain, world.providers[signer as usize])
-                .publishSig(link.request, signature)
-                .get()?;
+        for link in links_of(signer) {
+            assert!(!gathered(signer));
+            publish_told(&chain, &world, signer, link.request)?;
         }
-        Wrapper::push_from(&chain, world.publisher)
-            .gather(batch, rev, signer)
-            .get()?;
+        assert!(gathered(signer), "signer {signer}'s signatures were taken");
+        assert!(refused(
+            Wrapper::push_from(&chain, world.publisher)
+                .gather(batch, rev, signer)
+                .get()
+        )
+        .contains("Signer already submitted"));
     }
     // With two signers gathered the transaction is complete, for anyone to broadcast.
     let revision = chain
@@ -881,7 +953,7 @@ fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
         );
         btc::bitcoin::Address::p2wpkh(&key, btc::bitcoin::Network::Regtest).to_string()
     };
-    let request = |id, status, batch, txid: &str| {
+    let request = |id, status, batch, txid: &str, due: u64| {
         (
             Some(vec![owner]),
             BridgeUi::Request {
@@ -894,8 +966,19 @@ fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
                 status,
                 batch,
                 txid: text(txid),
+                due,
             },
         )
+    };
+    // (A batch takes one request under this policy: a queued one's batch
+    // is due from the moment it was asked for.)
+    let created = |id: u64| {
+        chain
+            .open::<_, RequestTable>()
+            .get_index_pk()
+            .get(&id)
+            .unwrap()
+            .created
     };
     assert!(alice()
         .withdraw(to.clone(), 2_000_000, 10_000)
@@ -903,11 +986,14 @@ fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
         .is_err());
     assert_eq!(ui_events(&chain), [], "a refused withdrawal says nothing");
     let first = alice().withdraw(to.clone(), 500_000, 10_000).get()?;
-    assert_eq!(ui_events(&chain), [request(first, status::QUEUED, 0, "")]);
+    assert_eq!(
+        ui_events(&chain),
+        [request(first, status::QUEUED, 0, "", created(first))]
+    );
     alice().cancel(first).get()?;
     assert_eq!(
         ui_events(&chain),
-        [request(first, status::CANCELLED, 0, "")]
+        [request(first, status::CANCELLED, 0, "", 0)]
     );
 
     // Asked again, and put into a batch.
@@ -940,7 +1026,10 @@ fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
     };
     assert_eq!(
         ui_events(&chain),
-        [request(second, status::IN_BATCH, batch, ""), signed_said(0)]
+        [
+            request(second, status::IN_BATCH, batch, "", 0),
+            signed_said(0)
+        ]
     );
     // (And nobody can send it to Bitcoin yet: it is not whole.)
     let payout_asked = format!("query {{ payout(batch: {batch}) }}");
@@ -982,16 +1071,13 @@ fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
     );
     assert_eq!(mine.held, held(&chain, token, world.alice), "{read}");
 
-    // Each signer's signatures, as the bridge gathers them: how many it
-    // has now, to the accounts the batch pays.
-    for signer in 0..2u8 {
-        Wrapper::push_from(&chain, world.publisher)
-            .requestSigs(batch, 0, signer, 16)
-            .get()?;
-    }
+    // Each signer's signatures, as the bridge takes them when the signer's
+    // program tells it the last is published: how many it has now, to the
+    // accounts the batch pays. (The bridge asked its signers when it made
+    // the batch, which said nothing more.)
     chain.start_block();
     chain.start_block();
-    assert_eq!(ui_events(&chain), [], "asking the signers says nothing");
+    assert_eq!(ui_events(&chain), []);
     for signer in 0..2u8 {
         let links: Vec<_> = chain
             .open::<_, SigningLinkTable>()
@@ -999,19 +1085,8 @@ fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
             .range((batch, 0, signer, 0)..=(batch, 0, signer, u32::MAX))
             .collect();
         for link in links {
-            let asked = signing::Wrapper::push_from(&chain, world.publisher)
-                .getRequest(link.request)
-                .get()?;
-            let signature =
-                signing_core::sign(&seed(signer as usize), asked.key, &asked.path, &asked.hash)
-                    .unwrap();
-            signing::Wrapper::push_from(&chain, world.providers[signer as usize])
-                .publishSig(link.request, signature)
-                .get()?;
+            publish_told(&chain, &world, signer, link.request)?;
         }
-        Wrapper::push_from(&chain, world.publisher)
-            .gather(batch, 0, signer)
-            .get()?;
         assert_eq!(ui_events(&chain), [signed_said(signer + 1)]);
     }
 
@@ -1046,7 +1121,8 @@ fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
             second,
             status::PAID,
             batch,
-            &signed.compute_txid().to_string()
+            &signed.compute_txid().to_string(),
+            0
         )]
     );
 

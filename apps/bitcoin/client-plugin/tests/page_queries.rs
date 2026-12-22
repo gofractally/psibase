@@ -129,6 +129,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
             status: status::PAID,
             batch: 3,
             txid: text(&"cd".repeat(32)),
+            due: 0,
         })],
     );
     wallet_says(wallet, 43, true, 7, "0.01007800");
@@ -208,4 +209,70 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
         "bridge.not-set-up.answer",
         &items(nobody).pop().expect("not set up").answer,
     );
+}
+
+/// THE NEXT BATCH'S START, as the page's own query is answered it: alice's
+/// withdrawal waits and she allowed the app to start it (the line says
+/// from when, and that it is started for her); then the time came and her
+/// client refused the app's own start (the line says why, and the press is
+/// hers). Kept beside the page's tests as the other answers are.
+#[test]
+fn the_pages_bridge_query_says_who_starts_a_batch_and_when() {
+    const WHY: &str = "host: no page asked for this transaction: it needs fuel: a refill is not bought in the background";
+    // (A hundred seconds before her withdrawal's batch may be made.)
+    start_at(1_766_000_200, "alice");
+    let bridge = Prepared::new(BRIDGE);
+    let b = open(7, bridge.request("{}"));
+    let subscription = subscription();
+    serve_with(&|query: &str| {
+        if query.contains("mine(owner") {
+            Ok(format!(
+                r#""mine":{{"held":488900,"addresses":[{{"index":3,"address":"bcrt1qmine"}}],"withdrawals":[{{"id":11,"address":"{TO}","amount":500000,"maxFee":10000,"serviceFee":100,"status":0,"batch":0,"signed":0,"txid":"","due":1766000300}}]}}"#
+            ))
+        } else {
+            node(query)
+        }
+    });
+    block(subscription, 40, vec![]);
+    let (wake_request, at) = wake();
+    assert_eq!(switch(true), 1);
+    let item = items(b).pop().expect("waiting, and allowed");
+    let read = bridge.read(&item.answer);
+    assert_eq!(read["errors"], serde_json::Value::Null, "{read}");
+    assert_eq!(
+        (
+            &read["data"]["mine"]["startable"],
+            &read["data"]["mine"]["background"],
+            &read["data"]["mine"]["startSaid"]
+        ),
+        (
+            &serde_json::json!(false),
+            &serde_json::json!(true),
+            &serde_json::json!("")
+        ),
+        "{read}"
+    );
+    kept("bridge.waiting.answer", &item.answer);
+
+    woke(wake_request, at);
+    assert_eq!(switch(true), 1);
+    let sent = sent_under();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    refused(sent[0].0, WHY);
+    let item = items(b).pop().expect("refused, and hers to start");
+    let read = bridge.read(&item.answer);
+    assert_eq!(
+        (
+            &read["data"]["mine"]["startable"],
+            &read["data"]["mine"]["background"],
+            &read["data"]["mine"]["startSaid"]
+        ),
+        (
+            &serde_json::json!(true),
+            &serde_json::json!(true),
+            &serde_json::json!(WHY)
+        ),
+        "{read}"
+    );
+    kept("bridge.startable.answer", &item.answer);
 }
