@@ -20,6 +20,7 @@
             "packages/user/Branding/ui",
             "packages/user/Evaluations/ui",
             "packages/user/Config/ui",
+            "packages/user/Activity/ui",
             "packages/user/Explorer/ui",
             "packages/user/Tokens/ui",
             "packages/user/Escrow/ui",

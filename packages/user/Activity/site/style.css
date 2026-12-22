@@ -327,6 +327,39 @@ a.li:hover {
 .one .foot {
     margin-top: 10px;
 }
+/* An action's arguments, under its line: the JSON as it was read, or the bytes, and one line that says which. */
+.li.flat:has(.args) {
+    align-items: start;
+}
+.args {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 6px;
+    min-width: 0;
+}
+.args .json {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--soft);
+    max-height: 22em;
+    overflow: auto;
+}
+.args .wrap {
+    color: var(--muted);
+    max-height: 6.5em;
+    overflow: auto;
+}
+/* The reason is read whole, and its "i" opens beside it. */
+.li .what .args .s {
+    white-space: normal;
+    overflow: visible;
+}
+.args .s .hasi {
+    margin-left: 6px;
+}
 .st {
     display: inline-flex;
     align-items: center;

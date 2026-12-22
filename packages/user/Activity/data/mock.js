@@ -55,9 +55,20 @@
     // The one row asked for: the bytes where the row is held whole, and the hash of a large part.
     const one = (found) => {
         if (!found) return null;
-        const actions = found.actions.map((a, i) => Object.assign({}, a, a.size > 16 * 1024 ? { hash: state === "hostile" ? MARKUP : hex(32, i + 91) } : {}));
+        const actions = found.actions.map((a, i) => Object.assign({}, a, a.size > 16 * 1024 ? { hash: state === "hostile" ? MARKUP : hex(32, i + 91) } : { data: state === "hostile" ? MARKUP : hex(a.size, i + 3) }));
         return Object.assign({}, found, { actions }, found.holds === "whole" ? { bytes: state === "hostile" ? MARKUP : hex(240, found.at & 0xff) } : {});
     };
+    // What the reader says of an action's arguments, made up: read, not fitting, no such action, no schema.
+    const READINGS = {
+        "ex/order": { read: true, json: '{"market":"psi/btc","side":"buy","price":"4812345678901234567","amount":"250000","good_until":1797897005}' },
+        "tokens/credit": { read: true, json: '{"token_id":1,"debitor":"bob","amount":"18446744073709551615","memo":"rent, \\"December\\""}' },
+        "tokens/debit": { read: false, why: 'The arguments do not read as the schema\'s "debit": the bytes end before the member "memo".' },
+        "mining/claim": { read: true, json: "{}" },
+        "vserver/refill": { read: false, why: 'The service\'s schema has no action "refill".' },
+    };
+    const NO_SCHEMA = { read: false, why: "The service publishes no schema, so its arguments cannot be read." };
+    const read = (service, method) =>
+        new Promise((resolve) => setTimeout(() => resolve(state === "hostile" ? (service.length % 2 ? { read: true, json: JSON.stringify({ memo: MARKUP }) } : { read: false, why: MARKUP }) : READINGS[`${service}/${method}`] || NO_SCHEMA), 250));
     // What this device holds and the two settings, made up. A change that lowers a limit waits on "Home".
     const day = 24 * 60 * min;
     let held = { bytes: 13002547, rowBytes: 12776659, whole: 1180, pruned: 3, remembered: 9412, lines: 10595, oldest: now - 61 * day, keepDays: 0, quota: 256 * 1024 * 1024, ceiling: 1024 * 1024 * 1024, kept: false };
@@ -99,6 +110,7 @@
         who: () => Promise.resolve("alice"),
         rows,
         row: (at, name) => Promise.resolve(one(all.concat(hostile).find((r) => r.at === at && r.name === name))),
+        read,
         space,
         keep,
         level,

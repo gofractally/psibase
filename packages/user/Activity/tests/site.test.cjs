@@ -37,6 +37,17 @@ test("the build makes the package from this folder, for the account `activity`, 
     const depends = block.slice(block.indexOf("DEPENDS ${ACTIVITY_DIR}"));
     const named = [...depends.matchAll(/\$\{ACTIVITY_DIR\}\/(\S+)/g)].map((m) => m[1]).sort();
     assert.deepEqual(named, filesOf("site").concat(filesOf(join("listing", "appstore"))).sort());
+    // ONE FILE OF THE SITE IS BUILT (ui/): the reader of an action's arguments. It is served beside the plain files
+    // under a name none of them has, the package waits for its build, and the build is one of the yarn project's.
+    assert.ok(block.includes("SITE ${ACTIVITY_DIR}/ui/dist/arguments.js /js/arguments.js\n"));
+    assert.match(depends, /\$\{Activity_js_DEP\}\s*\)/);
+    assert.ok(!filesOf("site").includes(join("site", "js", "arguments.js")));
+    const pages = readFileSync(at("..", "..", "..", "web-apps.cmake"), "utf8");
+    assert.match(pages, /add_page_build\(Activity_js \$\{CMAKE_CURRENT_SOURCE_DIR\}\/packages\/user\/Activity\/ui\s+BYPRODUCTS \$\{CMAKE_CURRENT_SOURCE_DIR\}\/packages\/user\/Activity\/ui\/dist\/arguments\.js\s+DEPENDS \$\{YARN_INSTALL_STAMP\} CommonApiCommonLib_js\s+COMMAND yarn build\s+\)/);
+    assert.ok(pages.includes("set(Activity_js_DEP Activity_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Activity/ui/dist/arguments.js)"));
+    assert.ok(JSON.parse(readFileSync(at("..", "..", "..", "package.json"), "utf8")).workspaces.packages.includes("packages/user/Activity/ui"));
+    assert.match(read("ui", "vite.config.mts"), /input: \{ arguments: path\.resolve\(appDirectory, "src\/arguments\.ts"\) \},\s+preserveEntrySignatures: "strict",\s+output: \{ format: "es", entryFileNames: "\[name\]\.js" \}/);
+    assert.match(read("ui", "src", "arguments.ts"), /^export \{ readArgumentsJson \} from "@shared\/lib\/action-arguments";$/m);
     // It is among the packages the build makes, installs and indexes.
     assert.match(cmake, /^write_package_index\(package-index[^)]*\bActivity\b/m);
     assert.ok(cmake.includes("${SERVICE_DIR}/Activity.psi\n          ${SERVICE_DIR}/Home.psi"));
@@ -90,11 +101,17 @@ test("the document says host-only, and every file it names is in the site", () =
 test("nothing from the log is put on the page as markup, and nothing is read on a timer", () => {
     for (const file of ["app.js", "data.js", "ways.js"]) {
         const source = read("site", "js", file);
-        for (const way of ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "DOMParser", "createContextualFragment", "srcdoc", "eval(", "new Function", "setInterval", "import("]) assert.ok(!source.includes(way), `${file}: ${way}`);
+        for (const way of ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "DOMParser", "createContextualFragment", "srcdoc", "eval(", "new Function", "setInterval"]) assert.ok(!source.includes(way), `${file}: ${way}`);
+        // One file is loaded by script: the page's own reader of an action's arguments, by the data layer, by its name.
+        assert.deepEqual(source.match(/\bimport\([^)]*\)/g) || [], file === "data.js" ? ['import("./arguments.js")'] : [], `${file}: import(`);
         // No style is written by script (the policy would refuse it), and nothing is kept by this page.
         assert.ok(!/\.style\b|\bstyle:/.test(source), `${file}: a style`);
         assert.ok(!/localStorage|sessionStorage|indexedDB|document\.cookie|fetch\(|XMLHttpRequest|WebSocket|postMessage/.test(source), `${file}: keeps or sends`);
     }
+    // ONE THING IS ASKED OF THE NETWORK BY THE PAGE ITSELF: the schema a service publishes, by the data layer, through
+    // the network's library, at the page's own address. The page and its decisions ask for nothing.
+    assert.deepEqual(read("site", "js", "data.js").match(/\bgetText\([^\n]*/g), ["getText(proxyUrl(\"packages\", `/schema?service=${encodeURIComponent(service)}`)).then("]);
+    for (const file of ["app.js", "ways.js"]) assert.ok(!/getText|proxyUrl|siblingUrl|postGraphQL/.test(read("site", "js", file)), file);
     const page = read("site", "js", "app.js");
     // Every link the page makes is a place in the page itself.
     const links = [...page.matchAll(/href: (`[^`]*`|"[^"]*")/g)].map((m) => m[1].slice(1, -1));
@@ -115,7 +132,7 @@ test("the preview is the page itself, with made-up rows in place of the data lay
     assert.ok(!/\brm\b/.test(tool), "the tool deletes nothing");
     // The made-up layer answers the same calls as the real one.
     const calls = (source) => [...source.slice(source.indexOf("window.ActivityData = {")).matchAll(/^\s{4,8}([a-z]+)\b[:,(]/gm)].map((m) => m[1]);
-    const ALL = ["who", "rows", "row", "space", "keep", "level", "improve"];
+    const ALL = ["who", "rows", "row", "read", "space", "keep", "level", "improve"];
     assert.deepEqual(calls(read("data", "mock.js")), ALL);
     assert.deepEqual(calls(read("site", "js", "data.js")), ALL);
     // And the page asks for nothing else.

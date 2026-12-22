@@ -59,6 +59,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:packages/system/VirtualServer/ui"\
     },\
     {\
+      "name": "@psibase/activity-ui",\
+      "reference": "workspace:packages/user/Activity/ui"\
+    },\
+    {\
       "name": "@psibase/appstore-ui",\
       "reference": "workspace:packages/user/AppStore/ui"\
     },\
@@ -180,6 +184,7 @@ const RAW_RUNTIME_STATE =
   "pnpZipBackend": "libzip",\
   "fallbackExclusionList": [\
     ["@psibase/accounts-ui", ["workspace:packages/system/Accounts/ui"]],\
+    ["@psibase/activity-ui", ["workspace:packages/user/Activity/ui"]],\
     ["@psibase/appstore-ui", ["workspace:packages/user/AppStore/ui"]],\
     ["@psibase/auth-delegate-ui", ["workspace:packages/system/AuthDelegate/ui"]],\
     ["@psibase/auth-multi-ui", ["workspace:packages/system/MultiAuth/ui/new"]],\
@@ -3082,6 +3087,19 @@ const RAW_RUNTIME_STATE =
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
           ["vitest", "virtual:391bfc03b612ef8bd889ace6cdda476adc08818b3af8850d2b2cd050a15ecfb773c718b1f665fce8fb21e83da1542a07a16551d0cbbcb1832c11a506b8d4ad31#npm:2.1.9"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@psibase/activity-ui", [\
+      ["workspace:packages/user/Activity/ui", {\
+        "packageLocation": "./packages/user/Activity/ui/",\
+        "packageDependencies": [\
+          ["@psibase/activity-ui", "workspace:packages/user/Activity/ui"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"]\
         ],\
         "linkType": "SOFT"\
       }]\

@@ -160,6 +160,64 @@
         return { words: row.holds === "whole" ? "A large part, in the bytes below. Its SHA-256:" : "A large part, not kept on this device. Its SHA-256:", hash: action.hash };
     };
 
+    /**
+     * JSON TEXT, SET OUT OVER LINES, WITH NOTHING IN IT READ AS A NUMBER: a number of twenty digits leaves as the
+     * digits it came with (`JSON.parse` would round it). Text that is not JSON's is given back as it is.
+     */
+    const setOut = (json) => {
+        const text = String(json);
+        let out = "";
+        let depth = 0;
+        const line = () => `\n${"  ".repeat(depth)}`;
+        for (let i = 0; i < text.length; ++i) {
+            const c = text[i];
+            if (c === '"') {
+                let j = i + 1;
+                while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+                if (j >= text.length) return text;
+                out += text.slice(i, j + 1);
+                i = j;
+            } else if (c === "{" || c === "[") {
+                let j = i + 1;
+                while (j < text.length && /\s/.test(text[j])) ++j;
+                if (text[j] === (c === "{" ? "}" : "]")) {
+                    out += c + text[j];
+                    i = j;
+                } else {
+                    ++depth;
+                    out += c + line();
+                }
+            } else if (c === "}" || c === "]") {
+                if (depth === 0) return text;
+                --depth;
+                out += line() + c;
+            } else if (c === ",") out += c + line();
+            else if (c === ":") out += ": ";
+            else if (!/\s/.test(c)) out += c;
+        }
+        return depth === 0 ? out : text;
+    };
+
+    /**
+     * WHAT THE PAGE SHOWS OF ONE ACTION'S ARGUMENTS (issue 3064). On the one row asked for, an action comes with its
+     * arguments as hex (`data`) where they are small and this device has them; a large part comes as its hash, and
+     * `largeOf` says that. `reading`: what the reader said of the bytes against the schema the service publishes NOW
+     * (js/data.js `read`):
+     *   { read: true, json }    the arguments as one JSON object, as text
+     *   { read: false, why }    not read, and why (no schema published, no such action in it, the bytes do not fit)
+     *   undefined               not asked yet
+     * Answers `{ json, note }`, or `{ hex, why }` (the bytes as they are, with the reason), or `{ why }` (no bytes
+     * here), or null (a large part: nothing more to say). Never a JSON that was not read from the bytes.
+     */
+    const argumentsOf = (row, action, reading) => {
+        if (largeOf(row, action)) return null;
+        const data = action.data;
+        if (typeof data !== "string") return { why: row.unread ? "Not shown: the bytes could not be read." : "Not shown: not kept on this device." };
+        if (!reading) return { hex: data, why: "The service's schema is being read." };
+        if (reading.read !== true) return { hex: data, why: String(reading.why || "The arguments were not read.") };
+        return { json: setOut(reading.json), note: "as the service's schema reads them today" };
+    };
+
     /** A size in bytes for a person: "812 bytes", "12.4 KiB", "3.0 MiB", "1.25 GiB". Cut, never rounded up to the next unit's 1,024. */
     const sizeOf = (bytes) => {
         const n = Math.max(0, Math.trunc(Number(bytes) || 0));
@@ -252,6 +310,7 @@
         open: { text: "No block was named: still waiting, or no answer was recorded.", to: "how-open" },
         list: { text: "This browser only. Another browser or phone keeps a list of its own.", to: "how-device" },
         space: { text: "What is removed for age or space leaves half of its id and its date.", to: "how-space" },
+        read: { text: "Read with the schema the service publishes today. It may have published another since this was sent.", to: "how-read" },
     };
 
     /** What the page says while Home has its question up. */
@@ -259,7 +318,7 @@
 
     const ways = {
         where, refusal, count, stateOf, titleOf, underOf, backgroundOf, pageOf, timeOf, tally, earlier, signedWith, clip,
-        keptOf, largeOf, sizeOf, keepChoices, quotaChoices, levelOf, warningOf, spaceOf, changeOf, keepRefusal,
+        keptOf, largeOf, setOut, argumentsOf, sizeOf, keepChoices, quotaChoices, levelOf, warningOf, spaceOf, changeOf, keepRefusal,
         TIPS, ASKING, WAITED_MS, KEEP_CHOICES, QUOTA_CHOICES,
     };
     if (typeof module === "object" && module.exports) module.exports = ways;

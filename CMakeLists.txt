@@ -1782,7 +1782,9 @@ psibase_package(
 
 # What this browser sent as the person, and what the network answered, served at
 # activity.<root> and drawn in Home's frame (packages/user/Activity/README.md).
-# Static files only, with no bundler: no service and no plugin. The log is the
+# No service and no plugin. The page is static files with no bundler; one more
+# file is built (packages/user/Activity/ui, Activity_js in web-apps.cmake): the
+# reader of an action's arguments, served as /js/arguments.js. The log is the
 # supervisor's, kept in the browser, and handed to an app the person gave leave
 # (packages/user/Supervisor/ui/src/host/signed-reader.ts).
 # NOT IN A DEFAULT SET YET: the leave is given in Home's settings, and Home has
@@ -1796,6 +1798,7 @@ psibase_package(
     SERVICE activity
         # The site is kept in Files (packages/user/Ipfs/SITES.md); its policy is a file of the folder.
         SITE GLOB ${ACTIVITY_DIR}/site/*  /
+        SITE ${ACTIVITY_DIR}/ui/dist/arguments.js /js/arguments.js
         SITE ${ACTIVITY_DIR}/site-settings/_csp /_csp
         # The store's listing rides in the site, and the package lists itself (packages/user/AppStore/STORE.md,
         # "A package that lists itself"): `appstore.listIfReady` in BOTH scripts, the words of listing/profile.json.
@@ -1809,6 +1812,7 @@ psibase_package(
     DEPENDS ${ACTIVITY_DIR}/site/index.html ${ACTIVITY_DIR}/site/style.css ${ACTIVITY_DIR}/site/icon.svg
             ${ACTIVITY_DIR}/site/js/ways.js ${ACTIVITY_DIR}/site/js/app.js ${ACTIVITY_DIR}/site/js/data.js
             ${ACTIVITY_DIR}/listing/appstore/listing.md ${ACTIVITY_DIR}/listing/appstore/img/icon.svg
+            ${Activity_js_DEP}
 )
 
 # The dock, served at home.<root> (gofractally/psibase#2444, an experiment):

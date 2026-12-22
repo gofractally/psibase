@@ -157,15 +157,16 @@ const hexBytes = (hex: string): Uint8Array | undefined => {
 const said = (error: unknown) =>
     error instanceof Error ? error.message : String(error);
 
-/**
- * The arguments of `method` packed in `rawData` (hex), read with the
- * service's published schema.
- */
-export const readArguments = (
+/** The arguments by name, each byte string in them as its length and first bytes; or why they could not be read. */
+type Read =
+    | { shown: true; record: Record<string, unknown> }
+    | { shown: false; why: string };
+
+const read = (
     schema: PublishedSchema,
     method: string,
     rawData: string,
-): Arguments => {
+): Read => {
     if (schema.state === "loading")
         return { shown: false, why: "The service's schema is being read." };
     if (schema.state === "none") return { shown: false, why: NO_SCHEMA };
@@ -214,13 +215,9 @@ export const readArguments = (
                 shown: false,
                 why: `The schema's "${method}" does not name its arguments.`,
             };
-        const short = withBytesShort(value, text) as Record<string, unknown>;
         return {
             shown: true,
-            arguments: Object.entries(short).map(([name, item]) => ({
-                name,
-                value: item === "" ? '""' : words(item),
-            })),
+            record: withBytesShort(value, text) as Record<string, unknown>,
         };
     } catch (error) {
         return {
@@ -228,6 +225,75 @@ export const readArguments = (
             why: `The arguments do not read as the schema's "${method}": ${said(error)}`,
         };
     }
+};
+
+/**
+ * The arguments of `method` packed in `rawData` (hex), read with the
+ * service's published schema.
+ */
+export const readArguments = (
+    schema: PublishedSchema,
+    method: string,
+    rawData: string,
+): Arguments => {
+    const got = read(schema, method, rawData);
+    if (!got.shown) return got;
+    return {
+        shown: true,
+        arguments: Object.entries(got.record).map(([name, item]) => ({
+            name,
+            value: item === "" ? '""' : words(item),
+        })),
+    };
+};
+
+/**
+ * A record whose only member is `value` (an amount, which is a number in a
+ * record on the wire) as that value, wherever it is: as `words` says it.
+ */
+const plain = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(plain);
+    if (!isRecord(value)) return value;
+    const members = Object.entries(value);
+    if (members.length === 1 && members[0][0] === "value")
+        return plain(members[0][1]);
+    return Object.fromEntries(
+        members.map(([name, item]) => [name, plain(item)]),
+    );
+};
+
+/** The arguments as JSON text, or why they could not be shown. */
+export type ArgumentsJson =
+    | { shown: true; json: string }
+    | { shown: false; why: string };
+
+/**
+ * The same reading as ONE JSON OBJECT, as text: each argument by its name
+ * in the schema, with the value as the schema writes it (an account as its
+ * name, a 64-bit number as its digits in a string), a record whose only
+ * member is `value` as that value, and every byte string as its length and
+ * first bytes. For display only: it is not the bytes, and it does not pack
+ * back into them.
+ */
+export const readArgumentsJson = (
+    schema: PublishedSchema,
+    method: string,
+    rawData: string,
+): ArgumentsJson => {
+    const got = read(schema, method, rawData);
+    if (!got.shown) return got;
+    // (Argument by argument: an action whose one argument is named `value` keeps its name.)
+    return {
+        shown: true,
+        json: JSON.stringify(
+            Object.fromEntries(
+                Object.entries(got.record).map(([name, item]) => [
+                    name,
+                    plain(item),
+                ]),
+            ),
+        ),
+    };
 };
 
 /** A value longer than this is cut, with a press that shows all of it. */

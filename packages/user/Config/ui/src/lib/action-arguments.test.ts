@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { LONG_VALUE, NO_SCHEMA, type PublishedSchema, bytesWords, cut, readArguments } from "@shared/lib/action-arguments";
+import { LONG_VALUE, NO_SCHEMA, type PublishedSchema, bytesWords, cut, readArguments, readArgumentsJson } from "@shared/lib/action-arguments";
+import * as psio from "../../../../../../external/psio/js/src/index";
 import tokens from "./fixtures/tokens.schema.json";
 import { TRANSFER } from "./fixtures/transfer";
 
@@ -24,6 +25,45 @@ describe("an action's arguments, read with the schema its service publishes", ()
                 { name: "terms", value: "0" },
             ],
         });
+    });
+    it("are the same reading as one JSON object: every argument by name, no digit of a large number lost, a byte string as its length and first bytes", () => {
+        const got = readArgumentsJson(published, "transfer", TRANSFER);
+        expect(got.shown && JSON.parse(got.json)).toEqual({
+            token_id: 1,
+            // (A 64-bit number is its digits in a string, as the schema writes it: `tag`, and the amount.)
+            from: { trustee: "alice", beneficiary: "alice", kind: 0, tag: "0" },
+            to: { trustee: "bob", beneficiary: "bob", kind: 0, tag: "0" },
+            // (An amount is a record of one member, `value`, on the wire: it is shown as that value, as the words are.)
+            amount: "18446744073709551615",
+            memo: "rent for December",
+            data: "18 bytes: 00112233445566778899aabbccddeeff…",
+            flags: 0,
+            terms: 0,
+        });
+        // (The text itself holds the amount's digits: nothing was made a number on the way.)
+        expect(got.shown && got.json).toContain('"amount":"18446744073709551615"');
+        // (In the schema's order, as the arguments by name are.)
+        expect(got.shown && Object.keys(JSON.parse(got.json))).toEqual((readArguments(published, "transfer", TRANSFER) as { arguments: { name: string }[] }).arguments.map((a) => a.name));
+    });
+    it("as JSON, a record of one member `value` is that value at any depth, and an action's own argument named `value` keeps its name", () => {
+        // `set(value: Middle)`, `Middle { a: Inner, b: Inner, list: Inner[], only: Single }`, `Inner { value: u32 }`, `Single { n: u32 }`: packed here by psio from the JSON beside it.
+        const member = (name: string, type: string) => `{"name":"${name}","type":{"value":{"Type":{"type":"${type}"}}},"attributes":[]}`;
+        const record = (name: string, members: string[]) => `{"name":"${name}","type":{"value":{"Object":{"members":[${members.join(",")}],"attributes":[]}}},"attributes":[]}`;
+        const TYPES = `{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[${record("Set", [member("value", "Middle")])},${record("Middle", [member("a", "Inner"), member("b", "Inner"), member("list", "Inners"), member("only", "Single")])},${record("Inner", [member("value", "U32")])},${record("Single", [member("n", "U32")])},{"name":"Inners","type":{"value":{"List":{"type":{"value":{"Type":{"type":"Inner"}}}}}},"attributes":[]},{"name":"U32","type":{"value":{"Int":{"bits":32,"isSigned":false}}},"attributes":[]}],"ir_version":1}`;
+        const params = '{"value":{"Type":{"type":"Set"}}}';
+        const type = psio.PsszSchema.fromJson(TYPES, "ijson").type(psio.PsszSchema.meta().type<psio.IrAnyType>("AnyType").jsonToValue(params, "ijson"));
+        const packed = Array.from(type.jsonToPssz('{"value":{"a":{"value":7},"b":{"value":9},"list":[{"value":1},{"value":2}],"only":{"n":3}}}', "ijson"), (b) => b.toString(16).padStart(2, "0")).join("");
+        const wrapped: PublishedSchema = { state: "published", text: `{"types":${TYPES},"actions":{"set":{"params":${params}}}}` };
+        expect(readArguments(wrapped, "set", packed)).toEqual({ shown: true, arguments: [{ name: "value", value: "a: 7, b: 9, list: [1, 2], only: {n: 3}" }] });
+        // (Only the name `value` is left out: a record of one member under another name keeps it.)
+        const json = readArgumentsJson(wrapped, "set", packed);
+        expect(json.shown && json.json).toBe('{"value":{"a":7,"b":9,"list":[1,2],"only":{"n":3}}}');
+    });
+    it("as JSON too they are not shown, with the same reason, where they are not read", () => {
+        expect(readArgumentsJson({ state: "none" }, "transfer", TRANSFER)).toEqual({ shown: false, why: NO_SCHEMA });
+        expect(readArgumentsJson(published, "noSuchAction", TRANSFER)).toEqual({ shown: false, why: 'The service\'s schema has no action "noSuchAction".' });
+        expect(readArgumentsJson(published, "transfer", "0a0b0c")).toEqual(readArguments(published, "transfer", "0a0b0c"));
+        expect(readArgumentsJson(published, "transfer", "xyz")).toEqual({ shown: false, why: "The arguments are not bytes written as hex." });
     });
     it("are not shown, with the reason, where the service publishes no schema or the schema could not be asked for", () => {
         expect(readArguments({ state: "none" }, "transfer", TRANSFER)).toEqual({ shown: false, why: NO_SCHEMA });

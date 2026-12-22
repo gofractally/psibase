@@ -167,6 +167,16 @@ add_page_build(AuthMultiNew_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/Multi
 )
 set(AuthMultiNew_js_DEP AuthMultiNew_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/MultiAuth/ui/new/dist/new.html)
 
+# Activity's one built file (packages/user/Activity/ui): the reader of an action's arguments, served as
+# /js/arguments.js beside the page's plain files (packages/user/Activity/README.md). A project of the yarn
+# workspace as the pages above; what it makes is that one module, not a page.
+add_page_build(Activity_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Activity/ui
+    BYPRODUCTS ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Activity/ui/dist/arguments.js
+    DEPENDS ${YARN_INSTALL_STAMP} CommonApiCommonLib_js
+    COMMAND yarn build
+)
+set(Activity_js_DEP Activity_js ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Activity/ui/dist/arguments.js)
+
 # The pages outside the yarn project. Each is built from its own directory
 # alone (--own-sources).
 set(IF_BUILD_NEEDED ${PSIBASE_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/packages/if-build-needed.mjs --own-sources)

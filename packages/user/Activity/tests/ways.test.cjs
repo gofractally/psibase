@@ -216,6 +216,39 @@ test("an action's large part: its hash, and whether this device still has the by
     for (const action of [{ size: 61 }, { size: 61, data: "00" }, { size: 70000, hash: "" }, { size: 70000, hash: 7 }, null, undefined]) assert.equal(ways.largeOf(row({ holds: "pruned" }), action), null, JSON.stringify(action));
 });
 
+test("JSON is set out over lines with no number read: twenty digits leave as they came, text keeps its brackets", () => {
+    assert.equal(ways.setOut('{"to":"bob","amount":{"value":18446744073709551615},"memo":"a {b}, [c]: \\"d\\""}'), '{\n  "to": "bob",\n  "amount": {\n    "value": 18446744073709551615\n  },\n  "memo": "a {b}, [c]: \\"d\\""\n}');
+    assert.equal(ways.setOut('{"list":[1,2,[]],"none":{},"t":true}'), '{\n  "list": [\n    1,\n    2,\n    []\n  ],\n  "none": {},\n  "t": true\n}');
+    assert.equal(ways.setOut('{ "a" : 1 ,\n "b" : [ ] }'), '{\n  "a": 1,\n  "b": []\n}');
+    assert.equal(ways.setOut("{}"), "{}");
+    // (A quote inside a text does not end it: what follows it there is still text, comma, colon, bracket and space.)
+    assert.equal(ways.setOut('{"m":"say \\"a, b: c\\" {now} [x]"}'), '{\n  "m": "say \\"a, b: c\\" {now} [x]"\n}');
+    // What is not JSON's is given back as it is, never mended.
+    for (const text of ['{"a":1', '{"a":"b}', '"a"}', "]", '[1,2]"a']) assert.equal(ways.setOut(text), text, text);
+});
+
+test("an action's arguments: JSON only as the reader read it, else the bytes with the reason, else why there are none; a large part is left to its own line", () => {
+    const sent = row({ holds: "whole" });
+    const small = { service: "tokens", method: "credit", size: 2, data: "0a00" };
+    assert.deepEqual(ways.argumentsOf(sent, small, { read: true, json: '{"to":"bob"}' }), { json: '{\n  "to": "bob"\n}', note: "as the service's schema reads them today" });
+    // Not read: the bytes as they are and the reader's reason; never a JSON.
+    for (const why of ["The service publishes no schema, so its arguments cannot be read.", 'The service\'s schema has no action "credit".', 'The arguments do not read as the schema\'s "credit": too short']) assert.deepEqual(ways.argumentsOf(sent, small, { read: false, why }), { hex: "0a00", why });
+    assert.deepEqual(ways.argumentsOf(sent, small, { read: false }), { hex: "0a00", why: "The arguments were not read." });
+    assert.deepEqual(ways.argumentsOf(sent, small, undefined), { hex: "0a00", why: "The service's schema is being read." });
+    // (An action with no bytes of arguments is read as any other.)
+    assert.deepEqual(ways.argumentsOf(sent, { ...small, size: 0, data: "" }, { read: true, json: "{}" }), { json: "{}", note: "as the service's schema reads them today" });
+    // A reading that does not say `read: true` is not one, whatever else it carries.
+    assert.deepEqual(ways.argumentsOf(sent, small, { json: '{"to":"bob"}' }), { hex: "0a00", why: "The arguments were not read." });
+    assert.deepEqual(ways.argumentsOf(sent, small, { read: "yes", json: '{"to":"bob"}' }), { hex: "0a00", why: "The arguments were not read." });
+    // No bytes were handed: this device does not have them, or the transaction could not be read.
+    const bare = { service: "tokens", method: "credit", size: 61 };
+    assert.deepEqual(ways.argumentsOf(row({ holds: "names" }), bare, { read: true, json: "{}" }), { why: "Not shown: not kept on this device." });
+    assert.deepEqual(ways.argumentsOf(row({ unread: "the bytes are not a signed transaction" }), bare, undefined), { why: "Not shown: the bytes could not be read." });
+    // A large part has its own line (its size and hash): nothing more is said of it, read or not.
+    const large = { service: "sites", method: "storeSys", size: 70000, hash: "ab".repeat(32) };
+    for (const holds of ["whole", "pruned"]) for (const reading of [undefined, { read: true, json: "{}" }]) assert.equal(ways.argumentsOf(row({ holds }), large, reading), null);
+});
+
 test("a size is cut, never rounded up into the next unit", () => {
     const cases = [[0, "0 bytes"], [1, "1 byte"], [812, "812 bytes"], [1023, "1023 bytes"], [1024, "1.0 KiB"], [1536, "1.5 KiB"], [MIB - 1, "1023.9 KiB"], [MIB, "1.0 MiB"], [13002547, "12.4 MiB"], [1024 * MIB - 1, "1023.9 MiB"], [1024 * MIB, "1.00 GiB"], [1536 * MIB, "1.50 GiB"]];
     for (const [bytes, said] of cases) assert.equal(ways.sizeOf(bytes), said, String(bytes));
@@ -323,8 +356,16 @@ test("why the settings were not changed: the supervisor's own sentence for a cha
 
 // THE DATA LAYER, run as the page runs it, with a library that records what was asked.
 const layer = readFileSync(join(__dirname, "../site/js/data.js"), "utf8");
-const run = async ({ top = false, hello = { account: "alice", supervisor: true }, answer, space, keep, improve } = {}) => {
+class RPCError extends Error {
+    constructor(status) {
+        super(`status ${status}`);
+        this.status = status;
+    }
+}
+const run = async ({ top = false, hello = { account: "alice", supervisor: true }, answer, space, keep, improve, schema, reader } = {}) => {
     const asked = [];
+    const fetched = [];
+    const loaded = [];
     const made = { plugin: 0, ready: 0 };
     const window = { ActivityWays: ways, dispatchEvent: (event) => made.events.push(event.type) };
     made.events = [];
@@ -337,6 +378,12 @@ const run = async ({ top = false, hello = { account: "alice", supervisor: true }
             },
         },
         dock: Object.assign({ ready: Promise.resolve(hello) }, improve ? { improve } : {}),
+        RPCError,
+        proxyUrl: (service, path) => `proxy:${service}${path}`,
+        getText: (url) => {
+            fetched.push(url);
+            return schema ? schema(url) : Promise.resolve("{}");
+        },
         clientPlugin: () => {
             ++made.plugin;
             return {
@@ -355,12 +402,19 @@ const run = async ({ top = false, hello = { account: "alice", supervisor: true }
             };
         },
     };
-    const context = vm.createContext({ window, __library: library, Event: class { constructor(type) { this.type = type; } }, Promise, Object, Error });
-    const source = layer.replace(/^import (\{[^}]+\}) from "\/common\/common-lib\.js";$/m, "const $1 = __library;");
-    assert.notEqual(source, layer, "the layer imports the network's library, and nothing else");
+    // (The page's own reader, js/arguments.js, is built: a stand-in is loaded in its place, and says what it was handed.)
+    const __reader = () => {
+        loaded.push(1);
+        return reader ? reader() : Promise.resolve({ readArgumentsJson: (schema, method, data) => ({ shown: true, json: JSON.stringify({ schema, method, data }) }) });
+    };
+    const context = vm.createContext({ window, __library: library, __reader, Event: class { constructor(type) { this.type = type; } }, Promise, Object, Error });
+    const named = layer.replace(/^import (\{[^}]+\}) from "\/common\/common-lib\.js";$/m, "const $1 = __library;");
+    assert.notEqual(named, layer, "the layer imports the network's library, and nothing else");
+    const source = named.replace('import("./arguments.js")', "__reader()");
+    assert.notEqual(source, named, "the layer loads its own reader by its name");
     assert.equal((layer.match(/^import /gm) || []).length, 1);
     vm.runInContext(`(() => {${source}\n})()`, context);
-    return { data: window.ActivityData, asked, made };
+    return { data: window.ActivityData, asked, made, fetched, loaded };
 };
 // (What the layer makes is made in its own realm: compared here by what it says, as plain data.)
 const plain = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
@@ -477,6 +531,69 @@ test("how the dock runs is its hello's word; its sheet of the ways to keep histo
     const { data } = await run({ improve: () => ++shown });
     assert.equal(data.improve(), undefined);
     assert.equal(shown, 1);
+});
+
+test("an action's arguments are read with the schema its service publishes: asked of the network once for a service, and only when asked for", async () => {
+    const { data, fetched, loaded } = await run({ schema: (url) => Promise.resolve(`{"of":"${url}"}`) });
+    await data.rows();
+    // (The list needs neither: the reader is not loaded and nothing is fetched until a transaction is looked at.)
+    assert.deepEqual([fetched, loaded], [[], []]);
+    const read = await data.read("tokens", "credit", "0a00");
+    assert.equal(read.read, true);
+    assert.deepEqual(JSON.parse(read.json), { schema: { state: "published", text: '{"of":"proxy:packages/schema?service=tokens"}' }, method: "credit", data: "0a00" });
+    await data.read("tokens", "debit", "0b");
+    await data.read("ex", "order", "0c");
+    assert.deepEqual(fetched, ["proxy:packages/schema?service=tokens", "proxy:packages/schema?service=ex"]);
+    assert.equal(loaded.length, 1);
+    // (A service's name is one value in the address, whatever is in it.)
+    await data.read("a b&c=d/e", "x", "00");
+    assert.equal(fetched[2], "proxy:packages/schema?service=a%20b%26c%3Dd%2Fe");
+});
+
+test("what the reader says is handed on as it is: read with its JSON, or not read with its reason", async () => {
+    const said = [{ shown: true, json: '{"to":"bob"}', more: 1 }, { shown: false, why: 'The service\'s schema has no action "credit".' }, { shown: "yes", json: "{}", why: "not said to be shown" }];
+    const { data } = await run({ reader: () => Promise.resolve({ readArgumentsJson: () => said.shift() }) });
+    assert.deepEqual(plain(await data.read("tokens", "credit", "0a")), { read: true, json: '{"to":"bob"}' });
+    assert.deepEqual(plain(await data.read("tokens", "credit", "0a")), { read: false, why: 'The service\'s schema has no action "credit".' });
+    // (Only `shown: true` is a reading.)
+    assert.deepEqual(plain(await data.read("tokens", "credit", "0a")), { read: false, why: "not said to be shown" });
+});
+
+test("a service that publishes no schema is an answer and is not asked again; a schema that could not be asked for is asked again", async () => {
+    // (Only the library's own "not found" is the answer "publishes none": another fault that carries that number is a fault.)
+    const answers = [() => Promise.reject(new RPCError(404)), () => Promise.reject(new RPCError(500)), () => Promise.reject(Object.assign(new Error("the node did not answer"), { status: 404 })), () => Promise.reject(undefined), () => Promise.resolve("{}")];
+    const { data, fetched } = await run({ schema: () => answers.shift()() });
+    const schemaOf = async (service) => JSON.parse((await data.read(service, "m", "00")).json).schema;
+    assert.deepEqual(await schemaOf("none"), { state: "none" });
+    assert.deepEqual(await schemaOf("none"), { state: "none" });
+    assert.equal(fetched.length, 1);
+    // (A refusal that is not "not found" is not "publishes none".)
+    assert.deepEqual(await schemaOf("down"), { state: "failed", why: "status 500" });
+    assert.deepEqual(await schemaOf("down"), { state: "failed", why: "the node did not answer" });
+    assert.deepEqual(await schemaOf("down"), { state: "failed", why: "undefined" });
+    assert.deepEqual(await schemaOf("down"), { state: "published", text: "{}" });
+    assert.deepEqual(await schemaOf("down"), { state: "published", text: "{}" });
+    assert.equal(fetched.length, 5);
+});
+
+test("the page's reader could not be loaded: that is said, nothing is thrown, and it is loaded again next time", async () => {
+    const tries = [() => Promise.reject(new Error("js/arguments.js was not found")), () => Promise.reject(undefined), () => Promise.resolve({ readArgumentsJson: () => ({ shown: true, json: "{}" }) })];
+    const { data, loaded } = await run({ reader: () => tries.shift()() });
+    assert.deepEqual(plain(await data.read("tokens", "credit", "0a")), { read: false, why: "The arguments could not be read: js/arguments.js was not found" });
+    assert.deepEqual(plain(await data.read("tokens", "credit", "0a")), { read: false, why: "The arguments could not be read: undefined" });
+    assert.deepEqual(plain(await data.read("tokens", "credit", "0a")), { read: true, json: "{}" });
+    assert.deepEqual(plain(await data.read("tokens", "credit", "0a")), { read: true, json: "{}" });
+    assert.equal(loaded.length, 3);
+});
+
+test("NOTHING IS SAID OF AN ACTION'S ARGUMENTS BEFORE THE ONE ROW WAS READ, and only its bytes are handed to the reader", () => {
+    const page = readFileSync(join(__dirname, "../site/js/app.js"), "utf8");
+    assert.equal((page.match(/data\.read\(/g) || []).length, 1);
+    assert.match(page, /if \(typeof action\.data === "string"\) data\.read\(action\.service, action\.method, action\.data\)\.then\(show\);/);
+    assert.match(page, /loaded \? argumentsView\(row, a\) : null,/);
+    // (The list's own row is drawn first, without its bytes: `loaded` is false for it, and true only for a row the reading handed.)
+    assert.match(page, /draw\(found, null, false\);/);
+    assert.match(page, /data\.row\(at, name\)\.then\(\(row\) => draw\(row \|\| found, row && row\.bytes, Boolean\(row\)\), \(\) => undefined\);/);
 });
 
 test("ONLY THE PERSON'S PRESS ON \"Save\" asks for a change, and only a press asks the dock for its sheet; the space is read after the rows, never before", () => {
