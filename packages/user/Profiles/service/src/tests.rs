@@ -592,6 +592,34 @@ mod tests {
         Ok(())
     }
 
+    /// ...AND WHERE THE ACCOUNT NO LONGER LETS THIS APP WRITE TO ITS FILES.
+    /// Ending the app's place there takes nothing out (the file is the
+    /// account's, and stays), so the picture stays until the account takes
+    /// it down here; and that is one action of this service's own, with
+    /// nothing of the file store's beside it (which is what the client
+    /// plugin sends then: the file store would add no removal).
+    #[psibase::test_case(packages("Profiles"))]
+    fn the_picture_is_taken_down_also_where_the_account_ended_this_apps_place_in_its_files(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        let carol = account!("carol");
+        chain.new_account(carol)?;
+        kept(&chain, carol, PNG);
+        crate::Wrapper::push_from(&chain, carol).setAvatar().get()?;
+        Files::push_from(&chain, carol).revoke(SERVICE).get()?;
+        settle(&chain);
+        assert_eq!(said(&chain, "carol"), "/avatar/carol");
+        assert_eq!(asked(&chain, "/avatar/carol", &[]).status, 200);
+
+        crate::Wrapper::push_from(&chain, carol)
+            .removeAvatar()
+            .get()?;
+        settle(&chain);
+        assert_eq!(said(&chain, "carol"), "");
+        assert_eq!(asked(&chain, "/avatar/carol", &[]).status, 404);
+        Ok(())
+    }
+
     /// A PICTURE IS ONE STORED CHUNK, AS IT IS, THAT A TRANSACTION CAN READ:
     /// a larger file (the node sends its bytes itself, from several rows,
     /// and no service sees them), a file stored compressed, and a file
