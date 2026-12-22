@@ -96,8 +96,8 @@ export const pressSeen = async (page, locator, what, { touch = false } = {}) => 
 /**
  * ON THE VAULT'S OWN PAGE, the screen that asks for the key: it is the top-level page of the vault's host; it shows
  * the account's name and the key as a username and its password (the pair a password manager fills and saves), the
- * key hidden, and one primary button. The button is off, with the reason beside it, until the key is whole. The key is
- * typed and sent. Returns what the screen said.
+ * key hidden, and one primary button. The button is off, with the reason beside it, until the key is whole: while it
+ * is short, and when it is whole with one character wrong. The key is typed and sent. Returns what the screen said.
  */
 export const typeSecretKey = async (page, root, name, secret, { touch = false } = {}) => {
     await page.waitForSelector("#sk-field", { state: "visible", timeout: T });
@@ -130,6 +130,11 @@ export const typeSecretKey = async (page, root, name, secret, { touch = false } 
     await page.locator("#sk-field").fill(secret.slice(0, 20));
     const part = await drawn();
     if (!part.off || part.why !== `Too short: 20 of ${secret.length} characters.`) throw new Error(`with 20 characters typed, the key's button is ${part.off ? "off" : "on"} and beside it: "${part.why}"`);
+    // (The whole key with ONE character that is another, as a person mistypes it: the key's own check shows it. The
+    // button stays off and the page says what is wrong, so a mistyped key is never sent.)
+    await page.locator("#sk-field").fill(secret.slice(0, 30) + (secret[30] === "2" ? "3" : "2") + secret.slice(31));
+    const typo = await drawn();
+    if (!typo.off || typo.why !== "There is a typo in this key.") throw new Error(`with one character of the key wrong, the key's button is ${typo.off ? "off" : "on"} and beside it: "${typo.why}"`);
     // (The whole key, as a person pastes it from a note: in groups, with spaces. The page takes it as it is meant;
     // nobody is told to put it right. No letter's case is touched: a capital is another character.)
     await page.locator("#sk-field").fill(` ${secret.match(/.{1,4}/g).join(" ")} `);
