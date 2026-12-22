@@ -22,6 +22,8 @@ use std::task::{Context, Poll, Waker};
 pub struct Remote {
     to: Cow<'static, str>,
     timeout_ms: u64,
+    /// See [`Remote::on_its_own`].
+    own: bool,
 }
 
 impl Remote {
@@ -29,12 +31,14 @@ impl Remote {
         Remote {
             to: Cow::Borrowed(to),
             timeout_ms: rt::DEFAULT_TIMEOUT_MS,
+            own: false,
         }
     }
     pub fn to(to: impl Into<String>) -> Remote {
         Remote {
             to: Cow::Owned(to.into()),
             timeout_ms: rt::DEFAULT_TIMEOUT_MS,
+            own: false,
         }
     }
     /// 0: wait as long as it takes (a question to a person).
@@ -42,10 +46,31 @@ impl Remote {
         self.timeout_ms = ms;
         self
     }
+    /// CALLS OF THE MODULE'S OWN: each is made for no request the module is
+    /// serving, whichever task makes it. Without this a call made while a
+    /// request is served is made FOR that request: the broker keeps it
+    /// under it, and what the callee then asks of the host is asked in the
+    /// chain of the view that began it. For a callee that is not trusted
+    /// with that (any app's plugin asked for a drawing: `coin`,
+    /// `account_kinds`), the call is made on its own: nothing the callee
+    /// does while it serves it has a view's request at its root, so no host
+    /// signs a transaction for it, shows a view for it or contacts an
+    /// outside host for it (`rt::send_own_request`).
+    pub(crate) fn on_its_own(mut self) -> Remote {
+        self.own = true;
+        self
+    }
+    fn send(&self, method: &str, body: Vec<u8>) -> u64 {
+        if self.own {
+            rt::send_own_request(&self.to, method, body, self.timeout_ms)
+        } else {
+            rt::send_request(&self.to, method, body, self.timeout_ms)
+        }
+    }
     /// A call whose method is known only by name (a generic tool).
     pub fn call_raw(&self, method: &str, body: Vec<u8>) -> Call<Vec<u8>> {
         Call {
-            request: rt::send_request(&self.to, method, body, self.timeout_ms),
+            request: self.send(method, body),
             decode: raw,
             done: false,
         }
@@ -58,7 +83,7 @@ impl Remote {
         decode: fn(&[u8]) -> PsszResult<R>,
     ) -> Call<R> {
         Call {
-            request: rt::send_request(&self.to, M::NAME, psio::to_pssz(&args), self.timeout_ms),
+            request: self.send(M::NAME, psio::to_pssz(&args)),
             decode,
             done: false,
         }
@@ -72,7 +97,7 @@ fn raw(bytes: &[u8]) -> PsszResult<Vec<u8>> {
 impl Caller for Remote {
     type Output<R> = Call<R>;
     fn call<M: Method>(&self, args: M) -> Call<M::Result> {
-        let request = rt::send_request(&self.to, M::NAME, psio::to_pssz(&args), self.timeout_ms);
+        let request = self.send(M::NAME, psio::to_pssz(&args));
         Call {
             request,
             decode: M::result_from_pssz,

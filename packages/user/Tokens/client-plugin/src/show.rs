@@ -9,6 +9,7 @@
 //! and nothing else. A memo never passes through here as a sentence.
 
 use crate::api;
+use psibase_client_plugin::account_kinds::AccountKind;
 use psibase_client_plugin::names::kept;
 
 // ---------------------------------------------------------------------
@@ -1824,6 +1825,11 @@ pub struct GroupFacts<'a> {
     /// the trustee of, goes on past what was read.
     pub more_mine: bool,
     pub more_held: bool,
+    /// What the token's ISSUER calls the kinds of account it keeps for
+    /// people, as its client plugin said (`coins::kinds_of`); empty: it
+    /// said none, or was not asked. They name only what the issuer holds
+    /// for the user.
+    pub kinds: &'a [AccountKind],
 }
 
 pub const YOURS: &str = "YOURS";
@@ -1866,26 +1872,32 @@ pub fn waiting_name(memo: &str) -> String {
 }
 
 /// What an escrow that is neither fuel nor a waiting payment nor a
-/// sub-account of the user's own is called: "Holding", its tag's number
-/// where it has a tag, and the type its trustee gave it. (The wallet
-/// knows no app's types or tags: what an exchange calls its trading
-/// balance in market 3 is "Holding 3 · type 16" here. The tag is the
-/// app's number, never read as a name: `api::tag_name`.)
-pub fn holding_name(address: &api::Address) -> String {
-    let kind = if address.kind == 0 {
-        String::new()
-    } else {
-        format!("type {}", address.kind)
-    };
-    let tagged = match address.tag {
-        0 => "Holding".to_string(),
-        tag => format!("Holding {tag}"),
-    };
-    if kind.is_empty() {
-        tagged
-    } else {
-        format!("{tagged} · {kind}")
+/// sub-account of the user's own is called. WHAT ITS KEEPER CALLS THAT
+/// KIND OF ACCOUNT where the keeper's client plugin named it (`kinds`:
+/// "Auction account"; `coins::kinds_of` says whose plugin is asked);
+/// otherwise "Holding". Then its tag's number where it has a tag: the
+/// app's number, never read as a name (`api::tag_name`).
+///
+/// THE TYPE'S NUMBER IS NOT IN THE NAME: it is the app's own numbering,
+/// which a person has no use for. It is said among the row's marks
+/// ([`type_mark`]), where the row's terms are.
+pub fn holding_name(address: &api::Address, kinds: &[AccountKind]) -> String {
+    let what = kinds
+        .iter()
+        .find(|named| named.kind == address.kind)
+        .map_or(HOLDING, |named| named.name.as_str());
+    match address.tag {
+        0 => what.to_string(),
+        tag => format!("{what} {tag}"),
     }
+}
+
+/// What a holding is called where its keeper names no kind for it.
+pub const HOLDING: &str = "Holding";
+
+/// The type its keeper gave a holding, as a mark; none for no type.
+pub fn type_mark(address: &api::Address) -> Option<api::Mark> {
+    (address.kind != 0).then(|| mark(format!("Account type {}", address.kind), "plain"))
 }
 
 fn row_key(address: &api::Address) -> String {
@@ -2392,7 +2404,13 @@ pub fn groups(f: GroupFacts) -> api::Groups {
             // Any other escrow: an app's holding for the user, or what
             // the user holds for somebody.
             row.what = api::row::HOLDING.to_string();
-            row.name = holding_name(at);
+            // (An app's names are for what THAT app keeps for the user:
+            // the token's issuer, the one app whose plugin is asked.)
+            let kinds = match for_me && api::same_account(&at.trustee, &token.issuer) {
+                true => f.kinds,
+                false => &[],
+            };
+            row.name = holding_name(at, kinds);
             let may = if for_me {
                 line.terms.beneficiary_withdraws
             } else {
@@ -2506,6 +2524,9 @@ pub fn groups(f: GroupFacts) -> api::Groups {
             &names,
             only_other && !row.note.is_empty() && !line.frozen && !cancelled,
         );
+        if row.what == api::row::HOLDING {
+            row.marks.extend(type_mark(at));
+        }
         row.more = more_of(line, waiting, false);
         row.names = names.list();
         row

@@ -212,6 +212,8 @@ pub const CALLERS: &[(&str, Caller)] = &[
     ("move_issuer", OwnView),
     ("group_by_issuer", OwnView),
     ("fold_issuer", OwnView),
+    // ---- a token's coin, as kept on this device ----
+    ("redraw_coin", OwnView),
 ];
 
 /// The class of a method; none: it has none, and is not answered.

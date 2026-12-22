@@ -25,6 +25,9 @@ use crate::api::{self, own_list::*, ApiHandler};
 use crate::named::Named;
 use crate::plugin::Tokens;
 use psibase_client_plugin::names::kept;
+// (Which characters are not shown, and which are written only with
+// another: the one list, `plain`.)
+use psibase_client_plugin::plain::{hidden, joins};
 use psibase_client_plugin::{self as pcp, table, Error, Page, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::collections::{BTreeMap, BTreeSet};
@@ -85,43 +88,6 @@ pub const CHANGED_ELSEWHERE: &str =
 
 // ---------------------------------------------------------------------
 // What needs no host
-
-/// A character that is written as nothing, or that turns the text around
-/// it: a zero-width space, the marks of a direction (an override, an
-/// embedding, an isolate), a soft hyphen, a filler, a tag. A name that
-/// held one could look empty, or read backwards.
-fn hidden(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{034F}'
-            | '\u{061C}'
-            | '\u{115F}'
-            | '\u{1160}'
-            | '\u{17B4}'
-            | '\u{17B5}'
-            | '\u{180B}'..='\u{180F}'
-            | '\u{200B}'
-            | '\u{200E}'
-            | '\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{3164}'
-            | '\u{FEFF}'
-            | '\u{FFA0}'
-            | '\u{FFF9}'..='\u{FFFB}'
-            | '\u{1D173}'..='\u{1D17A}'
-            | '\u{E0000}'..='\u{E0FFF}'
-    )
-}
-
-/// A character that is written only WITH another: the two joiners (an
-/// emoji of several, a script that needs one) and the variation
-/// selectors (an emoji's form). They pass inside a name; a name made of
-/// nothing else is not one.
-fn joins(c: char) -> bool {
-    matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}')
-}
 
 /// A name of a person's own as it is kept: the spaces around it dropped.
 /// Empty: no name. Refused: more than [`NAME_MAX`] characters; a
@@ -261,7 +227,7 @@ pub fn issuer_moved(
 /// a number itself, `state::token_info` and `names::called`: one that
 /// does not read back is a fault of the plugin's, and a group of "no
 /// issuer" that can be neither folded nor moved would hide it.)
-fn issuer_of(token: &api::TokenInfo) -> std::result::Result<u64, String> {
+pub fn issuer_of(token: &api::TokenInfo) -> std::result::Result<u64, String> {
     kept::number_of(&token.issuer)
         .filter(|number| *number != 0)
         .ok_or_else(|| issuer_not_read(token.id, &token.issuer))

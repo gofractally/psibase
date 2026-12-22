@@ -39,6 +39,11 @@ pub const NO_BTC: &str = "psi takes no btc yet";
 pub const NO_TERM: &str = "no such term";
 pub const NO_AMOUNT: &str = "amount must be more than zero";
 
+/// What psi calls the account a person holds at psi (the row
+/// `{psi, account, HELD, 0}` of a token), as a wallet writes it under
+/// psi's name.
+pub const HELD_NAME: &str = "Auction account";
+
 interface! {
     pub trait Api = "psi" {
         fn login(user: String, service: String, chain: String);
@@ -101,5 +106,19 @@ interface! {
         /// transaction's id; empty where the person had accepted psi
         /// already, and nothing was sent. `me.accepted` says so from then on.
         fn accept() -> String;
+
+        /// ONE SIDE OF THE COIN of a token psi issues, as a wallet shows
+        /// it: the form `psibase_client_plugin::coin`. `name` is the
+        /// token's name within psi (`b271213` for a bond, whose date is on
+        /// its rim; anything else is drawn as psi itself). Answered to
+        /// anybody, the same to everybody, from the arguments alone:
+        /// nothing is read and nothing is asked for it.
+        fn coin(token: u32, name: String, side: u8, detail: u8) -> psibase_client_plugin::coin::Coin;
+
+        /// WHAT PSI CALLS THE KINDS OF ACCOUNT it keeps for people: the
+        /// form `psibase_client_plugin::account_kinds`. One kind: what an
+        /// account holds at psi ([`HELD_NAME`]). Answered to anybody, the
+        /// same to everybody.
+        fn account_kinds() -> Vec<psibase_client_plugin::account_kinds::AccountKind>;
     }
 }
