@@ -13,10 +13,13 @@
 //! page's own storage), one row an account, so that a page loaded again
 //! loses none. Whether their round still takes wins is the chain's to
 //! say; what is kept of a round it has closed is dropped, not sent.
+//! And what the person's view counts for them to see, with whether they
+//! want the machine silent (`count`, `mute`; the table `Counts`), a row
+//! an account: for show, nothing paid depends on it.
 //!
 //! WHO MAY CALL: every method is for PowerPlay's own view (the request
 //! began in a view of this app and is sent by a view). Anybody else is
-//! refused in the same words.
+//! refused in the same words. `login` is the broker's alone.
 //!
 //! NOT HERE YET (said in the package's README): a live query for another
 //! app's plugin; the `Mutation` and `Subscription` roots of the schema
@@ -44,6 +47,48 @@ pub struct Kept {
     pub wins: Vec<api::Win>,
 }
 pcp::table!(Kept as "Waiting", persistent, String, |row| row.account.clone());
+
+/// WHAT AN ACCOUNT'S VIEW COUNTS FOR IT TO SEE (`count`), and whether
+/// the person wants the machine silent (`mute`): for show, and kept by
+/// the host, for the device, so that it is in no page's own storage and
+/// a page loaded again goes on from it.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Counted {
+    pub account: String,
+    pub proofs: u32,
+    pub shares: u64,
+    pub points: u64,
+    pub rate: u32,
+    pub muted: bool,
+}
+pcp::table!(Counted as "Counts", persistent, String, |row| row.account.clone());
+
+impl Counted {
+    /// The account's row; one of nothing where none is kept.
+    async fn of(account: String) -> Result<Counted> {
+        Ok(Table::<Counted>::new()
+            .get(&account)
+            .await?
+            .unwrap_or(Counted {
+                account,
+                proofs: 0,
+                shares: 0,
+                points: 0,
+                rate: 0,
+                muted: false,
+            }))
+    }
+
+    fn said(&self) -> api::Counts {
+        api::Counts {
+            proofs: self.proofs,
+            shares: self.shares,
+            points: self.points,
+            rate: self.rate,
+            muted: self.muted,
+        }
+    }
+}
 
 struct PowerPlay;
 
@@ -88,8 +133,14 @@ async fn act(actions: Vec<(&str, Vec<u8>)>, change: Change) -> Result<String> {
 }
 
 impl ApiHandler for PowerPlay {
-    async fn login(&self, user: String, _service: String, _chain: String) -> Result<()> {
-        picture::user_is(&user);
+    async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        // Only the broker signs a plugin in, and who is signed in is
+        // what the broker's own message set (`host::user`), never what
+        // a caller says.
+        if host::sender() != envelope::HOST {
+            return Err(Error::new(api::NOT_YOURS));
+        }
+        picture::user_is(&host::user());
         Ok(())
     }
 
@@ -189,6 +240,31 @@ impl ApiHandler for PowerPlay {
             wins: row.wins,
         }))
     }
+
+    async fn count(&self, proofs: u32, shares: u64, points: u64, rate: u32) -> Result<api::Counts> {
+        own_view_only()?;
+        let mut row = Counted::of(signed_in()?).await?;
+        if (proofs, shares, points, rate) != (0, 0, 0, 0) {
+            row.proofs = row.proofs.saturating_add(proofs);
+            row.shares = row.shares.saturating_add(shares);
+            row.points = row.points.saturating_add(points);
+            if rate != 0 {
+                row.rate = rate;
+            }
+            Table::<Counted>::new().put(&row).await?;
+        }
+        Ok(row.said())
+    }
+
+    async fn mute(&self, muted: bool) -> Result<api::Counts> {
+        own_view_only()?;
+        let mut row = Counted::of(signed_in()?).await?;
+        if row.muted != muted {
+            row.muted = muted;
+            Table::<Counted>::new().put(&row).await?;
+        }
+        Ok(row.said())
+    }
 }
 
 /// One answer of a live query: the query run over what is held, after
@@ -233,7 +309,7 @@ async fn evaluate(query: &[u8], reader: &picture::Reader) -> Result<Live> {
 psibase_client_plugin::export! {
     contract: 2,
     interfaces: [api::api::Tag],
-    tables: [Kept],
+    tables: [Kept, Counted],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&PowerPlay, &m.method, &m.body).await
     },

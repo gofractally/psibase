@@ -434,10 +434,139 @@ fn what_is_no_list_of_wins_is_not_kept() {
             host.call_on(
                 origin,
                 from,
+                "count",
+                psio::to_pssz(&(1u32, 1u64, 1u64, 1u32))
+            ),
+            Err(api::NOT_YOURS.to_string())
+        );
+        assert_eq!(
+            host.call_on(origin, from, "mute", psio::to_pssz(&(true,))),
+            Err(api::NOT_YOURS.to_string())
+        );
+        assert_eq!(
+            host.call_on(
+                origin,
+                from,
                 "keep",
                 psio::to_pssz(&(1000u32, 1u64, vec![win(5)]))
             ),
             Err(api::NOT_YOURS.to_string())
         );
     }
+}
+
+fn count(host: &mut Host, proofs: u32, shares: u64, points: u64, rate: u32) -> api::Counts {
+    let answer = host
+        .view("count", psio::to_pssz(&(proofs, shares, points, rate)))
+        .unwrap();
+    psio::from_pssz(&answer).unwrap()
+}
+
+#[test]
+fn what_the_view_counts_is_kept_on_the_device_a_row_an_account_and_goes_on_after_a_load() {
+    let (mut host, _, _) = mining();
+    // Nothing yet, and asking writes nothing.
+    assert_eq!(count(&mut host, 0, 0, 0, 0), api::Counts::default());
+    assert_eq!(host.store.len("Counts"), 0);
+    let first = api::Counts {
+        proofs: 2,
+        shares: 30_000,
+        points: 55_000,
+        rate: 1_900,
+        muted: false,
+    };
+    assert_eq!(count(&mut host, 2, 30_000, 55_000, 1_900), first);
+    // Kept by the host, for the device; nothing was sent for it.
+    assert_eq!(host.store.len("Counts"), 1);
+    assert!(host.submitted.is_empty());
+
+    // THE PAGE IS LOADED AGAIN, and the plugin with it: the counts go on.
+    let mut host = host.loaded_again();
+    assert_eq!(count(&mut host, 0, 0, 0, 0), first);
+    // Added to; a rate of 0 leaves the last one.
+    let more = api::Counts {
+        proofs: 3,
+        shares: 30_005,
+        points: 55_007,
+        rate: 1_900,
+        muted: false,
+    };
+    assert_eq!(count(&mut host, 1, 5, 7, 0), more);
+    assert_eq!(count(&mut host, 0, 0, 0, 2_100).rate, 2_100);
+    // A count stops at the largest number it can hold.
+    let full = count(&mut host, u32::MAX, u64::MAX, u64::MAX, 0);
+    assert_eq!(
+        (full.proofs, full.shares, full.points, full.rate),
+        (u32::MAX, u64::MAX, u64::MAX, 2_100)
+    );
+
+    // Another account on the same device has its own row.
+    host.sign_in("bob");
+    assert_eq!(count(&mut host, 0, 0, 0, 0), api::Counts::default());
+    assert_eq!(count(&mut host, 1, 2, 3, 4).proofs, 1);
+    assert_eq!(host.store.len("Counts"), 2);
+}
+
+fn mute(host: &mut Host, muted: bool) -> api::Counts {
+    let answer = host.view("mute", psio::to_pssz(&(muted,))).unwrap();
+    psio::from_pssz(&answer).unwrap()
+}
+
+#[test]
+fn whether_the_machine_is_silent_is_kept_in_the_same_row_and_changes_no_count() {
+    let (mut host, _, _) = mining();
+    // Sound is on until the person says otherwise, and saying what it
+    // is already writes nothing.
+    assert_eq!(mute(&mut host, false), api::Counts::default());
+    assert_eq!(host.store.len("Counts"), 0);
+    count(&mut host, 2, 30_000, 55_000, 1_900);
+    let silent = api::Counts {
+        proofs: 2,
+        shares: 30_000,
+        points: 55_000,
+        rate: 1_900,
+        muted: true,
+    };
+    assert_eq!(mute(&mut host, true), silent);
+    assert_eq!(host.store.len("Counts"), 1);
+    // THE PAGE IS LOADED AGAIN: still silent, and counting leaves it so.
+    let mut host = host.loaded_again();
+    assert_eq!(count(&mut host, 0, 0, 0, 0), silent);
+    assert!(count(&mut host, 1, 0, 0, 0).muted);
+    assert!(!mute(&mut host, false).muted);
+    assert!(!count(&mut host, 0, 0, 0, 0).muted);
+    // It is the account's own choice: another account's is its own.
+    mute(&mut host, true);
+    host.sign_in("bob");
+    assert!(!count(&mut host, 0, 0, 0, 0).muted);
+    assert!(host.submitted.is_empty());
+}
+
+#[test]
+fn only_the_broker_signs_the_plugin_in() {
+    let (mut host, query, page) = mining();
+    host.hold_transactions = true;
+    host.intent("submit", &(1000u32, vec![5u64, 9, 40]));
+    let before = query.data(&host.shown(page));
+    assert_eq!(before["rounds"][0]["mine"], sending(1000, 0, 41, 0, 3));
+    let reads = host.reads.len();
+    // Anybody else who says "bob is signed in" is refused, and what is
+    // held for alice (here what she has just sent) stays as it was.
+    let says_bob = psio::to_pssz(&("bob".to_string(), APP.to_string(), "c0ffee".to_string()));
+    for (origin, from) in [("other", "other/view"), ("other", "other"), (APP, VIEW)] {
+        assert_eq!(
+            host.call_on(origin, from, "login", says_bob.clone()),
+            Err(api::NOT_YOURS.to_string()),
+            "{origin} {from}"
+        );
+    }
+    assert_eq!(host.items(page).len(), 0);
+    assert_eq!(host.reads.len(), reads);
+    // The broker's own sign-in is the one that counts.
+    host.sign_in("bob");
+    let after = query.data(&host.shown(page));
+    assert_eq!(
+        (&after["rounds"][0]["mine"], &after["me"]["rounds"]),
+        (&Value::Null, &json!([]))
+    );
 }

@@ -29,7 +29,7 @@ export function RewardMeter({ units }: Props) {
 
     const whole = String(Math.floor(shown / WEIGHT_SCALE));
     const fraction = String(shown % WEIGHT_SCALE).padStart(4, "0");
-    const title = "Points this session";
+    const title = "Points on this device";
     return <div className="meter" title={title}>
         <span>Points</span>
         <output className="counter" aria-live="off" aria-label={title + " " + formatShares(units)}>

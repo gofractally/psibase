@@ -5,7 +5,9 @@
 // THE DEVICE'S CLOCK is read for one thing only: WHEN a miner acts (which round a spin is made in, and
 // sending what it found before the round closes). A miner has to act before a deadline, and nothing on
 // the chain can tell it that time has passed. The chain judges every such action again at its own
-// block's time, and nothing the page shows as a fact comes from the device's clock.
+// block's time, and nothing the page shows as a fact comes from the device's clock. It never decides
+// that proofs found are worth nothing: what waits to be sent is dropped on the chain's word only
+// (lib/waiting.ts).
 import type { MineData } from "@/generated/mine.pql";
 import type { PlayData } from "@/generated/play.pql";
 import type { Kept } from "@/lib/plugin";
@@ -55,13 +57,16 @@ export const firstNonce = (round: Round, tried: bigint | undefined): bigint => {
 /**
  * WHAT THE PLUGIN KEPT FOR THE PERSON AS WAITING, after the page was loaded again, as the batch to send:
  * the wins the chain can still take (it has the ones below the least nonce it takes next), if their round
- * is one the page holds and takes wins yet. "taken": the chain has them all, so nothing of it is kept any
- * longer. Null: nothing of it can be sent by what the page holds now; it stays kept (the plugin drops it
- * when the chain says its round is closed, never the page by the device's clock).
+ * is one the page holds. "taken": the chain has them all, so nothing of it is kept any longer. Null:
+ * nothing of it can be sent by what the page holds now; it stays kept (the plugin drops it when the chain
+ * says its round is closed).
+ *
+ * NO CLOCK IS READ: whether the round still takes them is the chain's to say when they reach it. A
+ * device whose clock is ahead sends them all the same, and loses none the chain would take.
  */
-export function keptBatch(kept: Kept | null, rounds: readonly (Round | null)[] | null | undefined, me: Pick<Me, "account" | "number">, now: number): Batch | "taken" | null {
+export function keptBatch(kept: Kept | null, rounds: readonly (Round | null)[] | null | undefined, me: Pick<Me, "account" | "number">): Batch | "taken" | null {
     const round = (rounds ?? []).find((r): r is Round => !!r && r.window === kept?.window);
-    if (!kept || !round || now >= closesOf(round)) return null;
+    if (!kept || !round) return null;
     let batch: Batch;
     try {
         // (A call that gave no bytes is answered with bytes as hex text, in capital letters: the page's are small.)

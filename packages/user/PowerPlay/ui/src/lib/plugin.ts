@@ -1,7 +1,10 @@
 // PowerPlay's client plugin (../../client-plugin/api/src/lib.rs), as this page uses it. The page is a
 // VIEW of it: what it shows of the chain is the answer of one of the plugin's live queries (live.ts,
 // queries/), and what a person does on the chain here is one of its three intents (`open`, `submit`, `collect`).
-// `keep` and `kept` have it keep, on the device, the wins that wait to be sent. Nothing else is asked of anything. (The tries themselves are made in the page's background thread: miner/.)
+// `keep` and `kept` have it keep, on the device, the wins that wait to be sent; `count` and `mute`, what
+// the page counts for the person to see and whether they want the machine silent. Nothing is kept in the
+// page's own storage, and nothing else is asked of anything. (The tries themselves are made in the page's
+// background thread: miner/.)
 // (Types only: a local run of the page, with no network behind it, loads nothing of the host's library.
 // chain.tsx connects.)
 import type { ClientPlugin } from "@psibase/common-lib";
@@ -24,7 +27,14 @@ export type Methods = {
     keep: { args: { window: number; since: U64; wins: { nonce: U64; digest: Uint8Array }[] }; result: null };
     /** What is kept for the person as waiting; null: nothing, or its round is closed by the chain's word. */
     kept: { args: Record<string, never>; result: Kept | null };
+    /** Adds to what the page counts for the person to see (a rate other than 0 takes the last one's place); what is kept now. */
+    count: { args: { proofs: number; shares: U64; points: U64; rate: number }; result: Counted };
+    /** Keeps whether the person wants the machine silent; what is kept now. */
+    mute: { args: { muted: boolean }; result: Counted };
 };
+
+/** What the plugin keeps for the person to see, on this device: for show. */
+export type Counted = { proofs: number; shares: U64; points: U64; rate: number; muted: boolean };
 
 /** Wins kept as waiting, as the plugin hands them back: a digest is bytes, or their hex where the call gave no bytes. */
 export type Kept = { window: number; since: U64; wins: { nonce: U64; digest: Uint8Array | string }[] };

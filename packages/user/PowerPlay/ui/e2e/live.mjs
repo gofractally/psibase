@@ -307,9 +307,16 @@ await home.waitForTimeout(500);
 const metered = await meter();
 check("points add up on the meter", pointsWon > 0 && metered === pointsWon, `the meter says ${figure(metered)}; the ${paying.length} paying spins said ${paying.map((spin) => figure(spin.points)).join(" + ")} = ${figure(pointsWon)} (${paying.filter((spin) => spin.proofs).length} of them with a proof)`);
 // (THE PAGE IS LOADED AGAIN, with proofs found and not yet sent where there are any: none is lost. The
-// plugin kept them on the device, the page asks it for them, and they wait again. The points and the
-// session's counts go on from where they were: the check of what the network took, below, counts on it.)
+// plugin kept them on the device, the page asks it for them, and they wait again. The points, the counts
+// of what the network took and the choice of a silent machine go on from where they were, kept by the
+// plugin too: the check of what the network took, below, counts on it. NOTHING of it is in the page's own
+// storage.)
 const waits = (said) => (/([\d,.]+) shares? waiting\s*([\d,]+) proofs?/.exec(said) ?? []).slice(1, 3).join(" shares, ");
+const sound = () => view.locator("button.sound").getAttribute("data-muted").catch(() => null);
+await view.click("button.sound");
+await until("the machine to say it is silent", async () => (await sound()) === "true", 10000);
+// (The choice shows at once; the plugin is told a moment later, after what it was told before.)
+await home.waitForTimeout(500);
 const beforeReload = await line();
 await home.reload();
 view = await until("PoWer Play's page in Home's frame, loaded again", async () => appFrame());
@@ -318,7 +325,7 @@ for (const end = Date.now() + 30000; (await mode()) !== "live" && Date.now() < e
 if (waits(beforeReload)) {
     // (They wait again, the same count and shares; or, a minute after the first was found, the page has
     // sent them by itself and the count taken has grown to all the spins found. What the page says it
-    // took before is not enough: that line is kept for the tab and says nothing of what waited.)
+    // took before is not enough: that line is the plugin's count and says nothing of what waited.)
     let again = "", back = false;
     for (const end = Date.now() + 60000; Date.now() < end && !back; ) {
         if (await answerHome()) asked += 1;
@@ -329,8 +336,19 @@ if (waits(beforeReload)) {
     }
     check("loaded again with proofs found and not yet sent: they wait again, none lost", back, `before: "${beforeReload}"; loaded again: "${again}"`);
 } else check("a proof waited to be sent when the page was loaded again (the walk's own timing: walk again if not)", false, `"${beforeReload}"`);
-const meteredAgain = await until("the points meter, loaded again", async () => { const now = await meter(); return Number.isFinite(now) ? { now } : undefined; }, 20000);
-check("loaded again: the points are as they were", meteredAgain.now === pointsWon, `the meter says ${figure(meteredAgain.now)}`);
+// (The plugin is asked what it kept: the meter says it a moment after the page is up.)
+let meteredAgain = NaN;
+for (const end = Date.now() + 20000; Date.now() < end; await home.waitForTimeout(200)) if ((meteredAgain = await meter()) === pointsWon) break;
+check("loaded again: the points are as they were", meteredAgain === pointsWon, `the meter says ${figure(meteredAgain)}`);
+let silent = null;
+for (const end = Date.now() + 10000; Date.now() < end; await home.waitForTimeout(200)) if ((silent = await sound()) === "true") break;
+check("loaded again: the machine is still silent, as the person chose", silent === "true", `the sound button says muted: ${silent}`);
+await view.click("button.sound");
+await until("the machine to have sound again", async () => (await sound()) === "false", 10000);
+// (What the page keeps of its own in the browser's storage for its address: nothing. An app's address is
+// its own code's, and Safari keeps such storage apart by the page it is under.)
+const stored = await view.evaluate(() => [...Object.keys(localStorage).map((key) => "local:" + key), ...Object.keys(sessionStorage).map((key) => "session:" + key)]);
+check("the page keeps nothing of PoWer Play's in its own storage", stored.every((key) => !/powerplay/i.test(key)), `keys at the app's address: ${stored.length ? stored.join(", ") : "none"}`);
 // (What waits is sent by a press; what was a minute old went by itself.)
 let pressed = false;
 if (/waiting/.test(await line()) && !/Sending/.test(await line())) {

@@ -134,7 +134,7 @@ function Rewards({ m, signIn }: { m: Miner; signIn?: () => void }) {
             !m.account ? <button className="claim" onClick={signIn}>Sign in to mine for {coin(m)}</button> :
             <Earnings m={m} />}
         {(m.chainIssue || m.networkIssue) && <p role="alert">{m.chainIssue || m.networkIssue}</p>}
-        <p className="notice"><strong>{formatShares(m.points)} points this session</strong>
+        <p className="notice"><strong>{formatShares(m.points)} points {m.account ? "on this device" : "this visit"}</strong>
             Points stay on this device and have no value.</p>
         <PayTable />
     </>;
@@ -196,13 +196,15 @@ function Waiting({ m }: { m: Miner }) {
     }, [batch]);
     const issue = m.networkIssue || m.chainIssue;
     if (!batch && issue) return <div className="batch-line" role="alert">{issue}</div>;
-    if (!batch) return m.accepted > 0 && <div className="batch-line"><strong>{shares(m.credits)} taken</strong> · {proofs(m.accepted)} this session</div>;
+    if (!batch) return m.accepted > 0 && <div className="batch-line"><strong>{shares(m.credits)} taken</strong> · {proofs(m.accepted)} from this device</div>;
+    // (A countdown for the person, by the device's clock, to the chain's figure. It decides nothing: what
+    // waits goes on the chain's word or the person's.)
     const seconds = Math.max(0, Math.ceil(((batch.retry ? expiry(batch.work) : dueAt(batch)) - now) / 1000));
     return <div className="batch-line">
         <div><strong>{shares(batch.units)} waiting</strong>
             <span>{proofs(batch.winners.length)}</span>
             {batch.retry && issue && <span role="alert">{issue}</span>}
-            <span>{m.sending ? "Sending…" : batch.retry ? `Round closes in ${seconds}s` : `Sends in ${seconds}s`}</span></div>
+            <span>{m.sending ? "Sending…" : !batch.retry ? `Sends in ${seconds}s` : seconds > 0 ? `Round closes in ${seconds}s` : "Send again to ask the network"}</span></div>
         <button disabled={m.sending || m.spinning} onClick={m.sendNow}>{batch.retry ? "Send again" : "Send now"}</button>
         <button disabled={m.sending || m.spinning} onClick={m.discard}>Discard</button>
     </div>;
@@ -244,7 +246,13 @@ function Readout({ icon, label, value }: { icon: ReactNode; label: string; value
 export function App({ plugin, signIn, accountMenu }: Props) {
     const m = useMachine(plugin, !plugin);
     const [audio] = useState(() => new MachineAudio());
-    const [muted, setMuted] = useState(audio.isMuted);
+    // Whether the person wants the machine silent is kept for them by the plugin (`m.muted`): the machine
+    // is told when it is known. (Not in a press: sound itself starts at the person's next press, the only
+    // place a browser allows it.)
+    const muted = m.muted;
+    useEffect(() => {
+        if (audio.isMuted !== muted) audio.setMuted(muted, false);
+    }, [audio, muted]);
     const soundAction = muted ? "Unmute sound" : "Mute sound";
     const [panel, setPanel] = useState<Panel | null>(null);
     const dialog = useRef<HTMLDialogElement>(null);
@@ -276,7 +284,7 @@ export function App({ plugin, signIn, accountMenu }: Props) {
                         onClick={() => {
                             audio.setMuted(!muted);
                             if (muted && m.spinning) audio.start();
-                            setMuted(audio.isMuted);
+                            m.setMuted(!muted);
                         }}>
                         {muted ? <VolumeX aria-hidden="true" /> : <Volume2 aria-hidden="true" />}
                         <span>{muted ? "Unmute" : "Mute"}</span>

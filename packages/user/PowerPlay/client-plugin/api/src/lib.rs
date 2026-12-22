@@ -19,7 +19,10 @@
 //! holds a round's wins for up to a minute to send them in one
 //! transaction, and has the plugin keep them on the device meanwhile,
 //! in a table of the host's and not in the page's own storage. A page
-//! loaded again asks for them and sends them.
+//! loaded again asks for them and sends them. What a view counts for
+//! the person to see (proofs sent, points) and whether they want the
+//! machine silent are kept the same way (`count`, `mute`), a row an
+//! account: for show only.
 //!
 //! Every method is for PowerPlay's own view and nobody else.
 
@@ -42,6 +45,22 @@ pub const NOT_WINS: &str = "at most 16 wins, nonces ascending, each with its 32-
 pub struct Win {
     pub nonce: u64,
     pub digest: Vec<u8>,
+}
+
+/// WHAT A VIEW COUNTS FOR THE PERSON TO SEE, kept on this device for
+/// the account: figures of the view's own, for show.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Counts {
+    /// Proofs the chain took that were sent from this device.
+    pub proofs: u32,
+    /// Their shares, in ten-thousandths.
+    pub shares: u64,
+    /// The points of the view's own game, in ten-thousandths.
+    pub points: u64,
+    /// The tries a second the device last made; 0: none measured.
+    pub rate: u32,
+    /// The person wants the machine silent.
+    pub muted: bool,
 }
 
 /// The person's wins of one round that wait to be sent.
@@ -103,5 +122,17 @@ interface! {
         /// never handed back to be sent. A view sends what it is handed,
         /// less what the chain has taken already (`Stake.next`).
         fn kept() -> Option<Waiting>;
+        /// ADDS TO WHAT THE PERSON'S VIEW COUNTS FOR THEM TO SEE, on this
+        /// device, and says what is kept now. `proofs`, `shares` and
+        /// `points` are added (each stops at the largest number it can
+        /// hold); a `rate` other than 0 takes the place of the last. All
+        /// four 0: nothing is written and the counts are only said. They
+        /// are for show: nothing is sent, nobody is asked, and nothing
+        /// that is paid depends on them.
+        fn count(proofs: u32, shares: u64, points: u64, rate: u32) -> Counts;
+        /// KEEPS WHETHER THE PERSON WANTS THE MACHINE SILENT, on this
+        /// device, in the same row, and says what is kept now. A choice
+        /// of how a view sounds: nothing is sent and nobody is asked.
+        fn mute(muted: bool) -> Counts;
     }
 }

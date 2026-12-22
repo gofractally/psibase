@@ -29,12 +29,14 @@ export const sendAt = (work: Work) => expiry(work) - SEND_EARLY_MS;
 export const deadline = (work: Work, now: number) => Math.min(now + SPIN_MS, sendAt(work));
 
 /**
- * When a batch is sent by itself: at once when it is full; else a minute after its first win, or when
- * its round is about to take no more, whichever is first. One that was sent and not answered is never
- * sent by itself again: it is dropped when its round takes no more wins.
+ * When a batch is sent by itself, by the device's clock: at once when it is full; else a minute after its
+ * first win, or when its round is about to take no more, whichever is first. One that was sent and not
+ * answered is never sent by itself again (`Infinity`): it waits for the person's word, or for the chain's
+ * that its round is closed or that it has the wins (lib/waiting.ts). This says only WHEN to send: a
+ * batch is never dropped because of the time here.
  */
 export const dueAt = (batch: Batch) =>
-    batch.retry ? expiry(batch.work) : batch.winners.length >= MAX_BATCH ? 0 : Math.min(batch.since + BATCH_WAIT_MS, sendAt(batch.work));
+    batch.retry ? Number.POSITIVE_INFINITY : batch.winners.length >= MAX_BATCH ? 0 : Math.min(batch.since + BATCH_WAIT_MS, sendAt(batch.work));
 
 export function totalUnits(winners: Winner[], difficulty: number) {
     return winners.reduce((sum, item) => {

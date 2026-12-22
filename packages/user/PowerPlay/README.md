@@ -82,8 +82,12 @@ sender: it credits every round of theirs that is closed at the time of
 the block (eight at a time) and pays what is earned. Each payment is
 added to all the account was ever paid of that token, which the page
 shows as its lifetime earnings. The service pays from its own balance
-and mints nothing: whoever funds mining fills it. A share the balance
-does not cover waits until it does.
+and mints nothing: whoever funds mining fills it. A share is credited
+only where the balance covers it on top of all that is earned and not
+yet claimed; one it does not cover waits until it does. `collect()`
+stops crediting at the first round of the sender's that is not covered:
+the rounds before it are paid, and that round and the ones after wait
+for the next `collect`. One uncovered round never keeps back the rest.
 
 ## Time
 
@@ -107,6 +111,14 @@ not told a block's time (issue #3158 asks the host for that). So:
   that time has passed. The chain judges every `open` and `submit` again
   at its own block's time; nothing the page shows as fact comes from the
   device's clock, and the page has no timer that wakes it to look.
+- **The device's clock never erases a proof.** Proofs that wait to be
+  sent stop waiting only when the chain has taken them, when the chain
+  has said their round takes no more (it refused them as too late, or
+  it opened a round two windows later), or when the person discards
+  them (`ui/src/lib/waiting.ts`, which reads no clock). A device whose
+  clock is ten minutes fast sends late as it thinks it is, and the chain
+  judges. What such a device does lose is the chance to mine: it sees
+  no round as open, spins locally, and finds nothing to send.
 
 ## What is stored, and what is told
 
@@ -148,9 +160,19 @@ A page that opens asks for them (`kept`) and they wait again to be sent.
 The plugin hands back none of a round the chain has since closed: it
 drops them, by the chain's word (a later round opened), not by a clock.
 What is earned and not collected is read from the chain, as always. The
-figures of one sitting that are only for show (proofs sent, their
-shares, the reels' points) are kept in the tab's own session storage so
-that the counters go on where they were; nothing is decided by them.
+figures that are only for show (proofs sent from this device, their
+shares, the reels' points, the tries a second last made) and the
+person's choice of a silent machine are kept the same way, in a second
+table of the plugin's, a row an account (`count`, `mute`): the counters
+go on where they were, and nothing is decided by them. THE PAGE KEEPS
+NOTHING IN ITS OWN STORAGE, session or local. With nobody signed in the
+points are counted while the page is open.
+
+One call of the page still gets bytes back as hex text: `kept()`, which
+passes no bytes itself, so the host answers its digests in capital hex
+(issue #3154; the page lowers them). `keep` and `submit` pass bytes.
+Inside the page, between the view and its background thread, a hash
+still travels as hex text (`ui/src/miner/bytes.ts`): a follow-up.
 
 After the app is installed again, a tab that was open holds the old
 plugin with the new page, and the page says so: every tab of the network
@@ -198,6 +220,9 @@ a sender is billed to store:
 | An account's first `collect` | 635 added, 365 removed |
 | A later `collect` | 435 added, 228 removed |
 | A `collect` refused because no round of the sender's has closed | none: the sender's fuel is the same before and after |
+
+(The times come from `report_what_the_actions_take_in_this_tester`,
+which prints and is a report, not a test of a rule.)
 
 Whoever's spin opens a round pays for storing its program, about what
 150 to 230 wins cost to send. The row of all an account was ever paid

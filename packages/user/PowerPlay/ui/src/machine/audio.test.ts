@@ -58,24 +58,28 @@ describe("machine sound", () => {
         audio.dispose();
     });
 
-    it("restores the saved preference before a new machine can make sound", () => {
-        const saved = new Map();
-        vi.stubGlobal("localStorage", { getItem: saved.get.bind(saved), setItem: saved.set.bind(saved) });
+    it("keeps the choice nowhere in the page's own storage: a new machine has sound until it is told", () => {
+        const touched = vi.fn(() => { throw new Error("the page's own storage is not used"); });
+        vi.stubGlobal("localStorage", { getItem: touched, setItem: touched });
+        vi.stubGlobal("sessionStorage", { getItem: touched, setItem: touched });
         const output = speaker();
-        new MachineAudio().setMuted(true);
+        const first = new MachineAudio();
+        first.setMuted(true);
+        expect(first.isMuted).toBe(true);
+        // (The choice is the plugin's to keep: the page tells a new machine what was kept.)
         const audio = new MachineAudio();
-        expect(audio.isMuted).toBe(true);
+        expect(audio.isMuted).toBe(false);
+        audio.setMuted(true);
         audio.unlock();
         audio.pull();
         expect(output.started).not.toHaveBeenCalled();
         audio.setMuted(false);
-        expect(new MachineAudio().isMuted).toBe(false);
+        expect(audio.isMuted).toBe(false);
+        expect(touched).not.toHaveBeenCalled();
         audio.dispose();
     });
 
-    it("still toggles when the browser blocks storage and Web Audio", () => {
-        const denied = () => { throw new Error("Storage disabled"); };
-        vi.stubGlobal("localStorage", { getItem: denied, setItem: denied });
+    it("still toggles when the browser blocks Web Audio", () => {
         vi.stubGlobal("AudioContext", undefined);
         const audio = new MachineAudio();
         audio.setMuted(true);

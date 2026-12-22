@@ -77,7 +77,7 @@ describe("batched work", () => {
         expect(dueAt(combineAt(null, work, [winner("1")], 970_000))).toBe(980_000);
         const full = combine(null, work, Array.from({ length: MAX_BATCH }, (_, i) => winner(String(i))));
         expect(dueAt(full)).toBe(0);
-        // Sent and not answered: never by itself again, and gone when the round takes no more.
-        expect(dueAt({ ...first, retry: true })).toBe(1_000_000);
+        // Sent and not answered: never by itself again. (And never dropped for the time: lib/waiting.ts.)
+        expect(dueAt({ ...first, retry: true })).toBe(Number.POSITIVE_INFINITY);
     });
 });

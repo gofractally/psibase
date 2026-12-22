@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { SEND_EARLY_MS } from "@/miner/batch";
 import { fromHex } from "@/miner/bytes";
@@ -61,34 +61,45 @@ describe("wins the plugin kept while the page was loaded again", () => {
     // (Difficulty 12: a digest of all zeros is a win; one of all ones is none.)
     const zeros = new Uint8Array(32);
     const kept = { window: 1000, since: 420_100_000, wins: [5, 9, 40].map((nonce) => ({ nonce, digest: zeros })) };
-    const during = 1000 * 420_000 + 60_000;
     it("wait again as the batch they were, of the round the page holds", () => {
-        const batch = toSend(kept, [round(1001), round(1000)], me(), during);
+        const batch = toSend(kept, [round(1001), round(1000)], me());
         expect(batch?.work).toEqual(workOf(round(1000), me()));
         expect(batch?.winners).toEqual([5, 9, 40].map((nonce) => ({ nonce: String(nonce), digest: "0".repeat(64) })));
         expect([batch?.since, batch?.retry]).toEqual([420_100_000, undefined]);
         // (A call that gave no bytes is answered in hex, IN CAPITAL LETTERS as the host writes bytes, and a
         // large nonce in its digits. The page's own digests are in small letters.)
         const asText = { ...kept, since: "420100000", wins: [{ nonce: "18446744073709551615", digest: "0000AB" + "0".repeat(56) + "EF" }] };
-        expect(toSend(asText, [round(1000)], me(), during)?.winners).toEqual([{ nonce: "18446744073709551615", digest: "0000ab" + "0".repeat(56) + "ef" }]);
+        expect(toSend(asText, [round(1000)], me())?.winners).toEqual([{ nonce: "18446744073709551615", digest: "0000ab" + "0".repeat(56) + "ef" }]);
     });
     it("are sent as far as the chain has not taken them", () => {
         const taken = (next: bigint) => [round(1000, { weight: 1n, next, share: 1n, sending: 0 })];
-        expect(toSend(kept, taken(9n), me(), during)?.winners.map((w) => w.nonce)).toEqual(["9", "40"]);
-        expect(toSend(kept, taken(10n), me(), during)?.winners.map((w) => w.nonce)).toEqual(["40"]);
+        expect(toSend(kept, taken(9n), me())?.winners.map((w) => w.nonce)).toEqual(["9", "40"]);
+        expect(toSend(kept, taken(10n), me())?.winners.map((w) => w.nonce)).toEqual(["40"]);
         // The chain has them all: nothing of it is kept any longer.
-        expect(keptBatch(kept, taken(41n), me(), during)).toBe("taken");
+        expect(keptBatch(kept, taken(41n), me())).toBe("taken");
     });
-    it("are not sent, and stay kept, where their round takes no more wins, is not held, or they are no wins of it", () => {
-        expect(keptBatch(null, [round(1000)], me(), during)).toBeNull();
-        // Through the window after its own, and no longer.
-        expect(keptBatch(kept, [round(1000)], me(), 1002 * 420_000 - 1)).not.toBeNull();
-        expect(keptBatch(kept, [round(1000)], me(), 1002 * 420_000)).toBeNull();
-        expect(keptBatch(kept, [round(1002), round(1001)], me(), during)).toBeNull();
-        expect(keptBatch(kept, [null], me(), during)).toBeNull();
-        expect(keptBatch(kept, undefined, me(), during)).toBeNull();
+    it("are not sent, and stay kept, where their round is not one the page holds, or they are no wins of it", () => {
+        expect(keptBatch(null, [round(1000)], me())).toBeNull();
+        expect(keptBatch(kept, [round(1002), round(1001)], me())).toBeNull();
+        expect(keptBatch(kept, [null], me())).toBeNull();
+        expect(keptBatch(kept, undefined, me())).toBeNull();
         const none = { ...kept, wins: [{ nonce: 5, digest: new Uint8Array(32).fill(255) }] };
-        expect(keptBatch(none, [round(1000)], me(), during)).toBeNull();
+        expect(keptBatch(none, [round(1000)], me())).toBeNull();
+    });
+    it("wait again whatever the device's clock says: whether their round still takes them is the chain's to say", () => {
+        // Round 1000 takes wins until window 1002 begins. The device's clock is ten minutes past that, and a
+        // day past it: the batch is the same, and it is the chain that judges it when it is sent.
+        const right = keptBatch(kept, [round(1000)], me());
+        vi.useFakeTimers();
+        try {
+            for (const ahead of [600_000, 86_400_000]) {
+                vi.setSystemTime(1002 * 420_000 + ahead);
+                expect(keptBatch(kept, [round(1000)], me())).toEqual(right);
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+        expect(right).not.toBeNull();
     });
 });
 

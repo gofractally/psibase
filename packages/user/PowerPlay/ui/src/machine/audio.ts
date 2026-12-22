@@ -106,23 +106,15 @@ function buildSounds(context: AudioContext) {
 
 type Voice = { source: AudioBufferSourceNode; volume: GainNode };
 
-const muteKey = "powerplay.muted";
-
-function savedMute() {
-    try {
-        return localStorage.getItem(muteKey) === "true";
-    } catch {
-        return false;
-    }
-}
-
 export class MachineAudio {
     private context?: AudioContext;
     private master?: GainNode;
     private sounds?: ReturnType<typeof buildSounds>;
     private reels = new Map<number, Voice>();
     private fanfare?: Voice;
-    private muted = savedMute();
+    // Whether the person wants the machine silent is kept for them by the plugin, never in the page's own
+    // storage (hooks/use-machine.ts, `muted`): the page tells this when it knows.
+    private muted = false;
 
     get isMuted() {
         return this.muted;
@@ -148,20 +140,16 @@ export class MachineAudio {
         if (this.context.state === "suspended") void this.context.resume().catch(() => {});
     }
 
-    setMuted(muted: boolean) {
+    /** `inPress`: this is the person's press, so sound may start now (a browser allows it nowhere else). */
+    setMuted(muted: boolean, inPress = true) {
         this.muted = muted;
         if (muted) {
             // Cut even one-shot sounds and queued chimes. A fresh context
             // on unmute cannot replay any part of the previous spin.
             this.master?.disconnect();
             this.dispose();
-        } else {
+        } else if (inPress) {
             this.unlock();
-        }
-        try {
-            localStorage.setItem(muteKey, String(muted));
-        } catch {
-            // Private browsing or a blocked storage policy. Keep the session setting.
         }
     }
 
