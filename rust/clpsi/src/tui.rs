@@ -235,6 +235,7 @@ impl App {
         // A terminal is open: a view can be brought to the front.
         driver.terminal(seat).can_present = true;
         driver.check_key();
+        driver.check_token();
         App {
             seat,
             headless: None,
@@ -1997,8 +1998,9 @@ mod tests {
         m.until_answered(again).await;
         let asked = whole.lock().unwrap();
         let last = String::from_utf8_lossy(asked.last().unwrap()).to_lowercase();
-        // (A check of the stage: the last is the second read.)
-        assert_eq!(asked.len(), 2);
+        // (A check of the stage: the last is the second read, after the
+        // opening's question and the first.)
+        assert_eq!(asked.len(), 3);
         assert!(!last.contains("the-token-of-alice"), "{last}");
         drop(asked);
         // (Nor does the sign-in screen come up on a terminal that comes.)
@@ -2014,6 +2016,40 @@ mod tests {
         );
         second.settle(&mut m.driver);
         assert!(second.signin.is_none());
+    }
+
+    /// A TERMINAL ASKS AT ITS OPENING WHOSE THE KEPT TOKEN IS, beside the
+    /// key's trial: where the node takes it for nobody's, the terminal says
+    /// at once that the network no longer takes the sign-in, and does not
+    /// wait for a plugin's first read to be refused.
+    ///
+    /// FAULT CAUGHT: nothing asked at the opening.
+    #[tokio::test]
+    async fn a_terminal_asks_at_its_opening_whose_the_kept_token_is() {
+        use crate::driver::tests::{a_node_saying, Live};
+        let (node, _, _) = a_node_saying("200 OK", r#"{"account":null}"#).await;
+        let mut m = Live::made("tui-opening");
+        m.signed_in_at(node);
+        let mut app = App::new(
+            &mut m.driver,
+            1,
+            false,
+            Vec::new(),
+            "psibase.test",
+            (120, 30),
+        );
+        for _ in 0..150 {
+            app.settle(&mut m.driver);
+            if app.signin.is_some() {
+                break;
+            }
+            m.driver.step(Duration::from_millis(20)).await;
+        }
+        let screen = app.grid(&m.driver).to_text();
+        assert!(
+            screen.contains("alice: the network no longer takes this sign-in; sign in again"),
+            "{screen}"
+        );
     }
 
     /// What clpsi tells of a transaction an app sent in the background is

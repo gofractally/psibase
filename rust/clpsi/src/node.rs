@@ -401,6 +401,26 @@ impl Node {
         }
     }
 
+    /// WHOSE THE KEPT TOKEN IS, AS THE NODE SAYS: the browser host's one
+    /// small request (`GET /common/whoami` on the supervisor's host with
+    /// the token as the bearer), read as that host reads it (Supervisor,
+    /// host/worker.ts). `Some(true)`: `user`'s. `Some(false)`: not theirs:
+    /// the node refuses the caller (401, 403), or takes the token for
+    /// another account's or nobody's. `None`: not known (the node fails
+    /// otherwise, says nothing of an account, cannot be read or cannot be
+    /// reached), and nothing follows from that.
+    pub async fn takes_token_for(&self, user: &str) -> Option<bool> {
+        let url = self.url("supervisor", "/common/whoami").ok()?;
+        let reply = self.authorized(self.client.get(url)).send().await.ok()?;
+        match reply.status().as_u16() {
+            401 | 403 => return Some(false),
+            200..=299 => {}
+            _ => return None,
+        }
+        let said: serde_json::Value = reply.json().await.ok()?;
+        Some(said.get("account")?.as_str() == Some(user))
+    }
+
     /// The network's chain id, in hex.
     pub async fn chain_id(&self) -> Result<String> {
         let reply = self
@@ -1402,6 +1422,66 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             seen,
             whole,
         )
+    }
+
+    /// WHOSE THE KEPT TOKEN IS, AS THE NODE SAYS ([`Node::takes_token_for`]):
+    /// the browser host's one small request (`GET /common/whoami` on the
+    /// supervisor's host, the token as the bearer), read as that host
+    /// reads it (Supervisor, host/worker.ts). The account's: taken. Another
+    /// account's, nobody's, or the node refuses the caller (401, 403): not
+    /// taken. Anything else (the node fails otherwise, says nothing of an
+    /// account, cannot be read, cannot be reached) is not known.
+    ///
+    /// FAULTS CAUGHT: every account's token taken for this one's, or
+    /// none; nobody's, a 401, a 403 taken for not known; a failure's body
+    /// read; no account, an answer that cannot be read and a node that
+    /// cannot be reached taken for nobody's; the request made at another
+    /// host, on another path, without the token.
+    #[tokio::test]
+    async fn the_node_is_asked_whose_the_kept_token_is_as_the_browsers_host_asks() {
+        for (status, body, known) in [
+            ("200 OK", r#"{"account":"alice"}"#, Some(true)),
+            ("200 OK", r#"{"account":"bob"}"#, Some(false)),
+            ("200 OK", r#"{"account":null}"#, Some(false)),
+            (
+                "401 Unauthorized",
+                r#"{"error":"sign-in required"}"#,
+                Some(false),
+            ),
+            ("403 Forbidden", "no", Some(false)),
+            ("500 Internal Server Error", r#"{"account":"bob"}"#, None),
+            ("200 OK", "{}", None),
+            ("200 OK", "<html>", None),
+        ] {
+            let (mut node, _, _) = node_serving(status, "", body).await;
+            node.token = Some("alices-session".into());
+            assert_eq!(
+                node.takes_token_for("alice").await,
+                known,
+                "{status} {body}"
+            );
+        }
+        // (Nothing listens there.)
+        let mut node = Node::new("http://psibase.localhost:1/", None, None, false).unwrap();
+        node.token = Some("alices-session".into());
+        assert_eq!(node.takes_token_for("alice").await, None);
+
+        let (mut node, asked, whole) = node_serving("200 OK", "", r#"{"account":"alice"}"#).await;
+        node.token = Some("alices-session".into());
+        node.takes_token_for("alice").await;
+        assert_eq!(
+            asked.lock().unwrap().as_slice(),
+            ["GET /common/whoami HTTP/1.1"]
+        );
+        let request = String::from_utf8_lossy(&whole.lock().unwrap()[0]).to_lowercase();
+        assert!(
+            request.contains("host: supervisor.psibase.localhost"),
+            "{request}"
+        );
+        assert!(
+            request.contains("authorization: bearer alices-session"),
+            "{request}"
+        );
     }
 
     /// A plugin's query goes to the door of its content type on the

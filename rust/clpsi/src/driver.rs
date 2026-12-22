@@ -241,6 +241,9 @@ pub enum Msg {
     /// Whether the node still takes this client's key for the signed-in
     /// account (asked once, when a session with an unlocked key starts).
     KeyChecked(bool),
+    /// The node was asked whose the kept token is
+    /// ([`Driver::check_token`]), and it is not the signed-in account's.
+    TokenNotTaken,
     /// The verify services an app's plugin may name in evidence, as the
     /// chain says (or why that could not be read).
     Verifiers {
@@ -2563,6 +2566,25 @@ impl Driver {
         });
     }
 
+    /// Asks the node, at a terminal's opening, WHOSE THE KEPT TOKEN IS
+    /// ([`crate::node::Node::takes_token_for`]: the browser host's one
+    /// small request), beside the key's trial ([`Driver::check_key`]),
+    /// where somebody is signed in with a token. Not theirs: the sign-in
+    /// is in doubt ([`Driver::in_doubt`]), when the session OPENS and not
+    /// at a plugin's first read. Theirs, or not known: nothing follows.
+    /// The answer comes as a message.
+    pub fn check_token(&mut self) {
+        if self.user.is_empty() || self.node.token.is_none() {
+            return;
+        }
+        let (node, tx, user) = (self.node.clone(), self.tx.clone(), self.user.clone());
+        tokio::spawn(async move {
+            if node.takes_token_for(&user).await == Some(false) {
+                let _ = tx.send(Msg::TokenNotTaken);
+            }
+        });
+    }
+
     /// The vault, for the client's own sign-in screen.
     pub fn vault(&self) -> &VaultClient {
         &self.vault
@@ -2739,6 +2761,7 @@ impl Driver {
                     self.key_replaced();
                 }
             }
+            Msg::TokenNotTaken => self.in_doubt(),
             Msg::Verifiers { app, list } => match list {
                 Ok(list) => {
                     crate::dev_log(&format!(
@@ -11637,6 +11660,66 @@ pub(crate) mod tests {
         );
         assert_eq!(asked.len(), 2);
         assert!(!asked[1].contains(ALICES_TOKEN), "{}", asked[1]);
+    }
+
+    impl Live {
+        /// The driver's steps for as long as an answer of the played node
+        /// takes to be heard, and something that follows from it to be
+        /// done: until the node `asked` was asked (if it ever is), and
+        /// three tenths of a second more.
+        async fn hears(&mut self, asked: &Asked) {
+            for _ in 0..15 {
+                if !asked.lock().unwrap().is_empty() {
+                    break;
+                }
+                self.driver.step(Duration::from_millis(20)).await;
+            }
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_millis(300) {
+                self.driver.step(Duration::from_millis(50)).await;
+            }
+        }
+    }
+
+    /// WHERE SOMEBODY IS SIGNED IN, THE NODE IS ASKED WHOSE THE KEPT TOKEN
+    /// IS ([`Driver::check_token`], at a terminal's opening). Not theirs:
+    /// the sign-in is in doubt, as after a refused read. Theirs, or not
+    /// known: nothing follows. A guest's token, and a session that has no
+    /// token, are not asked about.
+    ///
+    /// FAULTS CAUGHT: nothing done where it is not theirs; a doubt where
+    /// it is theirs, and where it is not known; a guest's token asked
+    /// about; a question without a token.
+    #[tokio::test]
+    async fn a_kept_token_the_node_takes_for_nobodys_puts_the_sign_in_in_doubt() {
+        let not_live = Connection::NotLive("the network no longer takes this sign-in".to_string());
+        for (status, body, doubt) in [
+            ("200 OK", r#"{"account":null}"#, true),
+            ("200 OK", r#"{"account":"alice"}"#, false),
+            ("500 Internal Server Error", "", false),
+        ] {
+            let (node, asked, _) = a_node_saying(status, body).await;
+            let mut m = Live::made("opening-token");
+            m.signed_in_at(node);
+            m.live();
+            m.driver.check_token();
+            m.hears(&asked).await;
+            assert_eq!(m.said() == not_live, doubt, "{status} {body}");
+        }
+        let (node, asked, _) = a_node_saying("200 OK", r#"{"account":null}"#).await;
+        let mut m = Live::of("opening-guest", "", false);
+        m.driver.node = node;
+        m.driver.node.token = Some("a guest's token".to_string());
+        m.driver.check_token();
+        m.hears(&asked).await;
+        assert_eq!(asked.lock().unwrap().len(), 0, "a guest's token");
+
+        let (node, asked, _) = a_node_saying("200 OK", r#"{"account":null}"#).await;
+        let mut m = Live::made("opening-no-token");
+        m.driver.node = node;
+        m.driver.check_token();
+        m.hears(&asked).await;
+        assert_eq!(asked.lock().unwrap().len(), 0, "no token");
     }
 
     /// ... AND ITS SOCKET DOES NOT KNOCK AGAIN. The driver's own event
