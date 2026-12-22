@@ -4355,6 +4355,20 @@ const askRole = (app: string, actions: Action[], reply: NonNullable<Asking["role
     draw();
     underAsking(true);
 };
+/**
+ * THE PAGES OF `app` THE DOCK HAS PUT UP IN ITS OWN WINDOW just now, by their windows: the page of an approval
+ * (`ask`), and the page of the layer in turn of a send in a role (`runRelay`: the account's own sign-in service).
+ * The frame of the supervisor's under such a page asks for that app as the frame under a slot's page does
+ * (role-asked.ts, submit-asked.ts).
+ */
+const putUpFor = (app: string): Window[] => {
+    const mine = asking;
+    if (!mine) return [];
+    const layer = mine.layer?.service === app ? (document.getElementById("ask-layer") as HTMLIFrameElement | null)?.contentWindow : undefined;
+    // (A send in a role has no page of the app's in the window: its frame is never loaded.)
+    const page = !mine.roleSend && mine.app === app ? mine.frame.contentWindow : undefined;
+    return [layer, page].filter((one): one is Window => !!one);
+};
 // A LEGACY PAGE'S FRAME ASKS, before each call of its page: is this app used in a role just now? "role": what its
 // plugins send is the dock's to unwind. "none": no role is in use, or the app is the auth service of an account ON
 // THE STACK IN USE (the frame's reading of the chain, `roleAuth`; never the registry's rows): it acts for the person.
@@ -4364,6 +4378,7 @@ window.addEventListener("message", (event: MessageEvent) =>
         supervisor: () => originOf("supervisor", here),
         isApp,
         slotOf: (app) => frames.get(app)?.contentWindow,
+        putUp: putUpFor,
         // (BEFORE THE NETWORK HAS ANSWERED WHO IS SIGNED IN nothing is known of a role either: "unknown", and nothing is sent.)
         word: (app) => (roleLeft || !answered ? { role: "unknown" } : roleWordFor(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, app)),
     }),
@@ -4381,6 +4396,7 @@ window.addEventListener("message", (event: MessageEvent) => {
         page: window,
         isApp,
         slotOf: (app) => frames.get(app)?.contentWindow,
+        putUp: putUpFor,
         held: () => sendHold(who, rolePath.map((step) => step.account), roleConfirmed, roleLeft ? roleLeft.name : null),
         acting: () => (who && rolePath.length ? roles.nameOf(rolePath[rolePath.length - 1].account) : null),
     });

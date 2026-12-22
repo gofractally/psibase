@@ -8,17 +8,23 @@
 // supervisor's own origin, with its number, naming an app. What is not well formed is answered nothing: there is no
 // question to answer, or nobody to answer it to.
 //
-// WHO ASKS: the frame of the page of an app the dock shows (a window of the supervisor's own origin whose parent is
-// that app's slot), for that app. It is answered one of three words:
+// WHO ASKS: a window of the supervisor's own origin that is the frame of a page of an app THE DOCK ITSELF OPENED, for
+// that app:
+//   - the page of an app the dock shows (its parent is that app's slot); or
+//   - a page the dock put up in its own window (`putUp`): the page of an approval, or the page of the layer in turn
+//     of a send in a role (the account's own sign-in service). Such a page has a frame of its own like any other,
+//     and its app need not have a slot under the dock. (Seen on a node, 2026-12-22: left without an answer it was
+//     taken for "no role" before; refused, the layer's page could read nothing, and a send that needs several
+//     approvals could not be proposed.)
+// It is answered one of three words:
 //   "role"     what its plugins send is the dock's to unwind, as the account named (`as`);
 //   "none"     no role is in use, or the app is the auth service of an account on the stack in use: it acts for the
 //              person;
 //   "unknown"  a stack the frame has not confirmed yet: nothing is sent meanwhile, and the frame asks again.
 // ANYBODY ELSE IS REFUSED, IN WORDS: a fourth word, "refused", with `words` (`NOT_OPENED`). A frame of the supervisor's
-// under a page the dock did not put in the slot of the app it names (a slot whose page went to another app's address
-// by itself). Nothing of that page's runs, and it is told nothing of the stack. (A frame that does not know the word
-// reads it as "unknown", and runs nothing either. The pages the dock opens in its own window for an approval have no
-// such frame: they are carried by the dock's own. One that had would be refused here too.)
+// under a page the dock did not open for the app it names (a slot whose page went to another app's address by itself;
+// a page the dock put up, asking for another app than its own). Nothing of that page's runs, and it is told nothing
+// of the stack. (A frame that does not know the word reads it as "unknown", and runs nothing either.)
 
 import type { Heard } from "./submit-asked";
 
@@ -32,11 +38,13 @@ export type AskAt = {
     isApp(name: unknown): name is string;
     /** The window of the slot of an app that has a frame under the dock; undefined or null: it has none. */
     slotOf(app: string): unknown;
+    /** The windows of the pages of `app` that the dock put up in its own window just now (an approval's page, the page of the layer in turn); none: an empty list. */
+    putUp(app: string): readonly unknown[];
     /** What `app` is in the stack in use just now (roles-core.ts `roleWordFor`; "unknown" too while a role that was left has its notice up, and before the network has said who is signed in). */
     word(app: string): { role: "none" | "unknown" } | { role: "role"; as: string };
 };
 
-/** What a window that is not the frame of the named app's page under the dock is refused with. (A read is refused too: so "done", not "sent".) */
+/** What a window that is not the frame of a page the dock opened for the named app is refused with. (A read is refused too: so "done", not "sent".) */
 export const NOT_OPENED = "Nothing was done: this page was not opened by Home";
 
 /** `ROLES_ASK`, heard, and answered where it is to be. */
@@ -47,8 +55,9 @@ export const roleAsked = (event: Heard, at: AskAt): void => {
     const id = m.id;
     const back = (more: object) => source.postMessage({ type: ROLES_ASK_REPLY, id, ...more }, event.origin);
     const slot = at.slotOf(m.app);
+    const opened = (!!slot && source.parent === slot) || at.putUp(m.app).includes(source.parent);
     // (Told so, never left to wait: and BEFORE the stack is read, which is not this window's to learn.)
-    if (!slot || source.parent !== slot) return back({ role: "refused", words: NOT_OPENED });
+    if (!opened) return back({ role: "refused", words: NOT_OPENED });
     const word = at.word(m.app);
     back({ role: word.role, ...(word.role === "role" ? { as: word.as } : {}) });
 };

@@ -8,6 +8,8 @@ import { type AskAt, ROLES_ASK, ROLES_ASK_REPLY, roleAsked } from "./role-asked"
 const SUPERVISOR = "https://supervisor.example.test";
 const SHOWN = "chat";
 const OTHER = "tokens";
+/** An app that has no frame under the dock, and whose page the dock has put up in its own window (the page of a layer of the stack, or of an approval). */
+const PUT_UP = "auth-multi";
 
 /** A window that can be answered: what was posted to it, and at which origin. */
 const windowOf = (parent: unknown) => {
@@ -15,14 +17,16 @@ const windowOf = (parent: unknown) => {
     return { parent, posted, postMessage: (message: unknown, origin: string) => void posted.push({ message, origin }) };
 };
 
-/** The dock: one app that has a frame under it (`SHOWN`), what the stack says of an app, and who asks. */
+/** The dock: one app that has a frame under it (`SHOWN`), one whose page it has put up in its own window (`PUT_UP`), what the stack says of an app, and who asks. */
 const dock = (word: ReturnType<AskAt["word"]> = { role: "none" }) => {
     const slot = { name: "the slot of the app that is shown" };
+    const page = { name: "the page the dock put up in its own window" };
     const asked: string[] = [];
     const at: AskAt = {
         supervisor: () => SUPERVISOR,
         isApp: (name): name is string => typeof name === "string" && /^[a-z][a-z0-9-]*$/.test(name),
         slotOf: (app) => (app === SHOWN ? slot : undefined),
+        putUp: (app) => (app === PUT_UP ? [page] : []),
         word: (app) => (asked.push(app), word),
     };
     return {
@@ -31,6 +35,8 @@ const dock = (word: ReturnType<AskAt["word"]> = { role: "none" }) => {
         asked,
         /** The legacy frame of the page of the app that is shown: a frame of that app's slot. */
         ofShown: windowOf(slot),
+        /** The legacy frame of the page the dock put up in its own window: a frame of that page. */
+        ofPutUp: windowOf(page),
         /** A frame of the supervisor's under a page the dock did not put there for the app it names. */
         stray: windowOf({ name: "another window" }),
     };
@@ -96,6 +102,39 @@ describe("a legacy page's frame asks whether its app is used in a role: the fram
             const d = dock(word);
             expect(await supervisorCalls(d, d.ofShown, SHOWN)).toEqual({ runs: true, role: word, refused: [], waited: [] });
         }
+    });
+});
+
+describe("a legacy page's frame asks whether its app is used in a role: the frame of a page the dock put up in its own window (a layer's page, an approval's)", () => {
+    it("IS ANSWERED WHAT THE STACK SAYS OF ITS APP, as the frame of a slot's page is: it is the dock that opened it (an app with no frame under the dock too)", () => {
+        for (const [word, said] of [
+            [{ role: "none" }, { role: "none" }],
+            [{ role: "unknown" }, { role: "unknown" }],
+            [{ role: "role", as: "team" }, { role: "role", as: "team" }],
+        ] as const) {
+            const d = dock(word);
+            roleAsked({ data: asks(PUT_UP), origin: SUPERVISOR, source: d.ofPutUp }, d.at);
+            expect(d.ofPutUp.posted).toEqual([{ message: { type: ROLES_ASK_REPLY, id: "q1", ...said }, origin: SUPERVISOR }]);
+            expect(d.asked).toEqual([PUT_UP]);
+        }
+    });
+    it("the supervisor's own asker hears it before its wait is over, and the page's call runs: the page of an account's own sign-in service acts for the person", async () => {
+        const d = dock({ role: "none" });
+        expect(await supervisorCalls(d, d.ofPutUp, PUT_UP)).toEqual({ runs: true, role: { role: "none" }, refused: [], waited: [] });
+    });
+    it("FOR ITS OWN APP ONLY: asking for another app it is refused, and so is any other window that names the app whose page is up", () => {
+        const d = dock({ role: "role", as: "team" });
+        for (const [from, app] of [
+            [d.ofPutUp, SHOWN],
+            [d.ofPutUp, OTHER],
+            [d.stray, PUT_UP],
+            [d.ofShown, PUT_UP],
+        ] as const) {
+            from.posted.length = 0;
+            roleAsked({ data: asks(app), origin: SUPERVISOR, source: from }, d.at);
+            expect(from.posted).toEqual([REFUSED]);
+        }
+        expect(d.asked).toEqual([]);
     });
 });
 

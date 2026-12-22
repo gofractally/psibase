@@ -10,6 +10,8 @@ import { NOT_OPENED_HERE, ROLES_SUBMIT, ROLES_SUBMIT_REPLY, type SubmitAt, notAs
 const SUPERVISOR = "https://supervisor.example.test";
 const STORE = "appstore";
 const SHOWN = "chat";
+/** An app that has no frame under the dock, and whose page the dock has put up in its own window (the page of a layer of the stack, or of an approval). */
+const PUT_UP = "auth-multi";
 
 /** A window that can be answered: what was posted to it, and at which origin. */
 const windowOf = (parent: unknown) => {
@@ -21,11 +23,13 @@ const windowOf = (parent: unknown) => {
 const dock = (state: { held?: string | null; acting?: string | null } = {}) => {
     const page = { name: "the dock's page" };
     const slot = { name: "the slot of the app that is shown" };
+    const up = { name: "the page the dock put up in its own window" };
     const at: SubmitAt = {
         supervisor: () => SUPERVISOR,
         page,
         isApp: (name): name is string => typeof name === "string" && /^[a-z][a-z0-9-]*$/.test(name),
         slotOf: (app) => (app === SHOWN ? slot : undefined),
+        putUp: (app) => (app === PUT_UP ? [up] : []),
         held: () => state.held ?? null,
         acting: () => state.acting ?? null,
     };
@@ -35,6 +39,8 @@ const dock = (state: { held?: string | null; acting?: string | null } = {}) => {
         own: windowOf(page),
         /** The supervisor's frame of the page of the app that is shown: a frame of that app's slot. */
         ofShown: windowOf(slot),
+        /** The supervisor's frame of the page the dock put up in its own window: a frame of that page. */
+        ofPutUp: windowOf(up),
         /** A window whose parent is neither. */
         stray: windowOf({ name: "another window" }),
     };
@@ -247,6 +253,52 @@ describe("the supervisor's frame asks whether a role is in use: who is heard", (
         const d = dock({ acting: "Team" });
         expect(submitAsked({ data: asks(SHOWN), origin: SUPERVISOR, source: d.stray }, d.at)).toBeUndefined();
         expect(d.stray.posted).toEqual([{ message: { type: ROLES_SUBMIT_REPLY, id: "q1", role: true, done: true, ok: false, words: NOT_OPENED_HERE }, origin: SUPERVISOR }]);
+    });
+});
+
+describe("the supervisor's frame asks whether a role is in use: the frame of a page the dock put up in its own window (a layer's page, an approval's)", () => {
+    it("NO ROLE IN USE: answered no role at once, as the frame of a slot's page is, though its app has no frame under the dock; the person's key signs with no wait", async () => {
+        const d = dock();
+        expect(submitAsked({ data: asks(PUT_UP), origin: SUPERVISOR, source: d.ofPutUp }, d.at)).toBeUndefined();
+        expect(d.ofPutUp.posted).toEqual([NO_ROLE]);
+        const sends = dock();
+        expect(await supervisorSends(sends, sends.ofPutUp, PUT_UP)).toEqual({ signed: 1, ended: APPLIED, waited: [] });
+    });
+    it("a send that is held is refused in the hold's words, a role in use or not", () => {
+        for (const acting of [null, "Team"]) {
+            const d = dock({ held: HELD_CONFIRMING, acting });
+            expect(submitAsked({ data: asks(PUT_UP), origin: SUPERVISOR, source: d.ofPutUp }, d.at)).toBeUndefined();
+            expect(d.ofPutUp.posted).toEqual([{ message: { type: ROLES_SUBMIT_REPLY, id: "q1", role: true, done: true, ok: false, words: HELD_CONFIRMING }, origin: SUPERVISOR }]);
+        }
+    });
+    it("A ROLE IN USE: the question is handed on to the stack as it came, with the way to answer it, as a slot's page's is: it is not refused as the dock's own page's send for an app without a frame is", () => {
+        const d = dock({ acting: "Team" });
+        const asked = asks(PUT_UP);
+        const went = submitAsked({ data: asked, origin: SUPERVISOR, source: d.ofPutUp }, d.at);
+        expect(d.ofPutUp.posted).toEqual([]);
+        expect(went).toMatchObject({ id: "q1", app: PUT_UP, user: "alice", actions: asked.actions });
+        went?.back({ role: false });
+        expect(d.ofPutUp.posted).toEqual([NO_ROLE]);
+    });
+    it("FOR ITS OWN APP ONLY: asking for another app it is refused, and so is any other window that names the app whose page is up; nothing is handed on", () => {
+        for (const state of [{}, { acting: "Team" }]) {
+            const d = dock(state);
+            for (const [from, app] of [
+                [d.ofPutUp, SHOWN],
+                [d.ofPutUp, STORE],
+                [d.stray, PUT_UP],
+                [d.ofShown, PUT_UP],
+            ] as const) {
+                from.posted.length = 0;
+                expect(submitAsked({ data: asks(app), origin: SUPERVISOR, source: from }, d.at)).toBeUndefined();
+                expect(from.posted).toEqual([{ message: { type: ROLES_SUBMIT_REPLY, id: "q1", role: true, done: true, ok: false, words: NOT_OPENED_HERE }, origin: SUPERVISOR }]);
+            }
+        }
+    });
+    it("the dock's own frame, asking for the app whose page is up and which has no frame, is still refused while a role is in use: that is the dock's own page's send", () => {
+        const d = dock({ acting: "Team" });
+        expect(submitAsked({ data: asks(PUT_UP), origin: SUPERVISOR, source: d.own }, d.at)).toBeUndefined();
+        expect(d.own.posted).toEqual([{ message: { type: ROLES_SUBMIT_REPLY, id: "q1", role: true, done: true, ok: false, words: notAsYourself("Team") }, origin: SUPERVISOR }]);
     });
 });
 

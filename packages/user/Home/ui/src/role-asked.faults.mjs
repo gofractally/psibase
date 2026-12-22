@@ -10,7 +10,8 @@ import { plant } from "./test/planted.mjs";
 
 const BACK = "source.postMessage({ type: ROLES_ASK_REPLY, id, ...more }, event.origin);";
 const HEARD = "if (!m || m.type !== ROLES_ASK || typeof m.id !== \"string\" || event.origin !== at.supervisor() || !event.source || !at.isApp(m.app)) return;";
-const WHOSE = "if (!slot || source.parent !== slot)";
+const OPENED = "const opened = (!!slot && source.parent === slot) || at.putUp(m.app).includes(source.parent);";
+const WHOSE = "if (!opened)";
 const STRAY = `${WHOSE} return back({ role: "refused", words: NOT_OPENED });`;
 const READ = "const word = at.word(m.app);";
 const SAID = 'back({ role: word.role, ...(word.role === "role" ? { as: word.as } : {}) });';
@@ -26,9 +27,13 @@ const FAULTS = [
     ["a window that may not ask is refused without words", STRAY, `${WHOSE} return back({ role: "refused" });`],
     ["a window that may not ask is refused in other words", 'export const NOT_OPENED = "Nothing was done: this page was not opened by Home";', 'export const NOT_OPENED = "Nothing was done";'],
     ["the stack is read for a window that may not ask, before it is refused", `${STRAY}\n    ${READ}`, `${READ}\n    ${STRAY}`],
-    ["for an app that has a frame any window of the supervisor's origin is answered, as its own frame is", STRAY, STRAY.replace(WHOSE, "if (!slot)")],
-    ["an app that has no frame under the dock is answered what the stack says", STRAY, STRAY.replace(WHOSE, "if (slot && source.parent !== slot)")],
-    ["the frame of an app's page is refused for its own app", STRAY, STRAY.replace(WHOSE, "if (!slot || source.parent === slot)")],
+    ["for an app that has a frame any window of the supervisor's origin is answered, as its own frame is", OPENED, OPENED.replace("(!!slot && source.parent === slot)", "!!slot")],
+    ["an app that has no frame under the dock is answered what the stack says", OPENED, OPENED.replace("(!!slot && source.parent === slot)", "!slot || source.parent === slot")],
+    ["the frame of an app's page is refused for its own app", OPENED, OPENED.replace("(!!slot && source.parent === slot)", "(!!slot && source.parent !== slot && false)")],
+    // ---- a page the dock put up in its own window ----
+    ["THE FRAME OF A PAGE THE DOCK PUT UP IN ITS OWN WINDOW IS REFUSED (the branch as it was: a layer's page reads nothing)", OPENED, OPENED.replace(" || at.putUp(m.app).includes(source.parent)", "")],
+    ["while a page of the app's is up in the dock's window, any window that names the app is answered", OPENED, OPENED.replace("at.putUp(m.app).includes(source.parent)", "at.putUp(m.app).length > 0")],
+    ["the frame of a page the dock put up is answered for whichever app it names", OPENED, OPENED.replace("at.putUp(m.app)", 'at.putUp("auth-multi")')],
     // ---- the answer ----
     ["the answer is posted at any origin", BACK, BACK.replace("event.origin", '"*"')],
     ["the answer has no number of the question", BACK, BACK.replace("id, ...more", 'id: "", ...more')],

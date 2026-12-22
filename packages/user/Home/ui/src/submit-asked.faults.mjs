@@ -11,20 +11,21 @@ import { plant } from "./test/planted.mjs";
 
 const BACK = "source.postMessage({ type: ROLES_SUBMIT_REPLY, id, ...more }, event.origin);";
 const HEARD = "if (!m || m.type !== ROLES_SUBMIT || typeof m.id !== \"string\" || event.origin !== at.supervisor() || !event.source) return undefined;";
-const WHOSE = "if (parent !== at.page && (!slot || parent !== slot)) {";
+const WHOSE = "if (parent !== at.page && (!slot || parent !== slot) && !up) {";
+const UP = "const up = at.putUp(app).includes(parent);";
 const STRAY = `${WHOSE}\n        refuse(NOT_OPENED_HERE);\n        return undefined;\n    }`;
 const REFUSE = "const refuse = (words: string) => back({ role: true, done: true, ok: false, words });";
 const HELD = "if (held) {\n        refuse(held);\n        return undefined;\n    }";
 const NO_ROLE = "if (acting === null) {\n        back({ role: false });\n        return undefined;\n    }";
-const NO_FRAME = "if (!slot) {\n        refuse(notAsYourself(acting));\n        return undefined;\n    }";
+const NO_FRAME = "if (!slot && !up) {\n        refuse(notAsYourself(acting));\n        return undefined;\n    }";
 
 /** [what goes wrong, the text as it is (it must be there exactly once), the text with the fault]. */
 const FAULTS = [
     // ---- the dock as it was ----
-    ["an app that has no frame is answered nothing (the dock as it first was: the frame waits three seconds)", STRAY, "if (!slot || (parent !== at.page && parent !== slot)) return undefined;"],
+    ["an app that has no frame is answered nothing (the dock as it first was: the frame waits three seconds)", STRAY, "if ((!slot && !up) || (parent !== at.page && parent !== slot && !up)) return undefined;"],
     ["WHILE A SEND IS HELD an app that has no frame is answered nothing (the dock as it was: signed as the person after three seconds)", HELD, "if (held) {\n        if (slot) refuse(held);\n        return undefined;\n    }"],
-    ["WHILE A ROLE IS IN USE an app that has no frame is answered nothing (the dock as it was)", NO_FRAME, "if (!slot) return undefined;"],
-    ["A WINDOW THAT MAY NOT ASK is answered nothing (the dock as it was)", STRAY, "if (parent !== at.page && (!slot || parent !== slot)) return undefined;"],
+    ["WHILE A ROLE IS IN USE an app that has no frame is answered nothing (the dock as it was)", NO_FRAME, "if (!slot && !up) return undefined;"],
+    ["A WINDOW THAT MAY NOT ASK is answered nothing (the dock as it was)", STRAY, "if (parent !== at.page && (!slot || parent !== slot) && !up) return undefined;"],
     // ---- a window that may not ask ----
     ["a window that may not ask is answered \"no role\": the frame under it signs as the person", STRAY, STRAY.replace("refuse(NOT_OPENED_HERE);", "back({ role: false });")],
     ["a window that may not ask is refused, and its question goes on all the same", STRAY, STRAY.replace("\n        return undefined;", "")],
@@ -35,11 +36,11 @@ const FAULTS = [
     // ---- an app that has no frame ----
     ["while a send is held an app that has no frame is answered \"no role\": signed as the person at once", HELD, "if (held) {\n        if (slot) refuse(held);\n        else back({ role: false });\n        return undefined;\n    }"],
     ["while a send is held AND a role is in use, an app that has no frame is refused in the role's words, not the hold's", HELD, "if (held && (slot || at.acting() === null)) {\n        refuse(held);\n        return undefined;\n    }"],
-    ["while a role is in use an app that has no frame is answered \"no role\"", NO_FRAME, "if (!slot) {\n        back({ role: false });\n        return undefined;\n    }"],
+    ["while a role is in use an app that has no frame is answered \"no role\"", NO_FRAME, "if (!slot && !up) {\n        back({ role: false });\n        return undefined;\n    }"],
     ["while a role is in use the question of an app that has no frame is handed on to the stack", NO_FRAME, ""],
     ["while a role is in use an app that has no frame is refused without words", NO_FRAME, NO_FRAME.replace("refuse(notAsYourself(acting))", 'refuse("")')],
     ["the refusal while a role is in use does not name the account acted as", "you are acting as ${name}, and", "you are acting as another account, and"],
-    ["any window of the supervisor's origin is answered for an app that has no frame, as the dock's own frame is", STRAY, STRAY.replace(WHOSE, "if (slot && parent !== at.page && parent !== slot) {")],
+    ["any window of the supervisor's origin is answered for an app that has no frame, as the dock's own frame is", STRAY, STRAY.replace(WHOSE, "if (slot && parent !== at.page && parent !== slot && !up) {")],
     ["a name that is no app's is answered for", "if (!at.isApp(m.app)) return undefined;", ""],
     // ---- a refusal ----
     ["a refusal is answered after the call that heard it, not in it", REFUSE, "const refuse = (words: string) => void setTimeout(() => back({ role: true, done: true, ok: false, words }), 0);"],
@@ -56,8 +57,14 @@ const FAULTS = [
     ["a question without its number is heard", HEARD, HEARD.replace(' || typeof m.id !== "string"', "")],
     ["any message of the supervisor's is taken for the question", HEARD, HEARD.replace(" || m.type !== ROLES_SUBMIT", "")],
     // ---- an app that has a frame, and no role ----
-    ["for an app that has a frame any window of the supervisor's origin is answered, as its own frame is", STRAY, STRAY.replace(WHOSE, "if (!slot && parent !== at.page) {")],
-    ["the frame of an app's page is refused for its own app", STRAY, STRAY.replace(WHOSE, "if (parent !== at.page) {")],
+    ["for an app that has a frame any window of the supervisor's origin is answered, as its own frame is", STRAY, STRAY.replace(WHOSE, "if (!slot && parent !== at.page && !up) {")],
+    ["the frame of an app's page is refused for its own app", STRAY, STRAY.replace(WHOSE, "if (parent !== at.page && !up) {")],
+    // ---- a page the dock put up in its own window ----
+    ["THE FRAME OF A PAGE THE DOCK PUT UP IN ITS OWN WINDOW IS REFUSED (the branch as it was: a send that needs several approvals cannot be proposed)", UP, "const up = false;"],
+    ["while a page of the app's is up in the dock's window, any window that names the app is answered", UP, "const up = at.putUp(app).length > 0;"],
+    ["the frame of a page the dock put up is answered for whichever app it names", UP, 'const up = at.putUp("auth-multi").includes(parent);'],
+    ["while a role is in use the frame of a page the dock put up is refused as the dock's own page's send is: its question never reaches the stack", NO_FRAME, NO_FRAME.replace("if (!slot && !up) {", "if (!slot) {")],
+    ["while a role is in use the dock's own frame's question for an app whose page is up, and which has no frame, is handed on to the stack", UP, "const up = at.putUp(app).includes(parent) || (parent === at.page && at.putUp(app).length > 0);"],
     ["the dock's own frame is not heard for an app that has a frame", STRAY, `${STRAY}\n    if (slot && parent !== slot) return undefined;`],
     ["a send that is held is not refused: the stack is asked", "if (held) {", "if (held && false) {"],
     ["with no role in use nobody is answered", NO_ROLE, "if (acting === null) return undefined;"],
