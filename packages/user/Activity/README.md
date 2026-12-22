@@ -21,8 +21,9 @@ settings with `signedKeep(account, keep)`.
   person whether it may read what they sent, and Home's settings have the
   switch (`packages/user/Supervisor/SIGNED-LOG.md`, "For Home"). Under a
   Home or a supervisor without that, the page shows "Home does not pass
-  the log to apps yet." The package is in **no default set**: it is made,
-  indexed and installed by name.
+  the log to apps yet." The package is in **every default set that has
+  Home** (DevDefault, ProdDefault, PrivDefault): the Accounts page leads a
+  person here from their own profile ("Your activity").
 - **Under Home, three things do not arrive yet.** Home passes a reading
   on, but not the request for one row's bytes, for the space, or for a
   change of the settings (`SIGNED-LOG.md`, "Carry"; Home's to mend). Until

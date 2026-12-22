@@ -113,6 +113,16 @@ export const SPEC: SpecRow[] = [
         evidence: [`${LIVE} (profile: access is 'self' where the name is the session's)`],
     },
     {
+        id: "profile.activity",
+        screen: "Profile",
+        item: "\"Your activity\": a line that leads to what the account signed in sent from this device (the Activity app)",
+        class: "a",
+        where: "",
+        needs: "",
+        hooks: ["links", "session"],
+        evidence: [`${LIVE} (links.activity: Activity's place in Home, from the page's own address; nothing is asked)`, "packages/user/Home/ui/src/main.ts (\"open-link\": Home shows the app, or its page in the App Store where the person has not added it)"],
+    },
+    {
         id: "profile.access.other",
         screen: "Profile",
         item: "\"Your passkey\" / \"Owner · Manager\" / \"Owner\" / \"Manager\" / \"One of its owners\" / \"One of its managers\" / \"View only\"",
