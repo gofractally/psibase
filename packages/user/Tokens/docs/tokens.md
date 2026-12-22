@@ -140,6 +140,9 @@ belong to it.
 - A token may have an **icon**: the content id of an image file in the content store (the
   Files app, `ipfs`), set and removed by the issuer (`setIcon`, `removeIcon`). See "A
   token's icon" below.
+- A token may have **display data**: what its issuer says it is (`describe`: a display name,
+  a description, the words on its coin's rim) and the two tokens it stands for
+  (`setHalves`). None of it is the token's identity. See "A token's display data" below.
 
 There is no symbol and no symbol service: nothing but the issuer names a token, and nothing
 is bought to name one. A person who wants a word of their own for a token keeps it on their
@@ -218,10 +221,33 @@ reads it from the Files app's host, `https://ipfs.<network>/ipfs/<content id as 
 the file is not in the store, or is removed from it, the page shows no icon. The query service answers the icon as `Token.icon` (the scalar `ContentId`), the
 client plugin as `TokenInfo.icon` (the 36 bytes).
 
+**A token's display data.** What a wallet shows of a token beside its unique name is data
+registered with this service, so that no code of an issuer's or a keeper's is asked for it.
+There are four kinds, each in a table of its own that **no transfer and no action but its
+own reads or writes**:
+
+| What | Said by | With | Kept in |
+|---|---|---|---|
+| A token's words: a display name (at most 32 bytes), a description (at most 60 characters), the words on its coin's rim (at most 16 bytes) | The token's issuer | `describe` | `WordsTable` |
+| An account's mark: an image in the content store, shown as the back of the coins of the tokens the account issues | Any account, for itself | `setMark`, `removeMark` | `MarkTable` |
+| A trustee's name for a kind of account it keeps ("Trading balance" for kind 16; at most 24 bytes) | The trustee | `nameKind` | `KindNameTable` |
+| The two tokens a token stands for (a pool's share) | The token's issuer | `setHalves` | `HalvesTable` |
+
+Each text is one line of UTF-8 (a control character, or a line or paragraph separator, is
+refused) and is held to its bound;
+the service judges nothing else of it. **The texts are shown as text beside the token's
+unique name (`issuer.name`), never in its place and never as an account**: two tokens may
+say the same words, so nothing here identifies a token. A mark is held to an icon's rule (a
+content id, a file the store has, at most 32 KiB); what kind of image the file is, is not
+known to the service, and whoever draws it checks it. The halves are the issuer's word: the
+service does not know what a share is redeemed for. A token's words and halves are removed
+with its record when a cancelled token is swept; a mark and a kind's name are an account's
+and stay. Read by the queries `tokensDisplay`, `marks` and `kindNames`.
+
 Stored in: `TokenTable` (the record), `TotalsTable` (issued and retired), `NameTable`,
-`IconTable`. Changed by: `create`, `createWith`, `createNamed`, `setTokenConf`,
-`setProxies`, `giveUpProxy`, `setName`, `setIcon`, `removeIcon`, `cancel`,
-`sweep`. Read by: `getToken`, `getName`, `getNamed`.
+`IconTable`, `WordsTable`, `HalvesTable`. Changed by: `create`, `createWith`,
+`createNamed`, `setTokenConf`, `setProxies`, `giveUpProxy`, `setName`, `setIcon`,
+`removeIcon`, `describe`, `setHalves`, `cancel`, `sweep`. Read by: `getToken`, `getName`, `getNamed`.
 
 Source: `rust/psibase/src/services/token_types/name.rs:33` (`TokenName`), `:91` (`label`),
 `rust/psibase/src/services/tokens.rs:248` (`label_of`), `core/src/name.rs:1`, `:72`
@@ -1914,6 +1940,10 @@ Summary:
 | `cancel` | The issuer | Cancel the issuance, for good |
 | `sweep` | The issuer; later anyone | Remove what is stored of a cancelled token |
 | `setIcon`, `removeIcon` | The issuer | The token's icon |
+| `describe` | The issuer | What the token is, in its issuer's words |
+| `setMark`, `removeMark` | Any account, for itself | The account's mark |
+| `nameKind` | A trustee | Its name for a kind of account it keeps |
+| `setHalves` | The issuer | The two tokens the token stands for |
 | `setName` | The issuer | Name the token, once |
 | `getToken`, `getName`, `getNamed`, `getOffer`, `canReceive` | Anyone | Public reads |
 | `getBalance`, `getEscrow` | A party of the address | What is at an address |
@@ -2913,6 +2943,153 @@ do this"; "token has no icon".
 Source: `service/src/lib.rs:1263`, `core/src/actions.rs:1650`; tests
 `core/src/tests.rs:177`, `service/src/tests.rs:4183`
 
+#### describe
+
+`describe(token_id: u32, display_name: String, description: String, rim: String)`
+
+**Brief.** What the token is, in its issuer's words: three short texts a wallet shows beside
+the token's unique name.
+
+**Arguments.**
+
+| Argument | Bound | Meaning |
+|---|---|---|
+| `display_name` | at most 32 bytes | What the issuer calls the token ("Bond due 13 December 2027") |
+| `description` | at most 60 characters (so at most 240 bytes) | What the token is |
+| `rim` | at most 16 bytes | The words on its coin's rim ("2027 · 12 · 13") |
+
+**Details.** Each text is one line of UTF-8: a control character (U+0000 to U+001F, U+007F
+to U+009F) or a line or paragraph separator (U+2028, U+2029) is refused, and nothing else
+about the text is judged (marks that turn the direction of writing are the showing
+program's to deal with). The bounds and the one-line rule are
+checked before anything is read. The three are given together and replace what was said
+before; an empty text is none, and three empty texts remove the row. The texts are kept in
+a row of their own (`WordsTable`), which no transfer reads. **None is unique and none is the
+token's identity**: a view shows them as text beside `issuer.name`, never in its place and
+never as an account. Sending the words the token has already changes nothing, logs nothing
+and emits nothing.
+
+**Who may call.** The token's issuer, at any time while the token is live.
+**Emits.** `Described` (the token's number alone), public, where the words changed.
+**Log.** A change `described` (value 0), where the words changed.
+**Refused when.** "display name longer than 32 bytes"; "description longer than 60
+characters"; "rim longer than 16 bytes"; "not one line of text"; "token not found"; "this
+token is cancelled"; "only the token's owner may do this".
+**See also.** The query field `tokensDisplay`; `WordsTable`.
+
+Source: `service/src/lib.rs` (`describe`), `core/src/actions.rs` (`describe`),
+`core/src/lib.rs` (`one_line`, `MAX_DISPLAY_NAME`, `MAX_DESCRIPTION_CHARS`, `MAX_RIM`);
+tests `core/src/tests.rs`
+(`a_tokens_words_are_its_issuers_three_lines_each_held_to_its_bound`),
+`service/src/display_tests.rs`
+(`a_tokens_words_are_its_issuers_three_lines_each_within_its_bound`)
+
+#### setMark
+
+`setMark(handle: 36 bytes)`
+
+**Brief.** Sets the sender's mark, or puts another in its place. A mark is the handle of an
+image file in the content store; a wallet shows it as the back of the coins of the tokens
+the account issues.
+
+**Arguments.** `handle`: the 36 bytes of the file's content id, as `setIcon`'s.
+
+**Details.** Under an icon's rule: the bytes are a content id's, the store has the file
+when the mark is set (`ipfs+1`: `fileSize(handle)`, asked in the transaction) and the file
+is at most 32 KiB (32,768 stored bytes). What kind of image the bytes are is not known
+here. The row is keyed by the sender (`MarkTable`), so nobody sets another account's mark,
+and no token is read: an account that issues nothing may have a mark, which nothing shows.
+Setting the handle the account has already changes nothing, emits nothing and asks the
+store nothing.
+
+**Who may call.** Any account, for itself.
+**Emits.** `MarkSet` (the account, the handle), public, where the handle changed.
+**Refused when.** "not a content id"; "the mark's file is not in the file store: store it
+first"; "a mark's file is at most 32,768 bytes".
+**See also.** `removeMark`; the query field `marks`.
+
+Source: `service/src/lib.rs` (`setMark`), `core/src/actions.rs` (`set_mark`); tests
+`core/src/tests.rs` (`an_accounts_mark_is_its_own_a_content_id_the_store_has_and_small`),
+`service/src/display_tests.rs`
+(`an_accounts_mark_and_a_trustees_kind_names_are_their_own`)
+
+#### removeMark
+
+`removeMark()`
+
+**Brief.** Takes the sender's mark away.
+
+**Details.** Removes the sender's row of `MarkTable`. The file is the content store's and is
+not touched.
+**Who may call.** Any account, for itself.
+**Emits.** `MarkRemoved` (the account), public.
+**Refused when.** "the account has no mark".
+
+Source: `service/src/lib.rs` (`removeMark`), `core/src/actions.rs` (`remove_mark`); tests
+as `setMark`
+
+#### nameKind
+
+`nameKind(kind: u8, name: String)`
+
+**Brief.** The sender's name for a kind of account it keeps: an exchange that keeps
+people's tokens in accounts of kind 16 says "Trading balance" once, and a wallet shows that
+under the exchange's account name in place of the number.
+
+**Arguments.** `kind`: the kind named, 16 to 255 (the kinds below 16 are the token rule's
+own and are named by whoever shows them). `name`: at most 24 bytes, one line of UTF-8;
+empty takes the name away.
+
+**Details.** The row is keyed by (sender, kind) (`KindNameTable`): an account names only
+the kinds of the accounts it keeps, and the name is across every token. No token is read.
+The name is the trustee's word about its own accounts: a view shows it as text beside the
+trustee's account name, never as an account. The name the kind has already (and an empty
+name for a kind that has none) changes nothing and emits nothing.
+
+**Who may call.** Any account, for the kinds of account it keeps.
+**Emits.** `KindNamed` (the trustee, the kind, the name; an empty name: taken away),
+public, where the name changed.
+**Refused when.** "a trustee names its kinds of account from 16 up"; "kind name longer than
+24 bytes"; "not one line of text".
+**See also.** The query field `kindNames`; [Address type (`kind`)](#25-address-type-kind).
+
+Source: `service/src/lib.rs` (`nameKind`), `core/src/actions.rs` (`name_kind`); tests
+`core/src/tests.rs` (`a_trustee_names_its_own_kinds_of_account_from_sixteen_up`),
+`service/src/display_tests.rs`
+(`an_accounts_mark_and_a_trustees_kind_names_are_their_own`)
+
+#### setHalves
+
+`setHalves(token_id: u32, a: u32, b: u32)`
+
+**Brief.** The two tokens a token stands for: a pool's share stands for the pool's two
+tokens, and a wallet draws its coin from the two.
+
+**Arguments.** `a`, `b`: the two tokens' numbers. `setHalves(token_id, 0, 0)` takes the
+halves away: the row is removed and the token stands for none (as an empty name does in
+`nameKind`; there is no action of its own for it).
+
+**Details.** Each half is a token that has a record when this is said (a cancelled one
+too), is not `token_id`, and is not the other half. The row is the token's own
+(`HalvesTable`), which no transfer reads. **It is the issuer's word and nothing here holds
+it true**: the service does not know what a share is redeemed for. A half whose record is
+swept later is still named in the row; a reader that finds no such token shows that half
+plain. The halves the token has already change nothing, log nothing and emit nothing.
+
+**Who may call.** The token's issuer, at any time while the token is live.
+**Emits.** `HalvesSet` (the token, `a`, `b`; both 0: taken away), public, where they
+changed.
+**Log.** A change `halvesSet` (value `a | b << 32`), where they changed.
+**Refused when.** "token not found"; "this token is cancelled"; "only the token's owner may
+do this"; "the halves are two other tokens that exist".
+**See also.** The query field `tokensDisplay`; `HalvesTable`.
+
+Source: `service/src/lib.rs` (`setHalves`), `core/src/actions.rs` (`set_halves`); tests
+`core/src/tests.rs`
+(`a_tokens_halves_are_two_other_tokens_that_exist_named_by_its_issuer`),
+`service/src/display_tests.rs`
+(`a_tokens_halves_are_two_other_tokens_and_no_transfer_touches_the_display_data`)
+
 #### setName
 
 `setName(token_id: u32, name: TokenName)`
@@ -3168,8 +3345,13 @@ is for whoever writes such a plugin, or a service's own page.
 | 14 | `TokenRemoved` | Everybody | Change `removed` |
 | 15 | `NameSet` | Everybody | Change `named` |
 | 16 | `DayClosed` | Everybody | (a row of `DayTable`, not a log entry) |
+| 17 | `Described` | Everybody | Change `described` |
+| 18 | `MarkSet` | Everybody | |
+| 19 | `MarkRemoved` | Everybody | |
+| 20 | `KindNamed` | Everybody | |
+| 21 | `HalvesSet` | Everybody | Change `halvesSet` |
 
-The numbers are 0 to 16 with none left out (`events::EVENT_COUNT` is 17); a test holds each
+The numbers are 0 to 21 with none left out (`events::EVENT_COUNT` is 22); a test holds each
 event to its number (`the_events_are_numbered_0_to_one_less_than_their_count_with_none_left_out`).
 When the symbol's event (`SymbolSet`, 8) went with the symbol service, the events after it
 each moved down by one.
@@ -3524,6 +3706,80 @@ not need it.
 Source: `core/src/events.rs:248`, `core/src/actions.rs:630`, `core/src/stats.rs:102`;
 test `core/src/tests.rs:1374`
 
+#### Described
+
+A token's issuer changed what it says of the token: its display name, its description or
+the words on its coin's rim.
+
+**Emitted by.** `describe`, where the words changed. **Readers.** Everybody.
+**Fields.** `token`: the token. The words are not in the event.
+
+**What a UI should do.** A view that shows the token's words asks for them again
+(`tokensDisplay`); a view that does not, does nothing. This is the one event of the display
+data that carries no new value: every follower of the service's public events is sent it,
+and it is kept to the token's number so that an issuer cannot push text to all of them.
+
+Source: `core/src/events.rs` (`Described`), `core/src/actions.rs` (`describe`)
+
+#### MarkSet
+
+An account's mark is this file now: its first mark, or another in place of the one it had.
+
+**Emitted by.** `setMark`, where the handle changed. **Readers.** Everybody.
+
+| Field | Meaning |
+|---|---|
+| `issuer` | The account whose mark it is |
+| `handle` | The handle of the image file in the content store: the 36 bytes of its content id |
+
+**What a UI should do.** A view that shows the back of the coins of that account's tokens
+replaces the mark it holds; it checks the image as it checks an icon.
+
+Source: `core/src/events.rs` (`MarkSet`), `core/src/actions.rs` (`set_mark`)
+
+#### MarkRemoved
+
+The account has no mark now.
+
+**Emitted by.** `removeMark`, always. **Readers.** Everybody.
+**Fields.** `issuer`: the account.
+**What a UI should do.** Show the backs of that account's coins without a mark.
+
+Source: `core/src/events.rs` (`MarkRemoved`), `core/src/actions.rs` (`remove_mark`)
+
+#### KindNamed
+
+A trustee named a kind of account it keeps, or took the name away.
+
+**Emitted by.** `nameKind`, where the name changed. **Readers.** Everybody.
+
+| Field | Meaning |
+|---|---|
+| `trustee` | The account that keeps accounts of this kind |
+| `kind` | The kind named: 16 to 255 |
+| `name` | The name: at most 24 bytes, one line. Empty: the kind has no name now |
+
+**What a UI should do.** Replace the name it holds for (trustee, kind), or drop it where
+the name is empty. The name is shown as text beside the trustee's account name.
+
+Source: `core/src/events.rs` (`KindNamed`), `core/src/actions.rs` (`name_kind`)
+
+#### HalvesSet
+
+A token's issuer said which two tokens the token stands for, or that it stands for none.
+
+**Emitted by.** `setHalves`, where the halves changed. **Readers.** Everybody.
+
+| Field | Meaning |
+|---|---|
+| `token` | The token that stands for the two |
+| `a`, `b` | The two tokens' numbers. Both 0: the token stands for none now |
+
+**What a UI should do.** Replace the halves it holds for the token. A half that is no token
+(swept since) is shown plain.
+
+Source: `core/src/events.rs` (`HalvesSet`), `core/src/actions.rs` (`set_halves`)
+
 ### 4.3 Queries (the query service's schema)
 
 The token service answers questions about what it stores through a second service, its
@@ -3566,7 +3822,9 @@ answered in. Both are listed under [Scalars](#scalars-query-type).
 **Every field that reads one thing by its key has a list form** that reads up to 100 by
 their keys, in the order asked: `tokens` (of `token`), `addresses` (of `address`),
 `tokensStats` (of `tokenStats`), `tokensByName` (of `tokenByName`), `holderStates` (of
-`holder`), `transfers` (of `transfer`). An entry is null where there is nothing of that key. **What the single form
+`holder`), `transfers` (of `transfer`). An entry is null where there is nothing of that key.
+The display data has list forms only, of at most 64 keys each: `tokensDisplay`, `marks`,
+`kindNames`. **What the single form
 refuses, the list form refuses whole**: one entry the asker may not read refuses the whole
 field, in the single form's words. An entry is never answered null because it may not be
 read (test `the_list_forms_answer_in_the_order_asked_and_refuse_what_the_single_form_refuses`,
@@ -3588,7 +3846,7 @@ asking once for each request (`serveSys`, `packages/user/Tokens/query-service/sr
 
 A request with no asker is answered what anybody is answered: the public fields (`token`,
 `tokens`, `tokenByName`, `tokensByName`, `tokenStats`, `tokensStats`, `tokenDays`, `offer`,
-`headBlock`). Every field that takes `user` refuses it, in these words (`lib.rs:396`):
+`headBlock`, `tokensDisplay`, `marks`, `kindNames`). Every field that takes `user` refuses it, in these words (`lib.rs:396`):
 
 > permission denied: '<user>' must authorize your app to make this query. Send it through
 > `tokens:plugin/authorized::graphql`.
@@ -3675,6 +3933,9 @@ left out by a filter: give it as the next `before` (or `after`).
 
 - A page has at most 100 entries, and each list form takes at most 100 keys
   (`MAX_IDS`, `lib.rs:43`).
+- The three fields of the display data take at most 64 keys each (`MAX_DISPLAY`).
+  `kindNames` answers up to 240 names for each trustee asked (the kinds 16 to 255), so one
+  answer holds at most 15,360 names of at most 24 bytes each (368,640 bytes of names).
 - `history` and `tokenHistory` take no filter: a page is one range of an index and costs
   exactly its rows. A view that shows less (one address's movements, the Activity without
   the billing service's use of the account's fuel) leaves the rest out of the pages it
@@ -4368,6 +4629,73 @@ Source: `packages/user/Tokens/query-service/src/lib.rs` (`history`, `page_of`,
 (`history_of_one_token_is_only_that_token_and_pages_by_number_newest_first`,
 `history_takes_no_filter`)
 
+##### tokensDisplay (query)
+
+`tokensDisplay(ids: [TokenId!]!): [TokenDisplay]`
+
+What the issuers of up to 64 tokens say of them, for a wallet to show beside each token's
+unique name: the three texts of `describe` and the two halves of `setHalves`.
+
+**Answered:** anybody. **Refused:** more than 64 numbers: "at most 64 tokens per query".
+
+**Result:** one entry for each number in `ids`, in the order asked (a number given twice is
+answered twice). An entry is a [TokenDisplay](#tokendisplay-query-type), or null where the
+token's issuer said nothing of it (no words and no halves) and where there is no token of
+that number. An empty list is answered with an empty list. **Nothing in the answer is
+unique or is a token's identity**: a reader shows it as text beside `Token.label`.
+
+**Not members of `Token`.** A reader that holds a token's details keeps every member of
+`Token` current by folding the service's events. `Described` does not carry the words, so
+they are read here, and asked for again when `Described` names the token; `HalvesSet`
+carries the halves.
+
+**Cost:** two reads by key for each entry.
+
+Source: `packages/user/Tokens/query-service/src/lib.rs` (`tokensDisplay`); test
+`service/src/display_tests.rs`
+(`a_tokens_words_are_its_issuers_three_lines_each_within_its_bound`)
+
+##### marks (query)
+
+`marks(issuers: [AccountNumber!]!): [ContentId]`
+
+The marks of up to 64 accounts (`setMark`).
+
+**Answered:** anybody. **Refused:** more than 64 accounts: "at most 64 issuers per query".
+
+**Result:** one entry for each account in `issuers`, in the order asked: the handle of its
+mark's image as a `ContentId` (the content id's text in a query sent as text, its 36 bytes
+in one sent as pql), or null where the account has no mark. What kind of image the file is,
+and whether the store still has it, is not known here. A reader that holds the answer is
+kept current by `MarkSet` and `MarkRemoved`.
+
+**Cost:** one read by key for each entry.
+
+Source: `packages/user/Tokens/query-service/src/lib.rs` (`marks`); test
+`service/src/display_tests.rs`
+(`an_accounts_mark_and_a_trustees_kind_names_are_their_own`)
+
+##### kindNames (query)
+
+`kindNames(trustees: [AccountNumber!]!): [NamedKind!]`
+
+What up to 64 trustees call the kinds of account they keep (`nameKind`).
+
+**Answered:** anybody. **Refused:** more than 64 accounts: "at most 64 trustees per
+query".
+
+**Result:** the names of the first trustee asked, by kind, then the second's, and so on;
+each entry is a [NamedKind](#namedkind-query-type) and says whose it is. A trustee that
+named none has no entry; one given twice is answered twice. A reader that holds the answer
+is kept current by `KindNamed`.
+
+**Cost:** one walk of each trustee's names, which are at most 240: an answer holds at most
+15,360 names of at most 24 bytes each (368,640 bytes of names).
+
+Source: `packages/user/Tokens/query-service/src/lib.rs` (`kindNames`),
+`service/src/chain.rs` (`kind_names`); test `service/src/display_tests.rs`
+(`an_accounts_mark_and_a_trustees_kind_names_are_their_own`)
+
 #### Actions of the query service
 
 Besides HTTP requests, the query service has three actions that another service can call.
@@ -4585,7 +4913,7 @@ read.
 | `trustee` | `AccountNumber!` | The account that holds the funds |
 | `beneficiary` | `AccountNumber!` | The account the funds are held for. The same as `trustee` for an own balance and for an account's own pockets |
 | `kind` | `Kind!` | The address's kind (a number). See the first table below |
-| `kindName` | `KindName` | The kind's name where it is one of the four the token service owns: `"none"`, `"waiting"`, `"unissued"`, `"retired"`. Null for a trustee's own kind (16 to 255), whose meaning is the trustee's to say |
+| `kindName` | `KindName` | The kind's name where it is one of the four the token service owns: `"none"`, `"waiting"`, `"unissued"`, `"retired"`. Null for a trustee's own kind (16 to 255), whose meaning is the trustee's to say: what the trustee calls it, if it said, is read with `kindNames` |
 | `tag` | `Tag!` | The tag, 0 for none. Tells apart addresses of the same accounts and kind. For a transfer that waits, the token service makes it: it is the number of the transfer that sent it. An address of kind 0 has none |
 | `amount` | `Amount!` | What is at the address, in the smallest unit. `"0"` for a row kept while empty |
 | `terms` | `Terms!` | What the address is (a number): bits, second table below |
@@ -4863,9 +5191,9 @@ A change to a token, by its issuer: an entry of the history log.
 | `seq` | `Seq!` | The entry's number |
 | `time` | `DateTime!` | The time of the block it was made in |
 | `tokenId` | `TokenId!` | The token that changed |
-| `what` | a number | What changed: 0 created, 1 a setting turned on, 2 what it proxies, 3 cancelled, 4 named, 5 icon set, 6 icon removed, 7 the issuer's history turned on, 8 turned off, 9 the record of the cancelled token removed |
-| `whatName` | `String!` | `what` as a word: `"created"`, `"settings"`, `"proxies"`, `"cancelled"`, `"named"`, `"iconSet"`, `"iconRemoved"`, `"historyOn"`, `"historyOff"`, `"removed"` |
-| `value` | `Amount!` | The change's value: created, `max_issued`; settings, the whole settings byte; proxies, `proxies | may_proxy << 8`; cancelled, the deadline in seconds; named, the name's code; otherwise 0 |
+| `what` | a number | What changed: 0 created, 1 a setting turned on, 2 what it proxies, 3 cancelled, 4 named, 5 icon set, 6 icon removed, 7 the issuer's history turned on, 8 turned off, 9 the record of the cancelled token removed, 10 described, 11 its halves said |
+| `whatName` | `String!` | `what` as a word: `"created"`, `"settings"`, `"proxies"`, `"cancelled"`, `"named"`, `"iconSet"`, `"iconRemoved"`, `"historyOn"`, `"historyOff"`, `"removed"`, `"described"`, `"halvesSet"` |
+| `value` | `Amount!` | The change's value: created, `max_issued`; settings, the whole settings byte; proxies, `proxies | may_proxy << 8`; cancelled, the deadline in seconds; named, the name's code; halvesSet, `a | b << 32`; otherwise 0 |
 | `by` | `AccountNumber!` | The token's issuer |
 
 Source: `packages/user/Tokens/query-service/src/types.rs` (`TokenChange`),
@@ -4907,6 +5235,45 @@ A page of `Activity` (from `history` and `tokenHistory`): `edges` (each a `node`
 `cursor`), `nodes`, `pageInfo`. The cursor is the entry's number, a `Seq`: the types'
 names say which cursor the connection has (`BySeq`), since a connection with a text cursor
 is another type.
+
+##### TokenDisplay (query type)
+
+What a token's issuer says of it (`tokensDisplay`). Text beside the token's unique name:
+none of it is unique.
+
+| Member | Type | Meaning |
+|---|---|---|
+| `tokenId` | `TokenId!` | The token this is said of |
+| `displayName` | `String!` | What the issuer calls the token: at most 32 bytes, one line. Empty: none |
+| `description` | `String!` | What the token is: at most 60 characters, one line. Empty: none |
+| `rim` | `String!` | The words on its coin's rim: at most 16 bytes, one line. Empty: none |
+| `halves` | `Halves` | The two tokens the token stands for, or null |
+
+Source: `packages/user/Tokens/query-service/src/types.rs` (`TokenDisplay`)
+
+##### Halves (query type)
+
+The two tokens a token stands for (`setHalves`). Each was a token when the issuer said so;
+`token` answers null for one whose record was swept since.
+
+| Member | Type | Meaning |
+|---|---|---|
+| `a` | `TokenId!` | The first half's token |
+| `b` | `TokenId!` | The second half's token |
+
+Source: `packages/user/Tokens/query-service/src/types.rs` (`Halves`)
+
+##### NamedKind (query type)
+
+A trustee's name for a kind of account it keeps (`kindNames`).
+
+| Member | Type | Meaning |
+|---|---|---|
+| `trustee` | `AccountNumber!` | The account that keeps accounts of this kind, and named it |
+| `kind` | `Kind!` | The kind named: 16 to 255 |
+| `name` | `String!` | The name: 1 to 24 bytes, one line |
+
+Source: `packages/user/Tokens/query-service/src/types.rs` (`NamedKind`)
 
 ##### Scalars (query type)
 
@@ -10925,6 +11292,10 @@ General rules of the data model:
 | `TotalsTable` | 9 | service | `token` | A token's issued and retired |
 | `NameTable` | 10 | service | `token` | A token's name |
 | `DayTable` | 11 | service | (token, day) | A token's totals at the close of a day |
+| `WordsTable` | 12 | service | `token` | What a token's issuer says it is |
+| `MarkTable` | 13 | service | `issuer` | An account's mark |
+| `KindNameTable` | 14 | service | (trustee, kind) | A trustee's name for a kind of account it keeps |
+| `HalvesTable` | 15 | service | `token` | The two tokens a token stands for |
 | `Log` | 100 | service | `seq` | One entry of the history log (written raw, see [The history log](#the-history-log)) |
 | `ByAccount` | 101 | service | (account, seq) | Index of the log: an account's entries. No value |
 | `ByAccountToken` | 102 | service | (account, token, seq) | Index of the log: an account's entries of one token. No value |
@@ -11025,6 +11396,81 @@ for it.
 A page asks for the image through its own host, at `/proxy/ipfs/ipfs/<the handle as text>`.
 
 Source: `service/src/tables.rs:175`; test `service/src/tests.rs:4183`
+
+#### WordsTable
+
+One row per token whose issuer said what it is (`describe`): three short texts. Public. A
+row of its own, so that the record every transfer reads is no larger for it.
+
+**Key.** `token`. **Written by.** `describe`. **Removed by.** `describe` with three empty
+texts; `sweep` with `record`. **Read by.** `describe`, the sweep of the record, and
+queries; no other action touches it.
+
+| Field | Meaning |
+|---|---|
+| `token` | The number of the token the words are of. No row: its issuer said none |
+| `display_name` | What the issuer calls the token: at most 32 bytes, one line; empty for none |
+| `description` | What the token is: at most 60 characters (240 bytes), one line; empty for none |
+| `rim` | The words on its coin's rim: at most 16 bytes, one line; empty for none |
+
+The texts are shown beside the token's unique name, never in its place: none is unique.
+
+Source: `service/src/tables.rs` (`WordsRow`), `core/src/ledger.rs` (`Words`); test
+`service/src/display_tests.rs`
+
+#### MarkTable
+
+One row per account that has a mark (`setMark`): the handle of an image in the content
+store, shown as the back of the coins of the tokens the account issues. Public.
+
+**Key.** `issuer`: the account whose mark it is, so nobody writes another's. **Written
+by.** `setMark`. **Removed by.** `removeMark`. **Read by.** those two and queries; no other
+action touches it, and the sweep of a token leaves it (a mark is an account's, of no one
+token).
+
+| Field | Meaning |
+|---|---|
+| `issuer` | The account. No row: it has no mark |
+| `handle` | The image file's handle: the 36 bytes of its content id. Always a content id's, of a file the store had and of at most 32 KiB when the mark was set. The service does not know what kind of image it is, nor whether the store still has it |
+
+**Size.** The row's value is 45 bytes: one byte, the account (8) and the handle (36).
+
+Source: `service/src/tables.rs` (`MarkRow`); test `service/src/display_tests.rs`
+
+#### KindNameTable
+
+One row per (trustee, kind) the trustee named (`nameKind`). Public.
+
+**Key.** (`trustee`, `kind`): an account names only the kinds of the accounts it keeps.
+**Written by.** `nameKind`. **Removed by.** `nameKind` with an empty name. **Read by.**
+`nameKind` and queries (`kindNames` walks one trustee's rows, at most 240); no other action
+touches it.
+
+| Field | Meaning |
+|---|---|
+| `trustee` | The account that keeps accounts of this kind |
+| `kind` | The kind: 16 to 255 |
+| `name` | The name: 1 to 24 bytes, one line |
+
+Source: `service/src/tables.rs` (`KindNameRow`), `service/src/chain.rs` (`kind_names`);
+test `service/src/display_tests.rs`
+
+#### HalvesTable
+
+One row per token whose issuer said which two tokens it stands for (`setHalves`). Public.
+
+**Key.** `token`. **Written by.** `setHalves`. **Removed by.** `setHalves` with both 0;
+`sweep` with `record`. **Read by.** `setHalves`, the sweep of the record, and queries; no
+other action touches it.
+
+| Field | Meaning |
+|---|---|
+| `token` | The token that stands for the two. No row: it stands for none |
+| `a`, `b` | The two tokens' numbers. Never 0, never `token`, never each other. Each was a token when the row was written; one swept since is still named |
+
+**Size.** The row's value is 13 bytes: one byte and three numbers of 4.
+
+Source: `service/src/tables.rs` (`HalvesRow`); test `service/src/display_tests.rs`
 
 #### AddressTable
 
@@ -11225,7 +11671,7 @@ that is not included gives its numbers back.
 | Entry | Members | Written by |
 |---|---|---|
 | Transfer | token, from, to (where the funds are after it: the temporary escrow, where the transfer waits), amount, flags, by, memo, data | `transfer`, `mint`, `burn`, `baseTransfer`; and `issuerEvent`, with flags 128 (no row changed) |
-| Change | token, what, value, by (the issuer) | `create*` (created: `max_issued`), `setTokenConf` (settings: the whole byte), `setProxies` and `giveUpProxy` (proxies: `proxies | may_proxy << 8`), `cancel` (cancelled: the deadline), `setName` and `createNamed` (named: the name's code), `setIcon` (icon set), `removeIcon` (icon removed), `setHistory` (history on, history off), `sweep` of the record (removed) |
+| Change | token, what, value, by (the issuer) | `create*` (created: `max_issued`), `setTokenConf` (settings: the whole byte), `setProxies` and `giveUpProxy` (proxies: `proxies | may_proxy << 8`), `cancel` (cancelled: the deadline), `setName` and `createNamed` (named: the name's code), `setIcon` (icon set), `removeIcon` (icon removed), `setHistory` (history on, history off), `sweep` of the record (removed), `describe` (described), `setHalves` (halvesSet: `a | b << 32`) |
 | Swept | token, address, amount, by (the sweeper) | `sweep`, for each row removed that held funds |
 
 Each takes a number of its own. A proxied transfer that the issuer's service did itself
@@ -11531,8 +11977,18 @@ the action did is kept. The words are fixed text in `core/src/lib.rs:341`.
 | "memo is not text" | Not said by any code path read (see Open questions) | (none found) |
 | "data longer than 256 bytes" | `data` is too long | `transfer`, `issuerEvent` |
 | "data is not valid pjson" | `data` is not empty and not well-formed pjson | `transfer`, `issuerEvent` |
-| "not a content id" | The 36 bytes of the handle are not a content id's (version 1, codec 0x55 or 0x70, 0x12, 0x20, then the hash) | `setIcon` |
+| "not a content id" | The 36 bytes of the handle are not a content id's (version 1, codec 0x55 or 0x70, 0x12, 0x20, then the hash) | `setIcon`, `setMark` |
 | "token has no icon" | Nothing to remove | `removeIcon` |
+| "display name longer than 32 bytes" | The display name is too long | `describe` |
+| "description longer than 60 characters" | The description has more than 60 characters | `describe` |
+| "rim longer than 16 bytes" | The rim's words are too long | `describe` |
+| "not one line of text" | A text holds a control character (U+0000 to U+001F, U+007F to U+009F) or a line or paragraph separator (U+2028, U+2029) | `describe`, `nameKind` |
+| "the account has no mark" | Nothing to remove | `removeMark` |
+| "the mark's file is not in the file store: store it first" | The content store has no file under the handle | `setMark` |
+| "a mark's file is at most 32,768 bytes" | The stored file is larger than a mark may be | `setMark` |
+| "a trustee names its kinds of account from 16 up" | The kind is one of the token rule's own (0 to 15) | `nameKind` |
+| "kind name longer than 24 bytes" | The name is too long | `nameKind` |
+| "the halves are two other tokens that exist" | A half is no token, is the token itself, or is the other half (or one half alone is 0) | `setHalves` |
 | "not authorized" | The sender is no party of the address (and has no issuer's right); or may not read it; or is not the service allowed (`readAs`) | `transfer`, `setOrder`, `getBalance`, `getEscrow`, `readAs` |
 | "no token numbers left" | The counter of token numbers is used up | `create*` |
 | "not an address" | The address is not well formed, or names unissued or retired where it may not | Every action that takes an address |
