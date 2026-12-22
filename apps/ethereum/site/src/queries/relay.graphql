@@ -1,0 +1,18 @@
+# Ethereum as this network knows it: the relay's final block and the
+# execution headers it took last (the Relay screen).
+{
+    relay {
+        current
+        slot
+        time
+        kept
+        capacity
+        staleAt
+        paused
+        reason
+        headers {
+            number
+            hash
+        }
+    }
+}
