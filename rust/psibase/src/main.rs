@@ -1,5 +1,5 @@
 use anyhow::{anyhow, Context};
-use chrono::{Duration, Utc};
+use chrono::Utc;
 use clap::{Args, FromArgMatches, Parser, Subcommand};
 use dialoguer::{console::Term, Confirm};
 use flate2::write::GzEncoder;
@@ -1439,8 +1439,15 @@ async fn boot(args: &BootArgs) -> Result<(), anyhow::Error> {
         );
     }
     let client = build_client(&args.node_args).await?;
-    let now_plus_120secs = Utc::now() + Duration::seconds(120);
-    let expiration = TimePointSec::from_chrono_floor(now_plus_120secs).unwrap();
+    // FIVE MINUTES FOR EACH TRANSACTION, not one window for the whole boot:
+    // the first block expires five minutes from now and each transaction
+    // after it five minutes after the one before it
+    // (`psibase::BootExpiration`). They cannot be built again later (the
+    // first block names their hashes), and the chain does not hold a boot's
+    // transactions to the window of ordinary ones. One window of 120 s for
+    // all of them was half used by a default boot on a fast machine.
+    let expiration =
+        psibase::BootExpiration::stepped(TimePointSec::from_chrono_floor(Utc::now()).unwrap());
     let mut package_registry = JointRegistry::new();
     let package_names = if args.services.is_empty() {
         vec!["DevDefault".to_string()]
@@ -1465,7 +1472,7 @@ async fn boot(args: &BootArgs) -> Result<(), anyhow::Error> {
         Some(key) => psibase::ProducerAccount::HeldByNode(key),
         None => psibase::ProducerAccount::of_key(&args.account_key),
     };
-    let (boot_transactions, groups) = psibase::create_boot_transactions_as(
+    let (boot_transactions, groups) = psibase::create_boot_transactions_expiring(
         &args.block_key,
         producer_account,
         args.producer,
@@ -1474,6 +1481,7 @@ async fn boot(args: &BootArgs) -> Result<(), anyhow::Error> {
         &mut packages,
         &essential,
         args.compression_level,
+        Vec::new(),
     )?;
 
     let schemas = get_schemas(&packages);
