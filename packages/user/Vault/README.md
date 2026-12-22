@@ -286,7 +286,6 @@ written the first time the key is there.
 |---|---|---|
 | The grant: the account's signing key, the app's `V_S`, its settings key and its entries of the state (`enter/grant.ts`, `make-grant.ts`) | The vault's OWN frame under an app's pages, in a browser that keeps storage apart; sealed to a one-time key of that frame, kept under a key the browser will not export | It does not leave the vault's origin, only its own page's storage. The settings key in it is used by the frame to seal and open there; under the new rule it could carry less (the frame needs the settings key, and `V_S` only for the app's signing sub-seeds) |
 | What a passkey just unlocked, from `/passkey.html` to the frame in Supervisor's sign-in page (`passkey/held.ts`) | The vault's own frame, the same way | The same |
-| `derive-secret` (`answer.ts`): bytes derived from one of an app's sub-seeds | THE APP'S PLUGIN, through Supervisor | An existing call for an app that needs a secret of its own. It is a key crossing out of the vault's origin and is against the new rule in spirit: to be decided, not changed here |
 | The account's signing key, sealed, on `/cli-login.html` | A terminal client on this computer | A terminal signs for itself; the person asked for it, after the passkey |
 | A recovery phrase shown; the backup file (V under a password) | The person | Theirs to keep; each after the passkey |
 
