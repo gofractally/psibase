@@ -9,19 +9,17 @@ use crate::{
     },
 };
 
-use async_graphql::{
-    connection::{Connection, Edge},
-    *,
-};
 use psibase::{
     is_auth,
+    pql::EventConnection,
     services::{
         token_types::{Decimal, Quantity},
         transact::ServiceMethod,
         virtual_server::{DiskParams, StorageCost},
     },
-    AccountNumber, EventConnection, EventQuery, MethodNumber, RawKey, Table, TableQuery,
+    AccountNumber, EventQuery, MethodNumber, Table, TableQuery,
 };
+use psio::graphql::Connection;
 use serde::Deserialize;
 use serde_aux::field_attributes::deserialize_number_from_string;
 
@@ -97,51 +95,51 @@ impl BilledEvent {
     }
 }
 
-#[Object]
+#[psio::graphql_object]
 impl BilledEvent {
-    pub async fn account(&self) -> AccountNumber {
+    pub fn account(&self) -> AccountNumber {
         self.account
     }
 
     /// Whether it was charged to one of the account's named reserves.
-    pub async fn reserve(&self) -> bool {
+    pub fn reserve(&self) -> bool {
         self.reserve != 0
     }
 
     /// The transaction's size, in bytes.
-    pub async fn net_bytes(&self) -> u64 {
+    pub fn net_bytes(&self) -> u64 {
         self.net_bytes
     }
 
     /// The time the transaction ran, in milliseconds, rounded up.
-    pub async fn cpu_ms(&self) -> u64 {
+    pub fn cpu_ms(&self) -> u64 {
         self.cpu_ns.div_ceil(1_000_000)
     }
 
     /// The net of the objective state it stored, in billed bytes: added
     /// less removed.
-    pub async fn disk_bytes(&self) -> i64 {
+    pub fn disk_bytes(&self) -> i64 {
         self.disk_bytes
     }
 
     /// The billed bytes its writes added to objective state.
-    pub async fn disk_added(&self) -> u64 {
+    pub fn disk_added(&self) -> u64 {
         self.disk_added
     }
 
     /// The billed bytes its writes removed from objective state.
-    pub async fn disk_removed(&self) -> u64 {
+    pub fn disk_removed(&self) -> u64 {
         self.disk_removed
     }
 
     /// The billed bytes it wrote to the write-only database (events).
     /// Recorded; not charged.
-    pub async fn write_only_bytes(&self) -> u64 {
+    pub fn write_only_bytes(&self) -> u64 {
         self.write_only_bytes
     }
 
     /// What its bytes cost.
-    pub async fn net_cost(&self) -> String {
+    pub fn net_cost(&self) -> String {
         if BillingConfig::get().is_none() {
             return "0".to_string();
         }
@@ -149,7 +147,7 @@ impl BilledEvent {
     }
 
     /// What its time cost.
-    pub async fn cpu_cost(&self) -> String {
+    pub fn cpu_cost(&self) -> String {
         if BillingConfig::get().is_none() {
             return "0".to_string();
         }
@@ -158,7 +156,7 @@ impl BilledEvent {
 
     /// What disk taken from the market cost it (the curve's price and
     /// the surge fee) less what giving reserved disk back paid it.
-    pub async fn disk_cost(&self) -> String {
+    pub fn disk_cost(&self) -> String {
         if BillingConfig::get().is_none() {
             return "0".to_string();
         }
@@ -167,7 +165,7 @@ impl BilledEvent {
 
     /// What it cost in all (with the price of this record); negative when
     /// more was refunded than charged.
-    pub async fn cost(&self) -> String {
+    pub fn cost(&self) -> String {
         if BillingConfig::get().is_none() {
             return "0".to_string();
         }
@@ -175,12 +173,12 @@ impl BilledEvent {
     }
 
     /// `cost` as a whole number of the billing token's smallest unit.
-    pub async fn cost_units(&self) -> String {
+    pub fn cost_units(&self) -> String {
         self.cost.to_string()
     }
 
     /// The credit that remained after it.
-    pub async fn credit(&self) -> String {
+    pub fn credit(&self) -> String {
         if BillingConfig::get().is_none() {
             return "0".to_string();
         }
@@ -188,112 +186,127 @@ impl BilledEvent {
     }
 
     /// `credit` as a whole number of the billing token's smallest unit.
-    pub async fn credit_units(&self) -> String {
+    pub fn credit_units(&self) -> String {
         self.credit.to_string()
     }
 
     /// `diskCost` as a whole number of the billing token's smallest unit.
-    pub async fn disk_cost_units(&self) -> String {
+    pub fn disk_cost_units(&self) -> String {
         self.disk_cost.to_string()
     }
 
     /// Whether it wrote or removed any billed byte (also when it removed
     /// as many as it wrote), or reserved, gave back or redeemed.
-    pub async fn disk_moved(&self) -> bool {
+    pub fn disk_moved(&self) -> bool {
         self.disk_moved != 0
     }
 
-    /// The block it was in.
-    pub async fn block(&self) -> u32 {
-        self.disk("block_num") as u32
-    }
-
     /// That block's time, in seconds since 1970.
-    pub async fn time(&self) -> u32 {
+    pub fn time(&self) -> u32 {
         self.disk("time_sec") as u32
     }
 
     /// WHAT IT DID TO THE ACCOUNT'S DISK, in billed bytes. Used from its
     /// reserved disk, at no cost.
-    pub async fn disk_from_reserve(&self) -> u64 {
+    pub fn disk_from_reserve(&self) -> u64 {
         self.disk("from_reserve")
     }
 
     /// Used beyond its reserved disk: bought from the market.
-    pub async fn disk_from_market(&self) -> u64 {
+    pub fn disk_from_market(&self) -> u64 {
         self.disk("from_market")
     }
 
     /// Reserved (`buy_disk`): bought from the market.
-    pub async fn disk_bought(&self) -> u64 {
+    pub fn disk_bought(&self) -> u64 {
         self.disk("bought")
     }
 
     /// Given back to the market (`sell_disk`).
-    pub async fn disk_sold(&self) -> u64 {
+    pub fn disk_sold(&self) -> u64 {
         self.disk("sold")
     }
 
     /// Freed into its reserved disk.
-    pub async fn disk_freed(&self) -> u64 {
+    pub fn disk_freed(&self) -> u64 {
         self.disk("freed")
     }
 
     /// Removed beyond what the account had paid for: gone to the pool of
     /// freed bytes.
-    pub async fn disk_pooled(&self) -> u64 {
+    pub fn disk_pooled(&self) -> u64 {
         self.disk("pooled")
     }
 
     /// Made its reserved disk from the pool, at the transaction's start.
-    pub async fn disk_redeemed(&self) -> u64 {
+    pub fn disk_redeemed(&self) -> u64 {
         self.disk("redeemed")
     }
 
     /// What the bytes from the market cost on the curve.
-    pub async fn disk_curve(&self) -> String {
+    pub fn disk_curve(&self) -> String {
         signed_decimal(self.disk("curve") as i64)
     }
 
-    pub async fn disk_curve_units(&self) -> String {
+    pub fn disk_curve_units(&self) -> String {
         self.disk("curve").to_string()
     }
 
     /// The surge fee on them.
-    pub async fn disk_surge(&self) -> String {
+    pub fn disk_surge(&self) -> String {
         signed_decimal(self.disk("surge") as i64)
     }
 
-    pub async fn disk_surge_units(&self) -> String {
+    pub fn disk_surge_units(&self) -> String {
         self.disk("surge").to_string()
     }
 
     /// THE ACCOUNT'S DISK AFTER IT: bytes reserved.
-    pub async fn reserved(&self) -> u64 {
+    pub fn reserved(&self) -> u64 {
         self.disk("reserved")
     }
 
     /// Bytes paid for.
-    pub async fn paid(&self) -> u64 {
+    pub fn paid(&self) -> u64 {
         self.disk("paid")
     }
 
     /// The cost basis of the reservation.
-    pub async fn cost_basis(&self) -> String {
+    pub fn cost_basis(&self) -> String {
         signed_decimal(self.disk("cost_basis") as i64)
     }
 
-    pub async fn cost_basis_units(&self) -> String {
+    pub fn cost_basis_units(&self) -> String {
         self.disk("cost_basis").to_string()
     }
 
     /// The cost in use.
-    pub async fn cost_in_use(&self) -> String {
+    pub fn cost_in_use(&self) -> String {
         signed_decimal(self.disk("cost_in_use") as i64)
     }
 
-    pub async fn cost_in_use_units(&self) -> String {
+    pub fn cost_in_use_units(&self) -> String {
         self.disk("cost_in_use").to_string()
+    }
+}
+
+/// A record as `diskHistory` gives it: the fields of [BilledEvent] and the
+/// number of the block it was in. (`billedHistory` gives the same fields
+/// beside the event's own `block`, its number and time, so the record's
+/// field of that name is here and not among them: while it was, the text
+/// engine published `block` as a number there and answered neither.)
+#[derive(psio::GraphqlObject)]
+#[graphql(name = "BilledEvent", complex)]
+pub struct DiskRecord {
+    #[graphql(flatten)]
+    record: BilledEvent,
+}
+
+#[psio::graphql_object(complex)]
+impl DiskRecord {
+    /// The block it was in.
+    pub fn block(&self) -> u32 {
+        self.record.disk("block_num") as u32
     }
 }
 
@@ -346,83 +359,83 @@ pub struct BlockUsageEvent {
     disk_index: u64,
 }
 
-#[Object]
+#[psio::graphql_object]
 impl BlockUsageEvent {
-    pub async fn block_num(&self) -> u32 {
+    pub fn block_num(&self) -> u32 {
         self.block_num
     }
 
     /// The block's time, in seconds since 1970.
-    pub async fn time_sec(&self) -> u32 {
+    pub fn time_sec(&self) -> u32 {
         self.time_sec
     }
 
     /// The amount of network usage in the block as a percentage of total capacity
-    pub async fn net_usage_pct(&self) -> Decimal {
+    pub fn net_usage_pct(&self) -> Decimal {
         ppm_to_pct(self.net_usage_ppm as u64)
     }
 
     /// The amount of CPU usage in the block as a percentage of total capacity
-    pub async fn cpu_usage_pct(&self) -> Decimal {
+    pub fn cpu_usage_pct(&self) -> Decimal {
         ppm_to_pct(self.cpu_usage_ppm as u64)
     }
 
     /// Disk taken (stored or reserved) as a percentage of total capacity
-    pub async fn disk_usage_pct(&self) -> Decimal {
+    pub fn disk_usage_pct(&self) -> Decimal {
         ppm_to_pct(self.disk_usage_ppm as u64)
     }
 
     /// The price of one billable unit of CPU time.
-    pub async fn cpu_price(&self) -> Decimal {
+    pub fn cpu_price(&self) -> Decimal {
         amount(self.cpu_price)
     }
 
     /// The price of one billable unit of network.
-    pub async fn net_price(&self) -> Decimal {
+    pub fn net_price(&self) -> Decimal {
         amount(self.net_price)
     }
 
     /// Bytes stored, the unpaid ones among them.
-    pub async fn disk_used(&self) -> u64 {
+    pub fn disk_used(&self) -> u64 {
         self.disk_used
     }
 
     /// Bytes accounts hold reserved and unused.
-    pub async fn disk_reserved(&self) -> u64 {
+    pub fn disk_reserved(&self) -> u64 {
         self.disk_reserved
     }
 
     /// Bytes in the pool of freed bytes.
-    pub async fn disk_pool(&self) -> u64 {
+    pub fn disk_pool(&self) -> u64 {
         self.disk_pool
     }
 
     /// Bytes stored that nobody paid for.
-    pub async fn disk_unpaid(&self) -> u64 {
+    pub fn disk_unpaid(&self) -> u64 {
         self.disk_unpaid
     }
 
-    pub async fn disk_capacity(&self) -> u64 {
+    pub fn disk_capacity(&self) -> u64 {
         self.disk_capacity
     }
 
     /// The curve's price of disk, per MB.
-    pub async fn spot_price(&self) -> Decimal {
+    pub fn spot_price(&self) -> Decimal {
         amount(self.spot_price)
     }
 
     /// The network surge fee, per MB.
-    pub async fn surge_fee(&self) -> Decimal {
+    pub fn surge_fee(&self) -> Decimal {
         amount(self.surge_fee)
     }
 
     /// The network surge, in parts per million of the curve's price.
-    pub async fn surge_ppm(&self) -> u64 {
+    pub fn surge_ppm(&self) -> u64 {
         self.surge_ppm
     }
 
     /// The disk price index, per MB.
-    pub async fn disk_index(&self) -> Decimal {
+    pub fn disk_index(&self) -> Decimal {
         amount(self.disk_index)
     }
 }
@@ -430,7 +443,7 @@ impl BlockUsageEvent {
 /// The state of disk now. Bytes are billed bytes; prices are per MB
 /// (1,000,000 bytes) in the billing token; each has a twin ending `Units`
 /// with the whole number of the token's smallest unit.
-#[derive(SimpleObject)]
+#[derive(psio::GraphqlObject)]
 pub struct DiskState {
     /// All there is.
     capacity: u64,
@@ -476,7 +489,7 @@ pub struct DiskState {
 }
 
 /// An account's disk.
-#[derive(SimpleObject)]
+#[derive(psio::GraphqlObject)]
 pub struct DiskAccountView {
     /// Bytes paid for and not used.
     reserved: u64,
@@ -513,7 +526,7 @@ pub struct DiskAccountView {
 }
 
 /// The price of bytes from the market, in its parts.
-#[derive(SimpleObject)]
+#[derive(psio::GraphqlObject)]
 pub struct DiskPrice {
     /// The bytes priced.
     bytes: u64,
@@ -547,7 +560,7 @@ impl DiskPrice {
 }
 
 /// A quote for `bytes` of disk, for an account or for nobody in particular.
-#[derive(SimpleObject)]
+#[derive(psio::GraphqlObject)]
 pub struct DiskQuote {
     bytes: u64,
     /// Reserving `bytes` (`buy_disk`): all from the market.
@@ -572,7 +585,7 @@ pub struct DiskQuote {
 /// close (for the open bar: now). Prices of disk are per MB (1,000,000
 /// bytes); `cpu*` and `net*` are the price of one billable unit
 /// (`cpuPricing { billableUnit }`, `networkPricing { billableUnit }`).
-#[derive(SimpleObject)]
+#[derive(psio::GraphqlObject)]
 pub struct CandleView {
     /// The second the bucket starts at, since 1970: a multiple of `interval`.
     time: u32,
@@ -647,12 +660,11 @@ const RECORDS: &str = "\"history.vserver.billed\"";
 fn sql<T: serde::de::DeserializeOwned>(
     query: String,
     params: Vec<String>,
-) -> async_graphql::Result<Vec<T>> {
+) -> Result<Vec<T>, String> {
     use psibase::ServiceWrapper;
     let json = psibase::services::r_events::Wrapper::call()
         .sqlQuery(query, params.into_iter().map(Into::into).collect());
-    serde_json::from_slice(&json)
-        .map_err(|e| async_graphql::Error::new(format!("the event query did not answer rows: {e}")))
+    serde_json::from_slice(&json).map_err(|e| format!("the event query did not answer rows: {e}"))
 }
 
 /// What a token is called, by the tokens service's rule (its query type
@@ -662,7 +674,7 @@ fn token_label(token: &psibase::services::tokens::TokenRow) -> String {
 }
 
 /// The token resources are billed in.
-#[derive(SimpleObject)]
+#[derive(psio::GraphqlObject)]
 pub struct BillingToken {
     pub id: u32,
     /// Its decimal places.
@@ -673,7 +685,7 @@ pub struct BillingToken {
     pub label: String,
 }
 
-#[derive(SimpleObject)]
+#[derive(psio::GraphqlObject)]
 pub struct ServerSpecs {
     /// Amount of bandwidth capacity per second per server
     pub net_bps: u64,
@@ -683,7 +695,7 @@ pub struct ServerSpecs {
     pub recommended_min_memory_bytes: u64,
 }
 
-#[derive(SimpleObject)]
+#[derive(psio::GraphqlObject)]
 pub struct UserResources {
     /// What the account has to spend on resources: `credit` and `escrow`
     /// together.
@@ -734,11 +746,11 @@ pub struct Query {
     pub user: Option<AccountNumber>,
 }
 
-fn auth_err(user: AccountNumber) -> async_graphql::Result<()> {
-    Err(async_graphql::Error::new(format!(
+fn auth_err(user: AccountNumber) -> Result<(), String> {
+    Err(format!(
         "permission denied: '{}' must authorize your app to make this query.",
         user
-    )))
+    ))
 }
 
 fn serve_sys() -> ServiceMethod {
@@ -751,7 +763,7 @@ fn serve_sys() -> ServiceMethod {
 }
 
 impl Query {
-    fn check_user_auth(&self, user: AccountNumber) -> async_graphql::Result<()> {
+    fn check_user_auth(&self, user: AccountNumber) -> Result<(), String> {
         let authorizers = self.user.map(|u| vec![u]).unwrap_or_default();
         if self.user == Some(user) || is_auth(user, Some(serve_sys()), authorizers) {
             Ok(())
@@ -762,20 +774,16 @@ impl Query {
 }
 
 impl Query {
-    fn quote(
-        &self,
-        bytes: u64,
-        account: Option<AccountNumber>,
-    ) -> async_graphql::Result<DiskQuote> {
+    fn quote(&self, bytes: u64, account: Option<AccountNumber>) -> Result<DiskQuote, String> {
         if let Some(account) = account {
             self.check_user_auth(account)?;
         }
         let who = account.unwrap_or(AccountNumber::new(0));
         let Some(pricing) = CapacityPricing::get(ResourceType::Disk) else {
-            return Err(async_graphql::Error::new("disk pricing is not initialized"));
+            return Err("disk pricing is not initialized".into());
         };
         if bytes > pricing.remaining_capacity {
-            return Err(async_graphql::Error::new("that many bytes are not left"));
+            return Err("that many bytes are not left".into());
         }
         let reserved = DiskAccountRow::get(who).map_or(0, |row| row.reserved);
         let mut disk = Disk::open(pricing, false);
@@ -798,10 +806,10 @@ impl Query {
     }
 }
 
-#[Object]
+#[psio::graphql_object]
 impl Query {
     /// Returns the current billing configuration
-    async fn get_billing_config(&self) -> Option<BillingConfig> {
+    fn get_billing_config(&self) -> Option<BillingConfig> {
         crate::db::read::<BillingConfigTable, _>()
             .get_index_pk()
             .get(&())
@@ -815,7 +823,7 @@ impl Query {
     /// `recommended_min_memory_bytes` is the minimum *suggested* amount of memory in bytes
     /// per server. Any less than this amount of memory may result in degraded
     /// node performance.
-    async fn get_server_specs(&self) -> ServerSpecs {
+    fn get_server_specs(&self) -> ServerSpecs {
         let server_specs = InternalServerSpecs::get().unwrap_or_default();
 
         let vars = NetworkVariables::get();
@@ -830,7 +838,7 @@ impl Query {
 
     /// Returns the current network variables that are used to derive the network
     /// specs from the server specs.
-    async fn get_network_variables(&self) -> NetworkVariables {
+    fn get_network_variables(&self) -> NetworkVariables {
         NetworkVariables::get()
     }
 
@@ -838,7 +846,7 @@ impl Query {
     ///
     /// These are the specifications of the server as perceived by users of the network.
     /// These are therefore the specs that are relevant for metering/billing.
-    async fn get_network_specs(&self) -> NetworkSpecs {
+    fn get_network_specs(&self) -> NetworkSpecs {
         crate::db::read::<NetworkSpecsTable, _>()
             .get_index_pk()
             .get(&())
@@ -846,22 +854,22 @@ impl Query {
     }
 
     /// Returns the data related to pricing of network bandwidth
-    async fn network_pricing(&self) -> Option<RateLimitPricing> {
+    fn network_pricing(&self) -> Option<RateLimitPricing> {
         RateLimitPricing::get(ResourceType::Net)
     }
 
     /// Returns the data related to pricing of CPU time
-    async fn cpu_pricing(&self) -> Option<RateLimitPricing> {
+    fn cpu_pricing(&self) -> Option<RateLimitPricing> {
         RateLimitPricing::get(ResourceType::Cpu)
     }
 
     /// Returns the data related to pricing of disk storage
-    async fn disk_pricing(&self) -> Option<CapacityPricing> {
+    fn disk_pricing(&self) -> Option<CapacityPricing> {
         CapacityPricing::get(ResourceType::Disk)
     }
 
     /// Returns the objective disk bytes already written when the service was initialized
-    async fn db_prealloc(&self) -> u64 {
+    fn db_prealloc(&self) -> u64 {
         InitRow::used_bytes()
     }
 
@@ -871,19 +879,19 @@ impl Query {
     /// define the figure: ask `rowCost` for what a row costs. Each root
     /// action of a transaction is settled for the billed bytes its rows
     /// add and remove: `diskQuote`.
-    async fn storage_cost(&self) -> StorageCost {
+    fn storage_cost(&self) -> StorageCost {
         StorageCost::default()
     }
 
     /// What one row with a stored key of `keyLen` bytes and a value of
     /// `valueLen` bytes is billed as, in bytes (`psibase::storage_cost`).
-    async fn row_cost(&self, key_len: u64, value_len: u64) -> u64 {
+    fn row_cost(&self, key_len: u64, value_len: u64) -> u64 {
         psibase::storage_cost(key_len, value_len)
     }
 
     /// The token resources are billed in: its id, its decimals and what
     /// it is called. Nothing before billing is initialized.
-    async fn billing_token(&self) -> Option<BillingToken> {
+    fn billing_token(&self) -> Option<BillingToken> {
         BillingConfig::get()?;
         let token = BillingConfig::get_token();
         Some(BillingToken {
@@ -896,11 +904,7 @@ impl Query {
     /// What taking `bytes` billed bytes of disk from the market costs now,
     /// in all: `diskQuote { reserve { total } }`. For `account` when one
     /// is named (it must have authorized the query): with its own surge.
-    async fn disk_cost(
-        &self,
-        bytes: u64,
-        account: Option<AccountNumber>,
-    ) -> async_graphql::Result<Decimal> {
+    fn disk_cost(&self, bytes: u64, account: Option<AccountNumber>) -> Result<Decimal, String> {
         Ok(self.quote(bytes, account)?.reserve.total)
     }
 
@@ -910,17 +914,13 @@ impl Query {
     /// back pays. For `account` when one is named (it must have
     /// authorized the query); without one, no reservation and no surge
     /// of an account's own.
-    async fn disk_quote(
-        &self,
-        bytes: u64,
-        account: Option<AccountNumber>,
-    ) -> async_graphql::Result<DiskQuote> {
+    fn disk_quote(&self, bytes: u64, account: Option<AccountNumber>) -> Result<DiskQuote, String> {
         self.quote(bytes, account)
     }
 
     /// The state of disk now: how it is allocated, the spot price, the
     /// network surge fee, the index.
-    async fn disk_state(&self) -> Option<DiskState> {
+    fn disk_state(&self) -> Option<DiskState> {
         let pricing = CapacityPricing::get(ResourceType::Disk)?;
         let surge = DiskSurge::get()?;
         let pool = DiskPool::get();
@@ -954,7 +954,7 @@ impl Query {
     }
 
     /// The parameters of disk reservations, the surge fee and the index.
-    async fn disk_params(&self) -> Option<DiskParams> {
+    fn disk_params(&self) -> Option<DiskParams> {
         CapacityPricing::get(ResourceType::Disk)?;
         DiskSurge::get()?;
         Some(disk::params())
@@ -963,10 +963,10 @@ impl Query {
     /// The account's disk: its reservation, its bytes paid for, its cost
     /// basis, its own surge. The specified account must have authorized
     /// the query.
-    async fn disk_account(&self, account: AccountNumber) -> async_graphql::Result<DiskAccountView> {
+    fn disk_account(&self, account: AccountNumber) -> Result<DiskAccountView, String> {
         self.check_user_auth(account)?;
         let Some(pricing) = CapacityPricing::get(ResourceType::Disk) else {
-            return Err(async_graphql::Error::new("disk pricing is not initialized"));
+            return Err("disk pricing is not initialized".into());
         };
         let surge = DiskSurge::get_assert();
         let row = DiskAccountRow::get(account).unwrap_or_default();
@@ -1006,12 +1006,12 @@ impl Query {
     /// a quarter and a year are each under 100 bars). `first` bars, at
     /// most 100 (100 unless said); `after` a cursor of an earlier page,
     /// for older ones. No bar is made up for a time without blocks.
-    async fn candles(
+    fn candles(
         &self,
         interval: u32,
         first: Option<i32>,
         after: Option<String>,
-    ) -> async_graphql::Result<Connection<String, CandleView>> {
+    ) -> Result<Connection<CandleView>, String> {
         use crate::tables::candles;
         use psibase::services::virtual_server::CANDLE_MOST;
         if candles::event(interval).is_none() {
@@ -1025,31 +1025,26 @@ impl Query {
             Some(cursor) if !after_open => Some(
                 cursor
                     .parse::<u64>()
-                    .map_err(|_| async_graphql::Error::new("'after' is not a cursor"))?,
+                    .map_err(|_| "'after' is not a cursor".to_string())?,
             ),
             _ => None,
         };
-        let mut connection = Connection::new(after.is_some(), false);
+        let mut bars = Vec::new();
         if limit == 0 {
-            return Ok(connection);
+            return Ok(Connection::new(bars, after.is_some(), false));
         }
         if after.is_none() {
             if let Some(open) = candles::current(interval) {
-                connection
-                    .edges
-                    .push(Edge::new("open".to_string(), CandleView::of(&open, false)));
+                bars.push(("open".to_string(), CandleView::of(&open, false)));
             }
         }
-        let wanted = (limit - connection.edges.len()) as u32;
-        let (closed, more) = candles::closed(interval, wanted.max(1), older_than)
-            .map_err(async_graphql::Error::new)?;
-        connection.has_next_page = more || closed.len() > wanted as usize;
+        let wanted = (limit - bars.len()) as u32;
+        let (closed, more) = candles::closed(interval, wanted.max(1), older_than)?;
+        let more = more || closed.len() > wanted as usize;
         for (id, candle) in closed.iter().take(wanted as usize) {
-            connection
-                .edges
-                .push(Edge::new(id.to_string(), CandleView::of(candle, true)));
+            bars.push((id.to_string(), CandleView::of(candle, true)));
         }
-        Ok(connection)
+        Ok(Connection::new(bars, after.is_some(), more))
     }
 
     /// What each transaction did to the account's disk, oldest first, as a
@@ -1060,28 +1055,26 @@ impl Query {
     /// after it. EMPTY FOR AN ACCOUNT THAT HAS NOT TURNED THAT ON: nothing
     /// is kept for it; what its disk is now is `diskAccount`. The
     /// specified account must have authorized the query.
-    async fn disk_history(
+    fn disk_history(
         &self,
         account: AccountNumber,
         first: Option<i32>,
         last: Option<i32>,
         before: Option<String>,
         after: Option<String>,
-    ) -> async_graphql::Result<Connection<u64, BilledEvent>> {
+    ) -> Result<Connection<DiskRecord>, String> {
         self.check_user_auth(account)?;
 
-        let cursor = |text: Option<String>, name: &str| -> async_graphql::Result<Option<u64>> {
+        let cursor = |text: Option<String>, name: &str| -> Result<Option<u64>, String> {
             text.map(|t| {
                 t.parse::<u64>()
-                    .map_err(|_| async_graphql::Error::new(format!("'{name}' is not a cursor")))
+                    .map_err(|_| format!("'{name}' is not a cursor"))
             })
             .transpose()
         };
         let (before, after) = (cursor(before, "before")?, cursor(after, "after")?);
         if first.is_some() && last.is_some() {
-            return Err(async_graphql::Error::new(
-                "Cannot specify both 'first' and 'last'",
-            ));
+            return Err("Cannot specify both 'first' and 'last'".into());
         }
         const MOST: i32 = 1000;
         let backwards = last.is_some();
@@ -1106,21 +1099,19 @@ impl Query {
         if backwards {
             rows.reverse();
         }
-        let mut connection = Connection::new(
+        Ok(Connection::new(
+            rows.into_iter()
+                .map(|row| (row.id.to_string(), DiskRecord { record: row })),
             if backwards { more } else { after.is_some() },
             if backwards { before.is_some() } else { more },
-        );
-        connection
-            .edges
-            .extend(rows.into_iter().map(|row| Edge::new(row.id, row)));
-        Ok(connection)
+        ))
     }
 
     /// What an account pays to give an account it creates enough fuel to act:
     /// the smallest resource buffer, a fifth of a standard one, which is also
     /// the level under which a buffer is refilled. None while billing is off:
     /// then a new account needs no fuel.
-    async fn new_account_fuel(&self) -> Option<Decimal> {
+    fn new_account_fuel(&self) -> Option<Decimal> {
         let config = BillingConfig::get().filter(|c| c.enabled)?;
         let _ = config;
         Some(Decimal::new(
@@ -1131,11 +1122,11 @@ impl Query {
 
     /// Returns information related to the account's resource buffer.
     /// The specified account must have authorized the query.
-    async fn user_resources(&self, account: AccountNumber) -> async_graphql::Result<UserResources> {
+    fn user_resources(&self, account: AccountNumber) -> Result<UserResources, String> {
         self.check_user_auth(account)?;
 
         if BillingConfig::get().is_none() {
-            return Err(async_graphql::Error::new("billing not initialized"));
+            return Err("billing not initialized".into());
         }
         let p = BillingConfig::precision();
 
@@ -1165,14 +1156,14 @@ impl Query {
     /// (`set_billing_events`), from when it turned that on. Empty for an
     /// account that has not: its record is the one its own client keeps.
     /// The specified account must have authorized the query.
-    async fn billed_history(
+    fn billed_history(
         &self,
         account: AccountNumber,
         first: Option<i32>,
         last: Option<i32>,
         before: Option<String>,
         after: Option<String>,
-    ) -> async_graphql::Result<EventConnection<BilledEvent>> {
+    ) -> Result<EventConnection<BilledEvent>, String> {
         self.check_user_auth(account)?;
 
         EventQuery::new("history.vserver.billed")
@@ -1181,42 +1172,41 @@ impl Query {
             .last(last)
             .before(before)
             .after(after)
-            .query()
+            .pql()
     }
 
     /// Returns the history of block usage events
     ///
     /// This event is emitted at some interval (e.g. every 10 blocks). It contains a summary of the
     /// average resource consumption of the network in the latest block.
-    async fn block_usage_history(
+    fn block_usage_history(
         &self,
         first: Option<i32>,
         last: Option<i32>,
         before: Option<String>,
         after: Option<String>,
-    ) -> async_graphql::Result<EventConnection<BlockUsageEvent>> {
+    ) -> Result<EventConnection<BlockUsageEvent>, String> {
         EventQuery::new("history.vserver.block_summary")
             .first(first)
             .last(last)
             .before(before)
             .after(after)
-            .query()
+            .pql()
     }
 
     /// Registered resource providers and their payment portals.
-    async fn resource_providers(
+    fn resource_providers(
         &self,
         first: Option<i32>,
         last: Option<i32>,
         before: Option<String>,
         after: Option<String>,
-    ) -> async_graphql::Result<Connection<RawKey, ResourceProvider>> {
+    ) -> Result<Connection<ResourceProvider>, String> {
         TableQuery::new(crate::db::read::<ResourceProviderTable, _>().get_index_pk())
             .first(first)
             .last(last)
             .before(before)
             .after(after)
-            .query()
-            .await
+            .pql()
     }
 }

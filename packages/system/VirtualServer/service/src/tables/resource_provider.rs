@@ -1,12 +1,11 @@
 use crate::tables::tables::*;
-use async_graphql::ComplexObject;
 use psibase::services::producers::Wrapper as Producers;
 use psibase::*;
 
-#[ComplexObject]
+#[psio::graphql_object(complex)]
 impl ResourceProvider {
     /// Payment-portal origin (`{app}` subdomain of the producer candidate endpoint).
-    async fn endpoint(&self) -> Option<String> {
+    fn endpoint(&self) -> Option<String> {
         let candidate = Producers::call().getCandidate(self.provider)?;
         let mut url = url::Url::parse(&candidate.endpoint).ok()?;
         let host = url.host_str()?.to_string();
@@ -15,7 +14,7 @@ impl ResourceProvider {
     }
 
     /// Whether this producer is currently in the active producer set.
-    async fn active_infra_provider(&self) -> bool {
+    fn active_infra_provider(&self) -> bool {
         Producers::call()
             .getProducers()
             .into_iter()
