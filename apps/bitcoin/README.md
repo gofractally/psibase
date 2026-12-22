@@ -369,13 +369,33 @@ time the request finished, then its number (`by_owner_open`). That time is
 its fee allowance, 5 waiting for the reserve) and is written where it
 becomes FINISHED (2 paid, in `complete`; 3 cancelled, in `cancel`) and
 nowhere else, so an account's open requests are one range of the index
-and its finished ones the rest. The query service's `mine` reads the open
-range from its end: the account's open requests, newest first, at most 50,
-one index entry and one row each. It looks at no finished request, however
-many the account has, and answers none: a paid or cancelled request leaves
-the list the page shows as in progress. (An account's finished requests
-follow in the same index by when they finished; no read answers them from
-it yet.)
+and its finished ones the rest. Two reads of the query service are each
+one of those ranges, read from its end, a page and one row more (which
+says whether there is a next page), and neither looks at a row it does not
+answer:
+
+- `mine(owner, after)` reads THE OPEN RANGE: the account's open requests,
+  newest first, 50 a page. With no `after`, the newest 50. Where the
+  account has more, the answer's `withdrawalsNext` is the number of the
+  last one answered; asked again with that number as `after`, the page is
+  the open requests below it. So every open request can be reached,
+  however many there are, and none is answered twice or missed. It looks
+  at no finished request and answers none: a paid or cancelled request
+  leaves the list the page shows as in progress.
+- `/explorer/retired?owner=<account>` reads THE FINISHED RANGE: the
+  account's finished requests, paid as well as cancelled, the one that
+  finished last first (of one second, the newest number first). Each row
+  is the request's row with three members said for a reader: `reason`
+  (`paid` or `cancelled`), `retired` (when: the row's `finished`) and
+  `status` as the state it finished from (a cancelled one's
+  `cancelled_from`; a paid one's 1, in a batch). `next` is the cursor of
+  the next page, `<finished>-<number>` of the last row answered, to be
+  given as `cursor`. No open request is in it.
+
+`/explorer/retired` WITH NO OWNER is another list: everybody's CANCELLED
+requests (not the paid ones), the newest number first, from the range of
+`by_status` at status 3; its cursor is a request number. Its rows are
+shaped the same.
 
 A history row is kept 548 days (`HISTORY_SECONDS`, the figure of the
 token ledger's transfer log) and then goes, passively, as that log does:
@@ -461,15 +481,20 @@ boot.
   rows, as they were), and nothing of the page reads the history rows:
   the page shows no list of past deposits or cancelled withdrawals from
   the bridge.
-- **`/explorer/retired?owner=` walks the account's requests** (newest
-  first, at most 100 for a page; a page may be short and still name a
-  next one): there is no index of an account's cancelled requests alone.
-  (`by_owner_open` has an account's finished requests, paid and cancelled
-  together, by when they finished; this read, whose cursor is a request
-  number, is not moved onto it.)
+- **`/explorer/retired` is two lists under one name**: with an owner,
+  that account's finished requests (paid and cancelled) by when they
+  finished; with none, everybody's cancelled requests by number. Each is
+  one range of an index; they differ in what they list, in order and in
+  cursor.
 - **The plugin's lists are the newest 50 rows, not connections** (an
   account's 50 newest addresses, and its 50 newest open withdrawals), and
-  it has no terminal view and no card.
+  it has no terminal view and no card. The query service's `mine` goes on
+  by a cursor to the older open withdrawals; THE PLUGIN DOES NOT ASK FOR
+  THE NEXT PAGE YET, so an account with more than 50 open withdrawals is
+  shown the newest 50 by the page, and has no Cancel there for the older
+  ones (the `cancel` action takes any of its requests by number). Its
+  deposit addresses beyond the newest 50 are answered by
+  `/explorer/addresses?owner=`, not by `mine`.
 - **Moving out takes only from what the bridge holds for the account.**
   Putting more in from the account's own token balance is the wallet's
   (`tokens`) transfer and its question; the plugin does not ask it yet.
