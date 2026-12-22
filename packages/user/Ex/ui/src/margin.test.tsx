@@ -304,9 +304,10 @@ describe("the way into Margin, with the flags a network has (`?flags=network`: o
         // (market 2 of the mock-up has no margin side; and without `margin=` no market of it has one)
         for (const [query, market] of [["margin=long&flags=network&market=2", 2], ["flags=network", 1]] as [string, number][]) {
             const doc = await page(query);
-            await until("the form", () => !!doc.querySelector("#form #go"));
             const side = await first(mock().margin_market(market));
-            await act(async () => new Promise((r) => setTimeout(r, 30)));
+            // (the switch stands in the form, above its button, and is drawn with it: once the form's button stands, a
+            // switch stands too if the page draws one. The absence is read from that drawing, not after a wait.)
+            await until("the form", () => !!doc.querySelector("#form #go"));
             expect([query, side?.open ?? false, inMargin(doc), doc.querySelector("#modes")]).toEqual([query, false, false, null]);
             await act(async () => root?.unmount());
             root = null;
@@ -326,11 +327,11 @@ describe("Balances: the Margin column and the heading of the first figure", () =
         const pages: [string, number, boolean][] = [["margin=long", 1, true], ["margin=long&flags=network", 1, true], ["margin=long&market=2", 2, false], ["margin=long&flags=network&market=2", 2, false], ["stage2=on", 1, false], ["", 1, false]];
         for (const [query, market, isOpen] of pages) {
             const doc = await page(query + "&atab=balances");
-            await until("the rows", () => !!doc.querySelector("#acct tr[data-token]"));
-            // (what the plugin says of the market's margin has been heard, and the page drawn after it)
             expect((await first(mock().margin_market(market)))?.open ?? false).toBe(isOpen);
-            await until("the column", () => !isOpen || !!doc.querySelector("#th-margin"));
-            await act(async () => new Promise((r) => setTimeout(r, 30)));
+            // (the table is one drawing: its headings and its rows' cells come together. Once the first heading and the
+            // rows stand, a Margin column and its cells stand too if the page draws any: where there is to be none, the
+            // absence is read from that drawing, not after a wait.)
+            await until("the table", () => !!doc.querySelector("#th-spot") && !!doc.querySelector("#acct tr[data-token]") && (!isOpen || !!doc.querySelector("#th-margin")));
             expect([query, ...heads(doc)]).toEqual([query, ...(isOpen ? open : none)]);
             await act(async () => root?.unmount());
             root = null;
