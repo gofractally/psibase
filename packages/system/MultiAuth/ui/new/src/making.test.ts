@@ -27,7 +27,7 @@ const open = async (options: DummyOptions = {}, shared: { makings?: Makings; edi
     if (!hooks.making || !hooks.watchShared) throw new Error("the dummy makes no account, or lists none");
     const makings = shared.makings ?? makingsOf(hooks.making.create);
     const left = { times: 0 };
-    const mounted = mountMaking(root, hooks as typeof hooks & MakingHooks, makings, { list: "#", leave: () => void left.times++ }, shared.edit);
+    const mounted = mountMaking(root, hooks as typeof hooks & MakingHooks, makings, { list: "#", leave: () => void left.times++, separate: "#separate" }, shared.edit);
     await settle();
     const q = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector);
     const type = (selector: string, typed: string) => {
@@ -551,6 +551,30 @@ describe("the “?” beside the price", () => {
         // (Its answer comes: the line has it, and the person's place is kept.)
         late({ pending: false, followed: true, data: priced("kq7xw2zp") });
         expect.soft(lines(page)[2]).toEqual(["@kq7xw2zp", "10 psi"]);
+    });
+});
+
+describe("the second way, a separate account", () => {
+    it("is a link under the form and not of it: quiet beside the form's one action, never a second one", async () => {
+        const page = await open({ separate: { href: "https://invite.example/?for=me" } });
+        const link = page.q("#separate-link")!;
+        expect.soft([link.tagName, link.textContent, link.getAttribute("href")]).toEqual(["A", "A separate account, with its own passkey", "#separate"]);
+        // (After the form's card, outside it: it is another way, not a part of this one.)
+        expect.soft([link.previousElementSibling, page.q("#card")!.contains(link)]).toEqual([page.q("#card"), false]);
+        expect.soft([...page.root.querySelectorAll(".primary")].map((one) => one.id)).toEqual(["create"]);
+        expect.soft(/primary|button/.test(link.className)).toBe(false);
+        // (It leads on: the same arrow's head as the page's other links.)
+        expect.soft(link.querySelectorAll("svg.chevron").length).toBe(1);
+    });
+
+    it("is offered only where the hooks have such a way, and the page a view of it", async () => {
+        expect.soft((await open()).q("#separate-link")).toBeNull();
+        const root = document.createElement("main");
+        document.body.replaceChildren(root);
+        const hooks = makeDummy({ user: ME, accounts: [ME], separate: { href: "https://invite.example/?for=me" } });
+        mountMaking(root, hooks as typeof hooks & MakingHooks, makingsOf(hooks.making!.create), { list: "#", leave: () => {} });
+        await settle();
+        expect.soft([root.querySelector("#new-account") === null, root.querySelector("#separate-link")]).toEqual([false, null]);
     });
 });
 

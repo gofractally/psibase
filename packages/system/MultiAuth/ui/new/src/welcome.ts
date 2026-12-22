@@ -35,7 +35,7 @@ import { type Group, type Invite, type SharedHooks, why } from "./hooks";
 import type { Makings } from "./making";
 import { CHECK, type Child, avatar, el, handle, icon } from "./page";
 import { type Known, LOADING, type Page, type Row, type Runs, after, pageOf, runsWords, waitsOf, welcomeOf } from "./welcome-core";
-import { CASES, type Case, DETAILS_TITLE, GUIDE, GUIDE_TITLE, LINE, MORE, PERSON, POINTS, TITLE } from "./welcome-words";
+import { CASES, CHEVRON, type Case, DETAILS_TITLE, GUIDE, GUIDE_TITLE, KEY, LINE, MORE, PERSON, POINTS, SEPARATE, TITLE } from "./welcome-words";
 
 /** What the page watches and may answer: who is signed in, and the two of hooks.ts that list the person's accounts. */
 export type WelcomeHooks = Required<Pick<SharedHooks, "session" | "watchShared" | "invites">>;
@@ -51,8 +51,6 @@ export type Ways = {
     /** An account's own page, at one of its tabs. */
     account(name: string, tab: "people" | "waiting"): string;
 };
-
-const CHEVRON = "M9 5l7 7-7 7-1.4-1.4 5.6-5.6-5.6-5.6L9 5Z";
 
 export type Mounted = { stop(): void };
 
@@ -256,7 +254,11 @@ export const mount = (root: HTMLElement, hooks: WelcomeHooks, ways: Ways, making
     };
 };
 
-/** One case: its drawing and colour, its title and its "i", the row as the list draws it (and its owners' faces), and its one line. */
+/**
+ * One case: its drawing and colour, its title and its "i", the row as the list draws it (and its owners' faces), and
+ * its one line. THE CASE THAT IS NO ROW OF THE LIST (an account apart, `one.apart`) IS DRAWN AS NONE: a face and a
+ * handle in a box of its own outline, and where a row says who runs it, that it has its own passkey.
+ */
 const caseCard = (one: Case): HTMLElement => {
     const more = el("p", { class: "more", id: `more-case-${one.id}`, hidden: true }, one.more);
     const info = el("button", { class: "info", id: `info-case-${one.id}`, type: "button", "aria-expanded": "false", "aria-controls": more.id, "aria-label": `About: ${one.title}` }, el("span", { "aria-hidden": "true" }, "i"));
@@ -270,7 +272,10 @@ const caseCard = (one: Case): HTMLElement => {
         { class: `case ${one.hue}`, "data-case": one.id },
         el("div", { class: "case-head" }, icon(one.drawing, "case-icon"), el("h2", {}, one.title), info),
         // THE THING ITSELF: the list's own box and row, so that the example and the real list look alike.
-        el("ul", { class: "accounts example" }, el("li", {}, el("div", { class: `account-row${waitsOf(one.row).length ? " two" : ""}`, "data-account": one.row.account }, ...rowParts(one.row)))),
+        one.row ? el("ul", { class: "accounts example" }, el("li", {}, el("div", { class: `account-row${waitsOf(one.row).length ? " two" : ""}`, "data-account": one.row.account }, ...rowParts(one.row)))) : null,
+        one.apart
+            ? el("div", { class: "apart-row", "data-apart": one.apart }, avatar(one.apart, "large"), el("span", { class: "name" }, handle(one.apart)), el("span", { class: "chip count" }, icon(KEY, "tick"), SEPARATE.has))
+            : null,
         one.owners.length ? el("span", { class: "faces" }, ...one.owners.map((person) => el("span", { class: "face", "data-face": person }, avatar(person), handle(person)))) : null,
         el("p", { class: "case-line" }, one.line),
         more,

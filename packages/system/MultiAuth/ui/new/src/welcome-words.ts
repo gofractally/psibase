@@ -1,7 +1,8 @@
 // THE WORDS of the app's first page: its title and its one line, the key points (each a title and what its "i"
 // opens: two short sentences at the most), "How it works" (a few cases, `CASES`: each the row the list draws for
-// it, a title and one line) and the long text one link further ("All the details", `GUIDE`). welcome.ts draws them
-// and writes no sentence of its own.
+// it, a title and one line), the long text one link further ("All the details", `GUIDE`), and what is said of the
+// second way from the making form, a separate account with its own passkey (`SEPARATE`). welcome.ts, making.ts and
+// separate.ts draw them and write no sentence of their own.
 //
 // EVERY STATEMENT HERE IS OF WHAT IS BUILT, and names where (paths from packages/). WHERE ONE IS NOT ON THE MAIN
 // BRANCH YET, THE LINE SAYS SO, and which sentence leans on it:
@@ -37,6 +38,15 @@
 //   changes of people and of the number          the service (`setRecord`, `inviteMembers`: the control rule)
 //   who sees it                                  the service (`public`, false when made); main.js (Public)
 //   32 people, 32 open proposals                 the service (`MAX_MEMBERS`, `MAX_OPEN`)
+//   a separate account: its own passkey, signs   user/Invite/ui/src/accept.ts (the name is chosen and the passkey
+//   in by itself, made by inviting yourself      made on the invitation's own page, by the vault's window; the
+//                                                account is its own, with its own two keys) and main.ts ("New
+//                                                account: for someone you invite, or another one for yourself").
+//                                                THAT NOBODY ELSE CAN ACT FOR IT is so because its maker is given
+//                                                no authority over it: the invitation's service names the inviter
+//                                                in its record and gives them none
+//   the network's fee for it                     user/Invite/client-plugin (`quote`: its `cost`), which that app
+//                                                answers to its own page only today: SEE hooks.ts `separate`
 // A statement that stops being so is taken out here, not softened.
 //
 // WHAT A NAME COSTS is not a statement of this file: the making form shows the figure its hooks hand it.
@@ -53,6 +63,8 @@ export const LINE = "Yours alone, or run with others.";
 
 /** A drawing: one path, 24 by 24. */
 export const PERSON = "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2c-3.3 0-8 1.7-8 4.5V21h16v-2.5c0-2.8-4.7-4.5-8-4.5Z";
+/** An arrow's head: a link leads on. */
+export const CHEVRON = "M9 5l7 7-7 7-1.4-1.4 5.6-5.6-5.6-5.6L9 5Z";
 /** A person and a plus: one more account. */
 export const MORE = "M15 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2c-2.7 0-8 1.4-8 4v2h16v-2c0-2.6-5.3-4-8-4ZM6 10V7H4v3H1v2h3v3h2v-3h3v-2H6Z";
 const TWO_OF_THREE =
@@ -69,6 +81,13 @@ const SHOP = "M4 3h16l2 5v1a2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 0 2.5 2.5 0 0 1-5 
 /** Three people: a club. */
 const THREE =
     "M12 4a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7ZM5 6.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Zm14 0a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM12 13c-3 0-6 1.5-6 4v3h12v-3c0-2.5-3-4-6-4Zm-7 0c-2 0-4 1-4 3v3h3.5v-2c0-1.5.8-2.7 2-3.6-.5-.2-1-.4-1.5-.4Zm14 0c2 0 4 1 4 3v3h-3.5v-2c0-1.5-.8-2.7-2-3.6.5-.2 1-.4 1.5-.4Z";
+/** A key: a passkey of its own. (The ring's hole is drawn the other way round.) */
+export const KEY = "M8 6a6 6 0 1 0 0 12A6 6 0 0 0 8 6Zm0 3.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5ZM13.5 10.75v2.5H23v-2.5ZM17 13.25v3.25h2.25v-3.25ZM20.75 13.25V16H23v-2.75Z";
+/** A door and an arrow into it: signing in. */
+const DOOR = "M13 3h7v18h-7v-2h5V5h-5ZM3 11h8.2L8.6 8.4 10 7l5 5-5 5-1.4-1.4 2.6-2.6H3Z";
+/** Two people and a line between them: apart. */
+const APART =
+    "M6 6.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM2 19v-1.5c0-2 2.7-3.2 4-3.2s4 1.2 4 3.2V19ZM18 6.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5ZM14 19v-1.5c0-2 2.7-3.2 4-3.2s4 1.2 4 3.2V19ZM11.25 4h1.5v16h-1.5Z";
 /** A clock: something waits. */
 const CLOCK = "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 2a8 8 0 1 1 0 16 8 8 0 0 1 0-16Zm-1 3h2v4.6l3.2 1.9-1 1.7-4.2-2.5V7Z";
 
@@ -93,16 +112,43 @@ export const GUIDE_TITLE = "How it works";
  * the faces of its owners), with its own drawing and colour, a title, ONE line, and what its "i" opens (two short
  * sentences at the most). The colour carries no meaning of its own. (The sample names have a digit, as free names
  * have; none of them is an account of the mock's.)
+ *
+ * THE LAST ONE IS NO ROW OF THE LIST, and is drawn as none (`row: null`, `apart`): an account that is not the
+ * person's to act for, with what it has in place of owners.
  */
-export type Case = { id: string; hue: "blue" | "green" | "amber" | "violet"; drawing: string; title: string; line: string; more: string; row: Row; owners: string[] };
+export type Case = { id: string; hue: "blue" | "green" | "amber" | "violet" | "rose"; drawing: string; title: string; line: string; more: string; row: Row | null; owners: string[]; apart?: string };
 const shown = (account: string, runs: Row["runs"], toApprove = 0): Row => ({ account, state: "made", why: "", runs, toApprove, toSend: 0, tab: toApprove ? "waiting" : "people" });
+
+/** What the second way is called, wherever it is named: the form's link, its own view, its case. */
+const SEPARATE_TITLE = "A separate account";
 
 export const CASES: Case[] = [
     { id: "own", hue: "blue", drawing: PIGGY, title: "Savings of your own", line: "You act for it by yourself.", more: "It has its own tokens and apps. Nobody else has to approve.", row: shown("savings2", { by: "you", invited: 0 }), owners: [] },
     { id: "either", hue: "green", drawing: SHOP, title: "A shop two partners run", line: "Either partner can act alone.", more: "Both are owners, and one approval is enough. Neither waits for the other.", row: shown("corner-shop4", { by: "some", needed: 1, of: 2 }), owners: ["ann3", "ben5"] },
     { id: "club", hue: "amber", drawing: THREE, title: "A club's money", line: "Nothing moves until 2 of the 3 agree.", more: "Each owner approves or rejects what the club is about to do.", row: shown("chess-club7", { by: "some", needed: 2, of: 3 }), owners: ["ann3", "ben5", "cleo8"] },
     { id: "waits", hue: "violet", drawing: CLOCK, title: "Waiting for approvals", line: "It waits, and the other owners see it on their list.", more: "Whoever gives the last approval needed sets it going. What is not approved within seven days expires.", row: shown("chess-club7", { by: "some", needed: 2, of: 3 }, 1), owners: [] },
+    { id: "apart", hue: "rose", drawing: KEY, title: SEPARATE_TITLE, line: "It signs in by itself.", more: "You cannot act for it from the account you are in. You make it by inviting yourself.", row: null, owners: [], apart: "travels9" },
 ];
+
+/**
+ * THE SECOND WAY FROM THE MAKING FORM: an account that is NOT tied to the one the person is in. The link that leads
+ * to it, its title, WHAT DIFFERS from an account the person owns (three lines, each with its drawing; `me`: the
+ * account the person is in), what the network's fee is called, what else it takes, and the one action.
+ */
+export const SEPARATE = {
+    link: "A separate account, with its own passkey",
+    title: SEPARATE_TITLE,
+    /** What it has where an account of the person's has its owners. */
+    has: "Own passkey",
+    facts: [
+        { id: "passkey", drawing: KEY, words: () => "Its own passkey" },
+        { id: "signs-in", drawing: DOOR, words: () => "Signs in by itself" },
+        { id: "apart", drawing: APART, words: (me: string) => `@${me} cannot act for it` },
+    ],
+    fee: "Network fee",
+    plus: "Plus the fuel and gift you give it.",
+    go: "Continue",
+} as const;
 
 /** The long text, one link away from the cases. */
 export const DETAILS_TITLE = "All the details";

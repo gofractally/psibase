@@ -36,6 +36,10 @@
 // for a sign-in's (no `name`, an example for a placeholder, none of a manager's words), and the one the person is
 // in is left as the view changes.
 //
+// UNDER THE FORM, QUIETLY, IS THE SECOND WAY: a link to "A separate account, with its own passkey" (separate.ts),
+// for somebody who wants an account that is not tied to the one they are in. A link and never a second button of
+// the form's weight: the form has one action. Where the hooks have no such way there is no link.
+//
 // AFTER THE PRESS THE PERSON IS BACK ON THE LIST AT ONCE (`leave`): the account is a row there, being made. The form
 // waits for nothing, and another account can be started while that one is on its way.
 import type { FieldWords } from "../../../../../user/CommonApi/common/packages/common-lib/src/quiet-field";
@@ -44,7 +48,7 @@ import { type Amount, type Draft, type NameRule, type SharedHooks, why } from ".
 import { CROSS, type Child, PEOPLE, avatar, clampNeeded, cleanName, cleanPerson, el, fits, handle, icon, majority, reasonOf } from "./page";
 import { CALLED_WORDS, PERSON_WORDS, leaveField, quietField } from "./quiet";
 import { type Making, answered, isMaking, removed, started } from "./welcome-core";
-import { MORE, PERSON } from "./welcome-words";
+import { CHEVRON, MORE, PERSON, SEPARATE } from "./welcome-words";
 
 // ---------------------------------------------------------------- what the page was asked to make
 
@@ -103,6 +107,9 @@ export const figure = ({ units, precision }: Amount): string => {
 
 /** An amount as it is said: its figure and the token's name. */
 export const said = (amount: Amount): string => `${figure(amount)} ${amount.token.name}`;
+
+/** An amount as it is drawn: the token's coin, the figure (`id`: the figure's own), the token's name. */
+export const amountParts = (of: Amount, id?: string): Child[] => [of.token.coin ? el("img", { class: "coin", src: of.token.coin, alt: "" }) : null, el("span", { id }, figure(of)), ` ${of.token.name}`];
 
 /** Whether the person is KNOWN to have less than `cost`. Where either is not known, they are not. */
 export const lacks = (cost: Amount | null, has: Amount | null): boolean => {
@@ -187,10 +194,11 @@ type Form = Asked & { open: boolean; chosen: boolean };
 export type Mounted = { stop(): void };
 
 /**
- * `to.list`: the way back. `to.leave`: called once the account is asked for. `edit`: the refused one the form opens
- * with, filled in as it was asked for (none of that name: an empty form).
+ * `to.list`: the way back. `to.leave`: called once the account is asked for. `to.separate`: this page's view of the
+ * second way (separate.ts); the link to it is drawn where the hooks have such a way. `edit`: the refused one the
+ * form opens with, filled in as it was asked for (none of that name: an empty form).
  */
-export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Makings, to: { list: string; leave(): void }, edit = ""): Mounted => {
+export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Makings, to: { list: string; leave(): void; separate?: string }, edit = ""): Mounted => {
     const me = hooks.session().user;
     let rule: NameRule | null = null;
     let unread = false;
@@ -212,7 +220,12 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
         : { name: "", people: [me], adding: "", open: false, needed: 1, chosen: false };
 
     const card = el("div", { id: "card" });
-    root.replaceChildren(el("a", { class: "back", id: "back", href: to.list }, "‹ Your accounts"), card);
+    root.replaceChildren(
+        el("a", { class: "back", id: "back", href: to.list }, "‹ Your accounts"),
+        card,
+        // THE SECOND WAY, under the form and not of it: a link, quiet beside the form's one action.
+        ...(hooks.making.separate && to.separate ? [el("a", { class: "other-way", id: "separate-link", href: to.separate }, SEPARATE.link, icon(CHEVRON, "chevron"))] : []),
+    );
 
     const button = (words: Child | Child[], id: string, press: () => void, kind: string, disabled = false, label?: string) => {
         const made = el("button", { class: kind, id: id || undefined, type: "button", disabled, "aria-label": label }, ...(Array.isArray(words) ? words : [words]));
@@ -300,9 +313,6 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
         draw();
     };
 
-    /** An amount as it is drawn: the token's coin, the figure, the token's name. */
-    const amount = (of: Amount, id?: string): Child[] => [of.token.coin ? el("img", { class: "coin", src: of.token.coin, alt: "" }) : null, el("span", { id }, figure(of)), ` ${of.token.name}`];
-
     /** What the "?" opens: the one line, and each name with what it costs (or that this could not be read). */
     const guidePanel = () =>
         el(
@@ -315,7 +325,7 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
                     "div",
                     { class: "price-example", "data-example": name },
                     handle(name),
-                    costs ? el("span", { class: "cost" }, ...amount(costs)) : costs === null ? el("small", { class: "state" }, "Not available") : el("span", { class: "cost", "aria-busy": "true" }, "…"),
+                    costs ? el("span", { class: "cost" }, ...amountParts(costs)) : costs === null ? el("small", { class: "state" }, "Not available") : el("span", { class: "cost", "aria-busy": "true" }, "…"),
                 );
             }),
         );
@@ -338,7 +348,7 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
                           "div",
                           // (Not yet answered for the name as it stands: the last figure stays, marked, and nothing flashes.)
                           { class: `price${short ? " short" : ""}`, id: "price", "data-short": String(short), "aria-busy": String(!cost()) },
-                          el("span", { class: "cost" }, el("span", { class: "sr" }, "Price "), ...amount(total, "price-figure")),
+                          el("span", { class: "cost" }, el("span", { class: "sr" }, "Price "), ...amountParts(total, "price-figure")),
                       ),
                       help,
                   )

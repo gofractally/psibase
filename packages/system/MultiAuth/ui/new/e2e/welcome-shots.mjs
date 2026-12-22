@@ -3,7 +3,8 @@
 // dark, and at a phone's, light:
 //   none, none with an "i" open (and with all four), the making form (empty, with a name, with two owners, with a
 //   name the person has, with a name they cannot pay and one they can, a short one they can, and one they cannot at
-//   1 psi), an account made, two of the person's own, own and shared with things waiting (and with the strip's "i"
+//   1 psi; with the guide of the "?" at the price open), "A separate account" (the second way, from the link under
+//   the form), an account made, two of the person's own, own and shared with things waiting (and with the strip's "i"
 //   open), one being made (and two), one refused, unread, loading, "How it works" (and with a card's "i" open), the
 //   long text behind it
 // and for each it says the smallest control it found (a RED under 44 px), whether anything is wider than the
@@ -13,8 +14,9 @@
 // account, the name typed key by key (the price changes with it; a capital typed in its middle stays where it was
 // typed), Create account, and then the list at once with
 // the row being made, a second New account while the first is on its way, the row made; Add owner and an owner
-// removed again; Edit and Remove of a refused one; a row, Accept, Refresh, every "i" of the welcome, "How it works",
-// a card's "i", the link to the long text, and the ways back.
+// removed again; the "?" at the price (and the keyboard to close it); the link under the form to "A separate
+// account", its Continue and the way back; Edit and Remove of a refused one; a row, Accept, Refresh, every "i" of
+// the welcome, "How it works", a card's "i", the link to the long text, and the ways back.
 // (Two controls stand under the list: there the walk first scrolls down to them, as a person reading down does.)
 // It waits for what the page shows and on no clock.
 //
@@ -26,7 +28,8 @@
 // AND AT EACH PICTURE: that nothing drawn, the mock's own strip and notes too, is said in the words the people
 // who build this use among themselves (src/plain-words.ts, the one list).
 //
-// AT "HOW IT WORKS" IT HOLDS, as this engine drew it in this scheme: that each case is shown as its row, that a
+// AT "HOW IT WORKS" IT HOLDS, as this engine drew it in this scheme: that each case is shown as its row (and the
+// account apart as none: a box of its own, its outline broken), that a
 // case's row looks as the list's own row does (part by part: sizes, letters, colours), that each card's drawing,
 // band and words stand out from their ground (the contrast it measured), and that nothing there is running text.
 //
@@ -123,7 +126,8 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     const inView = (selector) =>
         page.locator(selector).evaluate((node) => {
             const box = node.getBoundingClientRect();
-            return box.width > 0 && box.height > 0 && box.top >= 0 && box.left >= 0 && box.bottom <= window.innerHeight && box.right <= window.innerWidth;
+            // (To half a pixel, as the sizes are held: an engine scrolls a thing to the window's edge in parts of a pixel.)
+            return box.width > 0 && box.height > 0 && box.top >= -0.5 && box.left >= -0.5 && box.bottom <= window.innerHeight + 0.5 && box.right <= window.innerWidth + 0.5;
         });
     /** A press of what a person sees: a RED where it is not in the window when it is pressed. */
     const press = async (selector, what) => {
@@ -366,6 +370,31 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     held((await page.locator("#welcome.welcome, #accounts, #unread").count()) === 0, "loading is not drawn as none, as a list, or as unread");
     await shot("loading");
 
+    // THE SECOND WAY: under the form, a link to "A separate account". There: what differs, each with its drawing; what
+    // the network takes; and one action, which leads to the other page (here the mock says which). No second form.
+    await open("own", "#new");
+    await page.waitForSelector("#new-account #handle");
+    held(
+        (await page.locator("#page .primary").count()) === 1 && (await page.locator("#separate-link").evaluate((link) => link.tagName === "A" && !link.closest("#card") && link.getBoundingClientRect().top > document.querySelector("#create").getBoundingClientRect().bottom)),
+        "the second way is a link under the form, and the form keeps its one action",
+    );
+    await pressBelow("#separate-link", "A separate account, with its own passkey");
+    await page.waitForSelector("#separate #separate-facts");
+    const differs = await page.locator("#separate-facts li").evaluateAll((all) => all.map((fact) => `${fact.innerText.trim()}${fact.querySelector("svg")?.getBoundingClientRect().width >= 24 ? "" : " (no drawing)"}`));
+    held(differs.join("; ") === "Its own passkey; Signs in by itself; @alice1 cannot act for it", `it says what differs, each line with its drawing: ${differs.join("; ")}`);
+    const takes = (await page.locator("#separate-cost").innerText()).trim().replace(/\s+/g, " ");
+    held(/^Network fee [\d,.]+ psi$/.test(takes) && (await page.locator("#separate-cost img.coin").count()) === 1, `it says what the network takes, the token by its coin and its name: ${takes}`);
+    held((await page.locator("#page input, #page form, #page button").count()) === 0, "there is no second form: nothing is typed or chosen here");
+    await shot("separate");
+    await pressBelow("#continue", "Continue");
+    await page.waitForSelector("#mock-note");
+    held((await hash()) === "#invite" && (await page.locator("#mock-note").innerText()).includes("Invite"), "Continue leads to the other page (here the mock says which)");
+    await page.goBack();
+    await page.waitForSelector("#separate");
+    await press("#back", "the way back to the form");
+    await page.waitForSelector("#new-account #handle");
+    held((await hash()) === "#new", "the way back from a separate account is the form");
+
     // Every "i" of the welcome read, one after another, as somebody who wants to know does. Then "How it works".
     await open("none");
     await page.waitForSelector("#welcome.welcome");
@@ -376,13 +405,22 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     await page.waitForSelector("#guide #cases");
     // "HOW IT WORKS": a few cases, each a card with the row as the list draws it, and one line. No running text.
     const cases = await page.locator("#cases [data-case]").evaluateAll((all) =>
-        all.map((card) => `${card.dataset.case}: ${[...card.querySelectorAll(".accounts.example .chip.count, .accounts.example .wait")].map((part) => part.textContent.replace(" must approve", "")).join(" + ")}`),
+        all.map((card) => `${card.dataset.case}: ${[...card.querySelectorAll(".accounts.example .chip.count, .accounts.example .wait, .apart-row .chip.count")].map((part) => part.textContent.replace(" must approve", "")).join(" + ")}`),
     );
-    held(cases.join("; ") === "own: Only you; either: 1 of 2; club: 2 of 3; waits: 2 of 3 + 1 to approve", `each case is shown as its row: ${cases.join("; ")}`);
+    held(cases.join("; ") === "own: Only you; either: 1 of 2; club: 2 of 3; waits: 2 of 3 + 1 to approve; apart: Own passkey", `each case is shown as its row: ${cases.join("; ")}`);
+    // The account that is not the person's to act for is no row of the list, and is not drawn as one: no list box in
+    // its card, and a box of its own whose outline is broken, with its face, its handle and its key in the card.
+    const apart = await page.locator('[data-case="apart"]').evaluate((card) => {
+        const box = card.querySelector(".apart-row");
+        const [inner, outer] = [box.getBoundingClientRect(), card.getBoundingClientRect()];
+        const drawn = (part) => box.querySelector(part)?.getBoundingClientRect().width > 0;
+        return { list: card.querySelectorAll(".accounts, .account-row").length, outline: getComputedStyle(box).borderTopStyle, inside: inner.left >= outer.left && inner.right <= outer.right, parts: drawn(".avatar") && drawn(".account-name") && drawn(".chip svg") };
+    });
+    held(apart.list === 0 && apart.outline === "dashed" && apart.inside && apart.parts, `the account apart is no row of the list: a box of its own, its outline broken (${JSON.stringify(apart)})`);
     const lines = await page.locator("#guide p").evaluateAll((all) => all.filter((one) => one.getClientRects().length).map((one) => one.className));
-    held(lines.join() === "case-line,case-line,case-line,case-line", `no running text: what is said is each card's one line (${lines.length} paragraphs in sight)`);
+    held(lines.join() === "case-line,case-line,case-line,case-line,case-line", `no running text: what is said is each card's one line (${lines.length} paragraphs in sight)`);
     const tops = await page.locator("#cases [data-case]").evaluateAll((all) => all.map((card) => Math.round(card.getBoundingClientRect().top)));
-    held(width >= 720 ? tops[0] === tops[1] && tops[2] === tops[3] && tops[2] > tops[0] : tops.every((top, at) => !at || top > tops[at - 1]), `the cards stand ${width >= 720 ? "two abreast" : "one under another"}: their tops ${tops.join(", ")}`);
+    held(width >= 720 ? tops[0] === tops[1] && tops[2] === tops[3] && tops[2] > tops[0] && tops[4] > tops[2] : tops.every((top, at) => !at || top > tops[at - 1]), `the cards stand ${width >= 720 ? "two abreast" : "one under another"}: their tops ${tops.join(", ")}`);
     // The example and the real list look alike: the row with something waiting, part by part, as this engine drew both.
     const caseLook = await lookOf('[data-case="waits"] .accounts.example [data-account]');
     const unlike = Object.keys(listLook).filter((part) => listLook[part] !== caseLook[part]);

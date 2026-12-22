@@ -30,6 +30,9 @@
 //                          `&has=<psi>` in the address: what the person has, where it is not the sample's 1,000
 //                          psi (so that a name that fits, and costs more than they have, has an address too)
 //   #new/<name>            the making form, filled in with the refused one of that name (Edit)
+//   #separate              "A separate account" (separate.ts): the second way, from the link under the making form
+//   #invite                a stand-in for the page of the app that makes invitations, where that view's one action
+//                          leads: it is not part of this mock
 //   #/<account>/<tab>      a stand-in for the account's own page (the site's first page with an account in its
 //                          address): it is not part of this mock
 import { tokenCoin } from "../../../../../user/CommonApi/common/packages/common-lib/src/coin";
@@ -39,6 +42,7 @@ import { SAMPLE_RULE, type SampleGroup, makeDummy } from "./hooks-dummy";
 import { CALLED, type Mounted, figure, makingsOf, mountMaking } from "./making";
 import { standInQuote } from "./name-price-stand-in";
 import { el } from "./page";
+import { mountSeparate } from "./separate";
 import { type Ways, type WelcomeHooks, details, guide, mount as mountWelcome } from "./welcome";
 
 const SHOW = { none: "None yet", own: "Two of your own", mixed: "Your own and shared", making: "One being made", refused: "One refused", unread: "Could not be read", loading: "Still loading" } as const;
@@ -89,6 +93,8 @@ const dummy = makeDummy({
     rule: { ...SAMPLE_RULE, min: 1 },
     quote: (name) => standInQuote(name, PAID),
     funds: HAS,
+    // (THE SECOND WAY: where it leads here, and an example of what the network takes there.)
+    separate: { href: "#invite", fee: { units: 1 * 10 ** PAID.precision, precision: PAID.precision, token: PSI } },
 });
 const { watchShared, invites, making } = dummy;
 if (!watchShared || !invites || !making) throw new Error("the dummy lists no accounts, or makes none");
@@ -161,6 +167,7 @@ document.body.append(
             el("li", {}, "The prices are examples, not the final rule (issue 2784, draft PR 2785): the proposed opening prices by a name's length, plus up to 100% more for a name made of common letters. Nobody pays them today: names are not sold on any network yet. Today a name of 8 letters or more is free and a shorter one cannot be made at all; that limit goes away when names are sold."),
             el("li", {}, "Not on the main branch yet: acting for an account that is yours alone with no second step (draft PR 2626; PR 3056 does the same for a shared account that one of its owners can act for alone)."),
             el("li", {}, "Not built yet: adding a second owner to an account that is yours alone, and going back to one. In the sample data savings2 and shop4 are built differently inside, and the page shows no difference."),
+            el("li", {}, "“A separate account” leads to Invite's own page, which makes the invitation and then the account. Its fee here is an example; Invite does not tell another page its fee today, and is not yet told that the account is for you."),
         ),
     ),
 );
@@ -184,9 +191,15 @@ const route = () => {
     } else if (at === "#details") {
         document.body.dataset.view = "guide";
         page.replaceChildren(details({ back: WAYS.guide }));
+    } else if (at === "#separate" && making.separate) {
+        document.body.dataset.view = "form";
+        shown = mountSeparate(page, { session: dummy.session, making: { separate: making.separate } }, { form: WAYS.making });
+    } else if (at === "#invite") {
+        document.body.dataset.view = "account";
+        page.replaceChildren(standIn("Mock: here Invite's own page opens (“New account”), told that the account is for you. It is not part of this mock."));
     } else if (form) {
         document.body.dataset.view = "form";
-        shown = mountMaking(page, { session: dummy.session, making: { ...making, create }, watchShared: hooks.watchShared }, makings, { list: LIST, leave: () => void (window.location.hash = "") }, form[1]);
+        shown = mountMaking(page, { session: dummy.session, making: { ...making, create }, watchShared: hooks.watchShared }, makings, { list: LIST, leave: () => void (window.location.hash = ""), separate: "#separate" }, form[1]);
         // (`name` in the address: typed into the form as a person would type it, the first time the form opens.)
         const name = page.querySelector<HTMLInputElement>(`#${CALLED.id}`);
         if (typed && name && !form[1]) {

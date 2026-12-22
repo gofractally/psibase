@@ -162,6 +162,22 @@ export type SharedHooks = {
          * it; rejects with words for a person (a name that is taken, somebody who is not an account).
          */
         create(draft: Draft): Promise<void>;
+        /**
+         * A SEPARATE ACCOUNT, WITH A PASSKEY OF ITS OWN: not one the person owns, and nothing they can act for
+         * from the account they are in. It is made by an invitation the person sends themselves, ON THE PAGE OF
+         * THE APP THAT MAKES INVITATIONS: a page of these hooks only leads there. ABSENT where there is no such
+         * page to lead to: nothing of it is offered then.
+         */
+        separate?: {
+            /** That page's address, opened knowing that the account is for the person themselves. */
+            href: string;
+            /**
+             * What the network takes for an account made so (not what the person gives the account to start
+             * with): now, and whenever it changes. Returns the stop. ABSENT where a page cannot be told it: no
+             * figure is drawn then.
+             */
+            watchFee?: (onItem: (item: Live<Amount>) => void) => () => void;
+        };
     };
     /**
      * Asks the dock to go on as `account`. ABSENT where a page cannot ask that. It resolves when the dock was

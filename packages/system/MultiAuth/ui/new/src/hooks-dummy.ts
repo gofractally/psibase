@@ -67,6 +67,11 @@ export type DummyOptions = {
     quote?: (name: string) => NameQuote;
     /** What the person has to pay for a name with. None: the hooks have no `making.watchFunds`. */
     funds?: Amount;
+    /**
+     * The way to a separate account with its own passkey: the other page's address, and what the network takes
+     * there (none: the hooks have no `watchFee`). None: the hooks have no `making.separate`.
+     */
+    separate?: { href: string; fee?: Amount };
 };
 
 export type Dummy = SharedHooks & {
@@ -114,6 +119,7 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
     const sharedWatchers = new Set<(item: Live<Group[]>) => void>();
     const quoteWatchers = new Set<(item: Live<NameQuote>) => void>();
     const fundsWatchers = new Set<(item: Live<Amount>) => void>();
+    const feeWatchers = new Set<(item: Live<Amount>) => void>();
     let funds = options.funds;
     const calls: string[] = [];
     let followed = true;
@@ -241,7 +247,7 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
             funds = amount;
             for (const watcher of [...fundsWatchers]) watcher({ pending: false, followed: true, data: funds });
         },
-        watching: () => ruleWatchers.size + sharedWatchers.size + inviteWatchers.size + quoteWatchers.size + fundsWatchers.size,
+        watching: () => ruleWatchers.size + sharedWatchers.size + inviteWatchers.size + quoteWatchers.size + fundsWatchers.size + feeWatchers.size,
         session: () => session,
         onSession: (handler) => {
             heard.add(handler);
@@ -280,6 +286,22 @@ export const makeDummy = (options: DummyOptions = {}): Dummy => {
                           calls.push(`create ${draft.name} [${draft.people.join(" ")}] ${draft.needed}`);
                           return send({ kind: "create", draft: { ...draft, people: [...draft.people] } });
                       },
+                      ...(options.separate
+                          ? {
+                                separate: {
+                                    href: options.separate.href,
+                                    ...(options.separate.fee
+                                        ? {
+                                              watchFee: (onItem: (item: Live<Amount>) => void) => {
+                                                  feeWatchers.add(onItem);
+                                                  onItem({ pending: false, followed: true, data: options.separate!.fee! });
+                                                  return () => void feeWatchers.delete(onItem);
+                                              },
+                                          }
+                                        : {}),
+                                },
+                            }
+                          : {}),
                   },
               }),
         ...(options.canSwitch === false
