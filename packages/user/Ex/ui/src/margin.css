@@ -68,6 +68,8 @@
 .mhead>div>span:first-child,.mhead>.lvrow>span:first-child{color:var(--ink2);white-space:nowrap}
 .mhead .mcoll{display:inline-flex;align-items:center;gap:2px;min-width:0}
 .mhead .mcoll b{font-weight:550;text-align:right}
+/* (a line of the head with nothing to say: the dash is no figure, and is not written as one) */
+.mhead .dim{font-weight:400}
 .mhead[data-standing=near]{border-color:var(--warn);background:var(--warn-soft)}
 .mhead[data-standing=under]{border-color:color-mix(in srgb,var(--warn) 50%,var(--line))}
 #form .fld>.lrow{display:flex;justify-content:space-between;gap:10px}

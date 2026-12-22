@@ -1896,3 +1896,51 @@ describe("the balance in the margin form's head", () => {
         }
     });
 });
+
+describe("the loan lines of the margin form's head", () => {
+    /** The head's lines as a person reads them, in their order: each line's name and what it says. */
+    const lines = () => [...document.querySelectorAll("#mhead > div, #mhead > .lvrow")].map((line) => [line.children[0].textContent, line.children[1].textContent!.replace(/\s+/g, " ").trim()]);
+    /** Which of a loan's own figures the head has: what the page's walks read a loan by. */
+    const figures = () => ["#mowed", "#mlevel", "#mliqnow"].filter((id) => document.querySelector(id));
+    const funds = coin(position.held.base, 1) + " · " + coin(position.held.quote, 2);
+    const NOTHING_OWED = [["Borrowed", "—"], ["Margin balance", funds], ["Margin level", "—"], ["Liq. price", "—"]]; // prettier-ignore
+
+    it("Borrowed, Margin level and Liq. price are lines of the head whether or not a loan stands: with nothing owed each says a dash and is no figure of a loan; with a loan each says the plugin's figure; a figure the plugin does not say of a loan is a dash in its line", async () => {
+        const screen = await mount("", LIVE, answering(null), formOf(market, { ...position, owes: null }));
+        expect([lines(), figures()]).toEqual([NOTHING_OWED, []]);
+        // A LOAN STANDS: the same four lines in the same order, each with its figure
+        await screen.again(form);
+        const loan = lines();
+        expect(loan.map(([name]) => name)).toEqual(["Borrowed", "Collateral", "Margin level", "Liq. price"]);
+        expect([loan[0][1], loan[1][1], loan[2][1], isPrice(loan[3][1], owes.at!, market), figures()]).toEqual([`${coin(owes.amount, 1)} @ ${apr(owes.rate_ppm)}`, funds, times(owes.level), true, ["#mowed", "#mlevel", "#mliqnow"]]);
+        // NO PRICE BRINGS A COVER (the plugin says none): the line stays, and says a dash
+        await screen.again(formOf(market, { ...position, owes: { ...owes, at: null, in_a_day: null } }));
+        expect([lines()[3], figures()]).toEqual([["Liq. price", "—"], ["#mowed", "#mlevel"]]);
+        // PAID BACK IN FULL: the dashes again, and no figure of a loan
+        await screen.again(formOf(market, { ...position, owes: null }));
+        expect([lines(), figures()]).toEqual([NOTHING_OWED, []]);
+        // WHERE THE LEVEL IS NOT DRAWN AS A FIGURE (its flag off): of a loan the collateral carries the line says a dash; of
+        // one it does not carry, that it does not
+        const plain = await mount("", { ...LIVE, margin_level: false }, answering(null), form);
+        expect([lines()[2], figures()]).toEqual([["Margin level", "—"], ["#mowed", "#mliqnow"]]);
+        await plain.again(formOf(market, { ...position, owes: { ...owes, holds: false } }));
+        expect(lines()[2]).toEqual(["Margin level", "Under 1.25x"]);
+    });
+
+    it("a line that was taller than one line of text keeps its height when the loan is paid back: Borrowed, whose rate stood under the loan, and Margin level, which said that the collateral did not carry the loan", async () => {
+        // (Nothing is laid out here: a line of the head is given its height by what it says: the rate under the loan, the mark of a loan that is not carried, or one line of text.)
+        const rect = (height: number) => ({ left: 0, right: 0, top: 0, bottom: height, width: 0, height, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+        const laid = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+            return rect(this.parentElement?.id !== "mhead" ? 0 : this.querySelector(".cost") ? 30.4 : this.querySelector("[data-under]") ? 20.2 : 20);
+        });
+        try {
+            const kept = () => [...document.querySelectorAll("#mhead > div, #mhead > .lvrow")].map((line) => (line as HTMLElement).style.minHeight);
+            const screen = await mount("", LIVE, answering(null), formOf(market, { ...position, owes: { ...owes, holds: false } }));
+            expect([text("#mhead [data-under]"), kept()]).toEqual(["Under 1.25x", ["", "", "", ""]]);
+            await screen.again(formOf(market, { ...position, owes: null }));
+            expect(kept()).toEqual(["30.4px", "", "20.2px", ""]);
+        } finally {
+            laid.mockRestore();
+        }
+    });
+});

@@ -4,8 +4,10 @@
 // EVERY FIGURE DRAWN HERE IS THE PLUGIN'S (hooks.ts PART 3: `Position`, `Owes`, `MarginQuote`, `MoveQuote`, `Refusal`):
 // what is owed and its interest, the collateral, the forced-cover price, what an order or a move would do, why one
 // would be refused. NOTHING OF IT IS WORKED OUT HERE, and a figure the plugin does not know (null) is not drawn: no
-// dash, no zero. Each is as of the newest event heard (a press lands a block later, the interest of the seconds
-// between charged first): what an order, a cancel or a move would leave owed or repay is written with "≈".
+// dash, no zero. THE FORM'S HEAD IS THE ONE PLACE WHOSE LINES ALWAYS STAND (Borrowed, the balance, Margin level,
+// Liq. price): a line of it with nothing to say says a dim dash, so that a loan opened or paid back in full moves
+// nothing under the head. Each is as of the newest event heard (a press lands a block later, the interest of the
+// seconds between charged first): what an order, a cancel or a move would leave owed or repay is written with "≈".
 // Borrowing is never a button: a buy borrows the quote token it lacks, a sell the base token; a trade the other way
 // repays first. No leverage picker, no Borrow, no Lend.
 //
@@ -166,10 +168,15 @@ const StandingTag = ({ st, needed }: { st: Standing; needed: number }) =>
     st === "near" ? <span className="tag warn" data-near>▲ Near liq. price</span> : st === "under" ? <span className="tag wait" data-under>Under {times(needed)}</span> : null;
 /** A RATE OF INTEREST, a year: the page's one word for it. The figure is the plugin's (millionths a year), written and not worked out. */
 export const Rate = ({ ppm }: { ppm: number }) => <>{pct(ppm)} APR</>;
+/**
+ * NOTHING TO SAY WHERE A FIGURE WOULD STAND (nothing owed, nothing held, a figure the plugin does not say, nobody
+ * signed in): a dim dash, as the page's tables have it. It carries none of the marks a loan's figures are read by.
+ */
+const NoFigure = () => <span className="dim">—</span>;
 /** THE COLLATERAL: what the margin account of a market holds, of each of its two tokens (the wallet's figures). */
 function Held({ held, market: m }: { held: Two; market: Market }) {
     const has = ([[held.base, m.base], [held.quote, m.quote]] as [Quantity, TokenInfo][]).filter(([v]) => v > 0n); // prettier-ignore
-    return has.length ? <>{has.map(([v, t], i) => <Fragment key={t.id}>{i > 0 && " · "}<Of>{read(v, t)} <Tok t={t} m={m} /></Of></Fragment>)}</> : <>—</>; // prettier-ignore
+    return has.length ? <>{has.map(([v, t], i) => <Fragment key={t.id}>{i > 0 && " · "}<Of>{read(v, t)} <Tok t={t} m={m} /></Of></Fragment>)}</> : <NoFigure />; // prettier-ignore
 }
 /**
  * A LOAN AND WHAT IT COSTS NOW, ON ONE LINE: what is owed and, where the rate is given (`ppm`: the plugin's
@@ -256,8 +263,8 @@ export function MarginForm(props: {
     const nextKey = useRef(1);
     // (what is in view ends at the kept box, and what a press or a choice opens is brought there: form.tsx)
     const kept = useKeptBox();
-    // (the head's balance line does not get lower while the form is shown: measured before the lines are, which take its height as it is)
-    const balance = useTallest(market.id);
+    // (no line of the head gets lower while the form is shown: measured before the lines under the fields are, which take the head's height as it is)
+    const head = useTallest(market.id);
     // (the lines give way before the form leaves the window)
     const lines = useHeldLines();
     useShown(type === "stop" ? "f-worst" : "adv", type === "stop" ? "stop" : "fold");
@@ -553,15 +560,17 @@ export function MarginForm(props: {
                 <button aria-pressed={false} onClick={() => props.setMode("SPOT")}>Spot</button>
                 <button aria-pressed={true}>Margin</button>
             </div>
-            <div className="mhead" id="mhead" data-standing={st}>
-                {owes && owedToken && <div><span>Borrowed</span><Loan id="mowed" stack owed={owes.amount} token={owedToken} m={market} ppm={owes.rate_ppm} /></div>}
+            {/* THE HEAD ALWAYS HAS ITS FOUR LINES, in this order: a loan opened or paid back in full adds none and takes none
+                away, and nothing under the head moves. A line with nothing to say says a dim dash (`NoFigure`). */}
+            <div className="mhead" id="mhead" data-standing={st} ref={head}>
+                <div><span>Borrowed</span>{owes && owedToken ? <Loan id="mowed" stack owed={owes.amount} token={owedToken} m={market} ppm={owes.rate_ppm} /> : <NoFigure />}</div>
                 {/* (what the account holds is collateral where a loan stands; with nothing owed it is the account's balance) */}
-                <div ref={balance}><span id="l-mcoll">{owes ? "Collateral" : "Margin balance"}</span><span className="mcoll"><b id="mcoll">{page.user ? <Held held={held} market={market} /> : "—"}</b></span></div>
-                {/* (the level as a figure where the plugin says one; else only that the collateral does not carry the loan) */}
-                {owes && (features.margin_level && owes.level != null
+                <div><span id="l-mcoll">{owes ? "Collateral" : "Margin balance"}</span><span className="mcoll"><b id="mcoll">{page.user ? <Held held={held} market={market} /> : <NoFigure />}</b></span></div>
+                {/* (the level as a figure where the plugin says one; else that the collateral does not carry the loan, where it does not) */}
+                {owes && features.margin_level && owes.level != null
                     ? <LevelRow className="mrow" ppm={owes.level} needed={needed} st={st} at={owes.at} px={px} opens={asked.get("guide") === "level"}><span>Margin level<GuideSign /></span><span className="mlv"><StandingTag st={st} needed={needed} /><LevelBar ppm={owes.level} needed={needed} standing={st} id="mlevel" bar={st === "ok"} /></span></LevelRow>
-                    : st !== "ok" && <div><span>Margin level</span><span className="mlv" id="mlevel" data-standing={st}><StandingTag st={st} needed={needed} /></span></div>)}
-                {owes?.at && <div><span>Liq. price</span><Liq at={owes.at} px={px} warn={st === "near"} id="mliqnow" /></div>}
+                    : <div><span>Margin level</span>{owes && st !== "ok" ? <span className="mlv" id="mlevel" data-standing={st}><StandingTag st={st} needed={needed} /></span> : <NoFigure />}</div>}
+                <div><span>Liq. price</span>{owes?.at ? <Liq at={owes.at} px={px} warn={st === "near"} id="mliqnow" /> : <NoFigure />}</div>
             </div>
             <div className="sides">
                 <button className="b" aria-pressed={buy} onClick={() => { setSide("BUY"); setMsg(""); setWorstTyped(false); }}>Buy</button>
@@ -758,38 +767,44 @@ function useHeldLines() {
     return lines;
 }
 
+/** The lines of the form's head, in their order (the guide to the level's bar, a sheet its line opens, is none of them). */
+const headLines = (head: HTMLElement) => [...head.children].filter((x): x is HTMLElement => x instanceof HTMLElement && x.tagName !== "DIALOG");
 /**
- * A LINE THAT DOES NOT GET LOWER UNDER A PRESS (the margin account's balance in the form's head). What the account
- * holds of the market's two tokens stands on one line where both fit beside the label and on two where they do not.
- * When one of the two leaves the account (a transfer out, a sale) the line would lose its second line, and every row
- * of the form under it would move up by that much under the pointer of a person about to press one of them. THE
- * LINE KEEPS THE HEIGHT IT HAD: the tallest it was since the form was drawn for this market in this window. Another
- * market, the form left for Spot, or a window that changes its size begins anew. Measured by the line itself with
- * nothing kept (the kept height is taken off for the measure and put back before anything is painted), after every
- * drawing of the form. No timer.
+ * LINES THAT DO NOT GET LOWER UNDER A PRESS (the lines of the margin form's head). The head always has its four
+ * lines, but a line can need a second line of text: what the account holds of the market's two tokens stands on one
+ * line where both fit beside the label and on two where they do not, and a loan's rate goes under the loan where the
+ * two do not fit beside each other. When one of the two tokens leaves the account (a transfer out, a sale), or the
+ * loan is paid back, that line would lose its second line of text, and every row of the form under it would move up
+ * by that much under the pointer of a person about to press one of them. EACH LINE KEEPS THE HEIGHT IT HAD: the
+ * tallest it was since the form was drawn for this market in this window. Another market, the form left for Spot,
+ * or a window that changes its size begins anew. (A line that needs its second line of text for the first time
+ * grows by it: that is not held.) Measured by the head itself with nothing kept (the kept heights are taken off for
+ * the measure and put back before anything is painted), after every drawing of the form. No timer.
  */
 function useTallest(of: MarketId) {
-    const line = useRef<HTMLDivElement>(null);
-    const kept = useRef({ of, high: 0 });
+    const head = useRef<HTMLDivElement>(null);
+    const kept = useRef<{ of: MarketId; high: number[] }>({ of, high: [] });
     useLayoutEffect(() => {
-        const el = line.current;
-        if (!el) return;
-        if (kept.current.of !== of) kept.current = { of, high: 0 };
-        el.style.minHeight = "";
-        const high = el.getBoundingClientRect().height;
-        if (high >= kept.current.high) kept.current.high = high;
-        else el.style.minHeight = `${Math.round(kept.current.high * 100) / 100}px`;
+        if (!head.current) return;
+        if (kept.current.of !== of) kept.current = { of, high: [] };
+        const lines = headLines(head.current), high = kept.current.high; // prettier-ignore
+        for (const line of lines) line.style.minHeight = "";
+        const now = lines.map((line) => line.getBoundingClientRect().height);
+        lines.forEach((line, i) => {
+            if (now[i] >= (high[i] ?? 0)) high[i] = now[i];
+            else line.style.minHeight = `${Math.round(high[i] * 100) / 100}px`;
+        });
     });
     useLayoutEffect(() => {
-        // (a window of another size lays the form out anew: what was kept was the height of another layout)
+        // (a window of another size lays the form out anew: what was kept were the heights of another layout)
         const anew = () => {
-            kept.current.high = 0;
-            if (line.current) line.current.style.minHeight = "";
+            kept.current.high = [];
+            if (head.current) for (const line of headLines(head.current)) line.style.minHeight = "";
         };
         window.addEventListener("resize", anew);
         return () => window.removeEventListener("resize", anew);
     }, []);
-    return line;
+    return head;
 }
 
 // ------------------------------------------------------------- positions
