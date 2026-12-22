@@ -42,9 +42,12 @@ export const NO_ROWS_WORDS = "the node could not be asked for what ex holds";
  * buy order of 2,500 borrowed USD waiting. "stops": the long, with a stop loss and a take profit set. "covered": a
  * long of which SOME was sold by a forced cover to repay some of its loan (one line of the history), as it now is.
  * "both": the long, its account holding BOTH tokens: 0.10004623 BTC, and 0.4623 USD that a purchase left over.
+ * "wide": a short of dust, both tokens held, EVERY AMOUNT OF ITS ROW AT ITS WIDEST (a figure of eight places with a
+ * name longer than names are shown): 0.00004623 BTC owed, 4.4 USD and 0.00001234 BTC held (1.75x), both tokens by
+ * labels of the person's own, the base token's longer than names are shown. For the layout check.
  */
-export type MarginShow = "none" | "empty" | "small" | "long" | "edge" | "risk" | "short" | "waiting" | "stops" | "covered" | "both";
-export const MARGIN_SHOWS: MarginShow[] = ["none", "empty", "small", "long", "edge", "risk", "short", "waiting", "stops", "covered", "both"];
+export type MarginShow = "none" | "empty" | "small" | "long" | "edge" | "risk" | "short" | "waiting" | "stops" | "covered" | "both" | "wide";
+export const MARGIN_SHOWS: MarginShow[] = ["none", "empty", "small", "long", "edge", "risk", "short", "waiting", "stops", "covered", "both", "wide"];
 export type DummyOptions = {
     show?: Show;
     /** With `show: "norows"`: the wallet cannot say its own list of the person's tokens either (`Dummy.rows`). */
@@ -273,6 +276,11 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const tok = (id: TokenId) => tokens.find((t) => t.id === id)!;
     // (`tokens: "long"`: the margin market's quote token by a long label of the person's own; its base token's short name is at the limit, below)
     if (options.tokens === "long") tok(2).own_name = "My dollar savings";
+    // (`margin: "wide"`: both of the margin market's tokens by labels of the person's own, the base token's longer than names are shown)
+    if (options.margin === "wide") {
+        Object.assign(tok(2), { own_name: "My dollar savings" });
+        Object.assign(tok(3), { own_name: "My bitcoin savings account" });
+    }
     const unit = (id: TokenId) => 10 ** tok(id).precision;
     const SPEC: Record<number, Spec> = {
         1: { base: 3, quote: 2, price: 64000, vol: 0.0016, size: 0.6 },
@@ -550,6 +558,11 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             margin.set(2, usd(9600));
             borrowed.set(3, btc(0.1));
             Object.assign(record, { size: -0.1, entry: 65200 });
+        } else if (marginShow === "wide") {
+            margin.set(2, usd(4.4));
+            margin.set(3, btc(0.00001234));
+            borrowed.set(3, btc(0.00004623));
+            Object.assign(record, { size: -0.00004623, entry: 65200 });
         } else if (marginShow === "waiting") {
             // 0.05 BTC of the person's own is the collateral; the 2,500 USD of the order are a loan, taken when it was posted
             margin.set(3, btc(0.05));

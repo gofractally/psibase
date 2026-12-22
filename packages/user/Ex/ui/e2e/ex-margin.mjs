@@ -33,7 +33,8 @@
 //     loan under a margin order), with short and with long names, the table no wider than its pane;
 //   - "position": A POSITION'S ROW IS WHOLE WITHIN ITS PANE, with collateral of one token and of both, with short and
 //     with long names: no cell's figures run out of the cell, nothing reaches outside the row, a figure is on one
-//     line with its token, and a token is its coin and its short name;
+//     line with its token, and a token is its coin and its short name; an amount wider than its cell (the widest,
+//     in a window 1101 wide): its name gives way, cut with "…" and whole under the pointer, its figure never;
 //   - "cover": A FORCED COVER AMONG THE PAST TRADES is a row as the others, its figures on one line, with History's
 //     words for it on a line under them at the row's left, whole and in view when the row is scrolled to; its colour
 //     is its side's (a sale's);
@@ -485,9 +486,13 @@ for (const engine of ENGINES) {
         // nothing of the row reaches outside the row; a figure is on one line with its token; a token is its coin and
         // its short name (never its handle written out, and so never a pool's "ex.#n"), and a name that is short is
         // not cut. (The premise: the collateral is of as many tokens as the state says.) On a wide page also at 1101
-        // wide, the narrowest window of three columns, where the pane and so the cells are at their least.
+        // wide, the narrowest window of three columns, where the pane and so the cells are at their least: there the
+        // widest amount (`margin=wide`: a figure of eight places under a name longer than names are shown) is wider
+        // than its cell, AND THE NAME GIVES WAY, THE FIGURE NEVER.
+        // (What runs out of a cell is what is SEEN to: a name cut with "…" ends where it is cut.)
         if (part("position") && !keptOnly) {
-            for (const [state, query, tokens, long] of [["a long", "margin=long&atab=positions", 1, false], ["both tokens held", "margin=both&atab=positions", 2, false], ["both tokens held, long names", "margin=both&tokens=long&atab=positions", 2, true], ["a short", "margin=short&atab=positions", 1, false], ["a short, long names", "margin=short&tokens=long&atab=positions", 1, true], ["an order that waits", "margin=waiting&atab=positions", 1, false]]) {
+            const WIDEST = "a short of dust, both tokens held, the widest amounts under long names";
+            for (const [state, query, tokens, long] of [["a long", "margin=long&atab=positions", 1, false], ["both tokens held", "margin=both&atab=positions", 2, false], ["both tokens held, long names", "margin=both&tokens=long&atab=positions", 2, true], ["a short", "margin=short&atab=positions", 1, false], ["a short, long names", "margin=short&tokens=long&atab=positions", 1, true], ["an order that waits", "margin=waiting&atab=positions", 1, false], [WIDEST, "margin=wide&atab=positions", 2, true]]) {
                 const page = await fresh(query, { tab: "account" });
                 await page.waitForSelector("#positions .pos [data-coll]");
                 await page.evaluate(() => document.fonts.ready.then(() => true));
@@ -499,7 +504,29 @@ for (const engine of ENGINES) {
                         const left = box.left + parseFloat(pad.paddingLeft), right = box.right - parseFloat(pad.paddingRight);
                         const boxes = (node) => { const r = document.createRange(); r.selectNodeContents(node); return [...r.getClientRects()].filter((b) => b.width > 0); }; // prettier-ignore
                         const mid = (b) => (b.top + b.bottom) / 2, says = (e) => (e.textContent ?? "").trim().slice(0, 40);
-                        const split = [], outside = [], over = [], bare = [], cut = [];
+                        /** A box as it is SEEN: cut to every box around it, from `from` up to `within`, that cuts what runs out of it. */
+                        const cutTo = (b, from, within) => {
+                            let left = b.left, right = b.right; // prettier-ignore
+                            for (let e = from; e && e !== within; e = e.parentElement) {
+                                if (getComputedStyle(e).overflowX === "visible") continue;
+                                const c = e.getBoundingClientRect();
+                                left = Math.max(left, c.left);
+                                right = Math.min(right, c.right);
+                            }
+                            return { left, right };
+                        };
+                        /** Everything drawn under a node, text and boxes, each as it is seen. */
+                        const shown = (within) => {
+                            const all = [], walker = document.createTreeWalker(within, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT); // prettier-ignore
+                            for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                                for (const b of node.nodeType === 3 ? boxes(node) : [node.getBoundingClientRect()]) {
+                                    const s = cutTo(b, node.parentElement, within);
+                                    if (b.width > 0 && s.right > s.left) all.push(s);
+                                }
+                            }
+                            return all;
+                        };
+                        const split = [], outside = [], over = [], bare = [], cut = [], names = [];
                         let amounts = 0;
                         for (const tok of row.querySelectorAll(".tok")) {
                             const t = tok.getBoundingClientRect(), name = tok.querySelector(":scope > .nm");
@@ -512,6 +539,15 @@ for (const engine of ENGINES) {
                             amounts++;
                             const f = boxes(before);
                             if (f.length !== 1 || Math.abs(mid(f[0]) - mid(t)) > 6 || f[0].right > t.left + 1) split.push(before.textContent + " " + tok.textContent);
+                            // (an amount of a cell: how wide it is with its name as long as names are shown, and how its name and its figure stand)
+                            const cell = tok.closest(".pgrid .stat");
+                            if (!cell || f.length !== 1 || !name) continue;
+                            const c = cell.getBoundingClientRect(), n = name.getBoundingClientRect(), limit = parseFloat(getComputedStyle(name).maxWidth), most = Math.min(Number.isFinite(limit) ? limit : Infinity, name.scrollWidth), seen = cutTo(f[0], before.parentElement, cell); // prettier-ignore
+                            names.push({
+                                says: `${before.textContent.trim()} ${name.textContent}`, room: +c.width.toFixed(1), needs: +(t.right - f[0].left - n.width + most).toFixed(1), name: +n.width.toFixed(1), most: +most.toFixed(1),
+                                within: n.right <= c.right + 0.5, dots: name.scrollWidth > name.clientWidth && getComputedStyle(name).textOverflow === "ellipsis", title: (tok.getAttribute("title") ?? "").includes(name.textContent),
+                                figure: seen.left <= f[0].left + 0.5 && seen.right >= f[0].right - 0.5 && f[0].left >= c.left - 0.5 && f[0].right <= c.right + 0.5,
+                            });
                         }
                         for (const e of row.querySelectorAll("*")) {
                             const b = e.getBoundingClientRect();
@@ -519,13 +555,20 @@ for (const engine of ENGINES) {
                         }
                         for (const cell of row.querySelectorAll(".pgrid .stat")) {
                             const c = cell.getBoundingClientRect();
-                            if (boxes(cell).some((b) => b.right > c.right + 0.5 || b.left < c.left - 0.5)) over.push(says(cell));
+                            if (shown(cell).some((b) => b.right > c.right + 0.5 || b.left < c.left - 0.5)) over.push(says(cell));
                         }
                         const held = [...row.querySelectorAll("[data-coll] .of")];
-                        return { split, outside, over, bare, cut, amounts, held: held.length, heldTokens: held.filter((of) => of.querySelector(".tok > .coin") && of.querySelector(".tok > .nm")).length, text: row.textContent.includes("ex.#"), scrolls: pane.scrollWidth - pane.clientWidth, cells: row.querySelectorAll(".pgrid .stat").length };
+                        return { split, outside, over, bare, cut, names, amounts, held: held.length, heldTokens: held.filter((of) => of.querySelector(".tok > .coin") && of.querySelector(".tok > .nm")).length, text: row.textContent.includes("ex.#"), scrolls: pane.scrollWidth - pane.clientWidth, cells: row.querySelectorAll(".pgrid .stat").length };
                     });
                     ok(read.cells > 2 && read.held === tokens && read.heldTokens === tokens, `the position's row, ${at}: the walk's premise, collateral of ${tokens} token(s), each with its coin and its name`, read);
                     ok(read.over.length === 0, `the position's row, ${at}: a cell's figures run out of the cell`, read.over);
+                    // AN AMOUNT WIDER THAN ITS CELL: THE NAME GIVES WAY, THE FIGURE NEVER. The name is cut with "…" to what room
+                    // there is and ends within the cell, its token says it whole under the pointer (its title), and the
+                    // figure is whole. An amount that fits its cell has its name as long as names are shown anywhere.
+                    const tight = read.names.filter((n) => n.needs > n.room + 1), roomy = read.names.filter((n) => n.needs <= n.room - 1); // prettier-ignore
+                    if (state === WIDEST) ok(tight.length > 0 === (across === 1101) && roomy.length > 0, `the position's row, ${at}: the walk's premise, an amount that is wider than its cell with its name as long as names are shown (in a window 1101 wide, and in no other walked)`, read.names);
+                    ok(tight.every((n) => n.within && n.dots && n.title && n.figure) && read.names.every((n) => n.figure), `the position's row, ${at}: an amount wider than its cell: its name does not give way (it is not cut with "…" within the cell, or its token does not say it whole under the pointer), or a figure is cut`, read.names.filter((n) => !n.figure || (n.needs > n.room + 1 && !(n.within && n.dots && n.title))));
+                    ok(roomy.every((n) => n.name >= n.most - 1), `the position's row, ${at}: an amount that fits its cell has its name cut shorter than names are shown`, roomy.filter((n) => n.name < n.most - 1));
                     ok(read.outside.length === 0 && read.scrolls <= 0, `the position's row, ${at}: something reaches outside the row, or the pane scrolls sideways`, { outside: read.outside.slice(0, 4), scrolls: read.scrolls });
                     ok(read.amounts > 2 && read.split.length === 0, `the position's row, ${at}: a figure and its token are not on one line`, read.split.slice(0, 4));
                     ok(read.bare.length === 0 && !read.text && (long || read.cut.length === 0), `the position's row, ${at}: a token is not its coin and its short name, or a short name is cut`, { bare: read.bare, cut: read.cut, handle: read.text });

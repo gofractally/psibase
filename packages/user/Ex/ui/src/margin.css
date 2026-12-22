@@ -158,6 +158,10 @@
 .pgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 12px}
 .pgrid .stat b{font-size:14px;overflow-wrap:anywhere}
 .pgrid .stat.wide{grid-column:span 2}
+/* AN AMOUNT WIDER THAN ITS CELL (a figure of eight places under a long name, in the narrowest window of three columns):
+   THE NAME GIVES WAY, cut with "…" (the whole of it under the pointer and at a press, as a token's is everywhere);
+   THE FIGURE NEVER. The amount is a row of its own of two pieces, of which the token is the one that may shrink. */
+.pgrid .stat .of,.pgrid .stat .loan [data-owed]{display:inline-flex;align-items:center;gap:.3em;min-width:0;max-width:100%;vertical-align:middle}
 .pgrid .loan .cost{font-size:11.5px}
 /* (in a cell the loan starts at the cell's left edge, as every figure of the row does) */
 .stat .loan.stack{justify-content:flex-start;text-align:left;line-height:1.2}

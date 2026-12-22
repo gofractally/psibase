@@ -163,6 +163,17 @@ describe("the mock-up's margin account", () => {
         const into = (await now(d.margin_move(1, 2, 10n ** 15n, "MARGIN")))!;
         expect([into.refusal?.kind, into.refusal?.most, into.most]).toEqual(["INSUFFICIENT", into.most, readRows(await now(d.balances([2])))[0].spot]);
     });
+
+    it("`margin: \"wide\"` is a short of dust with every amount of its row at its widest: 0.00004623 BTC owed, 4.4 USD and 0.00001234 BTC held, both tokens by labels of the person's own, the base token's longer than names are shown", async () => {
+        const d = dummy({ margin: "wide" });
+        const [wide] = readRows(await now(d.positions(1)));
+        expect([wide.held.base, wide.held.quote, wide.owes?.token, wide.owes?.amount]).toEqual([1_234n, 44_000n, 3, 4_623n]);
+        const m = (await now(d.markets(100, null))).find((x) => x.id === 1)!;
+        expect([m.base.own_name, m.quote.own_name]).toEqual(["My bitcoin savings account", "My dollar savings"]);
+        // (the short it is beside owes a tenth of a coin, and its tokens go by no label of the person's)
+        const s = dummy({ margin: "short" }), [short] = readRows(await now(s.positions(1))), plain = (await now(s.markets(100, null))).find((x) => x.id === 1)!; // prettier-ignore
+        expect([short.held.base, short.held.quote, short.owes?.token, short.owes?.amount, plain.base.own_name, plain.quote.own_name]).toEqual([0n, 96_000_000n, 3, 10_000_000n, null, null]);
+    });
 });
 const spot = async (d: Dummy, token: number) => readRows(await now(d.balances([token])))[0] as Balance;
 const BTC = 3, USD = 2; // prettier-ignore
