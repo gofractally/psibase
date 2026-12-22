@@ -1358,15 +1358,18 @@ describe("Send", () => {
         expect([text(id("send-refused", sheet)), disabled(id("send-review", sheet))]).toEqual(["vault-locked: your vault is locked on this device: open it with your passkey", false]);
     });
 
-    // THE FAULT THIS CATCHES: a review of a coin the list does not have drawn with a name, or with places it was not said to have.
-    it("a review of a coin that is not on the list says the coin's address and the amount in its smallest part", async () => {
+    // THE FAULTS THIS CATCHES: a review of a coin the list does not have drawn with a name, or with places it was not
+    // said to have; the box drawn from the fields, where the plugin's answer is what the review is of.
+    it("a review of a coin that is not on the list says the coin's address and the amount in its smallest part; the address is the one the plugin read", async () => {
         const sheet = await opened();
         await type(id("send-to", sheet), TO);
         await type(id("send-amount", sheet), "1");
         await press(id("send-review", sheet));
-        await act(async () => plugin.answer("wallet_quote", { ...QUOTE, coin: "ab".repeat(20) }));
+        // (The plugin's answer is the review: here it names another address than the field holds, and the box says the plugin's.)
+        await act(async () => plugin.answer("wallet_quote", { ...QUOTE, coin: "ab".repeat(20), to: "22d491bde2303f2f43325b2108d26f1eaba1e32b" }));
         await settle();
         expect(text(id("send-what", sheet))).toBe(`40000000 of the smallest part of the coin at ${addressText("ab".repeat(20))}`);
+        expect(text(id("send-whom", sheet))).toBe(TO_2);
     });
 
     it("says a refusal in the plugin's words and keeps what was typed; what is not a number of this coin is not sent on at all", async () => {
