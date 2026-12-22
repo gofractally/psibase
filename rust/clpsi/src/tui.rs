@@ -235,6 +235,7 @@ impl App {
         // A terminal is open: a view can be brought to the front.
         driver.terminal(seat).can_present = true;
         driver.check_key();
+        driver.check_token();
         App {
             seat,
             headless: None,
@@ -613,7 +614,24 @@ impl App {
         {
             self.key_replaced_shown = true;
             self.notice = format!("{}'s key was replaced: sign in again", driver.user);
-            let signin = self.sign_in_screen(driver, driver.accounts(), "").again();
+            let signin = self
+                .sign_in_screen(driver, driver.accounts(), "")
+                .again(crate::signin::Again::KeyReplaced);
+            self.signin = Some(signin);
+        }
+        // The network no longer takes the sign-in, and the home has no
+        // other: said on the frame, and the client's sign-in screen comes
+        // up for signing in again. Where that screen is up already (its
+        // person asked for it), when they leave it.
+        if self.signin.is_none() && std::mem::take(&mut driver.terminal(self.seat).not_taken) {
+            self.notice = format!(
+                "{}: {}; sign in again",
+                driver.user,
+                crate::driver::NOT_TAKEN
+            );
+            let signin = self
+                .sign_in_screen(driver, driver.accounts(), "")
+                .again(crate::signin::Again::NotTaken);
             self.signin = Some(signin);
         }
         // A module changed on the network. Its plugin was started again by
@@ -1864,6 +1882,174 @@ mod tests {
         app.open(&mut m.driver, "shop").unwrap();
         let screen = app.grid(&m.driver).to_text();
         assert!(screen.contains("● live"), "{screen}");
+    }
+
+    /// A SIGN-IN THE NETWORK NO LONGER TAKES IS SAID WHERE A REPLACED KEY
+    /// IS: on the frame, "<user>: the network no longer takes this sign-in;
+    /// sign in again", and clpsi's sign-in screen comes up for signing in
+    /// again, as the same account (its name is typed already), in words of
+    /// its own. Once: after its person left the screen, another refusal
+    /// brings up nothing. A terminal that comes later is told too. Where
+    /// the sign-in screen is up already (its person asked for it), it
+    /// stays as it is, and they are told when they leave it.
+    ///
+    /// FAULTS CAUGHT: nothing said; the replaced key's words; the screen
+    /// put over one that is up, or the word lost with it; the account not
+    /// typed; said again at each refusal; a later terminal not told.
+    #[tokio::test]
+    async fn a_sign_in_the_network_no_longer_takes_is_said_on_the_frame_and_the_sign_in_screen_comes_up(
+    ) {
+        use crate::driver::tests::{a_node_saying, Live, MARKET, SIGN_IN_REQUIRED};
+        const NOTICE: &str = "alice: the network no longer takes this sign-in; sign in again";
+        const SCREEN: &str = "The network no longer takes alice's sign-in.";
+        let (node, _, _) = a_node_saying("401 Unauthorized", SIGN_IN_REQUIRED).await;
+        let mut m = Live::made("tui-not-taken");
+        m.signed_in_at(node);
+        let mut app = App::new(
+            &mut m.driver,
+            1,
+            false,
+            Vec::new(),
+            "psibase.test",
+            (120, 30),
+        );
+        app.open.push(MARKET.to_string());
+        app.open(&mut m.driver, MARKET).unwrap();
+        app.show_sign_in(&m.driver);
+        let read = m.reads("query");
+        m.until_answered(read).await;
+        app.settle(&mut m.driver);
+        let screen = app.grid(&m.driver).to_text();
+        assert!(
+            screen.contains("alice is signed in at this terminal"),
+            "{screen}"
+        );
+        press(&mut app, &mut m.driver, &["Esc"]);
+        app.settle(&mut m.driver);
+        let screen = app.grid(&m.driver).to_text();
+        assert!(screen.contains(NOTICE), "{screen}");
+        assert!(screen.contains(SCREEN), "{screen}");
+        // "Sign in with your browser": which account is typed already.
+        press(&mut app, &mut m.driver, &["Enter"]);
+        let screen = app.grid(&m.driver).to_text();
+        assert!(screen.contains("Account  alice"), "{screen}");
+        // They leave the screen; the node refuses another read.
+        press(&mut app, &mut m.driver, &["Esc", "Esc"]);
+        let read = m.reads("query");
+        m.until_answered(read).await;
+        app.settle(&mut m.driver);
+        let screen = app.grid(&m.driver).to_text();
+        assert!(!screen.contains(SCREEN), "{screen}");
+        // Another terminal attaches.
+        m.driver
+            .attach(2, None, None, crate::keep::Kept::Nothing, 0);
+        let mut second = App::new(
+            &mut m.driver,
+            2,
+            false,
+            Vec::new(),
+            "psibase.test",
+            (120, 30),
+        );
+        second.settle(&mut m.driver);
+        let screen = second.grid(&m.driver).to_text();
+        assert!(screen.contains(NOTICE), "{screen}");
+    }
+
+    /// ... AND WHERE THE HOME'S SESSION FILE, READ AGAIN, SAYS ANOTHER
+    /// SIGN-IN (alice signed in again in another terminal, and this one had
+    /// no reason to look yet), that is the session changed in another
+    /// terminal, said as it always is: on the whole screen, and the person
+    /// says when to go on, with the home's sign-in. No sign-in screen
+    /// comes up for it. The refused token goes to the node with no request
+    /// again, here too.
+    ///
+    /// FAULTS CAUGHT: the file not read again; the sign-in screen brought
+    /// up all the same; the refused token kept until the person goes on.
+    #[tokio::test]
+    async fn a_refused_sign_in_with_another_in_the_homes_session_is_the_session_changed_in_another_terminal(
+    ) {
+        use crate::driver::tests::{a_node_saying, Live, MARKET, SIGN_IN_REQUIRED};
+        let (node, _, whole) = a_node_saying("401 Unauthorized", SIGN_IN_REQUIRED).await;
+        let mut m = Live::made("tui-another-sign-in");
+        m.signed_in_at(node);
+        let mut app = App::new(
+            &mut m.driver,
+            1,
+            false,
+            Vec::new(),
+            "psibase.test",
+            (120, 30),
+        );
+        app.open.push(MARKET.to_string());
+        app.open(&mut m.driver, MARKET).unwrap();
+        m.signed_in_again_elsewhere();
+        let read = m.reads("query");
+        m.until_answered(read).await;
+        app.settle(&mut m.driver);
+        app.step(&mut m.driver, Duration::from_millis(10)).await;
+        let screen = app.grid(&m.driver).to_text();
+        assert!(
+            screen.contains("clpsi: alice signed in again on this home (in another terminal)."),
+            "{screen}"
+        );
+        assert!(app.signin.is_none());
+        let again = m.reads("read");
+        m.until_answered(again).await;
+        let asked = whole.lock().unwrap();
+        let last = String::from_utf8_lossy(asked.last().unwrap()).to_lowercase();
+        // (A check of the stage: the last is the second read, after the
+        // opening's question and the first.)
+        assert_eq!(asked.len(), 3);
+        assert!(!last.contains("the-token-of-alice"), "{last}");
+        drop(asked);
+        // (Nor does the sign-in screen come up on a terminal that comes.)
+        m.driver
+            .attach(2, None, None, crate::keep::Kept::Nothing, 0);
+        let mut second = App::new(
+            &mut m.driver,
+            2,
+            false,
+            Vec::new(),
+            "psibase.test",
+            (120, 30),
+        );
+        second.settle(&mut m.driver);
+        assert!(second.signin.is_none());
+    }
+
+    /// A TERMINAL ASKS AT ITS OPENING WHOSE THE KEPT TOKEN IS, beside the
+    /// key's trial: where the node takes it for nobody's, the terminal says
+    /// at once that the network no longer takes the sign-in, and does not
+    /// wait for a plugin's first read to be refused.
+    ///
+    /// FAULT CAUGHT: nothing asked at the opening.
+    #[tokio::test]
+    async fn a_terminal_asks_at_its_opening_whose_the_kept_token_is() {
+        use crate::driver::tests::{a_node_saying, Live};
+        let (node, _, _) = a_node_saying("200 OK", r#"{"account":null}"#).await;
+        let mut m = Live::made("tui-opening");
+        m.signed_in_at(node);
+        let mut app = App::new(
+            &mut m.driver,
+            1,
+            false,
+            Vec::new(),
+            "psibase.test",
+            (120, 30),
+        );
+        for _ in 0..150 {
+            app.settle(&mut m.driver);
+            if app.signin.is_some() {
+                break;
+            }
+            m.driver.step(Duration::from_millis(20)).await;
+        }
+        let screen = app.grid(&m.driver).to_text();
+        assert!(
+            screen.contains("alice: the network no longer takes this sign-in; sign in again"),
+            "{screen}"
+        );
     }
 
     /// What clpsi tells of a transaction an app sent in the background is

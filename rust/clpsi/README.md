@@ -382,6 +382,19 @@ protects the key at rest, not a session that is open.
   key it had unlocked until it ends (`clpsi vault stop`, or idle), as it did before this.
   Switching to ANOTHER account of the vault (`u`) removes nothing: the account left is still
   in the vault, and what is kept for its key is what opens it when the user switches back.
+- Signing out HANDS THE SESSION'S TOKEN BACK TO THE NODE (`POST /logout`, with it as the
+  bearer): `o`, `clpsi logout` and `clpsi logout --network` alike. The home forgets the
+  session first and asks the node after, so a person who signs out is signed out here
+  whatever the node does. Where the token could not be retired (no node at the address, no
+  answer in five seconds, a refusal), it stays good at the node for the rest of its thirty
+  days, and the file `$CLPSI_LOG` names gets one line that says so.
+- A token that a NEW SIGN-IN REPLACES is handed back the same way: `clpsi login` over a
+  session (the home's own, or with `--network` the one beside it) and a switch to another
+  account (`u`). The new sign-in stands first; the old token then goes to the node of the
+  session it was, which may be another network's than the new one. Where the node gave
+  the token it gave before, nothing is retired. (A session beside the home's own that
+  clpsi signs in again by itself, for a transfer to that network, still drops its old
+  token.)
 - SIGNING OUT OF THIS TERMINAL DOES NOT RETIRE THE KEY ON CHAIN (unchanged: `clpsi logout`
   never sent a transaction, and does not now). The key that came from the browser is the
   account's active (signing) key itself, handed over by the sign-in page: the browser still

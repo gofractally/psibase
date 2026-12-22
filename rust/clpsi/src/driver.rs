@@ -215,6 +215,11 @@ pub enum Msg {
     /// A subscription whose answer was of too early a block
     /// (`--at-least-block`) is asked for again now.
     Subscribe(events::Command),
+    /// A plugin's read that the node refused somebody signed in
+    /// ([`read_done`]): the plugin's call `id`.
+    NotTaken {
+        id: u64,
+    },
     /// A plugin's call that waited to learn how its service takes a
     /// query ([`crate::pql`]): that is known now, AND THE ANSWER COMES
     /// WITH THE CALL.
@@ -236,6 +241,9 @@ pub enum Msg {
     /// Whether the node still takes this client's key for the signed-in
     /// account (asked once, when a session with an unlocked key starts).
     KeyChecked(bool),
+    /// The node was asked whose the kept token is
+    /// ([`Driver::check_token`]), and it is not the signed-in account's.
+    TokenNotTaken,
     /// The verify services an app's plugin may name in evidence, as the
     /// chain says (or why that could not be read).
     Verifiers {
@@ -945,6 +953,46 @@ const SHORT_ROW: u32 = 8;
 /// word for word.
 const HELD_REASON: &str = "updates are on hold until your next action here";
 
+/// What a plugin is told when the node refuses somebody signed in a read:
+/// the browser host's words (Supervisor, host/deps.ts), under its kind,
+/// `not-signed-in`.
+pub const NOT_TAKEN: &str = "the network no longer takes this sign-in";
+
+/// THE TOKEN OF A TRIAL SIGN-IN IS RETIRED AT ONCE. A trial asks the node
+/// for a sign-in only to learn whether the key is the account's, and keeps
+/// nothing of it ([`Driver::try_sign_in`], [`Driver::check_key`]): the
+/// token it was given would stay good for its thirty days with nobody
+/// holding it. A retiring that fails changes nothing for the trial: what
+/// is returned then is the line for the developer's log (`$CLPSI_LOG`).
+async fn retire_trial(node: &Node, attempt: &Result<String>) -> Option<String> {
+    let token = attempt.as_ref().ok()?;
+    let error = node.retire(token).await.err()?;
+    Some(format!(
+        "a trial sign-in's token could not be retired: {error:#}"
+    ))
+}
+
+/// A PLUGIN'S READ IS OVER: its answer, or why there is none, goes to the
+/// driver for the plugin's call `id`. A NODE THAT REFUSED SOMEBODY SIGNED
+/// IN THE READ (401, 403) NO LONGER TAKES THEIR SIGN-IN, and the driver is
+/// told that instead ([`Msg::NotTaken`]): one rule with the browser's
+/// host. A guest's read that is refused is failed in the node's words, as
+/// every other failure of a read is: nobody signed in.
+fn read_done(
+    tx: &mpsc::UnboundedSender<Msg>,
+    id: u64,
+    service: &str,
+    signed_in: bool,
+    result: Result<Vec<u8>>,
+) {
+    let _ = match result {
+        Err(error) if signed_in && crate::node::refused_the_caller(service, &error) => {
+            tx.send(Msg::NotTaken { id })
+        }
+        result => tx.send(Msg::Done { id, result }),
+    };
+}
+
 /// What a plugin asked to subscribe to, AS THE PLUGIN MADE THE REQUEST: its
 /// content type and its body, compared exactly (the browser host's
 /// `sameAs`). How the same query asked again is known.
@@ -1294,6 +1342,9 @@ pub struct Terminal {
     /// The network no longer takes this client's key for the signed-in
     /// account (it was replaced): until the terminal acts on it.
     pub key_replaced: bool,
+    /// The network no longer takes this session's sign-in, and the home
+    /// has no other ([`Driver::in_doubt`]): until the terminal acts on it.
+    pub not_taken: bool,
     /// The plugins' events since this terminal last asked: for its notice.
     heard: Vec<psibase_broker::Outside>,
     /// WHAT THIS TERMINAL'S PERSON IS TOLD OF TRANSACTIONS SENT IN THE
@@ -1403,6 +1454,9 @@ pub struct Driver {
     /// account (it was replaced): every terminal there is was told
     /// (`Terminal::key_replaced`), and one that comes later is.
     key_was_replaced: bool,
+    /// THE NODE REFUSED THIS SESSION'S TOKEN, which is not used again
+    /// ([`Driver::in_doubt`]).
+    not_taken: bool,
     /// Another interactive clpsi of this user on this home has the
     /// user's lock: this one is a second, separate view (a broker and
     /// plugin instances of its own), and its title bar says so.
@@ -1610,6 +1664,7 @@ impl Driver {
             kept,
             at_least,
             key_replaced: self.key_was_replaced,
+            not_taken: self.not_taken && self.session_over.is_none(),
             ..Terminal::default()
         };
         self.terminals.insert(seat, terminal);
@@ -2070,6 +2125,57 @@ impl Driver {
         }
     }
 
+    /// THE SIGN-IN IS IN DOUBT: the node refused somebody's token (a
+    /// plugin's read was answered 401 or 403; asked at a terminal's opening
+    /// or when it closed the event socket, the node did not take the token
+    /// for the account's). The rule is the browser
+    /// host's (Supervisor, host/remote.ts), in a terminal's terms.
+    ///
+    /// THE REFUSED TOKEN IS NOT USED AGAIN, by anything. The node copy
+    /// loses it: what is asked from here on is nobody's. The event socket
+    /// is let go of, so its task ends and does not knock again with that
+    /// token; what stands in its place takes nothing, and none is made
+    /// until somebody signs in. Every subscription that was open on it
+    /// fails as not signed in, and one asked for later does at once (the
+    /// `subscribe` arm). The bar says "not live" and why.
+    ///
+    /// THEN THE HOME'S SESSION FILE IS READ AGAIN, as the browser's host
+    /// asks its pages for the stored token again.
+    /// - It says something else than this session began with (another
+    ///   process signed in again, or out): that is the session changed in
+    ///   another terminal, found as at any other look
+    ///   ([`Driver::look_at_session`]) and said as it always is; a
+    ///   terminal goes on with what the home says when its person says so.
+    ///   (A token is not changed inside a session: a broker process is one
+    ///   sign-in's, by the settings it was started with.)
+    /// - It says the same: THE SESSION IS OVER HERE. Every terminal, and
+    ///   one that comes, says so and brings up the sign-in screen
+    ///   (`Terminal::not_taken`).
+    ///
+    /// Once: a second refusal finds nothing left to do.
+    fn in_doubt(&mut self) {
+        if self.not_taken {
+            return;
+        }
+        self.not_taken = true;
+        self.node.token = None;
+        self.socket = Some(mpsc::unbounded_channel().0);
+        self.socket_event(events::Event::State(Connection::NotLive(
+            NOT_TAKEN.to_string(),
+        )));
+        let mut open: Vec<_> = std::mem::take(&mut self.subs).into_iter().collect();
+        open.sort_by_key(|(sub, _)| *sub);
+        for (_, entry) in open {
+            self.broker
+                .host_fail(entry.call, &failure(kind::NOT_SIGNED_IN, NOT_TAKEN));
+        }
+        if !self.look_at_session() {
+            for terminal in self.terminals.values_mut() {
+                terminal.not_taken = true;
+            }
+        }
+    }
+
     /// The terminal `seat` has gone (the broker process goes on without
     /// it): what was the terminal's is over. Its open questions are
     /// refused as the host's own (nobody answered them: [`no_terminal`]),
@@ -2215,6 +2321,7 @@ impl Driver {
             last_module_check: Instant::now(),
             checking_modules: false,
             key_was_replaced: false,
+            not_taken: false,
             second_view: false,
             broker_lock: None,
             session_seen: None,
@@ -2484,7 +2591,8 @@ impl Driver {
 
     /// Whether `account` can sign in with the key `key` of the vault: the
     /// node is asked for a token for a sign-in that key signs, as
-    /// `clpsi login` does, and the token is thrown away. The key must be
+    /// `clpsi login` does, and the token is handed back to the node at
+    /// once ([`retire_trial`]). The key must be
     /// unlocked. The failure is the node's word, put plainly: there is no
     /// such account, or the key is not that account's.
     pub async fn try_sign_in(&mut self, account: &str, key: &str) -> Result<()> {
@@ -2510,6 +2618,9 @@ impl Driver {
                 ))
             })
             .await;
+        if let Some(line) = retire_trial(&node, &attempt).await {
+            crate::dev_log(&line);
+        }
         attempt
             .map(|_| ())
             .map_err(|error| crate::signin::plainly(account, &format!("{error:#}")))
@@ -2558,12 +2669,34 @@ impl Driver {
                     vault.sign_digest(&key, &call.digest)?,
                 ))
             }));
+            if let Some(line) = runtime.block_on(retire_trial(&node, &attempt)) {
+                crate::dev_log(&line);
+            }
             // Only a refusal of the sign-in itself says the key is not the
             // account's; a node that cannot be reached says nothing.
             let refused = attempt.as_ref().err().map_or(false, |error| {
                 format!("{error:#}").contains(crate::node::KEY_REFUSED)
             });
             let _ = tx.send(Msg::KeyChecked(!refused));
+        });
+    }
+
+    /// Asks the node, at a terminal's opening, WHOSE THE KEPT TOKEN IS
+    /// ([`crate::node::Node::takes_token_for`]: the browser host's one
+    /// small request), beside the key's trial ([`Driver::check_key`]),
+    /// where somebody is signed in with a token. Not theirs: the sign-in
+    /// is in doubt ([`Driver::in_doubt`]), when the session OPENS and not
+    /// at a plugin's first read. Theirs, or not known: nothing follows.
+    /// The answer comes as a message.
+    pub fn check_token(&mut self) {
+        if self.user.is_empty() || self.node.token.is_none() {
+            return;
+        }
+        let (node, tx, user) = (self.node.clone(), self.tx.clone(), self.user.clone());
+        tokio::spawn(async move {
+            if node.takes_token_for(&user).await == Some(false) {
+                let _ = tx.send(Msg::TokenNotTaken);
+            }
         });
     }
 
@@ -2743,6 +2876,7 @@ impl Driver {
                     self.key_replaced();
                 }
             }
+            Msg::TokenNotTaken => self.in_doubt(),
             Msg::Verifiers { app, list } => match list {
                 Ok(list) => {
                     crate::dev_log(&format!(
@@ -2795,6 +2929,10 @@ impl Driver {
                     );
                 }
             }
+            // (A word of the socket that was let go of when the node
+            // refused the session's token, on its way meanwhile, is not
+            // the connection's any more: [`Driver::in_doubt`].)
+            Msg::Socket(_) if self.not_taken => {}
             Msg::Socket(event) => self.socket_event(event),
             Msg::Modules(changed) => {
                 self.checking_modules = false;
@@ -2813,6 +2951,13 @@ impl Driver {
             Msg::NotReady { call, error } => {
                 self.sub_failed(&call.app);
                 self.done(call.id, Err(error));
+            }
+            Msg::NotTaken { id } => {
+                self.done(
+                    id,
+                    Err(anyhow!("{}", failure(kind::NOT_SIGNED_IN, NOT_TAKEN))),
+                );
+                self.in_doubt();
             }
             Msg::Subscribe(command) => {
                 // Still wanted (its asker may have ended meanwhile)?
@@ -3005,6 +3150,10 @@ impl Driver {
                     self.broker.host_fail(entry.call, &reason);
                 }
             }
+            // The node closed the socket and does not take the token for
+            // the account's: the sign-in is in doubt, as after a read the
+            // node refused.
+            events::Event::NotTaken => self.in_doubt(),
         }
     }
 
@@ -3158,6 +3307,7 @@ impl Driver {
         match call.method.as_str() {
             "query" => {
                 let a: args::query = psio::from_pssz(&call.body).map_err(bad)?;
+                let signed_in = !self.user.is_empty();
                 let (node, tx, service, at_least) = (
                     self.node.clone(),
                     self.tx.clone(),
@@ -3174,12 +3324,13 @@ impl Driver {
                     )
                     .await
                     .map(|answer| psio::to_pssz(&answer.body));
-                    let _ = tx.send(Msg::Done { id, result });
+                    read_done(&tx, id, &service, signed_in, result);
                 });
             }
             // The same with the block the answer was read at.
             "read" => {
                 let a: args::read = psio::from_pssz(&call.body).map_err(bad)?;
+                let signed_in = !self.user.is_empty();
                 let (node, tx, service, at_least) = (
                     self.node.clone(),
                     self.tx.clone(),
@@ -3196,13 +3347,14 @@ impl Driver {
                     )
                     .await
                     .map(|answer| psio::to_pssz(&answer));
-                    let _ = tx.send(Msg::Done { id, result });
+                    read_done(&tx, id, &service, signed_in, result);
                 });
             }
             // A read of a block or later: asked again while the node's
             // answer is of an earlier one.
             "read_at" => {
                 let a: args::read_at = psio::from_pssz(&call.body).map_err(bad)?;
+                let signed_in = !self.user.is_empty();
                 let floor = self.floor(self.whose(call.root));
                 let (node, tx, service, at_least) = (
                     self.node.clone(),
@@ -3221,7 +3373,7 @@ impl Driver {
                     let result = read_at_least(&node, &service, &a.request, at_least, why)
                         .await
                         .map(|answer| psio::to_pssz(&answer));
-                    let _ = tx.send(Msg::Done { id, result });
+                    read_done(&tx, id, &service, signed_in, result);
                 });
             }
             "subscribe" => {
@@ -3269,6 +3421,15 @@ impl Driver {
                     ));
                     self.held.insert(id, call.clone());
                     return Ok(());
+                }
+                if self.not_taken {
+                    // The node refused this session's token
+                    // ([`Driver::in_doubt`]): there is no socket to ask on
+                    // until somebody signs in. Failed at once, as not
+                    // signed in, and counted like the guest's below: the
+                    // next one of a plugin that asks again at once is held.
+                    self.sub_failed(&call.app);
+                    return Err(anyhow!("{}", failure(kind::NOT_SIGNED_IN, NOT_TAKEN)));
                 }
                 if self.user.is_empty() && self.node.token.is_some() {
                     // Nobody is signed in and the node knows this client as
@@ -4398,7 +4559,13 @@ impl Driver {
         if self.socket.is_none() {
             let (commands, receiver) = mpsc::unbounded_channel();
             let (events_tx, mut events_rx) = mpsc::unbounded_channel();
-            tokio::spawn(events::run(self.node.clone(), receiver, events_tx));
+            tokio::spawn(events::run(
+                self.node.clone(),
+                self.user.clone(),
+                events::WHOSE_WAIT,
+                receiver,
+                events_tx,
+            ));
             let tx = self.tx.clone();
             tokio::spawn(async move {
                 while let Some(event) = events_rx.recv().await {
@@ -11696,6 +11863,556 @@ pub(crate) mod tests {
         m.driver.node.doors.set(MARKET, crate::pql::Door::Text);
         m.subscribes_to(host::Query::graphql(LIST));
         assert_eq!(m.sent(), ["ask 1 { markets }"]);
+    }
+
+    const NOT_TAKEN_WORDS: &str = "not-signed-in: the network no longer takes this sign-in";
+
+    pub(crate) type Asked = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+    pub(crate) type Whole = std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>;
+
+    /// The node, played: it answers whatever it is asked with `status` and `body`.
+    pub(crate) async fn a_node_saying(
+        status: &'static str,
+        body: &'static str,
+    ) -> (crate::node::Node, Asked, Whole) {
+        crate::node::tests::node_playing(move |_, _| {
+            (status, String::new(), body.as_bytes().to_vec())
+        })
+        .await
+    }
+
+    /// What a node that gates says to nobody, where a path wants somebody.
+    pub(crate) const SIGN_IN_REQUIRED: &str = r#"{"error":"sign-in required"}"#;
+
+    /// The token of alice's sign-in, as the home's session file has it
+    /// ([`the_session_is_written`]).
+    const ALICES_TOKEN: &str = "the-token-of-alice";
+
+    impl Live {
+        /// ALICE'S SIGN-IN AS THE HOME HAS IT: the session file, which this
+        /// session noted when it began, and the token in it is the one the
+        /// driver asks `node` with.
+        pub(crate) fn signed_in_at(&mut self, node: crate::node::Node) {
+            another_process_writes_the_session(&self._home, Some("alice"));
+            self.driver.note_session();
+            self.driver.node = node;
+            self.driver.node.token = Some(ALICES_TOKEN.to_string());
+        }
+
+        /// ANOTHER TERMINAL SIGNED ALICE IN AGAIN on this home: the session
+        /// file has another token, for the same account and key.
+        pub(crate) fn signed_in_again_elsewhere(&self) {
+            crate::config::Session {
+                api: Some("http://psibase.localhost:1/".to_string()),
+                chain: Some("c0ffee".to_string()),
+                user: Some("alice".to_string()),
+                token: Some("another-token-of-alice".to_string()),
+                key: Some("alice".to_string()),
+                ..Default::default()
+            }
+            .save(&Home(self._home.0.clone()))
+            .unwrap();
+        }
+
+        /// Whether the driver let go of the event socket: nothing can be
+        /// asked of it any more, and its task ends.
+        fn socket_is_closed(&mut self) -> bool {
+            loop {
+                match self.socket.try_recv() {
+                    Ok(_) => continue,
+                    Err(error) => return error == mpsc::error::TryRecvError::Disconnected,
+                }
+            }
+        }
+
+        /// The plugin reads, by the host's `method` ("query", "read",
+        /// "read_at"), OF ITS OWN ACCORD: the number of its request.
+        pub(crate) fn reads(&mut self, method: &str) -> u64 {
+            self.number += 1;
+            let query = host::Query::pql(b"what the market has".to_vec());
+            match method {
+                "read_at" => asks_host(
+                    &mut self.driver,
+                    &self.plugin,
+                    MARKET,
+                    None,
+                    self.number,
+                    method,
+                    &(query, 0u32),
+                ),
+                _ => asks_host(
+                    &mut self.driver,
+                    &self.plugin,
+                    MARKET,
+                    None,
+                    self.number,
+                    method,
+                    &(query,),
+                ),
+            }
+            self.number
+        }
+
+        /// The driver's steps until the plugin has an answer to its request
+        /// `number`: each step ends with what came to the driver.
+        pub(crate) async fn until_answered(&mut self, number: u64) {
+            for _ in 0..300 {
+                if !self.plugin.replies(number).is_empty() {
+                    break;
+                }
+                self.driver.step(Duration::from_millis(100)).await;
+            }
+            self.driver.settle();
+        }
+    }
+
+    /// SOMEBODY IS SIGNED IN AND THE NODE REFUSES THEM A READ (401, 403):
+    /// THE NETWORK NO LONGER TAKES THEIR SIGN-IN, and the plugin is told so
+    /// in the browser host's kind and words (Supervisor, host/deps.ts), by
+    /// each of the host's three reads. (It was told the node's words, with
+    /// no kind: "market: query refused (401 Unauthorized): ...".)
+    ///
+    /// FAULTS CAUGHT: the refusal handed on in the node's words, as it was,
+    /// by "query", by "read", by "read_at"; a 403 not taken for one.
+    #[tokio::test]
+    async fn a_read_the_node_refuses_somebody_signed_in_fails_as_a_sign_in_the_network_no_longer_takes(
+    ) {
+        for (status, method) in [
+            ("401 Unauthorized", "query"),
+            ("403 Forbidden", "read"),
+            ("401 Unauthorized", "read_at"),
+        ] {
+            let (node, _, _) = a_node_saying(status, SIGN_IN_REQUIRED).await;
+            let mut m = Live::made(&format!("refused-{method}"));
+            m.driver.node = node;
+            m.driver.node.token = Some("a token the node no longer takes".to_string());
+            let read = m.reads(method);
+            m.until_answered(read).await;
+            assert_eq!(
+                refusal(&m.plugin, read),
+                NOT_TAKEN_WORDS,
+                "{method}, {status}"
+            );
+        }
+    }
+
+    /// WHAT IS NO REFUSAL OF A SIGN-IN keeps the node's words: a guest's
+    /// read that a node which gates refuses (nobody signed in: there is no
+    /// sign-in to doubt), and a read of somebody signed in that fails in
+    /// any other way.
+    ///
+    /// FAULTS CAUGHT: a guest's refusal taken for one of a sign-in; every
+    /// refused read taken for one.
+    #[tokio::test]
+    async fn a_guests_refused_read_and_a_read_that_fails_otherwise_keep_the_nodes_words() {
+        let (node, _, _) = a_node_saying("401 Unauthorized", SIGN_IN_REQUIRED).await;
+        let mut m = Live::of("refused-guest", "", false);
+        m.driver.node = node;
+        m.driver.node.token = Some("a guest's token".to_string());
+        let read = m.reads("query");
+        m.until_answered(read).await;
+        assert_eq!(
+            refusal(&m.plugin, read),
+            format!("{MARKET}: query refused (401 Unauthorized): {SIGN_IN_REQUIRED}")
+        );
+
+        let (node, _, _) = a_node_saying("404 Not Found", "no such thing").await;
+        let mut m = Live::made("refused-otherwise");
+        m.driver.node = node;
+        m.driver.node.token = Some("alice's token".to_string());
+        let read = m.reads("query");
+        m.until_answered(read).await;
+        assert_eq!(
+            refusal(&m.plugin, read),
+            format!("{MARKET}: query refused (404 Not Found): no such thing")
+        );
+    }
+
+    /// THE SIGN-IN IS IN DOUBT AND THE HOME HAS NO OTHER: THE SESSION IS
+    /// OVER HERE. The node refused somebody a read, and the home's session
+    /// file, read again, says the sign-in this session began with. What
+    /// follows the refused token is over with it: the subscription that
+    /// was open fails in the same words, the bar says "not live" and why,
+    /// the event socket is let go of (a word of it that comes late changes
+    /// nothing), a subscription asked for afterwards fails at once in the
+    /// same words and counts as one that came to nothing (the next is
+    /// held, as after any), AND THE REFUSED TOKEN GOES TO THE NODE WITH NO
+    /// REQUEST AGAIN.
+    ///
+    /// FAULTS CAUGHT: nothing done about a refused read; the open
+    /// subscription left open; the bar left as it was; the socket kept; a
+    /// late word of the closed socket taken; a later subscription sent to
+    /// the socket; one that is failed but not counted; the token kept.
+    #[tokio::test]
+    async fn a_sign_in_the_network_no_longer_takes_is_over_here_and_its_token_is_not_used_again() {
+        let not_live = Connection::NotLive("the network no longer takes this sign-in".to_string());
+        let (node, _, whole) = a_node_saying("401 Unauthorized", SIGN_IN_REQUIRED).await;
+        let mut m = Live::made("doubt-over");
+        m.signed_in_at(node);
+        m.live();
+        let followed = m.subscribes(LIST);
+        // (A check of the stage: the subscription is on the socket.)
+        assert_eq!(m.sent(), ["ask 1 { markets }"]);
+        let read = m.reads("query");
+        m.until_answered(read).await;
+        assert_eq!(refusal(&m.plugin, followed), NOT_TAKEN_WORDS);
+        assert_eq!(m.said(), not_live);
+        assert!(m.socket_is_closed());
+        // (A word of the socket that was let go of, on its way meanwhile.)
+        let late = events::Event::State(Connection::Reconnecting("it dropped".to_string()));
+        m.driver.tx.send(Msg::Socket(late)).unwrap();
+        m.driver.step(Duration::from_millis(100)).await;
+        assert_eq!(m.said(), not_live);
+        // The plugin, which keeps its subscription up, asks again, twice.
+        let next = m.subscribes(LIST);
+        assert_eq!(refusal(&m.plugin, next), NOT_TAKEN_WORDS);
+        let held = m.subscribes(LIST);
+        assert_eq!(m.plugin.replies(held).len(), 0);
+        // And it reads again: the request is nobody's.
+        let again = m.reads("read");
+        m.until_answered(again).await;
+        let asked: Vec<String> = (whole.lock().unwrap().iter())
+            .map(|request| String::from_utf8_lossy(request).to_lowercase())
+            .collect();
+        // (A check of the stage: the read before did carry it.)
+        assert!(
+            asked[0].contains(&format!("bearer {ALICES_TOKEN}")),
+            "{}",
+            asked[0]
+        );
+        assert_eq!(asked.len(), 2);
+        assert!(!asked[1].contains(ALICES_TOKEN), "{}", asked[1]);
+    }
+
+    impl Live {
+        /// The driver's steps for as long as an answer of the played node
+        /// takes to be heard, and something that follows from it to be
+        /// done: until the node `asked` was asked (if it ever is), and
+        /// three tenths of a second more.
+        async fn hears(&mut self, asked: &Asked) {
+            for _ in 0..15 {
+                if !asked.lock().unwrap().is_empty() {
+                    break;
+                }
+                self.driver.step(Duration::from_millis(20)).await;
+            }
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_millis(300) {
+                self.driver.step(Duration::from_millis(50)).await;
+            }
+        }
+    }
+
+    /// WHERE SOMEBODY IS SIGNED IN, THE NODE IS ASKED WHOSE THE KEPT TOKEN
+    /// IS ([`Driver::check_token`], at a terminal's opening). Not theirs:
+    /// the sign-in is in doubt, as after a refused read. Theirs, or not
+    /// known: nothing follows. A guest's token, and a session that has no
+    /// token, are not asked about.
+    ///
+    /// FAULTS CAUGHT: nothing done where it is not theirs; a doubt where
+    /// it is theirs, and where it is not known; a guest's token asked
+    /// about; a question without a token.
+    #[tokio::test]
+    async fn a_kept_token_the_node_takes_for_nobodys_puts_the_sign_in_in_doubt() {
+        let not_live = Connection::NotLive("the network no longer takes this sign-in".to_string());
+        for (status, body, doubt) in [
+            ("200 OK", r#"{"account":null}"#, true),
+            ("200 OK", r#"{"account":"alice"}"#, false),
+            ("500 Internal Server Error", "", false),
+        ] {
+            let (node, asked, _) = a_node_saying(status, body).await;
+            let mut m = Live::made("opening-token");
+            m.signed_in_at(node);
+            m.live();
+            m.driver.check_token();
+            m.hears(&asked).await;
+            assert_eq!(m.said() == not_live, doubt, "{status} {body}");
+        }
+        let (node, asked, _) = a_node_saying("200 OK", r#"{"account":null}"#).await;
+        let mut m = Live::of("opening-guest", "", false);
+        m.driver.node = node;
+        m.driver.node.token = Some("a guest's token".to_string());
+        m.driver.check_token();
+        m.hears(&asked).await;
+        assert_eq!(asked.lock().unwrap().len(), 0, "a guest's token");
+
+        let (node, asked, _) = a_node_saying("200 OK", r#"{"account":null}"#).await;
+        let mut m = Live::made("opening-no-token");
+        m.driver.node = node;
+        m.driver.check_token();
+        m.hears(&asked).await;
+        assert_eq!(asked.lock().unwrap().len(), 0, "no token");
+    }
+
+    /// The node, played, for a trial sign-in: a sign-in is answered with
+    /// the token "the-trials-token", and a request to retire a token with
+    /// the status `logout`.
+    async fn a_node_signing_in(logout: &'static str) -> (crate::node::Node, Asked, Whole) {
+        crate::node::tests::node_playing(move |line, _| {
+            if line.starts_with("POST /login ") {
+                let token = br#"{"access_token":"the-trials-token"}"#.to_vec();
+                ("200 OK", String::new(), token)
+            } else if line.starts_with("POST /logout ") {
+                (logout, String::new(), b"{}".to_vec())
+            } else {
+                ("404 Not Found", String::new(), Vec::new())
+            }
+        })
+        .await
+    }
+
+    /// THE TOKEN OF A TRIAL SIGN-IN IS RETIRED AT ONCE: the trial of the
+    /// sign-in screen ([`Driver::try_sign_in`]) and the trial at a
+    /// terminal's opening ([`Driver::check_key`]) each ask the node for a
+    /// sign-in to learn whether the key is the account's, keep nothing of
+    /// it, and hand the token back (`POST /logout` at transact, with it as
+    /// the bearer). (It was dropped, and good for its thirty days.)
+    ///
+    /// FAULTS CAUGHT: the token of either trial dropped as it was; the
+    /// request made at another host, or without the trial's token.
+    #[tokio::test]
+    async fn the_token_of_a_trial_sign_in_is_retired_at_once() {
+        const BOTH: [&str; 2] = ["POST /login HTTP/1.1", "POST /logout HTTP/1.1"];
+        let (node, asked, whole) = a_node_signing_in("200 OK").await;
+        let (mut driver, _plugin, home) = a_driver("trial-retired", false);
+        alice_can_sign(&mut driver, &home);
+        driver.node = node;
+        driver.try_sign_in("alice", "alice").await.unwrap();
+        assert_eq!(asked.lock().unwrap().as_slice(), BOTH);
+        let logout = String::from_utf8_lossy(&whole.lock().unwrap()[1]).to_lowercase();
+        assert!(
+            logout.contains("host: transact.psibase.localhost"),
+            "{logout}"
+        );
+        assert!(
+            logout.contains("authorization: bearer the-trials-token"),
+            "{logout}"
+        );
+
+        let (node, asked, _) = a_node_signing_in("200 OK").await;
+        let (mut driver, _plugin, home) = a_driver("opening-trial-retired", false);
+        alice_can_sign(&mut driver, &home);
+        driver.node = node;
+        driver.check_key();
+        for _ in 0..150 {
+            if asked.lock().unwrap().len() > 1 {
+                break;
+            }
+            driver.step(Duration::from_millis(20)).await;
+        }
+        assert_eq!(asked.lock().unwrap().as_slice(), BOTH);
+    }
+
+    /// A TRIAL WHOSE TOKEN COULD NOT BE RETIRED GOES ON AS IT WOULD HAVE:
+    /// the node took the key, and that is the trial's answer. What is
+    /// logged for the developer says that the token stayed.
+    ///
+    /// FAULTS CAUGHT: the trial failed with the retiring; nothing logged.
+    #[tokio::test]
+    async fn a_trial_whose_token_could_not_be_retired_goes_on_and_the_log_says_so() {
+        let (node, asked, _) = a_node_signing_in("500 Internal Server Error").await;
+        let (mut driver, _plugin, home) = a_driver("trial-not-retired", false);
+        alice_can_sign(&mut driver, &home);
+        driver.node = node.clone();
+        assert!(driver.try_sign_in("alice", "alice").await.is_ok());
+        // (A check of the stage: the node was asked to retire it.)
+        assert_eq!(asked.lock().unwrap().len(), 2);
+        let logged = retire_trial(&node, &Ok("the-trials-token".to_string())).await;
+        assert_eq!(
+            logged.as_deref(),
+            Some("a trial sign-in's token could not be retired: the node answered 500 Internal Server Error")
+        );
+    }
+
+    /// ... AND ITS SOCKET DOES NOT KNOCK AGAIN. The driver's own event
+    /// socket, to a node that is played and takes no socket: each
+    /// connection fails and is tried again after a second (then two, four,
+    /// ...), with the session's token in its first message. Once the
+    /// session is over here, no connection is made any more.
+    ///
+    /// FAULT CAUGHT: the socket left to itself (it connected again after
+    /// its second).
+    #[tokio::test]
+    async fn the_socket_of_a_sign_in_the_network_no_longer_takes_is_not_connected_again() {
+        let (node, asked, _) = a_node_saying("401 Unauthorized", SIGN_IN_REQUIRED).await;
+        let knocks = || {
+            let asked = asked.lock().unwrap();
+            let socket = |line: &&String| line.starts_with("GET /subscribe ");
+            asked.iter().filter(socket).count()
+        };
+        let mut m = Live::made("doubt-socket");
+        m.signed_in_at(node);
+        m.driver.socket = None;
+        m.subscribes(LIST);
+        for _ in 0..300 {
+            if knocks() > 0 {
+                break;
+            }
+            m.driver.step(Duration::from_millis(20)).await;
+        }
+        // (A check of the stage: it knocked, once.)
+        assert_eq!(knocks(), 1);
+        let read = m.reads("query");
+        m.until_answered(read).await;
+        // (Longer than the second after which it knocked again.)
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(1600) {
+            m.driver.step(Duration::from_millis(100)).await;
+        }
+        assert_eq!(knocks(), 1, "the socket was connected again");
+    }
+
+    impl Live {
+        /// The driver's steps for as long as `ms` (bounded steps: what
+        /// comes to the driver meanwhile is taken).
+        async fn steps_for(&mut self, ms: u64) {
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_millis(ms) {
+                self.driver.step(Duration::from_millis(50)).await;
+            }
+        }
+    }
+
+    /// A TOKEN RETIRED ELSEWHERE ENDS THE SESSION WHEN THE NODE CLOSES THE
+    /// EVENT SOCKET, also on a chain that refuses nobody a read. A node
+    /// closes the socket of a token it no longer takes, with no reason
+    /// one could read; so the node is asked whose the token is, once,
+    /// before the socket is knocked at again. Not the account's: the
+    /// sign-in is in doubt, as after a refused read (here the home has no
+    /// other: the session is over), and no second socket carries the
+    /// token. (The socket knocked on with it, after 1, 2, 4, 8 s and then
+    /// every 10 s, and nothing was said.)
+    ///
+    /// FAULTS CAUGHT: nothing asked when the node closes the socket;
+    /// asked as nobody; the answer not acted on; the socket knocked at
+    /// when its pause was over, before the answer came.
+    #[tokio::test]
+    async fn a_socket_the_node_closes_on_a_token_it_no_longer_takes_ends_the_session() {
+        use crate::node::tests::{node_with_a_socket, Closing};
+        let not_live = Connection::NotLive("the network no longer takes this sign-in".to_string());
+        let nobodys = |_: &str| ("200 OK", br#"{"account":null}"#.to_vec());
+        // (The node takes longer to answer than the pause after one close:
+        // the next knock waits for the answer.)
+        let slow = Duration::from_millis(1300);
+        let (node, seen) = node_with_a_socket(|_| Closing::Dropped, slow, nobodys).await;
+        let mut m = Live::made("closed-retired");
+        m.signed_in_at(node);
+        m.driver.socket = None;
+        m.subscribes(LIST);
+        for _ in 0..150 {
+            if m.said() == not_live {
+                break;
+            }
+            m.driver.step(Duration::from_millis(20)).await;
+        }
+        assert_eq!(m.said(), not_live);
+        // (Longer than the second after which it knocked again.)
+        m.steps_for(1600).await;
+        assert_eq!(seen.knocked(), 1, "the socket was connected again");
+        // (Checks of the stage: the one socket carried the token, and the
+        // node was asked once.)
+        let hello = String::from_utf8_lossy(&seen.hellos.lock().unwrap()[0]).to_string();
+        assert!(hello.contains(ALICES_TOKEN), "{hello}");
+        assert_eq!(seen.whoami(), 1);
+    }
+
+    /// ... AND WHERE THE TOKEN IS THE ACCOUNT'S, OR THE NODE DOES NOT SAY,
+    /// THE SOCKET IS KNOCKED AT AGAIN AS IT WAS: after the pause it
+    /// always had (a second, after one close), neither sooner for the
+    /// answer nor later. The node was asked ONCE for the close. A close
+    /// with 1008 is asked about like any other.
+    ///
+    /// FAULTS CAUGHT: a session ended on a token that is the account's,
+    /// and on an answer that says nothing; the pause given up for the
+    /// answer; nothing asked.
+    #[tokio::test]
+    async fn a_socket_the_node_closes_is_knocked_at_again_after_one_question_where_the_token_is_good(
+    ) {
+        use crate::node::tests::{node_with_a_socket, Closing};
+        for (status, body, code) in [
+            ("200 OK", r#"{"account":"alice"}"#, 1008),
+            ("500 Internal Server Error", "", 1000),
+        ] {
+            let once = move |socket| match socket {
+                0 => Closing::Code(code),
+                _ => Closing::Open,
+            };
+            let says = move |_: &str| (status, body.as_bytes().to_vec());
+            let (node, seen) = node_with_a_socket(once, Duration::ZERO, says).await;
+            let mut m = Live::made("closed-good");
+            m.signed_in_at(node);
+            m.driver.socket = None;
+            m.subscribes(LIST);
+            for _ in 0..150 {
+                if seen.knocked() > 1 {
+                    break;
+                }
+                m.driver.step(Duration::from_millis(20)).await;
+            }
+            m.steps_for(300).await;
+            let knocks = seen.knocks.lock().unwrap().clone();
+            assert_eq!(knocks.len(), 2, "{status}");
+            let pause = knocks[1] - knocks[0];
+            assert!(pause >= Duration::from_secs(1), "{status}: {pause:?}");
+            assert_eq!(seen.whoami(), 1, "{status}");
+        }
+    }
+
+    /// WHAT IS NOT ASKED ABOUT when a socket ends: a guest's (nobody is
+    /// signed in), a session's that has no token, one the node closed
+    /// because it is full (1013: it said why, and a full node is not asked
+    /// more), and a connection that was never made (a knock that came to
+    /// nothing is not a close).
+    ///
+    /// FAULTS CAUGHT: each of the four asked about.
+    #[tokio::test]
+    async fn a_guests_socket_a_full_node_and_a_knock_that_came_to_nothing_are_not_asked_about() {
+        use crate::node::tests::{node_with_a_socket, Closing};
+        let head = || host::Query {
+            content_type: host::HEAD.to_string(),
+            body: Vec::new(),
+        };
+        for (user, token, code, what) in [
+            ("", Some("a guest's token"), 1000, "a guest"),
+            ("alice", None, 1000, "no token"),
+            ("alice", Some(ALICES_TOKEN), 1013, "a full node"),
+        ] {
+            let nobodys = |_: &str| ("200 OK", br#"{"account":null}"#.to_vec());
+            let closes = move |_| Closing::Code(code);
+            let (node, seen) = node_with_a_socket(closes, Duration::ZERO, nobodys).await;
+            let mut m = Live::of("closed-not-asked", user, false);
+            m.driver.node = node;
+            m.driver.node.token = token.map(str::to_string);
+            m.driver.socket = None;
+            m.subscribes_to(head());
+            for _ in 0..150 {
+                if !seen.hellos.lock().unwrap().is_empty() {
+                    break;
+                }
+                m.driver.step(Duration::from_millis(20)).await;
+            }
+            m.steps_for(300).await;
+            // (A check of the stage: the socket was made, and closed.)
+            assert_eq!(seen.hellos.lock().unwrap().len(), 1, "{what}");
+            assert_eq!(seen.whoami(), 0, "{what}");
+        }
+        // (A node that is no socket: the knock comes to nothing.)
+        let (node, asked, _) = a_node_saying("404 Not Found", "").await;
+        let mut m = Live::made("never-made");
+        m.signed_in_at(node);
+        m.driver.socket = None;
+        m.subscribes(LIST);
+        for _ in 0..150 {
+            if !asked.lock().unwrap().is_empty() {
+                break;
+            }
+            m.driver.step(Duration::from_millis(20)).await;
+        }
+        m.steps_for(300).await;
+        assert_eq!(
+            asked.lock().unwrap().as_slice(),
+            ["GET /subscribe HTTP/1.1"]
+        );
     }
 
     #[test]

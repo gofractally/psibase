@@ -222,6 +222,16 @@ pub fn query_refused_words(status: u16, body: &[u8]) -> String {
         .collect()
 }
 
+/// Whether `error` is a read of `service` that THE NODE REFUSED THE CALLER
+/// (401, 403), in the words [`Node::read`] fails with: it takes the caller
+/// for nobody where the path wants somebody, or does not let them.
+pub fn refused_the_caller(service: &str, error: &anyhow::Error) -> bool {
+    let words = format!("{error:#}");
+    [401, 403]
+        .iter()
+        .any(|status| words.starts_with(&format!("{service}: query refused ({status} ")))
+}
+
 /// What a node said when it was asked how a service takes a query.
 pub enum DoorSaid {
     /// Its schema, or that it has none and takes text. Kept: asked once.
@@ -389,6 +399,26 @@ impl Node {
             Some(token) => request.bearer_auth(token),
             None => request,
         }
+    }
+
+    /// WHOSE THE KEPT TOKEN IS, AS THE NODE SAYS: the browser host's one
+    /// small request (`GET /common/whoami` on the supervisor's host with
+    /// the token as the bearer), read as that host reads it (Supervisor,
+    /// host/worker.ts). `Some(true)`: `user`'s. `Some(false)`: not theirs:
+    /// the node refuses the caller (401, 403), or takes the token for
+    /// another account's or nobody's. `None`: not known (the node fails
+    /// otherwise, says nothing of an account, cannot be read or cannot be
+    /// reached), and nothing follows from that.
+    pub async fn takes_token_for(&self, user: &str) -> Option<bool> {
+        let url = self.url("supervisor", "/common/whoami").ok()?;
+        let reply = self.authorized(self.client.get(url)).send().await.ok()?;
+        match reply.status().as_u16() {
+            401 | 403 => return Some(false),
+            200..=299 => {}
+            _ => return None,
+        }
+        let said: serde_json::Value = reply.json().await.ok()?;
+        Some(said.get("account")?.as_str() == Some(user))
     }
 
     /// The network's chain id, in hex.
@@ -812,6 +842,22 @@ impl Node {
                 }
             }
         }
+    }
+
+    /// RETIRES `token` at the node (`POST /logout` at transact, with it
+    /// as the bearer): the node takes it for nobody's from then on. For a
+    /// token this client was given and does not keep.
+    pub async fn retire(&self, token: &str) -> Result<()> {
+        let reply = self
+            .client
+            .post(self.url("transact", "/logout")?)
+            .bearer_auth(token)
+            .send()
+            .await?;
+        if !reply.status().is_success() {
+            bail!("the node answered {}", reply.status());
+        }
+        Ok(())
     }
 
     /// Pushes a signed transaction and returns the node's reply once the
@@ -1392,6 +1438,200 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
             seen,
             whole,
         )
+    }
+
+    /// What a played node does with an event socket once it has the
+    /// client's first message ([`node_with_a_socket`]).
+    #[derive(Clone, Copy)]
+    pub(crate) enum Closing {
+        /// Closes it, with this code.
+        Code(u16),
+        /// Lets the connection go without a word.
+        Dropped,
+        /// Keeps it, and says nothing on it.
+        Open,
+    }
+
+    /// What a node played with [`node_with_a_socket`] was asked.
+    pub(crate) struct Seen {
+        /// Every request's first line, a socket's too.
+        pub(crate) asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        /// When each socket was asked for.
+        pub(crate) knocks: std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
+        /// Each socket's first message as it came: the client's hello.
+        pub(crate) hellos: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    }
+
+    impl Seen {
+        /// How often the node was asked whose a token is.
+        pub(crate) fn whoami(&self) -> usize {
+            let asked = self.asked.lock().unwrap();
+            let whoami = |line: &&String| line.starts_with("GET /common/whoami ");
+            asked.iter().filter(whoami).count()
+        }
+
+        /// How often the event socket was asked for.
+        pub(crate) fn knocked(&self) -> usize {
+            self.knocks.lock().unwrap().len()
+        }
+    }
+
+    /// A NODE THAT TAKES THE EVENT SOCKET, played. A request for
+    /// `/subscribe` is taken as a socket: its first message is kept, and
+    /// `close` says what becomes of it then (given the socket's number,
+    /// from 0). Every other request (one without a body) is answered
+    /// after `wait` with the status and body `play` says for its line.
+    pub(crate) async fn node_with_a_socket(
+        close: impl Fn(usize) -> Closing + Send + Sync + 'static,
+        wait: std::time::Duration,
+        play: impl Fn(&str) -> (&'static str, Vec<u8>) + Send + Sync + 'static,
+    ) -> (Node, Seen) {
+        use futures_util::StreamExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Seen {
+            asked: Default::default(),
+            knocks: Default::default(),
+            hellos: Default::default(),
+        };
+        let (asked, knocks, hellos) =
+            (seen.asked.clone(), seen.knocks.clone(), seen.hellos.clone());
+        let (close, play) = (std::sync::Arc::new(close), std::sync::Arc::new(play));
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let (asked, knocks, hellos) = (asked.clone(), knocks.clone(), hellos.clone());
+                let (close, play) = (close.clone(), play.clone());
+                tokio::spawn(async move {
+                    // The request's first line, left where it is.
+                    let mut buffer = [0u8; 2048];
+                    let line = loop {
+                        let n = stream.peek(&mut buffer).await.unwrap_or(0);
+                        let text = String::from_utf8_lossy(&buffer[..n]).to_string();
+                        if n == 0 || n == buffer.len() || text.contains("\r\n") {
+                            break text.lines().next().unwrap_or_default().to_string();
+                        }
+                        tokio::task::yield_now().await;
+                    };
+                    asked.lock().unwrap().push(line.clone());
+                    if !line.starts_with("GET /subscribe ") {
+                        let mut request = Vec::new();
+                        while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+                            let n = stream.read(&mut buffer).await.unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            request.extend_from_slice(&buffer[..n]);
+                        }
+                        tokio::time::sleep(wait).await;
+                        let (status, body) = play(&line);
+                        let head = format!(
+                            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes()).await;
+                        let _ = stream.write_all(&body).await;
+                        let _ = stream.shutdown().await;
+                        return;
+                    }
+                    let number = {
+                        let mut knocks = knocks.lock().unwrap();
+                        knocks.push(std::time::Instant::now());
+                        knocks.len() - 1
+                    };
+                    let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else {
+                        return;
+                    };
+                    if let Some(Ok(hello)) = socket.next().await {
+                        hellos.lock().unwrap().push(hello.into_data().to_vec());
+                    }
+                    match close(number) {
+                        Closing::Code(code) => {
+                            let frame = CloseFrame {
+                                code: CloseCode::from(code),
+                                reason: "".into(),
+                            };
+                            let _ = socket.close(Some(frame)).await;
+                            while socket.next().await.is_some() {}
+                        }
+                        Closing::Dropped => {}
+                        Closing::Open => while socket.next().await.is_some() {},
+                    }
+                });
+            }
+        });
+        let node = Node::new(
+            &format!("http://psibase.localhost:{port}/"),
+            None,
+            None,
+            false,
+        );
+        (node.unwrap(), seen)
+    }
+
+    /// WHOSE THE KEPT TOKEN IS, AS THE NODE SAYS ([`Node::takes_token_for`]):
+    /// the browser host's one small request (`GET /common/whoami` on the
+    /// supervisor's host, the token as the bearer), read as that host
+    /// reads it (Supervisor, host/worker.ts). The account's: taken. Another
+    /// account's, nobody's, or the node refuses the caller (401, 403): not
+    /// taken. Anything else (the node fails otherwise, says nothing of an
+    /// account, cannot be read, cannot be reached) is not known.
+    ///
+    /// FAULTS CAUGHT: every account's token taken for this one's, or
+    /// none; nobody's, a 401, a 403 taken for not known; a failure's body
+    /// read; no account, an answer that cannot be read and a node that
+    /// cannot be reached taken for nobody's; the request made at another
+    /// host, on another path, without the token.
+    #[tokio::test]
+    async fn the_node_is_asked_whose_the_kept_token_is_as_the_browsers_host_asks() {
+        for (status, body, known) in [
+            ("200 OK", r#"{"account":"alice"}"#, Some(true)),
+            ("200 OK", r#"{"account":"bob"}"#, Some(false)),
+            ("200 OK", r#"{"account":null}"#, Some(false)),
+            (
+                "401 Unauthorized",
+                r#"{"error":"sign-in required"}"#,
+                Some(false),
+            ),
+            ("403 Forbidden", "no", Some(false)),
+            ("500 Internal Server Error", r#"{"account":"bob"}"#, None),
+            ("200 OK", "{}", None),
+            ("200 OK", "<html>", None),
+        ] {
+            let (mut node, _, _) = node_serving(status, "", body).await;
+            node.token = Some("alices-session".into());
+            assert_eq!(
+                node.takes_token_for("alice").await,
+                known,
+                "{status} {body}"
+            );
+        }
+        // (Nothing listens there.)
+        let mut node = Node::new("http://psibase.localhost:1/", None, None, false).unwrap();
+        node.token = Some("alices-session".into());
+        assert_eq!(node.takes_token_for("alice").await, None);
+
+        let (mut node, asked, whole) = node_serving("200 OK", "", r#"{"account":"alice"}"#).await;
+        node.token = Some("alices-session".into());
+        node.takes_token_for("alice").await;
+        assert_eq!(
+            asked.lock().unwrap().as_slice(),
+            ["GET /common/whoami HTTP/1.1"]
+        );
+        let request = String::from_utf8_lossy(&whole.lock().unwrap()[0]).to_lowercase();
+        assert!(
+            request.contains("host: supervisor.psibase.localhost"),
+            "{request}"
+        );
+        assert!(
+            request.contains("authorization: bearer alices-session"),
+            "{request}"
+        );
     }
 
     /// A plugin's query goes to the door of its content type on the
