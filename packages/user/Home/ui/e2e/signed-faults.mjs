@@ -85,6 +85,7 @@ const FAULTS = [
     { name: "a kept yes is given as a no", file: KEPT, find: KEPT_SENT, put: `hooks.signedAnswer(of, "deny", kept.shown_ms).then(` },
     { name: "where the page was loaded again, a kept yes is given as a no", file: KEPT, find: KEPT_AGAIN, put: `                void send(event, { ...kept, answer: "deny" })\n` },
     { name: "where the page was loaded again, the kept answer is given with a longer time in view than it had", file: KEPT, find: KEPT_AGAIN, put: "                void send(event, { ...kept, shown_ms: kept.shown_ms + 1000 })\n" },
+    { name: "the sample's supervisor, given a yes, writes a line that says no", file: DUMMY, find: `                writeLine(up.app, answer === "allow");\n`, put: "                writeLine(up.app, false);\n" },
     { name: "the supervisor's word on a kept answer does not end it", file: KEPT, find: KEPT_TOOK, put: "            (said) => said,\n" },
     // (A press is heard by the page where it was aimed, on what it was aimed at: heard-press.mjs.)
     { name: "the sheet's dimmed ground lets a press through to the icon under it", file: CSS, find: "#signed-ask { --signed-w: 520px; position: absolute; top: 0;", put: "#signed-ask > * { pointer-events: auto; } #signed-ask { pointer-events: none; --signed-w: 520px; position: absolute; top: 0;" },
