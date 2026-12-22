@@ -1440,6 +1440,140 @@ AkoM0T41AiEA24DEL/U2OANaV5RFBE/YHX92H2nx63GnxJgiG1blK9k=\n\
         )
     }
 
+    /// What a played node does with an event socket once it has the
+    /// client's first message ([`node_with_a_socket`]).
+    #[derive(Clone, Copy)]
+    pub(crate) enum Closing {
+        /// Closes it, with this code.
+        Code(u16),
+        /// Lets the connection go without a word.
+        Dropped,
+        /// Keeps it, and says nothing on it.
+        Open,
+    }
+
+    /// What a node played with [`node_with_a_socket`] was asked.
+    pub(crate) struct Seen {
+        /// Every request's first line, a socket's too.
+        pub(crate) asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        /// When each socket was asked for.
+        pub(crate) knocks: std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
+        /// Each socket's first message as it came: the client's hello.
+        pub(crate) hellos: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    }
+
+    impl Seen {
+        /// How often the node was asked whose a token is.
+        pub(crate) fn whoami(&self) -> usize {
+            let asked = self.asked.lock().unwrap();
+            let whoami = |line: &&String| line.starts_with("GET /common/whoami ");
+            asked.iter().filter(whoami).count()
+        }
+
+        /// How often the event socket was asked for.
+        pub(crate) fn knocked(&self) -> usize {
+            self.knocks.lock().unwrap().len()
+        }
+    }
+
+    /// A NODE THAT TAKES THE EVENT SOCKET, played. A request for
+    /// `/subscribe` is taken as a socket: its first message is kept, and
+    /// `close` says what becomes of it then (given the socket's number,
+    /// from 0). Every other request (one without a body) is answered
+    /// after `wait` with the status and body `play` says for its line.
+    pub(crate) async fn node_with_a_socket(
+        close: impl Fn(usize) -> Closing + Send + Sync + 'static,
+        wait: std::time::Duration,
+        play: impl Fn(&str) -> (&'static str, Vec<u8>) + Send + Sync + 'static,
+    ) -> (Node, Seen) {
+        use futures_util::StreamExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Seen {
+            asked: Default::default(),
+            knocks: Default::default(),
+            hellos: Default::default(),
+        };
+        let (asked, knocks, hellos) =
+            (seen.asked.clone(), seen.knocks.clone(), seen.hellos.clone());
+        let (close, play) = (std::sync::Arc::new(close), std::sync::Arc::new(play));
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let (asked, knocks, hellos) = (asked.clone(), knocks.clone(), hellos.clone());
+                let (close, play) = (close.clone(), play.clone());
+                tokio::spawn(async move {
+                    // The request's first line, left where it is.
+                    let mut buffer = [0u8; 2048];
+                    let line = loop {
+                        let n = stream.peek(&mut buffer).await.unwrap_or(0);
+                        let text = String::from_utf8_lossy(&buffer[..n]).to_string();
+                        if n == 0 || n == buffer.len() || text.contains("\r\n") {
+                            break text.lines().next().unwrap_or_default().to_string();
+                        }
+                        tokio::task::yield_now().await;
+                    };
+                    asked.lock().unwrap().push(line.clone());
+                    if !line.starts_with("GET /subscribe ") {
+                        let mut request = Vec::new();
+                        while !request.windows(4).any(|end| end == b"\r\n\r\n") {
+                            let n = stream.read(&mut buffer).await.unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            request.extend_from_slice(&buffer[..n]);
+                        }
+                        tokio::time::sleep(wait).await;
+                        let (status, body) = play(&line);
+                        let head = format!(
+                            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes()).await;
+                        let _ = stream.write_all(&body).await;
+                        let _ = stream.shutdown().await;
+                        return;
+                    }
+                    let number = {
+                        let mut knocks = knocks.lock().unwrap();
+                        knocks.push(std::time::Instant::now());
+                        knocks.len() - 1
+                    };
+                    let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else {
+                        return;
+                    };
+                    if let Some(Ok(hello)) = socket.next().await {
+                        hellos.lock().unwrap().push(hello.into_data().to_vec());
+                    }
+                    match close(number) {
+                        Closing::Code(code) => {
+                            let frame = CloseFrame {
+                                code: CloseCode::from(code),
+                                reason: "".into(),
+                            };
+                            let _ = socket.close(Some(frame)).await;
+                            while socket.next().await.is_some() {}
+                        }
+                        Closing::Dropped => {}
+                        Closing::Open => while socket.next().await.is_some() {},
+                    }
+                });
+            }
+        });
+        let node = Node::new(
+            &format!("http://psibase.localhost:{port}/"),
+            None,
+            None,
+            false,
+        );
+        (node.unwrap(), seen)
+    }
+
     /// WHOSE THE KEPT TOKEN IS, AS THE NODE SAYS ([`Node::takes_token_for`]):
     /// the browser host's one small request (`GET /common/whoami` on the
     /// supervisor's host, the token as the bearer), read as that host

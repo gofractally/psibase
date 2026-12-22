@@ -2034,7 +2034,9 @@ impl Driver {
     }
 
     /// THE SIGN-IN IS IN DOUBT: the node refused somebody's token (a
-    /// plugin's read was answered 401 or 403). The rule is the browser
+    /// plugin's read was answered 401 or 403; asked at a terminal's opening
+    /// or when it closed the event socket, the node did not take the token
+    /// for the account's). The rule is the browser
     /// host's (Supervisor, host/remote.ts), in a terminal's terms.
     ///
     /// THE REFUSED TOKEN IS NOT USED AGAIN, by anything. The node copy
@@ -3056,6 +3058,10 @@ impl Driver {
                     self.broker.host_fail(entry.call, &reason);
                 }
             }
+            // The node closed the socket and does not take the token for
+            // the account's: the sign-in is in doubt, as after a read the
+            // node refused.
+            events::Event::NotTaken => self.in_doubt(),
         }
     }
 
@@ -4461,7 +4467,12 @@ impl Driver {
         if self.socket.is_none() {
             let (commands, receiver) = mpsc::unbounded_channel();
             let (events_tx, mut events_rx) = mpsc::unbounded_channel();
-            tokio::spawn(events::run(self.node.clone(), receiver, events_tx));
+            tokio::spawn(events::run(
+                self.node.clone(),
+                self.user.clone(),
+                receiver,
+                events_tx,
+            ));
             let tx = self.tx.clone();
             tokio::spawn(async move {
                 while let Some(event) = events_rx.recv().await {
@@ -11859,6 +11870,159 @@ pub(crate) mod tests {
             m.driver.step(Duration::from_millis(100)).await;
         }
         assert_eq!(knocks(), 1, "the socket was connected again");
+    }
+
+    impl Live {
+        /// The driver's steps for as long as `ms` (bounded steps: what
+        /// comes to the driver meanwhile is taken).
+        async fn steps_for(&mut self, ms: u64) {
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_millis(ms) {
+                self.driver.step(Duration::from_millis(50)).await;
+            }
+        }
+    }
+
+    /// A TOKEN RETIRED ELSEWHERE ENDS THE SESSION WHEN THE NODE CLOSES THE
+    /// EVENT SOCKET, also on a chain that refuses nobody a read. A node
+    /// closes the socket of a token it no longer takes, with no reason
+    /// one could read; so the node is asked whose the token is, once,
+    /// before the socket is knocked at again. Not the account's: the
+    /// sign-in is in doubt, as after a refused read (here the home has no
+    /// other: the session is over), and no second socket carries the
+    /// token. (The socket knocked on with it, after 1, 2, 4, 8 s and then
+    /// every 10 s, and nothing was said.)
+    ///
+    /// FAULTS CAUGHT: nothing asked when the node closes the socket;
+    /// asked as nobody; the answer not acted on; the socket knocked at
+    /// when its pause was over, before the answer came.
+    #[tokio::test]
+    async fn a_socket_the_node_closes_on_a_token_it_no_longer_takes_ends_the_session() {
+        use crate::node::tests::{node_with_a_socket, Closing};
+        let not_live = Connection::NotLive("the network no longer takes this sign-in".to_string());
+        let nobodys = |_: &str| ("200 OK", br#"{"account":null}"#.to_vec());
+        // (The node takes longer to answer than the pause after one close:
+        // the next knock waits for the answer.)
+        let slow = Duration::from_millis(1300);
+        let (node, seen) = node_with_a_socket(|_| Closing::Dropped, slow, nobodys).await;
+        let mut m = Live::made("closed-retired");
+        m.signed_in_at(node);
+        m.driver.socket = None;
+        m.subscribes(LIST);
+        for _ in 0..150 {
+            if m.said() == not_live {
+                break;
+            }
+            m.driver.step(Duration::from_millis(20)).await;
+        }
+        assert_eq!(m.said(), not_live);
+        // (Longer than the second after which it knocked again.)
+        m.steps_for(1600).await;
+        assert_eq!(seen.knocked(), 1, "the socket was connected again");
+        // (Checks of the stage: the one socket carried the token, and the
+        // node was asked once.)
+        let hello = String::from_utf8_lossy(&seen.hellos.lock().unwrap()[0]).to_string();
+        assert!(hello.contains(ALICES_TOKEN), "{hello}");
+        assert_eq!(seen.whoami(), 1);
+    }
+
+    /// ... AND WHERE THE TOKEN IS THE ACCOUNT'S, OR THE NODE DOES NOT SAY,
+    /// THE SOCKET IS KNOCKED AT AGAIN AS IT WAS: after the pause it
+    /// always had (a second, after one close), neither sooner for the
+    /// answer nor later. The node was asked ONCE for the close. A close
+    /// with 1008 is asked about like any other.
+    ///
+    /// FAULTS CAUGHT: a session ended on a token that is the account's,
+    /// and on an answer that says nothing; the pause given up for the
+    /// answer; nothing asked.
+    #[tokio::test]
+    async fn a_socket_the_node_closes_is_knocked_at_again_after_one_question_where_the_token_is_good(
+    ) {
+        use crate::node::tests::{node_with_a_socket, Closing};
+        for (status, body, code) in [
+            ("200 OK", r#"{"account":"alice"}"#, 1008),
+            ("500 Internal Server Error", "", 1000),
+        ] {
+            let once = move |socket| match socket {
+                0 => Closing::Code(code),
+                _ => Closing::Open,
+            };
+            let says = move |_: &str| (status, body.as_bytes().to_vec());
+            let (node, seen) = node_with_a_socket(once, Duration::ZERO, says).await;
+            let mut m = Live::made("closed-good");
+            m.signed_in_at(node);
+            m.driver.socket = None;
+            m.subscribes(LIST);
+            for _ in 0..150 {
+                if seen.knocked() > 1 {
+                    break;
+                }
+                m.driver.step(Duration::from_millis(20)).await;
+            }
+            m.steps_for(300).await;
+            let knocks = seen.knocks.lock().unwrap().clone();
+            assert_eq!(knocks.len(), 2, "{status}");
+            let pause = knocks[1] - knocks[0];
+            assert!(pause >= Duration::from_secs(1), "{status}: {pause:?}");
+            assert_eq!(seen.whoami(), 1, "{status}");
+        }
+    }
+
+    /// WHAT IS NOT ASKED ABOUT when a socket ends: a guest's (nobody is
+    /// signed in), a session's that has no token, one the node closed
+    /// because it is full (1013: it said why, and a full node is not asked
+    /// more), and a connection that was never made (a knock that came to
+    /// nothing is not a close).
+    ///
+    /// FAULTS CAUGHT: each of the four asked about.
+    #[tokio::test]
+    async fn a_guests_socket_a_full_node_and_a_knock_that_came_to_nothing_are_not_asked_about() {
+        use crate::node::tests::{node_with_a_socket, Closing};
+        let head = || host::Query {
+            content_type: host::HEAD.to_string(),
+            body: Vec::new(),
+        };
+        for (user, token, code, what) in [
+            ("", Some("a guest's token"), 1000, "a guest"),
+            ("alice", None, 1000, "no token"),
+            ("alice", Some(ALICES_TOKEN), 1013, "a full node"),
+        ] {
+            let nobodys = |_: &str| ("200 OK", br#"{"account":null}"#.to_vec());
+            let closes = move |_| Closing::Code(code);
+            let (node, seen) = node_with_a_socket(closes, Duration::ZERO, nobodys).await;
+            let mut m = Live::of("closed-not-asked", user, false);
+            m.driver.node = node;
+            m.driver.node.token = token.map(str::to_string);
+            m.driver.socket = None;
+            m.subscribes_to(head());
+            for _ in 0..150 {
+                if !seen.hellos.lock().unwrap().is_empty() {
+                    break;
+                }
+                m.driver.step(Duration::from_millis(20)).await;
+            }
+            m.steps_for(300).await;
+            // (A check of the stage: the socket was made, and closed.)
+            assert_eq!(seen.hellos.lock().unwrap().len(), 1, "{what}");
+            assert_eq!(seen.whoami(), 0, "{what}");
+        }
+        // (A node that is no socket: the knock comes to nothing.)
+        let (node, asked, _) = a_node_saying("404 Not Found", "").await;
+        let mut m = Live::made("never-made");
+        m.signed_in_at(node);
+        m.driver.socket = None;
+        m.subscribes(LIST);
+        for _ in 0..150 {
+            if !asked.lock().unwrap().is_empty() {
+                break;
+            }
+            m.driver.step(Duration::from_millis(20)).await;
+        }
+        m.steps_for(300).await;
+        assert_eq!(
+            asked.lock().unwrap().as_slice(),
+            ["GET /subscribe HTTP/1.1"]
+        );
     }
 
     #[test]
