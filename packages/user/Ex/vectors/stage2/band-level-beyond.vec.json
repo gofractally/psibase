@@ -378,13 +378,13 @@
         }
       },
       {
-        "query": "me(user: \"carol\") { orders { edges { node { id market side kind mode price { m x } generation shares acc0 remaining claimable open } } } }",
+        "query": "me(user: \"carol\") { orders { edges { node { id market side kind mode price { m x } generation shares acc0 remaining claimable unpaid open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "mode": "SPOT", "price": { "m": 848, "x": -3 }, "generation": 0, "shares": "5000000", "acc0": "0", "remaining": "0", "claimable": "530000000", "open": false }
+                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "mode": "SPOT", "price": { "m": 848, "x": -3 }, "generation": 0, "shares": "5000000", "acc0": "0", "remaining": "0", "claimable": "530000000", "unpaid": "0", "open": false }
                 }
               ]
             }
@@ -392,13 +392,13 @@
         }
       },
       {
-        "query": "me(user: \"dave\") { orders { edges { node { id market side kind mode price { m x } generation shares acc0 remaining claimable open } } } }",
+        "query": "me(user: \"dave\") { orders { edges { node { id market side kind mode price { m x } generation shares acc0 remaining claimable unpaid open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "2", "market": 2, "side": "BUY", "kind": "POST_ONLY", "mode": "SPOT", "price": { "m": 752, "x": -3 }, "generation": 0, "shares": "470000000", "acc0": "0", "remaining": "0", "claimable": "5000000", "open": false }
+                  "node": { "id": "2", "market": 2, "side": "BUY", "kind": "POST_ONLY", "mode": "SPOT", "price": { "m": 752, "x": -3 }, "generation": 0, "shares": "470000000", "acc0": "0", "remaining": "0", "claimable": "5000000", "unpaid": "0", "open": false }
                 }
               ]
             }

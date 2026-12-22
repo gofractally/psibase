@@ -31,6 +31,8 @@ use ex_model::{Address, Ledger, Model, Outcome, Ratio, Token};
 
 #[path = "common/per_borrower.rs"]
 mod per_borrower;
+#[path = "common/picture.rs"]
+mod picture;
 use per_borrower::{Ahead, Reference, Seen};
 
 const BASE: u32 = 1;
@@ -1447,82 +1449,55 @@ fn a_covered_group_in(
     })
 }
 
-/// HOW LONG ONE ORDER WAITS, counted from the state the cover's action left.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// HOW LONG ONE ORDER WAITS, counted from the state the cover's action left: NOBODY ELSE
+/// ACTS, and the owner sends nothing but his claim, again and again.
+#[derive(Clone, PartialEq, Eq, Debug)]
 struct Wait {
     /// What the order may claim, atoms of quote.
     claim: u64,
-    /// NOBODY ELSE ACTS, and the owner sends nothing but his claim: whether the first try
-    /// is paid. (If it is not, no later one is: see `tries`.)
-    alone: bool,
-    /// AN ACCEPTED ACTION BETWEEN TWO TRIES (a `poke` each, anybody's): how many it takes
-    /// before the claim is paid in full. As many claims were refused before it.
-    pokes: u32,
+    /// What each of his claims paid him, in the order sent, until he is paid in full; and
+    /// how many each handed over for.
+    paid: Vec<u64>,
+    handed: Vec<usize>,
 }
 
 fn wait_of(c: &Covered, who: &str, order: u64) -> Result<Wait, String> {
     let a = Action::Claim { order };
-    let refused = |t: String| {
-        if t.starts_with('[') {
-            t
-        } else {
-            format!("[the claim] {who}'s claim of order {order} is refused: {t}")
-        }
-    };
-    // ALONE: the same claim, three times, nothing between. A refused action leaves the
-    // state as it was, so the second try finds what the first found.
     let mut w = World {
         m: c.w.m.clone(),
         now: c.w.now,
         reference: c.w.reference.clone(),
     };
-    let mut alone = false;
-    for try_ in 0..3 {
-        let before = w.m.clone();
-        match w.act(who, a.clone()) {
-            Ok(_) => {
-                check("the claim", try_ == 0, || {
-                    format!("{who}'s claim was refused and then paid with nothing between")
-                })?;
-                alone = true;
-                break;
+    let claim = w.m.order_pays(order).unwrap_or(0);
+    let (mut paid, mut handed) = (vec![], vec![]);
+    while w.m.order_pays(order) != Some(0) {
+        check("the claim", paid.len() <= c.members as usize, || {
+            format!(
+                "{who} has claimed {} times, more than the {} covered, and is not paid",
+                paid.len(),
+                c.members
+            )
+        })?;
+        let out = match w.act(who, a.clone()) {
+            Ok(out) => out,
+            Err(t) if t.starts_with('[') => return Err(t),
+            Err(t) => {
+                return Err(format!(
+                    "[the claim] {who}'s claim of order {order} is refused: {t}"
+                ))
             }
-            Err(t) if t == ex_model::cover::text::COLLECTING => {
-                check("a refused claim leaves nothing", w.m == before, || {
-                    format!("{who}'s refused claim changed the state")
-                })?;
-            }
-            Err(t) => return Err(refused(t)),
-        }
+        };
+        let from = out.transfers.iter().filter(|t| t.from == Address::paid(MK));
+        paid.push(from.map(|t| t.amount).sum());
+        handed.push(out.more.handed.len());
     }
-    // WITH A POKE BETWEEN TWO TRIES.
-    let mut w = World {
-        m: c.w.m.clone(),
-        now: c.w.now,
-        reference: c.w.reference.clone(),
-    };
-    let mut pokes = 0u32;
-    let out = loop {
-        match w.act(who, a.clone()) {
-            Ok(out) => break out,
-            Err(t) if t == ex_model::cover::text::COLLECTING => {
-                check("the claim", pokes <= c.members, || {
-                    format!(
-                        "{who}'s claim is refused after {pokes} pokes: more than the {} covered",
-                        c.members
-                    )
-                })?;
-                w.poke("the collection")?;
-                pokes += 1;
-            }
-            Err(t) => return Err(refused(t)),
-        }
-    };
-    let paid = out.transfers.iter().filter(|t| t.from == Address::paid(MK));
+    check("the claim", paid.iter().sum::<u64>() == claim, || {
+        format!("{who} could claim {claim} and his claims paid {paid:?}")
+    })?;
     Ok(Wait {
-        claim: paid.map(|t| t.amount).sum(),
-        alone,
-        pokes,
+        claim,
+        paid,
+        handed,
     })
 }
 
@@ -1539,17 +1514,17 @@ fn the_wait(f: Faults, n: usize, sweep: u32) -> Result<(u32, u64, Wait, Wait), S
 
 /// THE WAIT AS BUILT, FOR FOUR (`a_tiny_pool`'s case and figure): with `sweep` 2 the
 /// cover's own action hands over for two of the four and the owner's first claim collects
-/// the other two and is paid in full: no claim is refused and no other action is needed.
-/// The smallest order the same. Seen red: a hand-over that does not pay the PAID row first
-/// (the claim is then refused though all four have handed over).
+/// the other two and is paid in full: no other action is needed. The smallest order the
+/// same. Seen red: a hand-over that does not pay the PAID row first (the claim is then
+/// refused though all four have handed over).
 #[test]
 fn four_covered_borrowers_keep_no_order_waiting() {
     let (behind, _, large, small) = the_wait(Faults::NONE, 4, 2).unwrap_or_else(|t| panic!("{t}"));
     assert_eq!(
-        (behind, large.alone, large.pokes, small.alone, small.pokes),
-        (2, true, 0, true, 0),
+        (behind, large.paid.len(), small.paid.len()),
+        (2, 1, 1),
         "four covered, `sweep` 2: who is behind after the cover's action; the large order \
-         paid at its first claim, pokes before it; the smallest the same"
+         paid in full by its first claim; the smallest the same"
     );
     let e = the_wait(Faults::one(Fault::CaPaidDueNotFirst), 4, 2)
         .expect_err("CaPaidDueNotFirst is planted and no order waits");
@@ -1912,7 +1887,9 @@ fn the_most_one_action_collects_is_a_parameter_of_the_market() {
 }
 
 /// MEASURED, not asserted (`--ignored --nocapture`): the wait as built for 4, 40 and 400
-/// covered borrowers who never act again, with `sweep` 2 and 16.
+/// covered borrowers who never act again, with `sweep` 1, 2 and 16, at most 64 collected
+/// by one action for its payment: how many claims of his own, nothing between, pay an
+/// owner in full.
 #[test]
 #[ignore = "prints the measurement"]
 fn how_long_an_order_waits_for_the_covered() {
@@ -1922,15 +1899,12 @@ fn how_long_an_order_waits_for_the_covered() {
                 the_wait(Faults::NONE, n, sweep).unwrap_or_else(|t| panic!("{n}, {sweep}: {t}"));
             let says = |w: &Wait| {
                 format!(
-                    "claim {} quote atoms; by claims alone {}; with a poke between tries: {} \
-                     pokes (and as many claims refused) before it is paid in full",
+                    "may claim {} quote atoms; paid in full by {} of his own claims, nothing \
+                     between (each paid {:?}, handing over for {:?})",
                     w.claim,
-                    if w.alone {
-                        "paid at the first try"
-                    } else {
-                        "NEVER paid (each try refused, the state as before)"
-                    },
-                    w.pokes
+                    w.paid.len(),
+                    w.paid,
+                    w.handed
                 )
             };
             println!(
@@ -1942,6 +1916,168 @@ fn how_long_an_order_waits_for_the_covered() {
             );
         }
     }
+}
+
+// ----- a claim is paid as far as its row reaches -------------------------------------------
+
+/// A CLAIM IS PAID AS FAR AS THE ROW THE ORDERS ARE PAID FROM REACHES, AND THE REST STAYS
+/// CLAIMABLE ON THE ORDER (the owner, 22 Dec). The case of `a_covered_group` with forty,
+/// ten times `a_tiny_pool`'s, as the cover's action left it, and the most one action may
+/// collect set to 10: 39 are behind, and cyd's large order (which shares its generation
+/// with sam's small one, so that it is paid by its shares) may claim more than ten
+/// hand-overs bring.
+/// 1. His claim is ACCEPTED: it hands over for ten, is paid all the row then holds, and
+///    what it collected stays.
+/// 2. The rest stays claimable on the order: the order's `unpaid`, and the read of what a
+///    claim pays, say what he could claim less what he was paid; after every claim.
+/// 3. His next claims pay it, each as far as the row reaches; in all he is paid what he
+///    could claim at the start, to the atom, and then a claim is `nothing done`.
+/// 4. A page that hears the events alone (the picture of live.md, event 18 with it) says
+///    after every claim what the order may still claim.
+/// A CANCEL of the same order is another matter: it is paid in full or refused whole, as
+/// any payment (`pool is still collecting from covered borrowers: try again shortly`
+/// before the claims; it goes after them).
+fn a_claim_in_part(f: Faults) -> Play {
+    const MOST: u32 = 10;
+    let c = a_covered_group_in(f, 40, 1, 10, true)?;
+    let (mut m, now) = (with_most(&c.w.m, MOST), c.w.now);
+    let claim = Action::Claim { order: c.large };
+    let paid_row = |m: &Model| m.ledger.balance(&Address::paid(MK), QUOTE);
+    let may = m.order_pays(c.large).unwrap_or(0);
+    let shares = m.levels.values().flat_map(|l| l.gens.values());
+    check(
+        "the play",
+        behind(&m) == 39 && may > 0 && shares.clone().any(|g| g.n == 2),
+        || format!("{} behind; the large order may claim {may}", behind(&m)),
+    )?;
+    let cancel = Action::Cancel { order: c.large };
+    let said = m.step(now, "cyd", &cancel).map(|_| "accepted");
+    check(
+        "at the most a cancel is refused whole",
+        said == Err(ex_model::cover::text::COLLECTING.to_string()),
+        || format!("the cancel of the large order, at most {MOST} collected: {said:?}"),
+    )?;
+    let mut picture = picture::Picture::read(&m);
+    let (mut paid, mut claims) = (0u64, 0u32);
+    while paid < may {
+        let before = m.clone();
+        let label = "a claim at the most is paid as far as its row reaches, and keeps what it \
+                     collected";
+        let out = m
+            .apply(now, "cyd", &claim)
+            .map_err(|t| format!("[{label}] claim {}: refused: {t}", claims + 1))?;
+        claims += 1;
+        let from = out.transfers.iter().filter(|t| t.from == Address::paid(MK));
+        let pays: u64 = from.map(|t| t.amount).sum();
+        let handed = out.more.handed.len() as u32;
+        paid += pays;
+        // In full, or all the row held at the most.
+        let reaches = paid == may || (handed == MOST && paid_row(&m) == 0 && pays > 0);
+        check(
+            label,
+            reaches && behind(&m) + handed == behind(&before),
+            || {
+                format!(
+                    "claim {claims} handed over for {handed} and paid {pays} ({paid} of {may} \
+                     so far); the orders' row then holds {}; {} were behind, {} are",
+                    paid_row(&m),
+                    behind(&before),
+                    behind(&m)
+                )
+            },
+        )?;
+        let left = (m.order_pays(c.large), m.orders[&c.large].unpaid);
+        check(
+            "the rest stays claimable on the order",
+            left == (Some(may - paid), may - paid),
+            || {
+                format!(
+                    "after claim {claims} he has been paid {paid} of {may}; (a claim would \
+                     pay, the order's `unpaid`) is {left:?}"
+                )
+            },
+        )?;
+        picture
+            .step("cyd", &claim, &out)
+            .and_then(|_| picture.agrees(&m))
+            .map_err(|t| format!("[the events say what a claim left unpaid] {t}"))?;
+        check("the play", claims < 40, || "forty claims".into())?;
+    }
+    let said = m.apply(now, "cyd", &claim).map(|_| "accepted");
+    let cancels = m.step(now, "cyd", &cancel).map(|_| "accepted");
+    check(
+        "the play",
+        claims > 1 && said == Err("nothing done".to_string()) && cancels.is_ok(),
+        || {
+            format!(
+                "paid in full by {claims} claims; one more is {said:?}; the cancel then: \
+                 {cancels:?}"
+            )
+        },
+    )?;
+    // The smallest order beside it is paid what it could claim, by its own claims.
+    let small = m.order_pays(c.small).unwrap_or(0);
+    let out = m
+        .apply(now, "sam", &Action::Claim { order: c.small })
+        .map_err(|t| format!("[the play] sam's claim: {t}"))?;
+    let from = out.transfers.iter().filter(|t| t.from == Address::paid(MK));
+    let got: u64 = from.map(|t| t.amount).sum();
+    check("the play", small > 0 && got == small, || {
+        format!("sam could claim {small} and was paid {got}")
+    })?;
+    ex_model::check::check_state(&m).map_err(|t| format!("[invariants] {t}"))
+}
+
+#[test]
+fn a_claim_is_paid_as_far_as_its_row_reaches_and_the_rest_stays_claimable() {
+    let c = a_covered_group_in(Faults::NONE, 40, 1, 10, true).unwrap_or_else(|t| panic!("{t}"));
+    let mut most_ten = c.w.m.clone();
+    cover_params(&mut most_ten).collect_most = 10;
+    let at_ten = Covered {
+        w: World {
+            m: most_ten,
+            now: c.w.now,
+            reference: c.w.reference.clone(),
+        },
+        ..c
+    };
+    let wait = wait_of(&at_ten, "cyd", at_ten.large).unwrap_or_else(|t| panic!("{t}"));
+    println!(
+        "forty covered, at most 10 collected by one action: the large order may claim {} and \
+         is paid in full by {} claims, nothing between: each paid {:?}, handing over for {:?}",
+        wait.claim,
+        wait.paid.len(),
+        wait.paid,
+        wait.handed
+    );
+    red(
+        "a claim in part",
+        a_claim_in_part,
+        &[
+            (
+                Fault::CaClaimPaysPastPot,
+                "a claim at the most is paid as far as its row reaches, and keeps what it \
+                 collected",
+            ),
+            (
+                Fault::CaRemainderLost,
+                "the rest stays claimable on the order",
+            ),
+            (
+                Fault::CaRemainderTwice,
+                "the rest stays claimable on the order",
+            ),
+            (
+                Fault::CaUnpaidUnsaid,
+                "the events say what a claim left unpaid",
+            ),
+            (
+                Fault::CaCollectsPastMost,
+                "at the most a cancel is refused whole",
+            ),
+            (Fault::CaOldRefusal, "at the most a cancel is refused whole"),
+        ],
+    );
 }
 
 // ----- a known divergence from the tested design -------------------------------------------
@@ -2301,10 +2437,29 @@ fn what_an_action_needs_collected() {
         };
         // The large order's claim, and how many of them it takes with nothing between.
         let claim = Action::Claim { order: c.large };
+        let wait = wait_of(&c, "cyd", c.large).unwrap_or_else(|t| panic!("{n}: {t}"));
         println!(
-            "  the large order's claim: {}; {}",
+            "  the large order's claim: {}; paid in full ({}) by {} claims, nothing between: \
+             each paid {:?}, handing over for {:?}",
             sent(&m, "cyd", &claim),
-            needs(&m, "cyd", &claim)
+            wait.claim,
+            wait.paid.len(),
+            wait.paid,
+            wait.handed
+        );
+        // The state his claims leave, and what the sale of 1% beside the bid needs then.
+        let mut paid = m.clone();
+        for _ in 0..wait.paid.len() {
+            paid = paid.step(now, "cyd", &claim).expect("his claim").0;
+        }
+        let size = paid.markets[&MK].x / 100;
+        println!(
+            "  after those claims: {} behind, the pool's row owes the orders' row {}; a sale of \
+             1% ({size} base), the bid beside the pool: {}; {}",
+            behind(&paid),
+            paid.s2.margin.paid_due(MK, QUOTE),
+            sent(&paid, "lp", &take(0, SELL, size)),
+            needs(&paid, "lp", &take(0, SELL, size))
         );
         for beside in [true, false] {
             let mut m = m.clone();

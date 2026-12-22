@@ -19,7 +19,16 @@ driver reads the same files and reports the first difference. Rules are those of
   is refused whole, `order too large to fill in one go right now: a smaller one will go` or
   `pool is still collecting from covered borrowers: try again shortly`; what all the covered
   owe would not pay is `pool is lent out` at once. Both new refusals are in the list a stage 2
-  set must show.
+  set must show. A CLAIM IS PAID AS FAR AS THE ROW THE ORDERS ARE PAID FROM REACHES and is
+  never refused whole for it; the rest stays on the order's row, `unpaid` (a u64). IN A STAGE
+  2 FILE the final `me.orders` query asks `unpaid` too, right after `claimable`: `me(user:
+  "..") { orders { edges { node { id market side kind mode price { m x } generation shares acc0
+  remaining claimable unpaid open } } } }`; `claimable` counts it. The 16 stage 2 files whose
+  final queries ask `me.orders` moved in that query. EVENT 18, `orderUnpaid`, `[account, order,
+  market, unpaid]`, the absolute value, whenever it changes, right after the order's event 4:
+  the fixed order of an action's events is now 0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 18, 3, 15,
+  10, 14, 5, 6, 17. The new file shows a claim paid in part and the claim that pays the rest.
+  Stage 1's files did not move.
 - 2026-12-21 (second): TWO NEW FILES in `stage2/`, no other file moved. `margin-order-fetches`:
   what a loan that RESTS will fetch at its order's price is rounded DOWN, on each side (bob's
   ask of 5,000,001 base at 100.875: cost 504,375,100; carol's bid for 1,000,001 base at 99.125,

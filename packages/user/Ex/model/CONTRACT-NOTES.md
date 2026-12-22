@@ -11799,3 +11799,78 @@ two refusals at the most are in the list every stage 2 set must show (`REFUSALS2
 **ALSO.** The streams and plays are walked against the member-by-member reference with
 one collected an action (the default), with two, and with nobody collecting: 1,143, 1,133
 and 1,187 actions, no action refused at the most in any.
+
+## 22 Dec, 07:50: A CLAIM IS PAID AS FAR AS ITS ROW REACHES; THE REST STAYS CLAIMABLE ON THE ORDER (the owner's fifth condition; `Order.unpaid`, event 18)
+
+The owner's ruling, 22 Dec, as the coordinator gave it: a claim also collects what it
+needs, up to the same most, and is then paid in full; if the most is reached it is paid as
+far as the row the orders are paid from reaches, keeps what it collected, and the rest
+stays claimable on the order. A claim is never refused whole for this reason (a claim
+cannot be sent again smaller).
+
+**AS BUILT** (`Run::claim_pays`, src/cover.rs; `settle`, src/model.rs).
+- A claim whose row holds less than it may claim, covered borrowers who owe that row being
+  behind, collects as any payment does. At the most, the row still short, IT IS ACCEPTED:
+  it is paid all the row holds, the hand-overs it made stay, and the rest stays claimable.
+  Nothing there to pay even then: accepted, the order's row as it was (the collection
+  stays). The one case it is refused, with `pool is still collecting ...`: the market
+  collects nothing at all (`sweep` 0 and `collectMost` 0) and the row holds nothing, so
+  the action would do nothing.
+- WHAT THE ORDER'S ROW GAINS: `unpaid`, a u64, atoms of the token the order is paid in:
+  what a claim did not pay of what the order had earned by its shares up to its `acc0`.
+  0 for every order but one whose claim was paid in part. `acc0` moves to the level's
+  `acc` as at every claim; what a claim pays is the figure by shares since then PLUS
+  `unpaid`; the next claim, or the cancel, pays it first. (An order alone in its
+  generation is paid all the generation is due, as before: what a claim paid in part
+  leaves of that stays in the generation's `due`.)
+- An order paid in part STAYS, whatever its generation: the claim that pays the rest
+  gives back what it did not sell and removes it.
+- THE READS: `order_figures` and `order_pays` (the final `me.orders` answer's
+  `claimable`) count `unpaid`: SHOWN = PAID still means what the order may claim; a claim
+  pays that much as far as the row reaches. In a stage 2 file the query asks `unpaid`
+  too, after `claimable`.
+- EVENT 18, `orderUnpaid`, to the account: `[account, order, market, unpaid]`, the
+  absolute value, whenever an order's `unpaid` changes; right after the order's event 4.
+  The fixed order of an action's events: 0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 18, 3, 15,
+  10, 14, 5, 6, 17. The picture a page keeps from the events alone (live.md; the tests'
+  `common/picture.rs`) folds it and says what the order may claim.
+- A CANCEL IS NOT A CLAIM: it is paid in full or refused whole at the most, as any
+  payment. The owner's claims bring his row in; then the cancel goes.
+
+**THE TESTS** (`a_claim_in_part`, tests/cover_accounting.rs: forty covered in the lent
+pool ten times the tiny one, 39 behind, the most one action may collect set to 10; the
+large order shares its generation with the small one and may claim 63,423,316):
+| the check | the planted fault |
+|---|---|
+| a claim at the most is paid as far as its row reaches, and keeps what it collected (3 claims: 40,285,835, 15,890,740, 7,246,741; 10, 10 and 5 hand-overs) | `CaClaimPaysPastPot` (an atom more than the row holds: the transfer cannot be made) |
+| the rest stays claimable on the order (its `unpaid` and the read, after every claim; in all he is paid what he could claim, to the atom; then `nothing done`) | `CaRemainderLost`, `CaRemainderTwice` |
+| the events say what a claim left unpaid (the picture against a fresh read after every claim) | `CaUnpaidUnsaid` |
+| at the most a cancel is refused whole | `CaCollectsPastMost`, `CaOldRefusal` |
+Every claim of the wait below also passes the member-by-member reference and every
+invariant of the model.
+
+**THE WAIT, IN CLAIMS** (`how_long_an_order_waits_for_the_covered`, `--ignored`; the tiny
+pool, lent; nobody else acts and the owner sends nothing but his claim; at most 64
+collected by one action). One collected an action:
+| covered | behind after the cover's action | the pool's row owes the orders' row | the large order | the smallest order |
+|---|---|---|---|---|
+| 4 | 3 | 2,474,033 | may claim 6,331,043: 1 claim (2 hand-overs) | 12,662: 1 claim |
+| 40 | 39 | 3,906,128 | 6,332,993: 1 claim (25 hand-overs) | 12,665: 1 claim |
+| 400 | 399 | 40,489,495 | 63,441,793: 4 claims, paid 33,138,044, 10,173,069, 10,173,056, 9,957,624 (64, 64, 64, 63 hand-overs) | 12,688: 1 claim |
+With 2 and with 16 collected an action: the same counts of claims (1, 1 and 4); at 400 the
+first claim pays 33,296,998 and 35,522,354. Where these lines said "by claims alone:
+NEVER" (the section of 04:10, and of 06:30 for 400), they now say a count.
+THE WORK of the claim that collects 64 (transfers, events, rows written): 129, 131, 193.
+
+**WHAT THIS DOES TO THE POINT NOT SETTLED** (the section of 07:40): with 400 behind, no
+order that needs the pool's row goes until the orders' row is paid, and a refused action
+still brings nothing in; but the owner's own four claims now pay that row (255
+hand-overs). After them (`what_an_action_needs_collected`, `--ignored`): 144 behind, the
+orders' row owed nothing, and the sale of 1% beside the large bid, which needed 270, hands
+over for 15 and goes. (At 40: after his one claim 14 are behind and that sale needs 2.)
+
+**THE VECTORS.** 15 files of `vectors/stage2` moved in the `me.orders` query alone
+(`unpaid` asked and answered, "0"). `cover-collect-for-payment` has two steps more (73):
+with `collectMost` 1 the owner's claim of order 2 hands over for one, is paid 3,339,605 and
+event 18 says 3,001,997 unpaid; his claim at the end pays 3,002,299 (all his generation is
+due) and event 18 says 0.

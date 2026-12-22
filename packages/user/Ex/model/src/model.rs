@@ -104,6 +104,12 @@ pub struct Order {
     /// The level's `acc` when the order joined or was last paid.
     pub acc0: u128,
     pub kind: u8,
+    /// WHAT A CLAIM COULD NOT PAY of what the order had earned by its shares up to
+    /// `acc0`, atoms of the token it is paid in: the row the orders are paid from did
+    /// not hold it, covered borrowers being behind (covers by the group's record, 22
+    /// Dec). Its next claim, or its cancel, pays it first. 0 for every order but one
+    /// whose claim was paid in part.
+    pub unpaid: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -688,7 +694,8 @@ impl Model {
     }
 
     /// `(remaining, claimable)` of an order (TS 2, A5); `claimable` is
-    /// nothing when it does not fit.
+    /// nothing when it does not fit. (`claimable`: by its shares since it was last
+    /// paid, and what a claim paid in part left unpaid.)
     pub fn order_figures(&self, id: u64) -> Option<(u64, Option<u64>)> {
         let o = self.orders.get(&id)?;
         let g = &self.levels[&(o.market, o.side, o.price.rank())].gens[&o.g];
@@ -697,17 +704,21 @@ impl Model {
         } else {
             (g.final_r, g.final_s)
         };
-        Some((remaining(o.s, r, s), earned(o.s, g.acc, o.acc0)))
+        let by_shares = earned(o.s, g.acc, o.acc0).and_then(|e| e.checked_add(o.unpaid));
+        Some((remaining(o.s, r, s), by_shares))
     }
 
     /// What a claim or a cancel of the order PAYS now (point 6, 3): ALL
     /// its generation is due when it is alone in it, the figure by its
     /// shares ([`Self::order_figures`]) while it shares it. Nothing where
     /// the action would be refused (`overflow`, `fault: due`).
+    /// (Covers by the group's record: a CLAIM pays it as far as the row the orders are
+    /// paid from reaches once the claim's action has collected; the rest stays this
+    /// figure. A cancel pays all of it or is refused.)
     pub fn order_pays(&self, id: u64) -> Option<u64> {
         let o = self.orders.get(&id)?;
         let g = &self.levels[&(o.market, o.side, o.price.rank())].gens[&o.g];
-        let by_shares = earned(o.s, g.acc, o.acc0).filter(|e| *e <= g.due)?;
+        let by_shares = self.order_figures(id)?.1.filter(|e| *e <= g.due)?;
         Some(if g.n == 1 { g.due } else { by_shares })
     }
 
@@ -1462,6 +1473,7 @@ impl Run {
                 s,
                 acc0,
                 kind,
+                unpaid: 0,
             },
         );
         Ok(id)
@@ -2183,15 +2195,39 @@ impl Run {
         // PLANTED (LastClaimLeavesDue): by its shares, whatever it is.
         let alone = gen.n == 1 && !f.has(Fault::LastClaimLeavesDue);
         let claimable = if alone { gen.due } else { by_shares };
-        let goes = cancel || (!gen.open && !f.has(Fault::ClaimKeepsClosed));
-        if !goes && claimable == 0 {
-            return Ok(false);
-        }
         let m = self.m.markets[&o.market].clone();
         let (offered, proceeds, un) = if o.side == BID {
             (m.quote, m.base, 0)
         } else {
             (m.base, m.quote, 1)
+        };
+        // COVERS BY THE GROUP'S RECORD (the owner, 22 Dec): A CLAIM IS PAID AS FAR AS THE
+        // ROW THE ORDERS ARE PAID FROM REACHES once its action has collected what it may,
+        // and is never refused whole for that; what it is not paid of its own part by
+        // its shares stays on the order's row (`unpaid`), and of a generation it is
+        // alone in, in the generation's `due`. A cancel is paid in full or refused.
+        let claimable_all = claimable;
+        let claimable = match cancel {
+            true => claimable,
+            false => self.claim_pays(o.market, proceeds, claimable)?,
+        };
+        let in_part = claimable < claimable_all;
+        // (An order paid in part stays, whatever its generation: its next claim pays
+        // the rest and gives back what it did not sell.)
+        let goes = cancel || (!gen.open && !in_part && !f.has(Fault::ClaimKeepsClosed));
+        if !goes && claimable_all == 0 {
+            return Ok(false);
+        }
+        if in_part && claimable == 0 {
+            // Nothing is there to pay yet: the order's row stands as it was. (The
+            // action is accepted: what it collected stays.)
+            return Ok(true);
+        }
+        // What of its own part by its shares the claim does not pay.
+        // PLANTED (CaRemainderLost): it is written nowhere.
+        let unpaid = match f.has(Fault::CaRemainderLost) {
+            true => 0,
+            false => by_shares - claimable.min(by_shares),
         };
         // A margin order is paid into its owner's margin row of the market.
         // PLANTED (MgClaimToSpot): into the spot row.
@@ -2281,7 +2317,26 @@ impl Run {
                 self.sweep(key, o.g)?;
             }
         } else {
-            paid_up(self.m.orders.get_mut(&id).unwrap(), stands_at, f);
+            let row = self.m.orders.get_mut(&id).unwrap();
+            paid_up(row, stands_at, f);
+            // PLANTED (CaRemainderTwice): what a claim pays of an earlier remainder stays
+            // written on the row.
+            let unpaid = match f.has(Fault::CaRemainderTwice) {
+                true => unpaid.max(o.unpaid),
+                false => unpaid,
+            };
+            if row.unpaid != unpaid {
+                row.unpaid = unpaid;
+                // PLANTED (CaUnpaidUnsaid): event 18 is not sent.
+                if !f.has(Fault::CaUnpaidUnsaid) {
+                    self.x2.covers.push(crate::cover::CoverEvent::OrderUnpaid {
+                        account: o.owner.clone(),
+                        order: id,
+                        market: o.market,
+                        unpaid,
+                    });
+                }
+            }
         }
         Ok(true)
     }

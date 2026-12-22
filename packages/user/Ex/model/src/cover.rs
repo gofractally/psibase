@@ -268,6 +268,17 @@ pub enum CoverEvent {
         time: u32,
         seq: u64,
     },
+    /// 18, to the account only: WHAT A CLAIM LEFT UNPAID ON AN ORDER (`Order.unpaid`),
+    /// whenever it changes; the absolute value. Sent by the claim that was paid in
+    /// part (the row the orders are paid from did not hold all of it, covered
+    /// borrowers being behind) and by the claim that pays the rest (0). After the
+    /// order's event 4.
+    OrderUnpaid {
+        account: String,
+        order: u64,
+        market: u32,
+        unpaid: u64,
+    },
 }
 
 impl CoverEvent {
@@ -276,6 +287,7 @@ impl CoverEvent {
             CoverEvent::ChaseChanged { .. } => 7,
             CoverEvent::CoverMade { .. } => 13,
             CoverEvent::Covered { .. } => 15,
+            CoverEvent::OrderUnpaid { .. } => 18,
         }
     }
 }
@@ -605,6 +617,8 @@ pub struct Short {
     pub row: Address,
     pub token: u32,
     pub missing: u64,
+    /// The payment is a CLAIM's: it is made as far as the row reaches.
+    pub claim: bool,
 }
 
 /// THE READ `payable` ([`crate::model::Model::payable`]): what the pool's row of one
@@ -1229,8 +1243,48 @@ impl Run {
             row: from.clone(),
             token,
             missing,
+            claim: false,
         });
         no(text::SHORT_ROW)
+    }
+
+    /// WHAT A CLAIM IS PAID NOW of the `claimable` its order may claim of `token` (the
+    /// owner, 22 Dec): all of it where the row the orders are paid from holds it. Where
+    /// it does not and covered borrowers who owe that row are behind, the claim's
+    /// action COLLECTS what is missing, as any payment (on the copy the effect is tried
+    /// on: `text::SHORT_ROW`); and AT THE MOST one action may collect, the row still
+    /// short, the claim is paid WHAT THE ROW HOLDS. It keeps what it collected, and
+    /// the rest stays claimable on the order. Never refused whole for this.
+    pub(crate) fn claim_pays(&mut self, mk: u32, token: u32, claimable: u64) -> R<u64> {
+        let f = self.f();
+        let row = Address::paid(mk);
+        let holds = self.m.ledger.balance(&row, token);
+        let book = &self.m.s2.margin;
+        // PLANTED (CaExecutesFirst): nothing is collected for it.
+        let owed = book.paid_due(mk, token) > 0
+            && book.late(mk, f).is_some()
+            && !f.has(Fault::CaExecutesFirst);
+        if holds >= claimable || !owed {
+            // (Nobody owes the row what it is short of: the transfer is tried, and the
+            // ledger refuses it. A failed test.)
+            return Ok(claimable);
+        }
+        if self.x2.swept < self.collect_most(mk) {
+            self.x2.short = Some(Short {
+                row,
+                token,
+                missing: claimable - holds,
+                claim: true,
+            });
+            return no(text::SHORT_ROW);
+        }
+        // (Nothing collected and nothing to pay: the action would do nothing at all.
+        // Only where the market collects nothing: `sweep` 0 and `collectMost` 0.)
+        if holds == 0 && self.x2.swept == 0 {
+            return no(text::COLLECTING);
+        }
+        // PLANTED (CaClaimPaysPastPot): an atom more than the row holds.
+        Ok(holds + f.has(Fault::CaClaimPaysPastPot) as u64)
     }
 
     /// THE COLLECTION FOR A PAYMENT: hand-overs, in the collection's own order
@@ -1245,7 +1299,11 @@ impl Run {
         let enough = holds(self).checked_add(short.missing).ok_or("overflow")?;
         while holds(self) < enough {
             if self.x2.swept >= most {
-                return self.at_the_most(&short.row, short.token);
+                // (A claim is paid as far as its row reaches: `claim_pays`.)
+                return match short.claim {
+                    true => Ok(()),
+                    false => self.at_the_most(&short.row, short.token),
+                };
             }
             let Some(who) = self.m.s2.margin.late(mk, f) else {
                 return Ok(());
@@ -1284,8 +1342,9 @@ impl Run {
 
     /// WHAT AN ACTION AT THE MOST DOES, its row still short (ONE PLACE; the owner's
     /// fourth condition, 22 Dec): IT IS REFUSED WHOLE, and so leaves nothing, the
-    /// hand-overs it made among it. With `text::TOO_LARGE` where the pool's row holds
-    /// something after them, so that a smaller payment goes; else with
+    /// hand-overs it made among it. (But a claim, which is paid as far as its row
+    /// reaches and keeps what it collected: `claim_pays`.) With `text::TOO_LARGE` where
+    /// the pool's row holds something after them, so that a smaller payment goes; else with
     /// `text::COLLECTING`: the row holds nothing (every hand-over went to the orders
     /// first), or it is the row the orders are paid from, whose payments have no smaller
     /// size.

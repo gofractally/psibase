@@ -289,6 +289,12 @@ pub fn event2(e: &Event2) -> Value {
                 s(seq)
             ]),
         ),
+        Event2::Cover(CoverEvent::OrderUnpaid {
+            account,
+            order,
+            market,
+            unpaid,
+        }) => ("orderUnpaid", json!([account, s(order), market, s(unpaid)])),
         Event2::Margin(MarginEvent::DebtChanged {
             market,
             token,

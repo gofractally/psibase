@@ -360,6 +360,10 @@ faults! {
     CaReadPastMost = "", "the read of what the pool can pay in one action counts the hand-overs of everybody who is behind, past the most one action makes";
     CaReadForgetsPot = "", "the read of what the pool holds once everybody has handed over forgets what its row owes the orders' row";
     CaLentNotAtOnce = "", "a payment that all the covered owe the pool's row would not bring it is not refused as lent out at once: the action collects to the most first";
+    CaClaimPaysPastPot = "", "a claim at the most its action may collect is paid an atom more than the row the orders are paid from holds";
+    CaRemainderLost = "", "what a claim paid in part leaves unpaid of the order's part by its shares is written nowhere";
+    CaRemainderTwice = "", "the claim that pays what an earlier one left unpaid leaves it written on the order's row: it is paid again";
+    CaUnpaidUnsaid = "", "what a claim left unpaid on an order changes and event 18 does not say it";
 }
 
 /// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault

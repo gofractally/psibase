@@ -1163,7 +1163,7 @@ fn plays() -> Vec<(String, Value)> {
 fn collecting() -> Vec<(String, Value)> {
     use crate::cover::text::{COLLECTING, TOO_LARGE};
     let act = |s: &Step| crate::vector::action(s.0, &s.1).expect("an action");
-    let note = "AN ACTION COLLECTS FOR ITS OWN PAYMENT, AND AT THE MOST IT MAY COLLECT IT IS REFUSED WHOLE (the owner's fourth condition, 22 Dec; `collectMost`, 64 by default). A pool of 1,000,000 base and 150,000,000 quote; cyd's bid and ask of 50,000,000 base rest a quarter either side of its price (orders 1 and 2). Twenty-four borrow half the pool's base between them, each the same with the same collateral: one group; four borrow nearly all its quote. The owner claims what the loans' trades earned his orders. Ten minutes later the line is raised (`maintMarginPpm` 400,000) and the group is covered in part: the cover buys base from the ask, and the pool's row pays the ask's owner as far as it reaches; the rest it owes the orders' row, and is owed by the twenty-four, who hand over later (one in each action that names the market: `sweep` 1). Then, the bid cancelled so that a sale is paid by the pool alone: (1) with `collectMost` 1, dave's sale of 10,000 base is refused `pool is still collecting from covered borrowers: try again shortly`: the one hand-over went to the orders' row first and the pool's row holds nothing; (2) with `collectMost` one under what a sale of 14,000 base needs, that sale is refused `order too large to fill in one go right now: a smaller one will go`: the row holds something after that many hand-overs, not enough; a refused action leaves nothing, the hand-overs it made among it; (3) the sale of 10,000 then GOES: its action hands over first for as many as its payment needs and no more (their transfers and events 15 come before its own), and is paid in full at the price and the amounts it has with nobody behind; (4) with `collectMost` back at 64, the sale of 14,000 is refused `pool is lent out`, at once and with nothing collected: all that the covered still owe the row would not pay it, the rest is lent.";
+    let note = "AN ACTION COLLECTS FOR ITS OWN PAYMENT, AND AT THE MOST IT MAY COLLECT IT IS REFUSED WHOLE (the owner's fourth condition, 22 Dec; `collectMost`, 64 by default). A pool of 1,000,000 base and 150,000,000 quote; cyd's bid and ask of 50,000,000 base rest a quarter either side of its price (orders 1 and 2). Twenty-four borrow half the pool's base between them, each the same with the same collateral: one group; four borrow nearly all its quote. The owner claims what the loans' trades earned his orders. Ten minutes later the line is raised (`maintMarginPpm` 400,000) and the group is covered in part: the cover buys base from the ask, and the pool's row pays the ask's owner as far as it reaches; the rest it owes the orders' row, and is owed by the twenty-four, who hand over later (one in each action that names the market: `sweep` 1). Then, the bid cancelled so that a sale is paid by the pool alone: (1) with `collectMost` 1, dave's sale of 10,000 base is refused `pool is still collecting from covered borrowers: try again shortly`: the one hand-over went to the orders' row first and the pool's row holds nothing; (2) with `collectMost` one under what a sale of 14,000 base needs, that sale is refused `order too large to fill in one go right now: a smaller one will go`: the row holds something after that many hand-overs, not enough; a refused action leaves nothing, the hand-overs it made among it; (3) the sale of 10,000 then GOES: its action hands over first for as many as its payment needs and no more (their transfers and events 15 come before its own), and is paid in full at the price and the amounts it has with nobody behind; (4) with `collectMost` back at 64, the sale of 14,000 is refused `pool is lent out`, at once and with nothing collected: all that the covered still owe the row would not pay it, the rest is lent. A CLAIM IS PAID AS FAR AS THE ROW THE ORDERS ARE PAID FROM REACHES (the owner, 22 Dec), and is never refused whole for it: with `collectMost` 1, after (1), cyd's claim of order 2 hands over for one and is paid what the row then holds; the rest stays claimable on the order (the order's `unpaid`, which event 18, `orderUnpaid`, says, right after the order's event 4; the final `me.orders` answer of a stage 2 file has `unpaid` after `claimable`); his claim at the end pays it (event 18 says 0).";
     let borrowers: Vec<String> = (1..=24).map(|i| format!("b{i:02}")).collect();
     let lenders = ["q1", "q2", "q3", "q4"];
     let mut fields: Vec<(&str, u64)> = vec![
@@ -1214,12 +1214,16 @@ fn collecting() -> Vec<(String, Value)> {
         m.step(now, "dave", &act(s))
             .map(|(_, out)| out.more.handed.len())
     };
+    let unpaid = |m: &crate::Model| m.orders[&2].unpaid;
     v = v.then(|v| {
         let (m, now) = (v.model(), v.clock);
         let set = with_most(&fields, 1);
         let m1 = m.step(now, "ex", &act(&set)).expect("the parameters").0;
         assert_eq!(said(&m1, now, &small), Err(COLLECTING.to_string()));
-        vec![("ex", set), ("dave", small.clone())]
+        // (The owner's claim is paid in part, and the rest stays on his order.)
+        let m2 = m1.step(now, "cyd", &act(&claim(2))).expect("the claim").0;
+        assert!(unpaid(&m1) == 0 && unpaid(&m2) > 0, "{}", unpaid(&m2));
+        vec![("ex", set), ("dave", small.clone()), ("cyd", claim(2))]
     });
     v = v.then(|v| {
         let (m, now) = (v.model(), v.clock);
@@ -1242,12 +1246,16 @@ fn collecting() -> Vec<(String, Value)> {
                 said(&m3, now, &large),
                 Err(crate::margin::text::LENT_OUT.to_string())
             );
+            // (The owner's next claim pays what the first left unpaid.)
+            let m4 = m3.step(now, "cyd", &act(&claim(2))).expect("the claim").0;
+            assert!(unpaid(&m3) > 0 && unpaid(&m4) == 0, "{}", unpaid(&m4));
             return vec![
                 ("ex", set),
                 ("dave", large.clone()),
                 ("dave", small.clone()),
                 ("ex", back),
                 ("dave", large.clone()),
+                ("cyd", claim(2)),
             ];
         }
         panic!("no most at which the larger sale is too large and the smaller one goes");

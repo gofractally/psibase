@@ -300,12 +300,15 @@ impl Event2 {
 
 /// The place of an event number in the FIXED order of one action
 /// (actions-2.md section 5), for the events this build sends:
-/// 0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 3, 15, 10, 14, 5, 6, 17. (9, the surcharge pot,
+/// 0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 18, 3, 15, 10, 14, 5, 6, 17. (9, the surcharge pot,
 /// stands right after 1, the pool it belongs to; 11, a token's debt, after 9; 10, a
 /// position, after 3. Part 3: 7 after 8, the clock it belongs to; 13 after 11, the debt it
-/// paid; 15 right before 10, the position it left.)
+/// paid; 15 right before 10, the position it left; 18 right after 4, the order it
+/// belongs to.)
 pub fn event_place(number: u8) -> usize {
-    const ORDER: [u8; 18] = [0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 3, 15, 10, 14, 5, 6, 17];
+    const ORDER: [u8; 19] = [
+        0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 18, 3, 15, 10, 14, 5, 6, 17,
+    ];
     ORDER
         .iter()
         .position(|n| *n == number)
