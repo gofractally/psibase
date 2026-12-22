@@ -48,7 +48,13 @@
 //                          writes the person is told, and nothing was written
 //   #settings/general/later    a later version wrote the file (Light): it is shown, every choice is off, and the
 //                          reason stands beside them
-//   #settings/general/refused  what the file holds is no settings record: nothing of it is shown, nothing is written
+//   #settings/general/refused  what the file holds is no settings record (what the dock kept before the record):
+//                          nothing of it is shown, and under the reason is the one press "Start with new settings"
+//                          (settings-anew.ts): Home's question, and after a yes the new settings are written
+//   #settings/general/refused-changed  the same, and another device writes its settings (Dark) before this page's
+//                          write: nothing is written over them, they are shown, and one line says so
+//   #settings/general/refused-failed   the same, and the write is not taken (no fuel): one line says why
+//   #settings/general/refused-newer    what the file holds is a later version's: the reason, and no such press
 //   #settings/apps         Settings: three apps that asked to act in the background (on, off, on); one of them may
 //                          also see your activity (its second switch), and one more app has only that switch
 //   #settings/apps/none    Settings: nobody asked
@@ -97,8 +103,10 @@ import { type Books, openApps } from "./open-apps";
 import { pressHold } from "./press-hold";
 import { settingsView } from "./settings";
 import { shownFor } from "./settings-core";
+import { anewPress, askAnew } from "./settings-anew";
 import { type HomeKept, cannotChange, notChanged, openHomeSettings } from "./settings-kept";
-import { LOOK_DO, type Look, SAID_OK, appearanceRow, lookOf, offLine, saidLine } from "./settings-rows";
+import { HomeRecord, noHomeSettings } from "./settings-record";
+import { ANEW_DO, LOOK_DO, type Look, SAID_OK, anewRow, appearanceRow, lookOf, offLine, saidLine } from "./settings-rows";
 import { sheetTurns } from "./sheet-turns";
 import { mountNotices, mountSigned } from "./signed";
 import { type SignedSwitches, signedSwitches } from "./signed-core";
@@ -466,8 +474,23 @@ const drawSettingsSaid = () => {
         unwritten: settings?.unwritten ?? null,
         writes: dummy.done.filter((one) => one.did === "settingsWriteIf").length,
         said: settingsSaid ?? null,
+        anew: settings?.anewOffered ?? null,
+        busy: anew.busy,
     });
 };
+/** The person starts with new settings (settings-anew.ts), as Home's page has it: its question, and one write for a yes. */
+const anew = anewPress({
+    settings: () => settings,
+    ask: () => askAnew(el, document),
+    say: (words) => {
+        settingsSaid = words;
+        drawSettingsSaid();
+    },
+    draw: () => {
+        settingsUi.draw();
+        drawSettingsSaid();
+    },
+});
 /** The file was read, or a write was taken or was not: Settings is drawn again, and a change that was let go is said once. */
 const settingsTold = (mine: HomeKept) => {
     if (settings !== mine) return;
@@ -518,15 +541,20 @@ const recordOfLine = (name: string) => {
 };
 /** What the dock wrote before its settings were a record: a document as text. No settings record. */
 const OLD_TEXT = () => new TextEncoder().encode(JSON.stringify({ v: 1, at: 5, values: { appearance: "light" } }));
+/** A record of the version after this one: another version's, to this build. */
+const NEWER = () => HomeRecord.encodeChecked({ ...noHomeSettings(), v: 2 });
 /** The sample's settings file as a state of Settings, "General", has it (`how`: what follows `#settings/general/`), and the settings opened over it. */
 const settingsState = (how: string) => {
-    const holds = how === "later" ? recordOfLine("later") : how === "refused" ? OLD_TEXT() : how === "retry" || how === "outrun" ? recordOfLine("appearance-dark") : undefined;
+    const holds = how === "later" ? recordOfLine("later") : how === "refused-newer" ? NEWER() : how.startsWith("refused") ? OLD_TEXT() : how === "retry" || how === "outrun" ? recordOfLine("appearance-dark") : undefined;
     if (holds) dummy.settingsElsewhere(holds);
     else {
         dummy.data.settingsFile = null;
         dummy.said("settingsFile");
     }
-    dummy.settingsOutrun(how === "retry" ? 1 : how === "outrun" ? 3 : 0);
+    // (Another writer before this page's write: the same bytes again, or, where this page starts anew, settings of its own.)
+    if (how === "refused-changed") dummy.settingsOutrun(1, recordOfLine("appearance-dark"));
+    else dummy.settingsOutrun(how === "retry" ? 1 : how === "outrun" ? 3 : 0);
+    dummy.answer("settingsWriteIf", how === "refused-failed" ? { state: "refused", refused: "Not enough fuel." } : { state: "applied" });
     openSettings();
 };
 const settingsUi = settingsView(el, {
@@ -534,7 +562,7 @@ const settingsUi = settingsView(el, {
     // (Of Home's settings only these rows are here: the other sections are empty in the mock.)
     rows: (of) =>
         of === "general"
-            ? [appearanceRow(el, settings?.get(), settingsOff()), ...offLine(el, settingsOff())]
+            ? [appearanceRow(el, settings?.get(), settingsOff()), ...offLine(el, settingsOff()), ...anewRow(el, !!settings?.anewOffered, anew.busy)]
             : of === "apps"
             ? [
                   // (An app's switch "Can see your activity" stands under its switch here where it has both; the apps that have only that one have rows of their own after these.)
@@ -756,6 +784,7 @@ document.addEventListener("click", (event) => {
     // (How things look: one of the three is chosen. And the OK of what was said of a change that was not kept.)
     const look = target.closest<HTMLElement>(`#settings [data-do^="${LOOK_DO}"]`);
     if (look?.dataset.do) return choose(look.dataset.do.slice(LOOK_DO.length) as Look);
+    if (target.closest(`#settings [data-do="${ANEW_DO}"]`)) return void anew.press();
     if (target.closest(`#settings-said [data-do="${SAID_OK}"]`)) {
         settingsSaid = undefined;
         return drawSettingsSaid();

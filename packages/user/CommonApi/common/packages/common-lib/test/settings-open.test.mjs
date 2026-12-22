@@ -28,7 +28,7 @@ register(
 
 const psio = await import("../../../../../../../external/psio/js/src/types.ts");
 const { settingsRecord } = await import("../src/settings-record.ts");
-const { SETTINGS_WRITES_MOST, openSettingsRecord } = await import("../src/settings-open.ts");
+const { SETTINGS_WRITES_MOST, openSettingsRecord, settingsAnewOffered } = await import("../src/settings-open.ts");
 const { bool, field, map, optional, rawString, record, u8, u32 } = psio;
 
 // WHAT AN APP KEEPS: a look, a flag for each of some things (a map whose key is a record, as an app's account is),
@@ -514,4 +514,89 @@ test("a burst of changes on one device while the other writes in the middle of i
     await onPhone.flush();
     const both = { look: 1, note: "laptop", flags: { 1: true } };
     assert.deepEqual([asked(w), w.holds(), shape(onPhone.get()), onPhone.unwritten], [["1:taken", "1:not", "2:taken"], both, both, false]);
+});
+
+// STARTING ANEW, by the person, over what is no record.
+const NOT_VALID = Uint8Array.of(1, 2, 3);
+/** A page that has read a file that is no record: what it shows, and the file as it was read (id 1). */
+const refusedPage = async (bytes = NOT_VALID) => {
+    const w = world();
+    w.put(bytes);
+    const d = device(w);
+    const s = d.open();
+    await s.load();
+    return { w, d, s };
+};
+
+test("what is no record is started anew by the person: the record with nothing set is written, naming the file that was read, and is this build's from then", async () => {
+    const { w, d, s } = await refusedPage();
+    const told = [];
+    let watched = 0;
+    s.subscribe((value) => told.push(shape(value)));
+    s.watch(() => watched++);
+    assert.deepEqual([s.state.kind, settingsAnewOffered(s.state), w.asked], ["refused", true, []]);
+    assert.deepEqual([await s.anew(), asked(w), w.holds(), s.state, s.unwritten, s.notice], ["written", ["1:taken"], shape(none()), { kind: "own" }, false, undefined]);
+    // Whoever listens is told, and the device's copy is the new file's: read at the id the write answered.
+    assert.deepEqual([told, watched, d.copy], [[shape(none())], 1, { id: idOf(2), read: plainOf({}), mine: null }]);
+    // From then it is changed as ever: the next write names the new file.
+    assert.equal(s.set({ look: 2 }).ok, true);
+    await s.flush();
+    assert.deepEqual([asked(w), w.holds().look], [["1:taken", "2:taken"], 2]);
+    // Once it is this build's there is nothing to start anew: nobody is asked anything.
+    assert.deepEqual([await s.anew(), w.asked.length, w.holds().look], ["not-offered", 2, 2]);
+});
+
+test("started anew while somebody else wrote: nothing is written over theirs, and what is there now is shown", async () => {
+    // Another writer's record of this build's.
+    const one = await refusedPage();
+    one.w.meanwhile = [() => one.w.put(plainOf({ look: 2 }))];
+    assert.deepEqual([await one.s.anew(), asked(one.w), one.w.holds().look, one.s.state, shape(one.s.get()).look, one.w.reads], ["changed", ["1:not"], 2, { kind: "own" }, 2, 2]);
+    assert.deepEqual(one.d.copy, { id: idOf(2), read: plainOf({ look: 2 }), mine: null });
+    // A later build's record: shown, and not to be changed or started anew.
+    const two = await refusedPage();
+    const theirs = Grown.encodeChecked({ ...none(), look: 1, more: 9 });
+    two.w.meanwhile = [() => two.w.put(theirs)];
+    assert.deepEqual([await two.s.anew(), two.w.file.bytes, two.s.state, shape(two.s.get()).look], ["changed", sealed(theirs), { kind: "later" }, 1]);
+    assert.deepEqual([await two.s.anew(), asked(two.w)], ["not-offered", ["1:not"]]);
+    // What is no record again, under another id: still refused, and the next press names THAT file.
+    const three = await refusedPage();
+    three.w.meanwhile = [() => three.w.put(Uint8Array.of(4, 5))];
+    assert.deepEqual([await three.s.anew(), three.s.state.kind, three.w.file.bytes], ["changed", "refused", sealed(Uint8Array.of(4, 5))]);
+    assert.deepEqual([await three.s.anew(), asked(three.w), three.w.holds()], ["written", ["1:not", "2:taken"], shape(none())]);
+    // The file is gone: there is none, and nothing is written to make one.
+    const four = await refusedPage();
+    four.w.meanwhile = [() => void (four.w.file = null)];
+    assert.deepEqual([await four.s.anew(), four.w.file, four.s.state, asked(four.w)], ["changed", null, { kind: "own" }, ["1:not"]]);
+});
+
+test("starting anew is not offered over what may be a later build's, and asks nobody anything there", async () => {
+    const offered = (refused) => settingsAnewOffered({ kind: "refused", refused });
+    assert.deepEqual(
+        [offered({ kind: "pssz", why: "x" }), offered({ kind: "version", found: 0, known: 1 }), offered({ kind: "version", found: 2, known: 1 }), offered({ kind: "too-large", bytes: 300, most: 255 }), settingsAnewOffered({ kind: "later" }), settingsAnewOffered({ kind: "own" })],
+        [true, true, false, false, false, false],
+    );
+    // A version above this build's; more bytes than its cap; a record a later build wrote; this build's own.
+    for (const bytes of [Kept.encodeChecked({ ...none(), v: 2 }), new Uint8Array(300), Grown.encodeChecked({ ...none(), more: 1 }), plainOf({ look: 1 })]) {
+        const { w, s } = await refusedPage(bytes);
+        const was = w.file;
+        assert.deepEqual([await s.anew(), w.asked, w.file, w.reads], ["not-offered", [], was, 1]);
+    }
+    // Before the file was read there is nothing it could name: it is not read for this, and nothing is written.
+    const w = world();
+    w.put(NOT_VALID);
+    const unread = device(w).open();
+    assert.deepEqual([await unread.anew(), w.asked, w.reads], ["not-offered", [], 0]);
+});
+
+test("starting anew where the vault or the store cannot be reached is said to whoever asked, and the file stays refused", async () => {
+    const { w, s } = await refusedPage();
+    w.locked = true;
+    await assert.rejects(s.anew(), /locked/);
+    w.locked = false;
+    w.away = true;
+    await assert.rejects(s.anew(), /away/);
+    w.away = false;
+    assert.deepEqual([s.state.kind, w.asked, w.file.bytes], ["refused", [], sealed(NOT_VALID)]);
+    // The next press goes through, naming the same file.
+    assert.deepEqual([await s.anew(), asked(w)], ["written", ["1:taken"]]);
 });

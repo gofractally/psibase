@@ -272,6 +272,41 @@ describe("the settings, opened", () => {
         ]);
     });
 
+    // (What the dock kept before the record: a text.)
+    const TEXT_OF_BEFORE = new TextEncoder().encode('{"v":1,"at":1766000000000,"values":{"appearance":"dark"}}');
+    it("what the dock kept before the record is started anew by the person: nothing set is written over that file alone, and it is changed as ever from then", async () => {
+        const w = world();
+        w.put(TEXT_OF_BEFORE);
+        const page = opened(w, device());
+        await page.load();
+        expect([page.anewOffered, await page.anew(), page.anewOffered, cannotChange(page.state), hexOf(w.file!.bytes.slice(1)), w.made]).toEqual([true, "written", false, undefined, hexOf(record({})), 2]);
+        expect([page.set({ appearance: "dark" }).ok, page.get().appearance]).toEqual([true, "dark"]);
+    });
+
+    it("started anew while another device wrote its settings: nothing is written over them, and they are what is shown", async () => {
+        const w = world();
+        w.put(TEXT_OF_BEFORE);
+        const page = opened(w, device());
+        await page.load();
+        w.meanwhile = [() => w.put(plainOf("appearance-dark"))];
+        expect([await page.anew(), page.get().appearance, page.anewOffered, hexOf(w.file!.bytes.slice(1)), w.made]).toEqual(["changed", "dark", false, hexOf(plainOf("appearance-dark")), 2]);
+    });
+
+    it("starting anew is not offered over a later build's record, over what a newer version wrote, or over this build's own, and writes nothing there", async () => {
+        const files: [string, Uint8Array][] = [
+            ["later", plainOf("later")],
+            ["refused", HomeRecord.encodeChecked({ ...noHomeSettings(), v: 2 })],
+            ["own", plainOf("appearance-dark")],
+        ];
+        for (const [kind, plain] of files) {
+            const w = world();
+            w.put(plain);
+            const page = opened(w, device());
+            await page.load();
+            expect([page.state.kind, page.anewOffered, await page.anew(), hexOf(w.file!.bytes.slice(1)), w.made]).toEqual([kind, false, "not-offered", hexOf(plain), 1]);
+        }
+    });
+
     it("a change that was outrun three times, or that the record cannot hold, is said in a sentence", async () => {
         const [w, d] = [world(), device()];
         const kept = opened(w, d);

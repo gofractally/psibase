@@ -73,7 +73,8 @@ import { type PressHold, pressHold } from "./press-hold";
 import { settingsView } from "./settings";
 import { type SectionId, settingsAddress, settingsAt, settingsStoreFor, shownFor } from "./settings-core";
 import { type HomeKept, cannotChange, copyIn, notChanged, openHomeSettings } from "./settings-kept";
-import { LOOK_DO, SAID_OK, appearanceRow, lookOf, offAttrs, offLine, saidLine } from "./settings-rows";
+import { anewPress, askAnew } from "./settings-anew";
+import { ANEW_DO, LOOK_DO, SAID_OK, anewRow, appearanceRow, lookOf, offAttrs, offLine, saidLine } from "./settings-rows";
 import { sheetTurns } from "./sheet-turns";
 import { mountNotices, mountSigned } from "./signed";
 import { signedSwitchesWhileShown } from "./signed-core";
@@ -1066,6 +1067,8 @@ const settingsRows = (section: SectionId | "role"): (Node | string)[] => {
             appearanceRow(el, settings?.get(), settingsOff()),
             // (Why nothing of them can be changed, where that is so: beside the choice that is off.)
             ...offLine(el, settingsOff()),
+            // (Where what the file holds is no record: the one press that starts with new settings, settings-anew.ts.)
+            ...anewRow(el, !!settings?.anewOffered, anew.busy),
             el("div", { class: "rule" }),
             // (Installing the network on this device, where it is not, shown as it is done here; "Reload" in the installed app: pwa.ts.)
             ...pwa.rows("settings"),
@@ -2695,6 +2698,20 @@ const takeSettings = () => {
     keepPreferences(who, { appearance: lookOf(mine.get()) });
 };
 
+/**
+ * THE PERSON STARTS WITH NEW SETTINGS, where what the account's file holds is no record (settings-anew.ts): Home's
+ * own question first, then ONE write for that press, only over the file as it was read.
+ */
+const anew = anewPress({
+    settings: () => settings,
+    ask: () => askAnew(el, document),
+    say: (words) => {
+        settingsSaid = words;
+        drawSettingsSaid();
+    },
+    draw: () => drawPanels(),
+});
+
 /** The person chose how things look. (What every page is told follows from the settings themselves: `takeSettings`, its listener.) */
 const choose = (appearance: Appearance) => {
     if (!who || !settings) return;
@@ -3635,6 +3652,8 @@ document.addEventListener("click", (event) => {
         case SAID_OK:
             settingsSaid = undefined;
             return drawSettingsSaid();
+        case ANEW_DO:
+            return void anew.press();
         case "carried-no":
             // (The place is let go; the person stays where they are, in the store.)
             carried = undefined;

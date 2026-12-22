@@ -550,6 +550,15 @@ it refusal by refusal (common-lib `settings-record.ts`).
   control that would write is off, with the reason beside it); or no
   record of this build's (another `v`, too large, not valid: nothing of it
   is shown and nothing is written; the words are `settingsRefusedWords`).
+- WHAT IS NO RECORD CAN BE STARTED ANEW, BY THE PERSON (`anew()` of the
+  opened settings; `settingsAnewOffered` says where): only where the file
+  cannot be a later build's (bytes that are no record, or a `v` below this
+  build's); never over a `v` above this build's or a file that is too
+  large, and never over a later build's record. It is ONE write, of the
+  record with nothing set, only over the file as it was read as no record.
+  Where somebody wrote meanwhile nothing is written, and what is there now
+  is read and shown. The app puts its own question first, and nothing is
+  sent unasked.
 - THE DEVICE'S COPY is the record's bytes as read, the id they were read
   at, and the record with what is not written yet; never the store of
   record.

@@ -209,6 +209,18 @@ describe("what the person does changes the sample, and whoever watches is handed
         const made = await none.hooks.settingsWriteIf(ONE, null);
         expect([made.state, made.state === "written" && (await none.hooks.settingsWriteIf(TWO, made.id)).state]).toEqual(["written", "changed"]);
     });
+    it("outrun by a writer with bytes of its own: the write finds THOSE in the file; an outrun after it that names none writes what is there, again", async () => {
+        const dummy = hooksDummy();
+        const file = watching(dummy.hooks.settingsFile);
+        const fresh = () => file.items[file.items.length - 1].data!;
+        await dummy.hooks.settingsWriteIf(ONE, null);
+        const THEIRS = Uint8Array.of(7, 7);
+        dummy.settingsOutrun(1, THEIRS);
+        expect([(await dummy.hooks.settingsWriteIf(TWO, fresh().id)).state, hex(fresh().bytes)]).toEqual(["changed", "0707"]);
+        const taken = await dummy.hooks.settingsWriteIf(TWO, fresh().id);
+        dummy.settingsOutrun(1);
+        expect([taken.state, (await dummy.hooks.settingsWriteIf(ONE, fresh().id)).state, hex(fresh().bytes)]).toEqual(["written", "changed", "0102"]);
+    });
     it("a write that is refused says why, and nothing is written or compared", async () => {
         const dummy = hooksDummy();
         dummy.answer("settingsWriteIf", { state: "refused", refused: "Not enough fuel." });

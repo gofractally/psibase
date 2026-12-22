@@ -11,6 +11,10 @@
 // A CHANGE THAT WAS NOT KEPT (settings-kept.ts `notChanged`) is said in the dock's own corner with one press that
 // takes it away (`saidLine`).
 //
+// WHAT THE FILE HOLDS IS NO RECORD, AND THE PERSON MAY START ANEW (settings-kept.ts `anewOffered`): one press under
+// the reason (`anewRow`), and Home's own question before anything is written (`anewQuestion`): what goes, one line
+// each, and what stays. What the press and the question do is settings-anew.ts.
+//
 // This file imports types only.
 import type { HomeSettings } from "./desk";
 
@@ -47,3 +51,36 @@ export const appearanceRow = (el: El, settings: Pick<HomeSettings, "appearance">
 export const SAID_OK = "settings-said-ok";
 /** A change that was not kept, said: the words, and the one press that takes them away. */
 export const saidLine = (el: El, words: string): Node[] => [el("p", {}, words), el("button", { class: "press quiet", type: "button", "data-do": SAID_OK }, "OK")];
+
+/** What starts new settings is pressed by (`data-do`), in Settings and in Home's question; and what leaves the question. */
+export const ANEW_DO = "settings-anew";
+export const ANEW_YES = "settings-anew-yes";
+export const ANEW_NO = "settings-anew-no";
+/** The question's id. */
+export const ANEW_ASK = "settings-anew-ask";
+/** EVERY WORD OF STARTING ANEW. `goes`: what the record holds, as Settings and the home screen name it, one line each. */
+export const ANEW_WORDS = {
+    press: "Start with new settings",
+    starting: "Starting…",
+    title: "Start with new settings?",
+    lead: "What was kept for this account cannot be read. New settings take its place:",
+    goes: ["Appearance", "How your home screen is arranged", "Apps that may reach you when closed", "Apps that may use camera and microphone", "Apps blocked from asking for approvals", "Hosts you did not allow"],
+    stays: "Your accounts, your apps and your files stay as they are.",
+    no: "Cancel",
+    changed: "Your settings were changed from somewhere else just now, so nothing was started anew. They are shown as they are.",
+    failed: (why: string) => `New settings were not started: ${why}`,
+} as const;
+/** The one press that starts anew, under the reason; none where it is not offered. `busy`: it was pressed and answered, and the write is on its way. */
+export const anewRow = (el: El, offered: boolean, busy: boolean): Node[] =>
+    offered ? [el("button", { class: "press", type: "button", id: ANEW_DO, "data-do": ANEW_DO, ...(busy ? { disabled: "", "aria-busy": "true" } : {}) }, busy ? ANEW_WORDS.starting : ANEW_WORDS.press)] : [];
+/** HOME'S OWN QUESTION BEFORE ANYTHING IS WRITTEN: what goes, one line each; what stays; "Cancel", which has the keyboard when it comes, and the one press that starts anew. */
+export const anewQuestion = (el: El): HTMLDialogElement =>
+    el(
+        "dialog",
+        { id: ANEW_ASK, "aria-labelledby": `${ANEW_ASK}-title` },
+        el("h2", { id: `${ANEW_ASK}-title` }, ANEW_WORDS.title),
+        el("p", {}, ANEW_WORDS.lead),
+        el("ul", {}, ...ANEW_WORDS.goes.map((line) => el("li", {}, line))),
+        el("p", { class: "stays" }, ANEW_WORDS.stays),
+        el("div", { class: "answers" }, el("button", { class: "press quiet", type: "button", "data-do": ANEW_NO, autofocus: "" }, ANEW_WORDS.no), el("button", { class: "press", type: "button", "data-do": ANEW_YES }, ANEW_WORDS.press)),
+    );

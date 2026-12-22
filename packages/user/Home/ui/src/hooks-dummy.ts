@@ -158,6 +158,8 @@ export const hooksDummy = () => {
     const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, at) => byte === b[at]);
     /** How many of the next conditional writes of the settings file find it written from somewhere else just before them. */
     let outruns = 0;
+    /** What the other writer writes at those: these bytes; undefined: what the file holds already, again. */
+    let outrunWith: Uint8Array | undefined;
     /** The settings file is written from somewhere else (another device, the terminal): whatever is there is replaced, and whoever watches is handed it. */
     const writtenElsewhere = (bytes: Uint8Array) => {
         data.settingsFile = { id: nextFileId(), bytes: bytes.slice() };
@@ -251,7 +253,7 @@ export const hooksDummy = () => {
             // (Another writer that comes between this writer's read and its write: `settingsOutrun`.)
             if (outruns > 0 && data.settingsFile) {
                 outruns--;
-                writtenElsewhere(data.settingsFile.bytes);
+                writtenElsewhere(outrunWith ?? data.settingsFile.bytes);
             }
             const now = data.settingsFile?.id ?? null;
             if (!(was === null ? now === null : now !== null && sameBytes(was, now))) return Promise.resolve<SettingsWritten>({ state: "changed", id: now && now.slice() });
@@ -376,10 +378,11 @@ export const hooksDummy = () => {
         /**
          * THE NEXT `times` CONDITIONAL WRITES ARE EACH OUTRUN: just before each, another writer writes the file again
          * (the same bytes, under a new id), so that the write is answered `changed` however fresh its read was. (Of
-         * a file that is there: where there is none, no other writer has anything to write again.)
+         * a file that is there: where there is none, no other writer has anything to write again.) `bytes`: what
+         * the other writer writes instead of the same bytes (its own settings, where this writer's were none).
          */
-        settingsOutrun(times: number) {
-            outruns = times;
+        settingsOutrun(times: number, bytes?: Uint8Array) {
+            [outruns, outrunWith] = [times, bytes];
         },
         /**
          * AN APP'S PAGE ASKS to act in the background, with its reason (the plugin's `background_ask`). An app that was

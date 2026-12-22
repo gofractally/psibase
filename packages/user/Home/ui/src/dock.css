@@ -399,6 +399,19 @@ body[data-width="narrow"] .switch.on::after { transform: translateX(20px); }
 #unpublished p, #settings-said p { margin: 0; min-width: 0; }
 #unpublished b { color: var(--text); font-weight: 600; }
 #unpublished .press, #settings-said .press { flex: none; min-height: 32px; padding: 5px 12px; }
+/* STARTING WITH NEW SETTINGS (settings-anew.ts). The press stands under the reason; Home's question is a dialog of
+   the page's own over everything, inside the window on any screen, its two answers side by side at its foot. */
+#settings #settings-anew { margin: 10px 14px 0; }
+#settings-anew-ask { box-sizing: border-box; width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; padding: 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--bar); color: var(--text); box-shadow: var(--shadow); font-size: 14px; }
+#settings-anew-ask::backdrop { background: rgba(0, 0, 0, .5); }
+#settings-anew-ask h2 { margin: 0 0 10px; font-size: 17px; }
+#settings-anew-ask p { margin: 0 0 8px; color: var(--dim); }
+#settings-anew-ask ul { margin: 0 0 10px; padding-left: 20px; }
+#settings-anew-ask li { margin: 3px 0; }
+#settings-anew-ask .answers { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 14px; }
+body[data-width="narrow"] #settings-anew-ask { width: calc(100vw - 24px); padding: 16px; font-size: 15px; }
+body[data-width="narrow"] #settings-anew-ask ul { padding-left: 18px; }
+body[data-width="narrow"] #settings-anew-ask .answers .press { flex: 1; }
 /* (On a phone an app's own tabs are at the foot of its page: the word is under the dock's bar there, and over none of them.) */
 body[data-width="narrow"] #unpublished, body[data-width="narrow"] #settings-said { font-size: 15px; top: calc(var(--top) + 8px); bottom: auto; left: calc(12px + env(safe-area-inset-left, 0px)); width: auto; }
 body[data-width="narrow"] #unpublished .press, body[data-width="narrow"] #settings-said .press { min-height: 44px; }

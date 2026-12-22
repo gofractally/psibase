@@ -36,6 +36,7 @@ export { type Psio, type PsioType, type SettingsGot, type SettingsOutcome, type 
 // An app's settings kept AS that record, in the sealed file, written only over what was read (settings-open.ts). It stands beside `openSettings` until that one's last caller has moved here.
 export {
     type OpenedSettings,
+    type SettingsAnew,
     type SettingsCopy,
     type SettingsCopyStore,
     type SettingsFileRead,
@@ -46,6 +47,7 @@ export {
     type SettingsWriteAnswer,
     SETTINGS_WRITES_MOST,
     openSettingsRecord,
+    settingsAnewOffered,
 } from "./settings-open";
 // Content ids: the id of bytes or of a stream, as the chain's Files and the IPFS tools compute it (also `@psibase/common-lib/cid`).
 export { CHUNK, FileId, LINKS, cidBytes, cidFromText, cidText, fileCid, fileTop, rawCid, sha256 } from "./cid";

@@ -22,12 +22,14 @@ import * as psio from "../../../../../external/psio/js/src/types";
 import { accountName, accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import type { SettingsSeal } from "../../../CommonApi/common/packages/common-lib/src/settings";
 import {
+    type SettingsAnew,
     type SettingsCopy,
     type SettingsCopyStore,
     type SettingsNotice,
     type SettingsRecordStore,
     type SettingsState,
     openSettingsRecord,
+    settingsAnewOffered,
 } from "../../../CommonApi/common/packages/common-lib/src/settings-open";
 import { type SettingsOutcome, settingsRefusedWords } from "../../../CommonApi/common/packages/common-lib/src/settings-record";
 import { type HomeSettings, isApp } from "./desk";
@@ -147,6 +149,10 @@ export interface HomeKept {
     watch(fn: () => void): () => void;
     load(): Promise<boolean>;
     flush(): Promise<void>;
+    /** WHETHER THE PERSON MAY START WITH NEW SETTINGS: what the file holds is no record, and cannot be a later build's (common-lib settings-open.ts `settingsAnewOffered`). */
+    readonly anewOffered: boolean;
+    /** The person starts with new settings: ONE write, only over the file that was read as no record; where somebody wrote meanwhile nothing is written and what is there now is shown (`changed`). For a press of the person's, after Home's question (settings-anew.ts). */
+    anew(): Promise<SettingsAnew>;
     readonly remote: boolean;
     readonly unwritten: boolean;
     readonly state: SettingsState;
@@ -176,6 +182,10 @@ export const openHomeSettings = (options: { copy: SettingsCopyStore; seal?: Sett
         watch: opened.watch,
         load: opened.load,
         flush: opened.flush,
+        get anewOffered() {
+            return settingsAnewOffered(opened.state);
+        },
+        anew: opened.anew,
         remote: opened.remote,
         get unwritten() {
             return opened.unwritten;

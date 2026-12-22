@@ -841,7 +841,17 @@ Each with the alternative that was not taken.
     common-lib `settings-open.ts`). A file a LATER version wrote is shown
     and every control that would write it is off, with the reason beside
     it; a file that is no record of this version's is not shown and not
-    written. The device's copy
+    written. WHERE SUCH A FILE CANNOT BE A LATER VERSION'S (the document
+    form of before, or bytes that are no record), Settings, General has ONE
+    press under the reason, "Start with new settings". Home's own question
+    comes first and says what goes (the look, how the home screen is
+    arranged, and what each app may do, one line each) and what stays (the
+    accounts, the apps, the files); a yes is ONE write, of settings with
+    nothing set, only over the file as it was read
+    (`ui/src/settings-anew.ts`). Where somebody wrote meanwhile nothing is
+    written: what is there now is shown, and one line says so. What a
+    later version may have written (a `v` above this one's, a record that
+    is too large) has no such press. The device's copy
     (`localStorage`, `home.settings.v2.<account>`: the record's bytes as
     they were read, the id they were read at, and the record with what is
     not written yet; what the document form kept under its key is not

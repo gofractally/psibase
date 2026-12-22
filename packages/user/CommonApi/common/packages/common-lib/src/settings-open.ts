@@ -28,7 +28,10 @@
 //     and the page shows what would write as off, with the reason beside it.
 //   - `refused`: what the file holds is no record of this build's (too large, another version's, not valid:
 //     `settingsRefusedWords`). Nothing of it is shown (`get` is the record with nothing set), nothing is written
-//     over it.
+//     over it by a change. THE PERSON MAY START ANEW over it (`anew`, where `settingsAnewOffered` says so): the
+//     record with nothing set, written ONLY OVER THE REFUSED FILE AS IT WAS READ. Where somebody wrote meanwhile
+//     nothing is written: what is there now is read and taken. Never over what may be a LATER build's (a version
+//     above this build's, or more bytes than its cap, which is raised only with a new version).
 // A VAULT THAT IS LOCKED, or a file that cannot be read now, is none of these and never stops the page: `load`
 // resolves `false`, the device's copy stands, and the next load tries again.
 //
@@ -87,6 +90,22 @@ export type SettingsState = { readonly kind: "own" } | { readonly kind: "later" 
  */
 export type SettingsNotice = { readonly kind: "outrun"; readonly writes: number } | { readonly kind: "not-saved"; readonly refused: SettingsRefused };
 
+/**
+ * WHETHER THE PERSON MAY START ANEW OVER WHAT THE FILE HOLDS: only where it is no record of this build's AND CANNOT
+ * BE A LATER BUILD'S. Not valid bytes, or a version below this build's (which no later build wrote): yes. A version
+ * above this build's, or more bytes than this build's cap (a cap is raised only together with a new version): no,
+ * those are a later build's to keep, as a record of this version that a later build wrote is.
+ */
+export const settingsAnewOffered = (state: SettingsState): boolean =>
+    state.kind === "refused" && (state.refused.kind === "pssz" || (state.refused.kind === "version" && state.refused.found < state.refused.known));
+
+/**
+ * What became of starting anew. `written`: the record with nothing set is in the file's place. `changed`: NOTHING
+ * WAS WRITTEN, somebody wrote the file meanwhile; what is there now was read and is what `state` and `get` say.
+ * `not-offered`: nothing was asked of anybody (`settingsAnewOffered`).
+ */
+export type SettingsAnew = "written" | "changed" | "not-offered";
+
 /** The most writes in a row that were not taken, for one change. */
 export const SETTINGS_WRITES_MOST = 3;
 
@@ -129,6 +148,12 @@ export interface OpenedSettings<T> {
     load(): Promise<boolean>;
     /** Whatever waits to be written, written now. */
     flush(): Promise<void>;
+    /**
+     * THE PERSON STARTS WITH NEW SETTINGS over a file that is no record (`settingsAnewOffered`): ONE write, of the
+     * record with nothing set, naming the id the refused file was read at. Called for a press of the person's and
+     * never by itself. Rejects where the vault or the store could not be reached: nothing is changed then.
+     */
+    anew(): Promise<SettingsAnew>;
     /** Whether there is a file at all (the vault's calls and a store were given). False: the device's copy only. */
     readonly remote: boolean;
     /** Whether the device has a change the file does not. */
@@ -284,7 +309,9 @@ export const openSettingsRecord = <T extends { readonly v: number }>(options: Se
         }
     };
 
-    type Found = { kind: "same" } | { kind: "refused"; refused: SettingsRefused } | { kind: "own" | "later"; read: Read };
+    type Found = { kind: "same" } | { kind: "refused"; refused: SettingsRefused; id: Uint8Array } | { kind: "own" | "later"; read: Read };
+    /** The id the file that is no record was read at: what starting anew names (null: no such file was read). */
+    let refusedAt: Uint8Array | null = null;
     /** One read of the file, opened and judged. */
     const found = async (): Promise<Found> => {
         const file = await store!.read();
@@ -293,10 +320,10 @@ export const openSettingsRecord = <T extends { readonly v: number }>(options: Se
         if (base.id && sameBytes(file.id, base.id)) return { kind: "same" };
         const plain = await seal!.open(file.bytes);
         const got = record.get(plain);
-        if (!got.ok) return { kind: "refused", refused: got.refused };
+        if (!got.ok) return { kind: "refused", refused: got.refused, id: file.id };
         if (got.value.later) return { kind: "later", read: { id: file.id, bytes: plain, plain: null, value: got.value.shown } };
         const again = record.set(got.value.shown);
-        if (!again.ok) return { kind: "refused", refused: again.refused };
+        if (!again.ok) return { kind: "refused", refused: again.refused, id: file.id };
         return { kind: "own", read: { id: file.id, bytes: plain, plain: again.value, value: got.value.shown } };
     };
     /** What was read is taken as what the file holds; where this page has changes of its own they are put into it. */
@@ -304,9 +331,10 @@ export const openSettingsRecord = <T extends { readonly v: number }>(options: Se
         if (now.kind === "refused") {
             // NO RECORD OF THIS BUILD'S: nothing of it is shown, nothing is written over it, and what this page had changed is let go.
             base = noFile();
-            [mine, minePlain, unwritten, state] = [base.value, base.plain, false, { kind: "refused", refused: now.refused }];
+            [mine, minePlain, unwritten, state, refusedAt] = [base.value, base.plain, false, { kind: "refused", refused: now.refused }, now.id];
             return;
         }
+        refusedAt = null;
         if (now.kind === "later") {
             // A LATER BUILD'S: shown as far as this build knows it, and not changed.
             base = now.read;
@@ -401,6 +429,25 @@ export const openSettingsRecord = <T extends { readonly v: number }>(options: Se
         run.then(over, over);
         return run;
     };
+    const anew = (): Promise<SettingsAnew> =>
+        turn(async () => {
+            if (!refusedAt || !settingsAnewOffered(state)) return "not-offered";
+            const fresh = noFile();
+            const sealed = await seal!.seal(fresh.plain!);
+            const answer = await store!.writeIf(sealed, refusedAt);
+            if ("written" in answer) {
+                base = { ...fresh, id: answer.written, bytes: fresh.plain };
+                [mine, minePlain, unwritten, state, notice, refusedAt] = [base.value, base.plain, false, OWN, undefined, null];
+            } else {
+                // SOMEBODY WROTE MEANWHILE: nothing is written over it. What is there now is read and taken, whatever it is.
+                const now = await found();
+                if (now.kind !== "same") take(now);
+            }
+            keep();
+            tell();
+            told();
+            return "written" in answer ? "written" : "changed";
+        });
     /** What waits is written: after the file was read, if this page has not read it yet (by the read that is on its way, where one is). */
     const send = (): Promise<void> => (reconciled ? write() : (loading ?? load()).then(() => undefined));
 
@@ -433,6 +480,7 @@ export const openSettingsRecord = <T extends { readonly v: number }>(options: Se
         },
         load,
         flush: send,
+        anew,
         remote,
         get unwritten() {
             return unwritten;
