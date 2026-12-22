@@ -290,15 +290,18 @@ describe("the way into Margin, with the flags a network has (`?flags=network`: o
     const inMargin = (doc: Document) => doc.querySelector("#form")?.getAttribute("data-mode") === "margin";
     it("where the plugin says the market's margin is open, the Spot form offers Spot / Margin (no flag of the build is asked), and each form leads to the other", async () => {
         const doc = await page("margin=long&flags=network");
-        await until("the margin form", () => inMargin(doc));
+        // (a network's page opens on the Spot form: its address names no form. The switch stands in it once the plugin
+        // has said the market's margin is open.)
+        await until("the spot form's switch", () => !!doc.querySelector("#form #modes"));
         // (a network's flags: nothing of stage 2 is on the page, and margin is)
-        expect([one(doc, "#app").getAttribute("data-stage2"), (await first(mock().features)).margin, (await first(mock().margin_market(1)))?.open]).toEqual(["off", true, true]);
-        await press(doc, "#modes button:first-child");
-        await until("the spot form", () => !!doc.querySelector("#form") && !inMargin(doc));
+        expect([inMargin(doc), one(doc, "#app").getAttribute("data-stage2"), (await first(mock().features)).margin, (await first(mock().margin_market(1)))?.open]).toEqual([false, "off", true, true]);
         expect(modes(doc)).toEqual([["Spot", "true", false], ["Margin", "false", false]]);
         await press(doc, "#modes button:nth-child(2)");
-        await until("the margin form again", () => inMargin(doc));
+        await until("the margin form", () => inMargin(doc));
         expect(modes(doc)).toEqual([["Spot", "false", false], ["Margin", "true", false]]);
+        await press(doc, "#modes button:first-child");
+        await until("the spot form again", () => !!doc.querySelector("#form") && !inMargin(doc));
+        expect(modes(doc)).toEqual([["Spot", "true", false], ["Margin", "false", false]]);
     });
     it("where the market's margin is not open (the plugin says so of that market; or of every market), no switch is offered at all", async () => {
         // (market 2 of the mock-up has no margin side; and without `margin=` no market of it has one)

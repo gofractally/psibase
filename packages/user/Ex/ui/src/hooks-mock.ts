@@ -53,7 +53,9 @@
 //   ?sheet=transfer                               with ?margin=: the Transfer dialog of the margin account, open, set
 //                                                 as one of its entries sets it (app.tsx): ?dir=in|out (into the
 //                                                 account, or out of it) ?place=wallet|spot ?token=<id>
-//   ?market=1..  ?tab=chart|book|trades|order|account  ?view=price|depth|pool|rate
+//   THE VIEW (lib/address.ts: on a network too, and written by the page at every move)
+//   ?market=1..  ?tab=chart|book|trades|order|account  ?atab=orders|positions|balances|lending|history|pool
+//   ?view=price|depth|pool  ?form=margin|spot (absent: Spot; with ?margin= and the mock-up's own flags, Margin)
 import type { Scheme, Undecided } from "./hooks";
 import { MARGIN_SHOWS, type MarginShow, type Show, makeDummy, pace } from "./hooks-dummy";
 

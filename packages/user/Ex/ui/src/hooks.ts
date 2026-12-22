@@ -512,10 +512,11 @@ export type Settings = {
  * `order_most`: Max and the percent buttons of the margin form (`order_most`).
  * `margin_level`: the margin level as a figure and its bar (`Owes.level`, `level_after`: the plugin's, on on a
  * network); without the flag the page says only "Under 1.25x" where the collateral does not carry the loan.
+ * `margin_first` (the sample page of a margin state alone): where the address names no form, the form opens on Margin.
  */
 export type Features = {
     stage2: boolean; margin?: boolean; lending?: boolean; order_loan?: boolean; margin_stops?: boolean;
-    profit?: boolean; order_most?: boolean; margin_level?: boolean;
+    profit?: boolean; order_most?: boolean; margin_level?: boolean; margin_first?: boolean;
 }; // prettier-ignore
 
 export interface PageHooks {

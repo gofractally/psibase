@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit,held,figure,transfer,rows,level,heads (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit,held,figure,transfer,rows,level,heads,way (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -1363,7 +1363,7 @@ for (const engine of ENGINES) {
                 await page.close();
                 if (scheme === "dark") {
                     // (a network has no Stop: Transfer is the third; signed out there is no account: no Transfer)
-                    page = await fresh("margin=long&flags=network");
+                    page = await fresh("margin=long&flags=network&form=margin");
                     await page.waitForSelector("#mmove");
                     row = await kinds(page);
                     ok(same(row.says, ["Limit*", "Market", "Transfer"]) && row.transfer && row.oneLine && row.head === 0, "the order-type row with a network's flags: it is not Limit, Market, Transfer on one line", row);
@@ -1946,6 +1946,32 @@ for (const engine of ENGINES) {
                 await page.close();
             }
         }
+        // ---- THE WAY INTO MARGIN, with the flags a network has (`flags=network`: nothing of stage 2). The page opens on
+        // the Spot form (its address names no form). Where the market's margin is open the Spot form offers Spot /
+        // Margin, in view, and each form leads to the other; an address that names the Margin form opens on it; where
+        // the margin is not open, no switch is offered at all.
+        if (part("way") && !keptOnly) {
+            const mode = (page) => page.evaluate(() => document.querySelector("#form").getAttribute("data-mode"));
+            const page = await open("margin=long&flags=network");
+            await page.waitForSelector("#form #modes");
+            ok((await mode(page)) !== "margin" && (await page.getAttribute("#app", "data-stage2")) === "off", "with a network's flags the form does not open on Spot, or stage 2 is on the page", await mode(page));
+            const offered = await page.evaluate(() => [...document.querySelectorAll("#form #modes button")].map((b) => [b.textContent, b.getAttribute("aria-pressed"), b.disabled]));
+            ok(JSON.stringify(offered) === JSON.stringify([["Spot", "true", false], ["Margin", "false", false]]), "the Spot form of a market whose margin is open does not offer Spot / Margin", offered);
+            await press(page, "#modes button:nth-child(2)");
+            await page.waitForFunction(() => document.querySelector("#form").getAttribute("data-mode") === "margin");
+            await press(page, "#modes button:first-child");
+            await page.waitForFunction(() => document.querySelector("#form").getAttribute("data-mode") !== "margin");
+            await page.close();
+            const named = await open("margin=long&flags=network&form=margin");
+            await named.waitForSelector("#form #modes");
+            ok((await mode(named)) === "margin", "an address that names the Margin form does not open on it", await mode(named));
+            await named.close();
+            const other = await open("margin=long&flags=network&market=2");
+            const side = await other.evaluate(() => new Promise((done) => globalThis.exMock.margin_market(2)((v) => done(v ? v.open : null))));
+            ok(side === false && (await mode(other)) !== "margin" && (await other.locator("#modes").count()) === 0, "a market whose margin is not open offers Spot / Margin", { open: side, switches: await other.locator("#modes").count() });
+            await other.close();
+        }
+
         if (ONLY) {
             results.push(`done  ${where}: ${checks} checks`);
             await context.close();
@@ -2240,26 +2266,6 @@ for (const engine of ENGINES) {
             const spot = await tall();
             ok(margin === spot, "the strip is not the same row in Margin as in Spot", { margin, spot });
             await page.close();
-        }
-
-        // ---- THE WAY INTO MARGIN, with the flags a network has (`flags=network`: nothing of stage 2). Where the market's
-        // margin is open the Spot form offers Spot / Margin, in view, and each form leads to the other; where it is not
-        // open, no switch is offered at all.
-        {
-            const mode = (page) => page.evaluate(() => document.querySelector("#form").getAttribute("data-mode"));
-            const page = await open("margin=long&flags=network");
-            ok((await mode(page)) === "margin" && (await page.getAttribute("#app", "data-stage2")) === "off", "with a network's flags the form does not open in Margin, or stage 2 is on the page");
-            await press(page, "#modes button:first-child");
-            await page.waitForFunction(() => document.querySelector("#form").getAttribute("data-mode") !== "margin");
-            const offered = await page.evaluate(() => [...document.querySelectorAll("#form #modes button")].map((b) => [b.textContent, b.getAttribute("aria-pressed"), b.disabled]));
-            ok(JSON.stringify(offered) === JSON.stringify([["Spot", "true", false], ["Margin", "false", false]]), "the Spot form of a market whose margin is open does not offer Spot / Margin", offered);
-            await press(page, "#modes button:nth-child(2)");
-            ok((await mode(page)) === "margin", "Margin was pressed in the Spot form and the margin form is not there", await mode(page));
-            await page.close();
-            const other = await open("margin=long&flags=network&market=2");
-            const side = await other.evaluate(() => new Promise((done) => globalThis.exMock.margin_market(2)((v) => done(v ? v.open : null))));
-            ok(side === false && (await mode(other)) !== "margin" && (await other.locator("#modes").count()) === 0, "a market whose margin is not open offers Spot / Margin", { open: side, switches: await other.locator("#modes").count() });
-            await other.close();
         }
 
         // ---- THE POSITIONS TAB'S COUNT IS OF WHAT ITS PANE LISTS: collateral held with nothing owed is no position (no

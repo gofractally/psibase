@@ -848,6 +848,8 @@ describe("the contract's shape", () => {
         expect([(await now(d.margin_market(1)))?.open, (await now(d.margin_market(2)))?.open, (await now(dummy({ network: true }).margin_market(1)))?.open]).toEqual([true, false, undefined]);
         // (without the option: the mock-up's own flags, stage 2 with them)
         expect((await now(dummy({ margin: "long" }).features)).stage2).toBe(true);
+        // (the sample page of a margin state opens its form on Margin; a page that shows none does not say so, and a network's flags never do)
+        expect([(await now(dummy({ margin: "long" }).features)).margin_first, (await now(dummy({}).features)).margin_first]).toEqual([true, undefined]);
     });
     it("with stage 2 off nothing of margin answers: queries are empty and intents say margin not open", async () => {
         const d = dummy();

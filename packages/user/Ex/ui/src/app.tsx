@@ -1,6 +1,6 @@
-// THE PAGE. It holds the live queries open, keeps what the person has
-// chosen (market, tabs, chart), and hands both to the panels. Everything
-// it knows comes through `#hooks` (src/hooks.ts); it starts no timer to
+// THE PAGE. It holds the live queries open, shows the view the address
+// names (market, tabs, chart, form: lib/address.ts), and hands both to the
+// panels. Everything it knows comes through `#hooks` (src/hooks.ts); it starts no timer to
 // refresh. The one wake-up it sets is the plugin's (plugin.schema, "NO
 // POLLING"): at the earliest time an order of the person is to be
 // cancelled it calls `tick`, which reads nothing from the node.
@@ -15,23 +15,26 @@ import { MarginForm, type MarginSheet, MarginSheets } from "./components/margin"
 import { Book, ChartPanel, type ChartMode, Details, Strip, Trades } from "./components/market";
 import type { Features, Level, MarketId, Mode, OrderId, Price, Receipt, Settings } from "./hooks";
 import { accountKey } from "./lib/account";
+import { type NarrowTab, useView } from "./lib/address";
 import { HistoryPages, first, isUnread, rowsOf } from "./lib/history";
 import { readRows, unreadOf } from "./lib/rows";
 import { useLive, useNarrow } from "./lib/use";
 import { brokeOff } from "./lib/failure";
 import { type Page, PageContext, type Pending, type Sheet, said } from "./view";
 
-type NarrowTab = "chart" | "book" | "trades" | "order" | "account";
 const NTABS: [NarrowTab, string][] = [["chart", "Chart"], ["book", "Book"], ["trades", "Trades"], ["order", "Order"], ["account", "Account"]]; // prettier-ignore
 const DEFAULTS: Settings = { scheme: "auto", default_expiry: null, tolerance: 5000 };
 const NO_FEATURES: Features = { stage2: false };
+/** The keys by which an address asks for a dialog (taken out of it as the dialog opens). */
+const NEW_ASK = ["sheet", "shares", "amount"], TRANSFER_ASK = ["sheet", "dir", "place", "token"]; // prettier-ignore
+// (What the address ASKED FOR as the page was loaded, beyond the view: a dialog, once. The view itself is lib/address.ts.)
 const asked = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
-const oneOf = <T extends string>(v: string | null, all: readonly T[], or: T): T => (all.includes(v as T) ? (v as T) : or);
 
 export function App() {
     const session = useLive("session", () => hooks.session);
     const settings = useLive("settings", () => hooks.settings) ?? DEFAULTS;
-    const features = useLive("features", () => hooks.features) ?? NO_FEATURES;
+    const switches = useLive("features", () => hooks.features);
+    const features = switches ?? NO_FEATURES;
     const markets = useLive("markets", () => hooks.markets(100, null));
     const stamp = useLive("stamp", () => hooks.stamp);
     const user = session?.user ?? null;
@@ -39,15 +42,12 @@ export function App() {
     const who = accountKey(user);
     const narrow = useNarrow();
 
-    const [marketId, setMarketId] = useState<MarketId | null>(() => (asked.get("market") ? Number(asked.get("market")) : null));
-    const [ntab, setNtab] = useState<NarrowTab>(() => oneOf(asked.get("tab"), ["chart", "book", "trades", "order", "account"], "chart"));
-    const [atab, setAtab] = useState<AccountTab>(() => oneOf(asked.get("atab"), ["orders", "positions", "balances", "lending", "history", "pool"], "orders"));
-    const [chart, setChart] = useState<ChartMode>(() => oneOf(asked.get("view"), ["price", "depth", "pool"], "price"));
+    // THE VIEW IS THE ADDRESS'S (lib/address.ts): which market, which tabs, what the chart shows, which form.
+    const { view, go, correct } = useView();
+    const { market: marketId, ntab, atab, chart } = view;
     const [interval, setIv] = useState(3600);
     const [punit, setPunit] = useState(0);
     const [zoom, setZoom] = useState(2);
-    // Spot or Margin is chosen for each market (`?margin=`, the mock: the form opens on Margin).
-    const [modes, setModes] = useState<Record<MarketId, Mode>>({});
     const [msheet, setMsheet] = useState<MarginSheet | null>(null);
     const [picked, setPicked] = useState<{ price: Price; n: number } | null>(null);
     const [marked, setMarkedId] = useState<OrderId | null>(null);
@@ -72,7 +72,8 @@ export function App() {
     const listed = useLive(`listed:${who}`, user && sheet?.kind === "new" ? () => hooks.wallet_tokens : null);
     // MARGIN, as the plugin says it: the market's margin side, the person's margin account of the market shown, and
     // every market in which they owe or hold (the Positions tab). Asked where `features.margin` is on.
-    const marginSide = useLive(`mside:${id}`, features.margin && id !== null ? () => hooks.margin_market(id) : null) ?? null;
+    const sideAnswer = useLive(`mside:${id}`, features.margin && id !== null ? () => hooks.margin_market(id) : null);
+    const marginSide = sideAnswer ?? null;
     const accountAnswer = useLive(`macct:${who}:${id}`, user && features.margin && id !== null && marginSide?.open ? () => hooks.positions(id) : null);
     const everywhereAnswer = useLive(`mpos:${who}`, user && features.margin ? () => hooks.positions(null) : null);
     const account = useMemo(() => readRows(accountAnswer), [accountAnswer]);
@@ -97,8 +98,34 @@ export function App() {
     // THE MARKET'S MARGIN IS OPEN: the plugin says so of the market (`MarginMarket.open`). Spot / Margin is offered by
     // the form where this is so, and nowhere else.
     const marginOpen = !!features.margin && !!marginSide?.open;
-    const mode: Mode = id !== null && marginOpen ? (modes[id] ?? (asked.has("margin") ? "MARGIN" : "SPOT")) : "SPOT";
-    const setMode = (m: Mode) => { if (id !== null) setModes((all) => ({ ...all, [id]: m })); }; // prettier-ignore
+    // THE FORM is the one the address names (`form=`); where it names none, Spot (the sample page of a margin state
+    // opens on Margin: `Features.margin_first`). Margin only where the market's margin is open.
+    const mode: Mode = id !== null && marginOpen ? (view.form ?? (features.margin_first ? "MARGIN" : "SPOT")) : "SPOT";
+    // A PERSON'S MOVE names the market shown with it: the address then says the whole view, whatever the first market is later.
+    const move = useCallback((to: Parameters<typeof go>[0]) => go({ market: id, ...to }), [go, id]);
+    const setMode = (m: Mode) => move({ form: m });
+    const setNtab = (t: NarrowTab) => move({ ntab: t });
+    // (also the page's own move after an order that rests: the press took the person to the open orders, and Back returns)
+    const setAtab = (t: AccountTab) => move({ atab: t });
+    const setChart = (c: ChartMode) => move({ chart: c });
+    // AN ADDRESS THAT NAMES WHAT IS NOT THERE is said truly, in place: a market this network has not (its first is
+    // shown), a tab it does not offer (the open orders are), Margin where the market's margin is closed (Spot is).
+    // Each only once it is KNOWN: the list has come, the switches have, the plugin has said of the market's margin.
+    // A key that names nothing is taken out as the page starts.
+    const noMarket = !!markets && marketId !== null && !markets.some((m) => m.id === marketId);
+    const noTab = !!switches && ((atab === "positions" && !switches.margin) || (atab === "lending" && !switches.lending));
+    const marginClosed = id !== null && !!switches && (!switches.margin || (sideAnswer !== undefined && !marginOpen));
+    const noMargin = view.form === "MARGIN" && marginClosed;
+    useEffect(() => correct({}), [correct]);
+    useEffect(() => {
+        if (noMarket) correct({ market: null });
+    }, [noMarket, correct]);
+    useEffect(() => {
+        if (noTab) correct({ atab: "orders" });
+    }, [noTab, correct]);
+    useEffect(() => {
+        if (noMargin) correct({ form: null });
+    }, [noMargin, correct]);
     // The newest rows of the history are held open here, whichever tab shows. One that could not be read is not an empty one.
     const tail = useLive(`history:${who}`, user ? () => hooks.history(null, null, null, HISTORY_PAGE, null) : null);
     const unread = tail && isUnread(tail) ? tail.unread : null;
@@ -133,9 +160,9 @@ export function App() {
     useEffect(() => {
         const made = wanted && markets?.find((m) => m.base.id === wanted.base && m.quote.id === wanted.quote && m.fee_ppm === wanted.fee);
         if (!made) return;
-        setMarketId(made.id);
+        go({ market: made.id });
         setWanted(null);
-    }, [wanted, markets]);
+    }, [wanted, markets, go]);
 
     // The address may ask for the New market sheet (`sheet=new`; `shares=<market>`: of that market's pool shares; `amount=`: the Token amount).
     const wantSheet = useRef(asked.get("sheet") === "new");
@@ -144,18 +171,26 @@ export function App() {
         wantSheet.current = false;
         const of = markets.find((m) => m.id === Number(asked.get("shares"))), amount = asked.get("amount"); // prettier-ignore
         setSheet({ kind: "new", ...(of ? { shares: { token: of.share_token, of: of.id } } : {}), ...(amount ? { amount } : {}) });
-    }, [markets, user]);
+        // (a dialog is no place: the ask is met, and leaves the address)
+        correct({}, NEW_ASK);
+    }, [markets, user, correct]);
 
     // The address may ask for the Transfer dialog of the open market's margin account (`sheet=transfer`), set as one of
     // its entries sets it: `dir=out`, out of the account (else into it); `place=wallet` or `spot`, the other place;
-    // `token=<id>`, the token. It opens once the market's margin is known to be open and the person is signed in.
+    // `token=<id>`, the token. It opens once the market's margin is known to be open and the person is signed in; where
+    // the market's margin is known to be closed there is nothing to open, and the ask leaves the address all the same.
     const wantTransfer = useRef(asked.get("sheet") === "transfer");
     useEffect(() => {
+        if (wantTransfer.current && marginClosed) {
+            wantTransfer.current = false;
+            correct({}, TRANSFER_ASK);
+        }
         if (!wantTransfer.current || id === null || !user || !marginOpen) return;
         wantTransfer.current = false;
         const place = asked.get("place") === "wallet" ? "WALLET" : asked.get("place") === "spot" ? "SPOT" : null, token = asked.get("token"); // prettier-ignore
         setMsheet({ kind: "move", market: id, dir: asked.get("dir") === "out" ? "out" : "in", ...(place ? { place } : {}), ...(token ? { token: Number(token) } : {}) });
-    }, [id, user, marginOpen]);
+        correct({}, TRANSFER_ASK);
+    }, [id, user, marginOpen, marginClosed, correct]);
 
     const hide = useRef<ReturnType<typeof setTimeout> | null>(null);
     const say = useCallback((text: string) => {
@@ -194,13 +229,13 @@ export function App() {
                 return this.act(hooks.request_read(), "Wallet shown");
             },
             go(m: MarketId) {
-                setMarketId(m);
+                go({ market: m });
                 setMarkedId(null);
             },
             goWhenListed: (base, quote, fee) => setWanted({ base, quote, fee }),
             open: setSheet,
         }),
-        [features, settings, user, markets, say, unreadRows],
+        [features, settings, user, markets, say, unreadRows, go],
     );
 
     const toasted = toast && <div id="toast" role="status" key={toast.n}>{toast.text}</div>;
@@ -234,10 +269,9 @@ export function App() {
         const o = order !== null ? orders.find((x) => x.id === order) : undefined;
         const m = o && markets?.find((x) => x.id === o.market);
         if (!o || !m) return;
-        setMarketId(m.id);
-        setChart("depth");
+        // (one move: the order's market, its depth chart, and where the page is narrow the chart's section)
+        go({ market: m.id, chart: "depth", ...(narrow ? { ntab: "chart" as const } : {}) });
         setZoom((z) => zoomFor(m, o.price, z));
-        if (narrow) setNtab("chart");
     };
     const markedOrder = marked !== null ? orders.find((o) => o.id === marked && o.market === market.id) : undefined;
     const onPending = (p: Pending | null, key: number) => setPending((all) => (p ? [p, ...all] : all.filter((x) => x.key !== key)));

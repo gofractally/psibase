@@ -1407,7 +1407,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // (the mock-up shows what no network has yet: every flag of what it draws is on; `network`: a network's flags alone)
         features: open<Features>([], () => (options.network ? { stage2: false, margin: true, margin_level: true } : {
             stage2, lending: stage2,
-            ...(marginShow ? { margin: true, order_loan: true, margin_stops: true, profit: true, order_most: true, margin_level: true } : null),
+            ...(marginShow ? { margin: true, order_loan: true, margin_stops: true, profit: true, order_most: true, margin_level: true, margin_first: true } : null),
         })), // prettier-ignore
         now,
         sign_in() {

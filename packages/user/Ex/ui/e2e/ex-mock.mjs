@@ -1529,6 +1529,91 @@ async function poolTab(context, size) {
     await done(w, `the pool tab ${size}, no history`);
 }
 
+// ------------------------------------------------------ the address says the view
+/**
+ * THE ADDRESS SAYS THE VIEW (src/lib/address.ts), in a tab's own history. Each move of a person's (a tab of the
+ * account, what the chart shows, Spot or Margin, a market chosen; narrow: a section) is written to the address, which
+ * then names what is shown; Back returns through the views one by one and Forward goes on through them again, the page
+ * never loaded anew; the page loaded again at an address shows the view it showed there, and Back still returns from
+ * it. An address that names what is not there is said truly in place: Back from it leaves the page.
+ */
+async function address(context, narrow, tag) {
+    const w = await open(context, "tick=off&margin=long", narrow);
+    const { page } = w;
+    const at = () => new URL(page.url()).search;
+    const view = () => page.evaluate(() => ({
+        market: Number(/^market (\d+) /.exec(document.querySelector("#detailtext")?.textContent ?? "")?.[1] ?? 0),
+        atab: document.querySelector('#atabs [aria-pressed="true"]')?.getAttribute("data-atab") ?? null,
+        chart: (document.querySelector('#mode [aria-pressed="true"]')?.textContent ?? "").toLowerCase(),
+        form: document.querySelector("#form")?.getAttribute("data-mode") ?? "spot",
+        ntab: document.querySelector("#app")?.getAttribute("data-ntab") ?? null,
+    })); // prettier-ignore
+    const born = () => page.evaluate(() => performance.timeOrigin);
+    /** The address names what is shown: each key it has, and for each it has not, the usual (the form: whichever the page opens on). */
+    const says = async (where) => {
+        const q = new URLSearchParams(at()), v = await view(); // prettier-ignore
+        const named = { market: Number(q.get("market") ?? 1), atab: q.get("atab") ?? "orders", chart: q.get("view") ?? "price", form: q.get("form") ?? v.form, ntab: narrow ? (q.get("tab") ?? "chart") : v.ntab };
+        ok(JSON.stringify(named) === JSON.stringify(v), `${where}: the address ${at()} names ${JSON.stringify(named)}, and the page shows ${JSON.stringify(v)}`);
+        return v;
+    };
+    await w.until("the margin form, as the sample page opens", async () => (await view()).form === "margin" && (await view()).market === 1);
+    const first = await born();
+    const places = [{ what: "the page as it opened", at: at(), view: await says("as the page opened") }];
+    ok(places[0].at === "?tick=off&margin=long", `the page wrote its address with no move made: ${places[0].at}`);
+    /** One move: the press, the address another than it was, and naming what is then shown. */
+    const move = async (what, selector) => {
+        const before = at();
+        await w.press(selector);
+        await w.until(`${what}: the address is another`, () => at() !== before);
+        places.push({ what, at: at(), view: await says(what) });
+    };
+    if (narrow) await move("the Account section", '#ntabs [data-ntab="account"]');
+    await move("the Balances tab", '#atabs [data-atab="balances"]');
+    if (narrow) await move("the Chart section", '#ntabs [data-ntab="chart"]');
+    await move("the depth chart", "#mode button:nth-child(2)");
+    if (narrow) await move("the Order section", '#ntabs [data-ntab="order"]');
+    await move("the Spot form", "#form #modes button:first-child");
+    const spot = places.length - 1;
+    await w.press("#pick");
+    await move("another market", '#picker [data-mk="2"]');
+    // A press on what is shown already is no move: Back from here is still the place before (the loop below).
+    await w.section("account");
+    if (narrow) places.push({ what: "the Account section again", at: at(), view: await says("the Account section again") });
+    await w.press('#atabs [data-atab="balances"]');
+    const shows = async (i) => at() === places[i].at && JSON.stringify(await view()) === JSON.stringify(places[i].view);
+    // BACK, one view at a time, to where the page opened; FORWARD, through them again. The same page all along.
+    for (let i = places.length - 2; i >= 0; i--) {
+        await page.goBack();
+        await w.until(`Back shows ${places[i].what} (${places[i].at}), not ${at()}`, () => shows(i));
+    }
+    for (let i = 1; i < places.length; i++) {
+        await page.goForward();
+        await w.until(`Forward shows ${places[i].what} (${places[i].at}), not ${at()}`, () => shows(i));
+    }
+    ok((await born()) === first, "Back and Forward loaded the page anew");
+    // LOADED AGAIN at the place where Spot was chosen (the sample page opens on Margin): the same view; and Back from
+    // there is the place before it still.
+    for (let i = places.length - 2; i >= spot; i--) await page.goBack();
+    await w.until(`Back shows ${places[spot].what}`, () => shows(spot));
+    await page.reload();
+    await page.waitForSelector("#strip #pair");
+    await w.until(`loaded again at ${places[spot].at}, the page shows what it showed there, not ${at()}`, () => shows(spot));
+    await page.goBack();
+    await w.until(`after the page was loaded again, Back shows ${places[spot - 1].what}`, () => shows(spot - 1));
+    await done(w, `${tag} address`);
+    // WHAT IS NOT THERE: a market this network has not, a tab it does not offer, Margin where no market of it has it
+    // asked for by the address of a tab opened new. The first market, its open orders and the Spot form are shown, the
+    // address names none of the three, and Back leaves the page: the correction added no entry.
+    const other = await open(context, "tick=off&flags=network&market=99&atab=lending&form=margin&view=depth", narrow);
+    const there = () => new URL(other.page.url()).search;
+    await other.until(`the address said truly, not ${there()}`, () => there() === "?tick=off&flags=network&view=depth");
+    const shown = await other.page.evaluate(() => [document.querySelector("#detailtext")?.textContent.split(" ").slice(0, 2).join(" "), document.querySelector('#atabs [aria-pressed="true"]')?.getAttribute("data-atab"), document.querySelector("#form")?.getAttribute("data-mode") ?? "spot", document.querySelector('#mode [aria-pressed="true"]')?.textContent]);
+    ok(shown.join("|") === "market 1|orders|spot|Depth", `the nearest view that is, is not what is shown: ${shown.join("|")}`);
+    await other.page.goBack();
+    await other.until(`Back from a corrected address leaves the page, and does not stay at ${other.page.url()}`, () => other.page.url() === "about:blank");
+    await other.page.close();
+}
+
 // --------------------------------------------------------------------- run
 const server = spawn(process.execPath, [SERVE, FILE, String(PORT)], { stdio: ["ignore", "pipe", "inherit"] });
 const results = [];
@@ -1579,6 +1664,7 @@ try {
             await run("two markets of one pair", "light", (c) => twins(c, narrow, tag));
             for (const scheme of SCHEMES) await run(`tokens, ${scheme}`, scheme === "dark" ? "light" : "dark", (c) => tokens(c, narrow, scheme, `${tag}-${scheme}`));
             await run("stage 2 switch on", "light", (c) => stage2(c, narrow, tag));
+            await run("the address says the view", "light", (c) => address(c, narrow, tag));
             if (!narrow) await run("a wide device that is touched", "light", (c) => touched(c, tag), true);
         }
         await browser.close();

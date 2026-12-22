@@ -1648,7 +1648,7 @@ describe("a forced cover among the past trades, as the plugin says it", () => {
 
 describe("what the plugin has no answer for is not on a network's page", () => {
     it("with a network's flags over the mock-up's own data: no Lending tab, no Stop tab in Margin, no Max, no profit and loss, no stops of a position; the Positions tab is there", async () => {
-        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=positions");
+        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=positions&form=margin");
         vi.resetModules();
         const { hooks } = await import("#hooks");
         hooks.features = (handler) => (handler(LIVE), () => undefined);
@@ -1682,7 +1682,7 @@ describe("what the plugin has no answer for is not on a network's page", () => {
 describe("the market shown: the form's lines and the Positions row are of one answer", () => {
     /** The page with a network's flags over the mock-up's long; from then on the test says each of the two queries' answers itself. */
     async function pageOver() {
-        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=positions");
+        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=positions&form=margin");
         vi.resetModules();
         const { hooks } = await import("#hooks");
         hooks.features = (handler) => (handler(LIVE), () => undefined);
