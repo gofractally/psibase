@@ -1051,10 +1051,20 @@ fn the_closed_come_first(f: Faults) -> Play {
     )
 }
 
-/// Six on one step with `sweep` at its default: the action that makes the cover hands over
-/// for two of them and no more, and so does each action in the market after it; three
+/// Six on one step with `sweep` at its default, ONE: the action that makes the cover hands
+/// over for one of them and no more, and so does each action in the market after it; six
 /// actions, and nobody is behind.
 fn the_collection_is_bounded(f: Faults) -> Play {
+    six_on_one_step(f, None)
+}
+
+/// The same with the collection set to TWO an action: three actions. (An action that hands
+/// over for two is where a row that forgot what it has seen is found a second time.)
+fn the_collection_at_two(f: Faults) -> Play {
+    six_on_one_step(f, Some(2))
+}
+
+fn six_on_one_step(f: Faults, sweep: Option<u32>) -> Play {
     let people = names(&["m1", "m2", "m3", "m4", "m5", "m6"]);
     let sizes = [
         1_000_003u64,
@@ -1068,13 +1078,20 @@ fn the_collection_is_bounded(f: Faults) -> Play {
         p.pos.open_margin_ppm = 1_000_000;
         p.pos.step_cap_ppm = 0;
         p.cover.cover_min = 1;
+        if let Some(k) = sweep {
+            p.cover.sweep = k;
+        }
     });
+    let each = w.m.s2.markets[&MK].params.cover.sweep as usize;
+    check("the play", each == sweep.unwrap_or(1) as usize, || {
+        format!("the collection is {each} an action")
+    })?;
     for (who, size) in people.iter().zip(sizes) {
         w.lend(who, size, 18 * size)?;
     }
     w.now += 600;
     let mut handed = vec![];
-    for i in 0..3 {
+    for i in 0..6 / each {
         let out = if i == 0 {
             w.line("the line is raised", 120_000)?
         } else {
@@ -1083,7 +1100,7 @@ fn the_collection_is_bounded(f: Faults) -> Play {
         let who: Vec<String> = out.more.handed.iter().map(|h| h.1.clone()).collect();
         check(
             "an action hands over for no more than `sweep`",
-            who.len() == 2 && (i > 0) == out.more.cover_steps.is_empty(),
+            who.len() == each && (i > 0) == out.more.cover_steps.is_empty(),
             || format!("action {i} handed over for {who:?}"),
         )?;
         handed.extend(who);
@@ -1092,7 +1109,7 @@ fn the_collection_is_bounded(f: Faults) -> Play {
     check(
         "the play",
         handed == people && w.m.s2.margin.late(MK, Faults::NONE).is_none(),
-        || format!("three actions handed over for {handed:?}"),
+        || format!("{} actions handed over for {handed:?}", 6 / each),
     )
 }
 
@@ -1101,6 +1118,14 @@ fn the_collection_is_bounded_and_takes_the_groups_covered_whole_first() {
     red(
         "the collection is bounded",
         the_collection_is_bounded,
+        &[(
+            Fault::CaSweepUnbounded,
+            "an action hands over for no more than `sweep`",
+        )],
+    );
+    red(
+        "the collection at two an action",
+        the_collection_at_two,
         &[
             (
                 Fault::CaSweepUnbounded,
@@ -1710,8 +1735,10 @@ fn known_divergence_a_little_collateral_after_two_covers_in_part_is_refused() {
 }
 
 /// The least deposit accepted after two covers in the play above, atoms of quote: about
-/// half a hundredth of the 135,838,080 his position counts.
-const LEAST_AFTER_TWO: u64 = 665_607;
+/// half a hundredth of what his position counts. (With the collection at 2 an action it
+/// was 665,607: at 1 one more of his group is behind at the second cover, and he keeps an
+/// atom fewer: the finding of 22 Dec, 05:50.)
+const LEAST_AFTER_TWO: u64 = 665_608;
 
 // ----- the pool's price is its book's ------------------------------------------------------
 

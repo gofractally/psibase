@@ -30,7 +30,8 @@ pub struct CoverParams {
     /// (`Run::collect`). Not T's: a cover writes its group's record alone, and
     /// what its members owe the pool's row is collected by their own next
     /// actions and, so that no claim stays open for ever, by everybody's.
-    /// 0: by their own actions alone. At most `SWEEP_MOST`.
+    /// 0: by their own actions alone. At most `SWEEP_MOST`. The default is 1 (the owner,
+    /// 22 Dec: "each order that comes in should process one covering claim").
     pub sweep: u32,
     /// THE ROUNDING ALLOWANCE, collateral side (22 Dec): every test of "enough
     /// collateral" (the filing, and so the opening test, every take-out, every
@@ -60,7 +61,7 @@ impl Default for CoverParams {
         CoverParams {
             cover_min: 10_000,
             chase_window: 600,
-            sweep: 2,
+            sweep: 1,
             rounding_atoms: 3,
             rounding_debt: 1,
         }

@@ -70,7 +70,7 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2,
+                "sweep": 1,
                 "roundingAtoms": 3,
                 "roundingDebt": 1
               }
@@ -127,7 +127,7 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2,
+          "sweep": 1,
           "roundingAtoms": 3,
           "roundingDebt": 1
         }
@@ -167,7 +167,7 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2,
+                "sweep": 1,
                 "roundingAtoms": 3,
                 "roundingDebt": 1
               }
@@ -249,7 +249,7 @@
           "rateCatchupMax": 512,
           "coverMin": 4000000000,
           "chaseWindow": 600,
-          "sweep": 2,
+          "sweep": 1,
           "roundingAtoms": 3,
           "roundingDebt": 1
         }
@@ -289,7 +289,7 @@
                 "rateCatchupMax": 512,
                 "coverMin": 4000000000,
                 "chaseWindow": 600,
-                "sweep": 2,
+                "sweep": 1,
                 "roundingAtoms": 3,
                 "roundingDebt": 1
               }
@@ -596,7 +596,7 @@
           "rateCatchupMax": 512,
           "coverMin": 4000000000,
           "chaseWindow": 600,
-          "sweep": 2,
+          "sweep": 1,
           "roundingAtoms": 3,
           "roundingDebt": 1
         }
@@ -605,8 +605,7 @@
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 2, "from": "ex.lender.17.1", "to": "ex.ex.18.1", "amount": "75128560", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
-          { "token": 2, "from": "ex.taker.17.1", "to": "ex.ex.18.1", "amount": "75128560", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } }
+          { "token": 2, "from": "ex.lender.17.1", "to": "ex.ex.18.1", "amount": "75128560", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } }
         ],
         "events": [
           {
@@ -639,7 +638,7 @@
                 "rateCatchupMax": 512,
                 "coverMin": 4000000000,
                 "chaseWindow": 600,
-                "sweep": 2,
+                "sweep": 1,
                 "roundingAtoms": 3,
                 "roundingDebt": 1
               }
@@ -674,29 +673,11 @@
             "fields": ["lender", 1, 1, "75128560", "500506", "75054", 1, 6300, "12884901888"]
           },
           {
-            "name": "covered",
-            "fields": ["taker", 1, 1, "75128560", "500506", "75054", 1, 6300, "12884901888"]
-          },
-          {
             "name": "positionChanged",
             "fields": [
               "lender",
               1,
               ["0", "5759071"],
-              0,
-              "0",
-              0,
-              "0",
-              "0",
-              "0"
-            ]
-          },
-          {
-            "name": "positionChanged",
-            "fields": [
-              "taker",
-              1,
-              ["0", "5833958"],
               0,
               "0",
               0,
@@ -712,7 +693,7 @@
   "final": {
     "rows": [
       { "address": "ex.ex.18.1", "token": 1, "amount": "1000000000", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "149955510291", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "149880381731", "terms": 33 },
       { "address": "ex.lender.16.0", "token": 1, "amount": "274877906944", "terms": 35 },
       { "address": "ex.lender.16.0", "token": 2, "amount": "274871906944", "terms": 35 },
       { "address": "ex.lender.17.1", "token": 1, "amount": "0", "terms": 37 },
@@ -729,7 +710,7 @@
       { "address": "ex.taker.16.0", "token": 1, "amount": "274877906944", "terms": 35 },
       { "address": "ex.taker.16.0", "token": 2, "amount": "274871906944", "terms": 35 },
       { "address": "ex.taker.17.1", "token": 1, "amount": "0", "terms": 37 },
-      { "address": "ex.taker.17.1", "token": 2, "amount": "5833958", "terms": 37 }
+      { "address": "ex.taker.17.1", "token": 2, "amount": "80962518", "terms": 37 }
     ],
     "queries": [
       {
@@ -793,7 +774,7 @@
                 "rateCatchupMax": 512,
                 "coverMin": 4000000000,
                 "chaseWindow": 600,
-                "sweep": 2,
+                "sweep": 1,
                 "roundingAtoms": 3,
                 "roundingDebt": 1
               }

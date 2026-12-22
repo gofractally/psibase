@@ -40,7 +40,7 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2,
+          "sweep": 1,
           "roundingAtoms": 3,
           "roundingDebt": 1
         }
@@ -79,7 +79,7 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2,
+          "sweep": 1,
           "roundingAtoms": 3,
           "roundingDebt": 1
         }
@@ -118,7 +118,7 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2,
+          "sweep": 1,
           "roundingAtoms": 3,
           "roundingDebt": 1
         }
@@ -157,7 +157,7 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2,
+          "sweep": 1,
           "roundingAtoms": 3,
           "roundingDebt": 1
         }
@@ -196,7 +196,7 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2,
+          "sweep": 1,
           "roundingAtoms": 3,
           "roundingDebt": 1
         }
@@ -235,7 +235,7 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2,
+          "sweep": 1,
           "roundingAtoms": 3,
           "roundingDebt": 1
         }
@@ -274,7 +274,7 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2,
+          "sweep": 1,
           "roundingAtoms": 3,
           "roundingDebt": 1
         }
@@ -314,7 +314,7 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2,
+                "sweep": 1,
                 "roundingAtoms": 3,
                 "roundingDebt": 1
               }
@@ -355,7 +355,7 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2,
+          "sweep": 1,
           "roundingAtoms": 3,
           "roundingDebt": 1
         }
@@ -395,7 +395,7 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2,
+                "sweep": 1,
                 "roundingAtoms": 3,
                 "roundingDebt": 1
               }
@@ -436,7 +436,7 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2,
+          "sweep": 1,
           "roundingAtoms": 3,
           "roundingDebt": 1
         }
@@ -476,7 +476,7 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2,
+                "sweep": 1,
                 "roundingAtoms": 3,
                 "roundingDebt": 1
               }
@@ -517,7 +517,7 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2,
+          "sweep": 1,
           "roundingAtoms": 3,
           "roundingDebt": 1
         }
@@ -557,7 +557,7 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2,
+                "sweep": 1,
                 "roundingAtoms": 3,
                 "roundingDebt": 1
               }
@@ -598,7 +598,7 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2,
+          "sweep": 1,
           "roundingAtoms": 3,
           "roundingDebt": 1
         }
@@ -638,7 +638,7 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2,
+                "sweep": 1,
                 "roundingAtoms": 3,
                 "roundingDebt": 1
               }
@@ -688,7 +688,7 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2,
+                "sweep": 1,
                 "roundingAtoms": 3,
                 "roundingDebt": 1
               }

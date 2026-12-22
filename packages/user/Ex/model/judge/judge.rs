@@ -107,13 +107,13 @@
 //!   part by the tested model's level: `finding_a_members_part_of_what_a_cover_bought_...`.
 //!
 //! NOT JUDGED, each with its reason (nothing is passed over in silence):
-//! - THE SIX PLAYS OF `BEHIND`, STEP FOR STEP, FROM THE STEP OF THE FIRST FINDING ON: the
+//! - THE SEVEN PLAYS OF `BEHIND`, STEP FOR STEP, FROM THE STEP OF THE FIRST FINDING ON: the
 //!   tested model's state is atoms apart from there. They are judged step for step up to
 //!   it, and held from their first step to their last by the model alone: every invariant,
 //!   the finding's bound for every member at every cover, and every covering action against
 //!   the same action from the members' sum
-//!   (`the_six_plays_are_held_past_the_finding_by_the_model_alone`).
-//! - WITH NOBODY COLLECTING (`sweep` 0): `three` and the six plays, for the same finding
+//!   (`the_plays_of_the_finding_are_held_past_it_by_the_model_alone`).
+//! - WITH NOBODY COLLECTING (`sweep` 0): the same seven plays, for the same finding
 //!   (met at the group's second cover); each is held to part from the tested model, so the
 //!   list cannot outlive its reason.
 //! - "NEVER FEWER UNITS THAN HAD EVERY COVER ROUNDED HIM DOWN": the tested model has no
@@ -145,8 +145,8 @@ use exchange_margin_model::params::Params;
 use serde_json::{json, Value};
 
 /// The model's own proof of the group accounting (the member-by-member lines, the tested
-/// design's start, the walk that holds a stream to them): the judge holds the six plays to
-/// it from the step of the finding on.
+/// design's start, the walk that holds a stream to them): the judge holds the plays of the
+/// finding to it from the step of the finding on.
 #[path = "../tests/common/per_borrower.rs"]
 mod per_borrower;
 
@@ -3110,8 +3110,8 @@ fn run_play(name: &str, faults: Faults) -> Result<(Vec<(usize, Made)>, Both), St
 fn the_plays_agree_with_the_tested_model() {
     let mut wrong = vec![];
     for (name, stream) in play_streams() {
-        // (The six plays of `BEHIND`: as far as the step before the finding; the rest of
-        // each is `the_six_plays_after_the_finding`'s.)
+        // (The plays of `BEHIND`: as far as the step before the finding; the rest of each
+        // is `the_plays_of_the_finding_are_held_past_it_by_the_model_alone`'s.)
         let upto = BEHIND.iter().find(|b| b.0 == name).map(|b| b.1);
         let stream = &stream[..upto.unwrap_or(stream.len())];
         let (made, b) = match run_stream(&PLAY_WORLD, stream, Faults::NONE) {
@@ -3132,8 +3132,9 @@ fn the_plays_agree_with_the_tested_model() {
             // Six covers in part of the one position, of USD owed; of BTC owed.
             "long" => made.len() == 6 && parts(0, 1),
             "short" => made.len() == 6 && parts(0, 0),
-            // The two with one safety margin together, twice; then the third with them.
-            "three" => who == [2, 2, 3, 3] && parts(0, 1),
+            // The two with one safety margin together, as far as judged: their first cover.
+            // (The whole play: twice; then the third with them.)
+            "three" => who == [2] && parts(0, 1),
             // A day of quiet: ONE cover of a large part (a tenth and more of what the
             // covered owe), and an hour later only a least one.
             "sale-limit" => {
@@ -3272,10 +3273,13 @@ fn the_judged_runs_are_the_streams_with_no_allowance() {
 
 // ----- the finding of 22 Dec: a group of several covered again before all handed over -----
 
-/// THE SIX PLAYS WITH THREE BORROWERS IN ONE GROUP, and where each parts from the tested
-/// model: the step, and what the judge says there (`finding_a_group_of_several...`). Each is
-/// judged step for step as far as the step before.
-const BEHIND: [(&str, usize, &str); 6] = [
+/// THE PLAYS WITH SEVERAL BORROWERS IN ONE GROUP (`three`: two in one; the six sales: three
+/// in one), and where each parts from the tested model: the step, and what the judge says
+/// there (`finding_a_group_of_several...`). Each is judged step for step as far as the
+/// step before. (`three` joined the list with the collection at ONE an action, 22 Dec:
+/// with two an action both of its group had handed over before their second cover.)
+const BEHIND: [(&str, usize, &str); 7] = [
+    ("three", 61, "quote through the pool"),
     (
         "sale-1p5",
         61,
@@ -3344,18 +3348,19 @@ fn first_cover_apart(name: &str) -> Option<(usize, Vec<Made>, Vec<Made>)> {
 ///    most his share of that difference, rounded up.
 /// 4. All of it goes to the pool's rounding, never to a borrower.
 ///
-/// THE PLAY (`sale-3p6`, the allowance at nothing, `sweep` 2): three owe USD in one group.
-/// Step 66, a clock step: its first cover in part; the action's collection hands over for
-/// two, maker has not. Step 68, a clock step an hour later: its second cover. The tested
-/// model's level counts 2 atoms more than this model's cover starts from, and after it all
-/// three keep ONE atom of BTC fewer than the tested model's members (maker and lender with
-/// the tested model's units, one cover since their rows were written; taker, after two,
-/// one unit under it).
+/// THE PLAY (`sale-3p6`, the allowance at nothing, the collection at its default of one an
+/// action): three owe USD in one group. Step 66, a clock step: its first cover in part;
+/// the action's collection hands over for one of the three. Step 68, a clock step an hour
+/// later: its second cover, with two behind. The tested model's level counts 2 atoms more
+/// than this model's cover starts from, and after it all three keep ONE atom of BTC fewer
+/// than the tested model's members (maker and lender with the tested model's units; taker
+/// one unit under it). (With the collection at 2, as it was when this was found, one was
+/// behind at the second cover, and the figures were the same.)
 ///
 /// WHAT FOLLOWS in the same plays: counted for atoms fewer, the group's next cover comes
 /// earlier or larger than in the tested model's own run (pinned below), and from there the
 /// two cannot be compared step for step: the plays are held from there by the model alone
-/// (`the_six_plays_are_held_past_the_finding_by_the_model_alone`).
+/// (`the_plays_of_the_finding_are_held_past_it_by_the_model_alone`).
 #[test]
 fn finding_a_group_of_several_covered_again_before_all_handed_over_is_counted_atoms_fewer() {
     let plays = play_streams();
@@ -3376,8 +3381,8 @@ fn finding_a_group_of_several_covered_again_before_all_handed_over_is_counted_at
     let level = b.t.debt[tm::QUOTE].levels[&-134].locked;
     assert_eq!(
         (group.members, group.behind, group.slack, level - (group.locked - group.slack)),
-        (3, 1, 2, 2),
-        "three in the group, one behind, two atoms kept for their roundings: the cover starts two atoms under the tested model's level"
+        (3, 2, 2, 2),
+        "three in the group, two behind, two atoms kept for their roundings: the cover starts two atoms under the tested model's level"
     );
     b.op(stream[68]).expect("the clock step");
     let keeps: Vec<(u64, u64, bool)> = [MAKER, TAKER, 3]
@@ -3399,7 +3404,7 @@ fn finding_a_group_of_several_covered_again_before_all_handed_over_is_counted_at
             (1_256_841_925, 1_256_841_926, false),
             (980_626_888, 980_626_889, true),
         ],
-        "maker, taker, lender: what each keeps here, what the tested model's member counts, whether with the same units (taker, after two covers, stands one unit of 298,536,769,054,145 under it)"
+        "maker, taker, lender: what each keeps here, what the tested model's member counts, whether with the same units (taker stands one unit of 298,536,769,054,145 under it)"
     );
     // WHAT FOLLOWS: the first cover that is not the tested model's, in the plays stepped
     // every hour: (the step; our second and the tested model's; what each bought).
@@ -3481,19 +3486,11 @@ fn owner_streams() -> Vec<(&'static StreamWorld, &'static str, Vec<MOp>)> {
 ///
 /// NOT JUDGED WITH `sweep` 0, each for the finding (a group of several covered again
 /// before all of its members have handed over; with nobody collecting, at its second
-/// cover): `three` and the six plays of `BEHIND`. Each is held to part from the tested
+/// cover): the plays of `BEHIND`. Each is held to part from the tested
 /// model, so that the list cannot outlive its reason.
 #[test]
 fn the_streams_agree_with_the_tested_model_when_nobody_collects() {
-    let several = [
-        "three",
-        "sale-1p5",
-        "sale-1p5-hourly",
-        "sale-3p6",
-        "sale-3p6-hourly",
-        "sale-10",
-        "sale-10-hourly",
-    ];
+    let several = BEHIND.map(|b| b.0);
     let (mut sum, mut wrong) = (Saw::default(), vec![]);
     // (The streams in which the owner acts after his covers: as built, too.)
     for (world, name, stream) in owner_streams() {
@@ -3530,7 +3527,7 @@ fn the_streams_agree_with_the_tested_model_when_nobody_collects() {
 const NOBODY_COLLECTS: [(&str, u64); 3] = [("roundingAtoms", 0), ("roundingDebt", 0), ("sweep", 0)];
 
 /// WHAT THE JUDGE SAW (printed; run with `--ignored --nocapture`): over every stream and
-/// play it compares step for step (the six plays of `BEHIND` as far as the step before the
+/// play it compares step for step (the plays of `BEHIND` as far as the step before the
 /// finding), how many steps were compared, how many covers and hand-overs, how many
 /// hand-overs answered for more than one cover, and the largest difference of each figure.
 #[test]
@@ -3552,7 +3549,7 @@ fn what_the_judge_saw() {
         println!("{name}: {} of its steps; {:?}", stream.len(), b.seen);
         sum.add(&b.seen);
     }
-    println!("IN ALL, sweep 2: {sum:?}");
+    println!("IN ALL, as built (the collection at its default): {sum:?}");
     let mut sum = Saw::default();
     all.extend(owner_streams());
     for (world, name, stream) in &all {
@@ -3922,9 +3919,9 @@ fn finding_a_members_part_of_what_a_cover_bought_is_an_atom_under_at_an_exact_sh
     );
 }
 
-// ----- the six plays from the finding on ---------------------------------------------------
+// ----- the plays of the finding, from the finding on ---------------------------------------
 
-/// THE SIX PLAYS OF `BEHIND` FROM THE STEP OF THE FINDING ON. Step for step against the
+/// THE PLAYS OF `BEHIND` FROM THE STEP OF THE FINDING ON. Step for step against the
 /// tested model they cannot be compared from there (its state is an atom apart, and its
 /// next cover comes a hair later or smaller). They are not left unjudged: each whole play
 /// is walked through this model alone, with the allowance at nothing (as the judge runs)
@@ -3955,7 +3952,7 @@ fn held_past_the_finding(
 }
 
 #[test]
-fn the_six_plays_are_held_past_the_finding_by_the_model_alone() {
+fn the_plays_of_the_finding_are_held_past_it_by_the_model_alone() {
     for (name, _, _) in BEHIND {
         for set in [&NO_ALLOWANCE[..], &[][..]] {
             let done = held_past_the_finding(name, Faults::NONE, set)

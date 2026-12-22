@@ -11628,3 +11628,52 @@ atom, and the one atom files him there; after the second it does not.)
 **PLANTED** for the pin: `MgFiledAbove` (filed one step higher than his collateral reaches):
 one atom is then enough.
 
+## 22 Dec, 07:10: ONE COVERING CLAIM FOR EACH ORDER THAT COMES IN: `sweep` IS 1 BY DEFAULT (the owner's second condition)
+
+The owner, 22 Dec: "each order that comes in should process one covering claim". The
+parameter stays (`sweep`, 0 to 16); its default is 1, was 2. Nothing else in the model's
+code changes.
+
+**THE VECTORS** (`ex-vec gen`): all 95 files of `vectors/stage2` changed. 85 in the
+parameter alone (`"sweep": 1`, wherever the parameters are set or listed); 10 also in what
+follows from who has handed over when: `play-three`, the six `play-sale-*`, and
+`cover-stream-groups`, `-crossing`, `-quiet` (one hand-over in the action of a cover,
+where there were two).
+
+**WHAT MOVED IN THE TESTS.**
+- `the_collection_is_bounded`: six on one step, the cover's action hands over for one and
+  so does each action after it: six actions, where three handed over for two each. The
+  same play at two an action stays beside it (`the_collection_at_two`): the planted fault
+  of a row that forgets what it has seen is found by the hand-over's own check only where
+  one action hands over for two (the same one twice); at one an action the model's
+  invariants are red first.
+- The pin of 06:55 reads 665,608 atoms, was 665,607: with one collected an action two of
+  his group are behind at its second cover, and he keeps an atom fewer (the finding of
+  05:50).
+- THE JUDGE. The play `three` (two in one group) now meets the same finding and parts from
+  T at its step 61 (`quote through the pool: ours 2088267563, tested 2088267564`), the step
+  at which it parted with nobody collecting: with two collected an action both of its group
+  had handed over before their second cover, with one the second is still behind. It
+  joins the six in the judge's list `BEHIND` (seven plays), is compared step for step as
+  far as step 60, and is held from there by the model alone like the six. The play of the
+  finding (`sale-3p6`) keeps its figures to the atom; two are behind at its second cover
+  where one was. The test of the plays held past the finding is named
+  `the_plays_of_the_finding_are_held_past_it_by_the_model_alone`.
+
+**WHAT RAN.** The judge whole, 50 green. As built now: 1,571 steps compared, 158 covers of a
+group, 154 hand-overs, one of them for more than one cover; the largest differences as at
+05:50 (1 unit, 0 atoms of collateral, 1 atom of `principal` and `cost`, 1 atom of his
+part). With nobody collecting: as at 05:50, figure for figure.
+
+**THE FINDING'S FIGURES WITH ONE COLLECTED AN ACTION** (start, member, group: atoms under T's
+member-by-member figure, as in the table of 05:50). The allowance at nothing: `three` 2, 1,
+2; `sale-1p5` 2, 1, 1; `-hourly` 5, 4, 6; `sale-3p6` 2, 1, 3; `-hourly` 6, 2, 6; `sale-10`
+2, 1, 1; `-hourly` 6, 3, 6. At its defaults: `three` 2, 2, 2; 2, 2, 2; 5, 4, 6; 2, 1, 2; 5,
+2, 6; 1, 1, 1; 6, 3, 7. Against the same action from the members' sum no cover is later
+and none smaller; 2 of 75 in the six plays are one part of 2^20 larger (3,042 and 11,300
+atoms more bought), in `three` 3 of 3 (2 of 3 at the defaults) by up to 2 parts (167, 168
+atoms).
+
+**THE WAIT WITH ONE COLLECTED AN ACTION** is in the section of 06:30 (a claim is still
+refused whole here: 1, 24 and 254 other actions for 4, 40 and 400 covered).
+

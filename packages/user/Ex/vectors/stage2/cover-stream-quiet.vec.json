@@ -70,7 +70,7 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2,
+                "sweep": 1,
                 "roundingAtoms": 3,
                 "roundingDebt": 1
               }
@@ -127,7 +127,7 @@
           "rateCatchupMax": 512,
           "coverMin": 10000,
           "chaseWindow": 600,
-          "sweep": 2,
+          "sweep": 1,
           "roundingAtoms": 3,
           "roundingDebt": 1
         }
@@ -167,7 +167,7 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2,
+                "sweep": 1,
                 "roundingAtoms": 3,
                 "roundingDebt": 1
               }
@@ -363,8 +363,7 @@
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 2, "from": "ex.taker.17.1", "to": "ex.ex.18.1", "amount": "49796913", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
-          { "token": 1, "from": "ex.maker.17.1", "to": "ex.ex.18.1", "amount": "308748", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } }
+          { "token": 2, "from": "ex.taker.17.1", "to": "ex.ex.18.1", "amount": "49796913", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } }
         ],
         "events": [
           {
@@ -408,10 +407,6 @@
             "fields": ["taker", 1, 1, "49796913", "331212", "49747", 2, 62894958, "8589934594"]
           },
           {
-            "name": "covered",
-            "fields": ["maker", 1, 2, "308748", "46234784", "309", 1, 12336245, "8589934593"]
-          },
-          {
             "name": "positionChanged",
             "fields": [
               "taker",
@@ -424,20 +419,6 @@
               "25856936",
               "909585697761251109748883395291643904"
             ]
-          },
-          {
-            "name": "positionChanged",
-            "fields": [
-              "maker",
-              1,
-              ["231752", "0"],
-              2,
-              "1946009907763",
-              -496,
-              "29693755",
-              "197860",
-              "40325002438163380210338052964352"
-            ]
           }
         ]
       }
@@ -445,7 +426,7 @@
   ],
   "final": {
     "rows": [
-      { "address": "ex.ex.18.1", "token": 1, "amount": "999808748", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 1, "amount": "999500000", "terms": 33 },
       { "address": "ex.ex.18.1", "token": 2, "amount": "149974834395", "terms": 33 },
       { "address": "ex.lender.16.0", "token": 1, "amount": "274877906944", "terms": 35 },
       { "address": "ex.lender.16.0", "token": 2, "amount": "274877906944", "terms": 35 },
@@ -454,7 +435,7 @@
       { "address": "ex.lp.16.0", "token": 3, "amount": "1000000000", "terms": 35 },
       { "address": "ex.maker.16.0", "token": 1, "amount": "274877866444", "terms": 35 },
       { "address": "ex.maker.16.0", "token": 2, "amount": "274877906944", "terms": 35 },
-      { "address": "ex.maker.17.1", "token": 1, "amount": "231752", "terms": 37 },
+      { "address": "ex.maker.17.1", "token": 1, "amount": "540500", "terms": 37 },
       { "address": "ex.maker.17.1", "token": 2, "amount": "0", "terms": 37 },
       { "address": "ex.other.16.0", "token": 1, "amount": "274877906944", "terms": 35 },
       { "address": "ex.other.16.0", "token": 2, "amount": "274877906944", "terms": 35 },
@@ -525,7 +506,7 @@
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
                 "chaseWindow": 600,
-                "sweep": 2,
+                "sweep": 1,
                 "roundingAtoms": 3,
                 "roundingDebt": 1
               }
