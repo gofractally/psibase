@@ -15,7 +15,7 @@ import * as psio from "../../../../../../external/psio/js/src/index";
 import { accountNumber } from "../sign-in/account-keys";
 import type { HostCall, Outcome, Outside } from "./broker";
 import { type SocketRequest, socketCodec } from "./codec";
-import { type Channel, ClientHost, type HostDeps, type Payload, reloadWords, toHex } from "./host";
+import { type Channel, ClientHost, HELD_REASON, type HostDeps, type Payload, reloadWords, toHex } from "./host";
 import { SHELL_APP } from "./shell";
 import { memorySubscribed } from "./subscribed";
 
@@ -255,9 +255,12 @@ const made = (user = "alice") => {
         inner.hostCall({ id, from, app, origin: app, root: 0, own: false, notification: from === "host", confirm: false, method, json: JSON.stringify(args) });
     /** `app`'s plugin subscribes to its own service with a query: the host's subscription number is the count of those made. */
     const subscribes = (app: string, id: number) => hostCall(app, id, "subscribe", { request: { content_type: "application/graphql", body: toHex(new TextEncoder().encode("{ q }")) } });
+    /** A TURN OF `app`'s PLUGIN in which it lets go of the stream of its call `id` (the broker's word for it): one outcome, as the broker hands it over. */
+    const letsGo = (app: string, id: number) =>
+        inner.process(outcome({ hostCalls: [{ id, from: app, app, origin: app, root: 0, own: false, notification: true, confirm: false, method: "cancelled", json: "{}" }] }));
     /** What was sent on the connection now, each request as it was asked. */
     const sent = () => connections.at(-1)!.sent;
-    return { host, inner, node, broker, runs, starts, page, socket, connections, logs, timers, hostCall, subscribes, sent };
+    return { host, inner, node, broker, runs, starts, page, socket, connections, logs, timers, hostCall, subscribes, letsGo, sent };
 };
 
 /** The app's page is open and answered by version 1; the host hears the node from block 10 on. */
@@ -545,6 +548,29 @@ describe("a page of a marked app connects: the file is asked for again, conditio
         h.socket.drops();
         expect(open.states().at(-1)).toBe(`stale: ${words}`);
         expect(next.states().at(-1)).toMatch(/^stale: lost: /);
+    });
+
+    it("A SUBSCRIPTION OF THE NEW PLUGIN'S THAT IS HELD is said to the page it answers, and NOT to a page that was told to load again (it would read as served again); nor is it told `live` when the hold is over", async () => {
+        const { h, open } = await running();
+        upgraded(h, "shop", 12);
+        const next = h.page("shop");
+        await next.connect();
+        const words = reloadWords("shop");
+        expect(open.states()).toEqual([`stale: ${words}`]);
+        const queries = () => h.sent().flatMap((r) => (r.query ? [r.query.sub] : []));
+        const before = queries().length;
+        h.subscribes("shop", 41);
+        await until(() => queries().length === before + 1, "the new plugin's subscription is on the socket");
+        // The service refuses it; the plugin subscribes again at once: that one is held, and the host says so to the app's pages.
+        h.socket.refuses(queries().at(-1)!, 13);
+        h.subscribes("shop", 42);
+        await idle();
+        expect(next.states().at(-1)).toBe(`not live: ${HELD_REASON}`);
+        expect(open.states()).toEqual([`stale: ${words}`]);
+        // The plugin lets go of the one that is held: nothing of the app is held any more, and the page it answers is told so.
+        h.letsGo("shop", 42);
+        expect(next.states().at(-1)).toBe("live");
+        expect(open.states()).toEqual([`stale: ${words}`]);
     });
 
     it("AN EVENT WHOSE ACCOUNT NAMES ARE STILL BEING LOOKED UP when the page is set apart is not sent to it once the names are there", async () => {

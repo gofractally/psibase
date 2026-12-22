@@ -1,0 +1,21 @@
+[package]
+name = "ntf-app"
+description = "Test app: says how its marked events read when x-notify asks, and the example of an app that does"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+workspace = "../../../../user"
+
+[package.metadata.psibase]
+# x-notify asks an app's registered server how an event reads.
+server = "ntf-app"
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase_macros.workspace = true
+async-graphql.workspace = true
+serde.workspace = true
+psibase-user-workspace-hack.workspace = true

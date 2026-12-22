@@ -37,6 +37,38 @@ pub struct AppFolder {
     pub id: String,
 }
 
+/// The most places one `ids` answers. More is refused, never cut.
+pub const MAX_IDS: usize = 64;
+
+/// A file or folder of an account's files: an argument of `ids`.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::JsonText,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+)]
+pub struct Place {
+    pub account: AccountNumber,
+    /// From the top of the account's files: `/apps/mail/out`.
+    pub path: String,
+}
+psio::graphql_scalar!(Place);
+
+/// The content id of what these names name in an account's files: a
+/// keyed read for the account's top folder and one for each name (a
+/// binary search in the folder's row: no folder is scanned).
+fn id_at(account: AccountNumber, names: &[&str]) -> Option<String> {
+    if names.is_empty() {
+        // The account's top folder itself.
+        return store::root_of(IPFS, account).map(|root| ipfs::core::Cid::node(root).to_string());
+    }
+    store::find(IPFS, account, names).map(|entry| entry.cid.to_string())
+}
+
 fn folder_of(user: AccountNumber, app: AccountNumber) -> AppFolder {
     let name = app.to_string();
     let entry = store::find(IPFS, user, &[APPS, &name]).filter(|entry| entry.kind == ipfs::FOLDER);
@@ -72,6 +104,33 @@ impl Apps {
     /// app with nothing has `granted` false and `used` 0.
     fn app_folder(&self, user: AccountNumber, app: AccountNumber) -> AppFolder {
         folder_of(user, app)
+    }
+
+    /// The content id of the file or folder at each place, in the order
+    /// asked (a place asked twice is answered twice); null at a place:
+    /// nothing is there. A folder's id is the hash of its entries, each
+    /// with its own id, so it is another id whenever anything under it
+    /// changed. At most 64 places. REFUSED WHOLE: more than 64, or a place
+    /// whose path cannot be a path (nothing is answered then; a refusal
+    /// is never a null).
+    fn ids(&self, places: Vec<Place>) -> Result<Vec<Option<String>>, String> {
+        if places.len() > MAX_IDS {
+            return Err(format!("at most {MAX_IDS} places in one question"));
+        }
+        // Every path is read as a path before anything is looked up: one
+        // that cannot be a path refuses the question, whatever the others name.
+        let mut asked = Vec::with_capacity(places.len());
+        for (at, place) in places.iter().enumerate() {
+            asked.push((
+                place.account,
+                ipfs::core::split_path(&place.path)
+                    .map_err(|fault| format!("place {}: {fault}", at + 1))?,
+            ));
+        }
+        Ok(asked
+            .iter()
+            .map(|(account, names)| id_at(*account, names))
+            .collect())
     }
 
     /// Every app that has a folder in `user`'s files, a grant of the
@@ -125,5 +184,103 @@ impl Apps {
             })
             .map(|app| folder_of(user, app))
             .collect()
+    }
+}
+
+// (Not where the tests are built as a service: there the chain is the host.)
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    //! The door's own word on a question about ids, with no chain: the
+    //! text the Files client plugin sends (`client-plugin/src/node.rs`,
+    //! `ids`) is a question of this schema, and what refuses a question
+    //! refuses it before anything stored is read. (What is answered from
+    //! the store is the chain tests': `service/src/tests/apps.rs`.)
+    use super::*;
+    use psio::graphql::{service, Client, Limits, Post, Variables};
+
+    /// THERE IS NO STORE HERE: what a service reads its rows with is the
+    /// node's, and this test is linked without one. Each of the node's
+    /// calls the store's code names is answered by ending the test, so a
+    /// refusal that read anything first is seen.
+    macro_rules! no_store {
+        ($($name:ident)*) => {$(
+            #[no_mangle]
+            #[allow(non_snake_case)]
+            extern "C" fn $name() -> u64 {
+                eprintln!(concat!("the store was read (", stringify!($name), ") where nothing may be"));
+                std::process::abort()
+            }
+        )*};
+    }
+    no_store!(abortMessage kvClose kvGet kvOpenAt kvScan psibase_proxy_kv_open);
+
+    /// The text, as the plugin writes it.
+    fn question(places: &[(&str, &str)]) -> String {
+        let list: Vec<String> = places
+            .iter()
+            .map(|(account, path)| format!("{{account: {account:?}, path: {path:?}}}"))
+            .collect();
+        format!("query {{ ids(places: [{}]) }}", list.join(", "))
+    }
+
+    /// Asks the door; a question that reaches it is answered by `answer`.
+    fn ask(text: &str, answer: impl Fn(&[u8]) -> Vec<u8>) -> Result<String, String> {
+        let handlers = psibase::schema_handlers();
+        let door = |post: Post| -> Result<Vec<u8>, String> {
+            match post {
+                Post::Schema => Ok(service::published_schema::<Apps>()
+                    .map_err(|error| error.to_string())?
+                    .0),
+                Post::Query(body) => Ok(answer(body)),
+            }
+        };
+        Client::plain_json().graphql::<String>(text, &Variables::new(), Some(&handlers), door)
+    }
+
+    fn refused(text: &str) -> String {
+        // Answered by the door itself: a question it refuses reads nothing stored.
+        ask(text, |body| {
+            service::answer(&Apps, body, &Limits::default())
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn the_plugins_question_about_ids_is_one_of_this_schema_with_a_hashed_account_in_it() {
+        let text = question(&[
+            ("alice", "/apps/mail/out/a"),
+            ("#lahl5g6q6hxia", "/apps/mail/out/#lahl5g6q6hxib"),
+            ("alice", "/apps/mail"),
+        ]);
+        // It compiles and is sent: the door is reached with it.
+        let reached = std::cell::Cell::new(false);
+        let _ = ask(&text, |_| {
+            reached.set(true);
+            Vec::new()
+        });
+        assert!(reached.get(), "{text}");
+        // An account that is no account's text is refused where the text is read.
+        let reached = std::cell::Cell::new(false);
+        let answer = ask(&question(&[("Not An Account", "/apps/mail")]), |_| {
+            reached.set(true);
+            Vec::new()
+        });
+        assert!(!reached.get(), "{answer:?}");
+    }
+
+    #[test]
+    fn more_than_64_places_and_a_path_that_cannot_be_one_refuse_the_question_whole() {
+        let many: Vec<(&str, &str)> = (0..65).map(|_| ("alice", "/apps/mail/a")).collect();
+        let answer = refused(&question(&many));
+        assert!(answer.contains("at most 64 places"), "{answer}");
+        assert!(!answer.contains("\"ids\":["), "{answer}");
+        // The second place cannot be a path (17 names): nothing is answered for the first.
+        let deep = ["n"; 17].join("/");
+        let answer = refused(&question(&[("alice", "/apps/mail/a"), ("alice", &deep)]));
+        assert!(
+            answer.contains("place 2: a path has at most 16 names"),
+            "{answer}"
+        );
+        assert!(!answer.contains("\"ids\":["), "{answer}");
     }
 }
