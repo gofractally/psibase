@@ -1314,6 +1314,7 @@ fn behind(m: &Model) -> u32 {
 /// 10,000,000 base and 1,500,000,000 quote beside orders of 500,000,000.
 struct Covered {
     w: World,
+    bid: u64,
     large: u64,
     small: u64,
     /// The members of the groups the cover touched.
@@ -1321,7 +1322,21 @@ struct Covered {
 }
 
 fn a_covered_group(f: Faults, n: usize, sweep: u32) -> Result<Covered, String> {
-    let scale = (n as u64).div_ceil(40);
+    a_covered_group_in(f, n, sweep, (n as u64).div_ceil(40), true)
+}
+
+/// The same with the case `scale` times `a_tiny_pool`'s; and, with `quote_lent` false,
+/// without the four who borrow the pool's quote: the pool's row then holds its quote, and
+/// what it pays the orders at the cover it ADVANCES out of plenty. (A spot purchase by
+/// "lp" takes the pool's price to the asks in their place, so that the cover buys from the
+/// asks alone, as there.)
+fn a_covered_group_in(
+    f: Faults,
+    n: usize,
+    sweep: u32,
+    scale: u64,
+    quote_lent: bool,
+) -> Result<Covered, String> {
     let loan = 500_000 * scale / n as u64;
     let borrowers: Vec<String> = (0..n).map(|i| format!("b{i:03}")).collect();
     let lenders = names(&["q1", "q2", "q3", "q4"]);
@@ -1343,18 +1358,25 @@ fn a_covered_group(f: Faults, n: usize, sweep: u32) -> Result<Covered, String> {
         w.ok("a loan of base", b, take(1, SELL, loan))?;
         // (A quarter of them, then one who borrows quote: the price goes to and fro
         // between the two orders, as in `a_tiny_pool`.)
-        if (i + 1) % (n / 4) == 0 {
+        if quote_lent && (i + 1) % (n / 4) == 0 {
             let q = &lenders[(i + 1) / (n / 4) - 1];
             w.ok("a loan of quote", q, to_margin(BASE, 4_000_000_000 * scale))?;
             w.ok("a loan of quote", q, take(1, BUY, 246_000 * scale))?;
         }
+    }
+    if !quote_lent {
+        w.ok(
+            "the pool goes to the asks",
+            "lp",
+            take(0, BUY, 20_000 * scale),
+        )?;
     }
     let lent = |w: &World, token: u32| w.m.s2.margin.lent(MK, token);
     let groups: std::collections::BTreeSet<_> = borrowers.iter().map(|b| w.step_of(b)).collect();
     check(
         "the play",
         lent(&w, BASE) >= 490_000 * scale as i128
-            && lent(&w, QUOTE) >= 145_000_000 * scale as i128
+            && (lent(&w, QUOTE) >= 145_000_000 * scale as i128) == quote_lent
             && groups.len() == 1,
         || {
             format!(
@@ -1366,7 +1388,10 @@ fn a_covered_group(f: Faults, n: usize, sweep: u32) -> Result<Covered, String> {
         },
     )?;
     for (who, id) in [("cyd", bid), ("cyd", large), ("sam", small)] {
-        w.ok("the owners' claims", who, Action::Claim { order: id })?;
+        // (With no quote lent the asks keep what the one purchase earned them.)
+        if quote_lent || id == bid {
+            w.ok("the owners' claims", who, Action::Claim { order: id })?;
+        }
     }
     // THE COVER.
     w.now += 600;
@@ -1374,7 +1399,9 @@ fn a_covered_group(f: Faults, n: usize, sweep: u32) -> Result<Covered, String> {
     let members: u32 = out.more.cover_steps.iter().map(|c| c.members).sum();
     check(
         "the play",
-        !covers_made(&out).is_empty() && out.more.paid_short > 0 && members as usize == n,
+        !covers_made(&out).is_empty()
+            && (out.more.paid_short > 0) == quote_lent
+            && members as usize == n,
         || {
             format!(
                 "the raised line made {:?} of {members} members; the pool's row was short of {}",
@@ -1385,6 +1412,7 @@ fn a_covered_group(f: Faults, n: usize, sweep: u32) -> Result<Covered, String> {
     )?;
     Ok(Covered {
         w,
+        bid,
         large,
         small,
         members,
@@ -1571,7 +1599,7 @@ fn a_refused_claim_leaves_nothing_of_its_collection() {
 #[ignore = "prints the measurement"]
 fn how_long_an_order_waits_for_the_covered() {
     for n in [4usize, 40, 400] {
-        for sweep in [2u32, 16] {
+        for sweep in [1u32, 2, 16] {
             let (behind, due, large, small) =
                 the_wait(Faults::NONE, n, sweep).unwrap_or_else(|t| panic!("{n}, {sweep}: {t}"));
             let says = |w: &Wait| {
@@ -1594,6 +1622,199 @@ fn how_long_an_order_waits_for_the_covered() {
                 says(&large),
                 says(&small)
             );
+        }
+    }
+}
+
+// ----- what an action needs collected ------------------------------------------------------
+
+/// `a` by `who` on a copy of `m` with the collection at `k` positions an action (set past
+/// what the parameter allows: a measurement).
+fn tried(m: &Model, now: u32, k: u32, who: &str, a: &Action) -> Result<(Model, Outcome), String> {
+    let mut m = m.clone();
+    m.s2.markets
+        .get_mut(&MK)
+        .expect("the market")
+        .params
+        .cover
+        .sweep = k;
+    m.step(now, who, a)
+}
+
+/// The fewest positions handed over for with which `a` is accepted (at most all who are
+/// behind); or what it is refused with when everybody has handed over.
+fn fewest(m: &Model, now: u32, who: &str, a: &Action) -> Result<u32, String> {
+    let all = behind(m);
+    tried(m, now, all, who, a)?;
+    let (mut lo, mut hi) = (0, all);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if tried(m, now, mid, who, a).is_ok() {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    Ok(lo)
+}
+
+/// MEASURED on the code as it stands, not asserted (`--ignored --nocapture`), for the
+/// owner's rule of 22 Dec (an action that needs the pool's row to pay more than it holds
+/// while covered borrowers are behind collects first, at most `MOST` hand-overs): the case
+/// of `a_covered_group` at 40 and 400, as the cover's action left it with one collected
+/// an action. A spot sale of base by "lp" sized at 1%, 10% and 50% of the pool's book
+/// reserve of base (worth as much of its reserve of quote, the collateral token), with
+/// the large bid beside the pool and with it cancelled; and the large order's claim.
+/// "Needs": the fewest hand-overs with which the action is accepted, found by setting the
+/// collection of the one action (the order of the collection is the one it has).
+#[test]
+#[ignore = "prints the measurement"]
+fn what_an_action_needs_collected() {
+    const MOST: u32 = 64;
+    for n in [40usize, 400] {
+        let c = a_covered_group(Faults::NONE, n, 1).unwrap_or_else(|t| panic!("{n}: {t}"));
+        let (now, m) = (c.w.now, c.w.m.clone());
+        let pool_row = |m: &Model| m.ledger.balance(&Address::pool(MK), QUOTE);
+        let figures = |m: &Model| {
+            let book = &m.s2.margin;
+            format!(
+                "{} behind; the pool's book reserve {} base, {} quote; its row holds {} quote,                  is owed {} by the covered, owes the orders' pot {}, has lent {} quote",
+                behind(m),
+                m.markets[&MK].x,
+                m.markets[&MK].y,
+                pool_row(m),
+                book.owed(MK, QUOTE),
+                book.paid_due(MK, QUOTE),
+                book.lent(MK, QUOTE)
+            )
+        };
+        println!("{n} covered, after the cover's action: {}", figures(&m));
+        // The work of one hand-over: a poke that collects one against one that collects none.
+        let poke = Action::Two(Action2::Poke { market: MK });
+        let work_at = |k: u32| {
+            let (next, out) = tried(&m, now, k, "lp", &poke).expect("a poke");
+            (work(&m, &next, &out), out.more.handed.len())
+        };
+        println!(
+            "  a poke (transfers, events, rows written), hand-overs: none collected {:?}; one              {:?}; two {:?}; 64 {:?}",
+            work_at(0),
+            work_at(1),
+            work_at(2),
+            work_at(64)
+        );
+        // The large order's claim.
+        let claim = Action::Claim { order: c.large };
+        match fewest(&m, now, "cyd", &claim) {
+            Ok(k) => {
+                // With `MOST` an action: how many actions that collect `MOST` come before
+                // the claim is paid in full.
+                let (mut at, mut before) = (m.clone(), 0u32);
+                while tried(&at, now, MOST, "cyd", &claim).is_err() {
+                    at = tried(&at, now, MOST, "lp", &poke).expect("a poke").0;
+                    before += 1;
+                }
+                println!(
+                    "  the large order's claim: needs {k} hand-overs to be paid in full; with                      {MOST} an action it is paid in full at the {}th action that collects {MOST}",
+                    before + 1
+                );
+            }
+            Err(t) => println!("  the large order's claim: refused with all handed over: {t}"),
+        }
+        for beside in [true, false] {
+            let mut m = m.clone();
+            if !beside {
+                // (The bid is cancelled with nobody collected by it: like against like.)
+                let cancel = Action::Cancel { order: c.bid };
+                m = tried(&m, now, 0, "cyd", &cancel).expect("the cancel").0;
+            }
+            for pct in [1u64, 10, 50] {
+                let size = m.markets[&MK].x * pct / 100;
+                let sale = |size: u64| take(0, SELL, size);
+                let got = |m: &Model, next: &Model, out: &Outcome| {
+                    let lp = Address::spot("lp");
+                    let from_pool: u64 = out
+                        .transfers
+                        .iter()
+                        .filter(|t| t.token == QUOTE && t.from == Address::pool(MK) && t.to == lp)
+                        .map(|t| t.amount)
+                        .sum();
+                    (
+                        next.ledger.balance(&lp, QUOTE) - m.ledger.balance(&lp, QUOTE),
+                        from_pool,
+                        out.more.handed.len(),
+                    )
+                };
+                let first = tried(&m, now, 1, "lp", &sale(size)).err();
+                let needs = fewest(&m, now, "lp", &sale(size));
+                let mut line = format!(
+                    "  a sale of {pct}% ({size} base), the bid {}: with one collected: {}; ",
+                    if beside {
+                        "beside the pool"
+                    } else {
+                        "cancelled"
+                    },
+                    first.as_deref().unwrap_or("accepted")
+                );
+                match &needs {
+                    Ok(k) => {
+                        let (next, out) = tried(&m, now, *k, "lp", &sale(size)).expect("it goes");
+                        let (quote, from_pool, handed) = got(&m, &next, &out);
+                        line += &format!(
+                            "needs {k} hand-overs ({handed} made), then pays {quote} quote,                              {from_pool} of it from the pool's row; "
+                        );
+                    }
+                    Err(t) => line += &format!("refused with ALL handed over: {t}; "),
+                }
+                if matches!(needs, Ok(k) if k <= MOST) {
+                    println!("{line}GOES with at most {MOST}");
+                    continue;
+                }
+                // Smaller attempts, each the largest that goes with at most `MOST`
+                // collected, and collecting only what it needs.
+                let largest = |m: &Model, most: u64| {
+                    // (A take hands in ten thousand atoms at least: from there up, a
+                    // smaller sale needs less of the pool's row.)
+                    let least = 10_000.min(most);
+                    if tried(m, now, MOST, "lp", &sale(least)).is_err() {
+                        return 0;
+                    }
+                    let (mut lo, mut hi) = (least, most);
+                    while lo < hi {
+                        let mid = lo + (hi - lo).div_ceil(2);
+                        if tried(m, now, MOST, "lp", &sale(mid)).is_ok() {
+                            lo = mid;
+                        } else {
+                            hi = mid - 1;
+                        }
+                    }
+                    lo
+                };
+                let (mut at, mut left, mut attempts, mut collected) = (m.clone(), size, 0u32, 0);
+                let mut sizes = vec![];
+                while left > 0 {
+                    let s = largest(&at, left);
+                    if s == 0 {
+                        break;
+                    }
+                    let k = fewest(&at, now, "lp", &sale(s)).expect("it goes").min(MOST);
+                    let (next, out) = tried(&at, now, k, "lp", &sale(s)).expect("it goes");
+                    collected += out.more.handed.len();
+                    (at, left, attempts) = (next, left - s, attempts + 1);
+                    sizes.push(s);
+                }
+                println!(
+                    "{line}REFUSED with at most {MOST}; smaller attempts: {attempts} went                      ({sizes:?} base, {collected} hand-overs), {left} base of it left{}",
+                    if left == 0 {
+                        String::new()
+                    } else {
+                        format!(
+                            ", and no size goes: {:?}; then {}",
+                            tried(&at, now, MOST, "lp", &sale(left)).err(),
+                            figures(&at)
+                        )
+                    }
+                );
+            }
         }
     }
 }

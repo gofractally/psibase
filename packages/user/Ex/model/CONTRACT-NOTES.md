@@ -11476,3 +11476,98 @@ grid far from the average came in). It now prints that refusal and goes on.
 **NOT DONE.** The collection at 1 an action, the claim paid as far as the pot reaches, the
 collection as an action needs it: the owner's answers of 22 Dec, the next commits.
 
+## 22 Dec, 06:30: WHAT THE COLLECTION COSTS, AND WHAT AN ACTION NEEDS COLLECTED (read and measured for the owner's answers of 22 Dec; nothing is built here)
+
+The owner's answer to the open point of 04:10 (first-hand, 22 Dec): the pool advances what a
+cover's orders earned and is paid back as borrowers hand over; it must not touch the pool's
+pricing; each order that comes in processes one covering claim, "assuming we don't have to
+add indicies"; and, rather than refuse, an action that needs more than the row holds should
+"attempt to proesss enough to cover then execute. Only really big orders wouldn't beable to
+processs enough and those can be rerun in smaller attempts". This section is what was read
+and counted for it. The printing test is `what_an_action_needs_collected`.
+
+**WHAT THE COLLECTION COSTS WITH THE POSITIONS' SECOND KEY** (`filed`: market, token owed,
+step, round, covers seen, account).
+- Key writes. A cover: none (it writes its group's record alone). A hand-over: two (the old
+  entry out, the new one in: `seen` is part of the key); one where his group was covered
+  whole (his row goes). A person's own margin action that files him again: two; his first
+  filing one, his last pay-back one. Kept besides: one small entry a position.
+- Reads for each borrower the collection takes (`Book::late`): one seek among the groups
+  covered whole; where there is none, the market's step rows up to the first with somebody
+  behind (at most `stepsMax` a token, never the users); one seek in the key. Then the
+  hand-over's own.
+- One hand-over, by the model's counter (a `poke` that collects one against one that
+  collects none): 2 transfers (his margin row to the pool's row; the pool's row on to the
+  orders' pot while it is owed), 2 events, his position row and the 2 key writes; the
+  group's record once an action. 64 in one action with 400 covered: 128 transfers, 128
+  events, 193 rows besides the balances.
+
+**WITHOUT THE SECOND KEY.** No existing key gives a market's positions in order: a position
+is keyed (account, market), so one person's positions lie together and a market's lie
+scattered over all accounts; the margin rows of the ledger are by the account first too;
+the service's own second keys are on markets (by pair, by base, by quote) and on orders (by
+owner and market, by owner). Worked for 400 positions in the market with 40 behind (with
+the key: all 40 are found by 40 orders, two seeks each):
+1. A pointer for each market that walks the positions' own key, one checked an order. No
+   key writes: a pointer row, a position row and a group's record read an order. One who is
+   behind is met every tenth order; all 40 after one pass of 400 orders, ten times slower,
+   and a pass goes over every market's positions (the key begins with the account), so
+   slower again by the number of markets. Checking ten an order is as fast as the key here,
+   at ten reads every order. "The groups covered whole first" cannot be kept. And an action
+   that must collect what it NEEDS (below) walks until it has found them: 27 needed is
+   about 270 positions read in the one action, and more the more borrowers are NOT behind.
+2. Positions keyed (market, account): the same pointer over this market's rows alone (400
+   orders a pass). "All my positions" then needs the second key: the index moves.
+3. A chain through the rows (each position names the next of its group; the group's record
+   the first who is behind): as fast as the key; every hand-over, filing and leaving writes
+   one or two OTHER borrowers' rows in place of the two key writes.
+4. Nothing on chain: the action names whom to hand over for; one read to check him. The
+   chain can then promise neither one hand-over an order nor what an action needs: somebody
+   outside it has to know who is behind.
+Every way that finds them as fast keeps the same information somewhere.
+
+**WHAT AN ACTION NEEDS COLLECTED, MEASURED** on the code as it stands (the need is the fewest
+hand-overs with which the action is accepted, found by setting the collection of the one
+action; the order of the collection is the one it has; the one hand-over every action makes
+counts toward it). The case of 04:10 (`a_covered_group`), the collection at 1 an action. A
+spot sale of base of 1%, 10% and 50% of the pool's base.
+
+40 covered. After the cover's action 39 are behind; the pool's row of quote holds 0, is owed
+6,199,400 by the covered, owes the orders' pot 3,906,128, and has LENT 147,992,327 of its
+reserve of 150,124,904.
+- With the large bid beside the pool: each of the three sales needs 27 hand-overs. (The
+  pool's part of the sale is 235,821 quote whatever its size; the bid pays the rest out of
+  its own row.) Within 64: they go.
+- With that bid cancelled (the sale moves the pool alone): 1% needs 34 and goes. 10% and 50%
+  are refused `pool is lent out` with EVERYBODY handed over: the quote is out on loan, and
+  no hand-over brings it. In smaller attempts 15,499 base (1.5%) goes once, with all 39
+  collected; then no size does.
+- The large order's claim: needs 25.
+
+400 covered. 399 behind; the row holds 0, is owed 63,422,489, owes the pot 40,489,495, has
+lent 1,479,923,247 of 1,501,249,340.
+- With the bid beside the pool: each of the three sales needs 270. With 64 at most: REFUSED,
+  AND NO SMALLER SALE GOES EITHER: the orders' pot is paid first out of every hand-over,
+  255 of them before the row holds one atom, whatever the size of the sale.
+- With the bid cancelled: 1% needs 349; 10% and 50% `pool is lent out`.
+- The large order's claim: needs 255; collecting 64 an action it is paid in full by the
+  fourth.
+
+**THE WAIT OF 04:10 AGAIN, the collection at 1 an action** (as the code stands, a claim
+refused whole): 4 covered: 3 behind after the cover's action, the large order's claim
+refused until 1 other action has been accepted; 40: 39 behind, 24 other actions; 400: 399
+behind, 254. The smallest order is paid at its first claim in all three.
+
+**WHAT THE MEASUREMENT SHOWS THAT THE OWNER'S WORDS DO NOT SETTLE** (his to rule; nothing is
+built for it). "Those can be rerun in smaller attempts" does not hold with 400: a refused
+action leaves nothing, and no smaller sale goes until the pot is paid. What brings it in is
+other accepted actions: 206 orders that do not need the row (one each), or the order
+owner's claims. Three ways were put to him: as worded, with a refusal that does not promise
+a smaller order where none will go; an action that reaches the most ends accepted having
+only collected; a larger most.
+
+**THE SIZE OF THE MOST, by count** (not measured on a node): a hand-over while the pot is
+owed is two transfers and about as much again in rows and events. If a transaction carries
+about a thousand transfers, 250 to 330 hand-overs fill one that does nothing else: 64 is
+about a quarter of a transaction, 256 a whole one.
+
