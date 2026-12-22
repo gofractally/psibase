@@ -3301,3 +3301,63 @@ Ordered by the coordinator, on issue 3015. `cli-view/src/model.rs`,
   `a_pool_entry_entered_before_its_reading_waits_for_it`. The older
   `a_margin_account_the_wallet_has_not_said_...` now reads the words
   where it read `…`.
+
+## 23. The person's settings file (issue 3051, 21 Dec)
+
+Ordered by the coordinator. `api/src/lib.rs` (`settings_read`,
+`settings_write`, `SETTINGS_FILE`, `MAX_SETTINGS`, `NO_FOLDER`),
+`src/lib.rs` (the two handlers, `files_plugin`); tests in
+`tests/settings.rs`, with the Files app's plugin played in
+`tests/common/mod.rs` (`Files`, `files_answer`).
+
+- THE RULE IS THE PLATFORM'S (`Supervisor/DOCK-APPS.md` 11): what an
+  app keeps for a person is a sealed file in the account's own files,
+  and the one way to do it is the shared library's helper (common-lib
+  `openSettings`), which THE PAGE holds. The helper is given the
+  vault's two calls and A STORE. The store is this pair, with the names
+  and the argument shapes Home's and Chat's plugins have, so that a
+  page's call of the helper reads the same in every app.
+- WHAT THE PLUGIN DOES: it asks the Files app's plugin (`ipfs.apps`)
+  for the one file `preferences`. Files makes the path
+  (`apps/ex/preferences`) from the host's word of which app asks, in
+  the files of the account the host says is acting (a shared account
+  the person acts as is that account). Nothing passed names an app or
+  an account. The plugin neither seals nor opens, and holds nothing:
+  no star is in the picture, and `home.favourites` is the page's to
+  answer, from the helper.
+- THE ONE CALL THAT HANDS A VIEW BYTES. The contract has no call that
+  reads; `settings_read` is the one exception, and is no data of the
+  exchange's (`intents.rs`, `the_interface_has_no_method_that_reads`,
+  names the two).
+- NO FOLDER. The network gives `ex` no folder by default, so a person
+  who never let the exchange keep files has none. A write asks
+  `app_usage` first; not granted, it is refused with the kind
+  `no-folder` and Files is not asked to write (its `app_write` would
+  put its own question to the person). A read needs no grant: where
+  nothing is kept it says none.
+- "COULD NOT BE READ" IS NEVER "NOTHING THERE": a read or a write that
+  failed or was refused comes back as it was said, and a grant that
+  could not be asked about is not `no-folder`.
+- WHAT A WRITE IS AT THE NODE (read, not run here): Files' `app_write`
+  is ONE CHAIN TRANSACTION OF THE ACCOUNT'S (`putChunks` where the
+  store lacks the bytes, then `setAppPath`), which the host signs
+  without a question, held to that shape
+  (`Ipfs/client-plugin/src/apps.rs`, `app_write`;
+  `Supervisor/ui/src/host/consent.ts`, "AN APP'S FOLDER IN THE USER'S
+  FILES"). The helper asks for it 1.5 s after the last change, and at a
+  page's load where the device holds a change that was never written.
+- NOT HERE: the page's half; a default folder for `ex`.
+- TESTS (`tests/settings.rs`, the real plugin over the played host
+  and the played Files plugin; each assertion under a fault planted in
+  the two handlers and put back):
+  `what_was_written_is_what_is_read_and_before_any_write_nothing_is_kept`;
+  `a_read_that_failed_or_was_refused_is_a_failure_and_never_nothing_kept`;
+  `a_write_is_the_one_file_of_the_exchanges_own_folder`;
+  `the_file_is_the_one_of_the_account_acted_as` (on the module as it
+  runs: nothing read or written for the account before is said);
+  `an_account_with_no_folder_for_the_exchange_is_told_no_folder_and_files_is_not_asked_to_write`;
+  `a_grant_that_could_not_be_asked_about_is_a_failure_and_not_no_folder`;
+  `a_write_that_was_refused_is_said_so`;
+  `only_the_exchanges_own_page_is_answered`;
+  `the_file_is_at_most_what_settings_are`;
+  `for_nobody_signed_in_files_is_asked_nothing`.

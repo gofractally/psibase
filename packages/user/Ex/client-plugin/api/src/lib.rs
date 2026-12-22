@@ -5,7 +5,10 @@
 //! against the published schema, answered now and again whenever what it
 //! selects changes) and SENDS INTENTS (each answers a [`Receipt`]). THE
 //! CONTRACT HAS NO CALL THAT READS: nothing below hands a view data but
-//! `live`.
+//! `live`. (ONE FILE THAT IS NO DATA OF THE EXCHANGE'S: `settings_read` and
+//! `settings_write` are the store of the person's own settings file, for
+//! the shared library's helper, as Home's and Chat's plugins have them:
+//! the vault's sealed bytes, which this plugin cannot open.)
 //!
 //! Only the exchange's own view may call it. The plugin never signs: every
 //! intent is one transaction built here and signed through Home's frame.
@@ -24,6 +27,16 @@ pub const WALLET: &str = "tokens";
 
 /// A field or an intent of this app's own view, asked by another.
 pub const NOT_YOURS: &str = "this is for the exchange's own view";
+
+/// THE PERSON'S SETTINGS FOR THE EXCHANGE (their starred markets): the one file `apps/ex/<this>` of the
+/// account's own files (`Supervisor/DOCK-APPS.md`, "An app's settings"). The vault's sealed bytes: this
+/// plugin neither makes nor opens them.
+pub const SETTINGS_FILE: &str = "preferences";
+/// The most the file is.
+pub const MAX_SETTINGS: usize = 32 * 1024;
+/// The kind of what `settings_write` says where the account keeps no folder for the exchange (the person
+/// has not let it keep files): a view tells it from a failure by it, and keeps the device's copy.
+pub const NO_FOLDER: &str = "no-folder";
 
 /// The kind of a spot row in the token service (tokens-contract.md A3).
 pub const SPOT_KIND: u8 = 16;
@@ -233,5 +246,15 @@ interface! {
         /// leave.
         fn to_spot(market: u32, token: u32, amount: u64) -> Receipt;
         fn withdraw_margin(market: u32, token: u32, amount: u64) -> Receipt;
+        /// THE PERSON'S SETTINGS FILE (`apps/ex/` + [`SETTINGS_FILE`], in the files of the account the
+        /// person acts as), read through the Files app's plugin: the store of the shared library's helper
+        /// (common-lib `openSettings`). The vault's sealed bytes, as they are kept. None: nothing is kept.
+        /// A read that failed or was refused is a failure, never none. Asks the person nothing.
+        fn settings_read() -> Option<Vec<u8>>;
+        /// Writes it (at most [`MAX_SETTINGS`] bytes): one transaction of the account's, which the Files
+        /// app's plugin sends under the grant the account gave the exchange there, with no question.
+        /// Where the account keeps no folder for the exchange, nothing is sent and nobody is asked: the
+        /// failure's kind is [`NO_FOLDER`].
+        fn settings_write(bytes: Vec<u8>);
     }
 }

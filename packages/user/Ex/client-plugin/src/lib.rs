@@ -23,6 +23,9 @@
 //! `CONTRACT-NOTES.md` beside this crate's manifest.
 
 pub use ex_client_api as api;
+/// The Files app's plugin as another app's plugin asks it (`ipfs.apps`): the person's settings file is kept
+/// through it (`settings_read`, `settings_write`).
+pub use ipfs_client_api as files;
 
 pub mod auto;
 pub mod history;
@@ -1292,6 +1295,13 @@ fn held_said(asked: &[u32], user: u64, item: Result<Live>) {
 
 fn tokens_plugin() -> wallet::api::Proxy<Remote> {
     wallet::api::Proxy(Remote::new(api::WALLET))
+}
+
+/// THE FILES APP'S PLUGIN, asked as one app asks another: it knows which app asks by the host's stamp, and
+/// works inside `apps/ex/` of the files of the account the host says is acting. Nothing passed to it names
+/// an app or an account.
+fn files_plugin() -> files::apps::api::Proxy<Remote> {
+    files::apps::api::Proxy(Remote::new(files::SERVICE))
 }
 
 fn decimal(units: u64, precision: u8) -> String {
@@ -3284,6 +3294,36 @@ impl ApiHandler for Ex {
 
     async fn withdraw_margin(&self, market: u32, token: u32, amount: u64) -> Result<Receipt> {
         margin_move("withdrawMargin", market, token, amount).await
+    }
+
+    async fn settings_read(&self) -> Result<Option<Vec<u8>>> {
+        own_view_only()?;
+        signed_in()?;
+        files_plugin()
+            .app_read(api::SETTINGS_FILE.to_string())
+            .await
+    }
+
+    async fn settings_write(&self, bytes: Vec<u8>) -> Result<()> {
+        own_view_only()?;
+        signed_in()?;
+        if bytes.len() > api::MAX_SETTINGS {
+            return Err(Error::new(format!(
+                "the exchange's settings are at most {} bytes",
+                api::MAX_SETTINGS
+            )));
+        }
+        // (Asked first, so that Files never puts its question to the person for a star: `app_write` would.)
+        let usage = files_plugin().app_usage(files::apps::tier::FILES).await?;
+        if !usage.granted {
+            return Err(Error::of(
+                api::NO_FOLDER,
+                "the exchange keeps no files for this account: its settings stay on this device",
+            ));
+        }
+        files_plugin()
+            .app_write(api::SETTINGS_FILE.to_string(), bytes)
+            .await
     }
 }
 

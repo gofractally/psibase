@@ -8,6 +8,7 @@
 use ex_client_plugin::__dispatcher as plugin;
 pub use ex_client_plugin::api;
 use ex_client_plugin::api::Receipt;
+use ex_client_plugin::files;
 use ex_client_plugin::picture::Picture;
 pub use ex_mock_backends::MockEx;
 pub use ex_model::ledger::{flags, terms, Token};
@@ -508,6 +509,7 @@ pub struct Host {
     pub chain: MockEx,
     pub user: String,
     pub wallet: Wallet,
+    pub files: Files,
     /// The node follows a subscription with events (false: it answers and
     /// says `no-place`; the next subscription is held until `place`).
     pub follows: bool,
@@ -647,6 +649,105 @@ pub fn ledger() -> Ledger {
 
 fn failure(kind: &str, text: &str) -> Vec<u8> {
     psio::to_pssz(&format!("{kind}: {text}"))
+}
+
+/// THE FILES APP'S PLUGIN (`ipfs`, its interface `ipfs.apps`), PLAYED AS THE REAL ONE ANSWERS ANOTHER APP'S
+/// PLUGIN (`packages/user/Ipfs/client-plugin/src/apps.rs`: `app_usage`, `app_read`, `app_write`). Nothing a
+/// caller passes names an app or an account: the app is the caller's by the broker's stamp ([`FILES_CALLER`]),
+/// the account is the one the host says is acting, and a path is made here, as
+/// `/apps/<that app>/<the path given>`.
+#[derive(Default)]
+pub struct Files {
+    /// THE ACCOUNT LET THE EXCHANGE KEEP FILES (the grant on the chain; the network gives `ex` none by
+    /// default). Without it the real plugin answers `app_usage` "not granted", and at an `app_write` it puts
+    /// ITS QUESTION to the person on its own page and answers `needs-user`.
+    pub granted: bool,
+    /// What is kept: by the account and the whole path, the file's bytes.
+    pub kept: BTreeMap<(String, String), Vec<u8>>,
+    /// Every call, by method, in order.
+    pub asked: Vec<String>,
+    /// These calls fail in these words (the store could not be reached; the chain refused the write).
+    pub fail: BTreeMap<&'static str, String>,
+}
+
+/// The app whose plugin these tests run: the broker's stamp on what it asks of another app's plugin.
+pub const FILES_CALLER: &str = "ex";
+
+/// What the Files app's plugin answers a call of the exchange's plugin, `user` acting.
+pub fn files_answer(kept: &mut Files, user: &str, envelope: &Envelope) -> (&'static str, Vec<u8>) {
+    use files::apps::api::args as f;
+    kept.asked.push(envelope.method.clone());
+    if let Some(words) = kept.fail.get(envelope.method.as_str()) {
+        return refused(words.clone());
+    }
+    if user.is_empty() {
+        return (ERROR, failure("not-signed-in", "sign in to keep files"));
+    }
+    // (`inside` and `full` of the real one.)
+    let whole = |path: &str| -> Result<String, (&'static str, Vec<u8>)> {
+        let names: Vec<&str> = path.split('/').filter(|name| !name.is_empty()).collect();
+        if names.iter().any(|name| *name == "." || *name == "..") {
+            return Err(refused("a path inside the app's folder has no . or .."));
+        }
+        if names.is_empty() {
+            return Err(refused("name a file"));
+        }
+        Ok(format!("/apps/{FILES_CALLER}/{}", names.join("/")))
+    };
+    match envelope.method.as_str() {
+        "app_usage" => {
+            let a: f::app_usage = psio::from_pssz(&envelope.body).unwrap();
+            if a.tier != files::apps::tier::FILES {
+                return refused("an app's folder is kept in the files tier only, for now");
+            }
+            let used = kept
+                .kept
+                .iter()
+                .filter(|((account, _), _)| account == user)
+                .map(|(_, bytes)| bytes.len() as u64)
+                .sum();
+            (
+                OK,
+                psio::to_pssz(&files::apps::Usage {
+                    granted: kept.granted,
+                    quota: if kept.granted { 65536 } else { 0 },
+                    used,
+                }),
+            )
+        }
+        "app_read" => {
+            let a: f::app_read = psio::from_pssz(&envelope.body).unwrap();
+            match whole(&a.path) {
+                Ok(path) => (
+                    OK,
+                    psio::to_pssz(&kept.kept.get(&(user.to_string(), path)).cloned()),
+                ),
+                Err(refusal) => refusal,
+            }
+        }
+        "app_write" => {
+            let a: f::app_write = psio::from_pssz(&envelope.body).unwrap();
+            let path = match whole(&a.path) {
+                Ok(path) => path,
+                Err(refusal) => return refusal,
+            };
+            if a.bytes.len() > files::apps::MAX_FILE {
+                return refused("a file of an app's folder is at most 1,048,576 bytes, for now");
+            }
+            if !kept.granted {
+                return (
+                    ERROR,
+                    failure(
+                        "needs-user",
+                        "ipfs grant-ex: whether ex may keep files for you is yours to decide, in Files",
+                    ),
+                );
+            }
+            kept.kept.insert((user.to_string(), path), a.bytes);
+            (OK, Vec::new())
+        }
+        other => panic!("the exchange's plugin asked the Files app's plugin for {other}"),
+    }
 }
 
 /// BOTH REAL HOSTS KEEP ONE SUBSCRIPTION A SERVICE: a new one replaces the service's earlier one, which
@@ -912,6 +1013,7 @@ impl Host {
                 read: Some(true),
                 ..Wallet::default()
             },
+            files: Files::default(),
             follows: true,
             refuse_subscriptions: None,
             no_session: false,
@@ -1500,6 +1602,11 @@ impl Host {
                     if envelope.method == "request_read" {
                         self.own_lives_again();
                     }
+                    continue;
+                }
+                if envelope.to == files::SERVICE {
+                    let (method, body) = files_answer(&mut self.files, &self.user, &envelope);
+                    broker::reply(plugin, id, method, body);
                     continue;
                 }
                 if envelope.to == HOST && envelope.method == CANCEL {

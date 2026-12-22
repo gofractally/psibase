@@ -1162,7 +1162,11 @@ fn a_tick_reads_nothing() {
 
 /// THE CONTRACT HAS NO CALL THAT READS: a view asks by a live query and
 /// does by an intent. Every method of the interface but `live` is the
-/// broker's `login` or an intent answering a receipt (or a plain yes).
+/// broker's `login` or an intent answering a receipt (or a plain yes);
+/// and THE TWO OF THE PERSON'S SETTINGS FILE, as Home's and Chat's plugins
+/// have them for the shared library's helper (`settings_read`,
+/// `settings_write`: the vault's sealed bytes, no data of the exchange's;
+/// `settings.rs`).
 #[test]
 fn the_interface_has_no_method_that_reads() {
     let source = include_str!("../api/src/lib.rs");
@@ -1202,6 +1206,7 @@ fn the_interface_has_no_method_that_reads() {
     ];
     let mut expected = vec!["login", "live"];
     expected.extend(intents);
+    expected.extend(["settings_read", "settings_write"]);
     assert_eq!(
         methods.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
         expected,
@@ -1211,6 +1216,8 @@ fn the_interface_has_no_method_that_reads() {
         match *name {
             "login" => assert_eq!(*result, ""),
             "live" => assert_eq!(*result, "psibase_client_plugin::live::Live"),
+            "settings_read" => assert_eq!(*result, "Option<Vec<u8>>"),
+            "settings_write" => assert_eq!(*result, ""),
             _ => assert!(
                 ["Receipt", "bool"].contains(result),
                 "{name} answers {result}: an intent answers its receipt, never data"
