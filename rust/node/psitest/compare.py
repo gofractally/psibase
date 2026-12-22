@@ -12,16 +12,31 @@ runs are compared:
 * per module: the exit status, and the tester's own log on standard error
   (`-v`, as CTest runs the modules), up to time stamps and durations.
 
-A case that fails under both testers the same way is equal. Four cases are
-allowed by name to have reports that differ, with the same verdict
-(`STORED_BYTES_DIFFER`): they print the size of a block log row.
+A case that fails under both testers the same way is equal.
 
 Some tests are not deterministic themselves (they make keys from the
-system's random numbers, or put the wall clock into a transaction). So the
-C++ tester runs every module twice: a line of a case's report, or of the log,
-that differs between the two C++ runs is the test's own variation and is not
-compared (it is counted, `varying`). If the two C++ runs of a case do not
-even have the same number of lines, only the verdict of the case is compared.
+system's random numbers, measure a time, or print a value made from
+something the tester draws at random). Such a case is compared by name and
+by nothing else: it is in one of the lists below, each line with its reason,
+and for a listed case the verdict must be equal and the lines of the report
+may differ.
+
+* `STORED_BYTES_DIFFER`: the report holds the size of a block log row.
+* `RANDOM_KEY_DIFFER`: the report holds values made from the vault's random
+  key (the reports must also be of the same length).
+* `VARIES`: the report is another in every run of one tester for the reason
+  the line gives (a measured time, say).
+
+The C++ tester still runs every module twice, and what the two runs show is
+a report and decides nothing in a case's favour: a case whose report differs
+between the two C++ runs and is in no list is DIFFERENT, with the line that
+varied and the entry to add ("name it in VARIES with its reason, or make the
+test print the same in every run"). A line is never left out of the
+comparison because the two C++ runs happened to differ on it: before, a
+value that varies was compared whenever the two C++ runs happened to print
+the same and the Rust run another, and the result was red by chance
+(gofractally/psibase#3077). `varying` counts the cases whose two C++ reports
+differ, listed or not.
 
 The build directory is never written to: each tester runs in a scratch
 directory that mirrors it with symbolic links, and the Rust tester is copied
@@ -67,16 +82,26 @@ STORED_BYTES_DIFFER = {
 
 # Cases whose report holds values made from the key of the chain's vault.
 # Each tester draws that key at random for each chain, so these values are
-# another in every run. Lines that differ between the two runs of the C++
-# tester are not compared anyway; but a value of few possibilities (the
-# result of a memcmp, say) is now and then the same in both C++ runs and
-# another in the Rust run, and the line is then compared. For exactly these
-# cases the verdict must be equal and the reports of the same length; their
-# lines may differ.
+# another in every run. For exactly these cases the verdict must be equal
+# and the reports of the same length; their lines may differ.
 # (Module, case) -> what in the report is made from the key.
 RANDOM_KEY_DIFFER = {
     ("XKeys-test.wasm", "a node-local service signs as an account with its key in the node's vault"):
         "the key, and for each of 128 signatures the result of memcmp(s, half the order) (XKeys-test.cpp:107)",
+}
+
+# Cases whose report is another in every run of the same tester, each with
+# what in it varies. For exactly these cases the verdict must be equal; the
+# lines of the report are not compared. This list, and not whether two runs
+# happened to differ, is what lets a report vary: a case that varies between
+# the two C++ runs and is not named here (or in one of the two lists above)
+# is different (gofractally/psibase#3077). A test that can print the same in
+# every run should be made to, and not be named here.
+# (Module, case) -> what varies.
+VARIES = {
+    ("psibase-tests.wasm", "verifiers: time of one verification in its own transaction"):
+        "the measured microseconds of each verifier, printed and in the expansions of the two CHECKs "
+        "that compare them (test_verifier_differential.cpp)",
 }
 
 # Cases the Rust tester passes and the C++ tester is known not to, each with
@@ -288,22 +313,39 @@ def run_testers(name, args, tag, opts, env, reuse):
     return runs, outputs
 
 
-def classify(name, order, by_name, stored_bytes_differ=None, rust_only=None, random_key_differ=None):
+def first_difference_of(cpp, cpp2, rs):
+    """The first difference between the C++ report and the Rust report; of
+    a line the two C++ runs agree on, if there is one (that is the line a
+    list is there for when the rest varies anyway)."""
+    same = cpp2 is not None and len(cpp) == len(cpp2)
+    for i, (x, y) in enumerate(zip(cpp, rs)):
+        if x != y and same and cpp2[i] == x:
+            return i, x, y
+    return first_difference(cpp, rs)
+
+
+def classify(name, order, by_name, stored_bytes_differ=None, rust_only=None, random_key_differ=None, varies=None):
     """The cases of module `name`, each with what every tester said of it
     (`by_name[case][tester] = (verdict, lines)`): how many are equal, which
-    differ, which differ and are allowed to (`stored_bytes_differ`, by
-    default STORED_BYTES_DIFFER), how many vary between the two C++ runs,
-    and which are as `rust_only` (by default RUST_ONLY) names them: passed
-    by the Rust tester and not by the C++ tester. Those are in no other
-    count. A case of `random_key_differ` (by default RANDOM_KEY_DIFFER) is
-    allowed as one of `stored_bytes_differ` is, if its reports are of the
-    same length; what is allowed for it carries its "why"."""
+    differ, which differ and are allowed to by a list, how many vary between
+    the two C++ runs, and which are as `rust_only` (by default RUST_ONLY)
+    names them: passed by the Rust tester and not by the C++ tester. Those
+    are in no other count.
+
+    A report may differ only for a case of a list: `stored_bytes_differ`
+    (by default STORED_BYTES_DIFFER), `random_key_differ` (RANDOM_KEY_DIFFER;
+    the reports must be of the same length) or `varies` (VARIES). The
+    verdicts of such a case must still be equal. What the two C++ runs say
+    of each other lets nothing pass: a case whose two C++ reports differ and
+    that is in no list is different, whatever the Rust tester printed."""
     if stored_bytes_differ is None:
         stored_bytes_differ = STORED_BYTES_DIFFER
     if rust_only is None:
         rust_only = RUST_ONLY
     if random_key_differ is None:
         random_key_differ = RANDOM_KEY_DIFFER
+    if varies is None:
+        varies = VARIES
     equal, different, varying = 0, [], 0
     allowed = []
     named = []
@@ -325,51 +367,62 @@ def classify(name, order, by_name, stored_bytes_differ=None, rust_only=None, ran
                                   "first": "the case is named as one only the Rust tester passes (RUST_ONLY), "
                                            "and that is not what the testers said"})
             continue
-        if cpp is not None and rs is not None and cpp2 is not None and cpp[1] != cpp2[1]:
-            # The test varies by itself.
-            varying += 1
-            if cpp[0] != cpp2[0] or len(cpp[1]) != len(cpp2[1]):
-                if cpp[0] == cpp2[0] == rs[0]:
-                    equal += 1
-                else:
-                    different.append({"case": key, "cpp": f"{cpp[0]} / {cpp2[0]} (varies)", "rs": rs[0],
-                                      "first": "the C++ tester's two runs of this case differ in length or verdict"})
-                continue
-            masked = [i for i, (x, y) in enumerate(zip(cpp[1], cpp2[1])) if x != y]
-            a, b = list(cpp[1]), list(rs[1])
-            for i in masked:
-                a[i] = "<varies>"
-                if i < len(b):
-                    b[i] = "<varies>"
-            cpp, rs = (cpp[0], a), (rs[0], b)
         if cpp is None or rs is None:
             different.append({"case": key, "cpp": cpp[0] if cpp else "absent",
                               "rs": rs[0] if rs else "absent",
                               "first": "the case ran under one tester only"})
             continue
+        # What the two C++ runs say of each other: a report, kept with the
+        # case's record. It makes no case equal.
+        cpp_runs = None
+        if cpp2 is not None and cpp[1] != cpp2[1]:
+            varying += 1
+            own = first_difference(cpp[1], cpp2[1])
+            cpp_runs = {"line": own[0], "cpp": own[1], "cpp2": own[2]}
+        if cpp2 is not None and cpp[0] != cpp2[0]:
+            different.append({"case": key, "cpp": f"{cpp[0]} / {cpp2[0]} (varies)", "rs": rs[0],
+                              "first": "the C++ tester's two runs of this case differ in verdict",
+                              "cpp_runs": cpp_runs})
+            continue
         if cpp[0] != rs[0]:
             diff = first_difference(cpp[1], rs[1])
             different.append({"case": key, "cpp": cpp[0], "rs": rs[0],
                               "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]} if diff else None})
-        elif cpp[1] != rs[1] and (name, key) in stored_bytes_differ:
-            # The same verdict; the report differs where the stored
-            # bytes are counted (see STORED_BYTES_DIFFER).
-            diff = first_difference(cpp[1], rs[1])
-            allowed.append({"case": key, "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]}})
+            continue
+        if cpp[1] == rs[1] and cpp_runs is None:
             equal += 1
-        elif cpp[1] != rs[1] and (name, key) in random_key_differ and len(cpp[1]) == len(rs[1]):
-            # The same verdict and as many lines; lines made from the
-            # vault's key differ (see RANDOM_KEY_DIFFER).
-            diff = first_difference(cpp[1], rs[1])
-            allowed.append({"case": key, "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]},
-                            "why": "made from the vault's random key: " + random_key_differ[(name, key)]})
+            continue
+        # The same verdict, and a report that differs: between the testers,
+        # between the two C++ runs, or both. Equal only by a list.
+        why = None
+        if (name, key) in stored_bytes_differ:
+            # (see STORED_BYTES_DIFFER; main() has the words for it)
+            why = ""
+        elif ((name, key) in random_key_differ and len(cpp[1]) == len(rs[1])
+              and (cpp2 is None or len(cpp[1]) == len(cpp2[1]))):
+            why = "made from the vault's random key: " + random_key_differ[(name, key)]
+        elif (name, key) in varies:
+            why = "varies in every run: " + varies[(name, key)]
+        if why is not None:
+            diff = first_difference_of(cpp[1], cpp2[1] if cpp2 else None, rs[1])
+            entry = {"case": key,
+                     "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]} if diff else None}
+            if why:
+                entry["why"] = why
+            if cpp_runs is not None:
+                entry["cpp_runs"] = cpp_runs
+            allowed.append(entry)
             equal += 1
-        elif cpp[1] != rs[1]:
+        elif cpp_runs is not None:
+            different.append({"case": key, "cpp": cpp[0], "rs": rs[0],
+                              "first": f"the report of this case varies between the two C++ runs (line {cpp_runs['line']}) "
+                                       "and the case is in no list: name it in VARIES with its reason, or make the "
+                                       f"test print the same in every run. The entry: ({name!r}, {key!r}): \"<what varies>\",",
+                              "cpp_runs": cpp_runs})
+        else:
             diff = first_difference(cpp[1], rs[1])
             different.append({"case": key, "cpp": cpp[0], "rs": rs[0],
                               "first": {"line": diff[0], "cpp": diff[1], "rs": diff[2]}})
-        else:
-            equal += 1
     return equal, different, allowed, varying, named
 
 
@@ -509,9 +562,15 @@ def main():
                 print(f"        line {first['line']}\n        cpp: {first['cpp'][:300]}\n        rs:  {first['rs'][:300]}")
             elif first:
                 print(f"        {first}")
+            own = d.get("cpp_runs")
+            if own:
+                print(f"        the two C++ runs, line {own['line']}\n        cpp:  {own['cpp'][:300]}\n        cpp2: {own['cpp2'][:300]}")
         for d in result["allowed"]:
             why = d.get("why", "the size of a stored block, block-sections.md section 11")
-            print(f"    allowed ({why}) {d['case']!r}: line {d['first']['line']}")
+            where = f"line {d['first']['line']}" if d["first"] else "the testers' reports are equal"
+            own = d.get("cpp_runs")
+            print(f"    allowed ({why}) {d['case']!r}: {where}"
+                  + (f"; the two C++ runs differ from line {own['line']}" if own else ""))
         reasons = []
         for d in result["rust_only"]:
             if d["reason"] not in reasons:

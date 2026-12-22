@@ -946,12 +946,13 @@ if(NPROC)
     set_tests_properties(rust-node-psitest-compare PROPERTIES PROCESSORS ${NPROC})
 endif()
 
-# compare.py's own rule for a case whose report holds the size of a stored
-# block, run on reports made by the check (no tester runs): the line for
-# Explorer's "pages of large blocks are cut short" is there and makes the
-# case equal; without it the case is different; two C++ runs that differ
-# make it varying. (On a chain the rule is consulted only when the two
-# C++ runs of the case agree.)
+# compare.py's own rules, run on reports made by the check (no tester
+# runs): a report may differ only for a case named in one of the script's
+# lists (gofractally/psibase#3077). A case that varies between the two C++
+# runs and is in no list is different, as is one the two C++ runs agree on
+# and the Rust run does not; with its line it is equal. The same for the
+# size of a stored block (Explorer's "pages of large blocks are cut short")
+# and for the cases named as passed by the Rust tester only.
 add_test(
     NAME rust-node-psitest-compare-selftest
     COMMAND ${Python_EXECUTABLE} ${rust_node_dir}/psitest/compare_selftest.py
