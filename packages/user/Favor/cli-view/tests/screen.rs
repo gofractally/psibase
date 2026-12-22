@@ -864,10 +864,11 @@ fn a_favor_that_goes_by_way_of_others_says_what_they_keep() {
     );
 }
 
-/// What is typed into the favor form's secret field and entered: the
-/// screen after it, and whether anything was asked for a quote. (One world
-/// a test: the view's state is the thread's.)
-fn typed_as_a_secret(typed: &str) -> (String, bool) {
+/// The favor form with what is typed into its secret field, entered: the
+/// world after it, and how much had been asked of anybody BEFORE the first
+/// character of it was typed. (One world a test: the view's state is the
+/// thread's.)
+fn typed_as_a_secret(typed: &str) -> (World, usize) {
     let mut w = world().open();
     w.key("f");
     w.type_in("erin");
@@ -876,44 +877,89 @@ fn typed_as_a_secret(typed: &str) -> (String, bool) {
     w.type_in("4");
     w.key("Tab");
     w.key("Tab");
+    let before = w.asked.len();
     w.type_in(typed);
     w.key("Enter");
-    (
-        w.flat(),
-        w.commands().iter().any(|command| *command == "quote"),
-    )
+    (w, before)
+}
+
+/// The row of the favor form that the secret is typed in, as it is drawn
+fn secret_row(w: &World) -> String {
+    w.screen()
+        .lines()
+        .find(|line| line.trim_start().starts_with("Request secret"))
+        .expect("the form is still open")
+        .trim()
+        .to_string()
 }
 
 #[test]
 fn sixty_four_hex_digits_are_not_read_as_a_secret_and_nothing_is_asked() {
-    let (screen, asked) = typed_as_a_secret(&"5e".repeat(32));
+    let (w, before) = typed_as_a_secret(&"5e".repeat(32));
     assert!(
-        screen.contains(
+        w.flat().contains(
             "That is not a request's secret: one is 51 letters and digits and begins with 3."
         ),
-        "{screen}"
+        "{}",
+        w.flat()
     );
-    assert!(!asked);
+    assert_eq!(w.asked.len(), before, "{:?}", w.commands());
 }
 
 #[test]
 fn a_secret_with_one_character_wrong_is_refused_before_anything_is_asked() {
-    let (screen, asked) = typed_as_a_secret(&SECRET_5E.replacen("ugug", "ugvg", 1));
+    let wrong = SECRET_5E.replacen("ugug", "ugvg", 1);
+    let (w, before) = typed_as_a_secret(&wrong);
     assert!(
-        screen.contains("That is not a request's secret: a character in it is wrong or missing."),
-        "{screen}"
+        w.flat()
+            .contains("That is not a request's secret: a character in it is wrong or missing."),
+        "{}",
+        w.flat()
     );
-    assert!(!asked);
+    assert_eq!(w.asked.len(), before, "{:?}", w.commands());
+    // It stays in its box, for the person to mend the character.
+    assert!(secret_row(&w).ends_with(&wrong), "{}", secret_row(&w));
 }
 
+/// The screen says "It was not sent anywhere; keep it to yourself", and
+/// that is so: from the first character of the key on, the view asks
+/// NOTHING of anybody (no quote, no read: nothing that could carry the key
+/// or anything made from it), and after the refusal it has nothing of it
+/// left: the box is empty, no screen drawn from then on shows any of it,
+/// and what is typed next stands alone.
 #[test]
 fn a_private_key_pasted_as_a_secret_is_said_to_be_one_and_goes_nowhere() {
-    let (screen, asked) = typed_as_a_secret(KEY_5E);
+    let (mut w, before) = typed_as_a_secret(KEY_5E);
+    let screen = w.flat();
     assert!(
         screen.contains("That looks like a private key, not a request's secret. It was not sent anywhere; keep it to yourself."),
         "{screen}"
     );
-    assert!(!asked, "nothing was asked of the plugin");
+    assert_eq!(w.asked.len(), before, "{:?}", w.commands());
+    // Nothing of it is drawn any more.
+    for at in 0..=KEY_5E.len() - 8 {
+        assert!(!screen.contains(&KEY_5E[at..at + 8]), "{screen}");
+    }
+    assert_eq!(secret_row(&w), "Request secret (if any)");
+    // And nothing of it is kept: a secret typed now is read as itself, and
+    // only its own 32 bytes are handed on.
+    let drawn = w.shown.len();
+    w.type_in(SECRET_5E);
+    w.key("Enter");
+    let q = psio::from_pssz::<args::quote>(&w.last("quote").body).unwrap();
+    assert_eq!(q.request_secret, Some([0x5e; 32]));
+    for screen in &w.shown[drawn..] {
+        assert!(!screen.contains(&KEY_5E[..8]) && !screen.contains(&KEY_5E[44..]));
+    }
+    assert!(w
+        .asked
+        .iter()
+        .all(|e| !contains(&e.body, KEY_5E.as_bytes())));
+}
+
+/// Whether `part` is somewhere in `bytes`
+fn contains(bytes: &[u8], part: &[u8]) -> bool {
+    bytes.windows(part.len()).any(|window| window == part)
 }
 
 #[test]

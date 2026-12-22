@@ -269,32 +269,37 @@ pub fn secret_written(secret: &[u8; 32]) -> String {
         .expect("Favor's byte is a secret's line of the table")
 }
 
+/// Why what a person typed is not a request's secret
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotASecret {
+    /// The sentence for the person. It has nothing of what was typed in it.
+    pub words: &'static str,
+    /// It looks like a private key. The sentence says "It was not sent
+    /// anywhere; keep it to yourself", so whoever read it keeps nothing of
+    /// it either: the box it was typed in is emptied, and it is not drawn
+    /// again.
+    pub private_key: bool,
+}
+
 /// What a person typed or pasted as a request's secret, as its 32 bytes;
-/// or the sentence that says why it is not one. Here, and nowhere else, a
-/// secret is read from text, and BEFORE anything is asked of the plugin:
-/// what is refused here has gone nowhere. A private key pasted by mistake
-/// (a wallet's, whichever) is refused and said to look like one; the
-/// sentence has nothing of what was typed in it.
-pub fn secret_of(typed: &str) -> std::result::Result<[u8; 32], String> {
+/// or why it is not one. Here, and nowhere else, a secret is read from
+/// text, and BEFORE anything is asked of the plugin: what is refused here
+/// has gone nowhere. A private key pasted by mistake (a wallet's,
+/// whichever) is refused and said to look like one.
+pub fn secret_of(typed: &str) -> std::result::Result<[u8; 32], NotASecret> {
     use secret_text::NotIt;
-    secret_text::secret_from_text(secret_text::FAVOR_REQUEST, typed).map_err(|why| {
-        match why {
-            NotIt::PrivateKey => {
-                "That looks like a private key, not a request's secret. It was not sent anywhere; keep it to yourself."
-            }
-            NotIt::Character | NotIt::Length => {
-                "That is not a request's secret: one is 51 letters and digits and begins with 3."
-            }
+    secret_text::secret_from_text(secret_text::FAVOR_REQUEST, typed).map_err(|why| NotASecret {
+        words: match why {
+            NotIt::PrivateKey => "That looks like a private key, not a request's secret. It was not sent anywhere; keep it to yourself.",
+            NotIt::Character | NotIt::Length => "That is not a request's secret: one is 51 letters and digits and begins with 3.",
             NotIt::Check => "That is not a request's secret: a character in it is wrong or missing.",
             // (Whole and well formed, and not Favor's. When the table has
             // another kind of secret, say here what it is: `kind(byte)`.
             // `Asked` is for a caller that names no kind of secret, which
             // this one does not.)
-            NotIt::Other(_) | NotIt::Asked(_) => {
-                "That is not a request's secret: it is a code of some other kind."
-            }
-        }
-        .to_string()
+            NotIt::Other(_) | NotIt::Asked(_) => "That is not a request's secret: it is a code of some other kind.",
+        },
+        private_key: why == NotIt::PrivateKey,
     })
 }
 
@@ -859,7 +864,16 @@ async fn submit(form: Form) {
                 "" => None,
                 typed => match secret_of(typed) {
                     Ok(secret) => Some(secret),
-                    Err(why) => return refuse(why),
+                    Err(not) => {
+                        // A private key is not kept here either: the box
+                        // it was typed in is emptied, so the screen drawn
+                        // next has nothing of it. (Anything else stays in
+                        // its box, for the person to mend.)
+                        if not.private_key {
+                            with(|ui| ui.fields[4].clear());
+                        }
+                        return refuse(not.words);
+                    }
                 },
             };
             say(Ok("Looking for a way…".to_string()));
@@ -1205,6 +1219,13 @@ mod tests {
     /// The same 32 bytes as a code of a kind nobody has (byte 0x47)
     const OTHER_5E: &str = "3PjR3cvGWEP8pjGDczQ8Pp6ztA5CnBnwkKdparpfKcce4BqfQzv";
 
+    /// What is refused: its sentence, and whether it is forgotten as a
+    /// private key is.
+    fn refused(typed: &str) -> (&'static str, bool) {
+        let not = secret_of(typed).unwrap_err();
+        (not.words, not.private_key)
+    }
+
     #[test]
     fn a_secret_is_written_and_read_in_its_one_form_and_never_as_hex() {
         let mut name = [0u8; 32];
@@ -1233,39 +1254,40 @@ mod tests {
             String::new(),
             "3Mnfs".to_string(),
         ] {
-            assert_eq!(secret_of(&typed), Err(form.to_string()), "{typed}");
+            assert_eq!(refused(&typed), (form, false), "{typed}");
         }
     }
 
     #[test]
     fn what_is_not_a_secret_is_said_why_and_a_private_key_is_said_to_be_one() {
-        // One character wrong.
+        // One character wrong: said, and the person may mend it.
         let wrong = SECRET_5E.replacen("ugug", "ugvg", 1);
         assert_eq!(
-            secret_of(&wrong),
-            Err(
-                "That is not a request's secret: a character in it is wrong or missing."
-                    .to_string()
+            refused(&wrong),
+            (
+                "That is not a request's secret: a character in it is wrong or missing.",
+                false
             )
         );
         // A private key, in the form wallets write: said to look like
-        // one, and nothing of it is in the sentence.
-        let said = secret_of(KEY_5E).unwrap_err();
-        assert_eq!(
-            said,
-            "That looks like a private key, not a request's secret. It was not sent anywhere; keep it to yourself."
-        );
+        // one, to be forgotten, and nothing of it is in the sentence.
+        let (said, forgotten) = refused(KEY_5E);
+        assert_eq!(said, "That looks like a private key, not a request's secret. It was not sent anywhere; keep it to yourself.");
+        assert!(forgotten);
         assert!(!said.contains(&KEY_5E[..6]) && !said.contains(&KEY_5E[20..26]));
         // The same key as its uncompressed form, and a key of a wallet
         // that no table here lists: 51 characters each, as a secret has.
         for key in [KEY_5E_PLAIN, KEY_5E_UNLISTED] {
             assert_eq!(key.len(), SECRET_5E.len());
-            assert_eq!(secret_of(key), Err(said.clone()));
+            assert_eq!(refused(key), (said, true));
         }
         // Whole and well formed, of a kind nobody has.
         assert_eq!(
-            secret_of(OTHER_5E),
-            Err("That is not a request's secret: it is a code of some other kind.".to_string())
+            refused(OTHER_5E),
+            (
+                "That is not a request's secret: it is a code of some other kind.",
+                false
+            )
         );
     }
 
