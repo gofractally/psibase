@@ -114,9 +114,13 @@ test("the preview is the page itself, with made-up rows in place of the data lay
     for (const file of ["site/style.css", "site/icon.svg", "site/js/ways.js", "site/js/app.js", "data/mock.js"]) assert.ok(tool.includes(`"$here/${file}"`), file);
     assert.ok(!/\brm\b/.test(tool), "the tool deletes nothing");
     // The made-up layer answers the same calls as the real one.
-    const calls = (source) => [...source.slice(source.indexOf("window.ActivityData = {")).matchAll(/^\s{4,8}(who|rows|row)\b/gm)].map((m) => m[1]);
-    assert.deepEqual(calls(read("data", "mock.js")), ["who", "rows", "row"]);
-    assert.deepEqual(calls(read("site", "js", "data.js")), ["who", "rows", "row"]);
+    const calls = (source) => [...source.slice(source.indexOf("window.ActivityData = {")).matchAll(/^\s{4,8}([a-z]+)\b[:,(]/gm)].map((m) => m[1]);
+    const ALL = ["who", "rows", "row", "space", "keep", "level", "improve"];
+    assert.deepEqual(calls(read("data", "mock.js")), ALL);
+    assert.deepEqual(calls(read("site", "js", "data.js")), ALL);
+    // And the page asks for nothing else.
+    const page = read("site", "js", "app.js");
+    assert.deepEqual([...new Set([...page.matchAll(/(?<![\/\w])data\.([a-z]+)\b/g)].map((m) => m[1]))].sort(), ALL.slice().sort());
     // And it is not part of the site.
     assert.ok(!filesOf("site").some((file) => /mock/.test(file)));
 });

@@ -175,16 +175,155 @@ test("every i links to a part of the write-up that is there, and the write-up's 
         assert.ok(said.text.length <= 100 && said.text.endsWith("."), key);
     }
     for (const link of [...page.matchAll(/#\/how\/(how-[a-z]+)/g)].map((m) => m[1])) assert.ok(parts.includes(link), link);
-    // "The newest 5,000 rows are kept.": what the supervisor keeps.
+    // "A transaction of up to 1 MiB is kept whole.": what the supervisor keeps.
     const kept = readFileSync(join(__dirname, "../../Supervisor/ui/src/host/signed-rows.ts"), "utf8");
-    const most = Number((kept.match(/export const MOST_ROWS = (\d+);/) || [])[1]);
-    assert.ok(most > 0);
-    assert.ok(page.includes(`The newest ${ways.count(most)} rows are kept.`));
+    // "half of its id": what is remembered of every transaction is the first 32 of its id's 64 hex digits.
+    assert.equal(ways.TIPS.space.text, "What is removed for age or space leaves half of its id and its date.");
+    assert.ok(kept.includes("hexToBytes(id.slice(0, 32))"));
+    const [, a, b] = kept.match(/export const KEPT_BYTES = (\d+) \* (\d+);/) || [];
+    const whole = Number(a) * Number(b);
+    assert.ok(whole > 0 && whole % (1024 * 1024) === 0);
+    assert.ok(page.includes(`A transaction of up to ${whole / (1024 * 1024)} MiB is kept whole.`));
+});
+
+// ---------------------------------------------------------------------
+// WHAT THIS DEVICE HOLDS, AND THE TWO SETTINGS (issue 3069).
+const MIB = 1024 * 1024;
+const SPACE = { bytes: 13002547, rowBytes: 12776659, whole: 1180, pruned: 3, remembered: 9412, lines: 10595, oldest: NOW - 61 * 24 * 3600 * 1000, keepDays: 0, quota: 256 * MIB, ceiling: 1024 * MIB, kept: false };
+const supervisor = (file) => readFileSync(join(__dirname, "../../Supervisor/ui/src/host", file), "utf8");
+const product = (source, name) => {
+    const found = source.match(new RegExp(`export const ${name} = ([0-9* ]+);`));
+    assert.ok(found, name);
+    return found[1].split("*").reduce((n, part) => n * Number(part), 1);
+};
+
+test("how much of a transaction this device holds is said in the supervisor's three words, and nothing is said where it does not say", () => {
+    assert.equal(ways.keptOf(row({ holds: "whole" })), "the whole transaction");
+    assert.equal(ways.keptOf(row({ holds: "pruned" })), "pruned: each large part as its size and hash");
+    assert.equal(ways.keptOf(row({ holds: "names" })), "what it names only");
+    for (const holds of [undefined, "", "Whole", "<b>", 1]) assert.equal(ways.keptOf(row({ holds })), "", String(holds));
+    // (The three words are the page library's.)
+    const library = readFileSync(join(__dirname, "../../CommonApi/common/packages/common-lib/src/messaging/client-plugin.ts"), "utf8");
+    assert.ok(library.includes('holds?: "whole" | "pruned" | "names";'));
+});
+
+test("an action's large part: its hash, and whether this device still has the bytes", () => {
+    const hash = "ab".repeat(32);
+    assert.deepEqual(ways.largeOf(row({ holds: "whole" }), { size: 70000, hash }), { words: "A large part, in the bytes below. Its SHA-256:", hash });
+    assert.deepEqual(ways.largeOf(row({ holds: "pruned" }), { size: 70000, hash }), { words: "A large part, not kept on this device. Its SHA-256:", hash });
+    // (A supervisor that does not say what the row holds: nothing is claimed to be below.)
+    assert.equal(ways.largeOf(row(), { size: 70000, hash }).words, "A large part, not kept on this device. Its SHA-256:");
+    for (const action of [{ size: 61 }, { size: 61, data: "00" }, { size: 70000, hash: "" }, { size: 70000, hash: 7 }, null, undefined]) assert.equal(ways.largeOf(row({ holds: "pruned" }), action), null, JSON.stringify(action));
+});
+
+test("a size is cut, never rounded up into the next unit", () => {
+    const cases = [[0, "0 bytes"], [1, "1 byte"], [812, "812 bytes"], [1023, "1023 bytes"], [1024, "1.0 KiB"], [1536, "1.5 KiB"], [MIB - 1, "1023.9 KiB"], [MIB, "1.0 MiB"], [13002547, "12.4 MiB"], [1024 * MIB - 1, "1023.9 MiB"], [1024 * MIB, "1.00 GiB"], [1536 * MIB, "1.50 GiB"]];
+    for (const [bytes, said] of cases) assert.equal(ways.sizeOf(bytes), said, String(bytes));
+    for (const not of [-5, NaN, undefined, "x"]) assert.equal(ways.sizeOf(not), "0 bytes", String(not));
+});
+
+test("the choices: the setting in force is always among them, as what it is; a space above the most that may be set here is not offered", () => {
+    const names = (choices) => choices.map(([, name]) => name);
+    assert.deepEqual(names(ways.keepChoices(0)), ["30 days", "90 days", "1 year", "Always"]);
+    assert.deepEqual(names(ways.keepChoices(90)), ["30 days", "90 days", "1 year", "Always"]);
+    assert.deepEqual(ways.keepChoices(7), [[7, "7 days"], [30, "30 days"], [90, "90 days"], [365, "1 year"], [0, "Always"]]);
+    assert.deepEqual(names(ways.keepChoices(1)), ["1 day", "30 days", "90 days", "1 year", "Always"]);
+    assert.deepEqual(names(ways.keepChoices(4000)), ["30 days", "90 days", "1 year", "4,000 days", "Always"]);
+    // Where everything is kept there is no most (0), and no limit is offered.
+    assert.deepEqual(names(ways.quotaChoices(0, 0)), ["64 MiB", "256 MiB", "1 GiB", "No limit"]);
+    assert.deepEqual(ways.quotaChoices(100 * MIB, 0), [[64 * MIB, "64 MiB"], [100 * MIB, "100.0 MiB"], [256 * MIB, "256 MiB"], [1024 * MIB, "1 GiB"], [0, "No limit"]]);
+    // In a browser tab: up to the most, and "No limit" is above it.
+    assert.deepEqual(names(ways.quotaChoices(256 * MIB, 1024 * MIB)), ["64 MiB", "256 MiB", "1 GiB"]);
+    assert.deepEqual(names(ways.quotaChoices(64 * MIB, 256 * MIB)), ["64 MiB", "256 MiB"]);
+    // (A setting made where there was no most, seen where there is one: shown as what it is, not as its neighbour.)
+    assert.deepEqual(names(ways.quotaChoices(0, 1024 * MIB)), ["64 MiB", "256 MiB", "1 GiB", "No limit"]);
+    assert.deepEqual(names(ways.quotaChoices(2048 * MIB, 1024 * MIB)), ["64 MiB", "256 MiB", "1 GiB", "2.00 GiB"]);
+    // What a person starts with in a tab, and the most a tab may be set to, are choices: the supervisor's own figures.
+    const rows = supervisor("signed-rows.ts");
+    const offered = ways.QUOTA_CHOICES.map(([value]) => value);
+    assert.ok(offered.includes(product(rows, "TAB_QUOTA")), "TAB_QUOTA");
+    assert.ok(offered.includes(product(rows, "TAB_CEILING")), "TAB_CEILING");
+    assert.equal(Math.max(...offered), product(rows, "TAB_CEILING"));
+});
+
+test("how the dock says it runs is one of its four words or nothing; ONLY \"web\" warns that history may be lost", () => {
+    for (const level of ["web", "installed", "light", "full"]) assert.equal(ways.levelOf({ account: "alice", level }), level);
+    for (const hello of [null, undefined, {}, { level: "Web" }, { level: "tab" }, { level: 1 }, { level: null }]) assert.equal(ways.levelOf(hello), undefined, JSON.stringify(hello));
+    assert.deepEqual(ways.warningOf("web"), { sentence: "In a browser tab, your history may be lost.", more: "Install the app or run a full node to keep it.", press: "Ways to keep it" });
+    for (const level of ["installed", "light", "full", undefined, null, "", "Web"]) assert.equal(ways.warningOf(level), null, String(level));
+});
+
+test("what this device holds: the figure is all that is counted, the bar is the records' share of the space allowed, and the depths are counted apart", () => {
+    const said = ways.spaceOf(SPACE, NOW, "web");
+    assert.equal(said.line, "12.4 MiB kept on this device");
+    assert.equal(said.used, "12.4 MiB");
+    // (The quota is held against the records, not against what is remembered of every transaction.)
+    assert.equal(said.share, SPACE.rowBytes / SPACE.quota);
+    assert.deepEqual(said.lines, [["Whole", "1,180"], ["Pruned", "3"], ["Hash and date only", "9,412"], ["Oldest", ways.timeOf(SPACE.oldest, NOW)]]);
+    assert.equal(ways.spaceOf({ ...SPACE, quota: 0 }, NOW, "web").share, null);
+    assert.equal(ways.spaceOf({ ...SPACE, rowBytes: SPACE.quota * 3 }, NOW, "web").share, 1);
+    assert.equal(ways.spaceOf({ ...SPACE, rowBytes: 0 }, NOW, "web").share, 0);
+    assert.deepEqual(ways.spaceOf({ ...SPACE, oldest: 0 }, NOW, "web").lines[3], ["Oldest", "none"]);
+});
+
+test("the storage is spoken of only where somebody said: kept; may be cleared, unless the warning says so already; and NOT KNOWN IS NOT \"may be cleared\"", () => {
+    const storage = (kept, level) => (ways.spaceOf(kept === undefined ? (({ kept: _kept, ...rest }) => rest)(SPACE) : { ...SPACE, kept }, NOW, level).lines.find(([label]) => label === "Storage") || [])[1];
+    assert.equal(storage(true, "installed"), "kept by this device");
+    assert.equal(storage(true, "web"), "kept by this device");
+    assert.equal(storage(true, undefined), "kept by this device");
+    assert.equal(storage(false, undefined), "this browser may clear it when it is short of space");
+    assert.equal(storage(false, "installed"), "this browser may clear it when it is short of space");
+    assert.equal(storage(false, "web"), undefined);
+    for (const level of ["web", "installed", undefined]) assert.equal(storage(undefined, level), undefined, String(level));
+});
+
+test("a change of the settings, before the press: the same is no change; lowering a limit is put to the person by Home; 0, no limit, is the highest, as the supervisor ranks it", () => {
+    const from = (keepDays, quota) => ({ ...SPACE, keepDays, quota });
+    assert.deepEqual(ways.changeOf(from(30, 100), 30, 100), { same: true, lowers: false, sentence: "" });
+    const table = [
+        [from(30, 100), 31, 101, false],
+        [from(30, 100), 29, 100, true],
+        [from(30, 100), 30, 99, true],
+        [from(30, 100), 0, 0, false],
+        [from(30, 100), 0, 100, false],
+        // (One raised, the other as it was: neither is lowered.)
+        [from(30, 100), 30, 200, false],
+        [from(30, 100), 365, 100, false],
+        [from(0, 100), 3650, 100, true],
+        [from(30, 0), 30, 1024 * MIB, true],
+        [from(30, 100), 365, 50, true],
+        [from(30, 100), 7, 0, true],
+    ];
+    for (const [space, keepDays, quota, lowers] of table) {
+        const said = ways.changeOf(space, keepDays, quota);
+        assert.deepEqual([said.same, said.lowers], [false, lowers], `${space.keepDays}/${space.quota} -> ${keepDays}/${quota}`);
+        assert.equal(said.sentence, lowers ? "Home asks you first, and shows what would be removed." : "Nothing is removed by this.");
+    }
+    // (The supervisor decides the same way: this page's sentence is a forecast of it, not the rule.)
+    const keep = supervisor("signed-keep.ts");
+    assert.ok(keep.includes("const rank = (limit: number) => (limit === 0 ? Infinity : limit);"));
+    assert.ok(keep.includes("rank(asked.keepDays) < rank(was.keepDays) || rank(asked.quota) < rank(was.quota)"));
+});
+
+test("why the settings were not changed: the supervisor's own sentence for a change it refused, and a sentence of the page's for the rest", () => {
+    // (The sentences the supervisor hands for a lowering that was not taken are for the app to show.)
+    const keep = supervisor("signed-keep.ts");
+    for (const sentence of ["Your records are kept as they were.", "You said no a moment ago. Try again in a minute.", "A question about these settings is already open."]) {
+        assert.ok(keep.includes(`"${sentence}"`), sentence);
+        assert.deepEqual(ways.keepRefusal("refused", sentence), { sentence });
+    }
+    assert.deepEqual(ways.keepRefusal("refused", ""), { sentence: "The settings were not changed." });
+    assert.equal(ways.keepRefusal("refused", "x".repeat(400)).sentence.length, 160);
+    assert.deepEqual(ways.keepRefusal("no-leave", "no"), { sentence: "Activity has not been given leave to read what you sent." });
+    assert.deepEqual(ways.keepRefusal("another-account", "x"), { sentence: "Sign in to Home to change this." });
+    // (The rest is one sentence: this screen shows no more of a fault than that.)
+    assert.deepEqual(ways.keepRefusal("unavailable", "the supervisor did not answer"), { sentence: "The settings could not be reached just now." });
+    assert.deepEqual(ways.keepRefusal(undefined, undefined), { sentence: "The settings could not be reached just now." });
 });
 
 // THE DATA LAYER, run as the page runs it, with a library that records what was asked.
 const layer = readFileSync(join(__dirname, "../site/js/data.js"), "utf8");
-const run = async ({ top = false, hello = { account: "alice", supervisor: true }, answer } = {}) => {
+const run = async ({ top = false, hello = { account: "alice", supervisor: true }, answer, space, keep, improve } = {}) => {
     const asked = [];
     const made = { plugin: 0, ready: 0 };
     const window = { ActivityWays: ways, dispatchEvent: (event) => made.events.push(event.type) };
@@ -197,13 +336,21 @@ const run = async ({ top = false, hello = { account: "alice", supervisor: true }
                 return Promise.resolve();
             },
         },
-        dock: { ready: Promise.resolve(hello) },
+        dock: Object.assign({ ready: Promise.resolve(hello) }, improve ? { improve } : {}),
         clientPlugin: () => {
             ++made.plugin;
             return {
                 signedLog: (account, query) => {
                     asked.push([account, query]);
                     return answer ? answer(query) : Promise.resolve({ rows: [], more: false });
+                },
+                signedSpace: (...given) => {
+                    asked.push(["space", ...given]);
+                    return space ? space() : Promise.resolve(SPACE);
+                },
+                signedKeep: (...given) => {
+                    asked.push(["keep", ...given]);
+                    return keep ? keep(...given) : Promise.resolve(SPACE);
                 },
             };
         },
@@ -226,7 +373,7 @@ test("in Home and signed in: the log is asked of the supervisor for that account
     assert.deepEqual(plain(await data.rows()), { rows: [{ at: 9, name: "x" }], more: true });
     await data.rows(1234);
     assert.deepEqual(plain(await data.row(5, "ab")), { at: 5, name: "ab", bytes: "00" });
-    assert.deepEqual(plain(asked), [["alice", { limit: 50 }], ["alice", { limit: 50, before: 1234 }], ["alice", { at: 5, name: "ab" }]]);
+    assert.deepEqual(plain(asked), [["alice", { limit: 50 }], ["alice", { limit: 50, before: 1234 }], ["alice", { at: 5, name: "ab", whole: true }]]);
     assert.equal(made.plugin, 1);
 });
 
@@ -245,9 +392,10 @@ test("ONLY THE PERSON'S PRESS is said to Home as a press; a reading that waits o
     await data.rows(undefined, { pressed: "yes" });
     assert.deepEqual(asked.map(([, query]) => query.ask), [undefined, undefined, undefined, true, undefined]);
     assert.equal(waits, 2);
-    // The page: the first reading, a reading again and a return to the page say no press; one button does.
+    // The page: the first reading, a reading again, a return to the page and the reading after a change of the
+    // settings say no press; one button does.
     const page = readFileSync(join(__dirname, "../site/js/app.js"), "utf8");
-    assert.deepEqual([...page.matchAll(/\bload\((false|true)(, true)?\)/g)].map((m) => m[0]).sort(), ["load(false)", "load(false)", "load(false)", "load(false, true)", "load(true)"]);
+    assert.deepEqual([...page.matchAll(/\bload\((false|true)(, true)?\)/g)].map((m) => m[0]).sort(), ["load(false)", "load(false)", "load(false)", "load(false)", "load(false, true)", "load(true)"]);
     assert.match(page, /text: loading \? "Asking…" : "Ask me again", disabled: loading, onclick: \(\) => load\(false, true\)/);
     // And one row is never asked for with a press.
     assert.ok(!/row: \(at, name\) => read\(\{[^}]*ask/.test(layer));
@@ -289,4 +437,60 @@ test("at its own address nothing is asked of anybody: the tab is on its way to H
     assert.deepEqual(asked, []);
     assert.equal(made.plugin, 0);
     assert.equal(made.ready, 0);
+});
+
+test("what this device holds is asked of the supervisor for the account; a change hands over the two numbers and nothing else, and says when it waits on the person", async () => {
+    let waits = 0;
+    const { data, asked } = await run({
+        keep: (_account, _keep, options) => {
+            if (options.onAsking) options.onAsking();
+            return Promise.resolve({ ...SPACE, keepDays: 30 });
+        },
+    });
+    assert.deepEqual(plain(await data.space()), SPACE);
+    assert.deepEqual(plain(await data.keep({ keepDays: 30, quota: 256 * MIB, account: "bob", extra: true }, { asking: () => void ++waits })), { ...SPACE, keepDays: 30 });
+    await data.keep({ keepDays: 0, quota: 0 });
+    assert.deepEqual(plain(asked.map((given) => given.slice(0, 3))), [["space", "alice"], ["keep", "alice", { keepDays: 30, quota: 256 * MIB }], ["keep", "alice", { keepDays: 0, quota: 0 }]]);
+    assert.equal(waits, 1);
+    // (With nothing to tell, nothing is handed to be called.)
+    assert.deepEqual(plain(asked[2][3]), {});
+});
+
+test("a refusal of the space or of a change reaches the page as its sentence; not signed in, the supervisor is not asked", async () => {
+    const refuse = (code, message) => () => Promise.reject(Object.assign(new Error(message), { code }));
+    assert.deepEqual(await shownOf((await run({ keep: refuse("refused", "Your records are kept as they were.") })).data.keep({ keepDays: 7, quota: 0 })), { sentence: "Your records are kept as they were." });
+    assert.deepEqual(await shownOf((await run({ space: refuse("no-leave", "no") })).data.space()), { sentence: "Activity has not been given leave to read what you sent." });
+    assert.equal((await shownOf((await run({ space: () => Promise.reject(undefined) })).data.space())).sentence, "The settings could not be reached just now.");
+    const { data, asked, made } = await run({ hello: { account: null, supervisor: true } });
+    assert.deepEqual(await shownOf(data.space()), { sentence: "Sign in to Home to see what you sent." });
+    assert.deepEqual(await shownOf(data.keep({ keepDays: 7, quota: 0 })), { sentence: "Sign in to Home to see what you sent." });
+    assert.deepEqual([asked, made.plugin], [[], 0]);
+});
+
+test("how the dock runs is its hello's word; its sheet of the ways to keep history is asked for only where the dock has one", async () => {
+    assert.equal(await (await run({ hello: { account: "alice", supervisor: true, level: "web" } })).data.level(), "web");
+    assert.equal(await (await run({ hello: { account: "alice", supervisor: true, level: "installed" } })).data.level(), "installed");
+    assert.equal(await (await run()).data.level(), undefined);
+    assert.equal(await (await run({ hello: { account: "alice", supervisor: true, level: "banana" } })).data.level(), undefined);
+    assert.equal((await run()).data.improve, null);
+    let shown = 0;
+    const { data } = await run({ improve: () => ++shown });
+    assert.equal(data.improve(), undefined);
+    assert.equal(shown, 1);
+});
+
+test("ONLY THE PERSON'S PRESS ON \"Save\" asks for a change, and only a press asks the dock for its sheet; the space is read after the rows, never before", () => {
+    const page = readFileSync(join(__dirname, "../site/js/app.js"), "utf8");
+    assert.equal((page.match(/data\.keep\(/g) || []).length, 1);
+    assert.match(page, /text: "Save",\s+disabled: true,\s+onclick: \(\) => \{[\s\S]{0,700}data\.keep\(next, \{ asking: waits \}\)/);
+    // (A change that is no change, or one while another is being asked, asks nothing.)
+    assert.match(page, /if \(change \|\| ways\.changeOf\(space, next\.keepDays, next\.quota\)\.same\) return;/);
+    assert.equal((page.match(/data\.improve\(\)/g) || []).length, 1);
+    assert.match(page, /text: said\.press, onclick: \(\) => data\.improve\(\)/);
+    assert.equal((page.match(/data\.space\(/g) || []).length, 1);
+    assert.equal((page.match(/readSpace\(\)/g) || []).length, 1);
+    assert.match(page, /shown = null;\s+if \(!earlier\) readSpace\(\);/);
+    // (The line under the list leads to the screen that has the settings.)
+    assert.match(page, /el\("a", \{ href: "#\/storage", text: ways\.spaceOf\(space, now, level\)\.line \}\)/);
+    assert.match(page, /parts\[0\] === "storage" \? storageView\(\) : listView\(\)/);
 });

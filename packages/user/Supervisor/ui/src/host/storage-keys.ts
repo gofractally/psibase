@@ -38,7 +38,10 @@
 //     BROWSER SENT TO BE PUT IN A BLOCK, by [chain id, account, time, name]:
 //     each transaction this origin pushed (its bytes as they were sent to
 //     the node, which app's page it was for, what the node answered), and,
-//     by [chain id, account, app], which apps the person lets read it.
+//     by [chain id, account, app], which apps the person lets read it;
+//     by [chain id, account, 16 bytes], the date each transaction was sent
+//     (what is remembered when nothing else of it is kept); and for each
+//     account how much its records use and the person's two settings.
 //     The person's own record. No key and no token: a transaction's bytes
 //     and its signatures are what the node was sent in the clear.
 //   - `HOST_SIGNED_PENDING_PREFIX`<a random name> (localStorage;
@@ -70,6 +73,24 @@ export const HOST_FLOOR_PREFIX = "psibase-client-host-floor:";
 export const HOST_SIGNED_DB = "psibase-client-host-signed";
 export const HOST_SIGNED_STORE = "sent";
 export const HOST_SIGNED_READERS = "readers";
+/** What is remembered of every transaction whatever else is kept: by [chain id, account, the first 16 bytes of its id], the date it was sent. */
+export const HOST_SIGNED_LINES = "remembered";
+/** One row an account: the running count of what its records use, and the person's two settings. */
+export const HOST_SIGNED_ACCOUNTS = "accounts";
+/** By [chain id, account, time, name]: the whole rows that have a large part to prune (found without reading every row). */
+export const HOST_SIGNED_LARGE = "large";
+export const HOST_SIGNED_STORES = [HOST_SIGNED_STORE, HOST_SIGNED_READERS, HOST_SIGNED_LINES, HOST_SIGNED_ACCOUNTS, HOST_SIGNED_LARGE] as const;
+/** The form of the log's database. A database of an earlier form is not read: `makeSignedStores` makes it anew. */
+export const HOST_SIGNED_VERSION = 2;
+/**
+ * In an upgrade of the log's database (it is new, or of an earlier form): every store it has is removed and all of
+ * them are made. NOTHING OF AN EARLIER FORM IS CARRIED OVER: no row, no leave to read (the person is asked again
+ * the first time the app reads).
+ */
+export const makeSignedStores = (db: IDBDatabase) => {
+    for (const name of Array.from(db.objectStoreNames)) db.deleteObjectStore(name);
+    for (const name of HOST_SIGNED_STORES) db.createObjectStore(name);
+};
 /** The start of the name of a transaction noted before its push and not yet a row: `<this><a random name>` (signed-log.ts). */
 export const HOST_SIGNED_PENDING_PREFIX = "psibase-client-host-signed-pending:";
 
@@ -249,11 +270,8 @@ const removeSigned = (idb: IDBFactory | undefined, app?: string) =>
         }
         if (!idb) return resolve();
         try {
-            const open = idb.open(HOST_SIGNED_DB, 1);
-            open.onupgradeneeded = () => {
-                open.result.createObjectStore(HOST_SIGNED_STORE);
-                open.result.createObjectStore(HOST_SIGNED_READERS);
-            };
+            const open = idb.open(HOST_SIGNED_DB, HOST_SIGNED_VERSION);
+            open.onupgradeneeded = () => makeSignedStores(open.result);
             open.onerror = () => failed(open.error);
             open.onblocked = () => failed("blocked");
             open.onsuccess = () => {
@@ -262,11 +280,11 @@ const removeSigned = (idb: IDBFactory | undefined, app?: string) =>
                 // (What throws here, in the browser's callback, is caught here: nothing below reaches it, and an
                 // erasing that never ends would hold up everything that waits for it.)
                 try {
-                    const tx = db.transaction([HOST_SIGNED_STORE, HOST_SIGNED_READERS], "readwrite");
+                    const tx = db.transaction([...HOST_SIGNED_STORES], "readwrite");
                     const readers = tx.objectStore(HOST_SIGNED_READERS);
                     if (app === undefined) {
-                        tx.objectStore(HOST_SIGNED_STORE).clear();
-                        readers.clear();
+                        // (What is remembered of each transaction, the count and the settings go with the rows: the person erased the device.)
+                        for (const name of HOST_SIGNED_STORES) tx.objectStore(name).clear();
                     } else {
                         const cursor = readers.openKeyCursor();
                         cursor.onsuccess = () => {

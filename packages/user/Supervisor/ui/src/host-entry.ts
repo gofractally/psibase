@@ -290,7 +290,7 @@ const accepted = (event: MessageEvent) => {
 
 window.addEventListener("message", (event) => {
     // (The page library's requests, the dock's three on the list of outside hosts, host/outside-dock.ts, its four
-    // on the background switches, host/background-dock.ts, and its five on who may read the log, host/signed-dock.ts.)
+    // on the background switches, host/background-dock.ts, and its seven on the log, who may read it and its answer about the settings, host/signed-dock.ts.)
     if (!isClientPluginRequest(event.data) && !isDockOutsideRequest(event.data) && !isDockBackgroundRequest(event.data) && !isDockSignedRequest(event.data)) return;
     if (!accepted(event)) {
         console.error("client host: a message from a window that is not this frame's page was refused");
