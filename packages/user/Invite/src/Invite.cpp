@@ -284,16 +284,22 @@ uint32_t Invite::createInvite(uint32_t             inviteId,
 
 namespace
 {
-   // `amount` of `token` in favor's unit
+   // `amount` of `token` in the smallest steps of favor's unit `PSI`
+   // (`Invite::favorDecimals` places: the network token's own 4), EXACTLY.
+   // `favor` records the number it is given and scales nothing, so the
+   // scaling is all here: a token of 4 places is passed as it is, one of
+   // fewer places is scaled up by a power of ten.
    uint64_t toFavorUnits(std::uint32_t token, uint64_t amount)
    {
       auto row = to<Tokens>().getToken(token);
       check(row.has_value(), billingTokenDNE.data());
-      // (A token has at most 8 decimal places, favor's own number: nothing is rounded.)
-      check(row->precision <= Invite::favorDecimals, giftTooLarge.data());
+      // A token of more places than the unit has (5 to 8) has amounts the
+      // unit cannot say: refused, with words of its own; nothing is rounded.
+      check(row->precision <= Invite::favorDecimals, giftFinerThanFavor.data());
       uint64_t factor = 1;
       for (auto i = row->precision; i < Invite::favorDecimals; ++i)
          factor *= 10;
+      // (`favorMax` is a count of the unit's steps: what is compared is the scaled amount.)
       check(amount <= Invite::favorMax / factor, giftTooLarge.data());
       return amount * factor;
    }

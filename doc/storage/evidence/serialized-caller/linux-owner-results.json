@@ -26,15 +26,15 @@
         "-S",
         "libraries/psibase/native/tests/storage",
         "-B",
-        "/home/dlarimer/psibase-migration-20261121/psitri-adapter-contract/build-storage-performance-triedent-linux",
+        "<home>/psibase-migration-20261121/psitri-adapter-contract/build-storage-performance-triedent-linux",
         "-G",
         "Ninja",
         "-DCMAKE_BUILD_TYPE=Release",
         "-DCMAKE_C_COMPILER=/usr/bin/clang-20",
         "-DPSIBASE_STORAGE_BENCHMARK_TRIEDENT=ON",
         "-DCMAKE_CXX_COMPILER=/usr/bin/clang++-20",
-        "-DFETCHCONTENT_SOURCE_DIR_PSIBASE_PSITRI=/home/dlarimer/psibase-migration-20261121/psitri-adapter-contract/.caches/psitri-sources/psitri",
-        "-DFETCHCONTENT_SOURCE_DIR_PSIBASE_UCC=/home/dlarimer/psibase-migration-20261121/psitri-adapter-contract/.caches/psitri-sources/ucc"
+        "-DFETCHCONTENT_SOURCE_DIR_PSIBASE_PSITRI=<home>/psibase-migration-20261121/psitri-adapter-contract/.caches/psitri-sources/psitri",
+        "-DFETCHCONTENT_SOURCE_DIR_PSIBASE_UCC=<home>/psibase-migration-20261121/psitri-adapter-contract/.caches/psitri-sources/ucc"
       ],
       "exit_code": 0,
       "seconds": 0.42002447322010994
@@ -44,7 +44,7 @@
       "argv": [
         "cmake",
         "--build",
-        "/home/dlarimer/psibase-migration-20261121/psitri-adapter-contract/build-storage-performance-triedent-linux",
+        "<home>/psibase-migration-20261121/psitri-adapter-contract/build-storage-performance-triedent-linux",
         "--target",
         "storage_benchmark",
         "--parallel",
@@ -56,8 +56,8 @@
     {
       "name": "benchmark",
       "argv": [
-        "/home/dlarimer/psibase-migration-20261121/psitri-adapter-contract/build-storage-performance-triedent-linux/storage_benchmark",
-        "/home/dlarimer/psibase-migration-20261121/psitri-adapter-contract/build-storage-performance-triedent-linux/benchmark-database"
+        "<home>/psibase-migration-20261121/psitri-adapter-contract/build-storage-performance-triedent-linux/storage_benchmark",
+        "<home>/psibase-migration-20261121/psitri-adapter-contract/build-storage-performance-triedent-linux/benchmark-database"
       ],
       "exit_code": 0,
       "seconds": 3.3113200180232525

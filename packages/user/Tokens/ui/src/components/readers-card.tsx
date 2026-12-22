@@ -23,12 +23,12 @@ export const ReadersCard = ({ user }: { user: string }) => {
             <CardHeader>
                 <CardTitle>Apps that can read your balances</CardTitle>
                 <CardDescription>
-                    An app you allowed reads, on this device, your balances
-                    and which tokens you have accepted or rejected, without
-                    asking you each time. It is this device's record, for
-                    this account: on another device the app asks again.
-                    The wallet cannot see what an app does with what it
-                    read.
+                    An app you allowed reads, on this device, your balances,
+                    what waits for you to accept, and which tokens you have
+                    accepted or rejected, without asking you each time. It
+                    is this device's record, for this account: on another
+                    device the app asks again. The wallet cannot see what an
+                    app does with what it read.
                 </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4 text-sm">
@@ -58,7 +58,7 @@ export const ReadersCard = ({ user }: { user: string }) => {
                                     </div>
                                     <div className="text-muted-foreground text-xs">
                                         {reader.allowed
-                                            ? "Reads your balances and which tokens you have accepted or rejected."
+                                            ? "Reads your balances, what waits for you to accept, and which tokens you have accepted or rejected."
                                             : "You said no. It is not asked about again until you forget this."}
                                     </div>
                                 </div>
