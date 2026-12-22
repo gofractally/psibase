@@ -98,28 +98,28 @@ app is first opened (the wallet's: 832,386 bytes; the others 280 to 410 KB).
 ## The node
 
 - Running: `https://cliweb.lvh.me:8771` (the terminal: `https://cli.cliweb.lvh.me:8771/`),
-  PID **56516** (also in `/tmp/cli-web/chain2/psinode.pid`). Certificates are
+  PID **56516** (also in `<chain dir>/psinode.pid`). Certificates are
   the lvh.me developer CA's (`~/.psibase-dev-ca-lvh`).
-- Node: the Rust node, `/Users/dlarimer/agents/app/cli-web-build/rust-node-target-2/release/psinode-rs`;
+- Node: the Rust node, `<build>/rust-node-target-2/release/psinode-rs`;
   node and packages are of one tree (this branch, which has
   `bytemaster/head` 59c7205d1 merged through `claude/apps-on-www-2438`).
-- Data: `/tmp/cli-web/chain2`; log: `/tmp/cli-web/chain2/node.log`; the
-  admin's one-time password: `/tmp/cli-web/chain2/admin-enroll-password.txt`.
+- Data: `<chain dir>`; log: `<chain dir>/node.log`; the
+  admin's one-time password: `<chain dir>/admin-enroll-password.txt`.
 - There is no account made beforehand: an account's key is a passkey of
   the browser that makes it, so the demo account is the one you make at
   the first sign-in (the development sign-in asks for a name and nothing
   else). The test's own accounts (`term…`, `bh…`) are on the chain.
-- Stop: `kill $(cat /tmp/cli-web/chain2/psinode.pid)`
+- Stop: `kill $(cat <chain dir>/psinode.pid)`
 - Start again (the same chain):
 
   ```sh
-  cd /Users/dlarimer/agents/app/cli-web-build
-  PSINODE_RS_PREFIX=$PWD PSIBASE_ADMIN_ENROLL_PASSWORD=$(cat /tmp/cli-web/chain2/admin-enroll-password.txt) \
-  nohup ./rust-node-target-2/release/psinode-rs /tmp/cli-web/chain2 --producer prod --host cliweb.lvh.me \
-      --listen https://127.0.0.1:8771 --listen /tmp/cli-web/chain2/socket \
+  cd <build>
+  PSINODE_RS_PREFIX=$PWD PSIBASE_ADMIN_ENROLL_PASSWORD=$(cat <chain dir>/admin-enroll-password.txt) \
+  nohup ./rust-node-target-2/release/psinode-rs <chain dir> --producer prod --host cliweb.lvh.me \
+      --listen https://127.0.0.1:8771 --listen <chain dir>/socket \
       --tls-cert ~/.psibase-dev-ca-lvh/cliweb.lvh.me.pem --tls-key ~/.psibase-dev-ca-lvh/cliweb.lvh.me.key \
-      >> /tmp/cli-web/chain2/node.log 2>&1 &
-  echo $! > /tmp/cli-web/chain2/psinode.pid
+      >> <chain dir>/node.log 2>&1 &
+  echo $! > <chain dir>/psinode.pid
   ```
 - A new chain: `PSIBASE_HOST=<name>.lvh.me PSIBASE_CA=$HOME/.psibase-dev-ca-lvh
   packages/user/Cli/live/demo-chain.sh <build-dir> <port> <new chain dir>`.
@@ -142,7 +142,7 @@ PSIBASE_HOST=cliweb.lvh.me NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca-lvh/ca.pem \
 PACKAGES=<build>/share/psibase/packages node terminal.mjs 8771
 # the same view files in clpsi, on the same chain
 PSIBASE_HOST=cliweb.lvh.me PSIBASE_CA=~/.psibase-dev-ca-lvh \
-packages/user/Cli/live/both-hosts.sh <build> 8771 /tmp/cli-web/chain2 <clpsi>
+packages/user/Cli/live/both-hosts.sh <build> 8771 <chain dir> <clpsi>
 ```
 
 ## What it is made of
