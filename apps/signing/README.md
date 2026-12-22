@@ -89,10 +89,38 @@ application's hardened branch. No private key is published on chain.
 | `init(deployment, providers)` | the service's own account, once | names the providers |
 | `newKey(provider) -> u32` | an app | asks a provider for a key the app owns |
 | `publishKey(key, public_root)` | that provider, once the request is final | the key's public half; it cannot be replaced |
-| `requestHash(key, path, hash) -> u64` | the key's owner | asks for a signature of a 32-byte digest |
+| `requestHash(key, path, hash) -> u64` | the key's owner | asks for a signature of a 32-byte digest, and says the request as a provable event (below) |
 | `publishSig(request, signature)` | anyone relaying it | stored only if it verifies |
 | `getKey(key) -> Key`, `getRequest(request) -> HashRequest` | anyone | the row; fails if there is none |
 | `findRequest(request) -> Option<HashRequest>` | anyone | the row, or none. For another app's query service, which cannot open this service's tables |
+
+## Public interface: a request's provable event
+
+`requestHash` says each request a second time, as a merkle event
+(`merkle.emit`): a leaf under the event root of its block's header. A row
+can only be read from a node, which may say anything; a leaf can be PROVEN
+from the block headers the producers signed
+(gofractally/psibase#2732). The `merkle` service must be on the chain; a
+chain that has `tokens` has it (the Tokens package depends on it).
+
+| | |
+|---|---|
+| emitter | `signhash` (the merkle service takes it from its caller, not from an argument) |
+| key | 9 bytes: `01`, then the request's id, the highest byte first (`signing_core::request_key`) |
+| value | the record `signing_core::Requested`, packed (PSSZ): `id` (u64), `key` (u32), `provider` (the account's number, u64), `path` (at most 8 u32), `digest` (its 32 bytes) and `public_key` (its 33 bytes, SEC1 compressed). Bytes, never hex text: 87 bytes and four for each child of the path, 119 at most |
+| kept | 30 days, the most the merkle service keeps a proof |
+
+The record holds everything a signature depends on, so a daemon needs no
+row beside it. `Requested::read` answers a record only for bytes that are
+exactly one. A key request (`newKey`) gets no event: what answers it is a
+public key, the same whoever asks.
+
+**Built and not built.** The service says the event, and tests pin its
+key and its bytes (`core`'s `a_requests_event_is_these_bytes_and_is_read_only_exactly`,
+`service/src/tests.rs`'s `a_request_is_said_as_a_provable_event`). The
+daemon does NOT prove a request by it yet: it still believes its node
+about what was asked (see the next section). A request nobody signed
+within the 30 days can no longer be proven; nothing says it again.
 
 ## Security boundary
 
@@ -119,7 +147,9 @@ a provider whose name has no short form (its number is written `#...`) is
 served like any other, and a row spelled otherwise stops the pass. What the
 daemon cannot tell is a request its node
 invented under the provider's own key: it believes its node about what was
-asked. Provider queues use separate pending indexes and bounded
+asked. (The service now says each request provably, see the section above;
+a daemon that signs only on that proof is the rest of
+gofractally/psibase#2732 and is not built.) Provider queues use separate pending indexes and bounded
 read pages. Provider resource pricing/admission and hardware key backends remain
 production integration work; do not expose an unfunded daemon to arbitrary
 request volume.
