@@ -18,17 +18,23 @@
 //!   the line is the new one. Nothing here waits in a call, and nothing
 //!   asks again on a clock: the terminal's loop calls [`Screen::settle`]
 //!   when something came.
+//! - WHERE ANOTHER WRITER CHANGED THE FILE FIRST (the page on another
+//!   device), the write is not taken: the file is read again and the
+//!   choice is put into what is there now ([`settings::Change::came`]).
+//!   The line goes on saying that the choice is on its way.
 //! - A REFUSAL OF THE WRITE is shown under the choice in the sentence the
 //!   command ends with, and the line keeps what is kept.
 //! - A PERSON WHO CANNOT CHOOSE (nobody is signed in; the vault is locked
-//!   or does not hold the account's keys; what is kept cannot be read) sees
-//!   the three turned off, WITH THE REASON BESIDE THEM, before trying.
+//!   or does not hold the account's keys; what is kept cannot be read; a
+//!   later build wrote it) sees the three turned off, WITH THE REASON
+//!   BESIDE THEM, before trying.
 //! - THE TERMINAL KEEPS ITS OWN COLOURS: the appearance is how pages look,
 //!   and the screen says so.
 
 use crate::driver::Driver;
-use crate::settings::{self, Change, Kept, Pending, Who, APPEARANCES};
+use crate::settings::{self, Came, Change, Kept, Pending, Who, APPEARANCES};
 use crate::signin::wrapped;
+use crate::vaultd::VaultClient;
 use crate::views::SeatId;
 use psibase_client_plugin::term::{self, Key};
 
@@ -58,13 +64,9 @@ enum State {
     Reading(Pending),
     /// What is kept, and the three to choose from.
     Shown(Kept),
-    /// A choice waits to be written: what is kept until it is, the change,
-    /// and which of the three it is.
-    Changing {
-        kept: Kept,
-        change: Change,
-        to: usize,
-    },
+    /// A choice is on its way into the file: it says what is kept until
+    /// it is written, and which of the three it is.
+    Changing(Change),
 }
 
 pub struct Screen {
@@ -112,40 +114,53 @@ impl Screen {
         )
     }
 
-    /// WHAT CAME SINCE: the answer to the read, or to the write. Called by
-    /// the terminal's loop when something happened; nothing is waited for
-    /// here.
+    /// What was read: the three to choose from, or off with why, where a
+    /// choice could not be written over it.
+    fn read(&self, vault: &VaultClient, kept: Kept) -> State {
+        match settings::could_choose(vault, &self.who.user, &kept) {
+            Err(why) => State::Off {
+                lines: kept.lines(),
+                why,
+            },
+            Ok(()) => State::Shown(kept),
+        }
+    }
+
+    /// WHAT CAME SINCE: the answer to the read, or to a choice on its way.
+    /// Called by the terminal's loop when something happened; nothing is
+    /// waited for here.
     pub fn settle(&mut self, driver: &mut Driver) {
+        let vault = driver.vault().clone();
+        // (What is there cannot be read: nothing of it is shown.)
+        let unread = |why: String| State::Off {
+            lines: Vec::new(),
+            why,
+        };
         self.state = match self.taken() {
             State::Reading(pending) => match settings::answer(driver, pending) {
                 None => State::Reading(pending),
-                Some(answer) => {
-                    let vault = driver.vault().clone();
-                    match settings::kept(&vault, &self.who.user, answer) {
-                        Err(why) => State::Off {
-                            lines: Vec::new(),
-                            why,
-                        },
-                        Ok(kept) => match settings::could_choose(&vault, &self.who.user, &kept) {
-                            Err(why) => State::Off {
-                                lines: kept.lines(),
-                                why,
-                            },
-                            Ok(()) => {
-                                self.selected = kept.chosen().unwrap_or(0);
-                                State::Shown(kept)
-                            }
-                        },
+                Some(answer) => match settings::kept(&vault, &self.who.user, answer) {
+                    Err(why) => unread(why),
+                    Ok(kept) => {
+                        self.selected = kept.chosen().unwrap_or(0);
+                        self.read(&vault, kept)
                     }
-                }
+                },
             },
-            State::Changing { kept, change, to } => {
-                match settings::answer(driver, change.pending) {
-                    None => State::Changing { kept, change, to },
-                    Some(Ok(_)) => State::Shown(change.written()),
-                    Some(Err(why)) => {
-                        self.said = Some(why);
-                        State::Shown(kept)
+            State::Changing(change) => {
+                match change.came(driver, self.seat, &vault, &self.who.user) {
+                    Came::Waits(change) => State::Changing(change),
+                    Came::Done(kept) => State::Shown(kept),
+                    Came::Not(why, None) => unread(why),
+                    // (Not written. What the file said when it was last read is shown, with
+                    // why under the choice; where nothing can be chosen over it, with why
+                    // not beside the three.)
+                    Came::Not(why, Some(kept)) => {
+                        let state = self.read(&vault, kept);
+                        if let State::Shown(_) = state {
+                            self.said = Some(why);
+                        }
+                        state
                     }
                 }
             }
@@ -154,9 +169,8 @@ impl Screen {
     }
 
     /// A key. Esc leaves; the rest are the list's, while there is
-    /// something to choose. `now_ms`: the clock, for the moment of a
-    /// change.
-    pub fn key(&mut self, driver: &mut Driver, key: &Key, now_ms: u64) -> Step {
+    /// something to choose.
+    pub fn key(&mut self, driver: &mut Driver, key: &Key) -> Step {
         let code = key.code.as_str();
         if code == "Esc" {
             return Step::Leave;
@@ -172,22 +186,10 @@ impl Screen {
                 self.said = None;
                 let (to, vault) = (self.selected, driver.vault().clone());
                 let user = &self.who.user;
-                match settings::choose(
-                    driver,
-                    self.seat,
-                    &vault,
-                    user,
-                    kept,
-                    APPEARANCES[to],
-                    now_ms,
-                ) {
+                match settings::choose(driver, self.seat, &vault, user, kept, to) {
                     // (Kept already: nothing is written.)
                     Ok(None) => {}
-                    Ok(Some(change)) => {
-                        if let State::Shown(kept) = self.taken() {
-                            self.state = State::Changing { kept, change, to };
-                        }
-                    }
+                    Ok(Some(change)) => self.state = State::Changing(change),
                     Err(why) => self.said = Some(why),
                 }
             }
@@ -206,12 +208,15 @@ impl Screen {
     }
 
     /// The screen is left. Nobody waits for what it asked any more: an
-    /// answer that still comes is dropped. (A choice made with Enter is
-    /// still written: it was the person's.)
+    /// answer that still comes is dropped. (The write a choice asked for is
+    /// still done, it was the person's, WHILE THE FILE IS WHAT THAT WRITE
+    /// NAMES. Where another writer changed the file first, the write is not
+    /// taken, and nobody is here any more to read again and write over
+    /// what is there now: that choice is not written.)
     pub fn close(self, driver: &mut Driver) {
         match self.state {
             State::Reading(pending) => pending.let_go(driver),
-            State::Changing { change, .. } => change.pending.let_go(driver),
+            State::Changing(change) => change.pending.let_go(driver),
             _ => {}
         }
     }
@@ -220,7 +225,7 @@ impl Screen {
     pub fn hint(&self) -> &'static str {
         match self.state {
             State::Shown(_) => HINT_CHOOSE,
-            State::Changing { .. } => HINT_WAIT,
+            State::Changing(_) => HINT_WAIT,
             _ => "",
         }
     }
@@ -254,12 +259,12 @@ impl Screen {
             State::Off { lines, .. } => (lines.clone(), false, None),
             State::Reading(_) => (vec![READING.to_string()], false, None),
             State::Shown(kept) => (kept.lines(), true, None),
-            State::Changing { kept, to, .. } => (kept.lines(), false, Some(*to)),
+            State::Changing(change) => (change.over().lines(), false, Some(change.to())),
         };
         for (i, text) in kept.iter().enumerate() {
             let text = match (i, waits_for) {
                 (0, Some(to)) => {
-                    format!("{text}, changing to {}…", settings::named(APPEARANCES[to]))
+                    format!("{text}, changing to {}…", settings::named(to))
                 }
                 _ => text.clone(),
             };
@@ -272,7 +277,8 @@ impl Screen {
         }
         // The three. Off: dim, no mark, and the reason under them.
         let chosen = match &self.state {
-            State::Shown(kept) | State::Changing { kept, .. } => kept.chosen(),
+            State::Shown(kept) => kept.chosen(),
+            State::Changing(change) => change.over().chosen(),
             _ => None,
         };
         for (i, word) in APPEARANCES.iter().enumerate() {
@@ -282,7 +288,7 @@ impl Screen {
             let text = format!(
                 "{mark} {}  {:<7}{kept_here:<8}{means}",
                 i + 1,
-                settings::named(word)
+                settings::named(i)
             );
             let style = match (on, i == self.selected) {
                 (true, true) => term::style::BOLD,
@@ -318,7 +324,8 @@ impl Screen {
 mod tests {
     use super::*;
     use crate::settings::tests::{
-        alices_of, read, read_then_written, scene_of, Scene, DARK, LATER, NO_FOLDER_SAID,
+        alices_of, read, read_then_written, scene_of, vector, with_appearance, Scene, DARK, LATER,
+        LIGHT, NO_FOLDER_SAID,
     };
 
     const WHO: &str = "signed in as alice on http://psibase.localhost:1/ (network c0ffee…)";
@@ -328,6 +335,7 @@ mod tests {
     const LOCKED: &str = "cannot be chosen now: the vault is locked: unlock it with its password (`clpsi vault unlock`, in a terminal)";
     const NO_KEYS: &str = "cannot be chosen now: this terminal's vault does not hold the key roots of alice: they are kept in its memory only, from a sign-in through the browser until the vault stops. Sign in through the browser again (`clpsi`, then Sign in with the browser)";
     const NO_PLACE: &str = "not changed: Home has no folder in your Files to keep it in. Allow Home its folder again in Files, under Apps, then choose again";
+    const NEWER: &str = "cannot be chosen now: a newer version wrote what your Files keep as Home's settings, and this clpsi cannot change it without losing what it does not know";
 
     /// The screen as a person reads it on a terminal `cols` wide: its rows
     /// from the top, a row that is turned off (dim) marked `~`.
@@ -375,7 +383,15 @@ mod tests {
                 ctrl: false,
                 alt: false,
             };
-            screen.key(&mut scene.driver, &key, LATER);
+            screen.key(&mut scene.driver, &key);
+            settled(screen, scene);
+        }
+    }
+
+    /// The loop turns `times` more: each time what was asked is carried,
+    /// and the screen looks at what came.
+    fn turns(screen: &mut Screen, scene: &mut Scene, times: usize) {
+        for _ in 0..times {
             settled(screen, scene);
         }
     }
@@ -447,7 +463,7 @@ mod tests {
         );
         // Keys pressed meanwhile choose nothing: it is written once.
         press(&mut screen, &mut alice, &["Up", "Enter", "1", "Enter"]);
-        assert_eq!(alice.home.asked(), read_then_written());
+        assert_eq!(alice.home.asked(), read_then_written(1));
         // The write is in: the line is the new one, and the three are on again.
         alice.home.answers(&mut alice.driver);
         settled(&mut screen, &mut alice);
@@ -462,12 +478,155 @@ mod tests {
                 "▸ 3  Light  chosen"
             ]
         );
-        // What was written is the document that was there, with the one member and the moment.
+        // What was written is the record that was there with the one member: a line of Home's
+        // vectors file.
+        assert_eq!(alice.kept(), Ok(vector(LIGHT)));
+    }
+
+    #[test]
+    fn a_choice_made_after_another_writer_changed_the_file_is_put_into_what_is_there_now() {
+        let mut alice = alices_of("screen-both", true);
+        alice.keeps(DARK);
+        let mut screen = opened(&mut alice);
+        // The page on another device writes another member, after the screen read the file.
+        alice.keeps("media");
+        press(&mut screen, &mut alice, &["3", "Enter"]);
+        // The write was not taken, and the file is asked for again: the line still says that the
+        // choice is on its way.
         assert_eq!(
-            alice.kept().as_deref(),
-            Ok(
-                r#"{"v":1,"at":1766361660000,"values":{"appearance":"light","x-later":{"n":[1,2]}}}"#
+            (rows(&screen)[3].as_str(), alice.home.asked()),
+            (
+                "appearance: Dark, changing to Light…",
+                [read_then_written(1), read(1)].concat()
             )
+        );
+        // The file came, and then the answer to the write over what it says now.
+        turns(&mut screen, &mut alice, 2);
+        assert_eq!(
+            (&rows(&screen)[3..9], alice.home.asked()),
+            (
+                &[
+                    "appearance: Light",
+                    KEPT,
+                    "",
+                    "  1  Dark",
+                    AUTO,
+                    "▸ 3  Light  chosen"
+                ]
+                .map(str::to_string)[..],
+                read_then_written(2)
+            )
+        );
+        // Both changes are in the file: the other writer's member, and the appearance.
+        assert_eq!(alice.kept(), Ok(with_appearance("media", 2)));
+    }
+
+    #[test]
+    fn a_choice_that_was_outrun_three_times_is_said_under_the_choice_with_what_was_read_last() {
+        let mut alice = alices_of("screen-outrun", true);
+        alice.keeps(DARK);
+        let mut screen = opened(&mut alice);
+        // Somebody else writes after the screen's read, and again after each read that follows.
+        alice.keeps("reach");
+        for line in ["media", "asks"] {
+            alice
+                .home
+                .another_writes_after_the_read(alice.sealed(&vector(line)));
+        }
+        press(&mut screen, &mut alice, &["3", "Enter"]);
+        turns(&mut screen, &mut alice, 4);
+        // What was read last had no appearance chosen; the three are on again.
+        assert_eq!(
+            (
+                &rows(&screen)[3..9],
+                rows(&screen).last().map(String::as_str),
+                alice.home.asked()
+            ),
+            (
+                &[
+                    "appearance: not chosen yet",
+                    "once chosen, it is kept in your Files, readable only by you",
+                    "",
+                    "  1  Dark",
+                    AUTO,
+                    "▸ 3  Light"
+                ]
+                .map(str::to_string)[..],
+                Some("not changed: what your Files keep as Home's settings was changed from somewhere else each of the 3 times this was written. Nothing was written: choose again"),
+                read_then_written(3)
+            )
+        );
+    }
+
+    #[test]
+    fn what_a_later_build_wrote_is_shown_and_the_three_are_off_with_why() {
+        let off = ["~  1  Dark", AUTO_OFF, "~  3  Light"];
+        let shown_off: Vec<String> = [
+            &["appearance: Light", KEPT, ""][..],
+            &off[..],
+            &[NEWER, "", PAGES][..],
+        ]
+        .concat()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        // It is there when the screen comes up: Enter writes nothing.
+        let mut alice = alices_of("screen-later", true);
+        alice.keeps(LATER);
+        let was = alice.home.file();
+        let mut screen = opened(&mut alice);
+        press(&mut screen, &mut alice, &["1", "Enter"]);
+        assert_eq!(
+            (
+                &rows(&screen)[3..],
+                alice.home.asked(),
+                alice.home.file() == was
+            ),
+            (&shown_off[..], read(1), true)
+        );
+        // It is written by another device after the screen read the file: the choice finds it at
+        // its second read, and leaves it.
+        let mut alice = alices_of("screen-later-between", true);
+        alice.keeps(DARK);
+        let mut screen = opened(&mut alice);
+        alice.keeps(LATER);
+        let was = alice.home.file();
+        press(&mut screen, &mut alice, &["2", "Enter"]);
+        turns(&mut screen, &mut alice, 1);
+        assert_eq!(
+            (
+                &rows(&screen)[3..],
+                alice.home.asked(),
+                alice.home.file() == was
+            ),
+            (
+                &shown_off[..],
+                [read_then_written(1), read(1)].concat(),
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn what_cannot_be_read_at_the_second_read_is_not_shown_and_the_three_are_off_with_why() {
+        let mut alice = alices_of("screen-unread-between", true);
+        alice.keeps(DARK);
+        let mut screen = opened(&mut alice);
+        // Another device's newer Home wrote its own version's record meanwhile.
+        alice.keeps_plain(&[3, 0, 2, 3, 0, 0]);
+        press(&mut screen, &mut alice, &["3", "Enter"]);
+        turns(&mut screen, &mut alice, 1);
+        assert_eq!(
+            rows(&screen)[2..],
+            [
+                "",
+                "~  1  Dark",
+                AUTO_OFF,
+                "~  3  Light",
+                "cannot be chosen now: what your Files keep as Home's settings is written by a newer version (2; this one knows 1). It is left as it is: nothing is shown and nothing is written",
+                "",
+                PAGES
+            ]
         );
     }
 
@@ -567,13 +726,8 @@ mod tests {
         alice.driver.settle();
         alice.home.answers(&mut alice.driver);
         assert_eq!(
-            (
-                alice.driver.own_waiting(),
-                alice
-                    .kept()
-                    .is_ok_and(|kept| kept.contains(r#""appearance":"light""#))
-            ),
-            ((0, 0), true)
+            (alice.driver.own_waiting(), alice.kept()),
+            ((0, 0), Ok(vector(LIGHT)))
         );
     }
 

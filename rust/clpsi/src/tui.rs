@@ -927,10 +927,7 @@ impl App {
             // no view is sent one. The home key and Esc lead back to where
             // the person was.
             if let Some(settings) = self.settings.as_mut() {
-                let now = crate::driver::now_ms();
-                if home_key
-                    || settings.key(driver, &key, now) == crate::settings_screen::Step::Leave
-                {
+                if home_key || settings.key(driver, &key) == crate::settings_screen::Step::Leave {
                     self.settings_left(driver);
                 }
                 // (What the key asked for is carried, and what came is looked at.)
@@ -2304,7 +2301,7 @@ mod tests {
     /// decision takes its place.
     #[test]
     fn t_on_clpsis_own_list_brings_up_the_settings_screen_and_esc_or_the_home_key_leads_back() {
-        use crate::settings::tests::{alices_of, DARK};
+        use crate::settings::tests::{alices_of, vector, AUTO, DARK};
         let mut alice = alices_of("tui-settings", true);
         alice.keeps(DARK);
         // (One app on the list, its view open already: a key or a press that reached the list behind
@@ -2349,10 +2346,7 @@ mod tests {
         press(&mut app, &mut alice.driver, &["Down", "Enter"]);
         let shown = text(&app, &alice.driver);
         assert!(
-            shown.contains("appearance: Auto")
-                && alice
-                    .kept()
-                    .is_ok_and(|kept| kept.contains(r#""appearance":"auto""#)),
+            shown.contains("appearance: Auto") && alice.kept() == Ok(vector(AUTO)),
             "{shown}"
         );
         // Esc leads back to the list; so do the home key and a press on the bar's `clpsi`.
@@ -2416,7 +2410,7 @@ mod tests {
     /// that it was left.
     #[test]
     fn a_view_brings_up_the_settings_screen_only_in_front_after_a_key_once_and_is_told_nothing() {
-        use crate::settings::tests::{alices_of, read, DARK};
+        use crate::settings::tests::{alices_of, read, vector, DARK, LIGHT};
         use psibase_client_plugin::envelope::HOST;
         let mut alice = alices_of("tui-settings-asked", true);
         alice.keeps(DARK);
@@ -2532,9 +2526,7 @@ mod tests {
             (
                 bar(&app, &alice.driver).as_str(),
                 told,
-                alice
-                    .kept()
-                    .is_ok_and(|kept| kept.contains(r#""appearance":"light""#))
+                alice.kept() == Ok(vector(LIGHT))
             ),
             (
                 "clpsi  bank │ alice",

@@ -8722,7 +8722,7 @@ pub(crate) mod tests {
         let after_the_screen = alice.driver.view_open(DOCK_APP);
         // The command (it ends without a network: the played plugin answers at once).
         let (who, vault) = (crate::settings::Who::of(&alice.driver), alice.vault.clone());
-        let command = crate::settings::run(&mut alice.driver, &vault, &who, None, 0);
+        let command = crate::settings::run(&mut alice.driver, &vault, &who, None);
         tokio::time::timeout(Duration::from_secs(60), command)
             .await
             .expect("the command ends");

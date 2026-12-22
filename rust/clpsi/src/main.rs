@@ -958,14 +958,14 @@ async fn run(cli: Cli) -> Result<()> {
             }
             let mut driver = driver(&mut context).await?;
             // `clpsi settings` approves nothing: it reads. A choice is the person's own command:
-            // the one transaction that writes it is theirs, and they are not asked about it again.
+            // the transaction that writes it is theirs (one more where another writer changed
+            // the file first, three at most), and they are not asked about it again.
             driver.terminal(0).unattended = Some(Unattended {
                 approve: word.is_some(),
             });
             driver.terminal(0).kept = own_kept(&context.home);
             let vault = VaultClient::new(&context.home);
-            let now = driver::now_ms();
-            let said = settings::run(&mut driver, &vault, &who, word.as_deref(), now).await;
+            let said = settings::run(&mut driver, &vault, &who, word.as_deref()).await;
             said_applied(&context, &driver);
             driver.run_ended();
             for line in &said.lines {
