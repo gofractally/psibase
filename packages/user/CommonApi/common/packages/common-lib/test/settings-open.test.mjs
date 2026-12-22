@@ -471,3 +471,47 @@ test("a first change on a page that has not read the file yet waits for the read
     }
     assert.deepEqual([told, seen], [["b"], []]);
 });
+
+// TWO PLAYS OF A PERSON'S TWO DEVICES, as a person meets them: each is the two things above together (a write that
+// was not taken, after a write the store refused, and after a burst).
+const twoDevices = async () => {
+    const w = world();
+    w.put(plainOf({ look: 0, flags: flags({ 1: true }) }));
+    const [phone, laptop] = [device(w), device(w)];
+    const [onPhone, onLaptop] = [phone.open(), laptop.open()];
+    await onPhone.load();
+    await onLaptop.load();
+    return { w, phone, onPhone, onLaptop };
+};
+
+test("a write the store refused, then the other device writes: when this page writes again its change goes beside the other's, not over it", async () => {
+    const { w, onPhone, onLaptop } = await twoDevices();
+    w.away = true;
+    onPhone.set({ look: 1 });
+    await assert.rejects(onPhone.flush(), /away/);
+    w.away = false;
+    onLaptop.set({ note: "laptop" });
+    await onLaptop.flush();
+    await onPhone.flush();
+    // The phone's write named the file it had read, was not taken, and went into what the laptop wrote.
+    const both = { look: 1, note: "laptop", flags: { 1: true } };
+    assert.deepEqual([asked(w), w.holds(), shape(onPhone.get()), onPhone.unwritten, onPhone.notice], [["1:taken", "1:not", "2:taken"], both, both, false, undefined]);
+    // The laptop shows both after its next read, and has nothing to write.
+    assert.deepEqual([await onLaptop.load(), shape(onLaptop.get()), onLaptop.unwritten, w.asked.length], [true, both, false, 3]);
+});
+
+test("a burst of changes on one device while the other writes in the middle of it: the burst's last choice and the other's change are both kept", async () => {
+    const { w, phone, onPhone, onLaptop } = await twoDevices();
+    onPhone.set({ look: 1 });
+    onPhone.set({ look: 2 });
+    onLaptop.set({ note: "laptop" });
+    await onLaptop.flush();
+    // (The laptop's write was waited for: by then the phone had asked the store for nothing, and one write of its own waits.)
+    assert.deepEqual([asked(w), w.reads, phone.timers.length], [["1:taken"], 2, 1]);
+    onPhone.set({ look: 1 });
+    assert.equal(phone.timers.length, 1);
+    phone.timers.shift()();
+    await onPhone.flush();
+    const both = { look: 1, note: "laptop", flags: { 1: true } };
+    assert.deepEqual([asked(w), w.holds(), shape(onPhone.get()), onPhone.unwritten], [["1:taken", "1:not", "2:taken"], both, both, false]);
+});
