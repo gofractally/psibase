@@ -34,7 +34,7 @@ The helper is two modules of `rust/psibase_client_plugin` (a plugin and a view a
 - `src/message_calls.rs` — the pairing of a request with its replies (§7). On its own so it can be taken out.
 
 The file is written by a test (`UPDATE_SCHEMA=1 cargo test -p chat-core --test schema`), committed
-(`site-settings/message-schema`, 28,120 bytes) and compared by the same test on every run: a change to a
+(`site-settings/message-schema`, 28,247 bytes) and compared by the same test on every run: a change to a
 message type that is not also a change to the published file fails.
 
 ## 3. The envelope
@@ -107,6 +107,12 @@ it is dropped and acknowledged.
 Additive. One number for the whole schema, raised when a type is added. A receiver handed a higher version
 reads a type it knows by its own definition and refuses a name it does not know. A type's meaning never
 changes under its name: a changed message is a new name.
+
+**One type was changed in place, and why that broke nothing.** `room-line` gained `after`: at most 3 ids of the
+newest messages of the room that the writer's device held when it wrote the line, inside what the line signs, so
+that a reader can tell that a message named by a line it holds is missing. That is a changed type under an old
+name, which the rule above forbids. It was done once because no client has ever sent a `room-line` (§10): there
+is no older line and no older reader of one. The number stayed 1 for it.
 
 ## 6. What the dock checks — STRICT OR WARN AWAITS THE OWNER
 

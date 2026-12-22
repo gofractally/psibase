@@ -37,7 +37,7 @@
 use crate::wire::{
     Ack, Call, CallAnswer, CallBind, CallOffer, Fetched, Have, Knock, Message, Part, Proof,
     RoomLine, Sealed, SignedHello, StateEntries, Summary, Typing, Want, Welcome, WireError,
-    MAX_FRAME, MAX_PART_BYTES, MAX_ROOM_NAME, MAX_ROOM_TEXT, MAX_SDP, MAX_SEALED,
+    MAX_FRAME, MAX_PART_BYTES, MAX_ROOM_AFTER, MAX_ROOM_NAME, MAX_ROOM_TEXT, MAX_SDP, MAX_SEALED,
 };
 pub use psibase_client_plugin::message::{MessageError, MessageSchema, Messages};
 
@@ -48,7 +48,7 @@ psibase_client_plugin::messages! {
         sealed Intro("intro") => Sealed, max = MAX_SEALED;
         clear Knock("knock") => Knock, max = 128;
         clear Welcome("welcome") => Welcome, max = 128;
-        clear RoomLine("room-line") => RoomLine, max = MAX_ROOM_NAME + MAX_ROOM_TEXT + 160;
+        clear RoomLine("room-line") => RoomLine, max = MAX_ROOM_NAME + MAX_ROOM_TEXT + 16 * MAX_ROOM_AFTER + 164;
         clear Hello("hello") => SignedHello, max = 192;
         clear Proof("proof") => Proof, max = 64;
         clear Part("part") => Part, max = MAX_PART_BYTES + 64;

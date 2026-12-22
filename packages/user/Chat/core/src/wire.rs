@@ -28,6 +28,8 @@ pub const MIN_ROOM_NAME: usize = 3;
 pub const MAX_ROOM_NAME: usize = 32;
 /// Bytes (UTF-8) of a line in a public room.
 pub const MAX_ROOM_TEXT: usize = 2000;
+/// Earlier messages a line of a public room names (`RoomLineSigned::after`).
+pub const MAX_ROOM_AFTER: usize = 3;
 /// The most bytes of a packed `Frame`.
 pub const MAX_FRAME: usize = 16 * 1024;
 /// The most bytes of a signalling event's data (`chat::signal`).
@@ -648,6 +650,12 @@ pub struct RoomLineSigned {
     #[psio(max = 2000)]
     pub text: String,
     pub reply_to: Option<Id>,
+    /// The newest messages of the room that the writer's device held when
+    /// it wrote this one, at most `MAX_ROOM_AFTER`; none: it held none. A
+    /// device that holds this line and not a message it names knows that
+    /// one is missing.
+    #[psio(max = 3)]
+    pub after: Vec<Id>,
 }
 
 /// A line of a PUBLIC room: clear (anybody reads a public room), signed by
@@ -709,8 +717,8 @@ wire! {
     Knock => 128,
     WelcomeSigned => 64,
     Welcome => 128,
-    RoomLineSigned => MAX_ROOM_NAME + MAX_ROOM_TEXT + 96,
-    RoomLine => MAX_ROOM_NAME + MAX_ROOM_TEXT + 160,
+    RoomLineSigned => MAX_ROOM_NAME + MAX_ROOM_TEXT + 16 * MAX_ROOM_AFTER + 100,
+    RoomLine => MAX_ROOM_NAME + MAX_ROOM_TEXT + 16 * MAX_ROOM_AFTER + 164,
     SignedOp => 1024,
     Op => 1024,
     Entry => MAX_STATE_KEY + MAX_STATE_VALUE + 64,

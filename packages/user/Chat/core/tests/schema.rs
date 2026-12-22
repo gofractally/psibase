@@ -73,6 +73,7 @@ fn sample(name: &str) -> Option<ChatWire> {
                 1000,
                 "good morning",
                 Some([9; 16]),
+                &[[8; 16]],
             )
             .unwrap(),
         ),
@@ -580,6 +581,85 @@ fn a_knock_says_who_and_nothing_else_and_is_its_senders() {
 }
 
 #[test]
+fn a_room_line_names_the_messages_its_writer_held_inside_what_it_signs() {
+    let alice = who(1);
+    let held: [[u8; 16]; 4] = [[1; 16], [2; 16], [3; 16], [4; 16]];
+    let make = |after: &[[u8; 16]]| {
+        make_room_line(
+            &alice.id,
+            "lobby",
+            ID,
+            alice.account,
+            1,
+            1000,
+            "x",
+            None,
+            after,
+        )
+    };
+    // As many as the bound, those given and in the order given; and none.
+    let line = make(&held[..MAX_ROOM_AFTER]).unwrap();
+    assert_eq!(line.line.after, held[..MAX_ROOM_AFTER]);
+    assert_eq!(verify_room_line(&line, &alice.pin()), Ok(()));
+    assert_eq!(make(&[]).unwrap().line.after, Vec::<[u8; 16]>::new());
+    // One more than the bound is no line: it is not made, does not pack and does not verify.
+    let mut over = line.clone();
+    over.line.after = held.to_vec();
+    assert_eq!(
+        (
+            make(&held).err(),
+            psio::try_to_pssz(&over).is_err(),
+            verify_room_line(&over, &alice.pin())
+        ),
+        (
+            Some(ClearError::Malformed),
+            true,
+            Err(ClearError::Malformed)
+        )
+    );
+    // INSIDE WHAT IS SIGNED: one fewer, none, another message, another order; and one more, on a line that named
+    // fewer than it may.
+    let two = make(&held[..2]).unwrap();
+    let changed: Vec<_> = [
+        (&line, (|l| l.line.after.truncate(2)) as fn(&mut RoomLine)),
+        (&line, |l| l.line.after.clear()),
+        (&line, |l| l.line.after[1][0] ^= 1),
+        (&line, |l| l.line.after.swap(0, 2)),
+        (&two, |l| l.line.after.push([3; 16])),
+    ]
+    .into_iter()
+    .map(|(of, change)| {
+        let mut changed = of.clone();
+        change(&mut changed);
+        verify_room_line(&changed, &alice.pin())
+    })
+    .collect();
+    assert_eq!(changed, [Err(ClearError::BadSignature); 5]);
+    // The largest line there is: signed, packed on its own, and whole through the room's carrier.
+    let largest = make_room_line(
+        &alice.id,
+        &"r".repeat(MAX_ROOM_NAME),
+        ID,
+        alice.account,
+        u32::MAX,
+        u64::MAX,
+        &"x".repeat(MAX_ROOM_TEXT),
+        Some([9; 16]),
+        &held[..MAX_ROOM_AFTER],
+    )
+    .unwrap();
+    assert_eq!(
+        unpack::<RoomLine>(&pack(&largest).unwrap()),
+        Ok(largest.clone())
+    );
+    let packed = schema::pack(&ChatWire::RoomLine(largest.clone())).unwrap();
+    assert_eq!(
+        schema::open(Carrier::Room, &packed),
+        Ok((ChatWire::RoomLine(largest), None))
+    );
+}
+
+#[test]
 fn a_room_line_is_clear_and_signed_by_its_author_within_its_bounds() {
     let (alice, bob) = (who(1), who(2));
     let line = make_room_line(
@@ -591,6 +671,7 @@ fn a_room_line_is_clear_and_signed_by_its_author_within_its_bounds() {
         1000,
         "good morning",
         Some([9; 16]),
+        &[],
     )
     .unwrap();
     assert_eq!(verify_room_line(&line, &alice.pin()), Ok(()));
@@ -628,7 +709,7 @@ fn a_room_line_is_clear_and_signed_by_its_author_within_its_bounds() {
     );
     // Bounds: a room's name is 3 to 32 bytes, a line 1 to MAX_ROOM_TEXT.
     let make = |room: &str, text: &str| {
-        make_room_line(&alice.id, room, ID, alice.account, 1, 1, text, None)
+        make_room_line(&alice.id, room, ID, alice.account, 1, 1, text, None, &[])
     };
     assert!(
         make("abc", "x").is_ok()

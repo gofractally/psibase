@@ -151,7 +151,8 @@ pub fn verify_welcome(
 }
 
 /// Whether a room's name and a line's text are allowed: a name of 3 to 32
-/// bytes, a text of 1 to `MAX_ROOM_TEXT`.
+/// bytes, a text of 1 to `MAX_ROOM_TEXT`. (More earlier messages than
+/// `MAX_ROOM_AFTER` do not pack, so such a line has no digest.)
 fn line_allowed(line: &RoomLineSigned) -> bool {
     (MIN_ROOM_NAME..=MAX_ROOM_NAME).contains(&line.room.len())
         && !line.text.is_empty()
@@ -165,7 +166,9 @@ fn line_digest(line: &RoomLineSigned) -> Result<[u8; 32], ClearError> {
     ))
 }
 
-/// A line of the public room `room`, by `author`.
+/// A line of the public room `room`, by `author`. `after`: the newest
+/// messages of the room this device holds, at most `MAX_ROOM_AFTER`. They
+/// are inside what is signed, as all of the line is.
 #[allow(clippy::too_many_arguments)]
 pub fn make_room_line(
     identity: &Identity,
@@ -176,6 +179,7 @@ pub fn make_room_line(
     at_ms: u64,
     text: &str,
     reply_to: Option<Id>,
+    after: &[Id],
 ) -> Result<RoomLine, ClearError> {
     let line = RoomLineSigned {
         room: room.to_string(),
@@ -185,6 +189,7 @@ pub fn make_room_line(
         at_ms,
         text: text.to_string(),
         reply_to,
+        after: after.to_vec(),
     };
     if !line_allowed(&line) {
         return Err(ClearError::Malformed);
