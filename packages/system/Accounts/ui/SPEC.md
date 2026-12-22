@@ -8,7 +8,7 @@ an item of class b, c or h is absent there until it is built, never dead or fake
 terminal today; the live page has a plain sentence saying so.) A row marked *requirement* is not a thing on the page: it is
 something the item it names needs before it can be real (the embedded control panel has its frame's rules, and what each service's panel shows).
 
-- **a** works today: 6 items
+- **a** works today: 7 items
 - **b** needs a call in a client plugin, or a page or site setting, of an app that exists: 23 items
 - **c** needs chain support: 20 items
 - **h** needs host support (Home's frame, the supervisor, the terminal's host): 9 items
@@ -219,6 +219,7 @@ something the item it names needs before it can be real (the embedded control pa
 - Page: Who is signed in, the network's name, Sign in, the time (`page.session`)
 - Profile: The account's name and initial (`profile.name`)
 - Profile: "Signed in" (`profile.access.self`)
+- Profile: "Your activity": a line that leads to what the account signed in sent from this device (the Activity app) (`profile.activity`)
 - Security: Panel rule: Home, the Vault and the Supervisor are never framed below an app; the panel talks to the Home already at the top (holds today: keep it) (`panel.depth`, requirement of `slot.panel`)
 - Services: Another app asks to update a service: Allow / Don't allow / Always trust (`services.requests`)
 - Services: Apps you always trust, each with Remove (`services.trusted`)
@@ -231,6 +232,7 @@ something the item it names needs before it can be real (the embedded control pa
 | Page | Showing another account you may act as, and Back to your own (`page.viewing`) | c: needs chain support: an owner slot and a manager slot on the account | Follows 'Accounts this account owns or manages' (profile.related): the page itself is done. |  | packages/system/Accounts/include/services/system/Accounts.hpp:29-50 (the account row: accountNum, authService, authSequence, txSequence; ONE auth service, no owner, no manager) |
 | Profile | The account's name and initial (`profile.name`) | a: works today |  | `watchProfile` | packages/system/Accounts/ui/src/hooks-live.ts (profile: the name asked for) |
 | Profile | "Signed in" (`profile.access.self`) | a: works today |  | `watchProfile` | packages/system/Accounts/ui/src/hooks-live.ts (profile: access is 'self' where the name is the session's) |
+| Profile | "Your activity": a line that leads to what the account signed in sent from this device (the Activity app) (`profile.activity`) | a: works today |  | `links`, `session` | packages/system/Accounts/ui/src/hooks-live.ts (links.activity: Activity's place in Home, from the page's own address; nothing is asked); packages/user/Home/ui/src/main.ts ("open-link": Home shows the app, or its page in the App Store where the person has not added it) |
 | Profile | "Your passkey" / "Owner · Manager" / "Owner" / "Manager" / "One of its owners" / "One of its managers" / "View only" (`profile.access.other`) | c: needs chain support: an owner slot and a manager slot on the account | The two slots and a query of them. Until then only what the roles registry knows can be said: accounts plugin -> roles `roles_of` (class b). | `watchProfile` | packages/system/Accounts/include/services/system/Accounts.hpp:29-50 (the account row: accountNum, authService, authSequence, txSequence; ONE auth service, no owner, no manager); packages/system/Roles/client-plugin/api/src/lib.rs:42 (roles_of: the accounts a person may act as) |
 | Profile | Display name, short bio, picture (`profile.about`) | b: needs accounts (asking profiles) | accounts plugin: a read that asks the profiles plugin `profile(account)`. | `watchProfile` | packages/user/Profiles/client-plugin/api/src/lib.rs:112 (profile); packages/user/Profiles/client-plugin/api/src/lib.rs:55-64 (Profile: display_name, bio, avatar); doc/src/specifications/app-architecture/client-plugins.md:44 |
 | Profile | Edit the name and the words in place; Save (`profile.about.edit`) | b: needs accounts (asking profiles) | accounts plugin: a write that hands its transaction to the profiles plugin `save` (and `set_picture` for the picture). | `saveAbout` | packages/user/Profiles/client-plugin/api/src/lib.rs:137 (save); packages/user/Profiles/client-plugin/api/src/lib.rs:143 (set_picture) |

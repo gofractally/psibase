@@ -1787,8 +1787,9 @@ psibase_package(
 # reader of an action's arguments, served as /js/arguments.js. The log is the
 # supervisor's, kept in the browser, and handed to an app the person gave leave
 # (packages/user/Supervisor/ui/src/host/signed-reader.ts).
-# NOT IN A DEFAULT SET YET: the leave is given in Home's settings, and Home has
-# no row for it until its own change lands. Installed by name until then.
+# IN EVERY DEFAULT SET THAT HAS HOME (DevDefault, ProdDefault, PrivDefault): the
+# Accounts page shows a person "Your activity" on their own profile, in Home, and
+# that line leads here (packages/system/Accounts/ui/src/hooks-live.ts).
 set(ACTIVITY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Activity)
 psibase_package(
     OUTPUT ${SERVICE_DIR}/Activity.psi
@@ -2515,10 +2516,11 @@ psibase_package(
     # a development chain has them from its boot, as the roles demo does.
     # Chat, Teams, Mail, Forum: as in ProdDefault (this set contains that one).
     # VerifyP384 and VerifyP384Listing: as in ProdDefault.
+    # Activity: as in ProdDefault.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
                     Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth UnionVote
-                    Chat Teams Mail Forum VerifyP384 VerifyP384Listing
+                    Chat Teams Mail Forum VerifyP384 VerifyP384Listing Activity
 )
 
 psibase_package(
@@ -2551,11 +2553,18 @@ psibase_package(
     # VerifyP384Listing: the key type's entry in the store, with its signer
     # module. Everything it declares (VerifyP384 Ipfs AppStore) is in this
     # set already.
+    # Activity (what this browser sent as the person; gofractally/psibase#3064):
+    # the Accounts page shows "Your activity" on a person's own profile wherever
+    # it is shown in Home, and Home can only show an app that is on the network
+    # (the name is a reserved one: without the package the press ends at a page
+    # that is not there). So every set that has Home has Activity. Everything it
+    # declares (HttpServer Ipfs Accounts CommonApi Supervisor Www AppStore) is in
+    # this set already, and it lists itself in the store by its own postboot.
     # AuthAny is NOT here and must not be: an account on it is anybody's.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
                     Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining Roles MultiAuth
-                    Chat Teams Mail Forum VerifyP384 VerifyP384Listing
+                    Chat Teams Mail Forum VerifyP384 VerifyP384Listing Activity
 )
 
 psibase_package(
@@ -2564,10 +2573,11 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Network initializes with production-ready apps and a single-provider private system token."
     # KeyRoots, and Ipfs for its site, as in ProdDefault; Home, AppStore,
-    # Favor and Contacts as in ProdDefault, and no AuthAny.
+    # Favor and Contacts as in ProdDefault, and no AuthAny. Activity as in
+    # ProdDefault: this set has Home.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
                     Docs DiffAdjust Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home SingleProd AppStore
+                    Sites SetCode StagedTx Supervisor Vault Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home SingleProd AppStore Activity
 )
 
 psibase_package(

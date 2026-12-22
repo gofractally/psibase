@@ -18,10 +18,13 @@
 //                   answer, null: the page has no Security tab.
 //   watchServices   NOT THIS PLUGIN'S: whether an account runs a service is `setcode`'s to say. One answer,
 //                   "cannot be said": the page says where its program is replaced.
-import { type ClientPluginState, account, dock, onlyInHome } from "@psibase/common-lib";
+import { type ClientPluginState, account, appAddressInDock, dock, dockOrigin, onlyInHome } from "@psibase/common-lib";
 
 import type { AccountsHooks, Live, Session } from "./hooks";
 import { plugin, watchRequests, watchTrusted } from "./plugin-live";
+
+/** The app that shows a person what they sent from this device (packages/user/Activity). */
+const ACTIVITY_APP = "activity";
 
 /** Whether the tab is on its way to Home: asked once, as the page starts. */
 let leaving: boolean | undefined;
@@ -100,5 +103,12 @@ export const hooks: AccountsHooks = {
     },
 
     // (Nothing is known of an account's service here, so the App Store is not offered for it.)
-    links: { signIn: () => account.links.signIn(), listInStore: () => "" },
+    links: {
+        signIn: () => account.links.signIn(),
+        listInStore: () => "",
+        // ACTIVITY'S PLACE IN HOME, spelled as a person is handed any app's (common-lib `appAddressInDock`). A press
+        // in Home's frame is Home's to answer: it shows the app, or its page in the App Store where the person has
+        // not added it. Nothing is asked to make the address. "": this page's host is no app's host on a network.
+        activity: () => (dockOrigin() ? appAddressInDock("/", "", { protocol: window.location.protocol, host: window.location.host.replace(/^[^.]*/, ACTIVITY_APP) }) : ""),
+    },
 };

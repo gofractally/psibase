@@ -242,6 +242,8 @@ export interface AccountsHooks {
         signIn(): string;
         /** Where an account's service is listed in the App Store; "": that cannot be offered here. */
         listInStore(account: string): string;
+        /** Where the person sees what they sent from this device (the Activity app, in Home); "": that cannot be offered here. */
+        activity(): string;
     };
 }
 

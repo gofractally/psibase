@@ -596,6 +596,15 @@ export const mount = (root: HTMLElement, hooks: AccountsHooks, first: Tab = "pro
                 list.append(spec(kind, "profile.kind"));
             }
             if (known.access) list.append(spec(el("p", ACCESS_WORDS[known.access], undefined, "profile-access"), known.access === "self" ? "profile.access.self" : "profile.access.other"));
+            // WHAT THE ACCOUNT DID: the way to the Activity app, a plain line of the account's own facts (it is no
+            // second thing to do beside Edit). Of the account signed in only: what is kept is what this person sent
+            // from this device. Not drawn at all where the hooks have no address for it.
+            const activity = account === session.user ? hooks.links.activity() : "";
+            if (activity) {
+                const line = el("p", undefined, undefined, "profile-activity-line");
+                line.append(link("Your activity", activity, "profile-activity", "inline"));
+                list.append(spec(line, "profile.activity"));
+            }
             if (list.childElementCount) card.append(list);
         }
         out.push(card);

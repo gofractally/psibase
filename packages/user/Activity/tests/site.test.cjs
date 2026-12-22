@@ -53,12 +53,19 @@ test("the build makes the package from this folder, for the account `activity`, 
     assert.ok(cmake.includes("${SERVICE_DIR}/Activity.psi\n          ${SERVICE_DIR}/Home.psi"));
 });
 
-test("it is in no default set until Home can give the leave", () => {
-    // (Each default set is a package whose PACKAGE_DEPENDS names its packages; the page tells a person to give
-    // leave in Home's settings, so it goes into a set in the change that gives Home that row.)
-    const sets = [...cmake.matchAll(/^\s+Sites SetCode StagedTx[^\n]*\bWww Cli Home\b[^\n]*$/gm)].map((m) => m[0]);
-    assert.equal(sets.length, 3);
-    for (const set of sets) assert.ok(!/\bActivity\b/.test(set), set.trim().slice(0, 40));
+test("it is in every default set that has Home, and in no other", () => {
+    // (Each default set is a package whose PACKAGE_DEPENDS names its packages. The Accounts page shows a person "Your
+    // activity" wherever it is shown in Home, and that press ends at a page that is not there on a network without
+    // this package: so the sets with Home have it, and everything the package itself needs is in each of them.)
+    const sets = Object.fromEntries([...cmake.matchAll(/^\s+NAME (DevDefault|ProdDefault|PrivDefault|Minimal|TestDefault)\n(?:(?!psibase_package\()[^])*?PACKAGE_DEPENDS ([^)]*)\)/gm)].map((m) => [m[1], m[2].split(/\s+/).filter(Boolean)]));
+    assert.deepEqual(Object.keys(sets), ["DevDefault", "ProdDefault", "PrivDefault", "Minimal", "TestDefault"]);
+    const needs = [...block.matchAll(/"(\w+)\(\^\$\{PSIBASE_VERSION\}\.0\)"/g)].map((m) => m[1]);
+    assert.deepEqual(needs, ["HttpServer", "Ipfs", "Accounts", "CommonApi", "Supervisor", "Www", "AppStore"]);
+    for (const [name, packages] of Object.entries(sets)) {
+        assert.equal(packages.includes("Activity"), packages.includes("Home"), name);
+        if (packages.includes("Activity")) for (const need of needs) assert.ok(packages.includes(need), `${name}: ${need}`);
+    }
+    assert.deepEqual(Object.keys(sets).filter((name) => sets[name].includes("Activity")), ["DevDefault", "ProdDefault", "PrivDefault"]);
 });
 
 test("the site's policy: Home may frame the page, the page frames nothing and runs only its own files", () => {
