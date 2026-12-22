@@ -334,9 +334,11 @@ fn store() -> appstore_client_api::files::api::Proxy<pcp::Remote> {
 
 /// WHETHER `app` IS GIVEN ITS PLACE WITH NO QUESTION, the first time it
 /// uses the signed-in account's files (gofractally/psibase#2624): it has
-/// no grant, it asks for no more than every added app is given
-/// (`ADDED_QUOTA`, 262,144 bytes), the account has not said no to it or
-/// stopped it on this device, and THE ACCOUNT ADDED THE APP. That last is
+/// no grant, the account has not ENDED one (the chain's own row, read by
+/// key with the folder: it holds on every device), it asks for no more
+/// than every added app is given (`ADDED_QUOTA`, 262,144 bytes), the
+/// account has not said no to the app's own question on this device, and
+/// THE ACCOUNT ADDED THE APP. That last is
 /// the app store's answer (its plugin's, which knows an add kept on the
 /// device and asks the chain for one that landed): never the app's own
 /// word, and nothing a caller passes. `folder`: the app's folder as the
@@ -359,13 +361,15 @@ async fn approved_by_itself(app: &str, folder: &AppFolder, bytes: u64) -> Result
     store().added(app.to_string()).await
 }
 
-/// The `grant` an app approved by itself is given: with its first write,
-/// in that write's transaction.
+/// What gives an app approved by itself its place: the file store's
+/// `grantFirst(app)`, leading its first write in that write's
+/// transaction. It names no amount (the chain gives its own figure) and
+/// the chain gives it only where the account decided nothing about the
+/// app: where the account has a grant or ended one, on this device or
+/// another, it does nothing. So nothing this plugin holds or misses can
+/// bring back a grant the account ended, or change a quota it gave.
 fn first_grant(app: AccountNumber) -> (String, Vec<u8>) {
-    (
-        "grant".to_string(),
-        psio::to_pssz(&(app, ipfs::apps::ADDED_QUOTA)),
-    )
+    ("grantFirst".to_string(), psio::to_pssz(&(app,)))
 }
 
 /// What the chain says of a `setAppPath` with no grant.
@@ -466,13 +470,14 @@ fn remove_action(app: &str, path: &str) -> Result<(String, Vec<u8>)> {
 /// quota again in the transaction (`setAppPath`).
 ///
 /// THE FIRST WRITE OF AN APP THE ACCOUNT ADDED has no grant to read: its
-/// actions begin with `grant(app, 262,144)`, which rides on the same
+/// actions begin with `grantFirst(app)`, which rides on the same
 /// word by FILES' OWN RULE and no approval of the person's
 /// (`approved_by_itself`, consulted in `write_actions`: no grant yet, no
 /// more bytes than every added app is given, not stopped or refused by
 /// the account, and the app store's plugin says the account added the
-/// app). The grant is of the CALLING app, by the broker's stamp, for the
-/// fixed amount, and nothing a caller passes changes either.
+/// app). The grant is of the CALLING app, by the broker's stamp; the
+/// amount is the chain's own, and the chain gives it only where the
+/// account decided nothing about the app.
 async fn add_under_grant(tx: u64, actions: Vec<(String, Vec<u8>)>) -> Result<()> {
     let transaction = host::join_transaction(tx);
     for (method, data) in actions {
@@ -787,17 +792,9 @@ impl ApiHandler for Apps {
         if delete && folder.used > 0 {
             transaction.add("unpin", psio::to_pssz(&(format!("/{APPS}/{app}"),)));
         }
+        // (STOPPED BY THE ACCOUNT'S OWN HAND is the chain's row: `revoke` says the account ended it, and neither
+        // `grantFirst` nor this plugin gives it again, on any device. Nothing of it is kept here.)
         let applied = transaction.submit().await?;
-        // STOPPED BY THE ACCOUNT'S OWN HAND: the app is not given its
-        // place by itself again (`approved_by_itself`), and its own
-        // question is not put again, until the account allows it from
-        // the Apps list. (Kept on this device.)
-        Table::<GrantDeclined>::new()
-            .put(&GrantDeclined {
-                app: app.clone(),
-                since: pcp::now_ms() / 1000,
-            })
-            .await?;
         emit().apps_changed();
         Ok(applied.id)
     }

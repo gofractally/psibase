@@ -76,12 +76,13 @@ is not held by any of this: `/apps` is a folder of theirs like any other.
 |---|---|---|
 | `AppGrant` | `{user, app, quota}` | the user lets `app` store up to `quota` bytes under `/apps/<app>` |
 | `AppDefault` | `{app, quota}` | what a BUNDLED app has for every user who has not said otherwise (at most 1 MiB; set by this service's own account only) |
-| `AppEnded` | `{user, app}` | the user ended an app's default |
+| `AppEnded` | `{user, app}` | the user ENDED this app's grant (`revoke`), whatever gave it: neither the network's default nor `grantFirst` gives it again, on any device; the user's own `grant` does, and removes the row |
 
 | Action | Sender | |
 |---|---|---|
-| `grant(app, quota)` | the user | gives or changes the quota (at most 1 TiB). Sent alone from Files' Apps list; with the first write of an app the account added (262,144 bytes, no question); or with `appstore.add` of an app whose listing states a need (the larger of that and 262,144, one question) |
-| `revoke(app)` | the user | ends it (a default too); the files stay until the user removes them |
+| `grant(app, quota)` | the user | gives or changes the quota (0 ≤ quota ≤ 1 TiB), and takes back a `revoke`. A quota of 0 is a grant of its own meaning, not a revoke: the app may still take files out of its folder and can add nothing (a write is refused only where it leaves the folder larger than it was and over the quota). Sent alone from Files' Apps list, or with `appstore.add` of an app whose listing states a need (the larger of that and 262,144, one question) |
+| `grantFirst(app)` | the user | THE FIRST GRANT of an app the account added (gofractally/psibase#2624): 262,144 bytes (`ADDED_QUOTA`, the service's own figure: the action has no amount), ONLY where the user has decided nothing about the app: no grant row, no ended row, no network default in force. Anywhere else it does NOTHING and is no error. It leads an app's first write with no question; it never fails that write, never brings back a grant the user ended, and never changes a quota the user gave |
+| `revoke(app)` | the user | ends it and writes `AppEnded`, for every app; the app can then neither write nor take files out; the files stay until the user removes them |
 | `setAppPath(app, path, id)` | the user | puts stored content `id` at `/apps/<app>/<path>`, making the folders above it; empty `id` removes. Refused without a grant, and where the folder would then hold more than the quota and more than before |
 | `setDefault(app, quota)` | `ipfs` | the network's default for a bundled app (0 removes it) |
 
@@ -126,17 +127,19 @@ content id in binary (36 bytes: `ipfs_core::Cid::to_bytes`); with no grant nothi
 THE FIRST USE BY AN APP THE ACCOUNT ADDED ASKS NOTHING (gofractally/psibase#2624): with no
 grant, an app that the account added in the app store and that asks for no more than 262,144
 bytes (`ADDED_QUOTA`) is given its place BY ITSELF. `app_request` answers that it may write;
-`app_write` sends `grant(app, 262144)`, the bytes and `setAppPath` as ONE transaction (the
-host signs that shape for the app's own page and no other: one leading grant of exactly that
-amount to exactly that app, `Supervisor/ui/src/host/consent.ts`); `app_write_into` adds the
-same three to the caller's transaction, and asks the app store's plugin to add the account's
+`app_write` sends `grantFirst(app)`, the bytes and `setAppPath` as ONE transaction (the host
+signs that shape for the app's own page and no other: one leading `grantFirst` of exactly
+that app, `Supervisor/ui/src/host/consent.ts`; the amount is the chain's and no host reads
+it); `app_write_into` adds the same three to the caller's transaction, and asks the app store's plugin to add the account's
 adds that have not reached the chain (`appstore.files` `pending_into`). WHETHER THE ACCOUNT
 ADDED THE APP is the app store's plugin's answer (`appstore.files` `added`, which knows an add
 kept on the device and asks the chain for one that landed): never the app's own word, and the
 app asked about is the CALLING app, by the host's stamp. Asked as before, in this app's page:
-an app the account did not add, more than 262,144 bytes, an app the account said no to, and
-an app the account stopped in the Apps list ("Stop" now also keeps that on the device, so the
-grant does not come back by itself). All of it is of the account the plugin is told: while a
+an app the account did not add, more than 262,144 bytes, an app the account said no to on
+this device, and AN APP THE ACCOUNT STOPPED: "Stop" is `revoke`, which writes the chain's
+`AppEnded` row; the plugin reads it by key with the folder and does not approve, and
+`grantFirst` gives nothing where it is, so the Stop holds on every device and after a
+device's data is erased. Nothing of it is kept on the device. All of it is of the account the plugin is told: while a
 person acts as another account, the grant is in THAT account's files.
 FOR THE APP STORE'S PLUGIN, and no other caller: AN APP WHOSE LISTING STATES A NEED IS GRANTED
 IN THE TRANSACTION THAT ADDS IT. `app_grant_into(tx, app, min)` adds `grant(app, quota)` to

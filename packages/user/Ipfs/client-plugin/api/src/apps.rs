@@ -232,8 +232,10 @@ interface! {
         /// there; the folders above it are made. With no grant: as
         /// `app_request` of the file's size; where that asks nobody (an
         /// app the account added, a file within 262,144 bytes) the
-        /// transaction is `grant(app, 262144)`, then the write: the app
-        /// has its place and its first file, or neither.
+        /// transaction is `grantFirst(app)`, then the write: the app has
+        /// its place and its first file, or neither. (`grantFirst` is
+        /// the file store's own: 262,144 bytes, only where the account
+        /// decided nothing about the app.)
         fn app_write(path: String, bytes: Vec<u8>);
         /// Takes a file or folder out of the app's folder.
         fn app_remove(path: String);

@@ -31,6 +31,8 @@ struct Host {
     grants: BTreeMap<String, u64>,
     /// The network's default grants.
     defaults: BTreeMap<String, u64>,
+    /// The apps alice ENDED (`revoke`): the chain's own rows.
+    ended: std::collections::BTreeSet<String>,
     /// Every transaction: (under a permission?, the actions' names).
     submitted: Vec<(bool, Vec<String>)>,
     /// What was added to transactions other plugins opened: (handle, the
@@ -97,8 +99,13 @@ impl Host {
             _ => (false, 0, false),
         };
         // (A 64-bit number comes as its digits where the host writes pssz out as JSON: both are read.)
+        let ended = self.ended.contains(app);
+        let (granted, quota, by_default) = match (own, ended) {
+            (None, true) => (false, 0, false),
+            _ => (granted, quota, by_default),
+        };
         format!(
-            r#"{{"app":"{app}","granted":{granted},"quota":"{quota}","used":{},"byDefault":{by_default},"ended":false}}"#,
+            r#"{{"app":"{app}","granted":{granted},"quota":"{quota}","used":{},"byDefault":{by_default},"ended":{ended}}}"#,
             self.used(app)
         )
     }
@@ -295,6 +302,7 @@ impl Host {
         let mut chunks = self.chunks.clone();
         let mut files = self.files.clone();
         let mut grants = self.grants.clone();
+        let mut ended = self.ended.clone();
         for action in actions {
             match action.method.as_str() {
                 "putChunks" => {
@@ -342,10 +350,23 @@ impl Host {
                 "grant" => {
                     let (app, quota): (AccountNumber, u64) = psio::from_pssz(&action.data).unwrap();
                     grants.insert(app.to_string(), quota);
+                    ended.remove(&app.to_string());
+                }
+                // As the service: the default, only where alice decided nothing; else nothing, and no error.
+                "grantFirst" => {
+                    let (app,): (AccountNumber,) = psio::from_pssz(&action.data).unwrap();
+                    let app = app.to_string();
+                    if !grants.contains_key(&app)
+                        && !ended.contains(&app)
+                        && !self.defaults.contains_key(&app)
+                    {
+                        grants.insert(app, 262_144);
+                    }
                 }
                 "revoke" => {
                     let (app,): (AccountNumber,) = psio::from_pssz(&action.data).unwrap();
                     grants.remove(&app.to_string());
+                    ended.insert(app.to_string());
                 }
                 "unpin" => {
                     let (path,): (String,) = psio::from_pssz(&action.data).unwrap();
@@ -355,7 +376,7 @@ impl Host {
                 other => panic!("the plugin submitted {other}"),
             }
         }
-        (self.chunks, self.files, self.grants) = (chunks, files, grants);
+        (self.chunks, self.files, self.grants, self.ended) = (chunks, files, grants, ended);
         Ok(())
     }
 
@@ -2342,14 +2363,15 @@ fn the_first_write_of_an_added_app_within_the_default_asks_nothing_and_carries_i
     let mut host = Host::start();
     host.added.insert("chat".into());
     host.write("chat", "settings", b"0123456789").unwrap();
-    // No page, no question: the grant goes FIRST in the write's own transaction, for the fixed amount.
+    // No page, no question: the file store's own first grant goes FIRST in the write's own transaction. It
+    // names the app and no amount: what it gives is the chain's.
     assert!(host.presented.is_empty());
     assert_eq!(
         host.submitted,
         vec![(
             true,
             vec![
-                "grant".to_string(),
+                "grantFirst".to_string(),
                 "putChunks".to_string(),
                 "setAppPath".to_string()
             ]
@@ -2449,12 +2471,20 @@ fn a_first_write_into_the_apps_own_transaction_carries_the_grant_and_the_account
     assert_eq!(
         host.waiting(7),
         vec![
-            (2, "grant".to_string()),
+            (2, "grantFirst".to_string()),
             (2, "putChunks".to_string()),
             (2, "setAppPath".to_string())
         ]
     );
-    assert_eq!(host.grants_in(7), vec![(2, "chat".to_string(), ADDED)]);
+    let (_, _, leading) = host.joined.iter().find(|(tx, _, _)| *tx == 7).unwrap();
+    assert_eq!(
+        psio::from_pssz::<(AccountNumber,)>(&leading.data)
+            .unwrap()
+            .0
+            .to_string(),
+        "chat",
+        "the calling app, and nothing else: no amount is named"
+    );
     assert!(host.submitted.is_empty() && host.presented.is_empty());
     // The app store's plugin was asked into the same transaction, and its kept adds ride it.
     assert_eq!(
@@ -2482,30 +2512,64 @@ fn a_first_write_into_the_apps_own_transaction_carries_the_grant_and_the_account
     assert_eq!(host.rode.len(), before);
 }
 
+/// The faults: a grant the account ended coming back by itself, on this device or on one that holds nothing of
+/// it; and the first grant, which leads writes with no question, changing a quota the account gave.
 #[test]
-fn an_app_the_account_stopped_or_refused_is_not_given_its_place_by_itself_again() {
+fn a_grant_the_account_ended_does_not_come_back_by_itself_on_any_device_and_a_quota_it_gave_is_not_touched(
+) {
     let mut host = Host::start();
     host.added.insert("chat".into());
     host.write("chat", "settings", b"abc").unwrap();
     assert_eq!(host.grants["chat"], ADDED);
-    // The account stops it in Files' Apps list.
+    // The account stops it in Files' Apps list: the chain's row says ended.
     host.view("app_end", psio::to_pssz(&("chat".to_string(), false)))
         .unwrap();
-    assert!(!host.grants.contains_key("chat"));
+    assert!(!host.grants.contains_key("chat") && host.ended.contains("chat"));
+    // The same write now ASKS, and nothing is sent.
     let sent = host.submitted.len();
     let refused = host.write("chat", "again", b"def").unwrap_err();
-    assert!(refused.starts_with("declined: "), "{refused}");
+    assert!(
+        refused.starts_with("needs-user: ipfs grant-chat: "),
+        "{refused}"
+    );
+    assert_eq!(host.submitted.len(), sent);
+    // ANOTHER DEVICE (or this one with its data erased): nothing is kept there, and the chain's row is all
+    // there is. It asks too.
+    host.store = Store::default();
+    host.presented.clear();
+    let refused = host.write("chat", "again", b"def").unwrap_err();
+    assert!(
+        refused.starts_with("needs-user: ipfs grant-chat: "),
+        "{refused}"
+    );
     assert_eq!(host.submitted.len(), sent, "no grant comes back by itself");
     assert!(!host.grants.contains_key("chat"));
-    // Until the account allows it again from the Apps list.
+    // Asking for a grant says the same: it is not answered "you may write".
+    assert!(host
+        .app("chat", "app_request", psio::to_pssz(&(0u8, 10u64)))
+        .unwrap_err()
+        .starts_with("needs-user: "));
+    // The account allows it again from the Apps list, with a quota of its own: writes go under it.
     host.view(
         "app_set_quota",
-        psio::to_pssz(&("chat".to_string(), 1000u64)),
+        psio::to_pssz(&("chat".to_string(), 3u64 << 20)),
     )
     .unwrap();
+    assert!(!host.ended.contains("chat"));
     host.write("chat", "again", b"def").unwrap();
+    assert_eq!(
+        host.submitted.last().unwrap().1,
+        vec!["putChunks".to_string(), "setAppPath".to_string()],
+        "an ordinary write: nothing leads it"
+    );
+    assert_eq!(
+        host.grants["chat"],
+        3 << 20,
+        "the quota the account gave is what it gave"
+    );
 
-    // An app the account said no to before it was added is still not approved by itself.
+    // An app the account said no to (its own question, before it was added) is still not approved by itself
+    // on this device.
     let mut host = Host::start();
     assert!(host
         .write("notes", "a", b"b")
