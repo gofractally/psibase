@@ -14,6 +14,7 @@ use profiles_client_plugin::picture::{self, Change, PictureChange};
 use profiles_client_plugin::query::{Caller, Decisions, Root};
 use psibase_client_plugin::live::Live;
 use psibase_client_plugin::stamp::Stamp;
+use psibase_client_plugin::{failure, kind, Error};
 
 /// What the plugin answers a prepared query with, now.
 fn answer(caller: Caller, decisions: &Decisions, request: &[u8]) -> Live {
@@ -75,6 +76,38 @@ impl Open {
         let row = lines(&self.model).0.pop().unwrap();
         (row.text.trim().to_string(), row.kind)
     }
+
+    /// The screen from the line that says what was done to its end, as it
+    /// is drawn: that line, and whatever is under it.
+    fn end(&self) -> Vec<(String, Kind)> {
+        let rows = lines(&self.model).0;
+        let at = rows
+            .iter()
+            .rposition(|row| matches!(row.kind, Kind::Good | Kind::Bad))
+            .unwrap();
+        rows[at..]
+            .iter()
+            .map(|row| (row.text.clone(), row.kind))
+            .collect()
+    }
+}
+
+/// What the client hands a view for a transaction refused because the
+/// account that pays has no fuel left: a sentence of its own, under the
+/// kind out-of-fuel.
+const THE_CLIENTS: &str =
+    "alice is out of fuel: the network bills every transaction, and nothing is left to pay for this one";
+/// What the person is told of it.
+const NO_FUEL: &str =
+    "Not saved: your account is out of fuel. Buy fuel, or turn auto-fill on, in Resources.";
+
+fn out_of_fuel() -> Error {
+    Error::of(kind::OUT_OF_FUEL, THE_CLIENTS)
+}
+
+/// The line under what the person is told: the client's sentence, dim.
+fn under() -> Vec<(String, Kind)> {
+    vec![(format!("  {THE_CLIENTS}"), Kind::Dim)]
 }
 
 /// The picture's line, without one and with one.
@@ -177,8 +210,10 @@ fn a_save_the_chain_refuses_says_why_and_the_live_answer_shows_what_is_there() {
     assert!(open.has("  Display name   Mallory") && open.has("Your profile   (saving…)"));
     picture::drop_change(change);
     open.pushed();
-    open.model
-        .heard(Heard::Saved(Err("the network did not take it".to_string())));
+    open.model.heard(Heard::Saved(Err(Error::of(
+        kind::CHAIN,
+        "the network did not take it",
+    ))));
     assert!(open.has("  Display name   Alice") && open.has("Your profile"));
     assert_eq!(
         open.said(),
@@ -493,7 +528,7 @@ fn a_picture_is_chosen_with_one_key_and_the_view_is_told_only_what_became_of_it(
         assert_eq!(open.model.press("c", false), vec![Ask::ChoosePicture]);
         // (What was said before is cleared when the key is pressed.)
         assert_eq!(open.said(), (String::new(), Kind::Good));
-        open.model.heard(Heard::PictureChosen(Err(why.to_string())));
+        open.model.heard(Heard::PictureChosen(Err(Error::new(why))));
         assert_eq!(open.said(), (why.to_string(), Kind::Bad));
     }
     // Set: said, and the line changes when the live answer says there is one.
@@ -521,4 +556,131 @@ fn a_picture_is_chosen_with_one_key_and_the_view_is_told_only_what_became_of_it(
     assert_eq!(open.model.press("e", false), vec![]);
     assert_eq!(open.model.press("c", false), vec![]);
     assert_eq!(open.model.hint(), EDIT_HINT);
+}
+
+#[test]
+fn a_save_refused_because_the_account_is_out_of_fuel_is_said_in_plain_words_and_what_came_is_one_dim_line_under_them(
+) {
+    let mut open = Open::new();
+    // The three that send a transaction, alike.
+    for (what, heard) in [
+        ("the words saved", Heard::Saved(Err(out_of_fuel()))),
+        (
+            "a picture taken away",
+            Heard::PictureRemoved(Err(out_of_fuel())),
+        ),
+        ("a picture chosen", Heard::PictureChosen(Err(out_of_fuel()))),
+    ] {
+        open.model.heard(heard);
+        let end = open.end();
+        // The plain sentence, and the client's own is not on that line.
+        assert_eq!(end[0], (format!("  {NO_FUEL}"), Kind::Bad), "{what}");
+        // Under it, and the last line of the screen.
+        assert_eq!(end[1..], under(), "{what}");
+    }
+}
+
+#[test]
+fn any_other_refusal_of_a_save_is_shown_as_it_came_with_nothing_under_it() {
+    let mut open = Open::new();
+    for refusal in [
+        // The chain refused it for another reason: the service's sentence.
+        Error::of(kind::CHAIN, "the name is too long"),
+        // The plugin's own sentence (no kind).
+        Error::new("nothing was changed: there is nothing to save"),
+    ] {
+        open.model.heard(Heard::Saved(Err(refusal.clone())));
+        assert_eq!(
+            open.end(),
+            vec![(format!("  {}", refusal.text()), Kind::Bad)],
+            "{refusal}"
+        );
+    }
+}
+
+#[test]
+fn the_words_do_not_make_a_refusal_one_for_want_of_fuel_the_kind_does() {
+    let mut open = Open::new();
+    for refusal in [
+        // The resource service's own words, as a refusal of the chain.
+        Error::of(kind::CHAIN, "alice has insufficient resource balance"),
+        // The client's sentence under the kind chain, and under none.
+        Error::of(kind::CHAIN, THE_CLIENTS),
+        Error::new(THE_CLIENTS),
+        // The kind's own word, but not in front.
+        Error::new(format!(
+            "the other app said: {}",
+            failure(kind::OUT_OF_FUEL, THE_CLIENTS)
+        )),
+    ] {
+        open.model.heard(Heard::Saved(Err(refusal.clone())));
+        assert_eq!(
+            open.end(),
+            vec![(format!("  {}", refusal.text()), Kind::Bad)],
+            "{refusal}"
+        );
+    }
+}
+
+#[test]
+fn what_was_said_of_a_refusal_for_want_of_fuel_goes_with_the_next_thing_said_or_asked_for() {
+    let mut open = Open::new();
+    // (A profile with a picture: p has something to take away.)
+    picture::confirm(picture::begin(words("Alice", "")), "alice", block(1));
+    picture::confirm(
+        picture::begin(Change {
+            picture: Some(PictureChange::Set {
+                content_type: "image/png".to_string(),
+                image: vec![1, 2, 3],
+            }),
+            ..Change::default()
+        }),
+        "alice",
+        block(2),
+    );
+    open.pushed();
+    let refused = |open: &mut Open| {
+        open.model.heard(Heard::Saved(Err(out_of_fuel())));
+        assert_eq!(open.end()[1..], under());
+    };
+    // Something else is said: the line under does not stay.
+    refused(&mut open);
+    open.model.heard(Heard::Saved(Ok(())));
+    assert_eq!(open.end(), vec![("  Saved".to_string(), Kind::Good)]);
+    // Something new is asked for: nothing is said any more.
+    let nothing = vec![("  ".to_string(), Kind::Good)];
+    refused(&mut open);
+    open.model.press("c", false);
+    assert_eq!(open.end(), nothing, "a picture is chosen");
+    refused(&mut open);
+    open.model.press("p", false);
+    assert_eq!(open.end(), nothing, "the picture is taken away");
+    refused(&mut open);
+    open.model.press("e", false);
+    open.model.press("Enter", false);
+    assert_eq!(open.end(), nothing, "the words are saved");
+    refused(&mut open);
+    open.model.present("r9");
+    assert_eq!(open.end(), nothing, "the view is brought forward");
+}
+
+#[test]
+fn a_refusal_for_want_of_fuel_heard_while_a_request_is_decided_is_said_on_that_screen_the_same_way()
+{
+    let mut open = Open::new();
+    open.decisions.asked = vec![asking("r1", "shop", "")];
+    open.pushed();
+    open.model.press("r", false);
+    open.model.heard(Heard::Saved(Err(out_of_fuel())));
+    // The end of the screen that asks: its last choice, then what is said.
+    let text = open.text();
+    assert_eq!(
+        text[text.len() - 4..],
+        [
+            "  d   Don't allow".to_string(),
+            String::new(),
+            format!("  {NO_FUEL}"),
+            format!("  {THE_CLIENTS}")
+        ]
+    );
 }

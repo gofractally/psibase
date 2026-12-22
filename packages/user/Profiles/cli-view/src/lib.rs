@@ -118,20 +118,21 @@ async fn run(asks: Vec<Ask>) {
                 term::client().quit();
                 continue;
             }
-            Ask::Save { display_name, bio } => Heard::Saved(words(
+            // (The three that send a transaction: a failure goes to the
+            // model as it came, its kind with its words. The model tells a
+            // refusal for want of fuel by the kind.)
+            Ask::Save { display_name, bio } => Heard::Saved(
                 plugin()
                     .save(Some(api::Words { display_name, bio }), None)
-                    .await,
-            )),
-            Ask::RemovePicture => Heard::PictureRemoved(words(plugin().remove_picture().await)),
+                    .await
+                    .map(|_| ()),
+            ),
+            Ask::RemovePicture => {
+                Heard::PictureRemoved(plugin().remove_picture().await.map(|_| ()))
+            }
             // (The host's own chooser; the plugin reads the file from the
             // host. This view is told only whether a picture was set.)
-            Ask::ChoosePicture => Heard::PictureChosen(
-                plugin()
-                    .choose_picture()
-                    .await
-                    .map_err(|e| e.text().to_string()),
-            ),
+            Ask::ChoosePicture => Heard::PictureChosen(plugin().choose_picture().await),
             Ask::Grant { app } => Heard::Granted {
                 result: words(plugin().grant(app.clone()).await),
                 app,
