@@ -1143,6 +1143,13 @@ fn relay_said(item: Result<Live>) {
     }
 }
 
+/// Whether the bridge has said that it credited the vault's deposit of
+/// this number: by its own event to the account it credited, or in
+/// answer to a read. What is not known is not credited.
+pub(crate) fn credited_said(id: u64) -> bool {
+    KEPT.with(|kept| kept.borrow().credited.get(&id) == Some(&true))
+}
+
 /// THE RELAY AS ITS OWN APP SHOWS IT NOW, for an intent that a person's
 /// press or return caused (their own proof of a deposit is made from the
 /// headers it holds): the relay's plugin's live answer, opened here if no
@@ -1813,13 +1820,17 @@ impl Root {
     /// in and where the bridge is not set up. FOR THIS APP'S OWN VIEW:
     /// asked by anybody else, this field fails. A DEPOSIT'S STATE IS AS
     /// OF THE LAST READ THE PERSON CAUSED (`deposit_read`,
-    /// `deposit_add`): nothing reads because time passed. Answered again
-    /// when one of those intents, `movein_send`, `deposit_bring` or
-    /// `deposit_forget` changed what is held.
+    /// `deposit_add`): nothing reads because time passed. ONE THING IS
+    /// SAID WITH NO READ: a deposit the bridge says it credited (its own
+    /// event to the account it credited, whoever brought the deposit
+    /// over) says credited at once, where its receipt was read here
+    /// before. Answered again when one of those intents, `movein_send`,
+    /// `deposit_bring` or `deposit_forget` changed what is held, and when
+    /// the bridge says so.
     fn moves(&self) -> std::result::Result<Option<api::OwnDeposits>, String> {
         self.own()?;
         Ok(self.chain()?.and_then(|chain_id| {
-            let shown = crate::own::moves_shown(chain_id);
+            let shown = crate::own::moves_shown(chain_id, &credited_said);
             if shown.is_none() {
                 self.wallet.set(true);
             }

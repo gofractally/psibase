@@ -54,5 +54,5 @@ psio_pql_macros::pql_query! {
 psio_pql_macros::pql_query! {
     pub mod moves,
     schema = "../client-plugin/api/schema.bin",
-    query = "{ moves { deposits { hash token units state block steps transactions said bringing } reading said } servers { own } beacons { own } }",
+    query = "{ moves { kept deposits { hash token units account state block steps transactions said bringing } reading said } servers { own } beacons { own } }",
 }

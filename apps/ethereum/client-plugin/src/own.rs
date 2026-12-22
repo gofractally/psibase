@@ -147,6 +147,20 @@ struct Move {
     plan: Option<Plan>,
     said: String,
     bringing: bool,
+    /// The vault's numbers of the transaction's deposits, as the last
+    /// read of its receipt found them. In memory only; empty: not read in
+    /// a block since this instance began.
+    ids: Vec<u64>,
+}
+
+impl Move {
+    /// THE BRIDGE SAID IT CREDITED EVERY DEPOSIT OF IT (its own event to
+    /// the account, or a read: `live::credited_said`), whoever brought it
+    /// over: nothing is left to bring over, and no read of Ethereum is
+    /// needed to say so.
+    fn credited_by(&self, credited: &dyn Fn(u64) -> bool) -> bool {
+        !over(self.kept.state) && !self.ids.is_empty() && self.ids.iter().all(|id| credited(*id))
+    }
 }
 
 /// The last review of a move in: the transactions a send of it signs.
@@ -205,6 +219,7 @@ pub(crate) fn loaded(mut rows: Vec<KeptMove>) {
                 kept,
                 plan: None,
                 bringing: false,
+                ids: Vec::new(),
             })
             .collect();
     });
@@ -995,6 +1010,7 @@ async fn put(user: &str, row: KeptMove, makes_way: Option<String>) -> Result<()>
                 kept: row.clone(),
                 plan: None,
                 bringing: false,
+                ids: Vec::new(),
             },
         );
     });
@@ -1035,7 +1051,18 @@ pub async fn add(hash: String) -> Result<()> {
                     .as_ref()
                     .map_or_else(pcp::now_ms, |(kept, _)| kept.added),
                 state: move_state::SENT,
-                ..KeptMove::default()
+                // (What this wallet sent stays known: a read holds the
+                // node's answer to it.)
+                ..known
+                    .as_ref()
+                    .filter(|(kept, _)| kept.started)
+                    .map(|(kept, _)| KeptMove {
+                        token: kept.token,
+                        units: kept.units,
+                        account: kept.account.clone(),
+                        ..KeptMove::default()
+                    })
+                    .unwrap_or_default()
             };
             put(&user, row, makes_way).await?;
         }
@@ -1074,6 +1101,9 @@ struct Learned {
     first: Option<(u32, u64, String)>,
     said: String,
     plan: Option<Plan>,
+    /// The vault's numbers of its deposits; none where it is in no block
+    /// or is no deposit.
+    ids: Vec<u64>,
 }
 
 /// `deposit_read`: see the interface.
@@ -1122,6 +1152,24 @@ pub async fn read() -> Result<()> {
                 continue;
             }
             let before = m.kept.clone();
+            // WHAT THIS WALLET SENT IS KNOWN HERE. That a receipt is the
+            // named transaction's is the node's word (nothing here proves
+            // a transaction's place in its block): a node that answers
+            // with another deposit than the one sent is not believed.
+            let another = learned
+                .first
+                .as_ref()
+                .is_some_and(|(token, units, account)| {
+                    before.started
+                        && ((*token, account.as_str()) != (before.token, before.account.as_str())
+                            || *units > before.units)
+                });
+            if another {
+                m.plan = None;
+                m.ids.clear();
+                m.said = "The Ethereum node answered with another deposit than the one sent from here: it is not believed. Pick another Ethereum node and read again.".to_string();
+                continue;
+            }
             m.kept.state = match learned.state {
                 move_state::READY => move_state::FINAL,
                 state => state,
@@ -1136,6 +1184,7 @@ pub async fn read() -> Result<()> {
             };
             m.said = learned.said;
             m.plan = learned.plan;
+            m.ids = learned.ids;
             if m.kept != before {
                 changed.push(m.kept.clone());
             }
@@ -1216,6 +1265,7 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
             first: None,
             said,
             plan: None,
+            ids: Vec::new(),
         };
         if receipt.is_null() {
             learned.push(Learned {
@@ -1228,6 +1278,7 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
                     node.address
                 ),
                 plan: None,
+                ids: Vec::new(),
             });
             continue;
         }
@@ -1283,6 +1334,7 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
             first: Some((token, first.units, account)),
             said: String::new(),
             plan: None,
+            ids: Vec::new(),
         });
         in_block.push((
             learned.len() - 1,
@@ -1352,6 +1404,7 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
         Err(error) => Err(format!("{}.", error.text())),
     };
     wallet::still(user)?;
+    let node_said = node.address.clone();
     let mut asking = Asking {
         user: user.to_string(),
         chain_id,
@@ -1363,10 +1416,37 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
     };
     // 4. Each deposit's proof.
     for (at, found) in in_block {
-        let row = &mut learned[at];
+        let hash = learned[at].hash.clone();
         if found.deposits.iter().all(|deposit| is_credited(deposit.id)) {
-            row.state = move_state::CREDITED;
-            row.said = "Credited.".to_string();
+            // THE BRIDGE HAS CREDITED EVERY DEPOSIT THE NODE NAMES FOR
+            // THIS TRANSACTION. That they are this transaction's is the
+            // node's word until its receipt is proven here: "Credited."
+            // is said of a receipt proven on this device, and of nothing
+            // else. (One too far back to prove in one read, or that the
+            // relay cannot be asked about, is said as the node's word.)
+            let made = asking.proof(&hash, &found).await;
+            wallet::still(user)?;
+            let row = &mut learned[at];
+            match made {
+                Found::Ready(plan) if plan.short == 0 => {
+                    row.state = move_state::CREDITED;
+                    row.said = "Credited.".to_string();
+                }
+                _ => {
+                    let numbers: Vec<String> = found
+                        .deposits
+                        .iter()
+                        .map(|deposit| deposit.id.to_string())
+                        .collect();
+                    row.state = move_state::NOTHING;
+                    row.said = format!(
+                        "As {node_said} says, this transaction made the vault's deposit{} {}, which the bridge has credited: there is nothing to bring over. That it made {} is not checked on this device.",
+                        if numbers.len() == 1 { "" } else { "s" },
+                        numbers.join(", "),
+                        if numbers.len() == 1 { "it" } else { "them" },
+                    );
+                }
+            }
             continue;
         }
         // (A transaction of several deposits, some credited: what is
@@ -1380,7 +1460,6 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
                 .collect(),
             ..found.clone()
         };
-        let hash = row.hash.clone();
         let made = asking.proof(&hash, &left).await;
         wallet::still(user)?;
         let row = &mut learned[at];
@@ -1395,6 +1474,11 @@ async fn pass(user: &str, chain_id: u64, open: &[String]) -> Result<Said<(Vec<Le
             Found::Ready(plan) => {
                 row.state = move_state::READY;
                 row.said = ready_words(&plan);
+                // (Its receipt is proven here: what the bridge says of
+                // these deposits from now on is said of this row.)
+                if plan.short == 0 {
+                    row.ids = left.deposits.iter().map(|deposit| deposit.id).collect();
+                }
                 row.plan = Some(plan);
             }
         }
@@ -1435,6 +1519,13 @@ pub async fn bring(hash: String) -> Result<Vec<String>> {
         if m.bringing {
             return Err("it is being brought over already: nothing more was sent");
         }
+        // (Somebody else brought it over since its proof was made, and
+        // the bridge said so: the press that raced that word sends
+        // nothing.)
+        if m.credited_by(&live::credited_said) {
+            m.plan = None;
+            return Err("the bridge has credited it already: nothing was sent");
+        }
         let plan = m
             .plan
             .clone()
@@ -1468,6 +1559,12 @@ pub async fn bring(hash: String) -> Result<Vec<String>> {
                 Base::Header(held) => shown.headers.iter().any(|header| header.hash == *held),
             }
     });
+    if shown.as_ref().is_some_and(|shown| shown.paused) {
+        dropped("The Ethereum relay is stopped, so nothing was sent.");
+        return Err(Error::new(
+            "the Ethereum relay is stopped: nothing was sent",
+        ));
+    }
     if !holds {
         dropped("The relay has moved on since its proof was made, so nothing was sent.");
         return Err(Error::new(
@@ -2036,7 +2133,11 @@ pub async fn send(from: String, token: u32, units: u64) -> Result<String> {
 /// The deposits the person follows on the network `chain_id`, from what
 /// is held. `None`: what is kept on the device is not read yet
 /// (`wallet::load`).
-pub fn moves_shown(chain_id: u64) -> Option<api::OwnDeposits> {
+///
+/// `credited`: whether the bridge has said it credited the vault's
+/// deposit of this number (`live::credited_said`). A deposit all of whose
+/// deposits it has is shown credited, with nothing to bring over.
+pub fn moves_shown(chain_id: u64, credited: &dyn Fn(u64) -> bool) -> Option<api::OwnDeposits> {
     if !wallet::loaded() {
         return None;
     }
@@ -2047,23 +2148,31 @@ pub fn moves_shown(chain_id: u64) -> Option<api::OwnDeposits> {
             .moves
             .iter()
             .filter(|m| m.kept.chain_id == chain_id)
-            .map(|m| api::OwnDeposit {
-                hash: m.kept.hash.clone(),
-                started: m.kept.started,
-                token: m.kept.token,
-                units: m.kept.units,
-                account: m.kept.account.clone(),
-                added: m.kept.added,
-                state: match (&m.plan, m.kept.state) {
-                    (Some(_), move_state::FINAL) => move_state::READY,
-                    (_, state) => state,
-                },
-                block: m.kept.block,
-                steps: m.plan.as_ref().map_or(0, |plan| plan.steps.len() as u32),
-                transactions: m.plan.as_ref().map_or(0, |plan| plan.groups.len() as u32),
-                short: m.plan.as_ref().map_or(0, |plan| plan.short),
-                said: m.said.clone(),
-                bringing: m.bringing,
+            .map(|m| {
+                let credited = m.credited_by(credited);
+                let plan = m.plan.as_ref().filter(|_| !credited);
+                api::OwnDeposit {
+                    hash: m.kept.hash.clone(),
+                    started: m.kept.started,
+                    token: m.kept.token,
+                    units: m.kept.units,
+                    account: m.kept.account.clone(),
+                    added: m.kept.added,
+                    state: match (plan, m.kept.state) {
+                        _ if credited => move_state::CREDITED,
+                        (Some(_), move_state::FINAL) => move_state::READY,
+                        (_, state) => state,
+                    },
+                    block: m.kept.block,
+                    steps: plan.map_or(0, |plan| plan.steps.len() as u32),
+                    transactions: plan.map_or(0, |plan| plan.groups.len() as u32),
+                    short: plan.map_or(0, |plan| plan.short),
+                    said: match credited {
+                        true => "Credited.".to_string(),
+                        false => m.said.clone(),
+                    },
+                    bringing: m.bringing,
+                }
             })
             .collect(),
         reading: s.reading,

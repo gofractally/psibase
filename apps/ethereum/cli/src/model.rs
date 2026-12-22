@@ -92,6 +92,10 @@ pub enum Prompt {
     ProofFile,
     /// A deposit to bring over: its Ethereum transaction's hash.
     DepositHash,
+    /// WHICH of several deposits a key is for: the first digits of its
+    /// transaction's hash, as its line shows them.
+    WhichBring,
+    WhichForget,
     /// The account's own Ethereum node, and its own beacon node: an
     /// `https://` address each (empty: none).
     OwnNode,
@@ -102,7 +106,9 @@ impl Prompt {
     /// The most characters of what is typed for it.
     fn room(self) -> usize {
         match self {
-            Prompt::ProofFile | Prompt::OwnNode | Prompt::OwnBeacon => 400,
+            Prompt::ProofFile => 400,
+            // (As long as the plugin takes an address of a node.)
+            Prompt::OwnNode | Prompt::OwnBeacon => 200,
             _ => 80,
         }
     }
@@ -516,10 +522,50 @@ impl Model {
         self.moves.as_ref().map_or(&[], |moves| &moves.deposits)
     }
 
-    /// A deposit's state is over: credited, or nothing to bring over.
-    fn over(deposit: &moves::DataMovesDeposits) -> bool {
-        let state = deposit.state as u8;
-        state == move_state::CREDITED || state == move_state::NOTHING
+    /// The deposits `o` may be for: each whose proof the plugin says is
+    /// ready, and that is not being brought over now.
+    fn ready(&self) -> Vec<String> {
+        self.own_deposits()
+            .iter()
+            .filter(|d| d.state as u8 == move_state::READY && !d.bringing)
+            .map(|d| d.hash.clone())
+            .collect()
+    }
+
+    /// The deposits `x` may be for: THE PLUGIN'S OWN RULE, and no other
+    /// is made here: every one that is not being brought over now.
+    fn free(&self) -> Vec<String> {
+        self.own_deposits()
+            .iter()
+            .filter(|d| !d.bringing)
+            .map(|d| d.hash.clone())
+            .collect()
+    }
+
+    /// `o` for the deposit `hash`: said which, and asked of the plugin.
+    fn bring(&mut self, hash: String) -> Vec<Ask> {
+        self.say(Ok(format!("Bringing 0x{} over…", short(&hash, 8))));
+        vec![Ask::DepositBring { hash }]
+    }
+
+    /// The one of `among` whose hash begins with what was typed (with or
+    /// without `0x`, in either case); said why where it is none, or more
+    /// than one.
+    fn which(&mut self, typed: &str, among: Vec<String>) -> Option<String> {
+        let digits = typed.trim().to_ascii_lowercase();
+        let digits = digits.strip_prefix("0x").unwrap_or(&digits);
+        let mut begin = among.into_iter().filter(|hash| hash.starts_with(digits));
+        match (digits.is_empty(), begin.next(), begin.next()) {
+            (true, _, _) => self.say(Err(
+                "the first digits of its hash, as its line shows them".to_string()
+            )),
+            (_, None, _) => self.say(Err(format!("none of them begins with 0x{digits}"))),
+            (_, Some(hash), None) => return Some(hash),
+            _ => self.say(Err(format!(
+                "more than one begins with 0x{digits}: type more of it"
+            ))),
+        }
+        None
     }
 
     /// An answer of the batch `nonce`'s detail. (One that is no longer in
@@ -650,9 +696,9 @@ impl Model {
         }
         let tabs = "1-6 screens   Esc leave";
         match self.tab {
-            DEPOSIT => format!(
-                "↑↓ a coin   d deposit   b bring a coin over   h a deposit by its hash   r read   o bring it over   {tabs}"
-            ),
+            // (The keys of a deposit brought over oneself are each on a
+            // line of the screen: h, r, o, x, n, e.)
+            DEPOSIT => format!("↑↓ a coin   d deposit   b bring a coin over   {tabs}"),
             WITHDRAW => format!("↑↓ a coin   w withdraw   {tabs}"),
             ACTIVITY => format!(
                 "Tab withdrawals/deposits/kept   ↑↓ a row   c cancel, or collect what is kept   {tabs}"
@@ -806,35 +852,32 @@ impl Model {
                 self.say(Ok("Reading Ethereum…".to_string()));
                 return vec![Ask::DepositRead];
             }
+            // ONE DEPOSIT IT CAN BE FOR: that one, and it is said which.
+            // SEVERAL: which is asked for (by the first digits of its
+            // hash), drawn or not.
             "o" if self.tab == DEPOSIT => {
-                let ready = self
-                    .own_deposits()
-                    .iter()
-                    .find(|d| d.state as u8 == move_state::READY && !d.bringing)
-                    .map(|d| d.hash.clone());
-                match ready {
-                    Some(hash) => {
-                        self.say(Ok("Bringing it over…".to_string()));
-                        return vec![Ask::DepositBring { hash }];
-                    }
-                    None => self.say(Err(
+                let mut ready = self.ready();
+                match ready.len() {
+                    0 => self.say(Err(
                         "no deposit's proof is ready: r reads, and each deposit says when to come back"
                             .to_string(),
                     )),
+                    1 => return self.bring(ready.remove(0)),
+                    _ => self.input = Some((Prompt::WhichBring, String::new())),
                 }
             }
             "x" if self.tab == DEPOSIT => {
-                let over = self
-                    .own_deposits()
-                    .iter()
-                    .find(|d| Self::over(d))
-                    .map(|d| d.hash.clone());
-                match over {
-                    Some(hash) => return vec![Ask::DepositForget { hash }],
-                    None => self.say(Err(
-                        "no deposit on the list is over (credited, or nothing to bring over)"
-                            .to_string(),
+                let mut free = self.free();
+                match free.len() {
+                    0 => self.say(Err(
+                        "there is no deposit to take off the list now".to_string()
                     )),
+                    1 => {
+                        return vec![Ask::DepositForget {
+                            hash: free.remove(0),
+                        }]
+                    }
+                    _ => self.input = Some((Prompt::WhichForget, String::new())),
                 }
             }
             "w" if self.tab == WITHDRAW && self.chosen().is_some() => {
@@ -875,6 +918,18 @@ impl Model {
             (Prompt::DepositHash, _) => {
                 self.say(Ok("Reading Ethereum…".to_string()));
                 return vec![Ask::DepositAdd { hash: text }];
+            }
+            (Prompt::WhichBring, _) => {
+                let ready = self.ready();
+                if let Some(hash) = self.which(&text, ready) {
+                    return self.bring(hash);
+                }
+            }
+            (Prompt::WhichForget, _) => {
+                let free = self.free();
+                if let Some(hash) = self.which(&text, free) {
+                    return vec![Ask::DepositForget { hash }];
+                }
             }
             (Prompt::OwnNode, _) => {
                 return vec![Ask::ServersOwn {
@@ -957,7 +1012,7 @@ impl Model {
                 Ok(match ids.len() {
                     1 => format!("The proof is published{}", transaction(last)),
                     count => format!(
-                        "{count} proofs published; the last{}",
+                        "The proof is published in {count} transactions; the last{}",
                         transaction(last).replacen("  ·  ", ": ", 1)
                     ),
                 })
@@ -965,7 +1020,9 @@ impl Model {
             (_, Ok(Heard::Sent(id))) => Ok(format!("Done{}", transaction(&id))),
             // (What a read found, each deposit's own line says.)
             (Ask::DepositAdd { .. } | Ask::DepositRead, Ok(Heard::Done)) => Ok(String::new()),
-            (Ask::DepositForget { .. }, Ok(Heard::Done)) => Ok("Taken off the list.".to_string()),
+            (Ask::DepositForget { hash }, Ok(Heard::Done)) => {
+                Ok(format!("0x{} is taken off the list.", short(&hash, 8)))
+            }
             (Ask::ServersOwn { .. }, Ok(Heard::Done)) => {
                 Ok("Your Ethereum node is set.".to_string())
             }
@@ -1062,8 +1119,15 @@ fn own_state(d: &moves::DataMovesDeposits) -> String {
         move_state::READY => "proof ready".to_string(),
         move_state::CREDITED => "credited".to_string(),
         move_state::NOTHING => "nothing to bring over".to_string(),
-        other => format!("state {other}"),
+        // (A state a newer plugin may say: its own sentence is under it.)
+        _ => "see below".to_string(),
     }
+}
+
+/// An account, by its name with `@`: whole. THE ONE PLACE this view
+/// draws the name of an account a deposit is for.
+fn at(name: &str) -> String {
+    format!("@{name}")
 }
 
 /// THE DEPOSITS THE PERSON BRINGS OVER THEMSELVES, on the Deposit screen:
@@ -1075,14 +1139,20 @@ fn own_state(d: &moves::DataMovesDeposits) -> String {
 ///
 /// `room`: the lines the deposits may take. The newest is always drawn
 /// whole; where the rest do not fit, a line says how many are not drawn
-/// (`o` and `x` act on the first that is ready, and the first that is
-/// over, drawn or not).
+/// (`o` and `x` ask which deposit where it can be more than one: by the
+/// first digits of its hash, drawn or not).
 fn own_rows(m: &Model, room: usize, out: &mut Vec<Row>) {
     let cols = usize::from(if m.cols == 0 { 100 } else { m.cols });
     out.push(row(
         Kind::Head,
-        "A deposit you bring over yourself, once Ethereum has made it final   (kept on this device)",
+        "A deposit you bring over yourself, once Ethereum has made it final",
     ));
+    // (Where the list is kept is the plugin's to say.)
+    if let Some(kept) = m.moves.as_ref().map(|moves| moves.kept.as_str()) {
+        if !kept.is_empty() {
+            folded(Kind::Dim, "  ", kept, cols.saturating_sub(2), out);
+        }
+    }
     if !m.moves_failed.is_empty() {
         folded(
             Kind::Bad,
@@ -1100,9 +1170,17 @@ fn own_rows(m: &Model, room: usize, out: &mut Vec<Row>) {
                 None if d.token == 0 => String::new(),
                 None => format!("{} of token {}", d.units, d.token),
             };
+            let whose = match d.account.is_empty() {
+                true => String::new(),
+                false => format!("   for {}", at(&d.account)),
+            };
             let mut lines = vec![row(
                 Kind::Plain,
-                format!("  0x{}   {}   {what}", short(&d.hash, 8), own_state(d)),
+                format!(
+                    "  0x{}   {}   {what}{whose}",
+                    short(&d.hash, 8),
+                    own_state(d)
+                ),
             )];
             if !d.said.is_empty() {
                 folded(
@@ -1146,12 +1224,8 @@ fn own_rows(m: &Model, room: usize, out: &mut Vec<Row>) {
         "  o   Bring it over: publish the proof that is ready",
         "o",
     ));
-    if m.own_deposits().iter().any(Model::over) {
-        out.push(key(
-            Kind::Bold,
-            "  x   Take one that is over off the list",
-            "x",
-        ));
+    if !m.free().is_empty() {
+        out.push(key(Kind::Bold, "  x   Take a deposit off the list", "x"));
     }
     // (Each of the two nodes is a line that can be pointed at: its key
     // asks for another address.)
@@ -1676,6 +1750,20 @@ pub fn lines(m: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
                     (Some((Prompt::DepositHash, typed)), _) => {
                         cursor =
                             typing(&mut out, "  The deposit's transaction hash (0x…)   ", typed);
+                    }
+                    (Some((Prompt::WhichBring, typed)), _) => {
+                        cursor = typing(
+                            &mut out,
+                            "  Bring which over? The first digits of its hash (0x…)   ",
+                            typed,
+                        );
+                    }
+                    (Some((Prompt::WhichForget, typed)), _) => {
+                        cursor = typing(
+                            &mut out,
+                            "  Take which off the list? The first digits of its hash (0x…)   ",
+                            typed,
+                        );
                     }
                     (Some((Prompt::OwnNode, typed)), _) => {
                         cursor = typing(

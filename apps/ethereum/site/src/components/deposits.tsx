@@ -1,9 +1,9 @@
 import type { OwnDeposits } from "@/hooks/use-own-deposits";
 import { useSession } from "@/hooks/use-session";
-import { MOVE_READY, momentText, moveOver, moveState } from "@/lib/words";
+import { MOVE_READY, momentText, moveState } from "@/lib/words";
 
 import { NotAllowed } from "@/components/not-allowed";
-import { CoinAmount, Failed, Hex, Info } from "@/components/ui";
+import { Account, CoinAmount, Failed, Hex, Info } from "@/components/ui";
 
 /** A coin of the bridge's, as far as a deposit's row names it. */
 type Named = { token: number; label: string; places: number };
@@ -14,7 +14,9 @@ type Named = { token: number; label: string; places: number };
  * the plugin's: how far the deposit has come, and its sentence (when to
  * come back, what the press sends, why there is nothing to bring over).
  * "Bring it over" is offered where the plugin says the proof is ready, and
- * is the one press that publishes it. Nothing here reads because time
+ * is the one press that publishes it. "Take off the list" is offered for
+ * every deposit that is not being brought over now: the plugin's own rule
+ * (`deposit_forget`), and no other is made here. Nothing here reads because time
  * passed: the list is as of the last read (the screen was opened, the
  * person came back, or "Read again" was pressed).
  *
@@ -84,7 +86,12 @@ export const Deposits = ({
                             {move.said && <small data-testid="own-said">{move.said}</small>}
                             <small>
                                 {move.started ? "sent from here" : "named by its hash"} · {momentText(move.added, times)}
-                                {move.account && <span data-testid="own-account"> · for @{move.account}</span>}
+                                {move.account && (
+                                    <span data-testid="own-account">
+                                        {" "}
+                                        · for <Account name={move.account} />
+                                    </span>
+                                )}
                             </small>
                             <small>
                                 <Hex hex={move.hash} />
@@ -95,7 +102,7 @@ export const Deposits = ({
                                         Bring it over
                                     </button>
                                 )}
-                                {(moveOver(move.state) || !move.started) && !move.bringing && (
+                                {!move.bringing && (
                                     <button type="button" className="b q" onClick={() => own.forget(move.hash)} data-testid="own-forget">
                                         Take off the list
                                     </button>

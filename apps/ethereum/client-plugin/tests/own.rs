@@ -1890,6 +1890,271 @@ fn a_proof_made_for_a_relay_that_moved_on_is_not_sent() {
 }
 
 // ---------------------------------------------------------------------------
+// CREDITED: WHOSE WORD IT IS
+// ---------------------------------------------------------------------------
+
+/// The bridge's own event of a deposit of ETH credited to `owner`, as a
+/// subscriber is sent it.
+fn credited_said(owner: &str, id: u64, units: u64) -> Vec<u8> {
+    event(ethbridge::ui::BridgeUi::Credited {
+        owner: account(owner),
+        id,
+        token: ETH_TOKEN,
+        amount: units,
+        credited: units - units / 1000,
+        fee: units / 1000,
+        bounty: units / 2000,
+        publisher: account("publisher"),
+        block: [0xe5; 32],
+        time: 1_700_000_600,
+    })
+}
+
+/// A DEPOSIT THE BRIDGE SAYS IT CREDITED SAYS SO AT ONCE, whoever brought
+/// it over (her other device, a relayer): by the bridge's own event to
+/// her account, with nothing read and nobody asked. Nothing is offered to
+/// be brought over any more, and a press that raced that word sends
+/// nothing.
+///
+/// The faults this catches: a deposit already credited still offered
+/// ("proof ready") until she reads, and a press then spending a
+/// transaction on the chain's refusal; another deposit's credit, or
+/// another account's, taken for this one.
+#[test]
+fn a_deposit_the_bridge_says_it_credited_says_so_at_once_and_is_not_proven_again() {
+    let mut rig = Rig::start(&[1]);
+    let deposit = rig.eth_deposit();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.add(&deposit.hash).unwrap();
+    assert_eq!(
+        state(&row(&mut shown, &mut rig.host, &deposit.hash)),
+        move_state::READY
+    );
+    rig.asked();
+    let reads = rig.model.borrow().proving_reads;
+    let followed = subscription();
+    block(followed, 40, vec![]);
+    rig.host.pump();
+
+    // ANOTHER DEPOSIT OF HERS, and this number credited to another
+    // account: her row is as it was.
+    block(
+        followed,
+        41,
+        vec![
+            credited_said(USER, deposit.id + 1, 5000),
+            credited_said("bobjones", deposit.id, deposit.units),
+        ],
+    );
+    rig.host.pump();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::READY, "{row_now}");
+    assert_eq!(n(&row_now["steps"]), 3);
+
+    // HERS: credited, by the bridge's word alone.
+    block(
+        followed,
+        42,
+        vec![credited_said(USER, deposit.id, deposit.units)],
+    );
+    rig.host.pump();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::CREDITED, "{row_now}");
+    assert_eq!(said(&row_now), "Credited.");
+    assert_eq!(
+        (
+            n(&row_now["steps"]),
+            n(&row_now["transactions"]),
+            n(&row_now["short"])
+        ),
+        (0, 0, 0)
+    );
+    assert!(rig.asked().is_empty(), "somebody was asked");
+    assert_eq!(
+        rig.model.borrow().proving_reads,
+        reads,
+        "the bridge was read"
+    );
+
+    // A PRESS THAT RACED THAT WORD sends nothing.
+    let pressed = rig.bring(&deposit.hash).unwrap_err();
+    assert_eq!(
+        pressed,
+        "the bridge has credited it already: nothing was sent"
+    );
+    assert!(rig.host.submitted.is_empty());
+    assert!(rig.asked().is_empty());
+}
+
+/// "CREDITED." IS SAID ONLY OF A RECEIPT PROVEN ON THIS DEVICE. The
+/// bridge says which of the vault's deposits it has credited; that a
+/// transaction made one of them is her Ethereum node's word until the
+/// receipt is proven here. Somebody else brought her deposit over: a read
+/// proves its receipt, says credited, and publishes nothing. A node that
+/// answers her transaction with a receipt naming ANOTHER deposit, one the
+/// bridge has credited, is not believed: the row says whose word it is,
+/// and does not say credited.
+///
+/// The fault this catches: a deposit shown as credited on a stranger's
+/// word (she stops looking after a deposit that nobody brought over).
+#[test]
+fn credited_is_said_only_of_a_receipt_proven_here() {
+    // SOMEBODY ELSE BROUGHT IT OVER.
+    let mut rig = Rig::start(&[1]);
+    let deposit = rig.eth_deposit();
+    rig.model.borrow_mut().credited.insert(deposit.id);
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.asked();
+    rig.add(&deposit.hash).unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::CREDITED, "{row_now}");
+    assert_eq!(said(&row_now), "Credited.");
+    assert_eq!(n(&row_now["steps"]), 0);
+    // (Proven: her beacon node was asked for the finality it stands on.)
+    let asked = outside(&rig.asked());
+    assert!(
+        asked.contains(&format!("{BEACON} GET {FINALITY}")),
+        "{asked:?}"
+    );
+    let pressed = rig.bring(&deposit.hash).unwrap_err();
+    assert!(pressed.contains("no proof is ready"), "{pressed}");
+    assert!(rig.host.submitted.is_empty());
+
+    // A NODE THAT NAMES A CREDITED DEPOSIT FOR HER TRANSACTION.
+    let mut rig = Rig::start(&[1]);
+    let deposit = rig.eth_deposit();
+    let other = deposit.id + 76;
+    rig.model.borrow_mut().credited.insert(other);
+    rig.host.tamper = Some(receipts_changed(
+        deposit.block,
+        deposit.place,
+        move |receipt| {
+            for log in receipt["logs"].as_array_mut().unwrap() {
+                let mut data = evm::data(&log["data"]).unwrap();
+                if data.len() == 128 {
+                    data[24..32].copy_from_slice(&other.to_be_bytes());
+                    log["data"] = json!(evm::data_text(&data));
+                }
+            }
+        },
+    ));
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.add(&deposit.hash).unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::NOTHING, "{row_now}");
+    assert_eq!(
+        said(&row_now),
+        format!(
+            "As {} says, this transaction made the vault's deposit {other}, which the bridge has credited: there is nothing to bring over. That it made it is not checked on this device.",
+            NODE
+        )
+    );
+    assert!(rig.bring(&deposit.hash).is_err());
+    assert!(rig.host.submitted.is_empty());
+}
+
+/// WHAT A ROW SHOWS OF A DEPOSIT IS HELD TO THE LOG THAT IS PROVEN. Her
+/// node lies in ONE answer only: the receipt it is asked for by the
+/// transaction's hash says ten times the amount, and the receipts of the
+/// block, which the trie is built of, are the true ones. The trie has the
+/// header's root and the receipt is proven: and what is proven is not
+/// what was shown, so no proof is offered.
+///
+/// The fault this catches: a row that says "proof ready, checked on this
+/// device" of an amount (or an account, or a coin) that no proof holds.
+#[test]
+fn what_is_shown_of_a_deposit_is_held_to_the_log_that_is_proven() {
+    let mut rig = Rig::start(&[1]);
+    let deposit = rig.eth_deposit();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    let lied = Rc::new(RefCell::new(0u32));
+    let count = lied.clone();
+    rig.host.tamper = Some(Box::new(move |_: &Asked, body: Vec<u8>| -> Vec<u8> {
+        let Ok(Value::Array(mut answers)) = serde_json::from_slice::<Value>(&body) else {
+            return body;
+        };
+        // (Only the read's first question: the one that also asks the
+        // network's id, which is answered as text.)
+        if *count.borrow() > 0 || !answers.iter().any(|answer| answer["result"].is_string()) {
+            return body;
+        }
+        for answer in &mut answers {
+            let receipt = &mut answer["result"];
+            if receipt.get("logsBloom").is_none() {
+                continue;
+            }
+            for log in receipt["logs"].as_array_mut().unwrap() {
+                let mut data = evm::data(&log["data"]).unwrap();
+                if data.len() == 128 {
+                    let units = u64::from_be_bytes(data[120..128].try_into().unwrap());
+                    data[120..128].copy_from_slice(&(units * 10).to_be_bytes());
+                    log["data"] = json!(evm::data_text(&data));
+                    *count.borrow_mut() += 1;
+                }
+            }
+        }
+        serde_json::to_vec(&answers).unwrap()
+    }));
+    rig.add(&deposit.hash).unwrap();
+    assert_eq!(*lied.borrow(), 1, "the lie was told once");
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::FINAL, "{row_now}");
+    assert!(
+        said(&row_now).starts_with("Final on Ethereum. Its proof could not be made: ")
+            && said(&row_now).contains("what is proven is another deposit than the one shown"),
+        "{row_now}"
+    );
+    assert_eq!((n(&row_now["steps"]), n(&row_now["transactions"])), (0, 0));
+    assert!(rig.bring(&deposit.hash).is_err());
+    assert!(rig.host.submitted.is_empty());
+}
+
+/// A STOPPED RELAY IS SAID, AND NOTHING IS SENT TO IT. The relay stops
+/// (its own app says so) after a proof was made: the press sends nothing
+/// and says why; a read says it of the deposit, and offers nothing.
+///
+/// The fault this catches: a proof published to a relay that takes
+/// nothing (a refused transaction), or a stopped relay said as "moved
+/// on", which a read would then seem to mend.
+#[test]
+fn a_stopped_relay_is_said_and_nothing_is_sent_to_it() {
+    let mut rig = Rig::start(&[1]);
+    let deposit = rig.eth_deposit();
+    let mut shown = Shown::open(&mut rig.host, 1, MOVES_QUERY);
+    rig.add(&deposit.hash).unwrap();
+    assert_eq!(
+        state(&row(&mut shown, &mut rig.host, &deposit.hash)),
+        move_state::READY
+    );
+    rig.model.borrow_mut().stopped = Some("its committee is unknown".to_string());
+    rig.host.relay_says();
+    rig.host.pump();
+    rig.asked();
+    let pressed = rig.bring(&deposit.hash).unwrap_err();
+    assert_eq!(pressed, "the Ethereum relay is stopped: nothing was sent");
+    assert!(rig.host.submitted.is_empty());
+    assert!(rig.asked().is_empty());
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(state(&row_now), move_state::FINAL, "{row_now}");
+    assert_eq!(
+        said(&row_now),
+        "Final on Ethereum. The Ethereum relay is stopped, so nothing was sent. Read again."
+    );
+    // A read: it is said of the deposit, and nothing is offered.
+    rig.read().unwrap();
+    let row_now = row(&mut shown, &mut rig.host, &deposit.hash);
+    assert_eq!(n(&row_now["steps"]), 0, "{row_now}");
+    assert!(
+        said(&row_now).ends_with(
+            "The Ethereum relay is stopped: nothing can be brought over until it is set up anew."
+        ),
+        "{row_now}"
+    );
+    assert!(rig.bring(&deposit.hash).is_err());
+    assert!(rig.host.submitted.is_empty());
+}
+
+// ---------------------------------------------------------------------------
 // THE PRESS, ONCE
 // ---------------------------------------------------------------------------
 
@@ -2613,6 +2878,30 @@ fn a_move_in_from_the_wallet_is_one_review_and_one_press_and_then_her_own_proof(
         move_state::SENT
     );
 
+    // A NODE THAT ANSWERS WITH ANOTHER DEPOSIT THAN THE ONE SENT (the
+    // coin's, said as credited to another account) is not believed: what
+    // this wallet sent is known here. FAULT CAUGHT: her row made to show,
+    // and then to bring over, a stranger's deposit under her own
+    // transaction's hash.
+    rig.host.tamper = Some(receipts_changed(coin_block, 0, |receipt| {
+        for log in receipt["logs"].as_array_mut().unwrap() {
+            let mut data = evm::data(&log["data"]).unwrap();
+            if data.len() == 128 {
+                data[56..64].copy_from_slice(&account("bobjones").value.to_be_bytes());
+                log["data"] = json!(evm::data_text(&data));
+            }
+        }
+    }));
+    rig.read().unwrap();
+    let lied_to = row(&mut shown, &mut rig.host, &coin_hash);
+    assert_eq!(state(&lied_to), move_state::SENT, "{lied_to}");
+    assert_eq!(lied_to["account"], json!(USER), "{lied_to}");
+    assert_eq!(
+        said(&lied_to),
+        "The Ethereum node answered with another deposit than the one sent from here: it is not believed. Pick another Ethereum node and read again."
+    );
+    rig.host.tamper = None;
+
     // SHE COMES BACK AT ONCE: both are in their blocks, and not final.
     rig.read().unwrap();
     for (hash, block) in [(&eth_hash, eth_block), (&coin_hash, coin_block)] {
@@ -2912,6 +3201,36 @@ fn what_the_pages_tests_read_of_a_deposit_on_its_way() {
     );
     let said = keep("beacons.answering.answer", &mut beacons, &mut rig.host);
     assert_eq!(said["beacons"]["servers"][0]["answering"], json!(true));
+    // A read under way (her node has not answered yet): said so.
+    rig.host.hold = true;
+    let reading = rig.host.begin("deposit_read", psio::to_pssz(&()));
+    let said = keep("moves.reading.answer", &mut moves, &mut rig.host);
+    assert_eq!(said["moves"]["reading"], json!(true));
+    rig.host.release();
+    rig.host.end(reading).unwrap().unwrap();
+    // Her Ethereum node does not answer: said of the read as a whole, and
+    // what was read before is still shown.
+    rig.host.outside.insert(NODE.to_string(), Outside::Silent);
+    rig.read().unwrap();
+    let said = keep("moves.no-node.answer", &mut moves, &mut rig.host);
+    assert!(
+        said["moves"]["said"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{NODE} is not answering: ")),
+        "{said}"
+    );
+    assert_eq!(
+        (
+            &said["moves"]["reading"],
+            n(&said["moves"]["deposits"][0]["state"])
+        ),
+        (&json!(false), move_state::READY as u64)
+    );
+    rig.host
+        .outside
+        .insert(NODE.to_string(), Outside::Devnode(rig.node.port));
+    rig.read().unwrap();
     // The press, under way; and done.
     rig.host.hold_submits = true;
     let press = rig

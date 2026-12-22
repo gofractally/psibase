@@ -89,6 +89,13 @@ let signedIn: number;
 let fronts: Set<() => void>;
 /** Home's question about hosts, as this network's library has it: undefined, it has none (as today). */
 let askHosts: AskHosts | undefined;
+/**
+ * What the plugin was asked, BUT FOR THE ARRIVAL'S OWN WORD. The Wallet and the Bridge screen tell the plugin every
+ * time the person opens them or comes back (`deposit_read`: what, if anything, is then read is the plugin's to know).
+ * "a deposit she brings over herself" holds when that is said, and how often; the tests of everything else on those
+ * screens read the calls without it.
+ */
+const asks = () => plugin.calls.filter((call) => call.method !== "deposit_read");
 /** The client's own pages for the vault, on a network of the test's. */
 const PAGES = vaultPages({ origin: (app) => `https://${app}.psibase.example`, inHome: (path) => `https://home.psibase.example/@eth${path}` });
 
@@ -252,7 +259,7 @@ describe("the Bridge screen", () => {
         expect(text(id("held-amount"))).toBe("0.00198");
         expect(text(id("locked"))).toBe("0.00801");
         await press(id("cancel", row));
-        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "cancel", args: { request: 1 } }]);
+        expect(asks()).toEqual([{ account: "alicesmith", method: "cancel", args: { request: 1 } }]);
         // Refused: in the plugin's words.
         await act(async () => plugin.answer("cancel", new Error("chain: Committed ETH withdrawal cannot be cancelled")));
         await settle();
@@ -288,14 +295,14 @@ describe("the Bridge screen", () => {
         expect($$("li", id("batch-payments", sheet())!).map(text)).toEqual([`0.008 ethto ${TO}`]);
         expect($$("li", id("batch-signers", sheet())!).map(text)).toEqual(["@sigonenot yet", "@sigtwonot yet", "@sigtrinot yet"]);
         expect(id("call", sheet())).toBeNull();
-        expect(plugin.calls).toEqual([]);
+        expect(asks()).toEqual([]);
 
         // Two signatures are gathered, with nothing pressed: the batch says a call, and the plugin is asked for it.
         const call: EthCall = { chain_id: "1337", to: VAULT.slice(2).toLowerCase(), value_wei: "0", data: "8A2E1F6D00FF10", text: "Execute batch 0: 0.00800000 ETH to 1 recipient" };
         plugin.answers.batch_call = call;
         await say("public", "public.signed.answer");
         await say("batch", "batch.signed.answer");
-        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "batch_call", args: { nonce: 0 } }]);
+        expect(asks()).toEqual([{ account: "alicesmith", method: "batch_call", args: { nonce: 0 } }]);
         expect(text(id("batch-signed", sheet()))).toBe("signed 2 of 3");
         expect($$("li", id("batch-signers", sheet())!).map(text)).toEqual(["@sigonegathered", "@sigtwogathered", "@sigtrinot yet"]);
         expect(text(id("call-text", sheet()))).toBe("Execute batch 0: 0.00800000 ETH to 1 recipient");
@@ -341,7 +348,7 @@ describe("the Bridge screen", () => {
         expect(text(id("batch-signed"))).toBe("settled");
         expect(text(id("batch-settled"))).toBe(`Its execution is proven in the Ethereum block 0x${"e7".repeat(32)}`);
         expect(id("call")).toBeNull();
-        expect(plugin.calls).toEqual([]);
+        expect(asks()).toEqual([]);
     });
 
     it("cancelled: at once and marked, then by the chain's word, and what was locked is held again", async () => {
@@ -428,9 +435,9 @@ describe("Move out", () => {
         await type(id("out-amount", sheet), "0.008");
         await type(id("out-to", sheet), TO);
         expect(text(id("out-taken", sheet))).toBe("0.00801 eth");
-        expect(plugin.calls).toEqual([]);
+        expect(asks()).toEqual([]);
         await press(id("out-ask", sheet));
-        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "withdraw", args: { token: 7, address: TO, amount: 800000 } }]);
+        expect(asks()).toEqual([{ account: "alicesmith", method: "withdraw", args: { token: 7, address: TO, amount: 800000 } }]);
         // While the plugin has not answered, it is not asked twice.
         expect((id("out-ask") as HTMLButtonElement).disabled).toBe(true);
         // The row is the plugin's (its next answer), under the sheet; when the transaction is applied the sheet goes.
@@ -446,7 +453,7 @@ describe("Move out", () => {
         await type(id("out-amount", sheet), "0.5");
         await type(id("out-to", sheet), "0x12");
         await press(id("out-ask", sheet));
-        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "withdraw", args: { token: 7, address: "0x12", amount: 50000000 } }]);
+        expect(asks()).toEqual([{ account: "alicesmith", method: "withdraw", args: { token: 7, address: "0x12", amount: 50000000 } }]);
         await act(async () => plugin.answer("withdraw", new Error("an Ethereum address is 0x and 40 hex digits")));
         await settle();
         expect(text(id("out-refused"))).toBe("an Ethereum address is 0x and 40 hex digits");
@@ -468,7 +475,7 @@ describe("Move out", () => {
             expect(text(id("out-refused")), typed).toBe(why);
             expect(text(id("out-taken", sheet)), typed).toBe("…");
         }
-        expect(plugin.calls).toEqual([]);
+        expect(asks()).toEqual([]);
     });
 
     it("a refusal that comes after the sheet was closed is said on the screen", async () => {
@@ -497,7 +504,7 @@ describe("Move in", () => {
         expect(id("call", sheet)).toBeNull();
         await type(id("in-amount", sheet), "0.01");
         await press(id("in-ask", sheet));
-        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "deposit_call", args: { token: 7, amount: 1000000 } }]);
+        expect(asks()).toEqual([{ account: "alicesmith", method: "deposit_call", args: { token: 7, amount: 1000000 } }]);
         const call: EthCall = {
             chain_id: "1337",
             to: VAULT.slice(2).toLowerCase(),
@@ -528,7 +535,7 @@ describe("Move in", () => {
         await type(id("in-amount"), "1.123456789");
         await press(id("in-ask"));
         expect(text(id("in-refused"))).toBe("this coin has at most 8 decimal places");
-        expect(plugin.calls).toEqual([]);
+        expect(asks()).toEqual([]);
         await type(id("in-amount"), "1");
         await press(id("in-ask"));
         await act(async () => plugin.answer("deposit_call", new Error("the bridge is paused")));
@@ -614,10 +621,10 @@ describe("the bridge's coins", () => {
         await type(id("out-amount", sheet), "0.0000001");
         await press(id("out-ask", sheet));
         expect(text(id("out-refused"))).toBe("this coin has at most 6 decimal places");
-        expect(plugin.calls).toEqual([]);
+        expect(asks()).toEqual([]);
         await type(id("out-amount", sheet), "200");
         await press(id("out-ask", sheet));
-        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "withdraw", args: { token: 9, address: TO_2, amount: 200000000 } }]);
+        expect(asks()).toEqual([{ account: "alicesmith", method: "withdraw", args: { token: 9, address: TO_2, amount: 200000000 } }]);
     });
 
     it("a coin's withdrawal is a row of that coin, from the first: pending, waiting, in its batch and paid", async () => {
@@ -686,7 +693,7 @@ describe("the bridge's coins", () => {
             deposit_call: call(VAULT.slice(2).toLowerCase(), "Deposit 2.500000 eth.usdt into the vault, to be credited to alicesmith"),
         };
         await press(id("in-ask", sheet));
-        expect(plugin.calls).toEqual([
+        expect(asks()).toEqual([
             { account: "alicesmith", method: "approve_call", args: { token: 9, amount: 2500000 } },
             { account: "alicesmith", method: "deposit_call", args: { token: 9, amount: 2500000 } },
         ]);
@@ -708,7 +715,7 @@ describe("the bridge's coins", () => {
         expect(text(id("bring-shown", sheet))).toBe("eth.#N, until the bridge names it");
         await type(id("bring-contract", sheet), COIN_CONTRACT);
         await press(id("bring-ask", sheet));
-        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "register_call", args: { contract: COIN_CONTRACT } }]);
+        expect(asks()).toEqual([{ account: "alicesmith", method: "register_call", args: { contract: COIN_CONTRACT } }]);
         await act(async () => plugin.answer("register_call", new Error("the bridge has that coin already: eth.usdt")));
         await settle();
         expect(text(id("bring-refused", sheet))).toBe("the bridge has that coin already: eth.usdt");
@@ -734,7 +741,7 @@ describe("the bridge's coins", () => {
             ["eth", "0.0005 eth", `there to claim, for ${addressText("254dffcd3277c0b1660f6d42efbb754edababc2b")}`],
         ]);
         await press(id("claim", kept[0]));
-        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "claim_call", args: { token: 7, recipient: "254dffcd3277c0b1660f6d42efbb754edababc2b" } }]);
+        expect(asks()).toEqual([{ account: "alicesmith", method: "claim_call", args: { token: 7, recipient: "254dffcd3277c0b1660f6d42efbb754edababc2b" } }]);
         const call: EthCall = { chain_id: "1337", to: VAULT.slice(2).toLowerCase(), value_wei: "0", data: "b4ba9e11", text: "Send on what the vault keeps of eth" };
         await act(async () => plugin.answer("claim_call", call));
         await settle();
@@ -902,12 +909,15 @@ const disabled = (element: Element | null | undefined) => (element as HTMLButton
 describe("the Wallet screen", () => {
     // THE FAULTS THIS CATCHES: a read nobody asked for (on an answer, on a timer); the vault not asked before the
     // read; a call as nobody; a screen that is gone still being told the person came back.
-    it("asks the vault and then reads Ethereum when it is opened and when the person comes back, and the read alone on a press: never otherwise", async () => {
+    it("asks the vault and then reads Ethereum when it is opened and when the person comes back (and tells the plugin she arrived, for her deposits), and the read alone on a press: never otherwise", async () => {
         await draw("/");
-        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "wallet_open", args: { seed: "", more: 0 } }]);
+        expect(plugin.calls).toEqual([
+            { account: "alicesmith", method: "wallet_open", args: { seed: "", more: 0 } },
+            { account: "alicesmith", method: "deposit_read", args: {} },
+        ]);
         await act(async () => plugin.answer("wallet_open", null));
         await settle();
-        expect(plugin.calls.slice(1)).toEqual([{ account: "alicesmith", method: "wallet_read", args: {} }]);
+        expect(plugin.calls.slice(2)).toEqual([{ account: "alicesmith", method: "wallet_read", args: {} }]);
         await act(async () => plugin.answer("wallet_read", null));
         await settle();
         // The plugin's answers come, one after another: the screen draws them and asks for nothing.
@@ -916,21 +926,21 @@ describe("the Wallet screen", () => {
         await say("wallet", "wallet.reading.answer");
         await say("wallet", "wallet.read.answer");
         await say("servers", "servers.answering.answer");
-        expect(methods()).toEqual(["wallet_open", "wallet_read"]);
+        expect(methods()).toEqual(["wallet_open", "deposit_read", "wallet_read"]);
         // She comes back to it.
         quiet();
         await comeBack();
-        expect(methods(2)).toEqual(["wallet_open", "wallet_read"]);
+        expect(methods(3)).toEqual(["wallet_open", "deposit_read", "wallet_read"]);
         // "Read again".
         await press(id("read-again"));
-        expect(methods(4)).toEqual(["wallet_read"]);
+        expect(methods(6)).toEqual(["wallet_read"]);
         expect([plugin.opens("wallet"), plugin.opens("servers")]).toEqual([1, 1]);
         // Another screen: nobody of this one is told any more.
         expect(fronts.size).toBe(1);
         await press(id("tab-relay"));
         expect(fronts.size).toBe(0);
         await comeBack();
-        expect(methods(5)).toEqual([]);
+        expect(methods(7)).toEqual([]);
     });
 
     it("nobody signed in: the words to sign in, and nothing is asked of the plugin", async () => {
@@ -966,7 +976,8 @@ describe("the Wallet screen", () => {
         await draw("/", "bob");
         await say("wallet", "wallet.coins.answer");
         expect(text($("main"))).toBe("Reading your wallet…");
-        expect(methods().every((method, at) => plugin.calls[at].account === "bob" && method.startsWith("wallet_"))).toBe(true);
+        expect(plugin.calls.every((call) => call.account === "bob")).toBe(true);
+        expect(methods().sort()).toEqual(["deposit_read", "wallet_open", "wallet_read"]);
     });
 
     // THE FAULT THIS CATCHES: a vault with nothing to press; the page going to the vault's page itself (it is in
@@ -993,7 +1004,7 @@ describe("the Wallet screen", () => {
         // She opens it there and comes back: the vault is asked again.
         const before = plugin.calls.length;
         await comeBack();
-        expect(methods(before)).toEqual(["wallet_open", "wallet_read"]);
+        expect(methods(before)).toEqual(["wallet_open", "deposit_read", "wallet_read"]);
         await say("wallet", "wallet.in-block.answer");
         expect([id("vault"), disabled(id("open-send"))]).toEqual([null, false]);
     });
@@ -1499,12 +1510,16 @@ describe("a deposit she brings over herself", () => {
         await walletWithBridge();
         await say("moves", "moves.none.answer");
         expect([id("own-deposits"), id("moves-read"), $$("h2").some((head) => text(head).startsWith("Moving in"))]).toEqual([null, null, false]);
-        // Sent from this wallet: said at once, with when to come back. Nothing to press for it.
+        // Sent from this wallet: said at once, with when to come back. Nothing to bring over yet. It can be taken off
+        // the list, as whatever is not being brought over now can (the plugin's rule, and the page makes no other).
         await say("moves", "moves.sent.answer");
         expect(moveRows()).toEqual([["Move in 0.02 eth", "sent"]]);
         expect(text(id("own-said"))).toBe("Sent to Ethereum. Come back in a minute: it is in a block then.");
         expect(text(id("own-deposit"))).toContain("sent from here");
-        expect([id("bring-over"), id("own-forget")]).toEqual([null, null]);
+        expect([id("bring-over"), text(id("own-forget"))]).toEqual([null, "Take off the list"]);
+        const sent = id("own-deposit")!.getAttribute("data-hash")!;
+        await press(id("own-forget"));
+        expect(plugin.calls.at(-1)).toEqual({ account: "alicesmith", method: "deposit_forget", args: { hash: sent } });
         await say("moves", "moves.in-block.answer");
         expect(moveRows()).toEqual([["Move in 0.02 eth", "in block 5"]]);
         expect(text(id("own-said"))).toBe("In Ethereum block 5. Ethereum has made final up to block 3. Ethereum makes this final about 15 minutes after it is in a block: come back then.");
@@ -1513,6 +1528,8 @@ describe("a deposit she brings over herself", () => {
         await say("moves", "moves.ready.answer");
         expect(moveRows()).toEqual([["Move in 0.01 eth", "proof ready"]]);
         expect([text(id("own-said")), text(id("own-account"))]).toEqual([READY_SAID, "· for @alicesmith"]);
+        // (The account is drawn by the one component every name is drawn by.)
+        expect($(".acct", id("own-account")!)?.textContent).toBe("@alicesmith");
         expect(text(id("own-deposit"))).toContain("named by its hash");
         const hash = id("own-deposit")!.getAttribute("data-hash")!;
         expect(hash).toMatch(/^[0-9a-f]{64}$/);
@@ -1551,51 +1568,55 @@ describe("a deposit she brings over herself", () => {
         expect(text(id("moves-refused"))).toBe("the relay has moved on since this proof was made: nothing was sent. Read again.");
     });
 
-    // THE FAULTS THIS CATCHES: a read because an answer came; a read on a timer; a read when nothing is on its way;
-    // no read when she comes back.
-    it("is read when she comes back or presses Read again, and only while one is on its way: never because an answer came, and by no timer", async () => {
+    // THE FAULTS THIS CATCHES: a read because an answer came; a read on a timer; no word to the plugin when she
+    // comes back, or more than one; THE PAGE DECIDING BY ITSELF WHETHER THERE IS ANYTHING TO READ (that is the
+    // plugin's to know: where nothing is on its way its read asks nobody, which the plugin's own tests hold).
+    it("the plugin is told when she opens the screen, comes back or presses Read again, each time once, whatever the list says: never because an answer came, and by no timer", async () => {
         // (Every timer the page or its library sets while this runs is seen: none may be one that reads later.)
         const intervals = vi.spyOn(globalThis, "setInterval");
         const timeouts = vi.spyOn(globalThis, "setTimeout");
+        const reads = () => plugin.calls.filter((call) => call.method === "deposit_read");
         await walletWithBridge();
-        expect(methods()).toEqual(["wallet_open", "wallet_read"]);
-        // Nothing is on its way: her coming back reads the wallet, and no deposit.
+        // She opened it: once, before any list was said.
+        expect(methods().sort()).toEqual(["deposit_read", "wallet_open", "wallet_read"]);
+        expect(reads()).toEqual([{ account: "alicesmith", method: "deposit_read", args: {} }]);
+        // Nothing is on the list: her coming back is told all the same, once.
         await say("moves", "moves.none.answer");
+        expect(methods(3)).toEqual([]);
         await comeBack();
-        expect(methods(2)).toEqual(["wallet_open", "wallet_read"]);
+        expect(methods(3).sort()).toEqual(["deposit_read", "wallet_open", "wallet_read"]);
         // One is on its way now, by the plugin's answer: the answer itself asks for nothing.
         await say("moves", "moves.sent.answer");
-        expect(methods(4)).toEqual([]);
-        // She comes back: the wallet's read, and the deposits', once.
+        expect(methods(6)).toEqual([]);
         await comeBack();
-        expect(methods(4).sort()).toEqual(["deposit_read", "wallet_open", "wallet_read"]);
-        expect(plugin.calls.find((call) => call.method === "deposit_read")).toEqual({ account: "alicesmith", method: "deposit_read", args: {} });
+        expect(methods(6).sort()).toEqual(["deposit_read", "wallet_open", "wallet_read"]);
         // "Read again", of the deposits: that read alone.
         await press(id("moves-read"));
-        expect(methods(7)).toEqual(["deposit_read"]);
+        expect(methods(9)).toEqual(["deposit_read"]);
         // Answers come, one after another: nothing is asked.
         await say("moves", "moves.in-block.answer");
         await say("moves", "moves.ready.answer");
         await say("beacons", "beacons.answering.answer");
-        expect(methods(8)).toEqual([]);
-        // All she follows is over: her coming back reads no deposit.
+        expect(methods(10)).toEqual([]);
+        // All she follows is over: her coming back is told all the same.
         await say("moves", "moves.credited.answer");
         await comeBack();
-        expect(methods(8)).toEqual(["wallet_open", "wallet_read"]);
+        expect(methods(10).sort()).toEqual(["deposit_read", "wallet_open", "wallet_read"]);
+        expect(reads().length).toBe(5);
         expect(intervals).not.toHaveBeenCalled();
         expect(timeouts.mock.calls.map(([, ms]) => Number(ms ?? 0)).filter((ms) => ms >= 1000)).toEqual([]);
         intervals.mockRestore();
         timeouts.mockRestore();
     });
 
-    it("opened with one on its way: read once, when the plugin's list is known. On the Bridge screen too, where it is listed above what is under way", async () => {
+    it("on the Bridge screen too: the plugin is told once when it is opened, and the deposits are listed above what is under way", async () => {
         plugin.answers = { deposit_read: null };
         await draw("/bridge");
+        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "deposit_read", args: {} }]);
         await say("public", "public.answer");
         await say("mine", "mine.empty.answer");
-        expect(plugin.calls).toEqual([]);
         await say("moves", "moves.in-block.answer");
-        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "deposit_read", args: {} }]);
+        expect(plugin.calls.length).toBe(1);
         await say("moves", "moves.ready.answer");
         expect(plugin.calls.length).toBe(1);
         expect(moveRows()).toEqual([["Move in 0.01 eth", "proof ready"]]);
@@ -1625,9 +1646,28 @@ describe("a deposit she brings over herself", () => {
         expect(moveRows()).toEqual([["Move in 0.01 eth", "in block 2"]]);
         expect(text(id("own-said"))).toContain("beacon.example is not allowed: you have not allowed this app to reach it.");
         expect(text(id("moves-not-allowed"))).toBe("Allowing beacon.example is Home's to ask you.This network cannot ask yet.");
-        expect(text($("main"))).not.toContain("not answering");
+        // (In whatever case the plugin writes it.)
+        expect(text($("main")).toLowerCase()).not.toContain("not answering");
         await say("beacons", "beacons.not-answering.answer");
         expect(id("moves-not-allowed")).toBeNull();
+    });
+
+    // THE FAULTS THIS CATCHES: a second read asked for while one is under way; what a read as a whole has to say
+    // (no node answered) left unsaid, or said in words of the page's own.
+    it("while Ethereum is being read, Read again is not to be pressed; what the read as a whole has to say is said in the plugin's words", async () => {
+        await walletWithBridge();
+        await say("moves", "moves.ready.answer");
+        expect([disabled(id("moves-read")), text(id("moves-reading")), id("moves-said")]).toEqual([false, "", null]);
+        await say("moves", "moves.reading.answer");
+        expect([disabled(id("moves-read")), text(id("moves-reading"))]).toEqual([true, "reading…"]);
+        const before = plugin.calls.length;
+        await press(id("moves-read"));
+        expect(plugin.calls.length).toBe(before);
+        await say("moves", "moves.no-node.answer");
+        expect([disabled(id("moves-read")), text(id("moves-reading"))]).toEqual([false, ""]);
+        expect(text(id("moves-said"))).toMatch(/^node\.example is not answering: \S/);
+        // (What was read before is still shown.)
+        expect(moveRows()).toEqual([["Move in 0.01 eth", "proof ready"]]);
     });
 
     it("where Home can be asked about it, a yes reads the deposits again", async () => {
@@ -1756,6 +1796,34 @@ describe("Move in, from the Wallet", () => {
         expect([text(id("movein-refused", sheet)), id("movein-go", sheet), !!id("movein-review-press", sheet)]).toEqual(["this client has no vault: nothing was signed", null, true]);
         expect(methods(before)).toEqual(["movein_quote", "movein_send"]);
     });
+
+    // THE FAULT THIS CATCHES: the review of one amount shown, with "Move in" under it, beside another amount typed
+    // since (the answer came late): a press would send what the field does not say.
+    it("a review that answers after the amount was typed again is not shown: neither it, nor its refusal", async () => {
+        const sheet = await opened();
+        await type(id("movein-amount", sheet), "1");
+        await press(id("movein-review-press", sheet));
+        expect(disabled(id("movein-review-press", sheet))).toBe(true);
+        // She types another amount while the node is asked: that review is for nothing on the screen any more.
+        await type(id("movein-amount", sheet), "2");
+        expect(disabled(id("movein-review-press", sheet))).toBe(false);
+        await act(async () => plugin.answer("movein_quote", { ...REVIEW, token: 7, units: 100000000, txs: REVIEW.txs.slice(2) }));
+        await settle();
+        expect([id("movein-review", sheet), id("movein-go", sheet), id("movein-refused", sheet)]).toEqual([null, null, null]);
+        // The same of a refusal that comes late.
+        await press(id("movein-review-press", sheet));
+        await type(id("movein-amount", sheet), "3");
+        await act(async () => plugin.answer("movein_quote", new Error("this address holds the amount, and not Ethereum's fee on top of it")));
+        await settle();
+        expect([id("movein-refused", sheet), disabled(id("movein-review-press", sheet))]).toEqual([null, false]);
+        // The review of what is typed now is shown, and is what a press sends.
+        await press(id("movein-review-press", sheet));
+        await act(async () => plugin.answer("movein_quote", { ...REVIEW, token: 7, units: 300000000, txs: REVIEW.txs.slice(2) }));
+        await settle();
+        expect(!!id("movein-go", sheet)).toBe(true);
+        await press(id("movein-go", sheet));
+        expect(plugin.calls.at(-1)).toEqual({ account: "alicesmith", method: "movein_send", args: { from: FROM, token: 7, units: 300000000 } });
+    });
 });
 
 describe("a deposit named by its hash", () => {
@@ -1769,7 +1837,7 @@ describe("a deposit named by its hash", () => {
         expect(disabled(id("in-follow", sheet))).toBe(true);
         await type(id("in-hash", sheet), " 0xAB12 ");
         await press(id("in-follow", sheet));
-        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "deposit_add", args: { hash: " 0xAB12 " } }]);
+        expect(asks()).toEqual([{ account: "alicesmith", method: "deposit_add", args: { hash: " 0xAB12 " } }]);
         await act(async () => plugin.answer("deposit_add", new Error("a transaction's hash is 64 hex digits")));
         await settle();
         expect([text(id("in-hash-refused", sheet)), (id("in-hash", sheet) as HTMLInputElement).value, id("in-hash-followed", sheet)]).toEqual(["a transaction's hash is 64 hex digits", " 0xAB12 ", null]);
@@ -1779,7 +1847,7 @@ describe("a deposit named by its hash", () => {
         await act(async () => plugin.answer("deposit_add", null));
         await settle();
         expect([text(id("in-hash-followed", sheet)), (id("in-hash", sheet) as HTMLInputElement).value]).toEqual(["It is among your deposits, below.", ""]);
-        expect(methods()).toEqual(["deposit_add", "deposit_add"]);
+        expect(asks().map((call) => call.method)).toEqual(["deposit_add", "deposit_add"]);
     });
 });
 

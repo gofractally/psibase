@@ -160,9 +160,13 @@ type Query {
   in and where the bridge is not set up. FOR THIS APP'S OWN VIEW:
   asked by anybody else, this field fails. A DEPOSIT'S STATE IS AS
   OF THE LAST READ THE PERSON CAUSED (`deposit_read`,
-  `deposit_add`): nothing reads because time passed. Answered again
-  when one of those intents, `movein_send`, `deposit_bring` or
-  `deposit_forget` changed what is held.
+  `deposit_add`): nothing reads because time passed. ONE THING IS
+  SAID WITH NO READ: a deposit the bridge says it credited (its own
+  event to the account it credited, whoever brought the deposit
+  over) says credited at once, where its receipt was read here
+  before. Answered again when one of those intents, `movein_send`,
+  `deposit_bring` or `deposit_forget` changed what is held, and when
+  the bridge says so.
   """
   moves: OwnDeposits
 }

@@ -1,4 +1,4 @@
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useId, useRef, useState } from "react";
 
 import { useSession } from "@/hooks/use-session";
 import { bridgeUnits, coinText, unitsOfHex } from "@/lib/coin-amount";
@@ -14,8 +14,10 @@ import type { BridgeCoin } from "@/components/ui";
  * LISTED, in the plugin's words and in order, with the most its fee can
  * be, and the bridge's own fee. "Move in" then sends exactly that, once
  * (`movein_send`: the vault signs each). Anything typed after a review
- * drops it. What was sent shows among the deposits, to be brought over
- * when Ethereum has made it final.
+ * drops it, and a review still on its way then is dropped too: its answer
+ * is for what was typed before, and is never shown as the review of what
+ * is typed now. What was sent shows among the deposits, to be brought
+ * over when Ethereum has made it final.
  */
 export const MoveInWallet = ({
     account,
@@ -35,31 +37,39 @@ export const MoveInWallet = ({
     const [token, setToken] = useState(coins[0]?.token);
     const [amount, setAmount] = useState("");
     const [reviewed, setReviewed] = useState<{ token: number; units: bigint; review: MoveInReview }>();
-    const [asked, setAsked] = useState<{ busy: boolean; refusal?: string }>({ busy: false });
+    const [asked, setAsked] = useState<{ busy: false | "review" | "send"; refusal?: string }>({ busy: false });
+    // Which review was asked for last: the answer to any other is for nothing on the screen.
+    const asking = useRef(0);
     const coin = coins.find((one) => one.token === token) ?? coins[0];
     if (!coin) return null;
-    // (What was reviewed is for what was typed then.)
+    // (What was reviewed is for what was typed then; so is a review on its way.)
     const typedAgain = () => {
+        asking.current++;
         setReviewed(undefined);
-        setAsked((now) => ({ busy: now.busy }));
+        setAsked((now) => ({ busy: now.busy === "send" ? "send" : false }));
     };
     const review = (event: FormEvent) => {
         event.preventDefault();
         const typed = bridgeUnits(amount, coin.places);
         if (typed.units === undefined) return setAsked({ busy: false, refusal: typed.refusal });
         const units = typed.units;
-        setAsked({ busy: true });
+        const mine = ++asking.current;
+        setAsked({ busy: "review" });
         moveInQuote(plugin, account, from, coin.token, units).then(
             (said) => {
+                if (asking.current !== mine) return;
                 setReviewed({ token: coin.token, units, review: said });
                 setAsked({ busy: false });
             },
-            (error) => setAsked({ busy: false, refusal: refusalOf(error) }),
+            (error) => {
+                if (asking.current !== mine) return;
+                setAsked({ busy: false, refusal: refusalOf(error) });
+            },
         );
     };
     const send = () => {
         if (!reviewed) return;
-        setAsked({ busy: true });
+        setAsked({ busy: "send" });
         // (As a send: nothing is read because it was sent. Its row says when to come back.)
         moveInSend(plugin, account, from, reviewed.token, reviewed.units).then(onClose, (error) => {
             // (What was reviewed was taken by the press: it is reviewed again before another.)
@@ -145,11 +155,11 @@ export const MoveInWallet = ({
             )}
             <div className="bar">
                 {reviewed ? (
-                    <button type="button" className="b" disabled={asked.busy} onClick={send} data-testid="movein-go">
+                    <button type="button" className="b" disabled={!!asked.busy} onClick={send} data-testid="movein-go">
                         Move in
                     </button>
                 ) : (
-                    <button type="submit" className="b" disabled={asked.busy} data-testid="movein-review-press">
+                    <button type="submit" className="b" disabled={!!asked.busy} data-testid="movein-review-press">
                         Review
                     </button>
                 )}
