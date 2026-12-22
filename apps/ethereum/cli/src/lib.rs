@@ -12,6 +12,11 @@
 //! no event, and never asks again. One more query is open only while a
 //! batch is in front: what that batch pays and how it is signed.
 //!
+//! THE ACCOUNT'S OWN ETHEREUM WALLET is in the browser: its keys are in
+//! the user's vault, and a terminal has none. The view asks the plugin
+//! once, as it opens, to ask the vault (`wallet_open`), and shows in one
+//! line what the plugin then says of it (`wallet.vaultSaid`).
+//!
 //! What the user does is an intent of the plugin's. What needs a
 //! transaction on Ethereum is SHOWN (to, value, data, a ready command
 //! line) for the user's own Ethereum wallet: nothing here sends it.
@@ -38,6 +43,7 @@ struct Book {
     public: Option<live::Watch>,
     mine: Option<live::Watch>,
     relay: Option<live::Watch>,
+    wallet: Option<live::Watch>,
     /// The live query of the batch in front, while one is.
     batch: Option<live::Watch>,
 }
@@ -151,10 +157,21 @@ fn watch() {
             redraw();
         },
     );
+    let wallet = live::watch(
+        &host::service(),
+        queries::wallet::Variables {}
+            .request()
+            .expect("a query without parameters"),
+        move |item| {
+            with(|b| b.model.wallet(item.map_err(said)));
+            redraw();
+        },
+    );
     with(|b| {
         b.public = Some(public);
         b.mine = Some(mine);
         b.relay = Some(relay);
+        b.wallet = Some(wallet);
     });
 }
 
@@ -253,6 +270,14 @@ impl ViewHandler for View {
             watch();
         }
         redraw();
+        if first {
+            // ONCE, AS THE VIEW OPENS: the plugin asks the vault, and its
+            // answer (`wallet`) then says what a terminal has of the
+            // account's own Ethereum wallet. Where it cannot be asked
+            // (nobody is signed in), the wallet's answer is null and
+            // there is nothing to say.
+            let _ = plugin().wallet_open(String::new(), 0).await;
+        }
         Ok(())
     }
 

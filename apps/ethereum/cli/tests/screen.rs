@@ -26,6 +26,7 @@ const TO: &str = "ffcf8fdee72ac11b5c542428b35eef5769c409f0";
 const PUBLIC: u64 = 101;
 const MINE: u64 = 102;
 const RELAY_STATE: u64 = 103;
+const WALLET_STATE: u64 = 104;
 
 fn public_says(reserve: u64, locked: u64, batch: &str, batches: &[String]) -> String {
     format!(
@@ -98,6 +99,10 @@ impl Open {
         open(PUBLIC, queries::public::Variables {}.request().unwrap());
         open(MINE, queries::mine::Variables {}.request().unwrap());
         open(RELAY_STATE, queries::relay::Variables {}.request().unwrap());
+        open(
+            WALLET_STATE,
+            queries::wallet::Variables {}.request().unwrap(),
+        );
         let mut model = Model::default();
         (model.cols, model.rows) = (120, 40);
         Open {
@@ -134,6 +139,9 @@ impl Open {
         }
         for item in items(RELAY_STATE) {
             self.model.relay(Ok(item));
+        }
+        for item in items(WALLET_STATE) {
+            self.model.wallet(Ok(item));
         }
         if let Some((request, nonce)) = self.detail {
             for item in items(request) {
@@ -311,6 +319,82 @@ fn the_bridge_screen_says_whether_it_follows_the_chain_and_as_of_which_block() {
     let text = view.text();
     assert!(text.contains("the node is not answering"), "{text}");
     assert!(!text.contains("not set up"), "{text}");
+}
+
+/// A TERMINAL HAS NO VAULT. The view asks the plugin once, as it opens, to
+/// ask the vault (`wallet_open`, as `resize` of the view's wiring does);
+/// the terminal's client has no vault call at all ("no such method"), the
+/// plugin says so in the wallet's answer, and the view shows the plugin's
+/// words in ONE line. The plugin's tables on the device are played empty.
+///
+/// The faults this catches: the wallet's state not shown on a terminal, or
+/// shown as a failure of the bridge; the words made by the view; a key or
+/// an outside host asked for by a view that can have neither.
+#[test]
+fn a_terminal_says_in_one_line_that_the_wallet_is_in_the_browser() {
+    use psibase_client_plugin::envelope::{ERROR, OK};
+    use psibase_client_plugin::host::api::args;
+    use psibase_client_plugin::store::Store;
+    const SAID: &str =
+        "A terminal has no vault: your own Ethereum addresses and coins are in the browser.";
+    let (mut view, _subscription) = Open::shown();
+    // (The plugin reads its tables on the device to answer the wallet:
+    // there is nothing in them.)
+    let device = Store::default();
+    let mut vault_asked = Vec::new();
+    let mut play = |view: &mut Open| {
+        for _ in 0..100 {
+            let mut any = false;
+            for e in take("table_get") {
+                let a: args::table_get = psio::from_pssz(&e.body).unwrap();
+                reply(e.request, OK, psio::to_pssz(&device.get(&a.table, &a.key)));
+                any = true;
+            }
+            for e in take("table_range") {
+                let a: args::table_range = psio::from_pssz(&e.body).unwrap();
+                let rows = device.range(&a.table, &a.page).unwrap();
+                reply(e.request, OK, psio::to_pssz(&rows));
+                any = true;
+            }
+            for method in ["vault_status", "vault_names", "vault_xpub", "vault_sign"] {
+                for e in take(method) {
+                    vault_asked.push(method);
+                    let why = format!("no such method: {method}");
+                    reply(e.request, ERROR, psio::to_pssz(&why));
+                    any = true;
+                }
+            }
+            if !any {
+                break;
+            }
+        }
+        view.pushed();
+    };
+    play(&mut view);
+    assert_eq!(
+        view.model.wallet_said, "",
+        "nothing is said before it is asked"
+    );
+    assert!(!view.text().contains("has no vault"), "{}", view.text());
+
+    // As the view opens: the one call.
+    call(300, "wallet_open", psio::to_pssz(&(String::new(), 0u32)));
+    play(&mut view);
+    assert_eq!(answered(300), Some(Ok(vec![])), "not a failure");
+    assert_eq!(vault_asked, ["vault_status"], "its state, and nothing more");
+    assert!(take("outside").is_empty() && take("table_apply").is_empty());
+    let text = view.text();
+    let said: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("vault:"))
+        .collect();
+    assert_eq!(said, [format!("  {SAID}")], "{text}");
+    assert!(view.model.public_failed.is_empty() && view.model.mine_failed.is_empty());
+    // The line is on the first screen, and on no other.
+    view.key("2");
+    assert!(!view.text().contains(SAID), "{}", view.text());
+    view.key("1");
+    assert!(view.text().contains(SAID));
 }
 
 /// The fault this catches: a refusal that is longer than the terminal is

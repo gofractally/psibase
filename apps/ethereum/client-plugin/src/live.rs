@@ -66,6 +66,14 @@
 //! public). What is one account's (`user`, `mine`) is for this app's own
 //! view: opened by anybody else, those fields fail.
 //!
+//! THE ACCOUNT'S OWN ETHEREUM WALLET (`wallet`, `servers`) is answered
+//! from what `wallet.rs` holds: what is kept on the device (read from the
+//! host's tables once, when a view first selects either) and what the last
+//! read of an Ethereum node said. NOTHING IS ASKED OF A NODE OR OF THE
+//! VAULT TO ANSWER A QUERY: those are asked only inside the wallet's
+//! intents, which a view calls, and each answers again here when it
+//! changed what is held. Both fields are for this app's own view.
+//!
 //! A read that failed FAILS ITS FIELD: it is null and its reason is among
 //! the answer's errors, in the plugin's words. The failure is KEPT, and
 //! the read is made again when the view opens the query anew (its "Try
@@ -129,6 +137,7 @@ pub fn reset() {
     READING.with(|r| r.borrow_mut().clear());
     OPENS.with(|n| n.set(0));
     RELAY_WATCH.with(|r| *r.borrow_mut() = None);
+    crate::wallet::reset();
 }
 
 /// One read of the bridge's query service that a field is answered from.
@@ -289,7 +298,7 @@ impl Kept {
     }
 }
 
-fn tell() {
+pub(crate) fn tell() {
     let _ = CHANGED.try_with(Signal::notify_all);
 }
 
@@ -899,6 +908,9 @@ pub struct Root {
     needs: RefCell<Vec<Need>>,
     /// This run selected the relay's word.
     relay: Cell<bool>,
+    /// This run selected the account's own wallet, and what is kept of it
+    /// on the device is not held yet.
+    wallet: Cell<bool>,
     /// This run's answer shows what the chain has not said yet.
     pending: Cell<bool>,
     /// The query was opened as this one (counted from 1): a batch's
@@ -1220,6 +1232,66 @@ impl Root {
             RelayShown::Said(current, said) => Ok(Some(api::Relay { current, ..said })),
         }
     }
+
+    /// The signed-in account's own Ethereum wallet on this device, on the
+    /// network the bridge is bound to: the vault's state, the wallets in
+    /// it and the one shown, its addresses, the coins on the person's
+    /// list, what each address holds of each as an Ethereum node last
+    /// said, and what the wallet sent. Null for nobody signed in and where
+    /// the bridge is not set up. FOR THIS APP'S OWN VIEW: asked by anybody
+    /// else, this field fails. WHAT AN ADDRESS HOLDS IS AS OF `asOf`: it is
+    /// read only when a view calls `wallet_read`, never because time
+    /// passed, and it is the node's word, which nothing here proves.
+    /// Answered again when an intent of the wallet's changed what is held:
+    /// the vault was asked (`wallet_open`), a read began or ended, a coin
+    /// was added or taken off, something was sent.
+    fn wallet(&self) -> std::result::Result<Option<api::Wallet>, String> {
+        self.own()?;
+        Ok(self.chain()?.and_then(|chain_id| {
+            let shown = crate::wallet::wallet_shown(chain_id);
+            if shown.is_none() {
+                self.wallet.set(true);
+            }
+            shown
+        }))
+    }
+
+    /// The Ethereum nodes the wallet asks on the network the bridge is
+    /// bound to, and the signed-in account's choices about them on this
+    /// device: the nodes the app names (none for a network it names none
+    /// for) and the person's own if they gave one, which of them is asked
+    /// first, whether the next is asked when one does not answer, and
+    /// each node's state when it was last asked (allowed or not by the
+    /// person, answering or not and why, when it last answered). Null for nobody signed in and where
+    /// the bridge is not set up. FOR THIS APP'S OWN VIEW: asked by anybody
+    /// else, this field fails. A node's state is as of when the wallet
+    /// last asked it: nothing asks one to see whether it answers.
+    /// Answered again when a choice is changed and when a read, a quote
+    /// or a send asked a node.
+    fn servers(&self) -> std::result::Result<Option<api::Servers>, String> {
+        self.own()?;
+        Ok(self.chain()?.and_then(|chain_id| {
+            let shown = crate::wallet::servers_shown(chain_id);
+            if shown.is_none() {
+                self.wallet.set(true);
+            }
+            shown
+        }))
+    }
+}
+
+impl Root {
+    /// The Ethereum network the bridge is bound to, for who is signed in.
+    /// None: nobody is, the bridge is not set up, or it is being read.
+    fn chain(&self) -> std::result::Result<Option<u64>, String> {
+        if host::user().is_empty() {
+            return Ok(None);
+        }
+        Ok(match self.get(Need::Public)? {
+            Some(Value::Public(public)) => public.bridge.map(|bridge| bridge.chain_id),
+            _ => None,
+        })
+    }
 }
 
 /// The most rounds of reads one answer takes: the reads, and one more for
@@ -1258,7 +1330,7 @@ pub async fn evaluate(query: &[u8], own: bool, opened: u64) -> Result<Live> {
     for _ in 0..MAX_ROUNDS {
         // (Each round: who is signed in may have changed while a read was on its way.)
         settle_kept();
-        let (answer, needs, relay, pending) = {
+        let (answer, needs, relay, pending, wallet) = {
             let root = Root {
                 own,
                 opened,
@@ -1271,11 +1343,20 @@ pub async fn evaluate(query: &[u8], own: bool, opened: u64) -> Result<Live> {
                 root.needs.take(),
                 root.relay.get(),
                 root.pending.get(),
+                root.wallet.get(),
             )
         };
         watch_wallet();
         if relay {
             watch_relay();
+        }
+        // The account's own Ethereum wallet, where a view selected it and
+        // what is kept of it on the device is not held yet: read from the
+        // host's tables (nobody outside is asked), and the query is run
+        // again over it.
+        if wallet && needs.is_empty() {
+            crate::wallet::load().await?;
+            continue;
         }
         if needs.is_empty() {
             return Ok(Live {

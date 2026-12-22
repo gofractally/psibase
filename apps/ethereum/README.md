@@ -1,7 +1,8 @@
 # Ethereum bridge
 
 `eth`: ETH held in a 2-of-3 vault on Ethereum, a token here, every
-deposit and payment proven through the Ethereum relay.
+deposit and payment proven through the Ethereum relay; and the account's
+own Ethereum wallet, whose keys are in the user's vault on the device.
 
 Owner: btc-eth session. State: needs work (see the end). Not installed by default.
 Brought from `claude/ethbridge-stack-4` (3a94d28640) onto today's ledger.
@@ -24,23 +25,34 @@ apps/ethereum/
     api/                its interface, and the schema a view's queries are prepared against
                         (schema.bin; schema.graphql is the same with every field described)
     src/queries.rs      what it asks the query service, and how it applies the service's events
+    src/wallet.rs       the account's own Ethereum wallet (addresses, what they hold, sending, coins, nodes)
+    src/evm.rs          Ethereum's forms for it: 256-bit numbers, RLP, a type 2 transaction, an address, JSON-RPC
     tests/              the plugin behind a played host (live.rs, prove.rs), and its schema;
+                        wallet.rs: the wallet behind a played vault, a played `outside` call and a played node,
+                        and against the development node; wallet_host/: what plays them;
                         page_queries.rs: what it answers the page's queries, kept as the page's fixtures
   cli/                the terminal view: a second view of the plugin  -> cli/cli.wasm.br
     tests/screen.rs     the view's queries opened on the plugin itself, its screen read as text
-  site/               the page: a third view of the plugin (React), three screens  -> site/
-    src/queries/        its four queries, prepared when it is built (tools/page-queries.mjs -> src/generated/)
+  site/               the page: a third view of the plugin (React), five screens  -> site/
+    src/queries/        its six queries, prepared when it is built (tools/page-queries.mjs -> src/generated/)
     src/fixtures/       the plugin's own bytes for each state the page draws: what its tests read
-    src/lib/            the plugin's calls, an amount, an address, the state words: one place each
-    src/screens/        Bridge, Relay, About
+    src/lib/            the plugin's calls, an amount of the bridge's token, an amount of a coin,
+                        an address, the state words, Home's question about a host, the vault's
+                        own pages: one place each
+    src/screens/        Wallet, Bridge, Relay, Settings, About
   offchain/contracts/ EthVault.sol, its build record and runtime hash; NOT deployed here
+                      TestCoin.sol, TetherLike.sol: two TEST coins for the development node, and their build records
   offchain/fixtures/  makes the test evidence: the vault run in an EVM (its own workspace; native, NOT deployed)
+  offchain/devnode/   a TEST TOOL: a development Ethereum node in memory, for the wallet's tests and walk
+                      (a member of that workspace; native, NOT deployed, built only by ./build.sh devnode)
   tools/              page-queries.mjs (prepares the page's queries), app-folder.mjs (lays out ethereum.app/)
   tests/              the first-time walk on a real chain (the fourth of tools/check-app's checks)
     walk.sh             the set-up, from the command line; then the two below
-    browser.mjs         a person in a browser: the page in Home's frame, the money flow watched on it
+    browser.mjs         a person in a browser: the page in Home's frame, the money flow watched on it;
+                        then her own Ethereum wallet, against the development node behind an https front
     terminal.mjs        `clpsi open eth` beside the open page, as the same account
-    side.sh, lib.sh     everybody else, one step at a time, and the command line's own checks
+    side.sh, lib.sh     everybody else, one step at a time, and the command line's own checks;
+                        the development node's faucet
   build.sh            ./build.sh makes ethereum.app/; ./build.sh test
 ```
 
@@ -54,8 +66,9 @@ the tool that prepares its queries).
 
 ```sh
 ./build.sh                        # everything, then ethereum.app/
-./build.sh test                   # the rules (2), the test evidence (16), the plugin (24), the page (56), the terminal view (7), 5 tests on a simulated chain
+./build.sh test                   # the rules (2), the test evidence (19), the development node (14), the plugin (55), the page (92), the terminal view (8), 5 tests on a simulated chain
 ./build.sh fixtures               # writes the Ethereum test evidence again (see below)
+./build.sh devnode                # builds the development Ethereum node, a TEST TOOL (see below)
 ../../tools/check-app ethereum    # the four checks; deploys signing and eth-relay first
 VIEW=390x844 ../../tools/check-app ethereum   # the same, its walk in a window of that size
 ```
@@ -143,7 +156,9 @@ never sent from here: `deposit_call(amount)`, `batch_call(nonce)`,
 `claim_call(recipient)` answer an `EthCall` (chain id, the vault, the
 value in wei, the data as bytes, and what it does in words), from what
 the plugin holds; with nothing held they are refused. The plugin holds
-no Ethereum key and reaches nothing outside its host.
+no Ethereum key. The bridge's part of it reaches nothing outside its
+host; the wallet's part (below) asks an Ethereum node, through the
+client's `outside` call and only inside a call a page made.
 
 `prove(steps)` takes what a proof source answers (one step, a list, or
 `{"steps": [...]}`; a step is `{"fact", "witness", "block"?, "batch"?,
@@ -155,15 +170,22 @@ terminal view reads the steps from a file the user names.
 ### The views
 
 - **The terminal view** (`cli/`, `clpsi open eth`): six screens (Bridge,
-  Deposit, Withdraw, Activity, Explorer, Relay), all drawn from four live
+  Deposit, Withdraw, Activity, Explorer, Relay), all drawn from five live
   queries of the plugin (`cli/src/queries.rs`). It has no fetch, cache or
-  event handler, and no key that reads again.
+  event handler, and no key that reads again. Of the account's own
+  Ethereum wallet it shows ONE LINE, on its first screen, in the plugin's
+  words: a terminal has no vault, so the addresses and coins are in the
+  browser. (It calls `wallet_open` once as it opens, which is how the
+  plugin learns that this client has no vault.)
 - **The page** (`site/`, at `eth.<network>`, drawn in Home's frame; opened
-  as a tab of its own it hands the tab to Home at the same place): three
-  screens, all drawn from four live queries of the plugin
+  as a tab of its own it hands the tab to Home at the same place): five
+  screens, all drawn from six live queries of the plugin
   (`site/src/queries/`, prepared when the page is built against
   `client-plugin/api/schema.bin`) and read through the generated types.
-  - **Bridge** (`/`): what the bridge holds for the account, as an amount
+  Its places are Wallet, Bridge, Relay and a gear, Settings; About is
+  where every "i" leads, and a link in Settings.
+  - **Wallet** (`/`): the account's own Ethereum wallet, below.
+  - **Bridge** (`/bridge`): what the bridge holds for the account, as an amount
     of the token `eth`; Move in (an amount, then the call to the vault for
     the person's own Ethereum wallet: network, address, ETH, data) and
     Move out (an address and an amount; the fee and what will be taken
@@ -179,20 +201,25 @@ terminal view reads the steps from a file the user names.
     it holds of how many, when it goes stale, whether it is stopped and
     why, and the blocks as they become final. The mark is "live" only
     when the answer is followed and the relay is current.
-  - **About** (`/about`): the bridge's terms as it says them, and how a
-    move in and a move out go. Every "i" on the other two leads here.
+  - **Settings** (`/settings`, the gear): the Ethereum nodes and the
+    keys, below.
+  - **About** (`/about`): the bridge's terms as it says them, how a
+    move in and a move out go, and what the wallet is, whom it asks, where
+    its keys are and what it does not do. Every "i" on the others leads
+    here, at the part that says it.
 
-  It has no fetch, timer, cache or event handler. It calls four of the
-  plugin's functions (`withdraw`, `cancel`, `deposit_call`, `batch_call`)
-  and no other plugin. Nothing in it reads again by itself: where a query
-  ended or is not followed there is "Read again", which opens it again.
-  What it works out for itself is one sum (the amount and the fee), the
-  units of an amount typed (the plugin's rule and words,
-  `site/src/lib/amount.ts`, tested on the plugin's own cases), and an
-  address's checksum form. Its tests (`./build.sh test`) draw every state
-  from the plugin's own bytes (`site/src/fixtures/`, which
-  `client-plugin/tests/page_queries.rs` writes and holds to what the
-  plugin answers) behind a played plugin.
+  It has no fetch, timer, cache or event handler. Of the bridge it calls
+  four of the plugin's functions (`withdraw`, `cancel`, `deposit_call`,
+  `batch_call`), of the wallet the eleven below, and no other plugin.
+  Nothing in it reads again by itself: where a query ended or is not
+  followed there is "Read again", which opens it again. What it works out
+  for itself is one sum (the amount and the fee), the units of an amount
+  typed (the plugin's rule and words, `site/src/lib/amount.ts`, tested on
+  the plugin's own cases), an amount of a coin written and read
+  (`site/src/lib/coin-amount.ts`), and an address's checksum form. Its
+  tests (`./build.sh test`) draw every state from the plugin's own bytes
+  (`site/src/fixtures/`, which `client-plugin/tests/page_queries.rs`
+  writes and holds to what the plugin answers) behind a played plugin.
 
 | Service action | Plugin intent | Terminal screen, key | Page |
 |---|---|---|---|
@@ -206,6 +233,183 @@ terminal view reads the steps from a file the user names.
 | (Ethereum) `vault.claimFor(recipient)` | `claim_call(recipient)`: shown, not sent | Relay (6) `c` | |
 | `complete(batch, block, fact)`, `relay(fact, child)` with their evidence | `prove(steps)` | Relay (6) `p` | |
 | `requestKeys`, `init` | the service account's own, once: not a user's | | |
+
+## The account's own Ethereum wallet
+
+The plugin also holds a wallet on Ethereum itself (`client-plugin/src/wallet.rs`,
+`src/evm.rs`): addresses whose keys are in the user's vault on the device,
+what they hold as an Ethereum node says it, sending, the coins a person
+added, and the nodes that are asked. It is on the Ethereum network the
+bridge is bound to (`bridge.chainId`) and no other. **What an address
+holds is the node's word: this part of the wallet proves none of it.**
+
+**No key is here.** A public key comes from the vault (`vault_xpub`, seed
+`ethereum`, path m/44'/60'/0'/0/n) and an address is made of it at once
+(the last 20 bytes of Keccak-256 of the uncompressed key); a digest goes
+to the vault (`vault_sign`, ECDSA) and 64 bytes come back, to which the
+plugin finds `v` by recovering the signer both ways and taking the one
+that is the address. Neither a private key nor a phrase is ever in the
+plugin, and the 78 bytes the vault answers are not kept.
+
+**Who is asked, and when.** The vault and an Ethereum node are asked ONLY
+inside six intents, each while the call a page made is open. Nothing
+else reaches either: no timer, no event, no live query's own answer. A
+test opens the queries, delivers events and hours of time, starts the
+plugin again, makes every other call, and holds every request the played
+client saw to this table (`tests/wallet.rs`, `REACH`).
+
+| Intent | Asks | Does |
+|---|---|---|
+| `wallet_open(seed, more)` | the vault: `vault_status`, `vault_names`, `vault_xpub` | says the vault's state; with it ready, lists its wallets, shows the one named (empty: the one shown before) and takes its first address, or `more` more (20 at most), which are KEPT on the device |
+| `wallet_read()` | a node | one read: the chain id, each address's ETH and count, `balanceOf` for each coin on the list, the receipt of each send not yet in a block; JSON-RPC batches of at most 100 calls, each under the client's 1 MiB bound |
+| `wallet_token(contract)` | a node | what a contract says of itself: `symbol()`, `name()`, `decimals()`, once |
+| `wallet_quote(from, coin, to, amount)` | a node | what a send would cost now: the count, the gas (`eth_estimateGas` and a fifth more), the base fee and the tip; the most a gas pays is twice the base fee and the tip. Nothing is signed |
+| `wallet_send(from, coin, to, amount)` | the vault (`vault_sign`), then a node | signs exactly the transaction last quoted (a type 2 transaction; a coin is `transfer(to, amount)` on its contract) and sends it to the node that quoted (`eth_sendRawTransaction`); answers its hash |
+| `wallet_ticket(kind)` | the vault: `vault_names`, `vault_ticket` | a ticket for the vault's own page: 1 to show the phrase of the wallet shown, 2 to bring a phrase in under the next free `imported/<n>` |
+
+Five more touch only what is kept on the device: `wallet_add_token(contract)`
+(adds the contract `wallet_token` last answered about, with what it said;
+it reads nothing), `wallet_remove_token(contract)`, `servers_pick(address)`,
+`servers_own(address)`, `servers_next(on)`. Every one of the eleven is for
+this app's own view: called by another app's page it is refused, as
+`mine` is.
+
+**What is kept, and where.** On the device, for the account, in five
+persistent tables of the plugin: the addresses (public; an address and
+its place, never a key), which wallet is shown, the choices about the
+nodes of each network, the coins added on each network with what each
+contract said of itself, and the newest 50 sends of each network (one
+that is in no block yet never makes way for a newer one). In memory
+only, gone when the plugin starts again: what the addresses hold and
+when that was read, the vault's state as it last said it, each node's
+state, the last quote.
+
+**The schema** adds two fields, for this app's own view only (asked by
+anybody else they fail; null for nobody signed in and where the bridge
+is not set up):
+
+- `wallet`: the network; the vault's state (0 none on this device, 1
+  locked, 2 ready, 3 it could not be asked, 4 no view has asked yet, 5
+  this client has no vault at all, as a terminal) and that state in the
+  plugin's words; the wallets (`ethereum`, and each `imported/...`) and
+  the one shown; its addresses, each with its count and what it holds of
+  each coin; the coins (ETH, then each added); the sends, each `sent`,
+  `in a block` (which) or `failed`; whether a node is being asked now;
+  when it was last read (`asOf`), which node answered, and what the last
+  read has to say in words.
+- `servers`: the nodes for the network (the ones the app names, then the
+  person's own), which is asked first, whether the next is asked when
+  one does not answer, and for each: whether the person allowed this app
+  to reach it as the client last said (`not-allowed` is its own state,
+  never "not answering"), whether it answered and why not in words, and
+  when it last answered.
+
+**Amounts are 256 bits, exact**: 32 bytes with the big end first, in the
+schema and in the intents (the pql tools carry bytes: the page's
+generated reader gives a `Uint8Array`). A page formats them; the plugin
+never writes a decimal.
+
+**The nodes.** For Ethereum itself (chain 1) the app names
+`ethereum-rpc.publicnode.com`, `ethereum.rpc.thirdweb.com` and
+`public-eth.nownodes.io`; for Sepolia (11155111)
+`ethereum-sepolia-rpc.publicnode.com` and `sepolia.rpc.thirdweb.com`; for
+any other network none. Each was asked on 21 December 2026, as a browser
+asks from another site, all nine methods the wallet uses in one request,
+and answered them all. Many public nodes do not: some take at most three
+or five questions in one request, some want a key, one lacks
+`eth_maxPriorityFeePerGas`, one does not answer another site's page, and
+two that were on this list before were found closed or limited that day.
+The list will go out of date again: "Your own" is the way round it. "Your own" is one `https` address for a network: a name of
+at least two labels, a port if any, a path. Every one of them, the app's
+own too, is reached only if the person has allowed this app to reach
+that host: the app's content policy names no outside host, and the page
+makes no request at all. A node that answers for another network is
+refused in words and counts as not answering; with "use the next one"
+on (the default), the next node allowed is asked in the same read.
+
+**A node is a stranger.** What it answers is checked for its form, its
+words are cut before they are shown, and what a contract says of itself
+(its symbol, its name) is DATA, to be shown in quotes beside the
+contract's address: any contract may say "USDT". A contract that answers
+no decimals has none, and an amount of it is the whole number it is.
+
+**What is NOT in this part.** Coins that came in are seen only as what
+an address holds: there is no list of them. Moving in to the bridge from
+this wallet (the bridge's Move in still shows a call for a wallet of the
+person's own). Any proof of what a node says, and the beacon servers. A
+single raw private key; a Ledger's other path; a BIP39 passphrase.
+Speeding up or cancelling a send, and any contract call but an ERC20
+`transfer`. A send whose outcome the node did not say (it stopped
+answering after it was sent to) is kept as sent, and the intent says so.
+
+### The wallet on the page
+
+The page draws the two fields and calls the eleven intents; it adds no
+rule of its own. `site/src/screens/wallet.tsx`, `settings.tsx`, and
+`site/src/components/{send,add-token,vault-note,not-allowed}.tsx`.
+
+- **Wallet** (`/`): the network; the vault's state in the plugin's words,
+  and where the vault is locked or not on this device, the client's own
+  screen for it as a link; the address shown, whole and in the checksum
+  form, with Copy (and a choice where the wallet has more than one);
+  Receive, which says the address again; "Coins" with when it was read
+  and "Read again"; each coin's amount; Send; "Add a token"; and what
+  the wallet sent, each `sent`, `in block N` or `failed in block N`.
+- **Send** is two presses. Review asks the plugin what it would cost now
+  (`wallet_quote`) and shows the fee, the most it can cost and which node
+  said so; Send (`wallet_send`) is there only for what was reviewed, and
+  anything typed after a review drops it. A refusal is the plugin's
+  words, and what was typed stays.
+- **Add a token** is two presses too: the contract's address, then what
+  the contract says of itself (`wallet_token`), each word in quotes
+  beside the address, and only then Add (`wallet_add_token`).
+- **Settings**: the nodes of the network (the ones the app names, then
+  "Your own"), which is asked first, "use the next one", and each one's
+  state as it was when it was last asked (not allowed; not answering and
+  why; answering and when; not asked yet). Keys: which of the vault's
+  wallets is shown, "Another address", "Show the recovery phrase" and
+  "Bring in a phrase".
+
+**When the page asks.** `wallet_open` then `wallet_read` when the Wallet
+is opened and when the person comes back to it (the page library's
+`dock.onVisibility`); `wallet_read` alone on "Read again", after a token
+is added and after Home allowed a host; Settings asks `wallet_open` only,
+never a node. Each is an event of the person's. Nothing else on the page
+calls either, and a test holds every call the played plugin saw to that.
+
+**An amount of a coin** is written by one function, `coinText(units,
+places)` in `site/src/lib/coin-amount.ts`: exact, for 0 to 77 places,
+with the trailing zeros and a bare point left off, and no grouping of
+digits. What is typed is read by its inverse there (`coinUnits`), which
+refuses in words what is not a number of that coin.
+
+**A host that is not allowed.** The plugin says it, for that host, and
+the screen adds that allowing it is Home's to ask. The asking is ONE
+file, `site/src/lib/ask-home.ts`: where the page library has
+`dock.hosts.allowList(domains, { ask: true })` the screen has "Ask
+Home", which asks once on a press about the hosts that are not allowed
+(at most 8) and reads again on a yes; where it has not, the screen says
+"This network cannot ask yet." **The page library in this tree has no
+`allowList`**, so that sentence is what a person sees today, and a host
+is allowed only from outside the page (the walk allows its own in the
+client's frame, as the client's own walk does).
+
+**The vault's own pages.** Opening the vault, showing the recovery phrase
+and bringing a phrase in are not this page's: they are the client's
+sign-in page (`supervisor.<network>/sign-in.html?step=vault`) and the
+vault's own page (`vault.<network>/?account=..&export=<ticket>` or
+`&import=`), each with the way back to this app in Home. The page draws
+each as a link that opens a tab of its own (`site/src/lib/vault-pages.ts`):
+a framed app cannot take the tab it is drawn in to another app's page,
+and Home opens such a link for a host that keeps its own address. A
+ticket is asked for on one press (`wallet_ticket`) and the link is the
+second; the ticket is dropped when the person comes back.
+
+**No QR code.** The Bitcoin page draws one with a component inside its
+own source (`apps/bitcoin/site/src/components/qr.tsx`) and a package only
+that page depends on. Using it here would mean building this page from
+another app's source, or copying the file: so Receive shows the address
+in text, with Copy, and no picture.
 
 ## What it depends on
 
@@ -227,6 +431,10 @@ terminal view reads the steps from a file the user names.
 - **An Ethereum node** and the vault contract deployed there
   (`offchain/contracts/EthVault.sol`). **Who deploys it: whoever sets the
   bridge up, once**, with the three providers' derived keys.
+- **The user's vault** (the client's `vault_*` calls), for the wallet's
+  keys, and **the client's `outside` call** with the person's list of
+  hosts this app may reach, for the wallet's Ethereum node. A terminal
+  has no vault: there the wallet says so.
 
 ## ETH custody and accounting
 
@@ -360,6 +568,81 @@ prints the keccak-256 of that `runtime`. Write it into
 A change of the vault's code changes its code hash, which the service
 accepts by `runtime.keccak`: it is a change of the bridge, not of a test.
 
+### The two test coins
+
+`offchain/contracts/TestCoin.sol` and `TetherLike.sol` are TEST coins for
+the development node below, and nothing of the bridge depends on them.
+The first is an ERC20 as the standard says it, with 18 decimals. The
+second behaves as Tether does where Tether departs from the standard: 6
+decimals, and `transfer`, `transferFrom` and `approve` answer nothing. It
+also says of itself what Tether says ("Tether USD", "USDT"); it is not
+Tether, and that it can say so is why a wallet shows what a contract says
+in quotes beside its address.
+
+Their build records (`TestCoin.json`, `TetherLike.json`) are made and
+checked as the vault's is, by the same compiler with the same settings:
+
+```sh
+node offchain/contracts/compile.mjs <soljson.js> --check            # every contract of the folder against its record
+node offchain/contracts/compile.mjs <soljson.js> TestCoin           # prints one record anew
+```
+
+The check was run on 20 December 2026 for all three: the compiler makes
+each checked-in `bytecode` and `runtime` byte for byte. The development
+node's tests hold what is at each coin's address to its record's
+`runtime`.
+
+## The development Ethereum node: a test tool
+
+**`offchain/devnode` is a TEST TOOL. Never use it with anything of
+value.** It is not a node of any network. It keeps nothing when it stops.
+Anybody who can reach its port can do anything on it. The one funded key
+is a test key its caller made.
+
+It is the test chain of `offchain/fixtures`, used as a library (the EVM is
+`revm`; a block has true roots; a transaction is the signed EIP-1559 bytes
+a real node is sent, and its signer is recovered from them), with the two
+test coins created on it, behind Ethereum's JSON-RPC over plain HTTP on
+`127.0.0.1`. One request or a batch; any origin may ask. The methods:
+`eth_chainId`, `eth_blockNumber`, `eth_getBalance`,
+`eth_getTransactionCount`, `eth_call`, `eth_estimateGas`, `eth_gasPrice`,
+`eth_maxPriorityFeePerGas`, `eth_feeHistory`, `eth_sendRawTransaction`,
+`eth_getTransactionReceipt`, `eth_getTransactionByHash`,
+`eth_getBlockByNumber`, `eth_getLogs`.
+
+```sh
+./build.sh devnode      # builds it, and says where it is
+eth-devnode serve --key-file <file> [--port <port>] [--chain-id <id>]
+eth-devnode give-eth --port <port> --key-file <file> <address> <wei>
+eth-devnode give-coins --port <port> --key-file <file> <coin> <address> <units>
+```
+
+`serve` listens on the port given, or on a free one, and says one line of
+JSON: the port, the chain id (1337 unless another is given), the funded
+address and each coin's address. The account of the key in `<file>` (32
+bytes in hex, which the caller wrote; the program never says it) holds
+1,000,000 ETH and the whole supply of both coins, 1,000,000,000 of each.
+The two `give` commands are ordinary transactions of that account, signed
+where they run and sent with `eth_sendRawTransaction`: the node has no
+door that makes money from nothing.
+
+What it does not do. A transaction is in a block of its own at once, or
+refused: there is no pool, and nothing is ever pending. Only the latest
+state is kept: a balance, a nonce, a call or an estimate asked of an older
+block is refused in words. An estimate is what the call spends before any
+refund when run with a whole block's gas; a real node searches for the
+least limit that succeeds, and for a transfer of ETH or of a coin the two
+agree (a test sends with exactly the estimate, and with one gas less).
+Only type 2 transactions with an empty access list are taken. There are
+no filters but `eth_getLogs`, no accounts of its own, no consensus:
+nothing here is final in any sense.
+
+Nothing but `./build.sh devnode` builds the program, and it is no part of
+`ethereum.app/`. `./build.sh test` runs its tests (the chain's additions
+in `offchain/fixtures/tests/chain.rs`, one of them against a transaction
+of Ethereum's own transaction tests; `offchain/devnode/tests`), each of
+which starts and stops its own node on a free port.
+
 ## What changed in bringing it over
 
 - `tokens2` is `tokens`: a transfer has `flags` and `terms`; the held
@@ -388,9 +671,9 @@ accepts by `runtime.keccak`: it is a change of the bridge, not of a test.
   batch's `published` is as of when its detail was read (when a view
   opened it, or the bridge last said the batch). In the terminal view,
   leaving a batch and opening it again reads it again.
-- **The page does less than the terminal view.** It has no Ethereum
-  wallet: it sends nothing to Ethereum, and shows the call (to move in,
-  to execute a batch) for a wallet of the person's own. It has no
+- **The page does less than the terminal view, of the bridge.** Its
+  wallet does not move in to the bridge: the page still shows the call
+  (to move in, to execute a batch) for a wallet of the person's own. It has no
   `prove`, `make_batch`, `gather` or `claim_call`: publishing a proof,
   making a batch, gathering a signature and claiming a failed payment are
   the terminal view's. It lists what the plugin holds (an account's
@@ -409,7 +692,47 @@ accepts by `runtime.keccak`: it is a change of the bridge, not of a test.
   move out asked in the terminal shows on the page, its Cancel pressed
   on the page shows in the terminal); and the app's own address typed
   as a tab, which ends in Home. The walk's headers say what is held at
-  each step. NOT RUN: Safari, or any WebKit (in Playwright's WebKit the
+  each step.
+  **Her own Ethereum wallet is walked in the same page**, after the
+  bridge's flow: the app opens on the Wallet with her address from her
+  vault and no passkey prompt; Settings names no built-in node for chain
+  1337, refuses plain http in the plugin's words, and takes her own; the
+  Wallet reads it when she opens the screen; the faucet gives her 2 ETH
+  and both test coins, and for 72 seconds with the page open and nothing
+  pressed the node's front sees no request and the page does not change;
+  Read again shows the ETH; each coin is added by its contract, with what
+  the contract says of itself in quotes before it is added; ETH and each
+  coin are sent with the quote first, each row "sent" at once and "in
+  block N" after a read; the node itself, asked directly, holds what the
+  page says to the last wei; the Wallet, Receive, Send, Add a token and
+  Settings at 390 wide and dark; a host she never allowed is said to be
+  not allowed (and the front sees no request for it), a node that
+  stopped is said to be not answering, and neither loses what was read;
+  "Show the recovery phrase" opens a tab of its own at the vault's page
+  (the walk stops that tab's request: no phrase is shown or read); the
+  terminal view says its one line of the wallet; and at the end her
+  address is the one the walk makes, by its own Keccak-256, of her
+  vault's public key at m/44'/60'/0'/0/0.
+  WHAT PLAYS ETHEREUM THERE: the development node (below), behind an
+  https front the walk starts, with the network's own certificate,
+  at `outside.<the network's name>:<a free port>`. NOT
+  `outside.localhost`: the walk's browser (Home's e2e `lib.mjs`) looks up
+  no name outside the network's. The host is put on her list of outside
+  hosts from the client's own frame, since this tree's page library has
+  no question for Home to ask (the page says "This network cannot ask
+  yet." and the walk holds that). The front serves the certificate and
+  key the network's node has (it is for every name under the network's):
+  that key is the one the walk's browser is told to take, so the walk
+  does not depend on what the machine's keychain trusts, and no
+  certificate is signed for it.
+  NOT RUN of the wallet: Home's question about a host; a locked vault,
+  or none on the device (the link to the client's sign-in page); the
+  vault's own page past the tab opened for it, and bringing a phrase in;
+  a second address; a node built in for a network, asked by the app
+  (each was asked the wallet's nine methods by hand on 21 December 2026,
+  as a browser asks from another site: never through the client, by a
+  test or by the walk); a send that fails in its block.
+  NOT RUN: Safari, or any WebKit (in Playwright's WebKit the
   network's own sign-up with a secret key did not end in Home on the
   walk's chain, so the walk stops at its first step there); the wallet's
   question when a withdrawal asks for more than the bridge holds for the
@@ -420,8 +743,10 @@ accepts by `runtime.keccak`: it is a change of the bridge, not of a test.
   the page's and the terminal view's own tests stay behind a played host
   (the node, the wallet's and the relay's plugins are the tests'; for
   the page, the plugin's answers are its own bytes, played).
-- **The vault and an Ethereum node are outside programs.** The walk has no
-  Ethereum node: it uses the test chain's blocks and proofs (above) and a
-  TEST beacon chain.
+- **The vault and an Ethereum node are outside programs.** For the bridge
+  the walk has no Ethereum node: it uses the test chain's blocks and
+  proofs (above) and a TEST beacon chain. For the wallet its Ethereum is
+  the development node, which knows nothing of the bridge's vault: the
+  two share the chain id (1337) and nothing else.
 - **Not launch-ready**: no live vault, no independent providers, no keeper;
   a mainnet launch needs an audit of the vault and of the proof binding.

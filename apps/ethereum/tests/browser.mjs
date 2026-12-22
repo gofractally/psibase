@@ -1,8 +1,9 @@
 // The Ethereum bridge's page IN HOME'S FRAME, end to end, and the money flow
-// with it; then the app's terminal view beside the page. Against a running
-// chain that has the app, the Ethereum relay and the signing app deployed
-// and the bridge bound to its vault (tests/walk.sh does that and then runs
-// this; `tools/check-app ethereum` is the short way).
+// with it; then the account's own Ethereum wallet on the same page; then the
+// app's terminal view beside the page. Against a running chain that has the
+// app, the Ethereum relay and the signing app deployed and the bridge bound
+// to its vault (tests/walk.sh does that and then runs this; `tools/check-app
+// ethereum` is the short way).
 //
 // It does what a new person does: makes the account `alicesmith` at the
 // network's landing page, adds the app from the store, and uses it inside
@@ -50,6 +51,20 @@
 //     number, bounty, publisher and block, every withdrawal the walk made,
 //     and what is held.
 //
+// HER OWN ETHEREUM, after the bridge's flow, as the same person in the same
+// page: the wallet's part (its own heading below says what plays Ethereum
+// there: a development node, a TEST TOOL, behind an https front that counts
+// what the app asks). Settings names no built-in node for this network; she
+// types her own; the Wallet shows her address from her vault; the faucet
+// gives her ETH and two test coins, and NOTHING IS READ UNTIL SHE PRESSES
+// (the front sees no request for 72 seconds with the page open); she adds
+// the two coins by their contracts, sends ETH and each coin with the quote
+// first, and the node's own word of every balance is held to the page's;
+// a host she never allowed is said to be not allowed, a node that stopped
+// is said to be not answering, and nothing is lost either way. At the end,
+// her address is held to the one this script makes of her vault's public
+// key alone.
+//
 // THE BROWSER AND THE WINDOW. Chromium with a virtual passkey device, at
 // 1280x800. `VIEW=390x844` is another window's size. Where the browser
 // has no passkey device a walk can give it (`WALK_BROWSER=webkit`,
@@ -59,19 +74,25 @@
 // window is then a touch device's, pressed by taps; and the terminal's
 // part is not run (tests/terminal.mjs says why).
 //
-// WHAT IS PLAYED: lib.sh says it. There is no Ethereum node; the chain, the
-// relay's check of every finality proof, the bridge's check of every
-// receipt, the three providers' daemons, Home, the store, the wallet, the
-// app's client plugin and (in Chromium) clpsi and its vault are the real
-// ones.
+// WHAT IS PLAYED: lib.sh says it. For the bridge there is no Ethereum node;
+// for the wallet, Ethereum is the development node (in memory, chain 1337).
+// The chain, the relay's check of every finality proof, the bridge's check
+// of every receipt, the three providers' daemons, Home, the store, the
+// wallet, the app's client plugin, the client's host with its `outside`
+// call and the person's list of hosts, her vault and (in Chromium) clpsi
+// and its vault are the real ones.
 //
 //   PSIBASE_HOST=<the network's name> PSIBASE_CA=<the CA's directory> NODE_EXTRA_CA_CERTS=<ca.pem> SHOTS=<dir> \
 //   SIDE=<tests/side.sh> WALK_DIR=<where side.sh keeps its files> FIXTURE=<relay-fixture.json> CLPSI=<clpsi> \
+//   ETH_DEVNODE=<the development node's program> FAUCET_KEY=<the file of its faucet's key> \
 //   [WALK_BROWSER=webkit] [SIGN_UP=key] [VIEW=390x844] node ethereum-browser.mjs <port>
 //   (beside copies of Home's e2e lib.mjs, in-home.mjs and secret-key-steps.mjs, the Supervisor's e2e
 //   first-contact.mjs, tests/terminal.mjs as ethereum-terminal.mjs, and playwright-core)
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
+import https from "node:https";
 import path from "node:path";
 
 import { besideThePage, signedIn } from "./ethereum-terminal.mjs";
@@ -291,6 +312,198 @@ const held = async (name) => {
     side("held", name);
 };
 const answerOf = (name, part) => JSON.parse(fs.readFileSync(path.join(DIR, `read-${name}-${part}.json`), "utf8")).data;
+/** How many passkey prompts there had been when the app was added. */
+let promptsBeforeApp = 0;
+
+// ------------------------------- the wallet's Ethereum: a development node, and its https front
+//
+// THE WALLET'S PART has an Ethereum of its own to read and send to: offchain/devnode, A TEST TOOL, started here
+// on a free port as chain 1337 (the network the walk's bridge is bound to), with the faucet's key that walk.sh
+// made (a file in the walk's own directory; this script never reads it). The app's plugin reaches a node only
+// through the client's `outside` call, which is https to a host BY NAME that the person has allowed: so the node
+// gets an https front here. The front hands each request on to the node and COUNTS what it saw, with the JSON-RPC
+// methods asked: that count is how the walk holds that nothing is read because time passed.
+//
+// THE FRONT'S NAME IS outside.<the network's name>:<a free port>, NOT outside.localhost. The walk's browser is
+// Home's e2e lib.mjs's (`pinned`), which is launched with resolver rules under which every name under the
+// network's is this machine AND NO OTHER NAME IS ANYWHERE: there, outside.localhost is net::ERR_NAME_NOT_RESOLVED
+// (seen, in this walk's first run). A name under the network's is the one kind a server of the walk's own can
+// have in that browser. Nothing of the network serves it: it is another origin (another port), reached only by
+// the client's `outside` call, for the host she allowed.
+//
+// THE FRONT'S CERTIFICATE IS THE NETWORK'S OWN, with its key: the pair tools/page-load/boot-chain.sh gave the
+// node (PSIBASE_TLS_CERT and PSIBASE_TLS_KEY, or <PSIBASE_CA>/<the network's name>.pem and .key). That
+// certificate is for every name under the network's, so it is the front's too; and its public key is the one
+// thing lib.mjs's browser is told to take (`pinned`), so the front is taken on ANY machine, whether or not its
+// keychain holds the developer CA. Nothing is signed here and the CA's key is not touched. (An earlier form made
+// a key and had the CA sign a certificate for it: that browser took it only where the machine trusted the CA.)
+
+/** What the development node said when it listened: its port, the funded address, the two test coins. */
+let devnode;
+const startDevnode = () =>
+    new Promise((resolve, reject) => {
+        const child = spawn(process.env.ETH_DEVNODE, ["serve", "--key-file", process.env.FAUCET_KEY, "--chain-id", "1337"], { stdio: ["ignore", "pipe", "inherit"] });
+        // (However this script ends, the node is stopped; walk.sh stops it too, by this number.)
+        process.on("exit", () => child.kill());
+        fs.writeFileSync(path.join(DIR, "devnode.pid"), `${child.pid}\n`);
+        let out = "";
+        child.stdout.on("data", (d) => {
+            out += d;
+            if (!out.includes("\n")) return;
+            const line = out.split("\n")[0];
+            // (side.sh's faucet steps read the port from this file.)
+            fs.writeFileSync(path.join(DIR, "devnode.json"), `${line}\n`);
+            resolve(JSON.parse(line));
+        });
+        child.on("error", reject);
+        child.on("exit", (code) => reject(new Error(`the development node ended (${code}) before it listened`)));
+    });
+/** The node itself, asked by this script (not through the front: the front counts only what the app asked). */
+const rpc = async (method, ...params) => {
+    const reply = await fetch(`http://127.0.0.1:${devnode.port}/`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+    const answer = await reply.json();
+    check(answer.result !== undefined, `the development node answered ${method} with ${JSON.stringify(answer).slice(0, 300)}`);
+    return answer.result;
+};
+const bare = (address) => address.replace(/^0x/i, "").toLowerCase();
+/** What the node says an address holds: wei, and the smallest units of a coin (`balanceOf`). */
+const ethAt = async (address) => BigInt(await rpc("eth_getBalance", `0x${bare(address)}`, "latest"));
+const coinAt = async (coin, address) => BigInt(await rpc("eth_call", { to: coin, data: `0x70a08231${bare(address).padStart(64, "0")}` }, "latest"));
+/** A whole number of a coin's smallest part as a decimal with `places` places, by this script's own rule (not the page's function). */
+const decimal = (units, places) => {
+    const digits = units.toString().padStart(places + 1, "0");
+    const whole = digits.slice(0, digits.length - places);
+    const fraction = places ? digits.slice(-places).replace(/0+$/, "") : "";
+    return fraction ? `${whole}.${fraction}` : whole;
+};
+
+/** The network's name, without its port; and the front's: a name under it (above). */
+const NETWORK = root.split(":")[0];
+const FRONT = `outside.${NETWORK}`;
+/** The node's https front: `host`, every request it `saw` ({ method, asked: the JSON-RPC methods }), `stop()`. */
+let front;
+const startFront = async () => {
+    const ca = process.env.PSIBASE_CA ?? "";
+    const certFile = process.env.PSIBASE_TLS_CERT ?? path.join(ca, `${NETWORK}.pem`);
+    const keyFile = process.env.PSIBASE_TLS_KEY ?? path.join(ca, `${NETWORK}.key`);
+    // THE WALK'S PART STOPS HERE WITHOUT THEM: nothing is weakened to go on without a certificate.
+    check(fs.existsSync(certFile) && fs.existsSync(keyFile), `the network's own certificate and key are not at ${certFile} and ${path.basename(keyFile)} (PSIBASE_TLS_CERT and PSIBASE_TLS_KEY, or PSIBASE_CA's directory): the node's https front cannot have a certificate, and the wallet's part of the walk is not run`);
+    const cert = fs.readFileSync(certFile);
+    check(new crypto.X509Certificate(cert).checkHost(FRONT) !== undefined, `the network's certificate (${certFile}) is not for ${FRONT}: the node's https front cannot use it`);
+    const saw = [];
+    const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "GET, POST" };
+    const server = https.createServer({ key: fs.readFileSync(keyFile), cert }, (req, res) => {
+        const parts = [];
+        req.on("data", (d) => parts.push(d));
+        req.on("end", () => {
+            const body = Buffer.concat(parts);
+            // (A request with no body, as the browser's own question before a POST, asked no method: counted all the same.)
+            let asked = [];
+            try {
+                const calls = body.length ? JSON.parse(body.toString()) : [];
+                asked = (Array.isArray(calls) ? calls : [calls]).map((call) => String(call?.method));
+            } catch {
+                /* not JSON: counted all the same */
+            }
+            saw.push({ method: req.method, host: req.headers.host, asked });
+            if (req.method === "OPTIONS") return void res.writeHead(204, cors).end();
+            const on = http.request({ host: "127.0.0.1", port: devnode.port, path: req.url, method: req.method, headers: { "content-type": req.headers["content-type"] ?? "application/json", "content-length": body.length } }, (answer) => {
+                const said = [];
+                answer.on("data", (d) => said.push(d));
+                answer.on("end", () => res.writeHead(answer.statusCode ?? 502, { ...cors, "Content-Type": answer.headers["content-type"] ?? "application/json" }).end(Buffer.concat(said)));
+            });
+            on.on("error", () => res.writeHead(502, cors).end());
+            on.end(body);
+        });
+    });
+    await new Promise((listening) => server.listen(0, "127.0.0.1", listening));
+    const port = server.address().port;
+    return {
+        port,
+        host: `${FRONT}:${port}`,
+        saw,
+        /** The JSON-RPC methods the app asked since the front had seen `from` requests. */
+        askedSince: (from) => saw.slice(from).flatMap((one) => one.asked),
+        stop: () =>
+            new Promise((closed) => {
+                server.close(() => closed());
+                server.closeAllConnections();
+            }),
+    };
+};
+process.on("exit", () => front?.stop());
+
+// HER ADDRESS FROM HER PUBLIC KEY, BY THIS SCRIPT: Keccak-256 (Ethereum's hash: not the SHA-3 that node:crypto
+// has), an address's checksum form (EIP-55), and Base58Check, each written out here and held to published
+// answers before it is used.
+const MASK = (1n << 64n) - 1n;
+const turn = (word, by) => (by === 0 ? word : ((word << BigInt(by)) | (word >> BigInt(64 - by))) & MASK);
+const ROUNDS = [
+    0x0000000000000001n, 0x0000000000008082n, 0x800000000000808an, 0x8000000080008000n, 0x000000000000808bn, 0x0000000080000001n, 0x8000000080008081n, 0x8000000000008009n,
+    0x000000000000008an, 0x0000000000000088n, 0x0000000080008009n, 0x000000008000000an, 0x000000008000808bn, 0x800000000000008bn, 0x8000000000008089n, 0x8000000000008003n,
+    0x8000000000008002n, 0x8000000000000080n, 0x000000000000800an, 0x800000008000000an, 0x8000000080008081n, 0x8000000000008080n, 0x0000000080000001n, 0x8000000080008008n,
+];
+const keccak256 = (bytes) => {
+    const RATE = 136;
+    const padded = Buffer.alloc((Math.floor(bytes.length / RATE) + 1) * RATE);
+    Buffer.from(bytes).copy(padded);
+    padded[bytes.length] ^= 0x01;
+    padded[padded.length - 1] ^= 0x80;
+    const state = Array(25).fill(0n);
+    for (let block = 0; block < padded.length; block += RATE) {
+        for (let lane = 0; lane < RATE / 8; lane++) state[lane] ^= padded.readBigUInt64LE(block + 8 * lane);
+        for (const constant of ROUNDS) {
+            const column = [0, 1, 2, 3, 4].map((x) => state[x] ^ state[x + 5] ^ state[x + 10] ^ state[x + 15] ^ state[x + 20]);
+            for (let x = 0; x < 5; x++) {
+                const mix = column[(x + 4) % 5] ^ turn(column[(x + 1) % 5], 1);
+                for (let y = 0; y < 25; y += 5) state[x + y] ^= mix;
+            }
+            let [x, y] = [1, 0];
+            let moving = state[1];
+            for (let t = 0; t < 24; t++) {
+                [x, y] = [y, (2 * x + 3 * y) % 5];
+                const next = state[x + 5 * y];
+                state[x + 5 * y] = turn(moving, (((t + 1) * (t + 2)) / 2) % 64);
+                moving = next;
+            }
+            for (let row = 0; row < 25; row += 5) {
+                const lanes = state.slice(row, row + 5);
+                for (let at = 0; at < 5; at++) state[row + at] = lanes[at] ^ (~lanes[(at + 1) % 5] & MASK & lanes[(at + 2) % 5]);
+            }
+            state[0] ^= constant;
+        }
+    }
+    const out = Buffer.alloc(32);
+    for (let lane = 0; lane < 4; lane++) out.writeBigUInt64LE(state[lane], 8 * lane);
+    return out;
+};
+/** 40 hex digits in Ethereum's checksum form. */
+const checksummed = (digits) => {
+    const lower = bare(digits);
+    const hash = keccak256(Buffer.from(lower, "ascii")).toString("hex");
+    return `0x${[...lower].map((digit, at) => (parseInt(hash[at], 16) >= 8 ? digit.toUpperCase() : digit)).join("")}`;
+};
+/** The address of a public key on secp256k1 (33 bytes, as a vault says it): the last 20 bytes of Keccak-256 of its two coordinates. */
+const addressOfKey = (key) => checksummed(keccak256(crypto.ECDH.convertKey(key, "secp256k1", undefined, undefined, "uncompressed").subarray(1)).subarray(12).toString("hex"));
+const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+/** The bytes of a Base58Check text, its four bytes of checksum held and left off. */
+const base58check = (written) => {
+    let number = 0n;
+    for (const letter of written) {
+        check(BASE58.includes(letter), "that is not Base58");
+        number = number * 58n + BigInt(BASE58.indexOf(letter));
+    }
+    let hex = number.toString(16);
+    if (hex.length % 2) hex = `0${hex}`;
+    const bytes = Buffer.concat([Buffer.alloc([...written].findIndex((letter) => letter !== "1")), Buffer.from(hex, "hex")]);
+    const sum = crypto.createHash("sha256").update(crypto.createHash("sha256").update(bytes.subarray(0, -4)).digest()).digest();
+    check(sum.subarray(0, 4).equals(bytes.subarray(-4)), "that Base58Check text's checksum does not hold");
+    return bytes.subarray(0, -4);
+};
+// (Held to published answers: Keccak-256 of nothing and of "abc"; and the address of the key 1, whose public key
+// is the curve's own base point.)
+check(keccak256(Buffer.alloc(0)).toString("hex") === "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470" && keccak256(Buffer.from("abc")).toString("hex") === "4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45", "this script's Keccak-256 is not Keccak-256");
+check(addressOfKey(Buffer.from("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", "hex")) === "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf", "this script's address of a public key is not Ethereum's");
 
 // ====================================================================== the walk
 
@@ -310,8 +523,9 @@ await step(a, `${AS} a person makes the account ${ME} at the network's landing p
 // (The terminal is signed in now, while the tab shows nothing that must stay open: tests/terminal.mjs.)
 const term = WITH_KEY ? undefined : await signedIn({ a, step, check, root, name: ME, home: HOME });
 
-await step(a, "Home does not show an app the account has not added: the store's page of it names it Ethereum bridge; Add app opens it in Home's frame, with its three places on the first line and no bar of its own", async () => {
+await step(a, "Home does not show an app the account has not added: the store's page of it names it Ethereum bridge; Add app opens it in Home's frame, with its four places on the first line (Wallet, Bridge, Relay and a gear, Settings) and no bar of its own", async () => {
     const atHome = async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home?.account)) === ME;
+    promptsBeforeApp = prompted;
     await page.goto(`${HOME}/@${APP}/`);
     if (!WITH_KEY) await carryOn(a, ME, atHome, 60000);
     // FAULT CAUGHT: the app's folder has no listing (profile.json, appstore/), or the walk's set-up did not list it:
@@ -332,14 +546,34 @@ await step(a, "Home does not show an app the account has not added: the store's 
     // FAULT CAUGHT: the content policy does not name home.<network> as a frame ancestor, or the page's entry does
     // not start in Home's frame: the frame stays an empty box and the first line of the page never appears.
     await eth.shown({ ms: 90000 });
-    await shows("the page's places", () => eth.locator('[data-testid="places"] a').evaluateAll((links) => links.map((l) => l.textContent.trim()).join(" | ")), "Bridge | Relay | About", 90000);
+    // (The gear has no words on it: its name is its label.)
+    await shows("the page's places", () => eth.locator('[data-testid="places"] a').evaluateAll((links) => links.map((l) => l.textContent.trim() || l.getAttribute("aria-label")).join(" | ")), "Wallet | Bridge | Relay | Settings", 90000);
     check((await eth.locator("header").count()) === 0, "the page draws a bar of its own in Home");
     check(new URL(page.url()).host === `home.${root}` && eth.where() === "home", `the tab is at ${page.url()}`);
     await install();
     return `framed by Home at ${eth.at()?.origin}`;
 });
 
+/** Her own Ethereum address, as the Wallet screen first showed it. */
+let HERS;
+await look("the app opens on her own Ethereum, on the network the bridge is bound to (Ethereum chain 1337): her vault answers with nothing asked of her (no passkey prompt, no note of a locked vault), her address is shown whole in the checksum form, and of what it holds the page says that no Ethereum node is set for this network: nothing was read", async () => {
+    await shows("the screen's heading", () => text(eth.locator("main h2").first().locator("span").first()), "Your own Ethereum");
+    await shows("the network", () => said("network"), "Ethereum chain 1337", 90000);
+    // FAULT CAUGHT: the vault does not answer the app's plugin under Home (the screen then says it is locked, or
+    // that it could not be asked, and shows no address); an address in another form than Ethereum's.
+    HERS = await shows("her address", () => said("address"), (have) => /^0x[0-9a-fA-F]{40}$/.test(have), 90000);
+    check(HERS !== HERS.toLowerCase() && HERS !== `0x${HERS.slice(2).toUpperCase()}`, `her address is not in the checksum form: ${HERS}`);
+    check((await eth.getByTestId("vault").count()) === 0, `the page says of her vault: ${await said("vault-said")}`);
+    // FAULT CAUGHT: a node asked that she never chose (this network has none built in), or the words of it lost.
+    await shows("what the page says of the read", () => said("read-said"), "No Ethereum node is set for this network. Give your own in Settings.");
+    await shows("when it was read", () => said("as-of"), "not read yet");
+    await shot("02-wallet-no-node");
+    check(prompted === promptsBeforeApp, `${prompted - promptsBeforeApp} passkey prompts were made as the app opened`);
+    return `her address is ${HERS}; no passkey prompt since the app was added`;
+});
+
 await look("the Bridge screen reads the chain through the app's client plugin: nothing is held for alicesmith yet, written as an amount of the token eth; nothing is under way; nothing is in the vault; Move in and Move out are offered; and every change is followed (no \"not live\" mark)", async () => {
+    await press(eth.getByTestId("tab-bridge"));
     await shows("the screen's heading", () => text(eth.locator("main h2").first().locator("span").first()), "On this network, held for you by @eth");
     // FAULT CAUGHT: the client plugin is not loaded or not answered in Home, or the query service has no door for
     // its queries: the screen says "Reading the bridge…" or what failed, and never a figure.
@@ -435,8 +669,9 @@ await look("the bridge's query service (eth+1) answers this browser, at the app'
     return `of what is hers it says: "${said.errors[0].message}"`;
 });
 
-await look("About says the bridge's terms as the chain has them: 0.1% to move in, 0.00001 eth to move out, a batch of 1, Ethereum chain 1337, the vault's address whole, the treasury and the three signers by name", async () => {
-    await press(eth.getByTestId("tab-about"));
+await look("About, reached from Settings (it is not one of the page's places), says the bridge's terms as the chain has them: 0.1% to move in, 0.00001 eth to move out, a batch of 1, Ethereum chain 1337, the vault's address whole, the treasury and the three signers by name", async () => {
+    await press(eth.getByTestId("tab-settings"));
+    await press(eth.getByTestId("open-about"));
     const terms = {};
     for (const term of ["in", "out", "batch", "network", "vault", "treasury", "signers"]) terms[term] = await shows(`the term ${term}`, () => said(`term-${term}`), (have) => have.length > 0);
     // FAULT CAUGHT: terms written into the page (they are the chain's, and another network's differ), a fee at
@@ -693,7 +928,8 @@ await look(`at ${NARROW.width} wide: no part of the Move out form, the Relay scr
     await eth.getByTestId("slot").waitFor({ timeout: T });
     await fits("the Relay screen");
     await shot("17-relay-390", { whole: true });
-    await press(eth.getByTestId("tab-about"));
+    await press(eth.getByTestId("tab-settings"));
+    await press(eth.getByTestId("open-about"));
     await eth.getByTestId("term-vault").waitFor({ timeout: T });
     await fits("About");
     const light = await view().evaluate(() => getComputedStyle(document.body).backgroundColor);
@@ -708,6 +944,358 @@ await look(`at ${NARROW.width} wide: no part of the Move out form, the Relay scr
     await page.emulateMedia({ colorScheme: "light" });
     if (!IS_NARROW) await page.setViewportSize(WINDOW);
     return `ground ${light} / ${dark}`;
+});
+
+// ====================================================== her own Ethereum: the wallet's part
+//
+// After the bridge's flow, on the same chain, as the same person, in the same page (never loaded anew). The
+// faucet and the node's own word of what an address holds are asked by this script of the node itself
+// (tests/side.sh give-eth, give-coins; `rpc` above); everything the APP asks goes through the front, which counts.
+
+const attr = (locator, name) => locator.getAttribute(name, { timeout: 1000 }).catch(() => null);
+/** The Wallet's coins as the page lists them, "symbol amount" a row. */
+const coinsShown = () => eth.locator('[data-testid="coin"]').evaluateAll((all) => all.map((row) => `${row.querySelector('[data-testid="coin-symbol"]').textContent.trim()} ${row.querySelector('[data-testid="coin-amount"]').textContent.trim()}`));
+const coinsAre = (what, want, ms = T) => shows(what, async () => JSON.stringify(await coinsShown()), JSON.stringify(want), ms);
+/** What the wallet sent, newest first, "what | state" a row. */
+const sentShown = () => eth.locator('[data-testid="sent"]').evaluateAll((all) => all.map((row) => `${row.querySelector('[data-testid="sent-what"]').textContent.replace(/\s+/g, " ").trim()} | ${row.querySelector('[data-testid="state"]').textContent.trim()}`));
+/** The node's row in Settings: its address, whose it is, what is said of it, and the two states as the plugin gives them. */
+const nodeShown = async () => {
+    const node = eth.locator('[data-testid="node"]');
+    return { count: await node.count(), address: await attr(node, "data-address"), whose: await text(node.locator(".chip")), said: await text(node.getByTestId("node-said")), allowed: await attr(node, "data-allowed"), answering: await attr(node, "data-answering") };
+};
+/** Her own node, typed in Settings and taken with "Use it"; the screen is left on Settings. */
+const useNode = async (address) => {
+    await press(eth.getByTestId("tab-settings"));
+    await eth.getByTestId("own-address").fill(address);
+    await press(eth.getByTestId("own-save"));
+};
+/** Somebody else on that Ethereum (the second address of the published test phrase: nobody's, on a node in memory). */
+const OTHER = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
+/** What the faucet gives her, and what she then sends to OTHER: in each coin's smallest part. */
+const GIVEN = { eth: 2n * 10n ** 18n, test: 1000n * 10n ** 18n, usdt: 250500000n };
+const SENT = { eth: 25n * 10n ** 16n, test: 125n * 10n ** 17n, usdt: 100250000n };
+
+await look(`the wallet's Ethereum, for this walk: a development node (offchain/devnode, a TEST TOOL: chain 1337, in memory) is started with the faucet's key the walk made; an https front for it listens at outside.<the network's name>:<a free port> with a certificate the developer CA signed (the walk's browser resolves no name outside the network's: not outside.localhost); and that host is put on ${ME}'s list of outside hosts for the app from the client's own frame, as the client's own walk does it (the page cannot ask Home for it yet: this tree's page library has no question for a list of hosts)`, async () => {
+    devnode = await startDevnode();
+    check(devnode.chainId === 1337 && [devnode.funded, devnode.coins?.TestCoin, devnode.coins?.TetherLike].every((address) => /^0x[0-9a-f]{40}$/.test(address ?? "")), `the development node said ${JSON.stringify(devnode)}`);
+    check(BigInt(await rpc("eth_chainId")) === 1337n, "the development node is not chain 1337");
+    front = await startFront();
+    const hostFrame = page.frames().find((f) => f.url().startsWith(`https://supervisor.${root}/host.html`));
+    check(hostFrame, `the tab has no frame of the client's host (supervisor.${root}/host.html)`);
+    const listed = async () => (await hostFrame.evaluate((user) => globalThis.outsideHosts.list(user), ME)).map((row) => `${row.app} ${row.via} ${row.host}`);
+    // (Nothing was allowed before: what the app's own page did so far put no host on her list.)
+    check((await listed()).length === 0, `her list of outside hosts was not empty: ${JSON.stringify(await listed())}`);
+    await hostFrame.evaluate(([user, app, via, host, allowed]) => globalThis.outsideHosts.set(user, app, via, host, allowed), [ME, APP, APP, front.host, true]);
+    check(JSON.stringify(await listed()) === JSON.stringify([`${APP} ${APP} ${front.host}`]), `her list of outside hosts is ${JSON.stringify(await listed())}`);
+    check(front.saw.length === 0, `the front was asked ${front.saw.length} times before she named it`);
+    return `the node is on 127.0.0.1:${devnode.port}; its front is https://${front.host}; her list: ${(await listed()).join(", ")}`;
+});
+
+await look(`Settings (the gear) says that no node is built in for this network. She types her own: plain http is refused in the plugin's words; the front's https address, with "Use it", is listed as her own, the one asked first, and not asked yet: SETTING IT ASKS IT NOTHING. Keys shows the one wallet of her vault, with its one address`, async () => {
+    await press(eth.getByTestId("tab-settings"));
+    await shows("the screen's heading", () => text(eth.locator("main h2").first().locator("span").first()), "Ethereum node");
+    await shows("the network", () => said("network"), "Ethereum chain 1337");
+    // FAULT CAUGHT: a node of another network offered for this one (Ethereum's own, for chain 1337).
+    await shows("what it says of built-in nodes", () => said("no-nodes"), "No node is built in for Ethereum chain 1337. Give your own.");
+    check((await eth.getByTestId("node").count()) === 0, `Settings lists ${await eth.getByTestId("node").count()} nodes for this network`);
+    await eth.getByTestId("own-address").fill(`http://${front.host}`);
+    await press(eth.getByTestId("own-save"));
+    const refused = await shows("why plain http is not taken", () => said("settings-refused"), (have) => have.includes("begins https://"));
+    check((await eth.getByTestId("node").count()) === 0, "a node was listed for an address that was refused");
+    await eth.getByTestId("own-address").fill(`https://${front.host}`);
+    await press(eth.getByTestId("own-save"));
+    // FAULT CAUGHT: her node not kept, or kept and not asked first; a state claimed of a node nobody asked.
+    await shows("her node, listed", async () => JSON.stringify(await nodeShown()), JSON.stringify({ count: 1, address: front.host, whose: "your own", said: "Not asked yet.", allowed: "null", answering: "null" }));
+    check(await eth.locator('[data-testid="node"] input').isChecked(), "her node is not the one asked first");
+    check((await eth.getByTestId("settings-refused").count()) === 0, `Settings still says: ${await said("settings-refused")}`);
+    check((await eth.getByTestId("own-address").inputValue()) === `https://${front.host}`, `"Your own" shows ${await eth.getByTestId("own-address").inputValue()}`);
+    // FAULT CAUGHT: a node asked because it was named (a "test" of it nobody pressed for).
+    check(front.saw.length === 0, `setting her node asked it ${front.saw.length} times: ${front.askedSince(0).join(", ")}`);
+    const wallets = await eth.locator('[data-testid="wallet-name"]').evaluateAll((all) => all.map((row) => row.textContent.replace(/\s+/g, " ").trim()));
+    check(JSON.stringify(wallets) === JSON.stringify(["This vault's wallet1 address"]) || JSON.stringify(wallets) === JSON.stringify(["This vault's wallet 1 address"]), `Keys lists ${JSON.stringify(wallets)}`);
+    await shot("21-settings-her-own-node", { whole: true });
+    return `plain http was refused with "${refused}"`;
+});
+
+await look("the Wallet screen, opened, asks her node (her opening it is the event): the same address, 0 ETH, and when that was read, with nothing to say of the read. Receive says the address again, whole, with Copy and no picture", async () => {
+    const sawBefore = front.saw.length;
+    await press(eth.getByTestId("tab-wallet"));
+    // FAULT CAUGHT: the client's `outside` call refused or not answered for a host she allowed (the page then
+    // says "not allowed" or "not answering" for it); a node's answer not read.
+    const asOf = await shows("when it was read", () => said("as-of"), (have) => have.startsWith("as of "), 90000);
+    check((await eth.getByTestId("read-said").count()) === 0, `the page says of the read: ${await said("read-said")}`);
+    check((await said("address")) === HERS, `her address was ${HERS} and is ${await said("address")}`);
+    await coinsAre("what she holds", ["ETH 0"]);
+    const asked = front.askedSince(sawBefore);
+    check(asked.includes("eth_chainId") && asked.includes("eth_getBalance"), `the front saw: ${asked.join(", ")}`);
+    check(front.saw.every((one) => one.host === front.host), `the front was asked as ${[...new Set(front.saw.map((one) => one.host))].join(", ")}`);
+    await press(eth.getByTestId("open-receive"));
+    await shows("Receive's address", () => said("receive-address"), HERS);
+    // (No QR code: the Bitcoin page's is a file of its own source. README, "No QR code".)
+    check((await eth.locator('[data-testid="receive"] :is(canvas, svg, img)').count()) === 0, "Receive draws a picture");
+    await shot("22-wallet-receive");
+    await press(eth.locator('[data-testid="receive"] button', { hasText: "Close" }));
+    return `${asOf}; the front saw ${front.saw.length - sawBefore} requests of the app: ${[...new Set(asked)].join(", ")}`;
+});
+
+await look(`the faucet gives her 2 ETH, 1000 of the test coin and 250.5 of the Tether-like one, on the node. WITH NOTHING PRESSED AND THE PAGE OPEN FOR 72 SECONDS the app asks the node nothing (the front sees no request at all) and the page shows what it showed: nothing is read because time passed`, async () => {
+    const before = { saw: front.saw.length, shown: JSON.stringify([await coinsShown(), await said("as-of"), await sentShown()]) };
+    side("give-eth", HERS, String(GIVEN.eth));
+    side("give-coins", devnode.coins.TestCoin, HERS, String(GIVEN.test));
+    side("give-coins", devnode.coins.TetherLike, HERS, String(GIVEN.usdt));
+    check((await ethAt(HERS)) === GIVEN.eth && (await coinAt(devnode.coins.TestCoin, HERS)) === GIVEN.test && (await coinAt(devnode.coins.TetherLike, HERS)) === GIVEN.usdt, "the node does not say she holds what the faucet gave");
+    const began = Date.now();
+    await page.waitForTimeout(72000);
+    // FAULT CAUGHT: a timer in the plugin or the page, a read on a block's arrival, a poll of any kind.
+    check(front.saw.length === before.saw, `the front saw ${front.saw.length - before.saw} requests in ${Math.round((Date.now() - began) / 1000)} s with nothing pressed: ${front.askedSince(before.saw).join(", ")}`);
+    const shown = JSON.stringify([await coinsShown(), await said("as-of"), await sentShown()]);
+    check(shown === before.shown, `the page showed ${before.shown} and shows ${shown}`);
+    untouched();
+    return `${Math.round((Date.now() - began) / 1000)} s; the front has seen ${front.saw.length} requests in all, none of them in that time`;
+});
+
+await look("she presses Read again: 2 ETH, as the node says. The two coins are not on her list, and are not shown", async () => {
+    const sawBefore = front.saw.length;
+    await press(eth.getByTestId("read-again"));
+    await coinsAre("what she holds", ["ETH 2"]);
+    check(front.saw.length > sawBefore, "the front saw nothing of that read");
+    check((await eth.getByTestId("read-said").count()) === 0, `the page says of the read: ${await said("read-said")}`);
+    return `the front saw ${front.askedSince(sawBefore).length} calls of that read`;
+});
+
+/** A coin added by its contract's address: what the contract says of itself, shown before it is added; then on the list. */
+const addCoin = async (contract, says, held) => {
+    const listed = await coinsShown();
+    await press(eth.getByTestId("open-token"));
+    await eth.getByTestId("token-contract").fill(contract);
+    check((await eth.getByTestId("token-said").count()) === 0 && (await eth.getByTestId("token-add").count()) === 0, "Add is offered before the contract was asked");
+    await press(eth.getByTestId("token-ask"));
+    // FAULT CAUGHT: a contract's words shown as the app's own (no quotes), or the coin added before she saw them.
+    await shows("what the contract calls itself", () => said("token-symbol"), `“${says.symbol}”`);
+    await shows("what it says its name is", () => said("token-name"), `“${says.name}”`);
+    await shows("what it says its decimals are", () => said("token-decimals"), String(says.decimals));
+    check((await text(eth.locator('[data-testid="token-said"] code').first())) === checksummed(contract), `the contract shown is ${await text(eth.locator('[data-testid="token-said"] code').first())}`);
+    check(JSON.stringify(await coinsShown()) === JSON.stringify(listed), `the list changed before Add was pressed: ${JSON.stringify(await coinsShown())}`);
+    if (says.shot) await shot(says.shot);
+    await press(eth.getByTestId("token-add"));
+    await coinsAre(`the list with “${says.symbol}”`, [...listed, `“${says.symbol}” ${held}`]);
+    await shows("the form, closed once the coin is added", async () => String(await eth.getByTestId("add-token").count()), "0");
+};
+
+await look("she adds the two coins by their contracts' addresses. What each contract says of itself is shown IN QUOTES, beside its address, BEFORE it is added: “TEST”, “Test Coin”, 18; “USDT”, “Tether USD”, 6 (a stranger's words: any contract may say USDT). Added, each is on her list with what she holds of it, exact in its own decimals: 1000 and 250.5", async () => {
+    await addCoin(devnode.coins.TestCoin, { symbol: "TEST", name: "Test Coin", decimals: 18, shot: "23-add-a-token" }, "1000");
+    await addCoin(devnode.coins.TetherLike, { symbol: "USDT", name: "Tether USD", decimals: 6 }, "250.5");
+    const names = await eth.locator('[data-testid="coin"] [data-testid="coin-name"]').evaluateAll((all) => all.map((one) => one.textContent.trim()));
+    check(JSON.stringify(names) === JSON.stringify(["calls itself “Test Coin”", "calls itself “Tether USD”"]), `the coins' names are shown as ${JSON.stringify(names)}`);
+    const addresses = await eth.locator('[data-testid="coin"] code').evaluateAll((all) => all.map((one) => one.textContent.trim()));
+    check(JSON.stringify(addresses) === JSON.stringify([checksummed(devnode.coins.TestCoin), checksummed(devnode.coins.TetherLike)]), `the coins' contracts are shown as ${JSON.stringify(addresses)}`);
+    await shot("24-wallet-coins");
+});
+
+/** One send on the page: the quote before the press, the row "sent" at once, "in block N" after Read again. */
+const send = async (label, amount, row, picture) => {
+    const listed = await coinsShown();
+    const sentBefore = await sentShown();
+    const promptsBefore = prompted;
+    await press(eth.getByTestId("open-send"));
+    presses++;
+    await eth.getByTestId("send-coin").selectOption({ label });
+    await eth.getByTestId("send-to").fill(OTHER);
+    await eth.getByTestId("send-amount").fill(amount);
+    check((await eth.getByTestId("send-quote").count()) === 0 && (await eth.getByTestId("send-go").count()) === 0, "Send is offered before a review");
+    const atReview = front.saw.length;
+    await press(eth.getByTestId("send-review"));
+    // FAULT CAUGHT: a send with no quote before it; a quote of the page's own making (the node was not asked).
+    const fee = await shows("Ethereum's fee, before the press", () => said("send-fee"), (have) => /^about 0\.\d+ ETH$/.test(have), 60000);
+    const most = await said("send-fee-most");
+    check(/^0\.\d+ ETH$/.test(most) && Number(most.split(" ")[0]) >= Number(fee.split(" ")[1]), `the most it can cost is shown as ${most}, with a fee of ${fee}`);
+    await shows("which node said so", () => said("send-server"), front.host);
+    const quoted = front.askedSince(atReview);
+    check(quoted.includes("eth_estimateGas") && !quoted.includes("eth_sendRawTransaction"), `for the quote the front saw: ${quoted.join(", ")}`);
+    check(JSON.stringify(await sentShown()) === JSON.stringify(sentBefore), "something was sent by the review");
+    if (picture) await shot(picture);
+    const atSend = front.saw.length;
+    await press(eth.getByTestId("send-go"));
+    // FAULT CAUGHT: the row shown only once a block has it (nothing for her to see meanwhile).
+    await shows("her send's row, at once", async () => JSON.stringify(await sentShown()), JSON.stringify([`${row} | sent`, ...sentBefore]), 60000);
+    await shows("the form, closed once it is sent", async () => String(await eth.getByTestId("send").count()), "0");
+    await page.waitForTimeout(1500);
+    // FAULT CAUGHT: more than one transaction sent for one press; a read made by the send (nobody pressed for one).
+    const sending = front.askedSince(atSend);
+    check(sending.filter((method) => method === "eth_sendRawTransaction").length === 1 && sending.at(-1) === "eth_sendRawTransaction", `for the send the front saw: ${sending.join(", ")}`);
+    check(JSON.stringify(await coinsShown()) === JSON.stringify(listed), `what she holds changed on the page with no read: ${JSON.stringify(await coinsShown())}`);
+    const hash = `0x${bare((await attr(eth.locator('[data-testid="sent"]').first(), "data-hash")) ?? "")}`;
+    const receipt = await rpc("eth_getTransactionReceipt", hash);
+    check(receipt && receipt.status === "0x1", `the node's receipt of ${hash} is ${JSON.stringify(receipt)}`);
+    const block = Number(BigInt(receipt.blockNumber));
+    await press(eth.getByTestId("read-again"));
+    await shows("her send's row, after a read", async () => (await sentShown())[0], `${row} | in block ${block}`, 60000);
+    return `${row}: ${fee}, at most ${most}; ${hash.slice(0, 12)}… in block ${block}; ${prompted - promptsBefore} passkey prompts`;
+};
+
+await look("she sends 0.25 ETH to another address. Review asks her node what it costs and shows Ethereum's fee, the most it can cost and which node said so BEFORE anything is sent; Send signs with her vault (no passkey prompt) and sends exactly one transaction; the row says \"sent\" at once, with no read; after Read again it says the block the node put it in", () => send("ETH", "0.25", "Sent 0.25 ETH", "25-send-eth-reviewed"));
+await look("she sends 12.5 of the test coin, the same way: its quote first, its row \"sent\" at once, \"in block N\" after a read", () => send("“TEST”", "12.5", "Sent 12.5 “TEST”"));
+await look("she sends 100.25 of the Tether-like coin (6 decimals; its transfer answers nothing, as Tether's), the same way", () => send("“USDT”", "100.25", "Sent 100.25 “USDT”"));
+
+await look("WHAT THE NODE ITSELF SAYS is what the page says: asked directly, her address holds 987.5 and 150.25 of the two coins and the ETH the page shows to the last wei (2, less 0.25 and the three fees); the other address holds exactly 0.25 ETH, 12.5 and 100.25; and her address has sent three transactions", async () => {
+    const hers = { eth: await ethAt(HERS), test: await coinAt(devnode.coins.TestCoin, HERS), usdt: await coinAt(devnode.coins.TetherLike, HERS) };
+    const others = { eth: await ethAt(OTHER), test: await coinAt(devnode.coins.TestCoin, OTHER), usdt: await coinAt(devnode.coins.TetherLike, OTHER) };
+    // FAULT CAUGHT: another amount sent than was typed (a scale, a coin's decimals); a balance of another address.
+    check(others.eth === SENT.eth && others.test === SENT.test && others.usdt === SENT.usdt, `the other address holds ${JSON.stringify(others, (_, value) => (typeof value === "bigint" ? String(value) : value))}`);
+    check(hers.test === GIVEN.test - SENT.test && hers.usdt === GIVEN.usdt - SENT.usdt, `she holds ${hers.test} and ${hers.usdt} of the coins`);
+    const fees = GIVEN.eth - SENT.eth - hers.eth;
+    check(fees > 0n && fees < 10n ** 16n, `the three fees came to ${decimal(fees, 18)} ETH`);
+    // (The page's last read was after the last send: what it shows is the node's word now.)
+    await coinsAre("what the page says she holds", [`ETH ${decimal(hers.eth, 18)}`, `“TEST” ${decimal(hers.test, 18)}`, `“USDT” ${decimal(hers.usdt, 6)}`]);
+    check(decimal(hers.test, 18) === "987.5" && decimal(hers.usdt, 6) === "150.25", "this script's own decimals are off");
+    check(BigInt(await rpc("eth_getTransactionCount", HERS.toLowerCase(), "latest")) === 3n, "her address has not sent three transactions");
+    const sent = await sentShown();
+    check(sent.length === 3 && sent.every((row) => / \| in block \d+$/.test(row)), `what she sent is shown as ${JSON.stringify(sent)}`);
+    await shot("26-wallet-sent", { whole: true });
+    return `she holds ${decimal(hers.eth, 18)} ETH (the three fees: ${decimal(fees, 18)} ETH), on the node and on the page`;
+});
+
+await look(`her own Ethereum at ${NARROW.width} wide${IS_NARROW ? "" : " (the same page, made narrow)"}: the Wallet with its coins and what it sent, Receive, Send with its quote, Add a token with what a contract says (the Tether-like coin is removed from her list and added again there), and Settings: no part is wider than the window or scrolls sideways, and everything that can be pressed is at least 44 px high; with the device set to dark, the Wallet and Settings are drawn dark`, async () => {
+    if (!IS_NARROW) await page.setViewportSize(NARROW);
+    await page.waitForTimeout(1000);
+    await eth.shown();
+    const listed = await coinsShown();
+    await fits("the Wallet screen");
+    await shot("27-wallet-390", { whole: true });
+    await press(eth.getByTestId("open-receive"));
+    await eth.getByTestId("receive-address").waitFor({ timeout: T });
+    await fits("Receive");
+    await press(eth.locator('[data-testid="receive"] button', { hasText: "Close" }));
+    await press(eth.getByTestId("open-send"));
+    presses++;
+    await eth.getByTestId("send-coin").selectOption({ label: "“USDT”" });
+    await eth.getByTestId("send-to").fill(OTHER);
+    await eth.getByTestId("send-amount").fill("1.5");
+    await press(eth.getByTestId("send-review"));
+    await eth.getByTestId("send-fee").waitFor({ timeout: T });
+    await fits("the Send form, reviewed");
+    await shot("28-send-390", { whole: true });
+    // (Reviewed and not sent: Cancel.)
+    await press(eth.locator('[data-testid="send"] button[type="button"]', { hasText: "Cancel" }));
+    check((await sentShown()).length === 3, "the send that was only reviewed was sent");
+    // FAULT CAUGHT: a coin that cannot be taken off the list, or one that comes back by itself.
+    await press(eth.locator('[data-testid="coin"]').nth(2).getByTestId("coin-remove"));
+    await coinsAre("her list without the Tether-like coin", listed.slice(0, 2));
+    await press(eth.getByTestId("open-token"));
+    await eth.getByTestId("token-contract").fill(devnode.coins.TetherLike);
+    await press(eth.getByTestId("token-ask"));
+    await shows("what the contract calls itself", () => said("token-symbol"), "“USDT”");
+    await fits("Add a token, with what the contract says");
+    await shot("29-add-a-token-390", { whole: true });
+    await press(eth.getByTestId("token-add"));
+    await coinsAre("her list with the coin again", listed);
+    await press(eth.getByTestId("tab-settings"));
+    await eth.getByTestId("node").waitFor({ timeout: T });
+    await fits("Settings");
+    await shot("30-settings-390", { whole: true });
+    const light = await view().evaluate(() => getComputedStyle(document.body).backgroundColor);
+    await page.emulateMedia({ colorScheme: "dark" });
+    const dark = await shows("the page's ground, with the device set to dark", () => view().evaluate(() => getComputedStyle(document.body).backgroundColor), (have) => have !== light, 10000);
+    const sum = (colour) => (colour.match(/\d+/g) ?? []).slice(0, 3).reduce((total, part) => total + Number(part), 0);
+    check(sum(light) > 600 && sum(dark) < 200, `the ground is ${light} in light and ${dark} in dark`);
+    await shot("31-settings-390-dark", { whole: true });
+    await press(eth.getByTestId("tab-wallet"));
+    await coinsAre("the Wallet, dark", listed, 90000);
+    await shot("32-wallet-390-dark", { whole: true });
+    await page.emulateMedia({ colorScheme: "light" });
+    if (!IS_NARROW) await page.setViewportSize(WINDOW);
+    return `ground ${light} / ${dark}`;
+});
+
+/** What the Wallet shows that a failed read must not lose: the coins, what was sent, and when it was last read. */
+const kept = async () => JSON.stringify([await coinsShown(), await sentShown(), await said("as-of")]);
+
+await look(`A HOST SHE NEVER ALLOWED: she makes https://unasked.<the network's name>:<the front's port> her own node (a name that reaches the same front) and opens the Wallet. The page says that host is NOT ALLOWED, in the plugin's words, and never "not answering"; that allowing it is Home's to ask, and that this network cannot ask yet; the front sees no request; nothing she held or sent is lost. Settings says the same of the node. Then she makes the front her own node again, and the Wallet reads`, async () => {
+    const before = { kept: await kept(), saw: front.saw.length };
+    const unasked = `unasked.${NETWORK}:${front.port}`;
+    await useNode(`https://${unasked}`);
+    await shows("the node, named and not asked", async () => JSON.stringify(await nodeShown()), JSON.stringify({ count: 1, address: unasked, whose: "your own", said: "Not asked yet.", allowed: "null", answering: "null" }));
+    await press(eth.getByTestId("tab-wallet"));
+    // FAULT CAUGHT: "not allowed" said as a failure of the node's (she would look for a fault that is not there),
+    // or a request made to a host she never allowed.
+    const words = await shows("what the page says of the read", () => said("read-said"), (have) => have.length > 0, 60000);
+    check(words === `${unasked} is not allowed: you have not allowed this app to reach it.`, `the page says: ${words}`);
+    check(!/not answering/i.test(await text(eth.locator("main"))), `the page says "not answering" of a host that is not allowed: ${(await text(eth.locator("main"))).slice(0, 300)}`);
+    await shows("which host is Home's to ask about", () => said("not-allowed-hosts"), unasked);
+    await shows("whether Home can be asked here", () => said("cannot-ask"), "This network cannot ask yet.");
+    check((await eth.getByTestId("ask-home").count()) === 0, "the page offers to ask Home, which this tree's page library cannot");
+    check((await kept()) === before.kept, `the page showed ${before.kept} and shows ${await kept()}`);
+    await shot("33-wallet-not-allowed", { whole: true });
+    await press(eth.getByTestId("tab-settings"));
+    await shows("the node in Settings", async () => JSON.stringify(await nodeShown()), JSON.stringify({ count: 1, address: unasked, whose: "your own", said: "Not allowed: you have not allowed this app to reach it.", allowed: "false", answering: "null" }));
+    await shot("34-settings-not-allowed", { whole: true });
+    check(front.saw.length === before.saw, `the front saw ${front.saw.length - before.saw} requests for a host she never allowed: ${JSON.stringify(front.saw.slice(before.saw))}`);
+    await useNode(`https://${front.host}`);
+    await shows("her node again", async () => (await nodeShown()).address, front.host);
+    await press(eth.getByTestId("tab-wallet"));
+    // (The Wallet screen, and the read that her opening it asked for, over: the front was asked, and the page says when.)
+    await shows("the Wallet screen", () => text(eth.locator("main h2").first().locator("span").first()), "Your own Ethereum");
+    await shows("the front, asked again", async () => String(front.saw.length > before.saw), "true", 60000);
+    await shows("the Wallet, read again from her node", async () => `${await eth.getByTestId("read-said").count()} ${(await said("as-of")).startsWith("as of ")}`, "0 true", 60000);
+    check((await eth.getByTestId("not-allowed").count()) === 0, `the page still says: ${await said("not-allowed")}`);
+    check(JSON.stringify(JSON.parse(await kept()).slice(0, 2)) === JSON.stringify(JSON.parse(before.kept).slice(0, 2)), `the page showed ${before.kept} and shows ${await kept()}`);
+    return `"${words}"`;
+});
+
+await look(`THE NODE STOPS ANSWERING: its front is stopped, and she presses Read again. The page says that her node is NOT ANSWERING, in words, and never "not allowed"; nothing is lost: the coins, what she holds of each, what she sent and when it was last read are as they were. Settings says the same of the node`, async () => {
+    const before = await kept();
+    await front.stop();
+    await press(eth.getByTestId("read-again"));
+    // FAULT CAUGHT: a read that fails blanks the screen, or shows zeros as if they were read; a failure said as
+    // a refusal of hers ("not allowed"), or not said at all.
+    const words = await shows("what the page says of the read", () => said("read-said"), (have) => have.length > 0, 90000);
+    check(words.startsWith(`${front.host} is not answering: `), `the page says: ${words}`);
+    check(!/not allowed/i.test(await text(eth.locator("main"))) && (await eth.getByTestId("not-allowed").count()) === 0, `the page says "not allowed" of a node that does not answer: ${(await text(eth.locator("main"))).slice(0, 300)}`);
+    await shows("when it was read", () => said("as-of"), (have) => have.startsWith("as of "));
+    check((await kept()) === before, `the page showed ${before} and shows ${await kept()}`);
+    await shot("35-wallet-not-answering", { whole: true });
+    await press(eth.getByTestId("tab-settings"));
+    const node = await shows("the node in Settings", nodeShown, (have) => typeof have === "object" && have.answering === "false");
+    check(node.address === front.host && node.said.startsWith("Not answering: ") && node.allowed === "true", `Settings says of the node: ${JSON.stringify(node)}`);
+    await shot("36-settings-not-answering", { whole: true });
+    return `"${words}"`;
+});
+
+await look(`Keys, in Settings: "Show the recovery phrase" asks her vault for a ticket (no phrase comes to the app's page) and offers the vault's own page as a link; pressed, Home opens a tab of its own at vault.<network>, for ${ME}, with the way back to the app's Settings in Home, and her tab stays where it is. (The walk stops that tab's request before the vault's page loads: no phrase is shown, read or kept here)`, async () => {
+    const promptsBefore = prompted;
+    await press(eth.getByTestId("show-phrase"));
+    await shows("what the page says", () => text(eth.locator('[data-testid="vault-page"] span').first()), "Your vault's own page shows it, after your passkey.", 60000);
+    const link = eth.getByTestId("open-vault-page");
+    check((await attr(link, "target")) === "_blank", "the vault's page is not a link that opens a tab of its own");
+    const isVaultPage = (url) => url.host === `vault.${root}` && url.searchParams.has("export");
+    let asked;
+    await context.route(isVaultPage, async (route) => {
+        asked ??= new URL(route.request().url());
+        await route.abort();
+    });
+    const tabs = context.pages().length;
+    const opening = context.waitForEvent("page", { timeout: 30000 }).catch(() => undefined);
+    await press(link);
+    const opened = await opening;
+    // FAULT CAUGHT: a framed app's page cannot take its tab to another app's page, and may open no window: with
+    // no door in Home for such a link, the press does nothing and the phrase can never be shown.
+    check(opened, "the press opened no tab");
+    await shows("where the new tab was sent", async () => (asked ? "the vault's page" : "nowhere yet"), "the vault's page", 30000);
+    await opened.close().catch(() => {});
+    await context.unroute(isVaultPage);
+    // (Of that address the walk reads who it is for, the names of its parts and the way back: never the ticket.)
+    const parts = [...asked.searchParams.keys()].sort().join(", ");
+    check(asked.origin === originOf("vault") && asked.pathname === "/" && asked.searchParams.get("account") === ME && parts === "account, export, return", `the tab was sent to ${asked.origin}${asked.pathname} with ${parts}`);
+    check(asked.searchParams.get("return") === `${HOME}/@${APP}/settings`, `the way back is ${asked.searchParams.get("return")}`);
+    check(context.pages().length === tabs && new URL(page.url()).host === `home.${root}`, `her tab is at ${page.url()}, of ${context.pages().length} tabs`);
+    return `a tab of its own at ${asked.origin}${asked.pathname} (account, export, return; ${asked.href.length} characters); the way back is ${asked.searchParams.get("return")}; ${prompted - promptsBefore} passkey prompts`;
+});
+
+await look("the Bridge screen again: what the bridge holds and every row under way are as her own Ethereum left them (it is another thing: nothing of the wallet's touched the bridge)", async () => {
+    await press(eth.getByTestId("tab-bridge"));
+    await rowsAre("a row in each state", EVERY_STATE, 90000);
+    await shows("what the bridge holds for her", () => said("held-amount"), "0.00116");
+    await shows("the vault's totals", totals, "0.002 | 0.00082 | 1");
 });
 
 // ------------------------------------------------ the terminal view beside the page
@@ -760,6 +1348,26 @@ await step(a, `the bridge's query service answers ${ME} what is her own, asked b
     check(own.status === 200, `the query service answered ${own.status}: ${own.body.replace(/\s+/g, " ").slice(0, 300)}`);
     fs.writeFileSync(path.join(DIR, "read-own-mine.json"), own.body);
     side("own", String(made));
+});
+
+await step(a, `HER ADDRESS IS HER VAULT'S: asked by this script from the app's page in the older way (host:vault, for the app's seed "ethereum"), her vault gives the public key at m/44'/60'/0'/0/0; the address this script makes of that key alone (Keccak-256 of its two coordinates, the last 20 bytes, in the checksum form: written out in this script and held to published answers) is the address the Wallet showed from the first, and the one the faucet paid`, async () => {
+    // FAULT CAUGHT: an address of another key than the vault's at Ethereum's path (another seed, another path, the
+    // compressed key hashed): what is sent to it is at an address no wallet of hers finds again.
+    // (THE WALK'S LAST STEP, after the app's own address was typed as a tab: asking in the older way frames the older
+    // supervisor in the app's page, which leaves this browser with her session at the app's own host. Made before
+    // that step, it took the network's question away from it: "Continue as" was then pressed 0 times.)
+    const H = 0x80000000;
+    const xpub = await view().evaluate(async (path) => {
+        const lib = await import("/common/common-lib.js");
+        return lib.getSupervisor().functionCall({ service: "host", plugin: "vault", intf: "keys", method: "extendedPublic", params: [{ seed: "ethereum", suite: "bip39-bip32-k1-v1", path, tweak: undefined, expected: undefined }] });
+    }, [(H | 44) >>> 0, (H | 60) >>> 0, H >>> 0, 0, 0]);
+    check(typeof xpub === "string" && xpub.startsWith("xpub"), "the older way did not answer a public key");
+    // (BIP32's 78 bytes: 4 of version, the depth, 4 of the parent, 4 of the child's number, 32 of chain code, the key.)
+    const bytes = base58check(xpub);
+    check(bytes.length === 78 && bytes[4] === 5 && bytes.readUInt32BE(9) === 0 && (bytes[45] === 2 || bytes[45] === 3), "the vault's answer is not a public key at the fifth step of a path, child 0");
+    const address = addressOfKey(bytes.subarray(45));
+    check(address === HERS, `the Wallet showed ${HERS}; the vault's public key at m/44'/60'/0'/0/0 gives ${address}`);
+    return `${address} by both ways`;
 });
 
 await done();

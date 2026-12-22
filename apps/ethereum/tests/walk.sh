@@ -16,12 +16,24 @@
 #     (Ethereum's finality moving on, the deposit's proof, the batch, the
 #     providers' daemons, the execution's proof), and what alicesmith does
 #     (a move out, its cancel) she does on the page.
+#     Then HER OWN ETHEREUM, the wallet's part, in the same page: a
+#     development Ethereum node (offchain/devnode, A TEST TOOL, chain 1337)
+#     behind an https front at outside.<the network's name>:<a free port>
+#     (browser.mjs says why not outside.localhost), which she
+#     names as her own node in Settings; her address from her vault; the
+#     faucet's ETH and two test coins; nothing read until she presses for
+#     it; the two coins added by their contracts; three sends, each with its
+#     quote first; the node's own balances held to the page's; a host she
+#     never allowed; the node stopped.
 #   then, in the same browser, tests/terminal.mjs: the app's terminal view
 #     (`clpsi open eth`, a scratch home under /tmp) beside the open page,
 #     as the same account.
 #
-# THE ETHEREUM SIDE IS A TEST: tests/lib.sh says what is played. There is no
-# Ethereum node; every proof and signature is really checked on the chain.
+# THE ETHEREUM SIDE IS A TEST: tests/lib.sh says what is played. For the
+# BRIDGE there is no Ethereum node (every proof and signature is really
+# checked on the chain); the WALLET's node is the development node, which
+# knows nothing of the bridge's vault: the two parts share the chain id and
+# nothing else.
 #
 # WHAT THE CHAIN HOLDS is checked from the command line at the same points
 # as before the page was there (side.sh: credited, deposit-again, too-much,
@@ -41,6 +53,11 @@
 # an Ethereum wallet sending the deposit's call or the batch's (the page
 # shows each call, and the walk holds what it shows); the plugin's `prove`,
 # `make_batch`, `gather` and `claim_call`, which the page does not have.
+# Of her own Ethereum: Home's question about a host (this tree's page
+# library has none: the walk allows the host in the client's own frame); a
+# locked vault, or none on the device; the vault's own page beyond the tab
+# that is opened for it; a second address, a wallet brought in; a node
+# built in for a network (Ethereum's own servers are never asked).
 #
 # Every step prints "ok" or "FAIL"; the first failure ends the run.
 set -uo pipefail
@@ -146,10 +163,32 @@ step "the app lists itself in the store from its deployed folder (psibase files 
 # beside it. The helpers and the walk are copied beside playwright-core.
 terminal_program() { [ -x "$BUILD/rust/release/clpsi" ]; }
 step "the terminal's program is in the build tree (rust/release/clpsi)" terminal_program
+# HER OWN ETHEREUM: the development node (a TEST TOOL), its faucet's key,
+# and the network's own certificate, which the node's https front serves.
+devnode_builds() { (cd "$APP_DIR" && ./build.sh devnode) && [ -x "$DEVNODE" ]; }
+step "the development Ethereum node builds (offchain/devnode, a TEST TOOL: ./build.sh devnode)" devnode_builds
+# However the walk ends: the node is stopped (if this walk's is still
+# there), and the faucet's key is removed.
+ended() {
+    local pid
+    pid=$(cat "$W/devnode.pid" 2> /dev/null)
+    if [ -n "$pid" ] && ps -p "$pid" -o command= 2> /dev/null | grep -q "eth-devnode serve"; then kill "$pid" 2> /dev/null; fi
+    rm -f "$FAUCET_KEY" "$W/devnode.pid"
+}
+trap ended EXIT
+faucet_key() { rm -f "$FAUCET_KEY"; (umask 077 && openssl rand -hex 32 > "$FAUCET_KEY") && [ "$(wc -c < "$FAUCET_KEY" | tr -d ' ')" = 65 ]; }
+step "its faucet's key is made here: a TEST key, in the walk's own directory, never printed, removed when the walk ends" faucet_key
+# WITHOUT A CERTIFICATE THE WALK STOPS HERE: the client reaches a node only
+# by https at a name, and nothing is weakened to do without one. The front
+# serves the network's own (tools/page-load/boot-chain.sh's pair): it is
+# for every name under the network's, and its key is the one the walk's
+# browser is told to take. Nothing is signed, and no CA's key is touched.
+front_cert() { [ -r "${PSIBASE_TLS_CERT:-$PSIBASE_CA/$PSIBASE_HOST.pem}" ] && [ -r "${PSIBASE_TLS_KEY:-$PSIBASE_CA/$PSIBASE_HOST.key}" ]; }
+step "the network's own certificate and key are there (PSIBASE_TLS_CERT and PSIBASE_TLS_KEY, or PSIBASE_CA's directory), for the node's https front to serve" front_cert
 cp "$REPO/packages/user/Home/ui/e2e/lib.mjs" "$WALK_MODULES/lib.mjs"
 cp "$REPO/packages/user/Home/ui/e2e/in-home.mjs" "$WALK_MODULES/in-home.mjs"
 cp "$REPO/packages/user/Home/ui/e2e/secret-key-steps.mjs" "$WALK_MODULES/secret-key-steps.mjs"
 cp "$REPO/packages/user/Supervisor/ui/e2e/first-contact.mjs" "$WALK_MODULES/first-contact.mjs"
 cp "$APP_DIR/tests/terminal.mjs" "$WALK_MODULES/ethereum-terminal.mjs"
 cp "$APP_DIR/tests/browser.mjs" "$WALK_MODULES/ethereum-browser.mjs"
-SIDE="$APP_DIR/tests/side.sh" WALK_DIR="$W" FIXTURE="$FIXTURE" CLPSI="$BUILD/rust/release/clpsi" node "$WALK_MODULES/ethereum-browser.mjs" "$PORT"
+SIDE="$APP_DIR/tests/side.sh" WALK_DIR="$W" FIXTURE="$FIXTURE" CLPSI="$BUILD/rust/release/clpsi" ETH_DEVNODE="$DEVNODE" FAUCET_KEY="$FAUCET_KEY" node "$WALK_MODULES/ethereum-browser.mjs" "$PORT"
