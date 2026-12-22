@@ -43,3 +43,9 @@ export { type AppNotice, type Badge, type BadgeChannel, type BadgeFollower, type
 export { accountName, accountNumber } from "./account-number";
 // A token's coin: the generated picture of a token that has none of its own and the ring round one that has, from its issuer and name; the recipe's lists and its count (coin.ts).
 export { type Coin, type CoinColour, type CoinCount, type CoinOptions, type CoinRecipe, COIN_BANDS, COIN_BLANKS, COIN_CENTRES, COIN_EDGES, COIN_FIELDS, COIN_FOLDS, COIN_INKS, COIN_KINDS, COIN_LARGE_FROM, COIN_MARKS, COIN_METALS, COIN_POSES, COIN_RECIPE, coinLooks, tokenCoin } from "./coin";
+// A person's image: the coin's ring for the account as its rim, and inside it a robot put together from the account alone, or the account's own picture; the recipe's lists and its count (person-coin.ts). The robots' parts are a large file that is fetched only where a robot is drawn (robots.ts, robot-parts.ts).
+export { type Person, type PersonOptions, type PersonRecipe, ROBOT_ACCESSORIES, ROBOT_BODIES, ROBOT_EYES, ROBOT_FACES, ROBOT_FIELDS, ROBOT_MOUTHS, ROBOT_OUTLINE, ROBOT_PAINTS, ROBOT_RECIPE, ROBOT_TONES, ROBOT_TURNS, emptyCoin, personCoin, personLooks } from "./person-coin";
+export type { RobotLayer, RobotPart, RobotParts } from "./robot-parts";
+export { robotParts } from "./robots";
+// The image of a name as it is typed, beside the field it is typed in: one piece for every page that has such a field (name-preview.ts).
+export { type NamePreviewOptions, namePreview, namePreviewOf, typedName } from "./name-preview";
