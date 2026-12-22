@@ -50,7 +50,7 @@ try {
     const authPage = async (user, not) => {
         const f = await until("auth-delg's page, loaded anew", async () => {
             const now = frameOf(one.page, APP);
-            return now && now !== not && (await now.locator("#new-account #name").isVisible()) ? now : undefined;
+            return now && now !== not && (await now.locator("#new-account #handle").isVisible()) ? now : undefined;
         });
         const told = await toldTo(f);
         check(told === user, `auth-delg's page, loaded anew, is told ${told}, not ${user}`);
@@ -73,7 +73,7 @@ try {
             await inView(one.page, row, 'the menu\'s row "New account"');
             check(words(await row.innerText()) === "＋ New account", `the row says "${words(await row.innerText())}"`);
             frame = await fromAccountMenu(one, "#me-make-owned", APP, 'the account menu: "＋ New account"');
-            await frame.locator("#new-account #name").waitFor({ state: "visible", timeout: T });
+            await frame.locator("#new-account #handle").waitFor({ state: "visible", timeout: T });
             check(new URL(frame.url()).pathname === "/new.html", `the dock shows ${frame.url()}`);
             check(words(await frame.locator("#new-account h1").innerText()) === "New account", `the page's title is "${words(await frame.locator("#new-account h1").innerText())}"`);
             const owner = await ownerLine(frame);
@@ -88,9 +88,9 @@ try {
 
     if (stopAt >= 3)
         await step(one, `3. the name typed, ONE press of "Create account": one transaction, no prompt; the page and the chain say ${OWNED} is ${ONE}'s`, async () => {
-            await type(one, one.page, frame, "#name", OWNED, "New account: the name");
-            check((await frame.locator("#name").inputValue()) === OWNED, `the field holds "${await frame.locator("#name").inputValue()}"`);
-            check((await frame.locator('#name-marks [data-met="false"]').count()) === 0, "a mark of the name is not met");
+            await type(one, one.page, frame, "#handle", OWNED, "New account: the name");
+            check((await frame.locator("#handle").inputValue()) === OWNED, `the field holds "${await frame.locator("#handle").inputValue()}"`);
+            check((await frame.locator('#handle-needs [data-met="false"]').count()) === 0, "a mark of the name is not met");
             const before = counted(one);
             check((await reads("accounts", "exists", { name: OWNED })) === false, `${OWNED} exists before it is made`);
             await press(one, one.page, frame, "#create", "New account: Create account");
@@ -179,8 +179,8 @@ try {
     if (stopAt >= 7)
         await step(one, `7. a name that is taken (${OWNED}) is refused in the page's words; the form stays; nothing was made`, async () => {
             frame = await fromAccountMenu(one, "#me-make-owned", APP, 'the account menu: "＋ New account"');
-            await frame.locator("#new-account #name").waitFor({ state: "visible", timeout: T });
-            await type(one, one.page, frame, "#name", OWNED, "New account: the name, again");
+            await frame.locator("#new-account #handle").waitFor({ state: "visible", timeout: T });
+            await type(one, one.page, frame, "#handle", OWNED, "New account: the name, again");
             const before = counted(one);
             await press(one, one.page, frame, "#create", "New account: Create account");
             const problem = frame.locator("#new-account #problem");
@@ -189,7 +189,7 @@ try {
             check(said === `The name ${OWNED} is already taken. Choose another.`, `the page says "${said}"`);
             await inView(one.page, problem, "the refusal");
             check((await frame.locator("#created").count()) === 0, "the page says an account was made");
-            check((await frame.locator("#name").inputValue()) === OWNED, `the field holds "${await frame.locator("#name").inputValue()}" after the refusal`);
+            check((await frame.locator("#handle").inputValue()) === OWNED, `the field holds "${await frame.locator("#handle").inputValue()}" after the refusal`);
             await onePrimary(frame, "#card", "create");
             // (The chain itself refuses a name that exists: the press is one transaction, pushed and refused.)
             const cost = await costs(one, before, { pushes: 1, refused: 1 }, "Create account, for a name that is taken");
