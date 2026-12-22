@@ -24,6 +24,18 @@ pub fn bytes<const N: usize>(s: &str) -> Result<[u8; N]> {
         .try_into()
         .map_err(|_| format!("Expected {N} bytes"))
 }
+/// The `N` bytes `s` writes, when it writes them the ONE way a schedule
+/// does: 2N lower-case hex digits and nothing else. A schedule's hash is
+/// over its text (`Network::root`), so a value has one text there:
+/// "0x07000000" and "0700000A" are not taken for "07000000" and "0700000a",
+/// which would be the same fork under three hashes.
+pub fn plain<const N: usize>(s: &str) -> Result<[u8; N]> {
+    ensure(
+        s.len() == 2 * N && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "Fork schedule hex form",
+    )?;
+    bytes(s)
+}
 pub fn hash(data: &[u8]) -> Hash {
     Sha256::digest(data).into()
 }
@@ -127,6 +139,18 @@ pub struct Fork {
     pub version: String,
     pub layout: Layout,
 }
+impl Fork {
+    /// The fork of the version `version`, written the one way a schedule
+    /// writes a version (`plain`). A fork that is not read from a
+    /// schedule's text is made by this and by nothing else.
+    pub fn new(epoch: u64, version: [u8; 4], layout: Layout) -> Self {
+        Self {
+            epoch,
+            version: hex(version),
+            layout,
+        }
+    }
+}
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ForkJson {
@@ -170,13 +194,13 @@ pub struct Network {
 }
 impl Network {
     pub fn validate(&self) -> Result<()> {
-        let _: Hash = bytes(&self.genesis_root)?;
+        let _: Hash = plain(&self.genesis_root)?;
         ensure(
             !self.forks.is_empty() && self.forks.len() <= 16,
             "Fork schedule limit",
         )?;
         for (i, f) in self.forks.iter().enumerate() {
-            let _: [u8; 4] = bytes(&f.version)?;
+            let _: [u8; 4] = plain(&f.version)?;
             ensure(
                 i == 0
                     || (f.epoch > self.forks[i - 1].epoch && f.layout >= self.forks[i - 1].layout),
@@ -191,6 +215,48 @@ impl Network {
             .rev()
             .find(|f| f.epoch <= slot / 32)
             .ok_or_else(|| "Unsupported pre-Deneb fork".into())
+    }
+    /// This schedule with the forks still AHEAD of `slot` set to `ahead`.
+    /// A fork has BEGUN at `slot` when its first slot (`epoch * 32`) is
+    /// `slot` or before it: it is the fork of that slot or of an earlier
+    /// one (`fork`). Every fork that has begun stays as it is, and `ahead`
+    /// follows them; each fork of `ahead` begins after `slot`. So `ahead`
+    /// adds a fork, changes one that has not begun, or, by leaving it out,
+    /// takes one back. It cannot change a fork that has begun, the genesis
+    /// root or the genesis time. The result is a schedule `validate` takes.
+    ///
+    /// `begun` is how many forks the caller holds to have begun. It must be
+    /// this schedule's own count at `slot`. Otherwise a caller who is late
+    /// by one slot would be answered as if its list had done what it
+    /// meant: a list that leaves out a fork that began a moment ago takes
+    /// nothing back, and one that names it at a later epoch adds a fork
+    /// nobody meant.
+    pub fn with_forks_ahead(&self, slot: u64, begun: usize, ahead: Vec<Fork>) -> Result<Self> {
+        let epoch = slot / 32;
+        let mut forks: Vec<Fork> = self
+            .forks
+            .iter()
+            .filter(|f| f.epoch <= epoch)
+            .cloned()
+            .collect();
+        if forks.len() != begun {
+            return Err(format!(
+                "Forks that have begun: {}, not {begun}",
+                forks.len()
+            ));
+        }
+        ensure(
+            ahead.iter().all(|f| f.epoch > epoch),
+            "A fork that has begun cannot be set",
+        )?;
+        forks.extend(ahead);
+        let network = Self {
+            genesis_root: self.genesis_root.clone(),
+            genesis_time: self.genesis_time,
+            forks,
+        };
+        network.validate()?;
+        Ok(network)
     }
     pub fn root(&self) -> String {
         hex(json_hash(self))
@@ -843,6 +909,238 @@ mod tests {
         assert_ne!(on.root(), network.root());
         assert_eq!(on.fork(505600 * 32 - 1).unwrap().layout, Layout::Electra);
         assert_eq!(on.fork(505600 * 32).unwrap().layout, Layout::Gloas);
+    }
+    /// ONLY THE FORKS STILL AHEAD ARE SET (`with_forks_ahead`). A fork has
+    /// begun at its first slot, where `fork` begins to answer it; from that
+    /// slot on it cannot be set, changed or taken back, and one slot before
+    /// it can.
+    ///
+    /// The faults this catches: the boundary one slot (or one epoch) off
+    /// either way; a fork that has begun dropped or rewritten by the list
+    /// given; the genesis root or time taken from anywhere but the schedule
+    /// itself; a result `validate` refuses being returned.
+    #[test]
+    fn only_the_forks_ahead_of_a_slot_are_set() {
+        let electra = Fork::new(0, [5, 0, 0, 0], Layout::Electra);
+        let fulu = Fork::new(100, [6, 0, 0, 0], Layout::Electra);
+        let gloas = Fork::new(282, [7, 0, 0, 0], Layout::Gloas);
+        // (A fork made of its bytes is the fork its text reads as.)
+        assert_eq!(
+            gloas,
+            serde_json::from_str::<Fork>(
+                r#"{"epoch":282,"version":"07000000","electra":true,"gloas":true}"#
+            )
+            .unwrap()
+        );
+        let network = Network {
+            genesis_root: hex([1; 32]),
+            genesis_time: 1_700_000_000,
+            forks: vec![electra.clone(), fulu.clone(), gloas.clone()],
+        };
+        let begins = 282 * 32;
+        // The count of forks begun, said true: two before the Gloas fork's
+        // first slot, three from it on.
+        let begun = |slot: u64| if slot < begins { 2 } else { 3 };
+        let forks = |slot: u64, ahead: &[&Fork]| {
+            network
+                .with_forks_ahead(
+                    slot,
+                    begun(slot),
+                    ahead.iter().map(|f| (*f).clone()).collect(),
+                )
+                .map(|n| {
+                    assert_eq!(
+                        (&n.genesis_root, n.genesis_time),
+                        (&network.genesis_root, network.genesis_time)
+                    );
+                    n.validate().unwrap();
+                    n.forks
+                })
+        };
+
+        // ONE SLOT BEFORE IT BEGINS the Gloas fork is ahead: it is changed
+        // (another epoch, another version), taken back, or said again; the
+        // two that have begun stay as they are.
+        let later = Fork::new(300, [7, 0, 0, 1], Layout::Gloas);
+        assert_eq!(
+            forks(begins - 1, &[&later]).unwrap(),
+            [electra.clone(), fulu.clone(), later.clone()]
+        );
+        assert_eq!(
+            forks(begins - 1, &[]).unwrap(),
+            [electra.clone(), fulu.clone()]
+        );
+        assert_eq!(forks(begins - 1, &[&gloas]).unwrap(), network.forks);
+        // A fork of the very next epoch is ahead. One of this epoch is not:
+        // it has begun, at the epoch's first slot as at its last.
+        let next = Fork::new(282, [9, 0, 0, 0], Layout::Electra);
+        assert_eq!(
+            forks(begins - 1, &[&next, &later]).unwrap(),
+            [electra.clone(), fulu.clone(), next.clone(), later.clone()]
+        );
+        let this = Fork::new(281, [9, 0, 0, 0], Layout::Electra);
+        for slot in [281 * 32, begins - 1] {
+            assert_eq!(
+                forks(slot, &[&this]).unwrap_err(),
+                "A fork that has begun cannot be set"
+            );
+        }
+
+        // AT ITS FIRST SLOT, AND AFTER, it has begun: it stays, whatever the
+        // list says, and the list may not name it or an earlier epoch.
+        for slot in [begins, begins + 1, begins + 31, begins + 32] {
+            assert_eq!(forks(slot, &[]).unwrap(), network.forks, "{slot}");
+            for named in [&gloas, &later, &fulu] {
+                let refused = named.epoch <= slot / 32;
+                assert_eq!(
+                    forks(slot, &[named]).is_err(),
+                    refused,
+                    "{slot} {}",
+                    named.epoch
+                );
+            }
+        }
+        assert_eq!(
+            forks(begins, &[&gloas]).unwrap_err(),
+            "A fork that has begun cannot be set"
+        );
+        // (`later`, of epoch 300, is ahead of all four slots: it follows
+        // the three that have begun.)
+        assert_eq!(
+            forks(begins, &[&later]).unwrap(),
+            [electra.clone(), fulu.clone(), gloas.clone(), later.clone()]
+        );
+
+        // THE CALLER SAYS HOW MANY HAVE BEGUN, and is refused when the
+        // schedule counts otherwise: whoever is one slot late (it holds two
+        // to have begun, and the Gloas fork began at this slot) is not
+        // answered as if its list had taken the fork back or put it later,
+        // and whoever is one slot early is not either. Whatever the list.
+        for ahead in [vec![], vec![later.clone()], vec![gloas.clone()]] {
+            assert_eq!(
+                network
+                    .with_forks_ahead(begins, 2, ahead.clone())
+                    .unwrap_err(),
+                "Forks that have begun: 3, not 2"
+            );
+            assert_eq!(
+                network
+                    .with_forks_ahead(begins - 1, 3, ahead.clone())
+                    .unwrap_err(),
+                "Forks that have begun: 2, not 3"
+            );
+            assert_eq!(
+                network.with_forks_ahead(begins - 1, 0, ahead).unwrap_err(),
+                "Forks that have begun: 2, not 0"
+            );
+        }
+
+        // The whole schedule is held to `validate`: the list in its order,
+        // a layout that does not go back from the last fork that has begun,
+        // and sixteen forks at most.
+        let back = Fork::new(400, [8, 0, 0, 0], Layout::Electra);
+        assert_eq!(
+            forks(begins, &[&back]).unwrap_err(),
+            "Fork schedule order",
+            "Electra's layout after Gloas has begun"
+        );
+        forks(begins - 1, &[&back]).unwrap();
+        assert_eq!(
+            forks(begins - 1, &[&later, &gloas]).unwrap_err(),
+            "Fork schedule order"
+        );
+        assert_eq!(
+            forks(begins - 1, &[&later, &later]).unwrap_err(),
+            "Fork schedule order"
+        );
+        let many = |count: u64| -> Vec<Fork> {
+            (0..count)
+                .map(|i| Fork::new(1000 + i, [10, 0, 0, 0], Layout::Gloas))
+                .collect()
+        };
+        // (Two have begun at slot 9000: fourteen more make sixteen.)
+        assert_eq!(
+            network
+                .with_forks_ahead(9000, 2, many(14))
+                .unwrap()
+                .forks
+                .len(),
+            16
+        );
+        assert_eq!(
+            network.with_forks_ahead(9000, 2, many(15)).unwrap_err(),
+            "Fork schedule limit"
+        );
+        // A SCHEDULE OF NO FORK is none. (Before the first fork's epoch
+        // nothing has begun, and a list that names nothing leaves nothing.)
+        let unborn = Network {
+            genesis_root: hex([1; 32]),
+            genesis_time: 1_700_000_000,
+            forks: vec![fulu.clone()],
+        };
+        assert_eq!(
+            unborn.with_forks_ahead(31, 0, vec![]).unwrap_err(),
+            "Fork schedule limit"
+        );
+        assert_eq!(
+            unborn
+                .with_forks_ahead(31, 0, vec![gloas.clone()])
+                .unwrap()
+                .forks,
+            [gloas.clone()]
+        );
+    }
+    /// A SCHEDULE WRITES A VALUE ONE WAY. Its hash is over its text, so a
+    /// genesis root or a version written another way (a prefix, a capital
+    /// letter, a byte short) is no schedule: `init`, the result of
+    /// `setForks` and a relayer reading its file all refuse it, in place of
+    /// keeping the same network under another hash.
+    #[test]
+    fn a_schedule_writes_its_hex_one_way() {
+        let network = |root: String, version: &str| Network {
+            genesis_root: root,
+            genesis_time: 1_700_000_000,
+            forks: vec![Fork {
+                epoch: 0,
+                version: version.into(),
+                layout: Layout::Electra,
+            }],
+        };
+        let root = hex([0xab; 32]);
+        network(root.clone(), "0700000a").validate().unwrap();
+        assert_eq!(
+            network(root.clone(), "0700000a").forks[0],
+            Fork::new(0, [7, 0, 0, 10], Layout::Electra)
+        );
+        for version in [
+            "0x0700000a",
+            "0700000A",
+            "0700000",
+            "0700000a0",
+            " 700000a",
+            "",
+        ] {
+            assert_eq!(
+                network(root.clone(), version).validate().unwrap_err(),
+                "Fork schedule hex form",
+                "{version}"
+            );
+        }
+        for other in [
+            format!("0x{root}"),
+            root.to_uppercase(),
+            root[2..].to_string(),
+            format!("{root}00"),
+        ] {
+            assert_eq!(
+                network(other.clone(), "0700000a").validate().unwrap_err(),
+                "Fork schedule hex form",
+                "{other}"
+            );
+        }
+        // (The forms that are refused are bytes all the same: it is the
+        // text that is held to one form.)
+        assert_eq!(bytes::<4>("0x0700000A").unwrap(), [7, 0, 0, 10]);
     }
     /// The execution part of a witness is one form or the other, written
     /// as the form itself: the one before Gloas as it always was.
