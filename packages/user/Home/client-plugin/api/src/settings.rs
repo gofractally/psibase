@@ -23,13 +23,30 @@
 //!   its pairs in the ascending order of the apps' NUMBERS, which is not
 //!   the order of their names. Bytes with the pairs in another order, or
 //!   with an app twice, are no record: psio's reader refuses them.
-//! - THE CAP. The record declares psio's cap, 16,256 bytes, and takes no
+//! - THE CAP. The record declares psio's cap, 65,535 bytes, and takes no
 //!   more: psio refuses a packed form past it, on the way out and on the
 //!   way in. It is the record's most (`Record::MOST`, taken from the
-//!   declaration) and THE REAL LIMIT. Every list, map and text has a
-//!   bound of its own besides, the page's own; the bounds do NOT add up
-//!   to the cap (filled to their bounds the members would take far more),
-//!   and a person whose settings pass it is told that they are not kept.
+//!   declaration) and THE REAL LIMIT OF THE WHOLE. 65,535 is the largest
+//!   cap for which psio writes a record's header and offsets in two
+//!   bytes: one more is the next class, four bytes, and other bytes for
+//!   every record. The folder and the launcher inside it declare the
+//!   same.
+//!   WHAT IT HOLDS: 1024 apps, each with a place on the home screen and
+//!   its three flags set, are 48,153 bytes (`tests/record.rs` measures
+//!   it).
+//!   EACH MEMBER'S BOUND IS ITS OWN SANITY LIMIT, and "apps" is one
+//!   number, 1024, wherever a member is app by app. The bounds do NOT
+//!   add up to the cap: filled to their bounds the members would take
+//!   far more, and a person whose settings pass the cap is told that
+//!   they are not kept.
+//!   THE CAP IS RAISED ONLY TOGETHER WITH A NEW `v`, AND NEVER LOWERED.
+//!   There is no higher cap of its class: a higher one is four bytes
+//!   for the header and each offset, another layout for every record.
+//!   A build of THIS record does not find the `v` of such bytes where
+//!   it looks, so to it they are no record (psio's refusal: the settings
+//!   module's tests hold that), and it cannot say that they are a newer
+//!   version's. Lowered, a build would refuse what was written under
+//!   this cap.
 
 use psibase_client_plugin::settings::Record;
 use psibase_client_plugin::AccountNumber;
@@ -47,7 +64,7 @@ pub enum Appearance {
 
 /// A folder of apps on a page of the home screen.
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-#[pssz(max_dynamic_data = 16256)]
+#[pssz(max_dynamic_data = 65535)]
 pub struct Folder {
     /// What the view keys the folder by while it is renamed, moved and
     /// filled: the number of the page's `f:<n>`.
@@ -71,7 +88,7 @@ pub enum Slot {
 /// The home screen as the person arranged it: pages, each an ordered list
 /// of what stands on it. Nothing of a device's screen is here.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-#[pssz(max_dynamic_data = 16256)]
+#[pssz(max_dynamic_data = 65535)]
 pub struct Launcher {
     #[psio(max = 1024, element(max = 1024))]
     pub pages: Vec<Vec<Slot>>,
@@ -85,14 +102,14 @@ pub struct Launcher {
 /// (It is psio's JSON text too, `JsonText`: the vectors file has each
 /// record as text, and the terminal's settings view prints the record.)
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-#[pssz(max_dynamic_data = 16256)]
+#[pssz(max_dynamic_data = 65535)]
 pub struct HomeSettings {
     /// The version of what the members MEAN: [`Record::V`], 1.
     pub v: u8,
     pub appearance: Option<Appearance>,
     /// "May reach me when closed", app by app, where the account said so.
-    /// (As many apps as the home screen's page holds, here and in the two
-    /// maps below.)
+    /// (At most 1024 apps, here and in the three maps below: the one
+    /// number for "apps".)
     #[psio(max = 1024)]
     pub reach: Option<BTreeMap<AccountNumber, bool>>,
     /// "May use the camera and microphone", app by app, where the account
@@ -103,9 +120,10 @@ pub struct HomeSettings {
     #[psio(max = 1024)]
     pub asks: Option<BTreeMap<AccountNumber, bool>>,
     /// "Asked and not allowed", app by app: the domains the person
-    /// refused, in the order they refused them. A domain is at most 253
-    /// bytes; what a domain is, the page and the Hosts registry say.
-    #[psio(max = 64, values(max = 16, element(max = 253)))]
+    /// refused, in the order they refused them: at most 16 for an app. A
+    /// domain is at most 253 bytes; what a domain is, the page and the
+    /// Hosts registry say.
+    #[psio(max = 1024, values(max = 16, element(max = 253)))]
     pub hosts_refused: Option<BTreeMap<AccountNumber, Vec<String>>>,
     pub launcher: Option<Launcher>,
 }

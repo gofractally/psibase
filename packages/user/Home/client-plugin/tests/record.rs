@@ -68,8 +68,28 @@ fn read(plain: &[u8]) -> Result<(HomeSettings, bool), Refused> {
 }
 
 #[test]
-fn the_most_is_the_cap_the_record_declares() {
-    assert_eq!(MOST, 16_256);
+fn the_most_is_the_cap_the_record_declares_and_the_last_of_its_class() {
+    // The header and every offset are two bytes wide, in the record and in
+    // the two records inside it...
+    let width = psio::pssz::auto_pssz_width::<HomeSettings>();
+    assert_eq!(
+        [
+            width,
+            psio::pssz::auto_pssz_width::<Launcher>(),
+            psio::pssz::auto_pssz_width::<Folder>()
+        ],
+        [2, 2, 2]
+    );
+    // ...and 65,535 is the last cap psio gives that width: one more is
+    // the next class, four bytes.
+    assert_eq!(
+        (
+            MOST,
+            psio::pssz::width_class(Some(MOST)),
+            psio::pssz::width_class(Some(MOST + 1))
+        ),
+        (65_535, 2, 4)
+    );
 }
 
 #[test]
@@ -81,30 +101,56 @@ fn the_record_with_nothing_set_is_of_this_builds_version_and_is_written() {
     ));
 }
 
-/// A record that packs to exactly the most and `past` bytes more: a full
-/// page of apps, and a folder whose name is as long as that takes.
+/// A record that packs to exactly the most and `past` bytes more: 4
+/// full pages of apps, and a page of folders, 2 of them full and one
+/// whose apps and name are as many as that takes.
 fn filling(past: usize) -> HomeSettings {
-    arranged(vec![
-        apps(1024).into_iter().map(Slot::App).collect(),
-        vec![folder("n".repeat(72 + past), apps(610))],
-    ])
+    let mut pages: Vec<Vec<Slot>> = (0..4)
+        .map(|_| apps(1024).into_iter().map(Slot::App).collect())
+        .collect();
+    let mut folders: Vec<Slot> = (0..2).map(|_| folder(String::new(), apps(1024))).collect();
+    folders.push(folder("n".repeat(7 + past), apps(502)));
+    pages.push(folders);
+    arranged(pages)
 }
 
 #[test]
 fn a_record_at_the_cap_goes_round_and_a_byte_past_it_is_not_written_or_read() {
     let at = filling(0);
     let plain = set(at.clone()).unwrap_or_default();
-    assert!(matches!((plain.len(), read(&plain)), (16_256, Ok((shown, false))) if shown == at));
+    assert!(matches!((plain.len(), read(&plain)), (65_535, Ok((shown, false))) if shown == at));
     // One byte more, in the folder's name: nothing is written.
     assert!(matches!(set(filling(1)), Err(Refused::Pssz(_))));
     // More bytes than the most are refused by their length, unread.
     assert!(matches!(
         get::<HomeSettings>(&vec![0; MOST + 1]),
         Err(Refused::TooLarge {
-            bytes: 16_257,
-            most: 16_256
+            bytes: 65_536,
+            most: 65_535
         })
     ));
+}
+
+/// WHAT THE CAP HOLDS: 1024 apps, each with one place on the home screen
+/// and its three flags set. The record is written, in the bytes measured
+/// here, and read back.
+#[test]
+fn the_cap_holds_1024_apps_each_with_a_place_and_its_three_flags() {
+    let all = HomeSettings {
+        reach: flags(1024),
+        media: flags(1024),
+        asks: flags(1024),
+        launcher: Some(Launcher {
+            pages: vec![apps(1024).into_iter().map(Slot::App).collect()],
+        }),
+        ..empty()
+    };
+    let plain = set(all.clone()).unwrap_or_default();
+    assert!(
+        matches!((plain.len(), read(&plain)), (48_153, Ok((shown, false))) if shown == all),
+        "{} bytes",
+        plain.len()
+    );
 }
 
 /// EVERY BOUND of the record, one by one: filled to it the record is
@@ -144,7 +190,7 @@ fn each_list_map_and_text_holds_its_bound() {
                 hosts_refused: hosts(n, 1, 4),
                 ..empty()
             },
-            64,
+            1024,
         ),
         (
             "refused domains of an app",
@@ -197,7 +243,7 @@ fn each_list_map_and_text_holds_its_bound() {
 /// its pairs: what lets a test write pairs in an order, and an app twice,
 /// that no map holds.
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
-#[pssz(max_dynamic_data = 16256)]
+#[pssz(max_dynamic_data = 65535)]
 struct Listed {
     v: u8,
     appearance: Option<Appearance>,
@@ -264,7 +310,7 @@ fn a_hashed_app_and_a_readable_one_are_keys_of_one_map_in_bytes_and_in_text() {
 
 /// A folder as a LATER build may declare it: one more member, at its end.
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, JsonText)]
-#[pssz(max_dynamic_data = 16256)]
+#[pssz(max_dynamic_data = 65535)]
 struct LaterFolder {
     id: u32,
     #[psio(max = 120)]
@@ -284,7 +330,7 @@ enum LaterSlot {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, JsonText)]
-#[pssz(max_dynamic_data = 16256)]
+#[pssz(max_dynamic_data = 65535)]
 struct LaterLauncher {
     #[psio(max = 1024, element(max = 1024))]
     pages: Vec<Vec<LaterSlot>>,
@@ -293,7 +339,7 @@ struct LaterLauncher {
 /// The record as a LATER build may declare it: the same members, and one
 /// more at the end.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, JsonText)]
-#[pssz(max_dynamic_data = 16256)]
+#[pssz(max_dynamic_data = 65535)]
 struct LaterSettings {
     v: u8,
     appearance: Option<Appearance>,
@@ -303,7 +349,7 @@ struct LaterSettings {
     media: Option<BTreeMap<AccountNumber, bool>>,
     #[psio(max = 1024)]
     asks: Option<BTreeMap<AccountNumber, bool>>,
-    #[psio(max = 64, values(max = 16, element(max = 253)))]
+    #[psio(max = 1024, values(max = 16, element(max = 253)))]
     hosts_refused: Option<BTreeMap<AccountNumber, Vec<String>>>,
     launcher: Option<LaterLauncher>,
     next: Option<u32>,
@@ -405,7 +451,7 @@ fn what_a_later_build_added_to_a_folder_is_told_from_inside_the_launcher() {
 /// The record with its look as the number it is in bytes: what lets a test
 /// write a look that this build does not know.
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
-#[pssz(max_dynamic_data = 16256)]
+#[pssz(max_dynamic_data = 65535)]
 struct Looks {
     v: u8,
     appearance: Option<u8>,
