@@ -14,26 +14,68 @@ the transaction, checked on the device, is a later stage; a row has room for it.
 | a note | written to this origin's `localStorage` (`psibase-client-host-signed-pending:<name>`) by `noteSending`, synchronously, BEFORE the POST: the bytes (up to 16 KiB), the time, the host it goes to, and whose page sent it |
 | a row | in IndexedDB `psibase-client-host-signed`, store `sent`, at `[chain, account, time, name]`: what `host/signed-rows.ts` reads from the bytes (the id, each action's sender, service, method and size, the block it named, its expiration or sequence, how many claims and signatures) and what the node answered (status, level, outcome, block, the id it named, its error text, the action a refusal named). A trace is never kept |
 | a line | store `readers`, at `[chain, account, app]`: `{ allowed, at }`. An app that asked has one |
+| what is remembered | store `remembered`, at `[chain, account, the first 16 bytes of the id]`: `{ at, rows }`, the date the transaction was first sent and how many rows hold it now. The key's last part is bytes, not text |
+| the count and the settings | store `accounts`, at `[chain, account]`: `{ whole, pruned, remembered, bytes, keep? }`. Written in the same database transaction as every write and removal of a row, so it is never counted again from the rows |
+| the whole rows that have a large part | store `large`, at a row's own key, no value: the oldest row there is to prune is found without reading every row |
+
+The database is at version 2 (`HOST_SIGNED_VERSION`). One of an earlier form is made anew when
+it is opened, not read: its rows and its leave are gone (`makeSignedStores` in
+`storage-keys.ts`). There is no second way of reading a row.
 
 ### How much of a transaction a row keeps
 
 | | What the row holds | When |
 |---|---|---|
 | whole | the bytes that were sent | the transaction is at most 1 MiB (`KEPT_BYTES`); whatever its size where the browser says it keeps this origin's storage (`navigator.storage.persisted()` answered yes) |
-| pruned | what is read from the bytes, as in any row, and each named action's arguments where they are at most 16 KiB (`SMALL_ARGUMENT`); arguments of more as their size and their SHA-256. The row says `pruned` | the transaction is larger |
+| pruned | what is read from the bytes, as in any row, and each named action's arguments where they are at most 16 KiB (`SMALL_ARGUMENT`); arguments of more as their size and their SHA-256. The row says `pruned` | the transaction is larger; or the person's quota was reached (below) |
+| remembered | no row: the first 16 bytes of the id and the date it was first sent | always, of every transaction that had an id, from its first writing; all that is left when the row has gone for its age or for the quota |
 
 A pruned row still has the transaction's id, which is the SHA-256 of the whole packed
 transaction, so bytes shown later can be checked against it, and a large argument against
 its own hash. In the database a hash is its 32 bytes (the id, a large argument's SHA-256);
-it is hex only where it is handed to a page to be shown. A row written before this form
-(its id as text, no arguments) is read as it is.
+it is hex only where it is handed to a page to be shown.
+
+What is remembered is what tells a transaction this browser sent from one it did not, after
+the row is gone: half of the id is enough for that. It is never removed for age or quota.
 
 A row names at most 64 actions (`MOST_ACTIONS`) and says how many there were. Bytes that
 are not a transaction are kept up to the same bound; above it the row says their size and
 why they could not be read.
 
-The newest 5,000 rows of an account are kept. The log outlives a sign-out; "Erase what this
-browser kept" removes it; clearing one app's host state removes that app's line.
+### How long, and how much: the person's two settings
+
+Two settings, the account's own on this network in this browser (`SignedKeep`): `keepDays`
+(a row sent more than that many days ago goes) and `quota` (bytes the account's records may
+use). 0 is no limit. Until the person sets them: no limit of age, and 256 MiB (`TAB_QUOTA`)
+where the browser may clear this origin's storage, no limit of space where it keeps it.
+
+They are applied after every fold, to each account the fold wrote to (`settle`), in this
+order:
+
+1. THE AGE. Every row sent before the day the person set becomes its remembered line.
+2. THE QUOTA, FIRST. While the count is over: the oldest whole row that has a large part (an
+   argument above 16 KiB, actions past those the row names, or bytes that are no
+   transaction) keeps its pruned form. No row goes for this. A whole row with no large part
+   is not pruned: its pruned form would lose the bytes and save next to nothing.
+3. THE QUOTA, THEN. While the count is still over: the oldest row becomes its remembered
+   line.
+
+Never a newer row before an older one of its kind, and never more than brings the count
+under. What is remembered is counted and is not removed: a quota below the lines themselves
+removes every row and then ends.
+
+A row is counted as what it keeps of the transaction and 256 bytes for the rest
+(`ROW_BYTES`): a whole row its bytes; a pruned one its small arguments and 32 for each hash.
+A remembered line is 24 (`LINE_BYTES`). The count is a figure to set a quota against, not
+what the browser's own accounting would say.
+
+`settle(..., dry)` works out the same figures and writes nothing (it opens the database for
+reading only): `{ toPruned, toRemembered, bytes }`. It is what the person will be shown
+before a setting that removes something is taken.
+
+The log outlives a sign-out. "Erase what this browser kept" removes all of it: the rows, the
+leave, what is remembered, the count and the settings. Clearing one app's host state removes
+that app's line and nothing else.
 
 A row's `state` is one word for what the node said: `sent` (no answer recorded), `unknown`
 (the node stopped waiting), `accepted`, `in-block`, `final`, `not-in`. `differs` is true where
@@ -79,9 +121,9 @@ or `"names"` (what it names and no arguments: a row from before the pruned form,
 whose bytes were not kept or could not be read). A list hands no bytes, no arguments and no
 hash. The one row asked for by `at` and `name` hands, for each action it names, `data` (hex)
 where the arguments are at most 16 KiB, and `hash` (hex, their SHA-256) where they are
-larger or were pruned. With `whole: true` it also hands large arguments that the device
-holds and `bytes`, the whole signed transaction as hex; that can be two megabytes of text,
-so a page asks for it only to show it.
+larger or were pruned. With `whole: true` it also hands `bytes`, the whole signed
+transaction as hex, and nothing else: a large argument is in those bytes. That can be two
+megabytes of text, so a page asks for it only to show it.
 
 Rows come newest first, at most `limit` (and 200). To read on, ask from the last row's `at`
 + 1 and leave out the rows you have: two rows can be of one millisecond.
@@ -190,7 +232,9 @@ No page of an app and no plugin can reach that object.
 - With leave it reads everything of that account on that network in this browser: each app
   the person used, each action, the bytes.
 - It cannot keep its own push out of the log or write a row.
-- It can crowd the log: older rows go past 5,000. It cannot pick which.
+- It can crowd the log. With a quota, older rows are pruned and then go as it sends more,
+  oldest first; it cannot pick which. What is remembered of each transaction stays, and so
+  does a line of 24 bytes for each one it sends: the quota does not bound those.
 - What it or a node writes into a row is shown as text by Activity, never as markup.
 
 ## Not built
@@ -220,10 +264,21 @@ No page of an app and no plugin can reach that object.
   same number. Leave to read is kept the same way. Another long-named sender, a service or a
   method with no spelling stays number text.
 - Fuel per transaction in a row (a row is additive: it has room).
+- A PAGE CANNOT YET READ THE COUNT OR SET THE SETTINGS. The store has them (`space`,
+  `setKeep`, `settle`); the requests of the page library, and Home's question before a
+  setting that removes something, are the next step.
+- "The browser keeps this origin's storage" is what `navigator.storage.persisted()` answers
+  in this frame. Home knows better (a tab, the installed app, a node of the person's own)
+  and will say so to the frame; until then a frame that is not told measures. The frame
+  does not ask the browser to keep its storage (`persist()`): that is Home's to ask.
 
 ## Tests
 
-`src/host/`: `signed-log.test.ts` (the notes, the rows, the store), `signed-sites.test.ts`
+`src/host/`: `signed-log.test.ts` (the notes, the rows, the store), `signed-depths.test.ts`
+(whole and pruned, and what a page is handed of each), `signed-space.test.ts` (the count,
+the two settings and what they remove, what is remembered, the database's form),
+`signed-erase.test.ts` (what a sign-out, one app's clearing and the erase each leave),
+`signed-long-names.test.ts`, `signed-sites.test.ts`
 (every place that pushes), `signed-reader.test.ts` (whose log, the leave, the dock's five
 actions), `signed-ask.test.ts` (when the person is asked, what ends a question),
 `frame-signed.test.ts` and `frame-signed-ask.test.ts` (through the real frame),

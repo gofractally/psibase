@@ -346,12 +346,7 @@ describe("notes become rows", () => {
         expect(await store.get(CHAIN, "alice", 20, "n20")).toMatchObject({ at: 20 });
         expect(await store.get(CHAIN, "alice", 20, "other")).toBeUndefined();
     });
-    it("an account's rows are bounded: the oldest go", async () => {
-        for (const at of [1, 2, 3, 4, 5]) noteAnswered(noteSending(signed().bytes, { path: "plugin" }, undefined, at), 200, okReply(), at + 1);
-        const store = memorySigned();
-        await foldNoted({ chain: async () => CHAIN, store, most: 3 });
-        expect((await store.list(CHAIN, "alice")).map((r) => r.at)).toEqual([5, 4, 3]);
-    });
+    // (How long rows are kept and how much they may use, the person's two settings: signed-space.test.ts.)
 });
 
 describe("who may read", () => {

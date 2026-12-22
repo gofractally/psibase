@@ -182,14 +182,15 @@ describe("what a reader is handed of a row", () => {
             for (const action of wire.actions) expect(Object.keys(action).sort()).toEqual(["method", "sender", "service", "size"]);
         }
     });
-    it("THE ONE ROW, whole: each small argument as hex; of a large one its SHA-256; the bytes that were sent only for `whole`, and then the large argument too", () => {
+    it("THE ONE ROW, whole: each small argument as hex; of a large one its SHA-256; the bytes that were sent only for `whole`", () => {
         const one = wireOf(whole.row, "row");
         expect(one.holds).toBe("whole");
         expect("bytes" in one).toBe(false);
         expect(one.actions).toEqual(names([{ data: hex(small) }, { size: large.length as never, hash: hex(sha256(large)) }]));
+        // (`whole` adds the bytes and nothing else: the large argument is in them, and is not sent a second time.)
         const all = wireOf(whole.row, "whole");
         expect(all.bytes).toBe(hex(whole.bytes));
-        expect(all.actions).toEqual(names([{ data: hex(small) }, { size: large.length as never, data: hex(large) }]));
+        expect(all.actions).toEqual(one.actions);
     });
     it("THE ONE ROW, pruned: the small argument as hex; of the large one the size and the SHA-256 that was kept; `whole` has no more to hand", () => {
         for (const depth of ["row", "whole"] as const) {
@@ -234,21 +235,11 @@ describe("the page library's request for one row", () => {
 describe("a row as it is kept in the browser's database", () => {
     const raw = (fake: ReturnType<typeof fakeIndexedDb>, key: unknown[]) =>
         new Promise<Record<string, unknown> | undefined>((resolve, reject) => {
-            const open = fake.idb.open(HOST_SIGNED_DB, 1);
+            const open = fake.idb.open(HOST_SIGNED_DB);
             open.onerror = () => reject(open.error);
             open.onsuccess = () => {
                 const got = open.result.transaction(HOST_SIGNED_STORE, "readonly").objectStore(HOST_SIGNED_STORE).get(key as IDBValidKey);
                 got.onsuccess = () => resolve(got.result as Record<string, unknown> | undefined);
-            };
-        });
-    const write = (fake: ReturnType<typeof fakeIndexedDb>, key: unknown[], value: unknown) =>
-        new Promise<void>((resolve, reject) => {
-            const open = fake.idb.open(HOST_SIGNED_DB, 1);
-            open.onerror = () => reject(open.error);
-            open.onsuccess = () => {
-                const tx = open.result.transaction(HOST_SIGNED_STORE, "readwrite");
-                tx.objectStore(HOST_SIGNED_STORE).put(value, key as IDBValidKey);
-                tx.oncomplete = () => resolve();
             };
         });
 
@@ -280,17 +271,5 @@ describe("a row as it is kept in the browser's database", () => {
         await store.put(CHAIN, rowOf("aa000001", note(bytes.length, 10), bytes));
         await store.put(CHAIN, rowOf("aa000001", { ...note(bytes.length, 10), answer: { at: 12, status: 200, level: "block", outcome: "ok" } }, undefined));
         expect(await store.get(CHAIN, "alice", 10, "aa000001")).toMatchObject({ id: hex(sha256(tx)), bytes, answer: { status: 200 } });
-    });
-    it("A ROW KEPT BEFORE THIS FORM (its id as text, no arguments) reads as it did", async () => {
-        vi.stubGlobal("IDBKeyRange", fakeKeyRange);
-        const fake = fakeIndexedDb();
-        const store = idbSigned(fake.idb, () => undefined);
-        // (The database is made by the first use.)
-        await store.list(CHAIN, "alice");
-        const before: SignedRow = { v: 1, name: "aa000001", at: 10, path: "plugin", app: "wallet", account: "alice", to: "", id: "ab".repeat(32), actions: [{ sender: "alice", service: "tokens", method: "credit", size: 30000 }], actionCount: 1, claims: 0, proofs: 1, size: 30100 };
-        await write(fake, [CHAIN, "alice", 10, "aa000001"], before);
-        expect(await store.get(CHAIN, "alice", 10, "aa000001")).toEqual(before);
-        expect(await store.list(CHAIN, "alice")).toEqual([before]);
-        expect(wireOf((await store.get(CHAIN, "alice", 10, "aa000001"))!, "row")).toMatchObject({ id: "ab".repeat(32), holds: "names" });
     });
 });

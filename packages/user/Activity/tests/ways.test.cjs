@@ -175,11 +175,12 @@ test("every i links to a part of the write-up that is there, and the write-up's 
         assert.ok(said.text.length <= 100 && said.text.endsWith("."), key);
     }
     for (const link of [...page.matchAll(/#\/how\/(how-[a-z]+)/g)].map((m) => m[1])) assert.ok(parts.includes(link), link);
-    // "The newest 5,000 rows are kept.": what the supervisor keeps.
+    // "A transaction of up to 1 MiB is kept whole.": what the supervisor keeps.
     const kept = readFileSync(join(__dirname, "../../Supervisor/ui/src/host/signed-rows.ts"), "utf8");
-    const most = Number((kept.match(/export const MOST_ROWS = (\d+);/) || [])[1]);
-    assert.ok(most > 0);
-    assert.ok(page.includes(`The newest ${ways.count(most)} rows are kept.`));
+    const [, a, b] = kept.match(/export const KEPT_BYTES = (\d+) \* (\d+);/) || [];
+    const whole = Number(a) * Number(b);
+    assert.ok(whole > 0 && whole % (1024 * 1024) === 0);
+    assert.ok(page.includes(`A transaction of up to ${whole / (1024 * 1024)} MiB is kept whole.`));
 });
 
 // THE DATA LAYER, run as the page runs it, with a library that records what was asked.

@@ -414,9 +414,9 @@ export interface ClientPlugin<
      * rows after the last one. TO READ ON, ask from the last row's `at` + 1 and leave out the rows you have (a row
      * is itself by `at` and `name`): two rows can be of one millisecond, and `before` bounds the time, not the row.
      * `{ at, name }`: that one row, or no row, with each named action's arguments (`data`, hex) where they are
-     * small and their SHA-256 (`hash`) where they are large or were pruned; with `whole: true`, large arguments
-     * too and the bytes that were sent (`bytes`, hex), where this device holds them: up to a megabyte of hex twice
-     * over, so ask for it only when it is to be shown. Rejects "another-account" (this page's host does not run as
+     * small and their SHA-256 (`hash`) where they are large or were pruned; with `whole: true`, the bytes that
+     * were sent as well (`bytes`, hex), where this device holds them: two characters a byte, so ask for it only
+     * when it is to be shown. Rejects "another-account" (this page's host does not run as
      * `account`), "refused", "unavailable" (a supervisor that has no such call).
      */
     signedLog(

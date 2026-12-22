@@ -56,9 +56,9 @@ export type SignedLogRow = {
     id: string;
     /**
      * The actions it names (the first 64). `size`: the bytes of its arguments. ON THE ONE ROW ASKED FOR by `at` and
-     * `name`: `data`, the arguments as hex, where they are handed; `hash`, their SHA-256 as hex, where they are
-     * not: they are large (and `whole` hands them, where `holds` is "whole") or they were pruned (this device does
-     * not have them). Neither: the row holds no arguments.
+     * `name`: `data`, the arguments as hex, where they are small; `hash`, their SHA-256 as hex, where they are
+     * not handed: they are large (and are in `bytes`, where `holds` is "whole") or they were pruned (this device
+     * does not have them). Neither: the row holds no arguments.
      */
     actions: { sender: string; service: string; method: string; size: number; data?: string; hash?: string }[];
     actionCount: number;
@@ -308,7 +308,7 @@ export type ClientPluginRequest = {
      * if that is who its host runs as), and ONLY FOR AN APP THE PERSON GAVE LEAVE (the dock's settings; otherwise
      * "no-leave"). WHICH APP is the supervisor's word, from the origin of the page that asked. Rows newest first:
      * those sent before `before` (ms), at most `limit` (and 200). With `at` and `name`: that one row, with each
-     * action's arguments where they are small; and with `whole: true` the large ones and the bytes that were sent.
+     * action's arguments where they are small; and with `whole: true` the bytes that were sent as well.
      * `ask: true`: this request FOLLOWS THE PERSON'S PRESS (a button of the page that says so): where the person
      * said no before, the dock may ask them again (the supervisor bounds how often). Without it an app is put to
      * the person once, the first time a page of it in the dock asks, and never again of the supervisor's own accord.

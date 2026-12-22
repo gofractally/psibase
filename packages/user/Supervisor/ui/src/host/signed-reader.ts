@@ -19,9 +19,9 @@
 // WHAT IS HANDED OVER: rows of that one account on this network, newest first, at most 200 a request, WITHOUT their
 // bytes and without any action's arguments; or ONE ROW, by its time and name, with each named action's arguments
 // (`data`) where they are small, and their SHA-256 (`hash`) where they are large or were pruned; and, only where the
-// request says `whole`, with large arguments too and the bytes that were sent. Each row says how much of it this
-// device holds (`holds`), what the node answered (its word) and what that comes to in one word (`state`). No key
-// and no token is in a row.
+// request says `whole`, with the bytes that were sent as well (and nothing twice: a large argument is in those
+// bytes). Each row says how much of it this device holds (`holds`), what the node answered (its word) and what that
+// comes to in one word (`state`). No key and no token is in a row.
 //
 // `signedWhose` is pure. `readSigned` is given the store and the fold.
 import { keysRefusal } from "./acting";
@@ -39,9 +39,9 @@ export type SignedQuery = { rows: true; before?: number; limit?: number } | { ro
 export type SignedWhose = { ok: true; account: string; app: string; query: SignedQuery } | { ok: false; code: SignedCode; message: string };
 
 /**
- * An action as a page is given it. On the one row asked for: `data` (hex), its arguments, where they are handed;
- * `hash` (hex), their SHA-256, where they are not: they are large (a whole row has them, and `whole` hands them) or
- * they were pruned (this device does not have them). Neither: the row holds no arguments.
+ * An action as a page is given it. On the one row asked for: `data` (hex), its arguments, where they are small;
+ * `hash` (hex), their SHA-256, where they are not handed: they are large (a whole row has them in its bytes, which
+ * `whole` hands) or they were pruned (this device does not have them). Neither: the row holds no arguments.
  */
 export type SignedWireAction = { sender: string; service: string; method: string; size: number; data?: string; hash?: string };
 /**
@@ -107,7 +107,7 @@ export const wireOf = (row: SignedRow, depth: SignedDepth): SignedWire => {
             const action: SignedWireAction = { sender, service, method, size };
             if (!held) return action;
             const data = held[i];
-            if (data && (data.length <= SMALL_ARGUMENT || depth === "whole")) action.data = hex(data);
+            if (data && data.length <= SMALL_ARGUMENT) action.data = hex(data);
             else if (data) action.hash = hex(sha256(data));
             else if (hash) action.hash = hex(hash);
             return action;
