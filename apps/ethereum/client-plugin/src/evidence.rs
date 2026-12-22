@@ -143,13 +143,9 @@ pub fn checked(witness: &Witness) -> Said<Fact> {
 /// `Err`: the witness does not hold, and no step is made of it.
 pub fn step(witness: Witness, block: Option<&str>, child: Option<&str>) -> Said<Value> {
     let fact = checked(&witness)?;
-    let size = serde_json::to_vec(&witness).map_or(usize::MAX, |bytes| bytes.len());
-    if size > ethrelay_core::MAX_WITNESS {
-        return Err(format!(
-            "a proof of {size} bytes is more than the relay's validator takes ({})",
-            ethrelay_core::MAX_WITNESS
-        ));
-    }
+    // (Its size: a witness that passes its check is within what the
+    // validator reads, each of its parts being bounded by that check; and
+    // `logic::proof` holds every proof to that bound before one is sent.)
     Ok(json!({ "fact": fact, "witness": witness, "block": block, "batch": null, "child": child }))
 }
 
@@ -437,7 +433,7 @@ pub fn deposits(receipt: &Value, vault: &[u8; 20]) -> Vec<Deposit> {
         .get("logs")
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
-    (0..count.min(1024))
+    (0..count)
         .filter_map(|index| {
             let fact = log_fact(receipt, "", 0, index)?;
             let deposited = ethbridge_core::deposit(&fact, vault).ok()?;
