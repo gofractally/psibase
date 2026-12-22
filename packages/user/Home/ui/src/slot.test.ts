@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { isRoute } from "./desk";
-import { PROOF_WAIT_MS, WORD_BYTES, askPage, asksProof, canonicalOf, goRuling, inDoubt, mayBeFolder, servedAs, withSlash, keysOpens, leftWords, pathAsRead, pathSaid, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotProved, slotUnproved, slotWaited, wordOf, type Slot } from "./slot";
+import { PROOF_WAIT_MS, WORD_BYTES, askPage, asksProof, canonicalOf, goRuling, inDoubt, mayBeFolder, servedAs, withSlash, keysOpens, leftWords, pathAsRead, pathSaid, posts, slotAsked, slotHeld, slotHello, slotKeysReady, slotLoaded, slotMade, slotProved, slotUnproved, slotWaited, wordOf, type Slot } from "./slot";
 
 const OWN = "https://notes.net.example";
 const OTHER = "https://supervisor.net.example";
@@ -278,6 +278,33 @@ describe("what a slot may show", () => {
             }
             // (The slots here that still hold the word are the ones the test is about: the word is there, and not given.)
             expect([doubted.word, proved.word, after.next.word, after.nextProved.word]).toEqual(["w", "w", "w", "w"]);
+        });
+
+        it("what the frame says in doubt is kept up to 64 things: with fewer than that kept, one more leaves the slot as it is", () => {
+            // FAULT CAUGHT: the bound is lower than 64 (a page that says a few things as it steps back is covered).
+            for (const kept of [0, 1, 63]) expect(slotHeld(doubted, kept), String(kept)).toBe(doubted);
+        });
+
+        it("the 65th thing said in one doubt ends it: dead, covered `left`, and neither the right answer nor a page that asks gets anything after", () => {
+            // FAULT CAUGHT: no bound (the dock keeps whatever a document in the frame says, for the length of the wait),
+            // or one above 64; or the doubt is lifted, not ended.
+            for (const kept of [64, 65, 1000]) {
+                const over = slotHeld(doubted, kept);
+                expect(over.cover, String(kept)).toBe("left");
+                expect(over.word, String(kept)).toBeUndefined();
+                expect(over.greeted, String(kept)).toBe(false);
+                expect(inDoubt(over), String(kept)).toBe(false);
+                expect(over.loads, String(kept)).toBe(2);
+            }
+            const over = slotHeld(doubted, 64);
+            expect(step(over, "proof:w:c2").cover).toBe("left");
+            expect(posts(over)).toBeUndefined();
+            expect(slotAsked(over, OWN, OWN)).toBeUndefined();
+        });
+
+        it("how much was kept ends no slot that is not in doubt: one that is shown, answered for, not yet greeted, or dead already", () => {
+            // FAULT CAUGHT: the bound is ruled on for any slot (a page that is shown is covered for what was kept before).
+            for (const slot of [shown, proved, made(), run("load"), unanswered]) expect(slotHeld(slot, 1000)).toBe(slot);
         });
     });
 

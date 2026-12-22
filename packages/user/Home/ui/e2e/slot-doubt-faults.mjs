@@ -66,7 +66,10 @@ const KEYS_LEAVE = "    frame.blur();\n    keysInDoubt.add(frame);";
 // walk can tell it from its absence, and the fault is planted to say so each time.)
 const INERT_TAKES_KEYS = "with the line gone the engine itself gives no key to a frame that is inert";
 const MARK = '    frame.dataset.doubt = "1";\n';
-const KEPT = "    if (!inDoubt(slot)) return false;\n    if (event.origin === of.own) saidInDoubt";
+const KEPT = "    if (!inDoubt(slot)) return false;\n    if (event.origin !== of.own) return true;";
+const BOUND = "    const ruled = slotHeld(slot, kept.length);";
+const KEEPS = "    else saidInDoubt.set(of.frame, [...kept, event]);";
+const LET_GO = "    saidInDoubt.delete(of.frame);";
 const TAKEN = "    for (const event of said) frameSaid(event);";
 const ANSWER = "        if (now !== slot) ruleMoves(of, slot, now);\n        return true;";
 const KEYS_BACK = "    if (hadKeys) of.keys();";
@@ -104,12 +107,16 @@ const FAULTS = [
     { name: "doubt-hidden: a frame in doubt is not drawn", file: MAIN, find: MARK, put: `${MARK}    frame.dataset.waiting = "1";\n`, parts: "2" },
     { name: "said-taken: what a frame in doubt says is taken at once", file: MAIN, find: KEPT, put: KEPT.replace("if (!inDoubt(slot)) return false;", "if (!inDoubt(slot) || event.origin === of.own) return false;"), parts: "2" },
     { name: "said-dropped: what the page said in doubt is let go when its answer comes", file: MAIN, find: `${TAKEN}\n`, put: "", parts: "2" },
+    { name: "kept-without-end: nothing a frame says in doubt ends the doubt", file: MAIN, find: BOUND, put: "    const ruled = slot;", parts: "6" },
+    { name: "kept-one-fewer: the 64th thing said in one doubt ends it", file: MAIN, find: BOUND, put: "    const ruled = slotHeld(slot, kept.length + 1);", parts: "6" },
+    { name: "kept-out-of-order: what was kept is taken last said first", file: MAIN, find: KEEPS, put: "    else saidInDoubt.set(of.frame, [event, ...kept]);", parts: "6" },
+    { name: "kept-across-doubts: what was kept in one doubt is still counted in the next", file: MAIN, find: `${LET_GO}\n`, put: "", parts: "6" },
     { name: "answer-not-taken: the right answer lifts nothing", file: MAIN, find: ANSWER, put: ANSWER.replace("if (now !== slot)", "if (now !== slot && now.cover)"), parts: "1,2" },
     { name: "keys-not-back: the keys do not come back to a frame that had them", file: MAIN, find: `${KEYS_BACK}\n`, put: "", parts: "2" },
     { name: "doubt-sticks: a frame that was in doubt stays inert after its answer", file: MAIN, find: PUT, put: '    doubtIs(frame, inDoubt(slot) || frame.dataset.doubt === "1");', parts: "1,2" },
     { name: "throws-at-answer: the dock's page throws when the answer comes", file: MAIN, find: SETTLED, put: "    const said = saidInDoubt.get(of.frame)!;", parts: "1" },
     { name: "any-origin-answers: an answer from any origin is ruled on, as if it named the open doubt", file: MAIN, find: PROVED, put: "const now = slotProved(slot, of.own, of.own, m.word, inDoubt(slot) ? slot.doubt : m.challenge);", parts: "5" },
-    { name: "throws-at-wait: the dock's page throws when the wait runs out", file: MAIN, find: WAITED_FOR, put: WAITED_FOR.replace("slotUnproved(slot, challenge)", "slotUnproved(slot, (challenge as unknown as { no: { such: string } }).no.such)"), parts: "2,3,4,5" },
+    { name: "throws-at-wait: the dock's page throws when the wait runs out", file: MAIN, find: WAITED_FOR, put: WAITED_FOR.replace("slotUnproved(slot, challenge)", "slotUnproved(slot, (challenge as unknown as { no: { such: string } }).no.such)"), parts: "2,3,4,5,6" },
     { name: "left-has-say: what the document of a covered slot says is taken", file: MAIN, find: LEFT, put: 'if (false && left.has(app) && m.type !== "go") return;', parts: "3" },
     { name: "inner-window-heard: a frame inside the app's document is heard as the slot's own window", file: MAIN, find: WINDOW, put: WINDOW.replace("shown.frame.contentWindow === source)", "shown.frame.contentWindow === source || shown.frame.contentWindow === (source as Window | null)?.parent)"), parts: "4" },
     // ---- the library (common-lib src/dock.ts) ----

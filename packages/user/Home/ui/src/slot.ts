@@ -57,7 +57,8 @@
  *      it, as before its hello; the one thing heard is the answer below. THE FRAME STAYS DRAWN meanwhile, so that
  *      the same page does not blink at every step back. (main.ts keeps what the frame's window says at the app's
  *      origin in doubt, in its order: taken when the answer has come, since the document that answers was there all
- *      the while; let go when it has not.)
+ *      the while; let go when it has not. NO MORE THAN `HELD_IN_DOUBT` THINGS ARE KEPT IN ONE DOUBT: one more ends
+ *      it, dead, `slotHeld`.)
  *   2. THE DOCK POSTS A FRESH RANDOM CHALLENGE, as long as a word, to the frame's window FOR THE APP'S ORIGIN ONLY:
  *      `{ type: "challenge", challenge }` (`asksProof`). It is no secret: it only says which load is asked about.
  *   3. THE DOCUMENT THAT HOLDS THE WORD ANSWERS `{ type: "proof", word, challenge }` (common-lib `dock.ts`), heard
@@ -159,6 +160,20 @@ export const slotProved = (slot: Slot, origin: string, own: string, word: unknow
 
 /** The wait for the answer to `challenge` ran out. Only the doubt that challenge opened is ended by it: dead. */
 export const slotUnproved = (slot: Slot, challenge: string): Slot => (slot.doubt === challenge ? dead(slot) : slot);
+
+/**
+ * HOW MANY THINGS A FRAME'S WINDOW MAY SAY IN ONE DOUBT AND HAVE THEM KEPT for the answer ("A later load", 1; main.ts
+ * `saidInDoubt`). A page that answers does so in about a millisecond and says little meanwhile. The bound is there so
+ * that a document in the frame cannot make the dock keep without end for the length of the wait.
+ */
+export const HELD_IN_DOUBT = 64;
+
+/**
+ * The frame's window said one more thing in doubt, at the app's origin, with `held` things kept already. While there
+ * is room the slot is as it is, and main.ts keeps the thing. ONE MORE THAN `HELD_IN_DOUBT` ENDS THE DOUBT: dead,
+ * covered `left`, and nothing that was kept is taken. A slot that is not in doubt is not moved by this.
+ */
+export const slotHeld = (slot: Slot, held: number): Slot => (slot.doubt !== undefined && held >= HELD_IN_DOUBT ? dead(slot) : slot);
 
 /**
  * A page asks for the word (`ask-word`), from the slot's own frame window, a document of `origin`. The word, or

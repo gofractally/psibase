@@ -25,6 +25,7 @@ const HEARD = "if (origin !== own || slot.doubt === undefined || challenge !== s
 const WORD = 'if (typeof word !== "string" || word !== slot.word) return dead(slot);';
 const LIFTED = "    if (typeof word !== \"string\" || word !== slot.word) return dead(slot);\n    return { ...slot, doubt: undefined };";
 const UNPROVED = "export const slotUnproved = (slot: Slot, challenge: string): Slot => (slot.doubt === challenge ? dead(slot) : slot);";
+const HELD = "export const slotHeld = (slot: Slot, held: number): Slot => (slot.doubt !== undefined && held >= HELD_IN_DOUBT ? dead(slot) : slot);";
 const DEAD = 'const dead = (slot: Slot): Slot => ({ ...slot, word: undefined, keys: undefined, greeted: false, cover: "left", doubt: undefined });';
 const POSTS = "export const posts = (slot: Slot): string | undefined => (slot.loads === 1 ? slot.word : undefined);";
 const ASKED = "export const slotAsked = (slot: Slot, origin: string, own: string): string | undefined => (origin === own && slot.loads <= 1 && !slot.greeted ? slot.word : undefined);";
@@ -64,6 +65,14 @@ const FAULTS = [
     ["the wait is longer than half a second", "export const PROOF_WAIT_MS = ", "export const PROOF_WAIT_MS = 2000 + "],
     ["a dead slot is still in doubt", DEAD, DEAD.replace(', cover: "left", doubt: undefined });', ', cover: "left" });')],
     ["a dead slot is not covered when it dies of a doubt", DEAD, DEAD.replace('cover: "left", doubt: undefined', 'cover: slot.doubt === undefined ? "left" : slot.cover, doubt: undefined')],
+    // ---- what is kept in doubt ----
+    ["what the frame says in doubt is kept without end: nothing said ends the doubt", HELD, HELD.replace("slot.doubt !== undefined && held >= HELD_IN_DOUBT ? dead(slot) : slot", "slot")],
+    ["one thing more is kept than the bound: the 65th is kept, and the 66th ends the doubt", HELD, HELD.replace("held >= HELD_IN_DOUBT", "held > HELD_IN_DOUBT")],
+    ["one thing fewer is kept than the bound: the 64th ends the doubt", HELD, HELD.replace("held >= HELD_IN_DOUBT", "held >= HELD_IN_DOUBT - 1")],
+    ["the bound is far above 64", "export const HELD_IN_DOUBT = ", "export const HELD_IN_DOUBT = 1000 + "],
+    ["the bound is eight", "export const HELD_IN_DOUBT = 64;", "export const HELD_IN_DOUBT = 8;"],
+    ["at the bound the doubt is lifted, not ended: the slot is shown again", HELD, HELD.replace("? dead(slot) : slot", "? { ...slot, doubt: undefined } : slot")],
+    ["how much was kept ends a slot that is not in doubt too", HELD, HELD.replace("slot.doubt !== undefined && held >= HELD_IN_DOUBT", "held >= HELD_IN_DOUBT")],
     // ---- nothing else is heard in doubt ----
     ["in doubt a hello is heard: the word with another path kills", "    if (slot.doubt !== undefined) return slot;\n", ""],
     ["in doubt the approval window's page is shown and takes presses", 'slot.greeted && slot.doubt === undefined ? "shown" : "wait"', 'slot.greeted ? "shown" : "wait"'],

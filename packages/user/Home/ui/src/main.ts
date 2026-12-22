@@ -77,7 +77,7 @@ import { mountNotices, mountSigned } from "./signed";
 import { signedSwitchesWhileShown } from "./signed-core";
 import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-settings";
 
-import { type Slot, PROOF_WAIT_MS, WORD_BYTES, type Served, askPage, asksProof, canonicalOf, goRuling, inDoubt, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotProved, slotUnproved, slotWaited, wordOf } from "./slot";
+import { type Slot, PROOF_WAIT_MS, WORD_BYTES, type Served, askPage, asksProof, canonicalOf, goRuling, inDoubt, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHeld, slotHello, slotKeysReady, slotLoaded, slotMade, slotProved, slotUnproved, slotWaited, wordOf } from "./slot";
 import { forgetFragment, keptPlaceOf, placeForRound as roundPlace, takeFragment, withoutFragment } from "./kept-fragment";
 import { type Opened, OPENED_BACK, OPENED_CLOSE, backOf, openedAfter, openedStill, openedWords } from "./opened";
 import { type Desk, type HomeSettings, type Named, type WelcomeKnown, welcomeOnStart, ownPagePaints, waitsPlain, accountWays, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeLater, nextAsked, nextKept, welcomeBorneOut, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, fuelPercent, isIcon, readIcons, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, leaveInDock, linkWay, tabAddress, keepsOwnAddress, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, placeInDock, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
@@ -352,6 +352,7 @@ const doubtIs = (frame: HTMLIFrameElement, doubted: boolean) => {
     const keysWereThere = document.activeElement === frame;
     frame.toggleAttribute("inert", true);
     if (!keysWereThere) return;
+    // (No run in either engine shows the next line is needed: both give no key to an inert frame by themselves. Kept, as for a frame the dock covers.)
     frame.blur();
     keysInDoubt.add(frame);
 };
@@ -446,7 +447,8 @@ const askProof = (of: Ruled, challenge: string) => {
  * WHAT A FRAME'S WINDOW SAYS, BEFORE ANYTHING ELSE IS DONE WITH IT (`frameSaid`). THE ANSWER TO THE DOCK'S CHALLENGE
  * (`proof`) is ruled on by slot.ts `slotProved`, with the origin the browser reports, and is never anything else.
  * WHILE THE SLOT IS IN DOUBT NOTHING ELSE IS TAKEN: what a document of the app's own origin says is kept for the
- * answer (`saidInDoubt`), what any other says is let go. True: nothing more is done with the message now.
+ * answer (`saidInDoubt`), what any other says is let go. NO MORE IS KEPT IN ONE DOUBT THAN THE RULE HAS ROOM FOR: the
+ * thing after that ends the doubt, dead (slot.ts `slotHeld`). True: nothing more is done with the message now.
  */
 const doubtHears = (page: Shown, event: MessageEvent): boolean => {
     const of = page.asked ? (asking?.frame === page.frame ? ruledAsk(asking) : undefined) : ruledApp(page.app, page.frame);
@@ -459,7 +461,12 @@ const doubtHears = (page: Shown, event: MessageEvent): boolean => {
         return true;
     }
     if (!inDoubt(slot)) return false;
-    if (event.origin === of.own) saidInDoubt.set(of.frame, [...(saidInDoubt.get(of.frame) ?? []), event]);
+    if (event.origin !== of.own) return true;
+    // (KEPT, in its order, while there is room for it. One thing more than the room ends the doubt: slot.ts `slotHeld`.)
+    const kept = saidInDoubt.get(of.frame) ?? [];
+    const ruled = slotHeld(slot, kept.length);
+    if (ruled !== slot) ruleMoves(of, slot, ruled);
+    else saidInDoubt.set(of.frame, [...kept, event]);
     return true;
 };
 /**

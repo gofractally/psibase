@@ -36,8 +36,11 @@
 //      challenge lifts nothing; the right challenge with a made-up word ends it at once.
 //   5  the frame goes to a document of ANOTHER origin: it hears nothing of the dock's at all, gets no press, and
 //      nothing it says is taken; covered when the wait has run out.
+//   6  the page says MORE IN ONE DOUBT THAN THE DOCK KEEPS (src/slot.ts `slotHeld`): 64 things are kept, and taken in
+//      the order they were said when the answer comes; in the next doubt of the same page 64 are kept again, and the
+//      65th ends that doubt at once.
 //
-// THE DOCK'S WAIT, HELD (parts 2, 4, 5): the walk wraps `setTimeout` in the dock's window so that a wait the dock asks
+// THE DOCK'S WAIT, HELD (parts 2, 4, 5, 6): the walk wraps `setTimeout` in the dock's window so that a wait the dock asks
 // for DURING THE FRAME'S LATER LOAD is kept back until the walk lets it go; it then runs its own length. Nothing of
 // the dock's page is changed: a browser that is slow to run a timer does the same. Parts 1 and 3 hold nothing.
 //
@@ -658,6 +661,78 @@ const leavesOther = async (t) => {
     need((await other.evaluate(() => window.__got.presses)) === 0, "the covered frame took a press");
 };
 
+/** The slot's later load, its `count`-th, with the page's answer and the dock's wait held by the walk: in doubt. False: it is not (said). */
+const doubtHeld = async (t, frame, count) => {
+    await frame.evaluate(() => void (window.__holdChallenge = true));
+    await t.page.evaluate(() => void (window.__holdWait = true));
+    if (!need(!!(await steppedBack(t, count)), "this browser fired no later load of the frame's element within five seconds of the step back")) return false;
+    const inDoubt = await until(async () => (await t.spot()).doubted === true, 3000);
+    return need(!!inDoubt && (await frame.evaluate(() => !!window.__got.kept)), `the slot is not in doubt after the frame's later load, with the page's answer held by the walk (${JSON.stringify(await t.spot())})`);
+};
+
+/** What the dock's document heard the slot's own window say, in doubt, since `from`. */
+const saidInDoubt = (t, from) => t.heard.slice(from).filter((h) => h.said !== undefined && h.said !== "proof" && h.slot === APP && h.origin === OWN && h.doubted === true);
+
+/**
+ * The page's document says places to the dock, as its library does when the page moved (nothing is added to the
+ * browser's history), UNTIL THE DOCK HAS HEARD `count` THINGS OF IT IN THIS DOUBT (whatever the page's library said by
+ * itself in the doubt is among them). The last place it said, or undefined: the dock did not hear that many.
+ */
+const saysUpTo = async (t, frame, from, count, tag) => {
+    const more = count - saidInDoubt(t, from).length;
+    if (more < 1) return undefined;
+    await frame.evaluate(([more, tag]) => {
+        for (let n = 1; n <= more; n++) window.__say({ dock: 1, type: "route", path: `/${tag}-${n}`, title: "a place", how: "moved" });
+    }, [more, tag]);
+    return (await until(() => saidInDoubt(t, from).length === count, 5000)) ? `/${tag}-${more}` : undefined;
+};
+
+/** 6. MORE IS SAID IN ONE DOUBT THAN THE DOCK KEEPS: 64 things are kept, and taken in their order at the answer; the 65th ends the doubt. */
+const saysMuch = async (t) => {
+    const frame = await shown(t);
+    if (!frame) return;
+    const box = await frame.locator("#push").boundingBox();
+    if (!need(await pushed(t, frame, 1), `the page's own press did not put its place in the dock's address (${(await t.spot()).at})`)) return;
+    // THE FIRST DOUBT: 64 things.
+    let from = t.heard.length;
+    if (!(await doubtHeld(t, frame, 2))) return;
+    const last = await saysUpTo(t, frame, from, 64, "kept");
+    let spot = await t.spot();
+    if (!need(!!last, `the dock's document did not hear 64 things of the page in this doubt (${saidInDoubt(t, from).length}; ${JSON.stringify(spot)})`)) return;
+    // FAULT CAUGHT: the doubt is ended by fewer things than 64 (a page that says a few things as the tab steps back is covered).
+    check(spot.doubted === true && !spot.left && spot.cover === "" && spot.at === PLACE, `64 THINGS THE PAGE SAYS IN ONE DOUBT ARE KEPT: the slot is in doubt still, and none of them is taken yet (${JSON.stringify({ doubted: spot.doubted, left: spot.left, cover: spot.cover, at: spot.at })})`);
+    await frame.evaluate(() => window.__letChallengeGo());
+    const lifted = await until(async () => (await t.spot()).doubted === false, 5000);
+    const taken = await until(async () => (await t.spot()).at === `${PLACE}${last.slice(1)}`, 5000);
+    spot = await t.spot();
+    // FAULT CAUGHT: what was kept is not taken in the order it was said (the dock ends at a place the page had left).
+    if (!check(!!lifted && !!taken && spot.cover === "" && !spot.left, `WHEN THE ANSWER HAS COME ALL THAT WAS KEPT IS TAKEN, IN THE ORDER IT WAS SAID: the dock's address is the last place the page said (${spot.at}; ${JSON.stringify({ doubted: spot.doubted, left: spot.left, cover: spot.cover })})`)) return;
+    // THE NEXT DOUBT of the same page: 64 things again, and one more.
+    await pressAt(t, box);
+    if (!need(await until(async () => (await t.spot()).at === `${PLACE}#place=2`, 5000), `the page's next press did not put its place in the dock's address (${(await t.spot()).at})`)) return;
+    from = t.heard.length;
+    if (!(await doubtHeld(t, frame, 3))) return;
+    const at = (await t.spot()).at;
+    const again = await saysUpTo(t, frame, from, 64, "next");
+    spot = await t.spot();
+    // FAULT CAUGHT: what was kept in an earlier doubt is counted in the next (a page is covered at a later step back for what it said at an earlier one).
+    if (!check(!!again && spot.doubted === true && !spot.left && spot.cover === "" && spot.at === at, `IN THE NEXT DOUBT 64 THINGS ARE KEPT AGAIN: what was said in an earlier doubt is not counted (the dock heard ${saidInDoubt(t, from).length} in this one; ${JSON.stringify({ doubted: spot.doubted, left: spot.left, cover: spot.cover, at: spot.at })})`)) return;
+    await frame.evaluate(() => window.__say({ dock: 1, type: "route", path: "/one-more", title: "a place", how: "moved" }));
+    const gone = await until(async () => (await t.spot()).left, 5000);
+    spot = await t.spot();
+    const ranOut = t.heard.slice(from).some((h) => h.waitRan !== undefined);
+    // FAULT CAUGHT: there is no bound (a document in the frame makes the dock keep whatever it says, for the length of the wait).
+    check(!!gone && coveredLeft(spot) && !ranOut && spot.at === at, `THE 65TH THING SAID IN ONE DOUBT ENDS IT AT ONCE: covered, in the dock's words, while the dock's wait has not run, and nothing of the 65 is taken (${JSON.stringify({ cover: spot.cover, left: spot.left, drawn: spot.drawn, inert: spot.inert, doubted: spot.doubted, waitRan: ranOut, at: spot.at })}; "${spot.note}")`);
+    // (And the page's answer, come after, and the dock's two waits, let go, find a dead slot.)
+    const answered = t.heard.length;
+    await frame.evaluate(() => window.__letChallengeGo());
+    const proof = await until(() => t.heard.slice(answered).find((h) => h.said === "proof" && h.slot === APP), 5000);
+    await t.page.evaluate(() => window.__letWaitsGo());
+    await until(() => t.heard.slice(answered).filter((h) => h.waitRan !== undefined).length >= 2, 5000);
+    spot = await t.spot();
+    if (gone) need(!!proof && coveredLeft(spot) && spot.at === at, `the slot is not covered still after the page's late answer and the dock's waits (${JSON.stringify(spot)})`);
+};
+
 const part = (name, steps) => async (browser) => {
     where = `${engine} ${name}`;
     const { context, t, errors } = await open(browser, name.replace(/[^a-z0-9]+/gi, "-"));
@@ -675,6 +750,7 @@ const parts = [
     part("the frame goes to another page of its app", leavesOwn),
     part("an answer without the word", answersWrong),
     part("the frame goes to another origin", leavesOther),
+    part("more is said in one doubt than the dock keeps", saysMuch),
 ];
 
 let browser;
