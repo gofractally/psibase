@@ -361,13 +361,27 @@ fn page(chain: &Chain, path: &str) -> (Vec<Value>, Option<String>) {
         body["next"].as_str().map(str::to_string),
     )
 }
-/// A cancelled request as `/explorer/retired` answers it, from its row.
+/// A finished request as `/explorer/retired` answers it, from its row: the
+/// state it finished from as `status` (a cancelled one's `cancelled_from`;
+/// a paid one's 1, it was in a batch), why (`reason`) and when (`retired`).
 fn retired(r: &Withdrawal) -> Value {
+    let paid = r.status == status::PAID;
     let mut row = json!(r);
-    row["status"] = json!(r.cancelled_from);
-    row["reason"] = json!("cancelled");
+    row["status"] = if paid {
+        json!(status::IN_BATCH)
+    } else {
+        json!(r.cancelled_from)
+    };
+    row["reason"] = json!(if paid { "paid" } else { "cancelled" });
     row["retired"] = json!(r.finished);
     row
+}
+/// The cursor of an owner's page of `/explorer/retired` that ends with the
+/// request `id`: when it finished, and its number.
+fn finished_cursor(chain: &Chain, id: u64) -> String {
+    let r = request(chain, id).expect("the request");
+    assert_ne!(r.finished, 0, "request {id} is finished");
+    format!("{}-{}", r.finished, r.id)
 }
 
 // ---- a row for each thing that happened ------------------------------------
@@ -1295,12 +1309,16 @@ fn the_deposit_reads_answer_from_the_rows(chain: Chain) -> Result<(), Error> {
 }
 
 /// The faults this catches: `/explorer/retired` listing a request that is
-/// not cancelled (an open one, a paid one), or another account's among an
-/// owner's; a page that repeats or skips a row at its cursor; the state a
-/// request was cancelled from not answered as `status`, as this read always
-/// answered it; a cancelled request that was cleaned up still answered.
+/// not cancelled (an open one, a paid one); asked of ONE ACCOUNT, listing an
+/// open request, or another account's, or leaving out a paid one, or in
+/// another order than last finished first; a page that repeats or skips a
+/// row at its cursor; the state a request finished from not answered as
+/// `status`, as this read always answered it; a finished request that was
+/// cleaned up still answered.
 #[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
-fn the_retired_read_answers_cancelled_requests_from_their_rows(chain: Chain) -> Result<(), Error> {
+fn the_retired_read_answers_cancelled_requests_and_an_owners_finished_ones_from_their_rows(
+    chain: Chain,
+) -> Result<(), Error> {
     let mut world = world(&chain)?;
     set_up(&chain, &world)?;
     let (alice, bob) = (world.alice, account!("bob"));
@@ -1376,11 +1394,29 @@ fn the_retired_read_answers_cancelled_requests_from_their_rows(chain: Chain) -> 
     assert_eq!((rows, next), (vec![row(a1)], None));
     assert_eq!(get(&chain, "/explorer/retired?cursor=x").0, 400);
 
-    // AN OWNER'S ROWS ONLY, paged the same way.
+    // ONE ACCOUNT'S: ITS FINISHED REQUESTS, THE PAID ONE TOO, THE ONE THAT
+    // FINISHED LAST FIRST (the paid one was asked before the one that waited
+    // and finished after it), and nobody else's.
     assert_eq!(
         page(&chain, "/explorer/retired?owner=alice"),
-        (vec![row(waiting), row(a2), row(a1)], None)
+        (
+            vec![row(paid_request), row(waiting), row(a2), row(a1)],
+            None
+        )
     );
+    // (What a paid one's row says: why, the state it was paid from, when,
+    // and the Bitcoin transaction that paid it.)
+    let said = row(paid_request);
+    assert_eq!(
+        (&said["reason"], &said["status"], &said["retired"]),
+        (
+            &json!("paid"),
+            &json!(status::IN_BATCH),
+            &json!(request(&chain, paid_request).unwrap().finished)
+        )
+    );
+    assert_eq!(said["txid"], json!(payment.compute_txid().to_string()));
+    // (Bob's open request is not among his.)
     assert_eq!(
         page(&chain, "/explorer/retired?owner=bob"),
         (vec![row(b2), row(b1)], None)
@@ -1389,17 +1425,25 @@ fn the_retired_read_answers_cancelled_requests_from_their_rows(chain: Chain) -> 
         page(&chain, "/explorer/retired?owner=treasury"),
         (vec![], None)
     );
+    // Its pages: the cursor is when the page's last request finished, and
+    // its number.
     let (rows, next) = page(&chain, "/explorer/retired?owner=alice&limit=2");
     assert_eq!(
-        (rows, next),
-        (vec![row(waiting), row(a2)], Some(a2.to_string()))
+        (rows, next.clone()),
+        (
+            vec![row(paid_request), row(waiting)],
+            Some(finished_cursor(&chain, waiting))
+        )
     );
     assert_eq!(
         page(
             &chain,
-            &format!("/explorer/retired?owner=alice&limit=2&cursor={a2}")
+            &format!(
+                "/explorer/retired?owner=alice&limit=2&cursor={}",
+                next.unwrap()
+            )
         ),
-        (vec![row(a1)], None)
+        (vec![row(a2), row(a1)], None)
     );
     // (Exactly a page of an owner's, and none after it: no cursor; one
     // short of it: the cursor.)
@@ -1409,8 +1453,21 @@ fn the_retired_read_answers_cancelled_requests_from_their_rows(chain: Chain) -> 
     );
     assert_eq!(
         page(&chain, "/explorer/retired?owner=bob&limit=1"),
-        (vec![row(b2)], Some(b2.to_string()))
+        (vec![row(b2)], Some(finished_cursor(&chain, b2)))
     );
+    // (An owner's cursor is a time and a number: a number alone, the other
+    // form's cursor, is none of this form's; nor is a time of 0, which is
+    // an open request's.)
+    for cursor in ["x", "7", "7-x", "0-7"] {
+        assert_eq!(
+            get(
+                &chain,
+                &format!("/explorer/retired?owner=alice&cursor={cursor}")
+            ),
+            (400, json!({"error": "Invalid cursor"})),
+            "{cursor}"
+        );
+    }
 
     // A ROW THAT WAS CLEANED UP IS NOT THERE: 548 days on bob cancels one
     // more, and the old ones are removed.
@@ -1433,12 +1490,12 @@ fn the_retired_read_answers_cancelled_requests_from_their_rows(chain: Chain) -> 
     Ok(())
 }
 
-/// The faults this catches: `/explorer/retired?owner=` walking all of an
-/// account's requests for one page (an account may have any number); a walk
-/// that stops at its bound saying there is no more, or going on from the
-/// wrong place.
+/// The faults this catches: `/explorer/retired?owner=` looking at an
+/// account's open requests to find its finished ones (a page that is empty,
+/// or short, while the account has finished requests it did not reach: an
+/// account may have any number open); an open request answered.
 #[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
-fn an_owners_retired_page_looks_at_100_of_its_requests_and_says_where_to_go_on(
+fn an_owners_retired_page_is_its_finished_requests_however_many_are_open_after_them(
     chain: Chain,
 ) -> Result<(), Error> {
     let mut world = world(&chain)?;
@@ -1449,28 +1506,290 @@ fn an_owners_retired_page_looks_at_100_of_its_requests_and_says_where_to_go_on(
     // Two cancelled requests, and then 101 open ones.
     let first = cancelled(&chain, &world, alice, 10_000)?;
     let second = cancelled(&chain, &world, alice, 10_001)?;
-    let mut open = vec![];
     for n in 0..101 {
-        open.push(withdraw(&chain, &world, alice, 10_100 + n)?);
+        withdraw(&chain, &world, alice, 10_100 + n)?;
     }
+    assert_eq!(requests(&chain).len(), 103);
     let row = |id: u64| retired(&request(&chain, id).expect("the request"));
-    // The first page looks at the 100 newest, all open: no row, and where
-    // to go on (the last one looked at).
-    let (rows, next) = page(&chain, "/explorer/retired?owner=alice");
-    assert_eq!((rows, next.clone()), (vec![], Some(open[1].to_string())));
-    // From there: the oldest open one, and the two cancelled; no more.
+    // ONE PAGE: the two finished ones, and no more to come.
+    assert_eq!(
+        page(&chain, "/explorer/retired?owner=alice"),
+        (vec![row(second), row(first)], None)
+    );
+    // A page of one, and the other by its cursor: no page is empty, and
+    // none is an open request.
+    let (rows, next) = page(&chain, "/explorer/retired?owner=alice&limit=1");
+    assert_eq!(
+        (rows, next.clone()),
+        (vec![row(second)], Some(finished_cursor(&chain, second)))
+    );
     assert_eq!(
         page(
             &chain,
-            &format!("/explorer/retired?owner=alice&cursor={}", next.unwrap())
+            &format!(
+                "/explorer/retired?owner=alice&limit=1&cursor={}",
+                next.unwrap()
+            )
         ),
-        (vec![row(second), row(first)], None)
+        (vec![row(first)], None)
     );
-    // (Asked of everybody's, an index lists the cancelled ones: one page.)
+    // (Asked of everybody's: the cancelled ones, as before.)
     assert_eq!(
         page(&chain, "/explorer/retired"),
         (vec![row(second), row(first)], None)
     );
+    Ok(())
+}
+
+/// Every page of a list, `limit` rows at a time, each by the cursor of the
+/// one before: the rows of all of them in order, and how many pages.
+fn every_page(chain: &Chain, path: &str, limit: usize) -> (Vec<Value>, usize) {
+    let (mut all, mut pages, mut cursor) = (vec![], 0, None::<String>);
+    loop {
+        let (rows, next) = page(
+            chain,
+            &format!(
+                "{path}limit={limit}{}",
+                cursor.map_or(String::new(), |c| format!("&cursor={c}"))
+            ),
+        );
+        assert!(rows.len() <= limit, "{path}: a page of {}", rows.len());
+        // (A page that is not the last is full: no walk ends one early.)
+        assert!(
+            next.is_none() || rows.len() == limit,
+            "{path}: a short page with more to come"
+        );
+        all.extend(rows);
+        pages += 1;
+        assert!(pages <= 100, "{path}: the cursor does not go on");
+        match next {
+            Some(next) => cursor = Some(next),
+            None => return (all, pages),
+        }
+    }
+}
+
+/// The faults this catches: AN OPEN REQUEST ANSWERED AS FINISHED, in any of
+/// its states (queued, in a batch, set aside for its fee allowance, waiting
+/// for the reserve), by either form of the read; a request that finishes
+/// not answered from then on.
+#[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
+fn no_open_request_is_in_the_retired_answers_whatever_its_state(chain: Chain) -> Result<(), Error> {
+    let mut world = world(&chain)?;
+    set_up(&chain, &world)?;
+    let alice = world.alice;
+    // (As in the test of `mine` in every open state: one large output and
+    // five small ones.)
+    let coin = paid(
+        &chain,
+        &mut world,
+        alice,
+        &[2_000_000, 30_000, 30_000, 30_000, 30_000, 30_000],
+    )?;
+    for vout in 0..6 {
+        coin.deposit(&chain, &world, vout)?;
+    }
+    let taken_back = cancelled(&chain, &world, alice, 20_000)?;
+    let in_batch = withdraw(&chain, &world, alice, 900_000)?;
+    let fee_too_low = Wrapper::push_from(&chain, alice)
+        .withdraw(outside(&world), 100_000, 700)
+        .get()?;
+    let waiting = withdraw(&chain, &world, alice, 200_000)?;
+    let made = batch(&chain, &world)?;
+    for _ in 0..2 {
+        assert_eq!(
+            Wrapper::push_from(&chain, world.publisher)
+                .makeBatch()
+                .get()?,
+            0
+        );
+    }
+    let queued = withdraw(&chain, &world, alice, 20_000)?;
+    assert_eq!(
+        [in_batch, fee_too_low, waiting, queued, taken_back]
+            .map(|id| request(&chain, id).unwrap().status),
+        [
+            status::IN_BATCH,
+            status::FEE_TOO_LOW,
+            status::WAITING_FOR_RESERVE,
+            status::QUEUED,
+            status::CANCELLED
+        ]
+    );
+    let row = |id: u64| retired(&request(&chain, id).expect("the request"));
+    let finished = |path: &str| {
+        // (Read a row at a time, so that every row is at a page's end once.)
+        every_page(&chain, path, 1).0
+    };
+
+    // FOUR OPEN, ONE IN EACH STATE, AND ONE CANCELLED: the cancelled one
+    // is the whole answer, of the account's and of everybody's.
+    assert_eq!(
+        finished("/explorer/retired?owner=alice&"),
+        [row(taken_back)]
+    );
+    assert_eq!(finished("/explorer/retired?"), [row(taken_back)]);
+
+    // AS EACH FINISHES IT IS ANSWERED, and the ones still open are not:
+    // the one in a batch is paid,
+    let payment = signed(&chain, &world, made, &[0, 1])?;
+    let proof = confirmed(&chain, &mut world, &payment)?;
+    proof.complete(&chain, &world)?;
+    assert_eq!(
+        finished("/explorer/retired?owner=alice&"),
+        [row(in_batch), row(taken_back)]
+    );
+    assert_eq!(finished("/explorer/retired?"), [row(taken_back)]);
+    // the queued one and the one set aside are cancelled,
+    Wrapper::push_from(&chain, alice).cancel(queued).get()?;
+    Wrapper::push_from(&chain, alice)
+        .cancel(fee_too_low)
+        .get()?;
+    assert_eq!(
+        finished("/explorer/retired?owner=alice&"),
+        [
+            row(fee_too_low),
+            row(queued),
+            row(in_batch),
+            row(taken_back)
+        ]
+    );
+    // (of everybody's: the cancelled ones, the newest number first)
+    assert_eq!(
+        finished("/explorer/retired?"),
+        [row(queued), row(fee_too_low), row(taken_back)]
+    );
+    // and the one that waited, open all along, is in neither answer, though
+    // it is older than two that are.
+    assert_eq!(
+        request(&chain, waiting).unwrap().status,
+        status::WAITING_FOR_RESERVE
+    );
+    audit_holds(&chain);
+    Ok(())
+}
+
+/// One transaction of several actions, each its sender's own.
+fn push_together(chain: &Chain, actions: Vec<psibase::Action>) -> Result<(), Error> {
+    let mut trx = psibase::Transaction {
+        tapos: Default::default(),
+        actions,
+        claims: vec![],
+    };
+    chain.fill_tapos(&mut trx, 2);
+    let trace = chain.push(&psibase::SignedTransaction {
+        transaction: psio::pssz::Nested::new(&trx).unwrap(),
+        proofs: Default::default(),
+        subjectiveData: None,
+    });
+    match trace.error_text() {
+        Some(error) => Err(psibase::anyhow!("{error}")),
+        None => Ok(()),
+    }
+}
+
+/// The faults this catches: A PAGE BOUNDARY AMONG REQUESTS THAT FINISHED IN
+/// THE SAME SECOND skipping the rest of that second (a cursor that is the
+/// time alone), or answering the cursor's own request again (a cursor that
+/// is taken inclusively), in either form; a page that ends early; another
+/// account's request, finished in the same second, among an owner's.
+#[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
+fn the_retired_cursors_go_on_exactly_among_requests_finished_in_the_same_second(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut world = world(&chain)?;
+    // (Batches of three requests: one `complete` pays three.)
+    world.policy.batch_size = 3;
+    set_up(&chain, &world)?;
+    let (alice, bob) = (world.alice, account!("bob"));
+    chain.new_account(bob)?;
+    let coin = paid(&chain, &mut world, alice, &[1_000_000])?;
+    coin.deposit(&chain, &world, 0)?;
+    let bobs = paid(&chain, &mut world, bob, &[1_000_000])?;
+    bobs.deposit(&chain, &world, 0)?;
+
+    // THREE OF ALICE'S, PAID BY ONE `complete`: finished in the same second.
+    let p: Vec<u64> = (0..3)
+        .map(|n| withdraw(&chain, &world, alice, 50_000 + n))
+        .collect::<Result<_, _>>()?;
+    let made = batch(&chain, &world)?;
+    assert_eq!(batch_row(&chain, made).unwrap().requests, p);
+    // THREE CANCELLED IN ONE TRANSACTION, two of alice's with one of bob's
+    // between them: finished in the same second, before the paid ones.
+    let c1 = withdraw(&chain, &world, alice, 20_000)?;
+    let b1 = withdraw(&chain, &world, bob, 21_000)?;
+    let c2 = withdraw(&chain, &world, alice, 22_000)?;
+    push_together(
+        &chain,
+        vec![
+            Wrapper::pack_from(alice).cancel(c1),
+            Wrapper::pack_from(bob).cancel(b1),
+            Wrapper::pack_from(alice).cancel(c2),
+        ],
+    )?;
+    let payment = signed(&chain, &world, made, &[0, 1])?;
+    let proof = confirmed(&chain, &mut world, &payment)?;
+    proof.complete(&chain, &world)?;
+    // (One more of alice's, open: in no answer below.)
+    withdraw(&chain, &world, alice, 23_000)?;
+    let when = |id: u64| request(&chain, id).unwrap().finished;
+    assert_eq!((when(c1), when(b1)), (when(c2), when(c2)));
+    assert_eq!((when(p[0]), when(p[1])), (when(p[2]), when(p[2])));
+    assert!(when(c1) != 0 && when(p[0]) > when(c1));
+    let row = |id: u64| retired(&request(&chain, id).expect("the request"));
+
+    // ALICE'S, last finished first, and of one second the newest number
+    // first: every row once, whatever the page's size, and no page short.
+    let alices = [row(p[2]), row(p[1]), row(p[0]), row(c2), row(c1)];
+    assert_eq!(
+        page(&chain, "/explorer/retired?owner=alice"),
+        (alices.to_vec(), None)
+    );
+    for (limit, pages) in [(1, 5), (2, 3), (3, 2), (4, 2), (5, 1)] {
+        assert_eq!(
+            every_page(&chain, "/explorer/retired?owner=alice&", limit),
+            (alices.to_vec(), pages),
+            "pages of {limit}"
+        );
+    }
+    // (The cursors between requests of one second: the time, and the
+    // number of the last one answered.)
+    let (rows, next) = page(&chain, "/explorer/retired?owner=alice&limit=2");
+    assert_eq!(
+        (rows, next),
+        (
+            vec![row(p[2]), row(p[1])],
+            Some(format!("{}-{}", when(p[1]), p[1]))
+        )
+    );
+    assert_eq!(
+        page(
+            &chain,
+            &format!(
+                "/explorer/retired?owner=alice&limit=2&cursor={}-{}",
+                when(c2),
+                c2
+            )
+        ),
+        (vec![row(c1)], None)
+    );
+    // BOB'S: his one, of the same second as alice's two.
+    assert_eq!(
+        page(&chain, "/explorer/retired?owner=bob"),
+        (vec![row(b1)], None)
+    );
+
+    // EVERYBODY'S (the cancelled ones, the newest number first): the three
+    // of one second, every row once whatever the page's size.
+    let cancelled = [row(c2), row(b1), row(c1)];
+    for (limit, pages) in [(1, 3), (2, 2), (3, 1)] {
+        assert_eq!(
+            every_page(&chain, "/explorer/retired?", limit),
+            (cancelled.to_vec(), pages),
+            "pages of {limit}"
+        );
+    }
+    audit_holds(&chain);
     Ok(())
 }
 
