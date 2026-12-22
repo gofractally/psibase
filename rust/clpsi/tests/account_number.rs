@@ -150,6 +150,41 @@ fn what_is_no_number_to_one_is_none_to_the_other() {
     );
 }
 
+/// A MAP KEYED BY ACCOUNTS, ONE READABLE, ONE HASHED AND A NUMBERED ONE
+/// OF THE HASHED NAME, IS ONE MAP FOR BOTH CRATES: what the runtime's
+/// type writes, packed and as text, is what the chain crate's writes,
+/// byte for byte and so in the same order (by the numbers: the test
+/// below); and each reads what the other wrote.
+#[test]
+fn a_map_of_a_hashed_and_a_readable_account_is_written_and_read_alike_by_both() {
+    let names = [
+        ("tokens", false),
+        ("a-very-long-account-name", true),
+        ("a-very-long-account-name+255", false),
+    ];
+    let plugin: BTreeMap<Plugin, bool> = names.map(|(name, flag)| (both(name).0, flag)).into();
+    let chain: BTreeMap<Chain, bool> = names.map(|(name, flag)| (both(name).1, flag)).into();
+    let (packed, text) = (psio::to_pssz(&plugin), psio::to_ijson(&plugin));
+    assert_eq!(
+        (psio::to_pssz(&chain), psio::to_ijson(&chain)),
+        (packed.clone(), text.clone())
+    );
+    assert_eq!(
+        (
+            psio::from_pssz::<BTreeMap<Chain, bool>>(&packed).ok(),
+            psio::from_ijson::<BTreeMap<Chain, bool>>(&text).ok(),
+            psio::from_pssz::<BTreeMap<Plugin, bool>>(&psio::to_pssz(&chain)).ok(),
+            psio::from_ijson::<BTreeMap<Plugin, bool>>(&psio::to_ijson(&chain)).ok()
+        ),
+        (
+            Some(chain.clone()),
+            Some(chain),
+            Some(plugin.clone()),
+            Some(plugin)
+        )
+    );
+}
+
 /// `bob` is before `tokens` by the alphabet and after it by the number: a
 /// map is written by the number.
 #[test]
