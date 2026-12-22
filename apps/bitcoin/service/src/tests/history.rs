@@ -1041,8 +1041,7 @@ fn a_newly_settled_batch_removes_at_most_32_rows_a_batchs_own_row_last(
         let reply = chain.get(APP, path).unwrap();
         assert_eq!(
             (reply.status, String::from_utf8_lossy(&reply.body).as_ref()),
-            (404, ""),
-            "{path}"
+            (404, format!("The resource '{path}' was not found").as_str())
         );
     }
     assert_eq!(clean(&chain, nobody, 1), 1);
