@@ -1,8 +1,10 @@
 //! TEST TOOL. The node: the test chain, the two test coins on it, and where
-//! each transaction is.
+//! each transaction is. In EVIDENCE MODE ([`Node::of_evidence`]) the chain
+//! is the bridge's test evidence's own, as its generator runs it.
 use ethbridge_fixtures::{
     abi,
     chain::{Block, Chain, Key, Tx},
+    vault,
 };
 use revm::primitives::{Address, B256, U256};
 use std::collections::HashMap;
@@ -42,8 +44,50 @@ pub struct Node {
     /// The coin that behaves as Tether does: 6 decimals, `transfer` answers
     /// nothing.
     pub tether_like: Address,
+    /// EVIDENCE MODE: what else is on the test evidence's chain. None: a
+    /// chain of this node's own, which has no vault.
+    pub evidence: Option<Evidence>,
     /// Where each transaction is: its block's number, and its place there.
     index: HashMap<B256, (u64, usize)>,
+}
+
+/// What the test evidence's chain has beside the two coins.
+pub struct Evidence {
+    /// The bridge's vault: the two coins are registered with it, three
+    /// deposits were made into it and its three batches are executed.
+    pub vault: Address,
+    /// The receiver that refuses ETH: the vault keeps for it what batch 2
+    /// could not deliver (`claimable(0, refuser)`).
+    pub refuser: Address,
+}
+
+/// The test evidence's chain as its generator runs it (`vault::run`, the
+/// very run the fixture file's proofs are taken from), and the key of the
+/// account that deployed everything on it: the generator's own TEST key,
+/// made by its library and never said here.
+fn evidence() -> (Node, Key) {
+    let run = vault::run();
+    let mut node = Node {
+        chain: run.chain,
+        funded: run.deployer.address,
+        test_coin: run.coin,
+        tether_like: run.tether,
+        evidence: Some(Evidence {
+            vault: run.vault,
+            refuser: run.refuser,
+        }),
+        index: HashMap::new(),
+    };
+    for number in 0..node.chain.blocks.len() {
+        node.index(number);
+    }
+    (node, run.deployer)
+}
+
+/// EVIDENCE MODE's funded key: the deployer of the test evidence's chain.
+/// A TEST key the generator's library makes; it holds nothing anywhere.
+pub fn evidence_key() -> Key {
+    evidence().1
 }
 
 impl Node {
@@ -71,12 +115,27 @@ impl Node {
             funded: funded.address,
             test_coin,
             tether_like,
+            evidence: None,
             index: HashMap::new(),
         };
         for number in 0..node.chain.blocks.len() {
             node.index(number);
         }
         node
+    }
+
+    /// EVIDENCE MODE: the node whose chain is THE BRIDGE'S TEST EVIDENCE'S
+    /// OWN (chain 1337; its blocks are dated in 2023), after its three
+    /// blocks: the vault, the two coins registered with it (the same
+    /// checked-in code as [`Node::new`]'s, at the evidence's addresses),
+    /// the deposits, and the three executed batches, the last of which
+    /// left a payment of ETH the vault keeps for the refuser. The funded
+    /// account is the evidence's deployer ([`evidence_key`]), which holds
+    /// what its run left it. A transaction sent to this node is in a block
+    /// after the evidence's last, as on any node here; NOTHING OF THE
+    /// EVIDENCE FILE'S PROOFS IS OF SUCH A BLOCK.
+    pub fn of_evidence() -> Self {
+        evidence().0
     }
 
     fn index(&mut self, number: usize) {

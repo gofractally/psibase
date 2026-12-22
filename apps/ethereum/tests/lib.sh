@@ -3,8 +3,9 @@
 # for by browser.mjs while the page is watched). The environment is
 # check-app's (tools/check-app's header).
 #
-# THE ETHEREUM SIDE IS A TEST. There is no Ethereum node: the vault, the
-# deposit and the executed batch are transactions of the bridge's test chain
+# THE ETHEREUM SIDE IS A TEST. No proof is taken from an Ethereum node: the
+# vault, the two coins registered with it, the three deposits and the three
+# executed batches are transactions of the bridge's test chain
 # (offchain/fixtures runs the checked-in vault in an EVM), saved with their
 # proofs in ../eth-relay/core/fixtures/relay-fixture.json
 # (the vault's three signers are the keys of the seeds 01.., 02.., 03..,
@@ -48,11 +49,15 @@ fixture() { python3 -c 'import json,sys; v=json.load(open(sys.argv[1]))
 for k in sys.argv[2].split("."): v = v[int(k)] if isinstance(v, list) else v[k]
 print(v if isinstance(v, str) else json.dumps(v))' "$FIXTURE" "$1"; }
 
-# ETH'S COIN IN THE BRIDGE (its contract is all zeros): its token and its
-# counts, as the bridge holds them (coinOf). The bridge takes any ERC20
-# coin the vault registered; this walk moves ETH and registers no other.
+# A COIN IN THE BRIDGE, by its contract (ETH's is all zeros): its token and
+# its counts, as the bridge holds them (coinOf). The bridge takes any ERC20
+# coin the vault registered: this walk registers the evidence's two (a
+# standard coin of 18 decimals, and one that behaves as Tether does, of 6).
 ETH_CONTRACT=0000000000000000000000000000000000000000
-eth_coin() { answer eth eth coinOf "{\"contract\":\"$ETH_CONTRACT\"}"; }
+coin_at() { answer eth eth coinOf "{\"contract\":\"$1\"}"; }
+eth_coin() { coin_at "$ETH_CONTRACT"; }
+# The contract of the evidence's coin `coin` (the standard one) or `tether`.
+contract_of() { case "$1" in coin) fixture evm.coins.0.contract ;; tether) fixture evm.coins.1.contract ;; *) return 1 ;; esac; }
 
 # THE PROVIDERS: one pass of each daemon (its config is walk.sh's).
 daemons() { local i; for i in 1 2 3; do "$DAEMON" once "$W/daemon-$i.json" || true; done; }
@@ -98,13 +103,16 @@ relay_update() {
 }
 
 # THE WALLET'S ETHEREUM: the development node (offchain/devnode, A TEST
-# TOOL: an Ethereum in memory, chain 1337, never for anything of value).
-# walk.sh builds it and makes its faucet's key, a TEST key that is never
-# printed and is removed when the walk ends; browser.mjs starts the node
-# and leaves the line it said in devnode.json (its port among it); side.sh's
-# give-eth and give-coins are its faucet.
+# TOOL: an Ethereum in memory, chain 1337, never for anything of value) IN
+# ITS EVIDENCE MODE: its chain is the test evidence's own, as the generator
+# runs it, so the vault and the two coins the bridge is bound to are on it,
+# with the three batches executed, and the wallet's read can ask that vault
+# what it keeps for an address. Its funded account is the generator's own
+# deployer (a TEST key its library makes: nothing of it is here).
+# walk.sh builds it; browser.mjs starts it and leaves the line it said in
+# devnode.json (its port among it); side.sh's give-eth and give-coins are
+# its faucet. NO PROOF THE BRIDGE CHECKS COMES FROM THIS NODE.
 DEVNODE=$APP_DIR/offchain/fixtures/target/release/eth-devnode
-FAUCET_KEY=$W/faucet.key
 devnode_port() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["port"])' "$W/devnode.json"; }
 
 # WHAT A CLIENT READS OF IT: the deployed query service (eth+1), asked at
@@ -139,6 +147,8 @@ def hx(v):
 bridge, coins, batches, detail = public["data"]["bridge"], public["data"]["coins"], public["data"]["batches"], batch["data"]["batch"]
 # ETH among the coins: the one whose contract is all zeros. (None before the bridge is set up.)
 eth = next((c for c in coins if set(hx(c["contract"])) == {"0"}), None)
+# The evidence's two coins among them, once the vault's registration of each is proven.
+coin, tether = (next((c for c in coins if hx(c["contract"]) == e["contract"]), None) for e in f["evm"]["coins"])
 PY
       cat; } | python3 - "$W" "$name" "$FIXTURE" "$@"
 }

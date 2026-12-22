@@ -9,14 +9,23 @@
 //! view keeps no event handler, no cache and no timer, and never asks
 //! again by itself.
 //!
-//! WHAT THE USER DOES is a typed intent of this interface: amounts are the
-//! token's units (one is 10 gwei), a request and a batch are their
+//! THE BRIDGE'S COINS are ETH and every ERC20 coin the vault registered
+//! ([`Coin`]). Each is a token of this network's, and WHAT A COIN IS CALLED
+//! IS THE TOKEN SERVICE'S WORD (`name`, `label`), asked of the wallet's
+//! app: never what the coin's contract calls itself, which is a stranger's
+//! word and is marked as one (`said`). An amount is a whole number of the
+//! coin's units, and a unit is `10^-places` of a coin: a view writes it
+//! with the coin's own `places` ([`coin_text`]; a unit of ETH is 10 gwei,
+//! eight places).
+//!
+//! WHAT THE USER DOES is a typed intent of this interface: a coin is its
+//! token's number, an amount its units, a request and a batch are their
 //! numbers. Each answers the id of the transaction that was applied; what
 //! it changed reaches the views through their live queries.
 //!
 //! WHAT THE BRIDGE NEEDS ON ETHEREUM is said, not done: `deposit_call`,
-//! `batch_call` and `claim_call` answer an [`EthCall`], which the user's
-//! own Ethereum wallet sends.
+//! `approve_call`, `register_call`, `batch_call` and `claim_call` answer an
+//! [`EthCall`], which the user's own Ethereum wallet sends.
 //!
 //! THE ACCOUNT'S OWN ETHEREUM WALLET (`wallet`, `servers` and the
 //! `wallet_` and `servers_` intents) is the app's own too: addresses whose
@@ -130,6 +139,64 @@ pub fn units(text: &str) -> Result<u64, String> {
     Ok(units)
 }
 
+/// The most decimal places an amount of a coin has here (the vault's own
+/// rule: a coin of more is counted in units of eight).
+pub const MAX_PLACES: u8 = 8;
+
+/// Units of a coin as a person reads them: the whole coins, a point, and
+/// exactly `places` digits (`2.500000` for 2,500,000 units of a coin of
+/// six places); of a coin of no places, the number alone. What a coin is
+/// called is not part of it. (`places` beyond eight are taken as eight:
+/// no coin of the bridge's has more.)
+pub fn coin_text(units: u64, places: u8) -> String {
+    let places = places.min(MAX_PLACES) as usize;
+    if places == 0 {
+        return units.to_string();
+    }
+    let one = 10u64.pow(places as u32);
+    format!("{}.{:0places$}", units / one, units % one)
+}
+
+/// A decimal a person typed of a coin of `places`, in units: at most that
+/// many digits after the point, more than nothing, within what a token can
+/// hold. Otherwise why not, in words.
+pub fn coin_units(text: &str, places: u8) -> Result<u64, String> {
+    let places = places.min(MAX_PLACES) as usize;
+    let text = text.trim();
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let plain = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty()
+        || !plain(whole)
+        || !plain(fraction)
+        || (text.contains('.') && fraction.is_empty())
+    {
+        return Err("an amount is a number, like 0.1".to_string());
+    }
+    if fraction.len() > places {
+        return Err(match places {
+            0 => "an amount of this coin is a whole number".to_string(),
+            1 => "an amount of this coin has at most one decimal place".to_string(),
+            places => format!("an amount of this coin has at most {places} decimal places"),
+        });
+    }
+    let too_much = || "that is more than the coin's token can hold".to_string();
+    let whole: u64 = whole.parse().map_err(|_| too_much())?;
+    let fraction: u64 = match places {
+        0 => 0,
+        _ => format!("{fraction:0<places$}")
+            .parse()
+            .map_err(|_| too_much())?,
+    };
+    let units = whole
+        .checked_mul(10u64.pow(places as u32))
+        .and_then(|n| n.checked_add(fraction))
+        .ok_or_else(too_much)?;
+    if units == 0 {
+        return Err("an amount is more than nothing".to_string());
+    }
+    Ok(units)
+}
+
 /// One of the vault's three signers.
 #[derive(
     Debug,
@@ -152,6 +219,60 @@ pub struct Signer {
     pub address: String,
 }
 
+/// One of the bridge's coins: ETH, or an ERC20 coin the vault registered.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct Coin {
+    /// The coin's token on this network: what is held, sent and withdrawn
+    /// here, and what an intent names the coin by.
+    pub token: u32,
+    /// THE TOKEN'S NAME AS THE TOKEN SERVICE SAYS IT (`eth`, `usdt`),
+    /// asked of the wallet's app for every coin in one request. Null: the
+    /// token has no name yet (anyone may bring a coin over, and only the
+    /// bridge's account names its token), or the wallet's app has not said
+    /// (nobody is signed in). NEVER what the coin's contract calls itself.
+    pub name: Option<String>,
+    /// What the coin is called here, for a view to show as it is: the
+    /// wallet's app's word for the token (`eth`, `eth.usdt`), and
+    /// `eth.#7`, by the token's number, until the token is named.
+    pub label: String,
+    /// The coin's contract on Ethereum: its 20 bytes. WHAT THE COIN IS,
+    /// whatever it is called. Empty for ETH, which has none.
+    pub contract: Vec<u8>,
+    /// How many decimal places the contract said an amount of it has, as
+    /// the vault read it when the coin was registered (ETH: 18).
+    pub decimals: u8,
+    /// How many decimal places an amount of its token has HERE (at most
+    /// 8): a unit is 10^-places of a coin. What a view writes an amount of
+    /// this coin with.
+    pub places: u8,
+    /// The units of it in the vault.
+    pub reserve: u64,
+    /// Of them, locked for withdrawals asked for and not yet paid.
+    pub locked: u64,
+    /// What the bridge charges for one withdrawal of this coin, in its own
+    /// units, taken with the amount: the bridge's withdrawal fee for ETH,
+    /// nothing for another coin. (What `withdraw` adds to the amount.)
+    pub withdrawal_fee: u64,
+    /// WHAT THE CONTRACT SAYS its symbol is (`symbol()`): A STRANGER'S
+    /// WORD, never the coin's name, to be shown in quotes as the
+    /// contract's own claim beside its address (any contract may say
+    /// "USDT"). As the account's own wallet here read it when the person
+    /// put the coin on their list; null: the plugin holds none, or the
+    /// contract said none. Always null for ETH.
+    pub said: Option<String>,
+}
+
 /// The bridge: its terms and its totals.
 #[derive(
     Debug,
@@ -166,7 +287,8 @@ pub struct Signer {
     GraphqlObject,
 )]
 pub struct Bridge {
-    /// The bridge's token: one unit is 10 gwei.
+    /// ETH's token: one unit is 10 gwei. The coin the withdrawal fee is
+    /// charged in.
     pub token: u32,
     /// The Ethereum network the vault is on.
     pub chain_id: u64,
@@ -179,7 +301,8 @@ pub struct Bridge {
     /// The share of that fee paid to whoever published the deposit's
     /// proof, in hundredths of a percent; the rest is the treasury's.
     pub publisher_bps: u32,
-    /// What a withdrawal costs, in units.
+    /// What a withdrawal of ETH costs, in units of ETH. A withdrawal of
+    /// another coin costs nothing here.
     pub withdrawal_fee: u64,
     /// How many queued withdrawals make a batch at once (fewer wait five
     /// minutes).
@@ -188,7 +311,7 @@ pub struct Bridge {
     pub treasury: String,
     /// The vault's three signers, two of whom must sign a batch.
     pub signers: Vec<Signer>,
-    /// The units in the vault.
+    /// The units of ETH in the vault (each coin's: `coins`).
     pub reserve: u64,
     /// Of them, locked for withdrawals asked for and not yet paid.
     pub locked: u64,
@@ -212,7 +335,9 @@ pub struct Bridge {
 pub struct Deposit {
     /// The vault's number of the deposit.
     pub id: u64,
-    /// What was deposited, in units.
+    /// The coin deposited.
+    pub coin: Coin,
+    /// What was deposited, in the coin's units.
     pub amount: u64,
     /// What of it is held for the account.
     pub credited: u64,
@@ -243,11 +368,14 @@ pub struct Withdrawal {
     /// The request's number; 0 for one asked here that the chain has not
     /// said yet (`pending`).
     pub id: u64,
+    /// The coin it pays.
+    pub coin: Coin,
     /// The Ethereum address it pays (40 hex digits, no `0x`).
     pub address: String,
-    /// What is paid, in units.
+    /// What is paid, in the coin's units.
     pub amount: u64,
-    /// What it costs, in units.
+    /// What it costs, in the coin's units: the bridge's fee for ETH, and
+    /// nothing for another coin.
     pub fee: u64,
     /// When it was asked (seconds since 1970); 0 while `pending`.
     pub created: u64,
@@ -264,6 +392,52 @@ pub struct Withdrawal {
     pub pending: bool,
 }
 
+/// What the bridge holds for the account of one coin.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct Held {
+    /// The coin.
+    pub coin: Coin,
+    /// In the coin's units: what a withdrawal of the coin is taken from,
+    /// and the account's to take into its own balance.
+    pub amount: u64,
+}
+
+/// What the vault keeps for an address: a payment of a batch that could
+/// not be delivered when the batch was executed (its recipient refused
+/// it). It stays in the vault until anybody sends the vault's `claimFor`
+/// for that coin and that address (`claim_call`).
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct Kept {
+    /// The coin kept.
+    pub coin: Coin,
+    /// The Ethereum address it is kept for: its 20 bytes.
+    pub address: Vec<u8>,
+    /// How much, in the coin's units.
+    pub amount: u64,
+}
+
 /// What is the signed-in account's own.
 #[derive(
     Debug,
@@ -278,15 +452,45 @@ pub struct Withdrawal {
     GraphqlObject,
 )]
 pub struct Mine {
-    /// What the bridge holds for the account, in units: what a withdrawal
-    /// is taken from, and the account's to take into its own balance.
-    pub held: u64,
+    /// What the bridge holds for the account of each of the bridge's
+    /// coins (the first 50, by their tokens: ETH is first), nothing held
+    /// included.
+    pub held: Vec<Held>,
     /// Its credited deposits, the newest (the vault's highest number)
     /// first: at most 50.
     pub deposits: Vec<Deposit>,
     /// Its withdrawals, whatever became of them, the newest first: at
     /// most 50.
     pub withdrawals: Vec<Withdrawal>,
+    /// WHAT THE VAULT KEEPS for the addresses the account's paid
+    /// withdrawals went to, AS AN ETHEREUM NODE SAID when the account's
+    /// wallet here last read (`wallet_read`; `wallet.asOf` says when):
+    /// the node's word, which nothing here proves, and nothing is read
+    /// because time passed. Empty: nothing is kept for them, or no node
+    /// has been asked since the plugin started.
+    pub kept: Vec<Kept>,
+}
+
+/// What a batch pays of one coin.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct Sum {
+    /// The coin.
+    pub coin: Coin,
+    /// How many of the batch's payments are of it.
+    pub count: u32,
+    /// Their sum, in the coin's units.
+    pub total: u64,
 }
 
 /// A batch of withdrawals as it is now.
@@ -311,10 +515,10 @@ pub struct Batch {
     pub gathered: u8,
     /// Two are: the batch's call can be sent to the vault.
     pub ready: bool,
-    /// How many payments it makes.
+    /// How many payments it makes, of every coin.
     pub count: u32,
-    /// Their sum, in units.
-    pub total: u64,
+    /// What it pays coin by coin, by the coins' tokens (ETH is first).
+    pub sums: Vec<Sum>,
     /// The Ethereum block whose proof settled it; empty before.
     pub block: String,
 }
@@ -334,9 +538,11 @@ pub struct Batch {
     GraphqlObject,
 )]
 pub struct Payment {
+    /// The coin paid.
+    pub coin: Coin,
     /// The Ethereum address paid (40 hex digits, no `0x`).
     pub address: String,
-    /// In units.
+    /// In the coin's units.
     pub amount: u64,
 }
 
@@ -442,7 +648,8 @@ pub struct Relay {
 pub struct EthCall {
     /// The Ethereum network it is for.
     pub chain_id: u64,
-    /// The contract called: the vault (40 hex digits, no `0x`).
+    /// The contract called (40 hex digits, no `0x`): the vault, or, for
+    /// `approve_call`, the coin's own contract.
     pub to: String,
     /// The ETH sent with it, in wei, as digits.
     pub value_wei: String,
@@ -767,14 +974,16 @@ interface! {
         /// once, and again whenever what it selects changed.
         fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
 
-        /// Asks the bridge to pay `amount` units to the Ethereum
-        /// `address`. The amount and the fee are taken out of what the
-        /// bridge holds for the user; what is missing there is put in
-        /// from the user's own balance by the wallet's plugin, in the same
-        /// transaction (the wallet may ask the user first). The request
-        /// shows among the user's withdrawals at once, as `pending`.
-        /// Answers the transaction's id.
-        fn withdraw(address: String, amount: u64) -> String;
+        /// Asks the bridge to pay `amount` units of the coin `token` to
+        /// the Ethereum `address`. The amount (and, for ETH, the fee) is
+        /// taken out of what the bridge holds for the user of that coin;
+        /// what is missing there is put in from the user's own balance
+        /// by the wallet's plugin, in the same transaction (the wallet
+        /// may ask the user first). The request shows among the user's
+        /// withdrawals at once, as `pending`, with its coin. Refused
+        /// where the plugin holds no coin of that token. Answers the
+        /// transaction's id.
+        fn withdraw(token: u32, address: String, amount: u64) -> String;
 
         /// Cancels the user's own withdrawal that still waits for a batch:
         /// what was locked for it is held for the user again. Shows at
@@ -794,15 +1003,41 @@ interface! {
         /// Publishes proof steps: `steps` is one step, a list of steps or
         /// a proof source's answer, as JSON (a fact and its witness
         /// each). Each step is one transaction of the bridge's own action
-        /// with its evidence, sent after the one before was applied.
-        /// Answers the transactions' ids, in order.
+        /// with its evidence, sent after the one before was applied: an
+        /// Ethereum finality update or a block header (`relay`), a
+        /// deposit of any coin (`deposit`), a batch's execution
+        /// (`complete`, the step names its `batch`), and THE VAULT'S
+        /// REGISTRATION OF A COIN (`register`, which makes the coin's
+        /// token: a step whose fact is the vault's `Registered` event, by
+        /// the vault the plugin holds; the same event of any other
+        /// contract is refused here, before anything is sent). Answers
+        /// the transactions' ids, in order.
         fn prove(steps: String) -> Vec<String>;
 
-        /// The deposit of `amount` units into the vault for the signed-in
-        /// account, as a call for the user's Ethereum wallet. Answered
-        /// from what the plugin holds; refused while it holds nothing of
-        /// the bridge yet.
-        fn deposit_call(amount: u64) -> EthCall;
+        /// The deposit of `amount` units of the coin `token` into the
+        /// vault for the signed-in account, as a call for the user's
+        /// Ethereum wallet: for ETH the vault's `deposit` with the ETH
+        /// itself; for another coin the vault's `depositToken`, which
+        /// takes the coins the vault was allowed first (`approve_call`).
+        /// Answered from what the plugin holds; refused while it holds
+        /// nothing of the bridge or of that coin yet.
+        fn deposit_call(token: u32, amount: u64) -> EthCall;
+
+        /// BEFORE A COIN IS DEPOSITED: the coin's own `approve`, which
+        /// lets the VAULT (and nobody else) take `amount` units of the
+        /// coin `token` from whoever sends it, as a call to the coin's
+        /// contract for the user's Ethereum wallet. Refused for ETH,
+        /// which needs none. Answered from what the plugin holds.
+        fn approve_call(token: u32, amount: u64) -> EthCall;
+
+        /// BRINGING A COIN OVER: the vault's `register` for the ERC20
+        /// contract at `contract` (40 hex digits, with or without `0x`),
+        /// as a call for the user's Ethereum wallet. Anybody may send
+        /// it; the vault reads the coin's decimals and supply itself.
+        /// The coin has a token here once that registration is proven
+        /// (`prove`). Refused for what is no address, for the vault's
+        /// own, and for a coin the plugin already holds.
+        fn register_call(contract: String) -> EthCall;
 
         /// The call that executes batch `nonce` on the vault, once two
         /// signatures are gathered. Answered from what the plugin holds
@@ -810,9 +1045,12 @@ interface! {
         /// holds nothing of it.
         fn batch_call(nonce: u64) -> EthCall;
 
-        /// The call that collects what batches kept of ETH for
-        /// `recipient`: what the vault could not pay out at once.
-        fn claim_call(recipient: String) -> EthCall;
+        /// The call that sends on what the vault keeps of the coin
+        /// `token` for `recipient`: a payment it could not deliver when
+        /// its batch was executed. Anybody may send it; it pays the
+        /// recipient and nobody else. Answered from what the plugin
+        /// holds; refused where it holds no coin of that token.
+        fn claim_call(token: u32, recipient: String) -> EthCall;
 
         // THE ACCOUNT'S OWN ETHEREUM WALLET. Of the intents below, SIX
         // reach outside the plugin, each only while the call a view made
@@ -935,5 +1173,41 @@ mod tests {
         assert_eq!(eth(1), "0.00000001 ETH");
         assert_eq!(eth(150_000_000), "1.50000000 ETH");
         assert_eq!(units(&eth(123_456_789)), Ok(123_456_789));
+    }
+
+    /// The faults this catches: a coin's amount written or read with
+    /// ETH's eight places whatever the coin's own are (2,500,000 units of
+    /// a coin of six places would read 0.02500000), and a coin of no
+    /// places given a point.
+    #[test]
+    fn an_amount_of_a_coin_is_written_and_read_with_the_coins_own_places() {
+        assert_eq!(coin_text(2_500_000, 6), "2.500000");
+        assert_eq!(coin_text(2_500_000, 8), "0.02500000");
+        assert_eq!(coin_text(1, 6), "0.000001");
+        assert_eq!(coin_text(7, 0), "7");
+        assert_eq!(coin_text(120, 1), "12.0");
+        assert_eq!(coin_text(u64::MAX, 8), "184467440737.09551615");
+        assert_eq!(coin_units("2.5", 6), Ok(2_500_000));
+        assert_eq!(coin_units("2.5", 8), Ok(250_000_000));
+        assert_eq!(coin_units(" 0.000001 ", 6), Ok(1));
+        assert_eq!(coin_units("7", 0), Ok(7));
+        assert_eq!(coin_units("18446744073709.551615", 6), Ok(u64::MAX));
+        for (bad, places) in [
+            ("0.0000001", 6),
+            ("7.0", 0),
+            ("", 6),
+            (".5", 6),
+            ("1.", 6),
+            ("-1", 6),
+            ("0", 6),
+            ("0.000000", 6),
+            ("18446744073709.551616", 6),
+            ("1 ETH", 8),
+        ] {
+            assert!(coin_units(bad, places).is_err(), "{bad} of {places}");
+        }
+        for (units, places) in [(1u64, 0u8), (123_456_789, 6), (u64::MAX, 3), (5, 8)] {
+            assert_eq!(coin_units(&coin_text(units, places), places), Ok(units));
+        }
     }
 }

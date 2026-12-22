@@ -13,7 +13,9 @@
 //! - IN MEMORY ONLY, gone when the plugin starts again: what the addresses
 //!   hold and their counts as the last read said, when that was, the
 //!   vault's state as it last said it, each node's state, the contract
-//!   last asked about, and the last quote.
+//!   last asked about, and the last quote; and WHAT THE BRIDGE'S VAULT
+//!   KEEPS for the addresses the account's paid withdrawals went to, as
+//!   the last read said (a payment the vault could not deliver).
 //!
 //! WHO IS ASKED, AND WHEN. The vault (`vault_status`, `vault_names`,
 //! `vault_xpub`, `vault_sign`, `vault_ticket`) and an Ethereum node (the
@@ -62,6 +64,9 @@ pub const MAX_BATCH_CALLS: usize = 100;
 pub const MAX_BATCH_BYTES: usize = host::OUTSIDE_CAP - 1;
 /// The most characters of a person's own node's address.
 pub const MAX_OWN: usize = 200;
+/// The most addresses one read asks the bridge's vault about: those of the
+/// account's newest paid withdrawals.
+pub const MAX_KEPT: usize = 16;
 
 /// The path of the wallet's address `n`: m/44'/60'/0'/0/n, as MetaMask, a
 /// Ledger's default and others have it.
@@ -202,6 +207,10 @@ struct State {
     /// its count of transactions: as the last read of `read_chain` said.
     held: BTreeMap<(String, String), Word>,
     nonces: BTreeMap<String, u64>,
+    /// What the bridge's vault keeps of a coin (its contract; empty for
+    /// ETH) for an address, in the coin's smallest part: as the last read
+    /// of `read_chain` said. Nothing kept is no entry.
+    kept: BTreeMap<(String, String), Word>,
     read_chain: u64,
     as_of: u64,
     reading: bool,
@@ -834,6 +843,8 @@ enum Asked {
     Nonce(String),
     Held(String, String),
     Receipt(String),
+    /// What the bridge's vault keeps of a coin for an address.
+    Kept(String, String),
 }
 
 /// What one read was answered.
@@ -845,6 +856,8 @@ enum Said {
     /// None: the send is in no block yet. Else whether it did what it
     /// said, and its block.
     Receipt(String, Option<(bool, u64)>),
+    /// None: the vault did not answer (none is at that address there).
+    Kept(String, String, Option<Word>),
 }
 
 /// `wallet_read`: see the interface.
@@ -858,7 +871,18 @@ pub async fn read() -> Result<()> {
     }
     tell();
     let _reading = Reading;
-    let asked: Vec<Asked> = state(|s| {
+    // WHAT THE BRIDGE'S VAULT KEEPS for the addresses the account's paid
+    // withdrawals went to (as the plugin holds them: none where no view
+    // has shown the account's rows), each with its coin: a payment the
+    // vault could not deliver stays there until somebody sends it on.
+    let vault = live::bridge_kept()
+        .filter(|bridge| bridge.terms.chain_id == chain_id)
+        .and_then(|bridge| evm::address_bytes(&bridge.terms.vault));
+    let paid = match vault {
+        Some(_) => live::paid_kept(MAX_KEPT),
+        None => vec![],
+    };
+    let mut asked: Vec<Asked> = state(|s| {
         let name = match s.shown.as_str() {
             "" => WALLET_SEED,
             shown => shown,
@@ -886,6 +910,10 @@ pub async fn read() -> Result<()> {
         }
         asked
     });
+    asked.extend(
+        paid.into_iter()
+            .map(|(coin, address)| Asked::Kept(coin, address)),
+    );
     let mut requests = vec![evm::request(0, "eth_chainId", json!([]))];
     for (n, asked) in asked.iter().enumerate() {
         let id = n as u64 + 1;
@@ -908,6 +936,12 @@ pub async fn read() -> Result<()> {
                 id,
                 "eth_getTransactionReceipt",
                 json!([format!("0x{hash}")]),
+            ),
+            // (ETH is the coin of all zeros to the vault.)
+            Asked::Kept(coin, address) => evm::call(
+                id,
+                &vault.unwrap_or_default(),
+                &logic::claimable(&bytes(coin), &bytes(address)),
             ),
         });
     }
@@ -956,6 +990,19 @@ pub async fn read() -> Result<()> {
                     };
                     Said::Receipt(hash.clone(), receipt)
                 }
+                // A vault that does not answer (none is at that address
+                // on this node's network) is not the node failing.
+                Asked::Kept(coin, address) => Said::Kept(
+                    coin.clone(),
+                    address.clone(),
+                    match answers.get(&id) {
+                        Some(Ok(value)) => evm::data(value)
+                            .filter(|data| data.len() == 32)
+                            .and_then(|data| evm::word(&data)),
+                        Some(Err(_)) => None,
+                        None => return Err("it did not answer eth_call".to_string()),
+                    },
+                ),
             });
         }
         Ok(said)
@@ -977,6 +1024,8 @@ pub async fn read() -> Result<()> {
         s.as_of = now;
         s.server = node.address.clone();
         s.said = note;
+        // (What the vault keeps is as of this read, whole.)
+        s.kept.clear();
         for said in said {
             match said {
                 Said::Balance(address, amount) => {
@@ -991,6 +1040,10 @@ pub async fn read() -> Result<()> {
                 Said::Held(address, coin, None) => {
                     s.held.remove(&(address, coin));
                 }
+                Said::Kept(coin, address, Some(amount)) if amount != evm::ZERO => {
+                    s.kept.insert((coin, address), amount);
+                }
+                Said::Kept(..) => {}
                 Said::Receipt(_, None) => {}
                 Said::Receipt(hash, Some((good, block))) => {
                     let sent = s
@@ -1764,6 +1817,36 @@ pub fn wallet_shown(chain_id: u64) -> Option<api::Wallet> {
 
 /// The nodes of the network `chain_id` and the person's choices, from what
 /// is held. `None`: what is kept on the device is not read yet.
+/// WHAT THE CONTRACT AT `contract` (hex) SAYS ITS SYMBOL IS, as the
+/// wallet's list for the network holds it: a stranger's word, read when
+/// the person put the coin on their list. None: it is not on the list
+/// (or the list is not held yet), or the contract said none.
+pub fn said_of(chain_id: u64, contract: &str) -> Option<String> {
+    state(|s| {
+        s.coins
+            .iter()
+            .find(|coin| coin.chain_id == chain_id && coin.contract == contract)
+            .map(|coin| coin.symbol.clone())
+            .filter(|symbol| !symbol.is_empty())
+    })
+}
+
+/// What the bridge's vault keeps on the network `chain_id`, as the last
+/// read said: each coin's contract (hex; empty for ETH), the address it is
+/// kept for (hex), and how much in the coin's smallest part. Nothing where
+/// no read of that network was made.
+pub fn kept_shown(chain_id: u64) -> Vec<(String, String, Word)> {
+    state(|s| {
+        if s.read_chain != chain_id {
+            return vec![];
+        }
+        s.kept
+            .iter()
+            .map(|((coin, address), amount)| (coin.clone(), address.clone(), *amount))
+            .collect()
+    })
+}
+
 pub fn servers_shown(chain_id: u64) -> Option<api::Servers> {
     state(|s| {
         if !s.loaded {

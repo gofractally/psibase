@@ -13,27 +13,41 @@
 #     adds the app from the store and opens it IN HOME'S FRAME. The money
 #     flow is walked there: the page is looked at, with nothing pressed and
 #     no reload, as tests/side.sh plays everybody else one step at a time
-#     (Ethereum's finality moving on, the deposit's proof, the batch, the
-#     providers' daemons, the execution's proof), and what alicesmith does
-#     (a move out, its cancel) she does on the page.
-#     Then HER OWN ETHEREUM, the wallet's part, in the same page: a
-#     development Ethereum node (offchain/devnode, A TEST TOOL, chain 1337)
-#     behind an https front at outside.<the network's name>:<a free port>
-#     (browser.mjs says why not outside.localhost), which she
-#     names as her own node in Settings; her address from her vault; the
-#     faucet's ETH and two test coins; nothing read until she presses for
-#     it; the two coins added by their contracts; three sends, each with its
-#     quote first; the node's own balances held to the page's; a host she
-#     never allowed; the node stopped.
-#   then, in the same browser, tests/terminal.mjs: the app's terminal view
+#     (Ethereum's finality moving on, each deposit's proof, the batches,
+#     the providers' daemons, each execution's proof), and what alicesmith
+#     does (a move out, its cancel) she does on the page.
+#     THE EVIDENCE'S OWN SCRIPT IS FOLLOWED, with its two more coins: the
+#     vault's registration of each and its deposit are proven, and the open
+#     page lists each as eth.#N with nothing pressed; the bridge's account
+#     names one's token `usdt` (the token service's setName) and the page
+#     says eth.usdt; batch 0 pays ETH; batch 1 pays three coins (of its
+#     three requests one coin's is asked on the page and seen in the
+#     terminal view, and one is asked in the terminal view and seen on the
+#     page); batch 2 pays two, of which the vault keeps one for an address
+#     that refuses it, and the page shows that as there to claim. A BATCH IS
+#     OF THREE HERE (the evidence's batch 1 is): batches 0 and 2, of fewer,
+#     are made when their oldest request has waited five minutes, so the
+#     walk waits twice (the second wait is the wallet's part).
+#     HER OWN ETHEREUM, the wallet's part, in the same page: a development
+#     Ethereum node (offchain/devnode, A TEST TOOL, chain 1337, serving the
+#     evidence's own chain) behind an https front at
+#     outside.<the network's name>:<a free port> (browser.mjs says why not
+#     outside.localhost), which she names as her own node in Settings; her
+#     address from her vault; the faucet's ETH and the two coins; nothing
+#     read until she presses for it; the two coins added by their
+#     contracts; three sends, each with its quote first; the node's own
+#     balances held to the page's; a host she never allowed; the node
+#     stopped.
+#   and, in the same browser, tests/terminal.mjs: the app's terminal view
 #     (`clpsi open eth`, a scratch home under /tmp) beside the open page,
 #     as the same account.
 #
-# THE ETHEREUM SIDE IS A TEST: tests/lib.sh says what is played. For the
-# BRIDGE there is no Ethereum node (every proof and signature is really
-# checked on the chain); the WALLET's node is the development node, which
-# knows nothing of the bridge's vault: the two parts share the chain id and
-# nothing else.
+# THE ETHEREUM SIDE IS A TEST: tests/lib.sh says what is played. No proof
+# the BRIDGE checks comes from an Ethereum node (every proof and signature
+# is the evidence file's, really checked on the chain); the WALLET's node
+# is the development node on the evidence's own chain, so that what the
+# vault keeps for an address can be asked of the very vault the bridge is
+# bound to. Nothing the wallet sends there is proven to the bridge.
 #
 # WHAT THE CHAIN HOLDS is checked from the command line at the same points
 # as before the page was there (side.sh: credited, deposit-again, too-much,
@@ -50,9 +64,10 @@
 #
 # NOT WALKED: the wallet's question when more is asked for than the bridge
 # holds for the account (the plugin asks the wallet for what is missing);
-# an Ethereum wallet sending the deposit's call or the batch's (the page
-# shows each call, and the walk holds what it shows); the plugin's `prove`,
-# `make_batch`, `gather` and `claim_call`, which the page does not have.
+# an Ethereum wallet sending any call the page shows (a deposit's, a
+# coin's approve, the vault's register, a batch's, a claim's: the walk
+# holds what each shows); the plugin's `prove`, `make_batch` and `gather`,
+# which the page does not have.
 # Of her own Ethereum: Home's question about a host (this tree's page
 # library has none: the walk allows the host in the client's own frame); a
 # locked vault, or none on the device; the vault's own page beyond the tab
@@ -146,10 +161,10 @@ step "the bridge asks each provider for a key of its own (requestKeys): keys 1, 
 keys_published() { local k; for k in 1 2 3; do [ -n "$(answer eth signhash getKey "{\"key\":$k}" | field public_root)" ] || return 1; done; }
 step "each provider's daemon publishes its key once the request is final" until_true 20 keys_published
 bridge_init() {
-    bundle "$W/b-init-bridge.json" "[{\"sender\":\"eth\",\"service\":\"eth\",\"method\":\"init\",\"data\":{\"chain_id\":1337,\"deployment\":\"$(fixture evm.deployment)\",\"vault\":\"$(fixture evm.vault)\",\"block\":\"$(fixture evm.config.block.hash)\",\"account_fact\":$(fact_in account),\"configured_fact\":$(fact_in config),\"treasury\":\"treasury\",\"batch_size\":1,\"withdrawal_fee\":1000}}]" account config &&
+    bundle "$W/b-init-bridge.json" "[{\"sender\":\"eth\",\"service\":\"eth\",\"method\":\"init\",\"data\":{\"chain_id\":1337,\"deployment\":\"$(fixture evm.deployment)\",\"vault\":\"$(fixture evm.vault)\",\"block\":\"$(fixture evm.config.block.hash)\",\"account_fact\":$(fact_in account),\"configured_fact\":$(fact_in config),\"treasury\":\"treasury\",\"batch_size\":3,\"withdrawal_fee\":1000}}]" account config &&
         submit "$W/b-init-bridge.json"
 }
-step "the bridge is bound to the vault: the vault's code hash and its Configured event, with the three derived signers, are proven in a finalized block" bridge_init
+step "the bridge is bound to the vault: the vault's code hash and its Configured event, with the three derived signers, are proven in a finalized block (a batch is of three requests, as the evidence's batch 1 is)" bridge_init
 # (An address is 20 bytes in the bridge's rows: the command line writes it
 # as its hex digits or as a list of numbers, and either is the vault's.)
 bound() {
@@ -171,21 +186,20 @@ step "the app lists itself in the store from its deployed folder (psibase files 
 # beside it. The helpers and the walk are copied beside playwright-core.
 terminal_program() { [ -x "$BUILD/rust/release/clpsi" ]; }
 step "the terminal's program is in the build tree (rust/release/clpsi)" terminal_program
-# HER OWN ETHEREUM: the development node (a TEST TOOL), its faucet's key,
-# and the network's own certificate, which the node's https front serves.
+# HER OWN ETHEREUM: the development node (a TEST TOOL, in its evidence
+# mode: it takes no key from the walk), and the network's own certificate,
+# which the node's https front serves.
 devnode_builds() { (cd "$APP_DIR" && ./build.sh devnode) && [ -x "$DEVNODE" ]; }
 step "the development Ethereum node builds (offchain/devnode, a TEST TOOL: ./build.sh devnode)" devnode_builds
 # However the walk ends: the node is stopped (if this walk's is still
-# there), and the faucet's key is removed.
+# there).
 ended() {
     local pid
     pid=$(cat "$W/devnode.pid" 2> /dev/null)
     if [ -n "$pid" ] && ps -p "$pid" -o command= 2> /dev/null | grep -q "eth-devnode serve"; then kill "$pid" 2> /dev/null; fi
-    rm -f "$FAUCET_KEY" "$W/devnode.pid"
+    rm -f "$W/devnode.pid"
 }
 trap ended EXIT
-faucet_key() { rm -f "$FAUCET_KEY"; (umask 077 && openssl rand -hex 32 > "$FAUCET_KEY") && [ "$(wc -c < "$FAUCET_KEY" | tr -d ' ')" = 65 ]; }
-step "its faucet's key is made here: a TEST key, in the walk's own directory, never printed, removed when the walk ends" faucet_key
 # WITHOUT A CERTIFICATE THE WALK STOPS HERE: the client reaches a node only
 # by https at a name, and nothing is weakened to do without one. The front
 # serves the network's own (tools/page-load/boot-chain.sh's pair): it is
@@ -199,4 +213,4 @@ cp "$REPO/packages/user/Home/ui/e2e/secret-key-steps.mjs" "$WALK_MODULES/secret-
 cp "$REPO/packages/user/Supervisor/ui/e2e/first-contact.mjs" "$WALK_MODULES/first-contact.mjs"
 cp "$APP_DIR/tests/terminal.mjs" "$WALK_MODULES/ethereum-terminal.mjs"
 cp "$APP_DIR/tests/browser.mjs" "$WALK_MODULES/ethereum-browser.mjs"
-SIDE="$APP_DIR/tests/side.sh" WALK_DIR="$W" FIXTURE="$FIXTURE" CLPSI="$BUILD/rust/release/clpsi" ETH_DEVNODE="$DEVNODE" FAUCET_KEY="$FAUCET_KEY" node "$WALK_MODULES/ethereum-browser.mjs" "$PORT"
+SIDE="$APP_DIR/tests/side.sh" WALK_DIR="$W" FIXTURE="$FIXTURE" CLPSI="$BUILD/rust/release/clpsi" ETH_DEVNODE="$DEVNODE" node "$WALK_MODULES/ethereum-browser.mjs" "$PORT"

@@ -61,6 +61,17 @@ pub fn credited_query(ids: &[u64]) -> String {
     format!("query {{ credited(ids: [{}]) }}", list.join(", "))
 }
 
+/// The query of what the bridge holds for `owner` of each of the coins
+/// `tokens`, in their order (at most [`MAX_COINS`]). `owner` is an
+/// account's name: the caller holds it to letters, digits and `-`.
+pub fn held_query(owner: &str, tokens: &[u32]) -> String {
+    let list: Vec<String> = tokens.iter().map(u32::to_string).collect();
+    format!(
+        "query {{ held(owner: \"{owner}\", tokens: [{}]) }}",
+        list.join(", ")
+    )
+}
+
 /// Bytes as they are held: their hex digits, lower case.
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -254,9 +265,9 @@ impl Public {
     }
 }
 
-/// THE BRIDGE AS A VIEW OF ETH SHOWS IT: its terms, and of ETH's coin its
-/// token, what is in the vault and what of that is locked. (The views
-/// show ETH; the other coins are held, and not shown yet.)
+/// THE BRIDGE'S TERMS WITH ETH'S COUNTS: its terms, and of ETH's coin its
+/// token, what is in the vault and what of that is locked. (ETH is the
+/// coin the bridge's fee is in; every coin is shown, `live.rs`.)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfEth {
     pub terms: Bridge,
@@ -308,7 +319,9 @@ pub struct Withdrawal {
 /// What is one account's own, as `mine(owner)` is answered and as the
 /// service's `Credited` and `Request` keep it. (`held`, what the bridge
 /// holds for the account of ETH, is the token service's to say: no event
-/// of the bridge's changes it here.)
+/// of the bridge's changes it here. What is SHOWN as held, of ETH and of
+/// every other coin, is not this figure: it is the wallet's word or a
+/// read of `held(owner, tokens)`, `live.rs`.)
 #[derive(Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct Mine {
     #[serde(deserialize_with = "u64_said")]
@@ -373,6 +386,16 @@ pub fn batch_of(text: &str) -> Result<Option<BatchDetail>, String> {
         batch: Option<BatchDetail>,
     }
     data_of::<Data>(text).map(|data| data.batch)
+}
+/// What [`held_query`] was answered: units, in the order asked.
+pub fn held_of(text: &str) -> Result<Vec<u64>, String> {
+    #[derive(Deserialize)]
+    struct Units(#[serde(deserialize_with = "u64_said")] u64);
+    #[derive(Deserialize)]
+    struct Data {
+        held: Vec<Units>,
+    }
+    data_of::<Data>(text).map(|data| data.held.into_iter().map(|units| units.0).collect())
 }
 /// What [`credited_query`] was answered.
 pub fn credited_of(text: &str) -> Result<Vec<bool>, String> {

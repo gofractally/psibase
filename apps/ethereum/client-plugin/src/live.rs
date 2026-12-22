@@ -34,15 +34,25 @@
 //!   deposits.
 //! - `Request` (to the account alone): its withdrawal as it is now, whole.
 //!
-//! WHAT IS SHOWN IS ETH. The bridge has other coins too (any ERC20 coin
-//! the vault registered), and everything the service says of them is
-//! kept (`queries.rs`); the fields here answer ETH's: the bridge's totals
-//! are ETH's counts, the account's rows are its deposits and withdrawals
-//! of ETH, and a batch's count, sum and payments are its payments of
-//! ETH. A deposit, a withdrawal or a payment of another coin is not shown
-//! (never as if it were ETH).
+//! EVERY COIN IS SHOWN, EACH AS ITSELF. The bridge's coins are ETH and
+//! every ERC20 coin the vault registered (`coins`, the first 50 by their
+//! tokens); a deposit, a withdrawal, a payment and a sum each carry their
+//! coin, whose `places` an amount is written with. A row of a coin the
+//! plugin does not hold (one past those 50) is left out: never shown as
+//! another coin's.
 //! An event of a block that what is kept was read at or after says
 //! nothing new, and is dropped.
+//!
+//! WHAT A COIN IS CALLED is the token service's word, which the wallet's
+//! app says: the plugin's one live query of the wallet's plugin asks
+//! `tokens(ids)` for every coin's token at once, and a coin's `name` and
+//! `label` are that answer (again when the token is named, as the
+//! wallet's app hears it). Until the wallet's app has said, and for a
+//! token it names nothing for, a coin is `eth.#<token>`; ETH's own token
+//! is `eth`, the name the bridge's service gave it when it made it. WHAT A
+//! COIN'S CONTRACT CALLS ITSELF is never taken for its name: it is shown
+//! only as `said`, from the list of the account's own Ethereum wallet
+//! here, and only to this app's own view.
 //!
 //! WHAT THE USER DID AND THE CHAIN HAS NOT SAID YET is the plugin's
 //! ([`Pending`]): a withdrawal asked for here shows first among the
@@ -51,14 +61,21 @@
 //! entry is dropped when the service says the request, and when the
 //! transaction is refused.
 //!
-//! WHAT THE BRIDGE HOLDS FOR THE ACCOUNT is a row of the token service,
-//! which the account may take from without the bridge being called: the
-//! bridge's events do not say it. The plugin keeps ONE live query of the
-//! wallet's plugin open (`heldBy`, what this app holds for the signed-in
-//! account: no grant is needed), and while the wallet is kept current its
-//! word is what `mine.held` says. Otherwise the figure is as of when the
-//! account's rows were read, and is read again after an event that moves
-//! it.
+//! WHAT THE BRIDGE HOLDS FOR THE ACCOUNT of each coin is a row of the
+//! token service, which the account may take from without the bridge
+//! being called: the bridge's events do not say it. The plugin keeps ONE
+//! live query of the wallet's plugin open (`heldBy` for every coin's
+//! token, what this app holds for the signed-in account: no grant is
+//! needed; opened again when the bridge has another coin), and while the
+//! wallet is kept current its word is what `mine.held` says of each coin.
+//! Otherwise the figures are one read of the bridge's own
+//! `held(owner, tokens)`, made again after an event that moves one.
+//!
+//! WHAT THE VAULT KEEPS for an address (`mine.kept`) is Ethereum's to say
+//! and the bridge's service does not know it: it is what an Ethereum node
+//! answered when a view last called `wallet_read`, for the addresses the
+//! account's paid withdrawals went to. Nothing is asked to answer a
+//! query.
 //!
 //! THE ETHEREUM RELAY (`relay`) is another app's, which says it itself:
 //! the plugin keeps ONE live query of the relay's plugin open (anybody's
@@ -130,6 +147,10 @@ thread_local! {
     /// The relay's word: its plugin's live query, kept open. (Not part
     /// of what is kept for an account: it is the same for everybody.)
     static RELAY_WATCH: RefCell<Option<Relay>> = const { RefCell::new(None) };
+    /// The wallet's list on the device could not be read: the coins are
+    /// shown without what their contracts say of themselves, until a
+    /// query is opened anew.
+    static NO_LIST: Cell<bool> = const { Cell::new(false) };
 }
 
 /// A new client: nothing is kept, followed or on its way. For this
@@ -145,6 +166,7 @@ pub fn reset() {
     READING.with(|r| r.borrow_mut().clear());
     OPENS.with(|n| n.set(0));
     RELAY_WATCH.with(|r| *r.borrow_mut() = None);
+    NO_LIST.with(|no| no.set(false));
     crate::wallet::reset();
 }
 
@@ -155,6 +177,9 @@ pub enum Need {
     Public,
     /// What is the signed-in account's own.
     Mine,
+    /// What the bridge holds for the signed-in account of each of these
+    /// coins, by their tokens.
+    Held(Vec<u32>),
     /// What this batch pays and how it is signed.
     Batch(u64),
     /// Whether each of these deposits of the vault's is credited.
@@ -166,6 +191,8 @@ pub enum Need {
 pub enum Value {
     Public(queries::Public),
     Mine(queries::Mine),
+    /// Units, in the order of the tokens asked.
+    Held(Vec<u64>),
     Batch(Option<queries::BatchDetail>),
     Credited(Vec<bool>),
 }
@@ -183,8 +210,10 @@ struct Read {
 /// What the user did here that the chain has not said yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Did {
-    /// Asked the bridge to pay `amount` units to `address`, for `fee`.
+    /// Asked the bridge to pay `amount` units of the coin `token` to
+    /// `address`, for `fee`.
     Withdraw {
+        token: u32,
         address: String,
         amount: u64,
         fee: u64,
@@ -202,16 +231,24 @@ struct Pending {
     applied: Option<u32>,
 }
 
-/// The wallet's word on what the bridge holds for the account: its live
-/// query, kept open, and what it last answered.
+/// The wallet's word on the bridge's coins: its live query, kept open,
+/// and what it last answered of what the bridge holds for the account and
+/// of what each coin's token is called.
 struct Wallet {
     user: String,
-    token: u32,
+    /// The coins it was asked about: each token with its places.
+    coins: Vec<(u32, u8)>,
     /// (Kept: dropped, the query is withdrawn.)
     _watch: pcp::live::Watch,
     last: Option<Vec<u8>>,
-    /// In units; none: the wallet has not said, or said nothing usable.
-    held: Option<u64>,
+    /// By token, in units; none: the wallet has not said, or said nothing
+    /// usable.
+    held: Option<BTreeMap<u32, u64>>,
+    /// By token: the token's name as the token service says it (empty:
+    /// it has none) and what the wallet's app calls the token. None: the
+    /// wallet has not said. (As of when it last said: a name is not taken
+    /// back.)
+    names: Option<BTreeMap<u32, (String, String)>>,
     /// The wallet is kept current by its own service's events.
     followed: bool,
     /// The wallet ended the query: it is opened again with the next query
@@ -266,9 +303,9 @@ struct Kept {
     /// Whether a deposit is credited, as far as it was read or said.
     credited: BTreeMap<u64, bool>,
     /// How many times each was said to need reading: everything, and what
-    /// is the account's own.
+    /// the bridge holds for the account.
     all: u64,
-    mine: u64,
+    held: u64,
     wallet: Option<Wallet>,
     /// What the user did here and the chain has not said, oldest first.
     pending: Vec<Pending>,
@@ -280,18 +317,47 @@ impl Kept {
     fn count(&self, need: &Need) -> u64 {
         self.all
             + match need {
-                Need::Mine => self.mine,
-                Need::Public | Need::Batch(_) | Need::Credited(_) => 0,
+                Need::Held(_) => self.held,
+                Need::Public | Need::Mine | Need::Batch(_) | Need::Credited(_) => 0,
             }
     }
 
-    /// The wallet's word, where it is in force: the wallet is kept
-    /// current and has said what is held for this account.
-    fn wallet_held(&self) -> Option<u64> {
+    /// The wallet's word on what is held, where it is in force: the wallet
+    /// is kept current and has said what is held for this account, of
+    /// each coin it was asked about.
+    fn wallet_held(&self) -> Option<&BTreeMap<u32, u64>> {
         self.wallet
             .as_ref()
             .filter(|w| w.user == self.user && w.followed && !w.ended)
-            .and_then(|w| w.held)
+            .and_then(|w| w.held.as_ref())
+    }
+
+    /// What the bridge holds for the account of the coin `token`, as far
+    /// as it is kept: the wallet's word where it is in force, else as the
+    /// bridge was last read (where nothing moved it since).
+    fn holds(&self, token: u32) -> Option<u64> {
+        if let Some(held) = self.wallet_held() {
+            if let Some(units) = held.get(&token) {
+                return Some(*units);
+            }
+        }
+        self.reads
+            .iter()
+            .find_map(|(need, read)| match (need, &read.value) {
+                (Need::Held(tokens), Ok(Value::Held(held))) if read.count == self.count(need) => {
+                    let at = tokens.iter().position(|t| *t == token)?;
+                    held.get(at).copied()
+                }
+                _ => None,
+            })
+    }
+
+    /// What each token is called, as the wallet last said.
+    fn names(&self) -> Option<&BTreeMap<u32, (String, String)>> {
+        self.wallet
+            .as_ref()
+            .filter(|w| w.user == self.user)
+            .and_then(|w| w.names.as_ref())
     }
 
     /// What is held of what is everybody's, where it was read.
@@ -391,24 +457,81 @@ pub fn batch_kept(nonce: u64) -> (Option<queries::Batch>, Option<queries::BatchD
     })
 }
 
-/// What the bridge holds for the signed-in account, as far as it is kept:
-/// the wallet's word where it is in force, else as the account's rows
-/// were read. `None`: nothing is kept (it is to be read).
-pub fn held_kept() -> Option<u64> {
+/// What the bridge holds for the signed-in account of the coin `token`,
+/// as far as it is kept: the wallet's word where it is in force, else as
+/// the bridge was read. `None`: nothing is kept (it is to be read).
+pub fn held_kept(token: u32) -> Option<u64> {
     let user = host::user();
     KEPT.with(|kept| {
         let k = kept.borrow();
         if k.user != user {
             return None;
         }
-        k.wallet_held().or(match k.reads.get(&Need::Mine) {
+        k.holds(token)
+    })
+}
+
+/// The bridge's coins as they are kept for the signed-in account, each as
+/// it is shown (with what its token is called); none: nothing is kept of
+/// them. What a contract says of itself is not part of it.
+pub fn coins_kept() -> Option<Vec<api::Coin>> {
+    let user = host::user();
+    KEPT.with(|kept| {
+        let k = kept.borrow();
+        (k.user == user)
+            .then(|| k.public().map(|public| coins_shown(&k, public, false)))
+            .flatten()
+    })
+}
+
+/// The coins of `public` as they are shown, for a caller that read it
+/// itself: with what each token is called as far as the wallet has said.
+pub fn coins_of(public: &queries::Public) -> Vec<api::Coin> {
+    KEPT.with(|kept| coins_shown(&kept.borrow(), public, false))
+}
+
+/// The Ethereum addresses the signed-in account's PAID withdrawals went
+/// to, each with its coin's contract (hex; empty for ETH), as they are
+/// kept: the newest first, each pair once, at most `most`. What the
+/// vault may be keeping something for.
+pub fn paid_kept(most: usize) -> Vec<(String, String)> {
+    let user = host::user();
+    KEPT.with(|kept| {
+        let k = kept.borrow();
+        let (
+            Some(public),
             Some(Read {
-                count,
                 value: Ok(Value::Mine(mine)),
                 ..
-            }) if *count == k.count(&Need::Mine) => Some(mine.held),
-            _ => None,
-        })
+            }),
+        ) = (k.public(), k.reads.get(&Need::Mine))
+        else {
+            return vec![];
+        };
+        if k.user != user {
+            return vec![];
+        }
+        let mut found: Vec<(String, String)> = Vec::new();
+        for w in mine.withdrawals.iter().filter(|w| w.status == status::PAID) {
+            let Some(coin) = public.coins.iter().find(|coin| coin.token == w.token) else {
+                continue;
+            };
+            let pair = (
+                if coin.is_eth() {
+                    String::new()
+                } else {
+                    coin.contract.clone()
+                },
+                w.receiver.clone(),
+            );
+            if !found.contains(&pair) {
+                found.push(pair);
+            }
+            if found.len() == most {
+                break;
+            }
+        }
+        found
     })
 }
 
@@ -472,25 +595,24 @@ pub fn applied(key: u64, block: Option<u32>) {
     own_command();
 }
 
-/// THE SERVICE SAID THE REQUEST `id` (as `state`, to `address` of
-/// `amount`): what the user did here about it is no longer pending. A
-/// request that was not held and waits for a batch is the one asked for
-/// here, where one of that address and amount was (`of_eth`: the request
-/// is of ETH, as every withdrawal asked for here is).
+/// THE SERVICE SAID THE REQUEST `id` (as `state`, of the coin `token`, to
+/// `address` of `amount`): what the user did here about it is no longer
+/// pending. A request that was not held and waits for a batch is the one
+/// asked for here, where one of that coin, address and amount was.
 fn said_request(
     k: &mut Kept,
     held: bool,
-    of_eth: bool,
     id: u64,
+    token: u32,
     address: &str,
     amount: u64,
     state: u8,
 ) -> bool {
     let before = k.pending.len();
     k.pending.retain(|p| p.did != Did::Cancel { request: id });
-    if !held && of_eth && state == status::QUEUED {
+    if !held && state == status::QUEUED {
         if let Some(at) = k.pending.iter().position(|p| {
-            matches!(&p.did, Did::Withdraw { address: a, amount: n, .. } if a == address && *n == amount)
+            matches!(&p.did, Did::Withdraw { token: t, address: a, amount: n, .. } if *t == token && a == address && *n == amount)
         }) {
             k.pending.remove(at);
         }
@@ -546,11 +668,12 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
             {
                 // What is the account's own, where it is kept and was
                 // read BEFORE this event's block: the event changes it.
-                // (Whether it is of ETH: by ETH's token, where the coins
-                // are kept; where they are not, it is taken to be.)
-                let eth = k.public().and_then(|public| public.eth()).map(|c| c.token);
-                let of_eth = |token: u32| eth.map_or(true, |eth| eth == token);
                 let wallet_says = k.wallet_held().is_some();
+                // (What is held, where it was read of the bridge before
+                // this event's block: the event may have moved it.)
+                let held_before = k.reads.iter().any(|(need, read)| {
+                    matches!(need, Need::Held(_)) && read.value.is_ok() && read.block < block
+                });
                 let fresh = match k.reads.get_mut(&Need::Mine) {
                     Some(Read {
                         block: read_at,
@@ -562,17 +685,14 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
                 let held = fresh
                     .as_ref()
                     .is_some_and(|mine| mine.withdrawals.iter().any(|w| w.id == *id));
-                let is_fresh = fresh.is_some();
                 let mut changed = fresh.is_some_and(|mine| mine.take(me, &event));
-                // (What is held moved, and the wallet does not say it:
-                // the account's rows are read again.)
-                let unsaid = is_fresh && !wallet_says;
-                // (What is held of ETH is what is shown: another coin's
-                // deposit or withdrawal does not move it.)
+                // (What is held of a coin moved, and the wallet does not
+                // say it: what is held is read again.)
+                let unsaid = held_before && !wallet_says;
                 let moves = match &event {
-                    BridgeUi::Credited { token, .. } => {
+                    BridgeUi::Credited { .. } => {
                         changed |= k.credited.insert(*id, true) != Some(true);
-                        unsaid && of_eth(*token)
+                        unsaid
                     }
                     BridgeUi::Request {
                         token,
@@ -584,20 +704,20 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
                         changed |= said_request(
                             k,
                             held,
-                            of_eth(*token),
                             *id,
+                            *token,
                             &queries::hex(receiver),
                             *amount,
                             *state,
                         );
                         // (Asked, cancelled or paid: what is held moved.
                         // Put into a batch: it did not.)
-                        *state != status::IN_BATCH && unsaid && of_eth(*token)
+                        *state != status::IN_BATCH && unsaid
                     }
                     _ => false,
                 };
                 if moves {
-                    k.mine += 1;
+                    k.held += 1;
                 }
                 changed || moves
             }
@@ -609,26 +729,27 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
 
 // ------------------------------------------------ what the wallet says
 
-/// The wallet's prepared query of what THIS app holds for the signed-in
-/// account in the bridge's token.
+/// The wallet's prepared query of the bridge's coins: what THIS app holds
+/// for the signed-in account in each coin's token, and what each token is
+/// called (the token service's word).
 mod wallet {
     psio_pql_macros::pql_query! {
-        pub mod held,
+        pub mod said,
         schema = "wallet-schema.bin",
-        query = "query($tokens: [Int!]!) { heldBy(tokens: $tokens) { rows { tokenId kind tag amount } more } }",
+        query = "query($tokens: [Int!]!) { heldBy(tokens: $tokens) { rows { tokenId kind tag amount } more } tokens(ids: $tokens) { id name label } }",
     }
 }
 
 /// An answer of the wallet's plugin to the query above, as it writes one:
-/// these rows (token, kind, tag, amount). For this crate's tests, which
-/// play the wallet.
+/// these rows of what is held (token, kind, tag, amount) and these tokens
+/// (number, name, label). For this crate's tests, which play the wallet.
 #[doc(hidden)]
-pub fn wallet_answer(rows: &[(u32, u8, u64, &str)]) -> Vec<u8> {
-    let data = psio::to_pssz(&wallet::held::Data {
-        held_by: Some(Some(wallet::held::DataHeldBy {
+pub fn wallet_answer_named(rows: &[(u32, u8, u64, &str)], tokens: &[(u32, &str, &str)]) -> Vec<u8> {
+    let data = psio::to_pssz(&wallet::said::Data {
+        held_by: Some(Some(wallet::said::DataHeldBy {
             rows: rows
                 .iter()
-                .map(|(token, kind, tag, amount)| wallet::held::DataHeldByRows {
+                .map(|(token, kind, tag, amount)| wallet::said::DataHeldByRows {
                     token_id: *token as _,
                     kind: *kind as _,
                     tag: *tag,
@@ -637,6 +758,18 @@ pub fn wallet_answer(rows: &[(u32, u8, u64, &str)]) -> Vec<u8> {
                 .collect(),
             more: false,
         })),
+        tokens: Some(
+            tokens
+                .iter()
+                .map(|(id, name, label)| {
+                    Some(wallet::said::DataTokens {
+                        id: *id as _,
+                        name: name.to_string(),
+                        label: label.to_string(),
+                    })
+                })
+                .collect(),
+        ),
     });
     let mut answer = vec![0u8];
     answer.extend_from_slice(&(data.len() as u32).to_le_bytes());
@@ -645,12 +778,19 @@ pub fn wallet_answer(rows: &[(u32, u8, u64, &str)]) -> Vec<u8> {
     answer
 }
 
-/// An amount as the wallet writes it ("0.00990000", the token's eight
-/// places) in units.
-pub fn units_said(amount: &str) -> Option<u64> {
+/// The same, of what is held alone: the wallet names no token.
+#[doc(hidden)]
+pub fn wallet_answer(rows: &[(u32, u8, u64, &str)]) -> Vec<u8> {
+    wallet_answer_named(rows, &[])
+}
+
+/// An amount as the wallet writes it ("0.00990000": the token's own
+/// places, which are the coin's `places`) in units.
+pub fn units_said(amount: &str, places: u8) -> Option<u64> {
+    let places = places.min(api::MAX_PLACES) as usize;
     let (whole, part) = amount.split_once('.').unwrap_or((amount, ""));
     if whole.is_empty()
-        || part.len() > 8
+        || part.len() > places
         || !whole
             .bytes()
             .chain(part.bytes())
@@ -658,46 +798,71 @@ pub fn units_said(amount: &str) -> Option<u64> {
     {
         return None;
     }
-    let part: u64 = format!("{part:0<8}").parse().ok()?;
+    let part: u64 = match places {
+        0 => 0,
+        _ => format!("{part:0<places$}").parse().ok()?,
+    };
     whole
         .parse::<u64>()
         .ok()?
-        .checked_mul(100_000_000)?
+        .checked_mul(10u64.pow(places as u32))?
         .checked_add(part)
 }
 
-/// What an answer of the wallet's query says the bridge holds for the
-/// account: the row of the kind the bridge holds by (`eth.<account>.16`);
-/// no such row is nothing held. `None`: the answer says nothing usable.
-fn held_said(answer: &[u8], token: u32) -> Option<u64> {
-    let Ok(wallet::held::Answer::Data {
-        data: Some(wallet::held::Data {
-            held_by: Some(Some(held)),
-        }),
-        ..
-    }) = wallet::held::read(answer)
-    else {
-        return None;
-    };
-    let kind = ethbridge::HELD.value() as u64;
-    match held
-        .rows
-        .iter()
-        .find(|row| row.token_id as u64 == token as u64 && row.kind as u64 == kind && row.tag == 0)
-    {
-        Some(row) => units_said(&row.amount),
-        None => Some(0),
+/// What an answer of the wallet's query says, read.
+fn wallet_data(answer: &[u8]) -> Option<wallet::said::Data> {
+    match wallet::said::read(answer) {
+        Ok(wallet::said::Answer::Data { data, .. }) => data,
+        _ => None,
     }
 }
 
+/// What an answer of the wallet's query says the bridge holds for the
+/// account of each of `coins` (token and places): the row of the kind the
+/// bridge holds by (`eth.<account>.16`); no such row is nothing held.
+/// `None`: the answer says nothing usable.
+fn held_said(data: &wallet::said::Data, coins: &[(u32, u8)]) -> Option<BTreeMap<u32, u64>> {
+    let held = data.held_by.as_ref()?.as_ref()?;
+    let kind = ethbridge::HELD.value() as u64;
+    coins
+        .iter()
+        .map(|(token, places)| {
+            let row = held.rows.iter().find(|row| {
+                row.token_id as u64 == *token as u64 && row.kind as u64 == kind && row.tag == 0
+            });
+            Some((
+                *token,
+                match row {
+                    Some(row) => units_said(&row.amount, *places)?,
+                    None => 0,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// What an answer of the wallet's query says each token is called: its
+/// name (empty: none) and its label. `None`: the answer says nothing of
+/// the tokens.
+fn names_said(data: &wallet::said::Data) -> Option<BTreeMap<u32, (String, String)>> {
+    Some(
+        data.tokens
+            .as_ref()?
+            .iter()
+            .flatten()
+            .map(|token| (token.id as u32, (token.name.clone(), token.label.clone())))
+            .collect(),
+    )
+}
+
 /// An answer of the wallet's live query, or its end.
-fn wallet_said(user: &str, token: u32, item: Result<Live>) {
+fn wallet_said(user: &str, coins: &[(u32, u8)], item: Result<Live>) {
     let changed = kept(|k| {
-        let was = k.wallet_held();
+        let was = (k.wallet_held().cloned(), k.names().cloned());
         let Some(wallet) = k
             .wallet
             .as_mut()
-            .filter(|w| w.user == user && w.token == token)
+            .filter(|w| w.user == user && w.coins == coins)
         else {
             return false;
         };
@@ -705,7 +870,13 @@ fn wallet_said(user: &str, token: u32, item: Result<Live>) {
             Ok(item) => {
                 wallet.followed = item.followed;
                 if wallet.last.as_ref() != Some(&item.answer) {
-                    wallet.held = held_said(&item.answer, token);
+                    let data = wallet_data(&item.answer);
+                    wallet.held = data.as_ref().and_then(|data| held_said(data, coins));
+                    // (A name the wallet said stays said: an answer that
+                    // says nothing of the tokens takes none back.)
+                    if let Some(names) = data.as_ref().and_then(names_said) {
+                        wallet.names = Some(names);
+                    }
                     wallet.last = Some(item.answer);
                 }
             }
@@ -716,10 +887,10 @@ fn wallet_said(user: &str, token: u32, item: Result<Live>) {
                 wallet.held = None;
             }
         }
-        let now = k.wallet_held();
-        if now.is_none() && was.is_some() {
-            // The wallet's word is no longer in force: the figure is read.
-            k.mine += 1;
+        let now = (k.wallet_held().cloned(), k.names().cloned());
+        if now.0.is_none() && was.0.is_some() {
+            // The wallet's word is no longer in force: the figures are read.
+            k.held += 1;
         }
         now != was
     })
@@ -729,52 +900,74 @@ fn wallet_said(user: &str, token: u32, item: Result<Live>) {
     }
 }
 
-/// KEEPS THE WALLET'S LIVE ANSWER OF WHAT THE BRIDGE HOLDS open for the
-/// signed-in account (once), where the bridge's token is known.
+/// KEEPS THE WALLET'S LIVE ANSWER OF THE BRIDGE'S COINS open for the
+/// signed-in account (one query, of every coin held here), where the
+/// bridge's coins are known. Opened again when the bridge has another
+/// coin: what each token was called is kept meanwhile.
 fn watch_wallet() {
     let user = host::user();
     if user.is_empty() {
         return;
     }
-    let token = KEPT.with(|kept| {
+    let coins: Vec<(u32, u8)> = KEPT.with(|kept| {
         let k = kept.borrow();
         (k.user == user)
-            .then(|| k.public().and_then(|public| public.of_eth()))
+            .then(|| k.public())
             .flatten()
-            .map(|bridge| bridge.token)
+            .map(|public| {
+                public
+                    .coins
+                    .iter()
+                    .map(|coin| (coin.token, coin.places))
+                    .collect()
+            })
+            .unwrap_or_default()
     });
-    let Some(token) = token else {
+    if coins.is_empty() {
         return;
-    };
+    }
     // (One that ended stays ended until a view opens a query anew
     // ([`serve`]): an end is not answered by asking again at once.)
     let open = KEPT.with(|kept| {
         kept.borrow()
             .wallet
             .as_ref()
-            .is_some_and(|w| w.user == user && w.token == token)
+            .is_some_and(|w| w.user == user && (w.coins == coins || w.ended))
     });
     if open {
         return;
     }
-    let Ok(request) = (wallet::held::Variables {
-        tokens: vec![token as _],
+    let Ok(request) = (wallet::said::Variables {
+        tokens: coins.iter().map(|(token, _)| *token as _).collect(),
     })
     .request() else {
         return;
     };
-    let of = user.clone();
-    let watch = pcp::live::watch(WALLET, request, move |item| wallet_said(&of, token, item));
+    let (of, asked) = (user.clone(), coins.clone());
+    let watch = pcp::live::watch(WALLET, request, move |item| wallet_said(&of, &asked, item));
     KEPT.with(|kept| {
-        kept.borrow_mut().wallet = Some(Wallet {
+        let mut k = kept.borrow_mut();
+        // (The query before this one, of fewer coins, is let go of here.
+        // Its word on what is held is no longer in force: the figures
+        // are read until the new one says them.)
+        if k.wallet_held().is_some() {
+            k.held += 1;
+        }
+        let names = k
+            .wallet
+            .take()
+            .filter(|w| w.user == user)
+            .and_then(|w| w.names);
+        k.wallet = Some(Wallet {
             user,
-            token,
+            coins,
             _watch: watch,
             last: None,
             held: None,
+            names,
             followed: false,
             ended: false,
-        })
+        });
     });
 }
 
@@ -943,6 +1136,9 @@ pub struct Root {
     /// This run selected the account's own wallet, and what is kept of it
     /// on the device is not held yet.
     wallet: Cell<bool>,
+    /// This run shows coins to the account's own view, and the wallet's
+    /// list (what a coin's contract says of itself) is not held yet.
+    list: Cell<bool>,
     /// This run's answer shows what the chain has not said yet.
     pending: Cell<bool>,
     /// The query was opened as this one (counted from 1): a batch's
@@ -989,10 +1185,65 @@ impl Root {
     }
 }
 
-fn withdrawal_shown(w: queries::Withdrawal) -> api::Withdrawal {
+/// THE BRIDGE'S COINS AS THEY ARE SHOWN: each with what the token service
+/// calls its token (the wallet's word, where it has said) and, for this
+/// app's own view (`own`), what its contract says of itself as the
+/// account's own Ethereum wallet here holds it.
+fn coins_shown(k: &Kept, public: &queries::Public, own: bool) -> Vec<api::Coin> {
+    let names = k.names();
+    let chain_id = public.bridge.as_ref().map(|bridge| bridge.chain_id);
+    let fee = public
+        .bridge
+        .as_ref()
+        .map_or(0, |bridge| bridge.withdrawal_fee);
+    public
+        .coins
+        .iter()
+        .map(|coin| {
+            let called = names.and_then(|names| names.get(&coin.token));
+            let eth = coin.is_eth();
+            api::Coin {
+                token: coin.token,
+                // THE TOKEN SERVICE'S WORD, and nobody else's.
+                name: called
+                    .map(|(name, _)| name.clone())
+                    .filter(|name| !name.is_empty()),
+                label: match called {
+                    Some((_, label)) if !label.is_empty() => label.clone(),
+                    // (ETH's token: the bridge's service named it itself
+                    // when it made it.)
+                    _ if eth => ethbridge::TOKEN_NAME.to_string(),
+                    _ => format!("{}.#{}", api::SERVICE, coin.token),
+                },
+                contract: match eth {
+                    true => vec![],
+                    false => crate::logic::bytes_of(&coin.contract).unwrap_or_default(),
+                },
+                decimals: coin.decimals,
+                places: coin.places,
+                reserve: coin.reserve,
+                locked: coin.locked,
+                // THE SERVICE'S RULE: its fee is in ETH, and is charged on
+                // a withdrawal of ETH only.
+                withdrawal_fee: match eth {
+                    true => fee,
+                    false => 0,
+                },
+                // A STRANGER'S WORD, marked as one: never the name above.
+                said: match (own && !eth, chain_id) {
+                    (true, Some(chain_id)) => crate::wallet::said_of(chain_id, &coin.contract),
+                    _ => None,
+                },
+            }
+        })
+        .collect()
+}
+
+fn withdrawal_shown(w: queries::Withdrawal, coin: api::Coin) -> api::Withdrawal {
     api::Withdrawal {
         can_cancel: can_cancel(w.status),
         id: w.id,
+        coin,
         address: w.receiver,
         amount: w.amount,
         fee: w.fee,
@@ -1003,17 +1254,26 @@ fn withdrawal_shown(w: queries::Withdrawal) -> api::Withdrawal {
     }
 }
 
-/// A batch as it is shown: its payments of ETH counted and summed (`eth`:
-/// ETH's token).
-fn batch_shown(b: queries::Batch, eth: Option<u32>) -> api::Batch {
-    let (count, total) = eth.map_or((0, 0), |eth| b.of(eth));
+/// A batch as it is shown: how many payments it makes, and what it pays
+/// of each of `coins` it pays any of, in their order.
+fn batch_shown(b: queries::Batch, coins: &[api::Coin]) -> api::Batch {
     api::Batch {
         nonce: b.nonce,
         status: b.status,
         gathered: b.gathered,
         ready: b.ready(),
-        count,
-        total,
+        count: b.payments.len() as u32,
+        sums: coins
+            .iter()
+            .filter_map(|coin| {
+                let (count, total) = b.of(coin.token);
+                (count > 0).then(|| api::Sum {
+                    coin: coin.clone(),
+                    count,
+                    total,
+                })
+            })
+            .collect(),
         block: b.block,
     }
 }
@@ -1043,8 +1303,7 @@ impl Root {
     /// batch moves a total (the service says its terms and its totals to
     /// everybody, whole; no read).
     //
-    // (The token and the totals are ETH's: the bridge's other coins are
-    // not shown here yet.)
+    // (The token and the totals are ETH's: every coin's are `coins`.)
     fn bridge(&self) -> std::result::Result<Option<api::Bridge>, String> {
         Ok(match self.get(Need::Public)? {
             Some(Value::Public(public)) => public.of_eth().map(|b| api::Bridge {
@@ -1075,75 +1334,170 @@ impl Root {
         })
     }
 
+    /// The bridge's coins, by their tokens (ETH, the first made, is
+    /// first; at most 50): each with its token, what the token is CALLED
+    /// (`name`, the token service's word, null until its token is named;
+    /// `label`, what a view shows), its contract on Ethereum, the
+    /// decimals the contract said and the places an amount has here, what
+    /// is in the vault of it and what of that is locked. `said` (what the
+    /// contract calls itself, a stranger's word) is answered to this
+    /// app's own view alone, from the account's own wallet's list here;
+    /// everything else is anybody's to see. Null until the bridge is
+    /// read; empty where it is not set up. Answered again when the vault's
+    /// registration of a coin is proven and each time a deposit, a
+    /// withdrawal, a cancellation or a batch moves a coin's count (the
+    /// service says the coin to everybody, whole; no read); when the
+    /// wallet's app says what a token is called (as a token is named);
+    /// and when the person changes their wallet's list of coins.
+    fn coins(&self) -> std::result::Result<Option<Vec<api::Coin>>, String> {
+        Ok(match self.get(Need::Public)? {
+            Some(Value::Public(public)) => Some(self.shown(&public)),
+            _ => None,
+        })
+    }
+
     /// What is the signed-in account's own at the bridge: what the bridge
-    /// holds for it (`held`, units), its credited deposits (the newest
-    /// first, at most 50) and its withdrawals, whatever became of them
-    /// (the newest first, at most 50). Nobody signed in: nothing held, no
-    /// rows. FOR THIS APP'S OWN VIEW: asked by anybody else, this field
-    /// fails. Answered again when a deposit of the account's is credited
-    /// and as a withdrawal of its own is asked for, cancelled, put into a
-    /// batch or paid, here or on another device (the service says each to
-    /// the account, whole; no read); at once, marked `pending`, when the
-    /// user asks for or cancels one here; `held` follows the wallet's word
-    /// on what this app holds for the account, as it changes.
+    /// holds for it of each coin (`held`, one entry for each of the
+    /// bridge's coins), its credited deposits (the newest first, at most
+    /// 50) and its withdrawals, whatever became of them (the newest
+    /// first, at most 50), each with its coin, and what the vault keeps
+    /// for the addresses its paid withdrawals went to (`kept`, as an
+    /// Ethereum node last said). Nobody signed in: nothing held, no rows.
+    /// FOR THIS APP'S OWN VIEW: asked by anybody else, this field fails.
+    /// Answered again when a deposit of the account's is credited and as
+    /// a withdrawal of its own is asked for, cancelled, put into a batch
+    /// or paid, here or on another device (the service says each to the
+    /// account, whole; no read); at once, marked `pending`, when the user
+    /// asks for or cancels one here; `held` follows the wallet's word on
+    /// what this app holds for the account of each coin, as it changes;
+    /// `kept` changes only when a view calls `wallet_read`.
     fn mine(&self) -> std::result::Result<Option<api::Mine>, String> {
         self.own()?;
         if host::user().is_empty() {
             return Ok(Some(api::Mine::default()));
         }
-        // (What is held is a row of the bridge's token, which the wallet
-        // is asked to follow: the token is the bridge's to say. A failure
-        // of that read is the bridge field's, not this one's. The rows
-        // shown are those of ETH, by its token: of another coin, none.)
-        let eth = match self.get(Need::Public) {
-            Ok(Some(Value::Public(public))) => public.eth().map(|coin| coin.token),
+        // (Every row carries its coin, as the bridge says its coins: a
+        // failure of that read is the `bridge` and `coins` fields', not
+        // this one's.)
+        let coins = match self.get(Need::Public) {
+            Ok(Some(Value::Public(public))) => Some(self.shown(&public)),
             _ => None,
         };
-        Ok(match self.get(Need::Mine)? {
-            Some(Value::Mine(mine)) => {
-                let (held, pending) = KEPT.with(|kept| {
-                    let k = kept.borrow();
-                    (
-                        k.wallet_held(),
-                        k.pending.iter().map(|p| p.did.clone()).collect::<Vec<_>>(),
-                    )
-                });
-                let mut shown = api::Mine {
-                    held: held.unwrap_or(mine.held),
-                    deposits: mine
-                        .deposits
-                        .into_iter()
-                        .filter(|d| Some(d.token) == eth)
-                        .map(|d| api::Deposit {
-                            id: d.id,
-                            amount: d.amount,
-                            credited: d.credited,
-                            fee: d.fee,
-                            bounty: d.bounty,
-                            publisher: d.publisher,
-                            block: d.block,
-                        })
-                        .collect(),
-                    withdrawals: mine
-                        .withdrawals
-                        .into_iter()
-                        .filter(|w| Some(w.token) == eth)
-                        .map(withdrawal_shown)
-                        .collect(),
-                };
-                // What the user did here and the chain has not said yet,
-                // oldest first: the newest asked for ends up first.
-                for did in pending {
-                    self.pending.set(true);
-                    match did {
-                        Did::Withdraw {
-                            address,
-                            amount,
-                            fee,
-                        } => shown.withdrawals.insert(
+        let mine = match self.get(Need::Mine)? {
+            Some(Value::Mine(mine)) => Some(mine),
+            _ => None,
+        };
+        let Some(coins) = coins else {
+            return Ok(None);
+        };
+        let coin_of = |token: u32| coins.iter().find(|coin| coin.token == token).cloned();
+        // What is held of each coin: the wallet's word where it is in
+        // force for the coin, else one read of the bridge for all of them.
+        let tokens: Vec<u32> = coins.iter().map(|coin| coin.token).collect();
+        let said: Vec<Option<u64>> = KEPT.with(|kept| {
+            let k = kept.borrow();
+            let held = k.wallet_held();
+            tokens
+                .iter()
+                .map(|token| held.and_then(|held| held.get(token).copied()))
+                .collect()
+        });
+        let read = match said.iter().all(Option::is_some) || tokens.is_empty() {
+            true => None,
+            false => match self.get(Need::Held(tokens.clone()))? {
+                Some(Value::Held(held)) => Some(held),
+                _ => return Ok(None),
+            },
+        };
+        let Some(mine) = mine else {
+            return Ok(None);
+        };
+        let held = coins
+            .iter()
+            .enumerate()
+            .map(|(at, coin)| api::Held {
+                coin: coin.clone(),
+                amount: said[at]
+                    .or_else(|| read.as_ref().and_then(|read| read.get(at).copied()))
+                    .unwrap_or(0),
+            })
+            .collect();
+        let pending = KEPT.with(|kept| {
+            kept.borrow()
+                .pending
+                .iter()
+                .map(|p| p.did.clone())
+                .collect::<Vec<_>>()
+        });
+        let chain_id = match self.get(Need::Public) {
+            Ok(Some(Value::Public(public))) => public.bridge.map(|bridge| bridge.chain_id),
+            _ => None,
+        };
+        let mut shown = api::Mine {
+            held,
+            // (A row of a coin that is not held here, one past the first
+            // 50, is left out: it is never shown as another coin's.)
+            deposits: mine
+                .deposits
+                .into_iter()
+                .filter_map(|d| {
+                    Some(api::Deposit {
+                        coin: coin_of(d.token)?,
+                        id: d.id,
+                        amount: d.amount,
+                        credited: d.credited,
+                        fee: d.fee,
+                        bounty: d.bounty,
+                        publisher: d.publisher,
+                        block: d.block,
+                    })
+                })
+                .collect(),
+            withdrawals: mine
+                .withdrawals
+                .into_iter()
+                .filter_map(|w| Some(withdrawal_shown(w.clone(), coin_of(w.token)?)))
+                .collect(),
+            kept: chain_id
+                .map(crate::wallet::kept_shown)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(contract, address, amount)| {
+                    let coin = coins
+                        .iter()
+                        .find(|coin| crate::queries::hex(&coin.contract) == contract)?;
+                    // (The vault counts in the coin's smallest part; a
+                    // unit here is 10^(decimals - places) of them.)
+                    let unit =
+                        10u128.checked_pow(coin.decimals.saturating_sub(coin.places) as u32)?;
+                    let units = crate::evm::small_u128(&amount)? / unit;
+                    (units > 0).then(|| api::Kept {
+                        coin: coin.clone(),
+                        address: crate::logic::bytes_of(&address).unwrap_or_default(),
+                        amount: u64::try_from(units).unwrap_or(u64::MAX),
+                    })
+                })
+                .collect(),
+        };
+        // What the user did here and the chain has not said yet,
+        // oldest first: the newest asked for ends up first.
+        for did in pending {
+            self.pending.set(true);
+            match did {
+                Did::Withdraw {
+                    token,
+                    address,
+                    amount,
+                    fee,
+                } => {
+                    // (Asked of a coin that is held: `withdraw` refuses
+                    // any other.)
+                    if let Some(coin) = coin_of(token) {
+                        shown.withdrawals.insert(
                             0,
                             api::Withdrawal {
                                 id: 0,
+                                coin,
                                 address,
                                 amount,
                                 fee,
@@ -1153,41 +1507,39 @@ impl Root {
                                 can_cancel: false,
                                 pending: true,
                             },
-                        ),
-                        Did::Cancel { request } => {
-                            if let Some(row) =
-                                shown.withdrawals.iter_mut().find(|w| w.id == request)
-                            {
-                                row.status = status::CANCELLED;
-                                row.can_cancel = false;
-                                row.pending = true;
-                            }
-                        }
+                        )
                     }
                 }
-                Some(shown)
+                Did::Cancel { request } => {
+                    if let Some(row) = shown.withdrawals.iter_mut().find(|w| w.id == request) {
+                        row.status = status::CANCELLED;
+                        row.can_cancel = false;
+                        row.pending = true;
+                    }
+                }
             }
-            _ => None,
-        })
+        }
+        Ok(Some(shown))
     }
 
     /// The batches of withdrawals, the newest first (at most 20): each
     /// with its number, whether it is settled, which signers' signatures
     /// are gathered, whether its call can be sent to the vault, how many
-    /// payments it makes and their sum, and the Ethereum block whose
-    /// proof settled it. Anybody's to see: a batch is what the vault is
-    /// asked to pay, public on Ethereum. Answered again when a batch is
-    /// made, a signature gathered, and a batch's execution proven (the
-    /// service says the batch to everybody, whole; no read).
+    /// payments it makes and what it pays coin by coin (`sums`), and the
+    /// Ethereum block whose proof settled it. Anybody's to see: a batch
+    /// is what the vault is asked to pay, public on Ethereum. Answered
+    /// again when a batch is made, a signature gathered, and a batch's
+    /// execution proven (the service says the batch to everybody, whole;
+    /// no read).
     fn batches(&self) -> std::result::Result<Option<Vec<api::Batch>>, String> {
         Ok(match self.get(Need::Public)? {
             Some(Value::Public(public)) => {
-                let eth = public.eth().map(|coin| coin.token);
+                let coins = self.shown(&public);
                 Some(
                     public
                         .batches
                         .into_iter()
-                        .map(|batch| batch_shown(batch, eth))
+                        .map(|batch| batch_shown(batch, &coins))
                         .collect(),
                 )
             }
@@ -1196,15 +1548,16 @@ impl Root {
     }
 
     /// What the batch `nonce` pays and how it is signed: its payments as
-    /// Ethereum will see them (address and amount; never whose), the
-    /// digest the signers sign, for each of the three signers whether its
-    /// provider has published its signature, and the call to the vault
-    /// once two signatures are gathered. Null for no batch. Anybody's to
-    /// see. `published` is the SIGNING APP'S, AS OF WHEN THE BATCH WAS
-    /// READ: the bridge is not told when a signature is published. Read
-    /// each time a view opens a query that selects it, and again when the
-    /// bridge says the batch changed (a signature gathered, its execution
-    /// proven); between the two, nothing says a signature was published.
+    /// Ethereum will see them (the coin, the address and the amount;
+    /// never whose), the digest the signers sign, for each of the three
+    /// signers whether its provider has published its signature, and the
+    /// call to the vault once two signatures are gathered. Null for no
+    /// batch. Anybody's to see. `published` is the SIGNING APP'S, AS OF
+    /// WHEN THE BATCH WAS READ: the bridge is not told when a signature
+    /// is published. Read each time a view opens a query that selects it,
+    /// and again when the bridge says the batch changed (a signature
+    /// gathered, its execution proven); between the two, nothing says a
+    /// signature was published.
     fn batch(&self, nonce: u64) -> std::result::Result<Option<api::BatchDetail>, String> {
         // (Read for each query that is opened: what was read before this
         // one was opened is let go of, and noted as needed.)
@@ -1218,22 +1571,26 @@ impl Root {
                 k.reads.remove(&need);
             }
         });
-        // (Its payments of ETH are shown: which they are, the coins say.)
-        let eth = match self.get(Need::Public) {
-            Ok(Some(Value::Public(public))) => public.eth().map(|coin| coin.token),
-            _ => None,
+        // (Each payment carries its coin, as the bridge says its coins.)
+        let coins = match self.get(Need::Public) {
+            Ok(Some(Value::Public(public))) => self.shown(&public),
+            _ => vec![],
         };
         Ok(match self.get(need)? {
             Some(Value::Batch(detail)) => detail.map(|d| api::BatchDetail {
                 nonce: d.batch.nonce,
+                // (A payment of a coin that is not held here, one past
+                // the first 50, is left out: never shown as another's.)
                 payments: d
                     .batch
                     .payments
                     .into_iter()
-                    .filter(|p| Some(p.token) == eth)
-                    .map(|p| api::Payment {
-                        address: p.receiver,
-                        amount: p.units,
+                    .filter_map(|p| {
+                        Some(api::Payment {
+                            coin: coins.iter().find(|coin| coin.token == p.token)?.clone(),
+                            address: p.receiver,
+                            amount: p.units,
+                        })
                     })
                     .collect(),
                 digest: d.batch.digest,
@@ -1344,6 +1701,18 @@ impl Root {
 }
 
 impl Root {
+    /// The coins of `public` as this run shows them. For this app's own
+    /// view of a signed-in account, what a contract says of itself is
+    /// the wallet's list on the device, which is read first where it is
+    /// not held yet (nobody outside is asked).
+    fn shown(&self, public: &queries::Public) -> Vec<api::Coin> {
+        let own = self.own && !host::user().is_empty();
+        if own && !crate::wallet::loaded() && !NO_LIST.with(Cell::get) {
+            self.list.set(true);
+        }
+        KEPT.with(|kept| coins_shown(&kept.borrow(), public, own))
+    }
+
     /// The Ethereum network the bridge is bound to, for who is signed in.
     /// None: nobody is, the bridge is not set up, or it is being read.
     fn chain(&self) -> std::result::Result<Option<u64>, String> {
@@ -1393,7 +1762,7 @@ pub async fn evaluate(query: &[u8], own: bool, opened: u64) -> Result<Live> {
     for _ in 0..MAX_ROUNDS {
         // (Each round: who is signed in may have changed while a read was on its way.)
         settle_kept();
-        let (answer, needs, relay, pending, wallet) = {
+        let (answer, needs, relay, pending, wallet, list) = {
             let root = Root {
                 own,
                 opened,
@@ -1407,6 +1776,7 @@ pub async fn evaluate(query: &[u8], own: bool, opened: u64) -> Result<Live> {
                 root.relay.get(),
                 root.pending.get(),
                 root.wallet.get(),
+                root.list.get(),
             )
         };
         watch_wallet();
@@ -1419,6 +1789,15 @@ pub async fn evaluate(query: &[u8], own: bool, opened: u64) -> Result<Live> {
         // again over it.
         if wallet && needs.is_empty() {
             crate::wallet::load().await?;
+            continue;
+        }
+        // The same for the coins shown to the account's own view: what a
+        // coin's contract says of itself is the wallet's list. A client
+        // that keeps no tables shows the coins without it.
+        if list && needs.is_empty() {
+            if crate::wallet::load().await.is_err() {
+                NO_LIST.with(|no| no.set(true));
+            }
             continue;
         }
         if needs.is_empty() {
@@ -1484,6 +1863,11 @@ pub async fn evaluate(query: &[u8], own: bool, opened: u64) -> Result<Live> {
                         }
                     }
                     (_, value) => {
+                        if matches!(need, Need::Held(_)) {
+                            // (What was read of the coins before: the
+                            // bridge has another now.)
+                            k.reads.retain(|other, _| !matches!(other, Need::Held(_)));
+                        }
                         if need == Need::Mine && value.is_ok() {
                             // What the user did here, applied in a block
                             // this read is as of: the read has it.
@@ -1542,6 +1926,7 @@ pub async fn serve(query: Vec<u8>) -> Result<Live> {
     // the relay's query that ended is opened again. While the node sends
     // no events, opening is also the one moment anything is read again.
     let followed = FOLLOWED.with(Cell::get);
+    NO_LIST.with(|no| no.set(false));
     KEPT.with(|kept| {
         let mut k = kept.borrow_mut();
         k.reads.retain(|_, read| read.value.is_ok());

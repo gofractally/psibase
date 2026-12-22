@@ -372,7 +372,7 @@ describe("the Bridge screen", () => {
         await draw("/bridge", null);
         await say("public", "public.answer", false);
         expect(plugin.opens("mine")).toBe(0);
-        expect(text(id("sign-in"))).toBe("Sign in to see what the bridge holds for you, and to move ETH in or out.Sign in");
+        expect(text(id("sign-in"))).toBe("Sign in to see what the bridge holds for you, and to move a token in or out.Sign in");
         expect(button("Sign in")?.getAttribute("href")).toBe(SIGN_IN);
         await press(button("Sign in"));
         expect(signedIn).toBe(1);
@@ -428,7 +428,7 @@ describe("Move out", () => {
         expect(text(id("out-taken", sheet))).toBe("0.00801 eth");
         expect(plugin.calls).toEqual([]);
         await press(id("out-ask", sheet));
-        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "withdraw", args: { address: TO, amount: 800000 } }]);
+        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "withdraw", args: { token: 7, address: TO, amount: 800000 } }]);
         // While the plugin has not answered, it is not asked twice.
         expect((id("out-ask") as HTMLButtonElement).disabled).toBe(true);
         // The row is the plugin's (its next answer), under the sheet; when the transaction is applied the sheet goes.
@@ -444,7 +444,7 @@ describe("Move out", () => {
         await type(id("out-amount", sheet), "0.5");
         await type(id("out-to", sheet), "0x12");
         await press(id("out-ask", sheet));
-        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "withdraw", args: { address: "0x12", amount: 50000000 } }]);
+        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "withdraw", args: { token: 7, address: "0x12", amount: 50000000 } }]);
         await act(async () => plugin.answer("withdraw", new Error("an Ethereum address is 0x and 40 hex digits")));
         await settle();
         expect(text(id("out-refused"))).toBe("an Ethereum address is 0x and 40 hex digits");
@@ -455,9 +455,9 @@ describe("Move out", () => {
         const sheet = await opened();
         await type(id("out-to", sheet), TO);
         for (const [typed, why] of [
-            ["0.000000001", "an amount has at most eight decimal places (one unit is 10 gwei)"],
-            ["", "an amount is a number of ETH, like 0.1"],
-            ["-1", "an amount is a number of ETH, like 0.1"],
+            ["0.000000001", "this coin has at most 8 decimal places"],
+            ["", "an amount is a number, like 0.1"],
+            ["-1", "an amount is a number, like 0.1"],
             ["0", "an amount is more than nothing"],
             ["184467440737.09551616", "that is more than the bridge's token can hold"],
         ]) {
@@ -495,7 +495,7 @@ describe("Move in", () => {
         expect(id("call", sheet)).toBeNull();
         await type(id("in-amount", sheet), "0.01");
         await press(id("in-ask", sheet));
-        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "deposit_call", args: { amount: 1000000 } }]);
+        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "deposit_call", args: { token: 7, amount: 1000000 } }]);
         const call: EthCall = {
             chain_id: "1337",
             to: VAULT.slice(2).toLowerCase(),
@@ -525,7 +525,7 @@ describe("Move in", () => {
         await press(button("Move in"));
         await type(id("in-amount"), "1.123456789");
         await press(id("in-ask"));
-        expect(text(id("in-refused"))).toBe("an amount has at most eight decimal places (one unit is 10 gwei)");
+        expect(text(id("in-refused"))).toBe("this coin has at most 8 decimal places");
         expect(plugin.calls).toEqual([]);
         await type(id("in-amount"), "1");
         await press(id("in-ask"));
@@ -533,6 +533,210 @@ describe("Move in", () => {
         await settle();
         expect(text(id("in-refused"))).toBe("the bridge is paused");
         expect(id("call")).toBeNull();
+    });
+});
+
+// ANOTHER COIN OF THE BRIDGE'S (mine.coins.answer and after: the token service has named token 9 `usdt`; six places).
+const TO_2 = addressText("22d491bde2303f2f43325b2108d26f1eaba1e32b");
+const COIN_CONTRACT = addressText("c0".repeat(20));
+/** Opens of a batch's sheet other than batch 0's are other requests: the plugin's next answer to the query opened last. */
+const sayToLast = async (name: string) => {
+    const open = plugin.opened.filter((one) => !one.closed).at(-1)!;
+    await act(async () => open.onItem({ block: 40, pending: false, followed: true, answer: fixture(name) }));
+    await settle();
+};
+const byCoin = (name: string, label: string) => $(`[data-testid="${name}"][data-coin="${label}"]`);
+
+describe("the bridge's coins", () => {
+    it("are listed as the plugin says them: a coin nobody has named by its token's number beside its contract, each amount with its own places", async () => {
+        await draw();
+        await say("public", "public.empty.answer");
+        await say("mine", "mine.empty.answer");
+        expect(ids("held").map((row) => row.getAttribute("data-coin"))).toEqual(["eth", "eth.#9"]);
+        expect(text(byCoin("held", "eth.#9"))).toBe(`eth.#9token${COIN_CONTRACT} Not named by the bridge.0`);
+        expect(text(byCoin("vault-coin", "eth.#9"))).toBe(`eth.#9${COIN_CONTRACT} Not named by the bridge.0 locked 0`);
+        // Named by the token service: the label is the plugin's, and the mark of a coin not named is gone.
+        await say("public", "public.coins.answer");
+        await say("mine", "mine.coins.answer");
+        expect(ids("held").map((row) => row.getAttribute("data-coin"))).toEqual(["eth", "eth.usdt"]);
+        expect(text(byCoin("held", "eth.usdt"))).toBe(`eth.usdttoken${COIN_CONTRACT}249.75`);
+        expect(id("coin-unnamed")).toBeNull();
+        // THE FAULT THIS CATCHES: a coin's amount written with ETH's eight places (249.75 of a coin of six would read 2.4975).
+        expect(text(id("held-amount", byCoin("held", "eth.usdt")!))).toBe("249.75");
+        expect(text(id("held-amount", byCoin("held", "eth")!))).toBe("0.00198");
+        expect([text(id("reserve", byCoin("vault-coin", "eth.usdt")!)), text(id("locked", byCoin("vault-coin", "eth.usdt")!))]).toEqual(["250", "0"]);
+        expect(ids("deposit").map(text)).toEqual(["Move in 250 eth.usdtcredited249.75 after the fee", "Move in 0.01 ethcredited0.00999 after the fee"]);
+    });
+
+    // THE FAULT THIS CATCHES: what a contract calls itself shown as the coin's name (any contract may say "ETH").
+    it("what a coin's contract calls itself is shown in quotes, as its own claim, and never as the coin's name", async () => {
+        await draw();
+        await say("public", "public.said.answer");
+        const rows = ids("vault-coin");
+        expect(rows.map((row) => text(id("coin-label", row)))).toEqual(["eth", "eth.#9", "eth.#12"]);
+        expect(text(id("coin-contract", rows[2]))).toBe(`${addressText("0dd0000000000000000000000000000000000001")} calls itself “ETH”. Not named by the bridge.`);
+        expect(text(id("coin-said", rows[1]))).toBe("calls itself “TEST”.");
+        // (Of ETH itself there is no contract, and no claim.)
+        expect([id("coin-contract", rows[0]), id("coin-said", rows[0])]).toEqual([null, null]);
+        expect(ids("coin-label").filter((label) => text(label) === "ETH" || text(label) === "TEST")).toEqual([]);
+    });
+
+    // THE FAULT THIS CATCHES: a coin kept on the screen from an earlier answer (a list held in the page) after the plugin says there is none.
+    it("a coin is shown only while the plugin's answer says it: none in the answer is none on the page", async () => {
+        await draw("/bridge", null);
+        await say("public", "public.said.answer", false);
+        expect(ids("vault-coin").map((row) => row.getAttribute("data-coin"))).toEqual(["eth", "eth.#9", "eth.#12"]);
+        // (The next answer has no coin of token 12, and token 9 is named in it: exactly what it says is shown.)
+        await say("public", "public.coins.answer", false);
+        expect(ids("vault-coin").map((row) => row.getAttribute("data-coin"))).toEqual(["eth", "eth.usdt"]);
+        await say("public", "public.not-set-up.answer", false);
+        expect(ids("vault-coin")).toEqual([]);
+        expect(ids("coin-label")).toEqual([]);
+        expect(text($("main"))).toBe("The bridge is not set up on this network.");
+    });
+
+    // THE FAULTS THIS CATCHES: a coin's withdrawal sent with ETH's token or at ETH's scale; ETH's fee charged on it.
+    it("Move out takes a coin: its own fee and places before the press, and the press sends its token and its units", async () => {
+        await draw();
+        await say("public", "public.coins.answer");
+        await say("mine", "mine.coins.answer");
+        await press(button("Move out"));
+        const sheet = id("move-out")!;
+        expect($$("option", id("out-coin", sheet)!).map(text)).toEqual(["eth", "eth.usdt"]);
+        await choose(id("out-coin", sheet), "9");
+        expect(text(id("out-fee", sheet))).toBe("0 eth.usdt");
+        await type(id("out-amount", sheet), "200");
+        await type(id("out-to", sheet), TO_2);
+        expect(text(id("out-taken", sheet))).toBe("200 eth.usdt");
+        // (Seven places are one more than this coin has: nothing is sent.)
+        await type(id("out-amount", sheet), "0.0000001");
+        await press(id("out-ask", sheet));
+        expect(text(id("out-refused"))).toBe("this coin has at most 6 decimal places");
+        expect(plugin.calls).toEqual([]);
+        await type(id("out-amount", sheet), "200");
+        await press(id("out-ask", sheet));
+        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "withdraw", args: { token: 9, address: TO_2, amount: 200000000 } }]);
+    });
+
+    it("a coin's withdrawal is a row of that coin, from the first: pending, waiting, in its batch and paid", async () => {
+        await draw();
+        await say("public", "public.coins.answer");
+        await say("mine", "mine.coin-pending.answer");
+        let row = ids("withdrawal")[0];
+        expect([text($(".t b", row)), text(id("pending", row)), text($("small", row))]).toEqual(["Move out 200 eth.usdt", "Pending", `to ${TO_2} · fee 0`]);
+        await say("mine", "mine.coin-waiting.answer");
+        row = ids("withdrawal")[0];
+        expect([text($(".t b", row)), text(id("state", row)), row.getAttribute("data-request")]).toEqual(["Move out 200 eth.usdt", "waiting for a batch", "3"]);
+        expect(text(id("held-amount", byCoin("held", "eth.usdt")!))).toBe("49.75");
+        // (The rows of ETH are still ETH's.)
+        expect(ids("withdrawal").map((one) => text($(".t b", one)))).toEqual(["Move out 200 eth.usdt", "Move out 0.0005 eth", "Move out 0.008 eth"]);
+        await say("public", "public.mixed.answer");
+        await say("mine", "mine.coin-in-batch.answer");
+        row = ids("withdrawal")[0];
+        expect(text(id("state", row))).toBe("in batch 1, signed 2 of 3");
+        // Its batch pays two coins: what it pays in all, coin by coin, and each payment with its coin.
+        await press(id("state", row));
+        await sayToLast("batch.mixed.answer");
+        const sheet = id("batch")!;
+        expect(text(id("batch-sums", sheet))).toBe("In all: 0.001 eth, 200 eth.usdt");
+        expect($$("li", id("batch-payments", sheet)!).map(text)).toEqual([`0.001 ethto ${TO}`, `200 eth.usdtto ${TO_2}`]);
+        await say("public", "public.settled.answer");
+        await say("mine", "mine.coin-paid.answer");
+        expect(text(id("state", ids("withdrawal")[0]))).toBe("paid");
+        expect(text(id("reserve", byCoin("vault-coin", "eth.usdt")!))).toBe("50");
+    });
+
+    // THE FAULT THIS CATCHES: a batch opened under every row it pays (the walk's batch of three coins was drawn three times).
+    it("a batch that pays several of her rows opens once, under the row that was pressed", async () => {
+        await draw();
+        await say("public", "public.settled.answer");
+        await say("mine", "mine.two-of-a-batch.answer");
+        const paid = () => ids("withdrawal").slice(0, 2);
+        expect(paid().map((row) => [row.getAttribute("data-request"), text(id("state", row))])).toEqual([
+            ["4", "paid"],
+            ["3", "paid"],
+        ]);
+        await press(id("state", paid()[1]));
+        expect(ids("batch").length).toBe(1);
+        expect([id("batch", paid()[0]), id("batch", paid()[1]) !== null]).toEqual([null, true]);
+        // The other row of the same batch: the batch is under that one now.
+        await press(id("state", paid()[0]));
+        expect(ids("batch").length).toBe(1);
+        expect([id("batch", paid()[0]) !== null, id("batch", paid()[1])]).toEqual([true, null]);
+        // The same row again: closed.
+        await press(id("state", paid()[0]));
+        expect(ids("batch")).toEqual([]);
+    });
+
+    // THE FAULT THIS CATCHES: a coin's deposit shown as one call (the vault cannot take a coin it was not allowed), or in the wrong order.
+    it("Move in takes a coin: the coin's own call that allows the vault, then the vault's deposit, each in the plugin's words", async () => {
+        await draw();
+        await say("public", "public.coins.answer");
+        await say("mine", "mine.coins.answer");
+        await press(button("Move in"));
+        const sheet = id("move-in")!;
+        await choose(id("in-coin", sheet), "9");
+        expect(text(id("in-get", sheet))).toBe("eth.usdt, one for one, less 0.1%");
+        await type(id("in-amount", sheet), "2.5");
+        const call = (to: string, words: string): EthCall => ({ chain_id: "1337", to, value_wei: "0", data: "095ea7b3", text: words });
+        plugin.answers = {
+            approve_call: call(COIN_CONTRACT.slice(2).toLowerCase(), "Allow the vault to take 2.500000 eth.usdt from you"),
+            deposit_call: call(VAULT.slice(2).toLowerCase(), "Deposit 2.500000 eth.usdt into the vault, to be credited to alicesmith"),
+        };
+        await press(id("in-ask", sheet));
+        expect(plugin.calls).toEqual([
+            { account: "alicesmith", method: "approve_call", args: { token: 9, amount: 2500000 } },
+            { account: "alicesmith", method: "deposit_call", args: { token: 9, amount: 2500000 } },
+        ]);
+        expect(ids("in-step", sheet).map(text)).toEqual(["1. Allow the vault", "2. Deposit"]);
+        expect(ids("call-text", sheet).map(text)).toEqual(["Allow the vault to take 2.500000 eth.usdt from you", "Deposit 2.500000 eth.usdt into the vault, to be credited to alicesmith"]);
+        expect(ids("call-to", sheet).map(text)).toEqual([COIN_CONTRACT, VAULT]);
+        expect(text(id("in-next", sheet))).toContain("Send these, in this order, from an Ethereum wallet of your own");
+        // Another coin chosen: the calls shown are not its calls, and go.
+        await choose(id("in-coin", sheet), "7");
+        expect(ids("call", sheet)).toEqual([]);
+    });
+
+    it("Bring another token hands the contract's address to the plugin as typed, and shows its call or its refusal", async () => {
+        await draw();
+        await say("public", "public.coins.answer");
+        await say("mine", "mine.coins.answer");
+        await press(button("Bring another token"));
+        const sheet = id("bring")!;
+        expect(text(id("bring-shown", sheet))).toBe("eth.#N, until the bridge names it");
+        await type(id("bring-contract", sheet), COIN_CONTRACT);
+        await press(id("bring-ask", sheet));
+        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "register_call", args: { contract: COIN_CONTRACT } }]);
+        await act(async () => plugin.answer("register_call", new Error("the bridge has that coin already: eth.usdt")));
+        await settle();
+        expect(text(id("bring-refused", sheet))).toBe("the bridge has that coin already: eth.usdt");
+        await type(id("bring-contract", sheet), "0x5b1869d9a4c187f2eaa108f3062412ecf0526b24");
+        expect(id("bring-refused", sheet)).toBeNull();
+        await press(id("bring-ask", sheet));
+        const call: EthCall = { chain_id: "1337", to: VAULT.slice(2).toLowerCase(), value_wei: "0", data: "4420e486", text: "Register the coin at 0x5B18…" };
+        await act(async () => plugin.answer("register_call", call));
+        await settle();
+        expect([text(id("call-text", sheet)), text(id("call-to", sheet))]).toEqual(["Register the coin at 0x5B18…", VAULT]);
+        expect(text(id("bring-next", sheet))).toContain("Nothing was sent.");
+    });
+
+    // THE FAULT THIS CATCHES: the claim asked for another coin or another address than the row's.
+    it("what the vault keeps is listed with its coin and address, and Claim asks the plugin for that coin's call for that address", async () => {
+        await draw();
+        await say("public", "public.said.answer");
+        await say("mine", "mine.empty.answer");
+        expect(id("kept-list")).toBeNull();
+        await say("mine", "mine.kept.answer");
+        const kept = ids("kept");
+        expect(kept.map((row) => [row.getAttribute("data-coin"), text(id("kept-amount", row)), text($("small", row))])).toEqual([
+            ["eth", "0.0005 eth", `there to claim, for ${addressText("254dffcd3277c0b1660f6d42efbb754edababc2b")}`],
+        ]);
+        await press(id("claim", kept[0]));
+        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "claim_call", args: { token: 7, recipient: "254dffcd3277c0b1660f6d42efbb754edababc2b" } }]);
+        const call: EthCall = { chain_id: "1337", to: VAULT.slice(2).toLowerCase(), value_wei: "0", data: "b4ba9e11", text: "Send on what the vault keeps of eth" };
+        await act(async () => plugin.answer("claim_call", call));
+        await settle();
+        expect(text(id("call-text", ids("kept")[0]))).toBe("Send on what the vault keeps of eth");
     });
 });
 
@@ -603,7 +807,7 @@ describe("the About screen", () => {
         expect(text(id("term-treasury"))).toBe("@treasury");
         expect(text(id("term-signers"))).toContain("Two of three sign each batch:");
         expect($$("li", id("term-signers")!).map(text)).toEqual([`@sigone0x${"11".repeat(20)}`, `@sigtwo0x${"22".repeat(20)}`, `@sigtri0x${"33".repeat(20)}`]);
-        expect($$("h2").map(text)).toEqual(["The bridge", "Its terms", "Moving in", "Moving out", "The relay", "Your own Ethereum", "The Ethereum node", "Keys", "What the wallet does not do yet"]);
+        expect($$("h2").map(text)).toEqual(["The bridge", "Other coins", "Its terms", "Moving in", "Moving out", "The relay", "Your own Ethereum", "The Ethereum node", "Keys", "What the wallet does not do yet"]);
     });
 
     it("says a bridge that is not set up, and still how it works", async () => {
@@ -611,7 +815,9 @@ describe("the About screen", () => {
         await say("public", "public.not-set-up.answer", false);
         expect(text(id("not-set-up"))).toBe("The bridge is not set up on this network.");
         expect(id("terms")).toBeNull();
-        expect($$("h2").length).toBe(9);
+        expect($$("h2").length).toBe(10);
+        // (How another coin is named, and what a contract's own word is worth, is said whether or not a bridge is set up.)
+        expect(text(id("about-coins"))).toContain("until then it is eth.#N beside its contract's address");
     });
 
     it("is where each i of the other screens leads, at the part that says it", async () => {
@@ -621,6 +827,7 @@ describe("the About screen", () => {
         const marks = $$("a.i");
         expect(marks.map((a) => [a.getAttribute("aria-label"), a.getAttribute("href")])).toEqual([
             ["About the bridge", "/about#bridge"],
+            ["About moving out", "/about#move-out"],
             ["About the vault", "/about#terms"],
         ]);
         expect(text($(".tip", marks[0]))).toBe("Tokens of this network. Each is backed one for one by coins locked in the bridge's vault on Ethereum.");
@@ -638,7 +845,7 @@ describe("an account's name", () => {
     it("is drawn whole, with @, by the one component, wherever a screen shows one", async () => {
         await draw("/about");
         await say("public", "public.answer");
-        expect($$(".acct").map(text)).toEqual(["@eth", "@treasury", "@sigone", "@sigtwo", "@sigtri"]);
+        expect($$(".acct").map(text)).toEqual(["@eth", "@eth", "@treasury", "@sigone", "@sigtwo", "@sigtri"]);
     });
 });
 

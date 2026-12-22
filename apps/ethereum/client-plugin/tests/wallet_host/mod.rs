@@ -169,6 +169,12 @@ pub struct Fake {
     pub no_batches: bool,
     /// The transactions it was sent.
     pub taken: Vec<Vec<u8>>,
+    /// The bridge's vault on this network (40 hex digits; empty: none is
+    /// there), and what it keeps of a coin (its contract; forty zeros for
+    /// ETH) for an address, in the coin's smallest part: what its
+    /// `claimable(coin, recipient)` answers.
+    pub vault: String,
+    pub kept: BTreeMap<(String, String), Word>,
 }
 
 impl Fake {
@@ -186,6 +192,8 @@ impl Fake {
             omits: BTreeSet::new(),
             no_batches: false,
             taken: Vec::new(),
+            vault: String::new(),
+            kept: BTreeMap::new(),
         }
     }
 
@@ -226,6 +234,19 @@ impl Fake {
             },
             "eth_call" => {
                 let data = evm::data(&params[0]["data"]).unwrap();
+                if !self.vault.is_empty()
+                    && address(&params[0]["to"]) == self.vault
+                    && data.len() == 68
+                    && data[..4] == ethereum_client_plugin::logic::CLAIMABLE_SELECTOR
+                {
+                    let kept = self
+                        .kept
+                        .get(&(evm::hex(&data[16..36]), evm::hex(&data[48..68])))
+                        .unwrap_or(&evm::ZERO);
+                    return Some(
+                        json!({ "jsonrpc": "2.0", "id": id, "result": evm::data_text(kept) }),
+                    );
+                }
                 let Some(coin) = self.coins.get(&address(&params[0]["to"])) else {
                     // (No contract there: a call answers nothing.)
                     return Some(json!({ "jsonrpc": "2.0", "id": id, "result": "0x" }));
@@ -324,6 +345,10 @@ pub struct Played {
     pub hold: bool,
     held: Vec<Envelope>,
     next: u64,
+    /// What the node answers a read of the bridge's query service, where
+    /// a test says more than [`bridge_says`]: the members of `data`, or
+    /// its refusal.
+    pub reads: Option<fn(&str) -> Result<String, String>>,
 }
 
 /// What the node answers of the bridge: one that is bound to `chain_id`.
@@ -348,6 +373,8 @@ impl Played {
     /// phrase's keys) and nothing brought in.
     pub fn start(user: &str, chain_id: u64) -> Played {
         start_at(user, T0);
+        // (The tables on the device are this host's to play.)
+        play_tables(false);
         Played {
             chain_id,
             vault: Vault {
@@ -364,6 +391,7 @@ impl Played {
             hold: false,
             held: Vec::new(),
             next: 1000,
+            reads: None,
         }
     }
 
@@ -372,6 +400,7 @@ impl Played {
     /// the plugin held in memory is.
     pub fn again(&mut self, user: &str) {
         start_at(user, psibase_client_plugin::now_ms());
+        play_tables(false);
         self.during.clear();
         self.held.clear();
     }
@@ -494,6 +523,12 @@ impl Played {
             "read" => {
                 let asked: args::read = psio::from_pssz(&e.body).unwrap();
                 let query = String::from_utf8(asked.request.body).unwrap();
+                if let Some(node) = self.reads {
+                    return match node(&query) {
+                        Ok(members) => (OK, data(&members)),
+                        Err(why) => (ERROR, psio::to_pssz(&why)),
+                    };
+                }
                 match query.contains("bridge {") {
                     true => (OK, data(&bridge_says(self.chain_id))),
                     false => (ERROR, psio::to_pssz(&format!("no answer to {query}"))),

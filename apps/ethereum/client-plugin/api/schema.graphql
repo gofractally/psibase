@@ -22,41 +22,65 @@ type Query {
   """
   bridge: Bridge
   """
+  The bridge's coins, by their tokens (ETH, the first made, is
+  first; at most 50): each with its token, what the token is CALLED
+  (`name`, the token service's word, null until its token is named;
+  `label`, what a view shows), its contract on Ethereum, the
+  decimals the contract said and the places an amount has here, what
+  is in the vault of it and what of that is locked. `said` (what the
+  contract calls itself, a stranger's word) is answered to this
+  app's own view alone, from the account's own wallet's list here;
+  everything else is anybody's to see. Null until the bridge is
+  read; empty where it is not set up. Answered again when the vault's
+  registration of a coin is proven and each time a deposit, a
+  withdrawal, a cancellation or a batch moves a coin's count (the
+  service says the coin to everybody, whole; no read); when the
+  wallet's app says what a token is called (as a token is named);
+  and when the person changes their wallet's list of coins.
+  """
+  coins: [Coin!]
+  """
   What is the signed-in account's own at the bridge: what the bridge
-  holds for it (`held`, units), its credited deposits (the newest
-  first, at most 50) and its withdrawals, whatever became of them
-  (the newest first, at most 50). Nobody signed in: nothing held, no
-  rows. FOR THIS APP'S OWN VIEW: asked by anybody else, this field
-  fails. Answered again when a deposit of the account's is credited
-  and as a withdrawal of its own is asked for, cancelled, put into a
-  batch or paid, here or on another device (the service says each to
-  the account, whole; no read); at once, marked `pending`, when the
-  user asks for or cancels one here; `held` follows the wallet's word
-  on what this app holds for the account, as it changes.
+  holds for it of each coin (`held`, one entry for each of the
+  bridge's coins), its credited deposits (the newest first, at most
+  50) and its withdrawals, whatever became of them (the newest
+  first, at most 50), each with its coin, and what the vault keeps
+  for the addresses its paid withdrawals went to (`kept`, as an
+  Ethereum node last said). Nobody signed in: nothing held, no rows.
+  FOR THIS APP'S OWN VIEW: asked by anybody else, this field fails.
+  Answered again when a deposit of the account's is credited and as
+  a withdrawal of its own is asked for, cancelled, put into a batch
+  or paid, here or on another device (the service says each to the
+  account, whole; no read); at once, marked `pending`, when the user
+  asks for or cancels one here; `held` follows the wallet's word on
+  what this app holds for the account of each coin, as it changes;
+  `kept` changes only when a view calls `wallet_read`.
   """
   mine: Mine
   """
   The batches of withdrawals, the newest first (at most 20): each
   with its number, whether it is settled, which signers' signatures
   are gathered, whether its call can be sent to the vault, how many
-  payments it makes and their sum, and the Ethereum block whose
-  proof settled it. Anybody's to see: a batch is what the vault is
-  asked to pay, public on Ethereum. Answered again when a batch is
-  made, a signature gathered, and a batch's execution proven (the
-  service says the batch to everybody, whole; no read).
+  payments it makes and what it pays coin by coin (`sums`), and the
+  Ethereum block whose proof settled it. Anybody's to see: a batch
+  is what the vault is asked to pay, public on Ethereum. Answered
+  again when a batch is made, a signature gathered, and a batch's
+  execution proven (the service says the batch to everybody, whole;
+  no read).
   """
   batches: [Batch!]
   """
   What the batch `nonce` pays and how it is signed: its payments as
-  Ethereum will see them (address and amount; never whose), the
-  digest the signers sign, for each of the three signers whether its
-  provider has published its signature, and the call to the vault
-  once two signatures are gathered. Null for no batch. Anybody's to
-  see. `published` is the SIGNING APP'S, AS OF WHEN THE BATCH WAS
-  READ: the bridge is not told when a signature is published. Read
-  each time a view opens a query that selects it, and again when the
-  bridge says the batch changed (a signature gathered, its execution
-  proven); between the two, nothing says a signature was published.
+  Ethereum will see them (the coin, the address and the amount;
+  never whose), the digest the signers sign, for each of the three
+  signers whether its provider has published its signature, and the
+  call to the vault once two signatures are gathered. Null for no
+  batch. Anybody's to see. `published` is the SIGNING APP'S, AS OF
+  WHEN THE BATCH WAS READ: the bridge is not told when a signature
+  is published. Read each time a view opens a query that selects it,
+  and again when the bridge says the batch changed (a signature
+  gathered, its execution proven); between the two, nothing says a
+  signature was published.
   """
   batch(nonce: UInt64!): BatchDetail
   """
@@ -116,7 +140,10 @@ type Query {
 
 "The bridge: its terms and its totals."
 type Bridge {
-  "The bridge's token: one unit is 10 gwei."
+  """
+  ETH's token: one unit is 10 gwei. The coin the withdrawal fee is
+  charged in.
+  """
   token: Int!
   "The Ethereum network the vault is on."
   chainId: UInt64!
@@ -131,7 +158,10 @@ type Bridge {
   proof, in hundredths of a percent; the rest is the treasury's.
   """
   publisherBps: Int!
-  "What a withdrawal costs, in units."
+  """
+  What a withdrawal of ETH costs, in units of ETH. A withdrawal of
+  another coin costs nothing here.
+  """
   withdrawalFee: UInt64!
   """
   How many queued withdrawals make a batch at once (fewer wait five
@@ -142,7 +172,7 @@ type Bridge {
   treasury: String!
   "The vault's three signers, two of whom must sign a batch."
   signers: [Signer!]!
-  "The units in the vault."
+  "The units of ETH in the vault (each coin's: `coins`)."
   reserve: UInt64!
   "Of them, locked for withdrawals asked for and not yet paid."
   locked: UInt64!
@@ -160,13 +190,72 @@ type Signer {
   address: String!
 }
 
+"One of the bridge's coins: ETH, or an ERC20 coin the vault registered."
+type Coin {
+  """
+  The coin's token on this network: what is held, sent and withdrawn
+  here, and what an intent names the coin by.
+  """
+  token: Int!
+  """
+  THE TOKEN'S NAME AS THE TOKEN SERVICE SAYS IT (`eth`, `usdt`),
+  asked of the wallet's app for every coin in one request. Null: the
+  token has no name yet (anyone may bring a coin over, and only the
+  bridge's account names its token), or the wallet's app has not said
+  (nobody is signed in). NEVER what the coin's contract calls itself.
+  """
+  name: String
+  """
+  What the coin is called here, for a view to show as it is: the
+  wallet's app's word for the token (`eth`, `eth.usdt`), and
+  `eth.#7`, by the token's number, until the token is named.
+  """
+  label: String!
+  """
+  The coin's contract on Ethereum: its 20 bytes. WHAT THE COIN IS,
+  whatever it is called. Empty for ETH, which has none.
+  """
+  contract: [Int!]!
+  """
+  How many decimal places the contract said an amount of it has, as
+  the vault read it when the coin was registered (ETH: 18).
+  """
+  decimals: Int!
+  """
+  How many decimal places an amount of its token has HERE (at most
+  8): a unit is 10^-places of a coin. What a view writes an amount of
+  this coin with.
+  """
+  places: Int!
+  "The units of it in the vault."
+  reserve: UInt64!
+  "Of them, locked for withdrawals asked for and not yet paid."
+  locked: UInt64!
+  """
+  What the bridge charges for one withdrawal of this coin, in its own
+  units, taken with the amount: the bridge's withdrawal fee for ETH,
+  nothing for another coin. (What `withdraw` adds to the amount.)
+  """
+  withdrawalFee: UInt64!
+  """
+  WHAT THE CONTRACT SAYS its symbol is (`symbol()`): A STRANGER'S
+  WORD, never the coin's name, to be shown in quotes as the
+  contract's own claim beside its address (any contract may say
+  "USDT"). As the account's own wallet here read it when the person
+  put the coin on their list; null: the plugin holds none, or the
+  contract said none. Always null for ETH.
+  """
+  said: String
+}
+
 "What is the signed-in account's own."
 type Mine {
   """
-  What the bridge holds for the account, in units: what a withdrawal
-  is taken from, and the account's to take into its own balance.
+  What the bridge holds for the account of each of the bridge's
+  coins (the first 50, by their tokens: ETH is first), nothing held
+  included.
   """
-  held: UInt64!
+  held: [Held!]!
   """
   Its credited deposits, the newest (the vault's highest number)
   first: at most 50.
@@ -177,13 +266,35 @@ type Mine {
   most 50.
   """
   withdrawals: [Withdrawal!]!
+  """
+  WHAT THE VAULT KEEPS for the addresses the account's paid
+  withdrawals went to, AS AN ETHEREUM NODE SAID when the account's
+  wallet here last read (`wallet_read`; `wallet.asOf` says when):
+  the node's word, which nothing here proves, and nothing is read
+  because time passed. Empty: nothing is kept for them, or no node
+  has been asked since the plugin started.
+  """
+  kept: [Kept!]!
+}
+
+"What the bridge holds for the account of one coin."
+type Held {
+  "The coin."
+  coin: Coin!
+  """
+  In the coin's units: what a withdrawal of the coin is taken from,
+  and the account's to take into its own balance.
+  """
+  amount: UInt64!
 }
 
 "A deposit that was proven and credited."
 type Deposit {
   "The vault's number of the deposit."
   id: UInt64!
-  "What was deposited, in units."
+  "The coin deposited."
+  coin: Coin!
+  "What was deposited, in the coin's units."
   amount: UInt64!
   "What of it is held for the account."
   credited: UInt64!
@@ -204,11 +315,16 @@ type Withdrawal {
   said yet (`pending`).
   """
   id: UInt64!
+  "The coin it pays."
+  coin: Coin!
   "The Ethereum address it pays (40 hex digits, no `0x`)."
   address: String!
-  "What is paid, in units."
+  "What is paid, in the coin's units."
   amount: UInt64!
-  "What it costs, in units."
+  """
+  What it costs, in the coin's units: the bridge's fee for ETH, and
+  nothing for another coin.
+  """
   fee: UInt64!
   "When it was asked (seconds since 1970); 0 while `pending`."
   created: UInt64!
@@ -229,6 +345,21 @@ type Withdrawal {
   pending: Boolean!
 }
 
+"""
+What the vault keeps for an address: a payment of a batch that could
+not be delivered when the batch was executed (its recipient refused
+it). It stays in the vault until anybody sends the vault's `claimFor`
+for that coin and that address (`claim_call`).
+"""
+type Kept {
+  "The coin kept."
+  coin: Coin!
+  "The Ethereum address it is kept for: its 20 bytes."
+  address: [Int!]!
+  "How much, in the coin's units."
+  amount: UInt64!
+}
+
 "A batch of withdrawals as it is now."
 type Batch {
   "The batch's number: the vault executes them in order."
@@ -239,12 +370,22 @@ type Batch {
   gathered: Int!
   "Two are: the batch's call can be sent to the vault."
   ready: Boolean!
-  "How many payments it makes."
+  "How many payments it makes, of every coin."
   count: Int!
-  "Their sum, in units."
-  total: UInt64!
+  "What it pays coin by coin, by the coins' tokens (ETH is first)."
+  sums: [Sum!]!
   "The Ethereum block whose proof settled it; empty before."
   block: String!
+}
+
+"What a batch pays of one coin."
+type Sum {
+  "The coin."
+  coin: Coin!
+  "How many of the batch's payments are of it."
+  count: Int!
+  "Their sum, in the coin's units."
+  total: UInt64!
 }
 
 "What a batch pays and how it is signed."
@@ -273,9 +414,11 @@ One payment of a batch, as Ethereum will see it. Whose it is, is its
 owner's to know: it is not said.
 """
 type Payment {
+  "The coin paid."
+  coin: Coin!
   "The Ethereum address paid (40 hex digits, no `0x`)."
   address: String!
-  "In units."
+  "In the coin's units."
   amount: UInt64!
 }
 

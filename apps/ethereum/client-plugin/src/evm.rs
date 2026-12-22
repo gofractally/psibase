@@ -60,6 +60,14 @@ pub fn small(word: &Word) -> Option<u64> {
         .then(|| u64::from_be_bytes(word[24..].try_into().unwrap()))
 }
 
+/// The number as a `u128`; `None`: it is more.
+pub fn small_u128(word: &Word) -> Option<u128> {
+    word[..16]
+        .iter()
+        .all(|b| *b == 0)
+        .then(|| u128::from_be_bytes(word[16..].try_into().unwrap()))
+}
+
 // ---------------------------------------------------------------------- hex
 
 pub fn hex(bytes: &[u8]) -> String {

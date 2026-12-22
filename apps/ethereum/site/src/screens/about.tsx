@@ -32,6 +32,12 @@ export const AboutScreen = () => {
             <p>
                 ETH locked in a vault on Ethereum is a token of this network, <b>{TOKEN}</b>, one for one. <Account name={APP} /> holds it for you until you move it out or take it into your own balance.
             </p>
+            <h2 id="coins">Other coins</h2>
+            <p data-testid="about-coins">
+                Any ERC20 coin can be brought over: its contract is registered with the vault, and the coin is then another token of <Account name={APP} />. A token the bridge has named is shown as{" "}
+                <b>{APP}.usdt</b>; until then it is <b>{APP}.#N</b> beside its contract&apos;s address, which is what the coin is. What a contract calls itself is the contract&apos;s own word, shown in
+                quotes: any contract may say USDT. A coin whose issuer can block an address can block the vault: what is moved in of it is then stuck, and that is a risk of the coin.
+            </p>
             <h2 id="terms">Its terms</h2>
             {shown.error && <Failed words={shown.error} onRead={shown.retry} />}
             {shown.data && !bridge && !shown.error && (
@@ -88,13 +94,15 @@ export const AboutScreen = () => {
             )}
             <h2 id="move-in">Moving in</h2>
             <p>
-                Move in shows a call to the vault for an amount, to send from an Ethereum wallet of your own. A plain send to the vault is refused. Once Ethereum has made it final and its proof is published on
+                Move in shows a call to the vault for an amount, to send from an Ethereum wallet of your own; for a coin, two calls: the coin&apos;s own, which allows the vault to take the amount, then the
+                vault&apos;s. A plain send to the vault is refused. Once Ethereum has made it final and its proof is published on
                 this network, the amount less the fee is held for you here. This page sends nothing to Ethereum.
             </p>
             <h2 id="move-out">Moving out</h2>
             <p>
                 Say an Ethereum address and an amount. The amount and the fee are locked, and the request waits for a batch; until it is in one you can cancel it. The signers sign the batch, anybody can then
-                send its call to the vault, and when that is proven here the move out is paid.
+                send its call to the vault, and when that is proven here the move out is paid. The fee is charged on {TOKEN} only. A payment the receiving address refuses is kept by the vault for that
+                address: the Bridge screen shows it once your Wallet has read Ethereum, with the call that sends it on.
             </p>
             <h2 id="relay">The relay</h2>
             <p>This network follows Ethereum&apos;s own finality through its relay. A deposit, and a batch&apos;s payment, each count here only when proven against a block the relay holds.</p>
