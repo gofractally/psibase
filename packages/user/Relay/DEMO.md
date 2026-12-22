@@ -22,7 +22,7 @@ which signs names under `lvh.me`.
 ## Start
 
 ```sh
-BUILD=/Users/dlarimer/agents/app/relay-build      # the build tree
+BUILD=<build>      # the build tree
 WORK=/tmp/relay/live                              # must not exist, or be empty
 packages/user/Relay/live/two-chains.sh $BUILD $WORK
 ```

@@ -7,7 +7,7 @@ C++ looks odd, and what was not verified. "Verified" below always means
 "checked against bytes, ids or signatures produced by the C++ binaries"; where
 something is only self-consistent Rust, it says so.
 
-Reference binaries: `/Users/dlarimer/psibase-cpp-reference` (`psinode`,
+Reference binaries: `<home>/psibase-cpp-reference` (`psinode`,
 `psitest`, `rust/release/psibase`, `share/psibase/packages`). They were run in
 place and never written to. The plan says this tree was built from
 `6e2099fdc`; that could not be confirmed from the tree itself (the source
@@ -55,10 +55,10 @@ cargo build -p psinode-difftest
 cargo build --manifest-path psinode-difftest/state-dump/Cargo.toml \
       --target wasm32-wasip1 --release
 perl -e 'alarm 880; exec @ARGV' python3 psinode-difftest/capture/capture_chain.py \
-      --build /Users/dlarimer/psibase-cpp-reference --out /tmp/psinode-rs-fixtures-full \
+      --build <home>/psibase-cpp-reference --out /tmp/psinode-rs-fixtures-full \
       --scenario cluster --time-limit 820
 perl -e 'alarm 880; exec @ARGV' python3 psinode-difftest/capture/capture_chain.py \
-      --build /Users/dlarimer/psibase-cpp-reference --out /tmp/psinode-rs-fixtures-full \
+      --build <home>/psibase-cpp-reference --out /tmp/psinode-rs-fixtures-full \
       --scenario single --time-limit 820 --follow-seconds 170
 
 # 3. The tests, against the full capture as well:
@@ -67,11 +67,11 @@ PSINODE_DIFFTEST_CORPUS=/tmp/psinode-rs-fixtures-full \
 
 # 4. Regenerate the stored fixtures from a full capture:
 rm -rf psinode-difftest/fixtures/single psinode-difftest/fixtures/cluster
-python3 psinode-difftest/capture/capture_chain.py --build /Users/dlarimer/psibase-cpp-reference \
+python3 psinode-difftest/capture/capture_chain.py --build <home>/psibase-cpp-reference \
       --out /tmp/psinode-rs-fixtures-full --reduce psinode-difftest/fixtures --reduce-only
 
 # 5. The psibase crate's own tests (its schema tests read the packages of a build):
-PSIBASE_DATADIR=/Users/dlarimer/psibase-cpp-reference/share/psibase \
+PSIBASE_DATADIR=<home>/psibase-cpp-reference/share/psibase \
   perl -e 'alarm 1500; exec @ARGV' cargo test -p psibase
 ```
 
@@ -392,9 +392,9 @@ types (subjective, T27); `usage.hpp` beyond the row types.
 9. **`to_string` is `log_string` / `to_log_string`** in Rust (clippy objects to
    an inherent `to_string`).
 10. **`external/psio`** was cloned from the local checkout
-    `/Users/dlarimer/psibase-tokens/external/psio` at the pinned commit
+    `<home>/psibase-tokens/external/psio` at the pinned commit
     `88cc025` (the directory is git-ignored). The checkout at
-    `/Users/dlarimer/gofractally/psio` is newer (`7e1d35b`) and was not used.
+    `<home>/gofractally/psio` is newer (`7e1d35b`) and was not used.
 11. Blocks are produced about once a second, so "a few hundred blocks" costs
     a few hundred seconds: `--follow-seconds` sets it.
 

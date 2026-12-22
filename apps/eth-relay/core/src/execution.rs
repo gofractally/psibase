@@ -188,8 +188,13 @@ pub fn execution_header(encoded: &str) -> Result<ExecutionFact> {
     let data =
         hex::decode(encoded.strip_prefix("0x").unwrap_or(encoded)).map_err(|e| e.to_string())?;
     let f = list(exact(&data)?, 32)?;
+    // 15 members before London, then 16 (London), 17 (Shanghai), 20
+    // (Cancun), 21 (Prague) and 23 (Amsterdam, which comes with Gloas: the
+    // block access list's hash, then the slot number, as Sepolia's headers
+    // have them). No fork made a header of 18, 19 or 22. The members read
+    // below kept their places through all of them.
     ensure(
-        matches!(f.len(), 15 | 16 | 17 | 20 | 21),
+        matches!(f.len(), 15 | 16 | 17 | 20 | 21 | 23),
         "Unsupported execution header layout",
     )?;
     Ok(ExecutionFact {
