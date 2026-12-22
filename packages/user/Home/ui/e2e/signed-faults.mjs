@@ -68,6 +68,9 @@ const APPS_LINES = `            {lines.map((line) => {
 `;
 /** `find` stands exactly once in `file`; `put` takes its place. */
 const FAULTS = [
+    // (A press is heard by the page where it was aimed, on what it was aimed at: heard-press.mjs.)
+    { name: "the sheet's dimmed ground lets a press through to the icon under it", file: CSS, find: "#signed-ask { --signed-w: 520px; position: absolute; top: 0;", put: "#signed-ask > * { pointer-events: auto; } #signed-ask { pointer-events: none; --signed-w: 520px; position: absolute; top: 0;" },
+    { name: "the notice's words take no press: it goes to what is under them", file: CSS, find: "#signed-ask { --signed-w: 520px; position: absolute; top: 0;", put: "#signed-elsewhere .bg-notice-what { pointer-events: none; } #signed-ask { --signed-w: 520px; position: absolute; top: 0;" },
     // ---- where the sheet is, and what it says ----
     { name: "the sheet stands over the bar", file: CSS, find: "#signed-ask { --signed-w: 520px; position: absolute; top: 0;", put: "#signed-ask { --signed-w: 520px; position: absolute; top: calc(-1 * var(--bar-h));" },
     { name: "the sheet hangs loose under the bar", file: CSS, find: "justify-content: flex-start; padding: 0 16px 16px;", put: "justify-content: flex-start; padding: 12px 16px 16px;" },

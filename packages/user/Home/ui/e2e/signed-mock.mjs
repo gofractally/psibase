@@ -18,8 +18,9 @@
 // runs, signed-faults.mjs, read every red). WALK_STOP=1: each part ends at its first check that fails instead.
 // PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core (nothing is installed or downloaded).
 //
-// THE WALK PRESSES ONLY WHAT IS IN SIGHT (launcher-steps.mjs `pressOn`), and counts its presses where a count is the
-// point. TWO THINGS WAIT ON A CLOCK, and are marked: a switch's row has to have been in view for the supervisor's
+// THE WALK PRESSES ONLY WHAT IS IN SIGHT, AND EVERY PRESS IS HEARD BY THE PAGE WHERE IT WAS AIMED (heard-press.mjs
+// `pressOn`, `pressAt`: the page's own document notes each press, and the walk reads the note), and counts its
+// presses where a count is the point. TWO THINGS WAIT ON A CLOCK, and are marked: a switch's row has to have been in view for the supervisor's
 // moment before "on" is taken, and the notice's line is drawn for longer than Home's moment where the walk shows that
 // the supervisor is NOT told the person has seen it (`inViewFor`). Where it is told, the walk waits for the page's own
 // note of it (`data-told`), and holds the note's time against Home's moment.
@@ -37,7 +38,8 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { icon, pressOn, seen, until } from "./launcher-steps.mjs";
+import { hearPresses, pressAt, pressOn } from "./heard-press.mjs";
+import { icon, seen, until } from "./launcher-steps.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [engine, file = path.join(here, "..", "mock-dist", "index.html"), shotsArg = "none"] = process.argv.slice(2);
@@ -239,6 +241,7 @@ const ready = (page) => page.waitForFunction(() => document.documentElement.data
 /** A person's browser at the page, at one of its addresses. `notify`: the permission the device's notifications have there (none: the engine's own). */
 const open = async (browser, { width, height, scheme = "light", touch = false, reduced = false, fragment = "", tag, notify, hidden = false }) => {
     const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, deviceScaleFactor: 2, hasTouch: touch, isMobile: false, reducedMotion: reduced ? "reduce" : "no-preference" });
+    await hearPresses(context);
     // (A page the person is not looking at: a headless browser has none, so the page is told it is hidden until the walk says it is looked at, `looksAt`.)
     if (hidden)
         await context.addInitScript(() => {
@@ -346,8 +349,13 @@ async function onePageReads(t) {
         const box = document.querySelector(selector).getBoundingClientRect();
         return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
     }, icon("contacts"));
-    await page.mouse.click(under.x, under.y);
-    check((await sheetNow(page))?.title === TITLE_OF("activity") && (await reads(page)).length === 0 && (await inFront(page)) === "home", "a press on the dimmed ground beside the sheet does nothing: the sheet stays, the icon under it is not opened, nothing is answered");
+    // (THE PRESS IS HEARD BY THE PAGE, at that point and on the sheet's ground itself: only then does "nothing
+    // happened" say anything of the page. heard-press.mjs.)
+    const ground = await pressAt(t, under, "#signed-ask");
+    check(
+        ground.there && ground.onGround && (await sheetNow(page))?.title === TITLE_OF("activity") && (await reads(page)).length === 0 && (await inFront(page)) === "home",
+        `a press on the dimmed ground beside the sheet, over an icon, comes to the ground and does nothing: the sheet stays, the icon under it is not opened, nothing is answered (aimed at ${Math.round(under.x)},${Math.round(under.y)}; the page heard ${ground.on})`,
+    );
 
     // ---- "Allow" ----
     const drawnWhole = await whole(page);
@@ -673,8 +681,9 @@ async function nobodyReads(t) {
     const now = await noticeNow(page);
     check(now.line?.what === ELSEWHERE(1) && now.line.opens === null && same(now.line.presses, ["Close"]), `no app may read the record: the notice is words and its × only (${JSON.stringify(now.line?.presses)})`);
     const words = await seen(t, "#signed-elsewhere .bg-notice-what", "the notice's words", false);
-    await page.mouse.click(words.x, words.y);
-    check((await noticeNow(page)).line !== null && (await inFront(page)) === "home", "a press on its words does nothing: nothing opens, and the line stays");
+    // (Heard by the page on the words themselves: heard-press.mjs.)
+    const onWords = words ? await pressAt(t, words, "#signed-elsewhere .bg-notice-what") : { there: false, onGround: false, on: "nothing: the words are not in sight" };
+    check(onWords.there && onWords.onGround && (await noticeNow(page)).line !== null && (await inFront(page)) === "home", `a press on its words comes to them and does nothing: nothing opens, and the line stays (the page heard ${onWords.on})`);
     await pressOn(t, "#signed-elsewhere > .ask-x", "the ×");
     check(await noticeGone(page), "the × closes it");
     noErrors(t);
