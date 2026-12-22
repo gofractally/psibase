@@ -3384,6 +3384,8 @@ const drawPanels = () => {
 
 // (A row of pwa.ts would now read differently: an install became possible, a new build is ready.)
 pwa.onChange(() => drawPanels());
+// (The sheet "Improve your experience" was opened or closed: a question of the dock's own waits while it is open.)
+pwa.onSheet(() => drawBackground());
 
 
 document.addEventListener("keydown", (event) => {
@@ -4610,8 +4612,10 @@ const drawBackground = () => {
         signedSheet.clear();
         return backgroundNotice.clear();
     }
-    // (ONE THING IS ASKED AT A TIME: while the dock's approval window or its bar is up, a sheet waits.)
-    const covered = !$("ask").hidden || !$("bar").hidden;
+    // (ONE THING IS ASKED AT A TIME: while the dock's approval window or its bar is up, a sheet waits. And while the
+    // sheet "Improve your experience" is open: that is a dialog over everything, and a question under it could be
+    // neither read nor answered. It is asked when the sheet is closed, and its moment of taking no answer starts then.)
+    const covered = !$("ask").hidden || !$("bar").hidden || pwa.sheet;
     backgroundSheet.draw(who, hooks, { app: backgroundApp, under: underBackgroundSheet, covered });
     signedSheet.draw(who, hooks, { app: backgroundApp, under: underSignedSheet, covered });
     // (A press on the notice of a transaction this browser did not send opens the app that may read the record, as any app is opened.)

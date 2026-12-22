@@ -35,6 +35,12 @@ body[data-width="narrow"] #up { display: none; }
 .up-done:hover { background: var(--hi); }
 .up-done:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
 .up-here { margin: 0 0 14px; color: var(--dim); }
+/* THE WARNING OF A BROWSER TAB (improve-view.ts): the offer's own triangle, then the words in the text's own colour,
+   between where the person is and the two ways out. The glyph stays at the first line's height however many lines
+   the words run over. */
+.up-warn { display: flex; align-items: flex-start; gap: 8px; margin: -4px 0 14px; }
+.up-warn .tri { width: 18px; height: 18px; margin-top: .15em; }
+.up-warn span { min-width: 0; overflow-wrap: anywhere; }
 /* The network, by its own name and logo (brand.ts). */
 .up-net { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; }
 .up-logo { flex: none; width: 22px; height: 22px; border-radius: 6px; }
