@@ -232,6 +232,12 @@ if(DEFINED IS_WASM)
     add_cargo_psibase_test_build(user
         FAVOR_TEST_SERVICE=${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/favor.wasm
         FAVOR_TEST_QUERY_SERVICE=${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/r-favor.wasm)
+
+    add_test(
+        NAME supervisor-ui-vitest
+        COMMAND yarn workspace @psibase/supervisor-ui test
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..
+    )
 endif()
 
 if(DEFINED IS_WASM)
