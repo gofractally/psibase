@@ -124,6 +124,12 @@ Each with the alternative that was not taken.
    the apps and the old value, with no write; the owner: "Home screen
    order can be seeded by any favorites the user may have"). Once the
    person arranges the home screen their layout is kept and rules.
+   SINCE 2026-12-22 THE PAGE HAS NO STARS TO READ: the account's settings
+   are a typed record (decision 35) that has no such member, so a home
+   screen that was never arranged starts in the store's order. `starred.ts`
+   and the mock's two states that show the seeding are still in the tree;
+   whether the stars get a member of the record or leave altogether is
+   not decided.
    Alternative not taken: the list of every installed app always
    on screen, as a column at the left with a dot beside the loaded ones
    (what this was until 2026-12-10); with each app's own header under the
@@ -312,8 +318,8 @@ Each with the alternative that was not taken.
     account in memory would show it to the next.
 19. **"Settings" in the account's panel is the dock's own settings**: how
     things look (decision 24), and forgetting where each app was. The
-    first is one of the account's settings (`desk.ts HomeSettings`, kept
-    through common-lib `settings.ts`); the second is an action on what the
+    first is one of the account's settings (`desk.ts HomeSettings`: the
+    page's view of the account's settings record, decision 35); the second is an action on what the
     dock keeps on this device of where each app was, not a setting. (Which
     apps are favourites was a third until 2026-12-20: decision 3.)
     Alternative not taken: a link to an app of settings; there is none.
@@ -503,9 +509,10 @@ Each with the alternative that was not taken.
     is in already, and otherwise in the callbacks of the frame that first
     uses it, which run before the frame's styles (`makeSheetWatch`);
     nothing runs per frame once every sheet has loaded, nor under Auto. WHERE IT IS
-    KEPT: as the account's settings (`settings.ts`; DOCK-APPS.md section 11:
+    KEPT: as the account's settings (`settings-kept.ts`; DOCK-APPS.md section 11:
     a sealed file of the user's own in Files, with a copy on the device),
-    read and written since 2026-12-11 (decision 35); the cookie is the
+    read and written since 2026-12-11 (decision 35; a look that was never
+    chosen is not written, and shows as Auto); the cookie is the
     device's carrier to the other pages, not the store. ALTERNATIVES NOT TAKEN: (a) one look, the dock's, dark for
     everything (this decision until the evening of 2026-12-10: it needed no
     light palettes, and made the person's device setting mean nothing);
@@ -809,13 +816,36 @@ Each with the alternative that was not taken.
 35. **The account's settings are a sealed file in the account's own Files,
     and follow the account to every device** (2026-12-11; the owner's rule,
     DOCK-APPS.md section 11). `@<user>/apps/home/preferences`: the
-    appearance and the rest of `HomeSettings`, as one pjson document, sealed by the
+    appearance and the rest of the account's settings, as ONE TYPED PACKED
+    RECORD (since 2026-12-22; a pjson document until then, which is no
+    record and is not read: such a file is left as it is and Settings says
+    so). The record is declared once, in Rust
+    (`client-plugin/api/src/settings.rs` `HomeSettings`: `v`, how things
+    look, what each app may do app by app, the domains refused, the home
+    screen; at most 65,535 bytes), and again for the page
+    (`ui/src/settings-record.ts`), held to it by the vectors file and the
+    schema beside the crate. It is sealed by the
     vault with the dock's own key for that account (`carry.ts seal`, on the
     dock's own channel: the supervisor takes the app from the dock's
-    origin) and read and written through THE DOCK'S CLIENT PLUGIN
-    (`client-plugin/`: `settings_read`, `settings_write`), which asks the
-    Files app's plugin as one app asks another. The device's copy
-    (`localStorage`) is the first picture; the file is read when the
+    origin), READ WITH THE ID THE FILE HAS AND WRITTEN ONLY OVER WHAT WAS
+    READ, through THE DOCK'S CLIENT PLUGIN
+    (`client-plugin/`: `settings_file`, `settings_write_if`; there is no
+    other write), which asks the
+    Files app's plugin as one app asks another. MORE THAN ONE WRITER
+    CHANGES THE FILE (each device's page, the terminal): the page keeps
+    what the person changed AS A CHANGE (member by member, and app by app
+    for what is kept per app), and where its write was not taken it reads
+    again, puts the change into what is there now and writes again; after
+    three writes that were each outrun it says "Not changed: …" in its own
+    corner and nothing was written (`ui/src/settings-kept.ts`, over
+    common-lib `settings-open.ts`). A file a LATER version wrote is shown
+    and every control that would write it is off, with the reason beside
+    it; a file that is no record of this version's is not shown and not
+    written. The device's copy
+    (`localStorage`, `home.settings.v2.<account>`: the record's bytes as
+    they were read, the id they were read at, and the record with what is
+    not written yet; what the document form kept under its key is not
+    read) is the first picture; the file is read when the
     supervisor's frame says it runs as the dock's account, and again when
     the person comes back to the page (not more than every 30 s once
     read). A change is written once, 1.5 s after the last of a burst, from
@@ -837,6 +867,9 @@ Each with the alternative that was not taken.
     than the risk; it shows under Apps in Files and can be ended there,
     and the dock then keeps the device's copy and does not ask for it
     back. THAT DEFAULT IS A PROPOSAL, not yet the owner's decision.
+    (The plugin takes a file of up to 131,326 bytes, the record at its cap
+    once sealed: twice the default. A record of more than about 32,000
+    bytes does not fit the folder as the install makes it. Open.)
     The same carrier serves every app in the dock: a page's `seal` /
     `unseal` go to the one supervisor on that page's channel (the dock's
     hello says `carries: ["seal"]`).

@@ -395,7 +395,13 @@ picture); Files on the network is the store. (Two more stores a person will
 choose between later, `x-ipfs` at their provider and their own local app,
 fit the same interface.)
 
-The one way to do it is the library's helper (`settings.ts`):
+TWO FORMS OF WHAT IS SEALED, FOR NOW (2026-12-22). The one that stays is
+ONE TYPED PACKED RECORD, declared with psio on both sides and written only
+over what was read: "The settings as a record", at the end of this section.
+The dock's settings are kept so. The older one is a pjson document, written
+whole, through the library's first helper (`settings.ts`), which is what
+follows here; Chat's seed is still kept so, and `openSettings` leaves the
+library with its last caller:
 
 ```ts
 import { openSettings } from "@psibase/common-lib";
@@ -480,7 +486,11 @@ const settings = openSettings({
    fetches the dock's file, has the vault open it as the dock's data of the
    account the page is signed in as, takes ONLY the preferences,
    `appearance`, and keeps them in the network's cookie with the library's
-   own writer; never over what the device already has). So an app built
+   own writer; never over what the device already has). The file holds the
+   dock's settings RECORD: the frame declares its `v` and its look and
+   nothing else of it, reads what this version wrote (a record of another
+   `v`, or a look that is none of the three, is "not now"), and never
+   writes. So an app built
    with ANY version of the library is right from its next page on. A page
    built with this library also asks the frame (`user-preferences`) and
    takes the answer at once. That first page's first picture may be the
@@ -494,6 +504,10 @@ const settings = openSettings({
    64 KiB, set by the Files package's install): its small file is written
    with no question at all. A user sees it under Apps in Files and can end
    it; the dock then keeps the device's copy and asks for nothing.
+   (The dock's plugin takes a file of up to 131,326 bytes, which is its
+   record at its cap of 65,535 bytes once sealed: MORE THAN THAT DEFAULT.
+   A record of more than about 32,000 bytes does not fit the folder as the
+   install makes it. Open.)
 
 THE HELPER, beyond the above: it reads the file before it writes anything
 (a device that has not seen what the account keeps would write over it);
@@ -502,12 +516,49 @@ KEY; and it asks the vault only when the file's bytes changed since this
 device last made its copy equal to them (a digest of the stored bytes is
 kept with the copy), so an ordinary load opens nothing.
 
-Home's appearance and favourites are kept this way. Still on the device
-only, and belonging here: Contacts' list and nicknames, Profiles' "Not
-now", Forum's read positions (each needs a client-plugin method pair like
-the dock's `settings_read` / `settings_write`, or `app_list` for more than
-one file, and the `openSettings` lines above; none needs anything new of
-the platform).
+THE SETTINGS AS A RECORD (2026-12-22; the dock's are kept so, and the
+terminal reads and writes the same file). ONE STATEMENT OF THE RULES, in
+Rust: `rust/psibase_client_plugin/src/settings.rs`; the page's side follows
+it refusal by refusal (common-lib `settings-record.ts`).
+
+- THE RECORD. An app declares what it keeps as a psio record, once in its
+  client plugin's interface crate and again in its page, held together by
+  the vectors file and the schema the crate's test writes (the dock's:
+  `Home/client-plugin/api/src/settings.rs`, `settings-vectors.txt`,
+  `settings.schema.json`; `Home/ui/src/settings-record.ts`). Its first
+  member is `v`, a `u8`: the version of what the members mean. Every member
+  after it is optional. It declares its cap. It grows at its end; a new
+  case of an enum or a variant needs a new `v`. No JSON anywhere: the
+  sealed bytes are the record's packed form.
+- THE FILE IS READ WITH THE ID IT HAS AND WRITTEN ONLY OVER WHAT WAS READ.
+  The app's plugin has one pair (the dock's: `settings_file`, which answers
+  the bytes and their id, and `settings_write_if(bytes, was)`, which
+  answers written, with the new id, or changed, with the id the file has
+  now): Files' `app_file` and `app_write_if`. There is no write that does
+  not name what was read.
+- THE HELPER (`openSettingsRecord`, common-lib `settings-open.ts`). What
+  the person changed is kept AS A CHANGE: the record as it was read and the
+  record as this page has it since, member by member, and entry by entry
+  for a member the app names as a map (the dock: app by app). A write that
+  was not taken is followed by a read, the change is put into what is there
+  now, and it is written again: three writes at most for one change, then
+  the person is told and nothing was written. Two devices that change two
+  apps' entries both keep theirs; two that change the same one: the later
+  write holds, and nothing else is lost.
+- WHAT THE FILE HOLDS, TO THIS BUILD, is one of three, and the page shows
+  which: its own (read and written); a LATER build's (shown, and every
+  control that would write is off, with the reason beside it); or no
+  record of this build's (another `v`, too large, not valid: nothing of it
+  is shown and nothing is written; the words are `settingsRefusedWords`).
+- THE DEVICE'S COPY is the record's bytes as read, the id they were read
+  at, and the record with what is not written yet; never the store of
+  record.
+
+Still on the device only, and belonging here: Contacts' list and
+nicknames, Profiles' "Not now", Forum's read positions (each needs a
+record, a client-plugin method pair like the dock's `settings_file` /
+`settings_write_if`, or `app_list` for more than one file; none needs
+anything new of the platform).
 
 ## 12. Reaching another account that is online, with no transaction — there only
 
