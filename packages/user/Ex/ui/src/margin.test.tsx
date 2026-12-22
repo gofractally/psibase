@@ -558,24 +558,35 @@ describe("Deposit and Withdraw where the market's margin is open: the same Trans
         expect(out.mock.calls).toEqual([[1, btc, 1_000_000n]]);
     });
 
-    it("the press between From and To is off where nothing could go the other way: into a margin account that holds nothing, and it says so under the pointer; where the account holds some it turns the two round", async () => {
+    it("the press between From and To is never off: turned round out of a margin account that holds nothing, Available says 0, Max is off, and the button is off with \"Nothing in Margin\" in its line; where the account holds some it turns the two round and the line says nothing", async () => {
+        /** What the dialog says of its From place: the figure, whether Max can be pressed, the button off, and the line. */
+        const stands = (doc: Document) => [doc.querySelector("#mv-avail")?.textContent, !(one(doc, "#mv-max") as HTMLButtonElement).disabled, ok(doc).disabled, one(doc, "#dlg #dmsg").textContent];
         let { doc, usd } = await opened("margin=empty&atab=balances");
+        const out = vi.spyOn(mock(), "withdraw_margin");
         await press(doc, `#acct tr[data-token="${usd}"] [data-fund="deposit"]`);
         await press(doc, '#mv-place [data-v="MARGIN"]');
-        await until("the account's answer", () => swap(doc).disabled);
-        expect([moves(doc)?.slice(0, 2), swap(doc).title]).toEqual([["WALLET", "MARGIN"], "Nothing in Margin"]);
+        await until("the account's answer", () => !!doc.querySelector("#mv-avail"));
+        expect([moves(doc)?.slice(0, 2), swap(doc).disabled, swap(doc).title, one(doc, "#dlg #dmsg").textContent]).toEqual([["WALLET", "MARGIN"], false, "Swap From and To", ""]);
         await press(doc, "#mv-swap");
-        expect(moves(doc)?.slice(0, 2)).toEqual(["WALLET", "MARGIN"]);
-        // (the same dialog opened from the margin form's own entry)
+        await until("the account's answer", () => doc.querySelector("#mv-avail")?.textContent === "0");
+        expect([moves(doc), stands(doc), swap(doc).disabled]).toEqual([["MARGIN", "WALLET", "Spot | Margin BTC/USD*", "Wallet"], ["0", false, true, "Nothing in Margin"], false]);
+        await type(doc, "5");
+        await press(doc, "#dlg #ok");
+        expect([one(doc, "#dlg #dmsg").textContent, out.mock.calls.length, !!doc.querySelector("#dlg")]).toEqual(["Nothing in Margin", 0, true]);
+        // (the same dialog opened from the margin form's own entry, and turned round)
         doc = await page("margin=empty&sheet=transfer");
-        await until("the dialog", () => !!doc.querySelector("#dlg #mv") && swap(doc).disabled);
-        expect(swap(doc).title).toBe("Nothing in Margin");
+        await until("the dialog", () => !!doc.querySelector("#dlg #mv-avail"));
+        expect([swap(doc).disabled, one(doc, "#dlg #dmsg").textContent]).toEqual([false, ""]);
+        await press(doc, "#mv-swap");
+        await until("the account's answer", () => doc.querySelector("#mv-avail")?.textContent === "0");
+        expect([one(doc, "#mv").getAttribute("data-from"), stands(doc)]).toEqual(["MARGIN", ["0", false, true, "Nothing in Margin"]]);
         ({ doc, usd } = await opened("margin=long&atab=balances"));
         await press(doc, `#acct tr[data-token="${usd}"] [data-fund="deposit"]`);
         await press(doc, '#mv-place [data-v="MARGIN"]');
         expect([swap(doc).disabled, swap(doc).title]).toEqual([false, "Swap From and To"]);
         await press(doc, "#mv-swap");
-        expect(moves(doc)).toEqual(["MARGIN", "WALLET", "Spot | Margin BTC/USD*", "Wallet"]);
+        await until("the account's answer", () => !!doc.querySelector("#mv-avail"));
+        expect([moves(doc), one(doc, "#dlg #dmsg").textContent]).toEqual([["MARGIN", "WALLET", "Spot | Margin BTC/USD*", "Wallet"], ""]);
     });
 });
 

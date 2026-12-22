@@ -1213,7 +1213,11 @@ for (const engine of ENGINES) {
         // press, the other the choice Wallet | Spot; the press between them turns the two round and is in view. THE
         // TOKEN IS CHOSEN AT THE AMOUNT, beside the field, which has no unit in it; what the From place has is a figure
         // alone under it. The button is off with its reason over what the place has and out of an account whose funds
-        // do not carry its loan; while nothing is entered it is off and no words are said. WHAT IS SENT IS WHAT WAS TYPED: the account holds that much
+        // do not carry its loan; while nothing is entered it is off and no words are said. IT OPENS WITH THE FOCUS IN
+        // THE AMOUNT, whatever opened it: no ring around another control, and what is typed next is the amount. THE
+        // PRESS BETWEEN FROM AND TO IS NEVER OFF: where the place funds would then leave holds nothing, or may give
+        // nothing, it turns the two round all the same, Available says so, and the button is off with the reason in
+        // the dialog's line, in view (not under a pointer). WHAT IS SENT IS WHAT WAS TYPED: the account holds that much
         // more, or less, after it. THE WORD: what an account holds is its "Margin balance" where nothing is owed and
         // "Collateral" where a loan stands. In each scheme the grid's words can be read on what is behind them.
         if (part("transfer") && !keptOnly) {
@@ -1225,7 +1229,12 @@ for (const engine of ENGINES) {
                     const box = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom }; }; // prettier-ignore
                     const row = (id) => { const e = d.querySelector(id), choice = e.querySelector("#mv-place"); return choice ? { choice: [...choice.querySelectorAll("button")].map((b) => b.textContent + (b.getAttribute("aria-pressed") === "true" ? "*" : "")) } : { plain: e.textContent, presses: e.querySelectorAll("button").length, cut: e.firstElementChild.scrollWidth > e.firstElementChild.clientWidth + 1 }; }; // prettier-ignore
                     const swap = d.querySelector("#mv-swap"), s = swap.getBoundingClientRect(), top = document.elementFromPoint(s.left + s.width / 2, s.top + s.height / 2); // prettier-ignore
+                    // (the dialog's line: whole within the dialog and the window, and nothing over it where it is read)
+                    const line = d.querySelector("#dmsg"), lb = line.getBoundingClientRect(), db = d.getBoundingClientRect(), over = document.elementFromPoint(lb.left + lb.width / 2, lb.top + lb.height / 2); // prettier-ignore
                     return {
+                        // (where the focus is, by its id, and every control of the dialog an engine would ring for it)
+                        focus: document.activeElement?.id ?? null, ringed: [...d.querySelectorAll(":focus-visible")].map((e) => e.id || e.tagName),
+                        whySeen: line.textContent !== "" && lb.height > 0 && lb.top >= db.top && lb.bottom <= db.bottom && lb.left >= db.left && lb.right <= db.right && lb.top >= 0 && lb.bottom <= innerHeight && !!over && line.contains(over),
                         title: d.querySelector("h3").textContent, ok: d.querySelector("#ok").textContent, off: d.querySelector("#ok").disabled, why: d.querySelector("#dmsg").textContent,
                         from: grid.dataset.from, to: grid.dataset.to, rows: [row("#mv-from"), row("#mv-to")], token: d.querySelector('#mv-token [aria-pressed="true"]')?.textContent ?? null, tokens: [...d.querySelectorAll("#mv-token button")].map((b) => b.textContent),
                         typed: d.querySelector("#mv-amt").value, units: d.querySelectorAll(".tamt .inp em").length, avail: d.querySelector("#mv-avail")?.textContent ?? null, availTokens: d.querySelectorAll("#mv-r-avail .tok").length, text: d.textContent,
@@ -1295,7 +1304,9 @@ for (const engine of ENGINES) {
                     };
                 });
             /** (no dialog opened: said so by the checks that read it, and nothing of it is pressed) */
-            const NONE = { title: null, ok: null, off: null, why: null, from: null, to: null, rows: [{}, {}], token: null, tokens: [], typed: null, units: 0, avail: null, availTokens: 0, text: "", labels: [], boxes: null, swapOnTop: false, window: [0, 0] };
+            const NONE = { title: null, ok: null, off: null, why: null, from: null, to: null, rows: [{}, {}], token: null, tokens: [], typed: null, units: 0, avail: null, availTokens: 0, text: "", labels: [], boxes: null, swapOnTop: false, window: [0, 0], focus: null, ringed: [], whySeen: false };
+            /** THE DIALOG OPENS WITH THE FOCUS IN ITS AMOUNT: the amount has it, and no other control of the dialog is ringed for it. */
+            const begins = (at, what) => ok(at.focus === "mv-amt" && at.ringed.every((id) => id === "mv-amt"), `${what}: the dialog does not open with the focus in the amount, or another control is ringed`, { focus: at.focus, ringed: at.ringed });
             const opened = async (page, token = null) => { await until(page, () => !!document.querySelector("#dlg #mv")); return (await settled(page, token)) ?? NONE; }; // prettier-ignore
             const MARGIN = { plain: "Margin BTC/USD", presses: 0, cut: false }, same = (x, y) => JSON.stringify(x) === JSON.stringify(y); // prettier-ignore
             for (const scheme of ["dark", "light"]) {
@@ -1307,6 +1318,7 @@ for (const engine of ENGINES) {
                 await tap(page, "#go");
                 let at = await opened(page);
                 ok(at.title === "Transfer" && at.ok === "Transfer" && !/collateral/i.test(at.text), `the transfer, ${scheme}: its title and its button are not "Transfer", or it says "collateral"`, { title: at.title, ok: at.ok, text: at.text });
+                begins(at, `the transfer, ${scheme}, from the form's button`);
                 ok(at.from === "SPOT" && at.to === "MARGIN" && same(at.rows, [{ choice: ["Wallet", "Spot*"] }, MARGIN]) && at.token === "USD" && same(at.tokens, ["USD", "BTC"]), `the transfer, ${scheme}, from the form's button: it is not into the account from the exchange balance, the quote token chosen; or the account is not a plain value`, { from: at.from, to: at.to, rows: at.rows, token: at.token, tokens: at.tokens });
                 ok(amiss(at).length === 0, `the transfer, ${scheme}: its grid is not as drawn`, { amiss: amiss(at), boxes: at.boxes, labels: at.labels });
                 // (read once the plugin has answered: a button that is off only until then is not off)
@@ -1336,6 +1348,11 @@ for (const engine of ENGINES) {
                 await tap(page, "#mmove");
                 at = await opened(page);
                 ok(at.title === "Transfer" && at.to === "MARGIN", `the order-type row, ${scheme}: Transfer does not open the transfer into the account`, { title: at.title, to: at.to });
+                begins(at, `the order-type row, ${scheme}`);
+                // (what is typed next, with nothing pressed first, is the amount)
+                await page.keyboard.type("12");
+                const keyed = await page.inputValue("#mv-amt");
+                ok(keyed === "12", `the order-type row, ${scheme}: what is typed as the dialog opens is not its amount`, keyed);
                 await tap(page, "#dlg .foot .ghost");
                 await until(page, () => !document.querySelector("#dlg"));
                 const back = await kinds(page);
@@ -1389,11 +1406,13 @@ for (const engine of ENGINES) {
                 await tap(page, ".pos [data-add]");
                 at = await opened(page);
                 ok(at.title === "Transfer" && at.from === "SPOT" && at.to === "MARGIN" && at.token === "USD" && !/collateral/i.test(at.text) && amiss(at).length === 0, `the transfer, ${scheme}, from a position's "Add collateral": it is not the one dialog, into the account, or it says "collateral"`, { title: at.title, from: at.from, to: at.to, token: at.token, amiss: amiss(at) });
+                begins(at, `the transfer, ${scheme}, from a position's "Add collateral"`);
                 await tap(page, "#dlg .foot .ghost");
                 await until(page, () => !document.querySelector("#dlg"));
                 await tap(page, ".pos [data-out]");
                 at = await opened(page, "BTC");
                 const out = { from: at.from, to: at.to, rows: at.rows, token: at.token, avail: at.avail };
+                begins(at, `the transfer, ${scheme}, from a position's "Withdraw"`);
                 ok(at.title === "Transfer" && at.from === "MARGIN" && at.to === "SPOT" && same(at.rows, [MARGIN, { choice: ["Wallet", "Spot*"] }]) && at.token === "BTC" && num(at.avail) > 0 && num(at.avail) < 0.1 && amiss(at).length === 0, `the transfer, ${scheme}, from a position's "Withdraw": it is not out of the account to the exchange balance, the token the account holds chosen, with the most that can leave now`, { ...out, amiss: amiss(at) });
                 // (more than can leave: the reason names the figure the dialog says is there, not all the account holds)
                 await page.fill("#mv-amt", "100");
@@ -1404,6 +1423,7 @@ for (const engine of ENGINES) {
                 page = await fresh(`scheme=${scheme}&margin=long&atab=positions&sheet=transfer&dir=out`, { tab: "account" });
                 at = await opened(page, "BTC");
                 ok(same({ from: at.from, to: at.to, rows: at.rows, token: at.token, avail: at.avail }, out), `the transfer, ${scheme}, by the mock's address: it is not the dialog as the position's "Withdraw" opens it`, { address: { from: at.from, to: at.to, rows: at.rows, token: at.token, avail: at.avail }, press: out });
+                begins(at, `the transfer, ${scheme}, by the mock's address`);
                 await page.close();
 
                 // ---- Balances' Transfer: the row's token, from the exchange balance; the table still within its pane
@@ -1414,6 +1434,7 @@ for (const engine of ENGINES) {
                 await tap(page, "#acct [data-move]");
                 at = await opened(page);
                 ok(at.title === "Transfer" && at.from === "SPOT" && at.to === "MARGIN" && same(at.rows, [{ choice: ["Wallet", "Spot*"] }, MARGIN]) && at.token === "USD" && amiss(at).length === 0, `the transfer, ${scheme}, from Balances: it is not into the account from the exchange balance, the row's token chosen`, { from: at.from, to: at.to, rows: at.rows, token: at.token, amiss: amiss(at) });
+                begins(at, `the transfer, ${scheme}, from Balances`);
                 await page.close();
 
                 // ---- an account whose funds do not carry its loan: nothing leaves it, said where the press is and in the dialog
@@ -1421,17 +1442,19 @@ for (const engine of ENGINES) {
                 await page.waitForSelector(".pos [data-add]");
                 words = await page.evaluate(() => [document.querySelector(".pos [data-out]").disabled, document.querySelector(".pos .pwhy")?.textContent ?? null]);
                 ok(same(words, [true, "Withdraw: 1.25x needed"]), `a position's row, ${scheme}, the funds not carrying the loan: "Withdraw" is not off with its reason`, words);
-                // (into it a transfer goes, and the press that would turn it round is off, the reason under the pointer; opened out of it, as by the address, the button is off with that reason)
+                // (into it a transfer goes, and the press that turns it round is there: pressed, it is out of the account, what can leave is said, and the button is off with the reason in the dialog's line, in view; opened out of it, as by the address, the same)
                 await tap(page, ".pos [data-add]");
-                await opened(page);
-                await until(page, () => document.querySelector("#dlg #mv-swap")?.disabled === true);
+                at = await opened(page);
+                ok(at.to === "MARGIN" && !at.swapOff && at.swapSays === "Swap From and To" && at.why === "", `the transfer, ${scheme}, into an account whose funds do not carry its loan: the press that turns From and To round is off, or the line says something with nothing typed`, { to: at.to, off: at.swapOff, says: at.swapSays, why: at.why });
+                await tap(page, "#mv-swap");
+                await until(page, () => document.querySelector("#mv")?.dataset.from === "MARGIN" && !!document.querySelector("#dlg #mv-avail") && document.querySelector("#dlg #dmsg").textContent !== "");
                 at = (await dialog(page)) ?? NONE;
-                ok(at.to === "MARGIN" && at.swapOff && at.swapSays === "Margin level under 1.25x" && at.why === "", `the transfer, ${scheme}, into an account whose funds do not carry its loan: the press that turns From and To round is not off with that reason`, { to: at.to, off: at.swapOff, says: at.swapSays, why: at.why });
+                ok(at.from === "MARGIN" && at.avail === "0" && !at.maxOn && at.off && at.why === "Margin level under 1.25x" && at.whySeen && !at.swapOff && amiss(at).length === 0, `the transfer, ${scheme}, turned round out of an account whose funds do not carry its loan: it did not turn, Available does not say that nothing can leave, or the button is not off with that reason in the dialog's line, in view`, { from: at.from, avail: at.avail, max: at.maxOn, off: at.off, why: at.why, seen: at.whySeen, swapOff: at.swapOff, amiss: amiss(at) });
                 await page.close();
                 page = await fresh(`scheme=${scheme}&margin=risk&atab=positions&sheet=transfer&dir=out`, { tab: "account" });
                 await until(page, () => document.querySelector("#mv")?.dataset.from === "MARGIN");
                 at = (await dialog(page)) ?? NONE;
-                ok(at.from === "MARGIN" && at.off && at.why === "Margin level under 1.25x" && !at.swapOff, `the transfer, ${scheme}, out of an account whose funds do not carry its loan: its button is not off with that reason, or the turn back into it is off`, { from: at.from, off: at.off, why: at.why, swapOff: at.swapOff });
+                ok(at.from === "MARGIN" && at.off && at.why === "Margin level under 1.25x" && at.whySeen && !at.swapOff, `the transfer, ${scheme}, out of an account whose funds do not carry its loan: its button is not off with that reason in view, or the turn back into it is off`, { from: at.from, off: at.off, why: at.why, seen: at.whySeen, swapOff: at.swapOff });
                 await page.close();
 
                 // ---- names at their limit: the grid holds, the token's choice may stand under the field, nothing is wider than the dialog
@@ -1445,7 +1468,9 @@ for (const engine of ENGINES) {
             // Spot | the market's margin account where that market's margin is open and the token is one of its two. Between
             // the wallet and Spot the token is the amount's unit, in the field, and nothing is chosen; with the margin account
             // chosen it is chosen at the amount and the account's lines stand. Where the wallet has not let the page read,
-            // "Show" stands for its figure. The press between From and To is off where nothing could go the other way.
+            // "Show" stands for its figure. The press between From and To is never off: turned round to a place that holds
+            // nothing, Available says 0 and the button is off with "Nothing in Spot", "Nothing in wallet" or "Nothing in
+            // Margin" in the dialog's line, in view.
             {
                 const DEPOSIT = '#acct tr[data-token="2"] [data-fund="deposit"]', WITHDRAW = '#acct tr[data-token="2"] [data-fund="withdraw"]'; // prettier-ignore
                 const open = async (query, button) => { const p = await fresh(query, { tab: "account" }); await p.waitForSelector(button); await tap(p, button); await until(p, () => !!document.querySelector("#dlg #mv-r-avail")); return p; }; // prettier-ignore
@@ -1453,6 +1478,10 @@ for (const engine of ENGINES) {
                 // (no margin: Spot is a plain value)
                 let p = await open("atab=balances", DEPOSIT), d = (await dialog(p)) ?? NONE; // prettier-ignore
                 ok(d.title === "Transfer" && d.ok === "Transfer" && d.from === "WALLET" && d.to === "SPOT" && d.rows?.[0].plain === "Wallet" && d.rows[1].plain === "Spot" && d.rows[0].presses + d.rows[1].presses === 0 && d.tokens.length === 0 && !d.lines && amiss(d).length === 0 && d.off && d.why === "" && /[1-9]/.test(d.avail ?? "") && d.maxOn && !d.show && !d.swapOff, "Deposit: it is not the Transfer dialog from the wallet to Spot, both plain values, the token the amount's unit, on the one grid", { amiss: amiss(d), d });
+                begins(d, "Deposit");
+                await p.keyboard.type("34");
+                const keyed = await p.inputValue("#mv-amt");
+                ok(keyed === "34", "Deposit: what is typed as the dialog opens is not its amount", keyed);
                 await tap(p, "#mv-swap");
                 await until(p, () => document.querySelector("#dlg #mv")?.dataset.from === "SPOT");
                 d = (await dialog(p)) ?? NONE;
@@ -1465,10 +1494,30 @@ for (const engine of ENGINES) {
                 let word = await said(p);
                 await until(p, () => document.querySelector('#acct tr[data-token="2"] [data-available]')?.textContent === "0");
                 ok(d.typed === whole && word === "Transferred" && (await available(p)) === "0" && (await p.locator(WITHDRAW).count()) === 0, "Withdraw by Max: the amount is not all that Spot has, or it did not go, or Withdraw is still offered with none at Spot", { typed: d.typed, whole, word, available: await available(p) });
+                // (nothing at Spot now: Deposit again, the turn is there; turned round, Spot's nought is said and the button is off with that in the line)
+                await tap(p, DEPOSIT);
+                await until(p, () => !!document.querySelector("#dlg #mv-r-avail"));
+                d = (await dialog(p)) ?? NONE;
+                ok(d.from === "WALLET" && !d.swapOff && d.swapSays === "Swap From and To" && d.why === "", "Deposit with nothing at Spot: the press that turns From and To round is off, or the line says something with nothing typed", { from: d.from, swapOff: d.swapOff, says: d.swapSays, why: d.why });
+                await tap(p, "#mv-swap");
+                await until(p, () => document.querySelector("#dlg #mv")?.dataset.from === "SPOT");
+                d = (await dialog(p)) ?? NONE;
+                ok(d.from === "SPOT" && d.to === "WALLET" && d.avail === "0" && !d.maxOn && d.off && d.why === "Nothing in Spot" && d.whySeen && !d.swapOff && amiss(d).length === 0, "Deposit with nothing at Spot, turned round: it did not turn, Available is not 0 with Max off, or the button is not off with \"Nothing in Spot\" in the dialog's line, in view", { from: d.from, avail: d.avail, max: d.maxOn, off: d.off, why: d.why, seen: d.whySeen, amiss: amiss(d) });
                 await p.close();
                 p = await open("atab=balances", WITHDRAW);
                 d = (await dialog(p)) ?? NONE;
                 ok(d.from === "SPOT" && d.to === "WALLET" && d.rows?.[0].plain === "Spot" && d.rows[1].plain === "Wallet" && amiss(d).length === 0 && d.title === "Transfer", "Withdraw: it is not the Transfer dialog from Spot to the wallet", { amiss: amiss(d), d });
+                begins(d, "Withdraw");
+                await p.close();
+                // (a token at Spot that the wallet has none of: Withdraw, turned round, says the wallet's nought, and the button is off with that in the line)
+                const NOWHERE = await (async () => { const q = await fresh("atab=balances", { tab: "account" }); await q.waitForSelector(DEPOSIT); const id = await q.evaluate(async () => { const first = (live) => new Promise((said) => { const stop = live((v) => { said(v); queueMicrotask(() => stop()); }); }); return (await first(globalThis.exMock.balances(null))).find((b) => b.wallet === 0n && b.spot > 0n)?.token.id ?? null; }); await q.close(); return id; })(); // prettier-ignore
+                p = await open("atab=balances", `#acct tr[data-token="${NOWHERE}"] [data-fund="withdraw"]`);
+                d = (await dialog(p)) ?? NONE;
+                ok(NOWHERE !== null && d.from === "SPOT" && d.to === "WALLET" && !d.swapOff && d.why === "", "Withdraw of a token the wallet has none of: the press that turns From and To round is off", { token: NOWHERE, from: d.from, swapOff: d.swapOff, why: d.why });
+                await tap(p, "#mv-swap");
+                await until(p, () => document.querySelector("#dlg #mv")?.dataset.from === "WALLET");
+                d = (await dialog(p)) ?? NONE;
+                ok(d.from === "WALLET" && d.to === "SPOT" && d.avail === "0" && !d.maxOn && !d.show && d.off && d.why === "Nothing in wallet" && d.whySeen && amiss(d).length === 0, "Withdraw of a token the wallet has none of, turned round: it did not turn, Available is not 0 with Max off, or the button is not off with \"Nothing in wallet\" in the dialog's line, in view", { from: d.from, avail: d.avail, max: d.maxOn, show: d.show, off: d.off, why: d.why, seen: d.whySeen, amiss: amiss(d) });
                 await p.close();
 
                 // (the market's margin is open and the token is one of its two: Spot | Margin; the account chosen, the token is chosen at the amount, and 100 goes from the wallet into the account, which owes nothing)
@@ -1498,12 +1547,19 @@ for (const engine of ENGINES) {
                 ok(d.to === "MARGIN" && d.rows?.[1].choice?.length === 2 && !d.spills && amiss(d, true).length === 0, "Deposit into the margin account, names at their limit: the choice of places is wider than its box, or the grid is not as drawn", { amiss: amiss(d, true), d });
                 await p.close();
 
-                // (a margin account that holds nothing: nothing could go the other way, and the press between From and To is off)
+                // (a margin account that holds nothing: the press between From and To is there; turned round, the account's nought is said and the button is off with that in the line)
                 p = await open("margin=empty&atab=balances", DEPOSIT);
                 await tap(p, '#mv-place [data-v="MARGIN"]');
-                await until(p, () => document.querySelector("#dlg #mv-swap")?.disabled === true);
+                await until(p, () => !!document.querySelector("#dlg #mv-token") && !!document.querySelector("#dlg #mv-avail"));
                 d = (await dialog(p)) ?? NONE;
-                ok(d.to === "MARGIN" && d.swapOff && d.swapSays === "Nothing in Margin", "Deposit into a margin account that holds nothing: the press that turns From and To round is not off, or does not say why under the pointer", { off: d.swapOff, says: d.swapSays, to: d.to });
+                ok(d.to === "MARGIN" && !d.swapOff && d.swapSays === "Swap From and To" && d.why === "", "Deposit into a margin account that holds nothing: the press that turns From and To round is off, or the line says something with nothing typed", { off: d.swapOff, says: d.swapSays, to: d.to, why: d.why });
+                await tap(p, "#mv-swap");
+                await until(p, () => document.querySelector("#dlg #mv")?.dataset.from === "MARGIN" && document.querySelector("#dlg #mv-avail")?.textContent === "0" && document.querySelector("#dlg #dmsg").textContent !== "");
+                d = (await dialog(p)) ?? NONE;
+                ok(d.from === "MARGIN" && d.to === "WALLET" && d.avail === "0" && !d.maxOn && d.off && d.why === "Nothing in Margin" && d.whySeen && !d.swapOff && amiss(d, narrow).length === 0, "out of a margin account that holds nothing (Deposit, turned round): it did not turn, Available is not 0 with Max off, or the button is not off with \"Nothing in Margin\" in the dialog's line, in view", { from: d.from, to: d.to, avail: d.avail, max: d.maxOn, off: d.off, why: d.why, seen: d.whySeen, amiss: amiss(d, narrow) });
+                await p.fill("#mv-amt", "5");
+                d = (await dialog(p)) ?? NONE;
+                ok(d.off && d.why === "Nothing in Margin", "out of a margin account that holds nothing, an amount typed: the button is on, or its reason is gone", { off: d.off, why: d.why });
                 await p.close();
 
                 // (the wallet has not let the page read: "Show" stands for its figure; pressed and allowed, the figure and Max)

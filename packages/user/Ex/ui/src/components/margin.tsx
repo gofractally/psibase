@@ -857,15 +857,20 @@ const SheetTell = createContext<(answer: Promise<Answered | null>) => void>(() =
  * its button is off and the reason stands in the sheet's message line (`why`); what a press was answered with stands
  * there before it, until something in the sheet is changed.
  */
-function Frame(props: { title: ReactNode; ok: string; /** What is said of a press that was applied (a function: worked out at the receipt, of the receipt; null: nothing is said yet). */ done: string | ((applied: Receipt) => string | null); why?: Answered | null; disabled?: boolean; close: () => void; send: () => Promise<Receipt> | null; children: ReactNode }) {
+function Frame(props: { title: ReactNode; ok: string; /** What is said of a press that was applied (a function: worked out at the receipt, of the receipt; null: nothing is said yet). */ done: string | ((applied: Receipt) => string | null); why?: Answered | null; disabled?: boolean; /** The field the sheet opens with the focus in (its id); absent: where the browser puts it. */ first?: string; close: () => void; send: () => Promise<Receipt> | null; children: ReactNode }) {
     const page = usePage();
     const ref = useRef<HTMLDialogElement>(null);
     const [msg, setMsg] = useState<Answered>("");
     const [busy, setBusy] = useState(false);
+    const begins = useRef(props.first);
     useEffect(() => {
         const d = ref.current;
         if (d && !d.open) d.showModal?.();
-        // THE SHEET OPENS WITH THE FOCUS ON WHAT IS CHOSEN. The browser gives the focus to the sheet's first control;
+        // A SHEET THAT NAMES THE FIELD IT BEGINS AT (the Transfer dialog: its amount) OPENS WITH THE FOCUS THERE, whatever
+        // opened it and whatever control stands before the field: what is typed next is the amount.
+        const field = begins.current ? d?.querySelector<HTMLElement>("#" + begins.current) : null;
+        if (field) return field.focus();
+        // ELSE IT OPENS WITH THE FOCUS ON WHAT IS CHOSEN. The browser gives the focus to the sheet's first control;
         // where that is one of a row of choices and not the chosen one (Close: 25%, with All chosen), the focus goes to
         // the chosen one. An engine that draws a ring around what has the focus then draws it around what is chosen.
         const at = document.activeElement;
@@ -1145,14 +1150,18 @@ function Show() {
  * was opened for; with a margin account as a place, chosen at the amount from the market's two.
  * Under the amount, what the From place has of it ("Available": of the wallet or Spot, the balance to its last digit;
  * of the margin account, the most that can leave now), and Max, which fills the amount with it. WHAT THE WALLET HAS IS THE WALLET'S TO SAY: where it has not let this app
- * read, "Show" stands for the figure (the wallet's one question) and a transfer goes for the wallet to answer.
+ * read, "Show" stands for the figure (the wallet's one question) and a transfer goes for the wallet to answer. "SHOW"
+ * STANDS ONLY THERE: a wallet that was read and has no line of the token has none of it, and the figure is 0.
  * What a transfer of a margin account repays, what is owed after it, the most that can leave and why it would be
  * refused are the plugin's (`margin_move`). THE BUTTON IS OFF WHILE THE DIALOG KNOWS THE TRANSFER WOULD BE REFUSED,
- * with the reason in its message line: more than the wallet or Spot has; what the plugin says; and, out of an account
- * whose loan its funds do not carry, that (the reason a position's own button is off with). WITH NOTHING ENTERED IT
- * IS OFF AND NO WORDS ARE SAID: an empty field asks for itself, and the line is for what would be refused.
- * THE TURN IS OFF WHERE THE DIALOG KNOWS NOTHING COULD GO THE OTHER WAY (`back`): the place funds would then leave
- * holds none, or is a margin account whose loan its funds do not carry.
+ * with the reason in its message line: more than the wallet or Spot has; what the plugin says; out of an account
+ * whose loan its funds do not carry, that (the reason a position's own button is off with); and, where the From place
+ * holds nothing that could go, that ("Nothing in wallet", "Nothing in Spot", "Nothing in Margin": `none`), typed or
+ * not. ELSE, WITH NOTHING ENTERED, IT IS OFF AND NO WORDS ARE SAID: an empty field asks for itself, and the line is
+ * for what would be refused.
+ * THE TURN IS ALWAYS THERE AND ALWAYS TURNS THE TWO ROUND: where the place funds would then leave holds none, or may
+ * give none, Available says so and the button is off with its reason in the line, where it is read on any device
+ * (nothing of it waits under a pointer). The dialog opens with the focus in the amount, whatever opened it.
  * BALANCES THAT COULD NOT BE READ (`NO_BALANCES`, view.ts): a dash for the figure and the button off with that reason.
  * A transfer from the wallet to Spot rests on the wallet's own figure alone: where the balances could not be read the
  * wallet's own list is asked for it, and where that says it the transfer is as on any day.
@@ -1192,9 +1201,17 @@ export function TransferSheet({ anchor, market: id, out, other: other0, token: t
     // not known: "—", and the button off with that reason (`asking`: the wallet's own list has not answered yet).
     const deposit = from === "WALLET" && to === "SPOT";
     const own = useLive(`fund-own:${page.user}`, lost && deposit ? () => hooks.wallet_tokens : null);
-    const row = lost ? (deposit ? own?.find((b) => b.token.id === token) : undefined) : read0;
-    const wallet = row?.wallet ?? null, spot = row?.spot ?? 0n; // prettier-ignore
-    const unknown = lost && (!deposit || own === null) ? lost : null, asking = !!lost && deposit && own === undefined; // prettier-ignore
+    // WHAT THE WALLET HAS OF A TOKEN THE BALANCES HAVE NO LINE OF. The balances handed down are of the tokens the person
+    // holds and the open market's; a token with no line among them is asked for by its number, and its own line says
+    // what the wallet has: a figure (0: the wallet was read and has none of it), or null: the wallet has not let this
+    // app read. "No line" is never taken for "not read". (`named` undefined: asked, not answered yet.)
+    const named = useLive(`mv-line:${page.user}:${token}`, !lost && !read0 && from === "WALLET" && page.user ? () => hooks.balances([token]) : null);
+    const line = read0 ?? readRows(named).find((b) => b.token.id === token);
+    const row = lost ? (deposit ? own?.find((b) => b.token.id === token) : undefined) : line;
+    // (the wallet's own list, read, with no line of the token: the wallet has none of it)
+    const wallet = row ? row.wallet : lost && deposit && own ? 0n : null, spot = row?.spot ?? 0n; // prettier-ignore
+    const unknown = lost && (!deposit || own === null) ? lost : noBalances(unreadOf(named));
+    const asking = (!!lost && deposit && own === undefined) || (!lost && !read0 && from === "WALLET" && !!page.user && named === undefined);
     // (between the wallet and Spot, the token the dialog was opened for is its token for as long as it is open, whatever is read of it since)
     const opened = useRef<TokenInfo | undefined>(undefined);
     const t = margin && m ? tokenOf(m, token) : (row?.token ?? (opened.current?.id === token ? opened.current : undefined) ?? [m?.base, m?.quote, open?.base, open?.quote].find((x) => x?.id === token));
@@ -1207,9 +1224,21 @@ export function TransferSheet({ anchor, market: id, out, other: other0, token: t
     const available: Quantity | null = unknown || asking ? null : from === "WALLET" ? wallet : from === "SPOT" ? spot : (quote?.most ?? null);
     const no = margin && quote && from !== "WALLET" ? refusal(quote.refused, quote.refusal) : null;
     const under = owes && !owes.holds ? `Margin level under ${times(needed)}` : null;
+    // NOTHING TO TRANSFER: what the From place is known to hold of what could go from it (null: not known). Of a margin
+    // account, of either of its market's two tokens; between the wallet and Spot, of the dialog's token. (Spot has a
+    // line of every token it holds: no line, none. The wallet says a token it was asked for: the dialog's own.)
+    const has = (x: TokenId): Quantity | null => {
+        if (unknown || asking) return null;
+        if (from === "MARGIN") return m && answered ? (x === m.base.id ? held.base : held.quote) : null;
+        if (x === token) return from === "WALLET" ? wallet : spot;
+        const r = balances.find((b) => b.token.id === x);
+        return from === "WALLET" ? (r?.wallet ?? null) : (r?.spot ?? 0n);
+    };
+    const none = (margin && m ? [m.base.id, m.quote.id] : [token]).every((x) => has(x) === 0n) ? `Nothing in ${from === "WALLET" ? "wallet" : from === "SPOT" ? "Spot" : "Margin"}` : null;
     const why =
         unknown ??
         (from === "MARGIN" && under ? under
+        : none ? none
         : v === 0n ? null
         : from === "WALLET" ? (wallet !== null && v > wallet ? "Not enough in wallet" : null)
         : margin ? (no?.says ?? null)
@@ -1221,15 +1250,6 @@ export function TransferSheet({ anchor, market: id, out, other: other0, token: t
         : from === "SPOT" ? (to === "MARGIN" && m ? hooks.to_margin(m.id, token, v) : hooks.withdraw(token, v))
         : !m ? null
         : to === "WALLET" ? hooks.withdraw_margin(m.id, token, v) : hooks.to_spot(m.id, token, v); // prettier-ignore
-    // THE TURN: what the To place is known to hold of what could be transferred (null: not known). Of a margin account,
-    // of either of its market's two tokens; between the wallet and Spot, of the dialog's token.
-    const holds = (x: TokenId): Quantity | null => {
-        if (lost) return null;
-        if (to === "MARGIN") return m && answered ? (x === m.base.id ? held.base : held.quote) : null;
-        const r = balances.find((b) => b.token.id === x);
-        return r ? (to === "WALLET" ? r.wallet : r.spot) : null;
-    };
-    const back = to === "MARGIN" && under ? under : (margin && m ? [m.base.id, m.quote.id] : [token]).every((x) => holds(x) === 0n) ? `Nothing in ${to === "WALLET" ? "wallet" : to === "SPOT" ? "Spot" : "Margin"}` : null;
     const says = (p: MoveTo) => (p === "WALLET" ? "Wallet" : p === "SPOT" ? "Spot" : <>Margin {m && <Pair m={m} />}</>);
     const choices: MoveTo[] = anchor === "MARGIN" ? ["WALLET", "SPOT"] : m ? ["SPOT", "MARGIN"] : ["SPOT"];
     const chooses = choices.length > 1
@@ -1238,11 +1258,11 @@ export function TransferSheet({ anchor, market: id, out, other: other0, token: t
     const stands = <span className="place" id={anchor === "MARGIN" ? "mv-margin" : "mv-wallet"}>{says(anchor)}</span>; // prettier-ignore
     const unit = <Tok t={t} m={within === undefined ? null : page.markets.find((x) => x.id === within)} />;
     return (
-        <Frame title="Transfer" ok="Transfer" done="Transferred" why={why} disabled={v === 0n || asking || (margin && !quote)} close={close} send={send}>
+        <Frame title="Transfer" ok="Transfer" done="Transferred" why={why} disabled={v === 0n || asking || (margin && !quote)} first="mv-amt" close={close} send={send}>
             <div className="tgrid" id="mv" data-from={from} data-to={to}>
                 <span className="lbl" id="mv-l-from">From</span>
                 <div id="mv-from">{leaves ? stands : chooses}</div>
-                <button type="button" className="swap" id="mv-swap" aria-label="Swap From and To" title={back ?? "Swap From and To"} disabled={back !== null} onClick={() => { setLeaves(!leaves); setText(""); }}><SwapIcon /></button>
+                <button type="button" className="swap" id="mv-swap" aria-label="Swap From and To" title="Swap From and To" onClick={() => { setLeaves(!leaves); setText(""); }}><SwapIcon /></button>
                 <span className="lbl" id="mv-l-to">To</span>
                 <div id="mv-to">{leaves ? chooses : stands}</div>
                 <label className="lbl" htmlFor="mv-amt">Amount</label>

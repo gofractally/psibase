@@ -1635,9 +1635,17 @@ describe("the sheets: the button is off while the sheet knows the press would be
         await press(doc, "#dlg #ok");
         await until(() => !doc.querySelector("#dlg"));
         expect([deposit.mock.calls, withdraw.mock.calls.length, doc.querySelector("#toast")?.textContent]).toEqual([[[2, 820_000_000n, "SPOT", null, false]], 0, "Transferred"]);
-        // (107,000 at the exchange now, and nothing of it in the wallet: nothing could go the other way, and the turn is off)
+        // (107,000 at the exchange now, and nothing of it in the wallet: the turn is there all the same, and turned round the wallet's nought is said, the button off with that in its line, typed or not)
         await press(doc, '#acct tr[data-token="2"] [data-fund="withdraw"]');
-        expect([...moves(doc), doc.querySelector("#mv-avail")?.textContent, swap(doc).disabled, swap(doc).title]).toEqual(["SPOT", "WALLET", "Spot", "Wallet", "US Dollar", "107,000", true, "Nothing in wallet"]);
+        expect([...moves(doc), doc.querySelector("#mv-avail")?.textContent, swap(doc).disabled, swap(doc).title]).toEqual(["SPOT", "WALLET", "Spot", "Wallet", "US Dollar", "107,000", false, "Swap From and To"]);
+        await press(doc, "#mv-swap");
+        expect([...moves(doc).slice(0, 2), doc.querySelector("#mv-avail")?.textContent, field(doc, "#mv-max").disabled, ...sheetSays(doc), swap(doc).disabled]).toEqual(["WALLET", "SPOT", "0", true, "Transfer", "Nothing in wallet", true, false]);
+        await type(field(doc, "#mv-amt"), "1");
+        expect(sheetSays(doc)).toEqual(["Transfer", "Nothing in wallet", true]);
+        await press(doc, "#dlg #ok");
+        expect([deposit.mock.calls.length, !!doc.querySelector("#dlg")]).toEqual([1, true]);
+        await press(doc, "#mv-swap");
+        expect([...moves(doc).slice(0, 2), ...sheetSays(doc)]).toEqual(["SPOT", "WALLET", "Transfer", "", true]);
         await type(field(doc, "#mv-amt"), "107000.0001");
         expect(sheetSays(doc)).toEqual(["Transfer", "Not enough balance", true]);
         await press(doc, "#dlg #ok");
@@ -1665,12 +1673,15 @@ describe("the sheets: the button is off while the sheet knows the press would be
         await press(doc, "#dlg #ok");
         await until(() => !doc.querySelector("#dlg"));
         expect([withdraw.mock.calls, deposit.mock.calls.length]).toEqual([[[2, 250_005_000n]], 0]);
-        // (nothing at Spot now: Withdraw is not offered on the row, and in the dialog nothing could go the other way)
+        // (nothing at Spot now: Withdraw is not offered on the row; in the dialog the turn is there, and turned round Spot's nought is said, the button off with that in its line)
         expect(doc.querySelector('#acct tr[data-token="2"] [data-fund="withdraw"]')).toBeNull();
         await press(doc, '#acct tr[data-token="2"] [data-fund="deposit"]');
-        expect([moves(doc).slice(0, 2), swap(doc).disabled, swap(doc).title]).toEqual([["WALLET", "SPOT"], true, "Nothing in Spot"]);
+        expect([moves(doc).slice(0, 2), swap(doc).disabled, swap(doc).title, ...sheetSays(doc)]).toEqual([["WALLET", "SPOT"], false, "Swap From and To", "Transfer", "", true]);
         await press(doc, "#mv-swap");
-        expect(moves(doc).slice(0, 2)).toEqual(["WALLET", "SPOT"]);
+        expect([moves(doc).slice(0, 2), doc.querySelector("#mv-avail")?.textContent, field(doc, "#mv-max").disabled, ...sheetSays(doc)]).toEqual([["SPOT", "WALLET"], "0", true, "Transfer", "Nothing in Spot", true]);
+        await type(field(doc, "#mv-amt"), "1");
+        await press(doc, "#dlg #ok");
+        expect([...sheetSays(doc), withdraw.mock.calls.length]).toEqual(["Transfer", "Nothing in Spot", true, 1]);
     });
     it("a deposit while the wallet is not shown: the sheet cannot know what is there, so Show stands for the figure and any amount goes to the wallet to answer", async () => {
         const doc = await page("show=nowallet"), deposit = vi.spyOn(mockOf(), "deposit"); // prettier-ignore

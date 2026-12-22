@@ -394,6 +394,17 @@ describe("the sheets: a balance that could not be read is a dash, and the button
         expect([text("#mv-unit"), avail()]).toEqual([unit, ["—", false, false]]);
         expect(await sheet()).toEqual([WORDS + "Details", true, NO_ROWS_WORDS]);
     });
+    it("a transfer from the wallet of a token the wallet has none of: 0, Max off, and the button off with that in its line; with the balances not read and the wallet's own list read, which has no line of the token, it is still 0 and never Show", async () => {
+        await page("atab=balances");
+        await until("the rows", () => there("#acct tr[data-token]"));
+        // (a token held at the exchange that the wallet's own list has no line of)
+        const listed = ((await first(mock().wallet_tokens)) ?? []).map((b) => String(b.token.id));
+        const token = [...document.querySelectorAll("#acct tr[data-token]")].map((r) => r.getAttribute("data-token")!).find((t) => !listed.includes(t))!;
+        await press(`#acct tr[data-token="${token}"] [data-fund="deposit"]`);
+        expect([listed.length > 0, way(), avail(), text("#dlg #dmsg"), off("#dlg #ok")]).toEqual([true, ["WALLET", "SPOT"], ["0", false, false], "Nothing in wallet", true]);
+        await rows(NO_ROWS_WORDS);
+        expect([way(), avail(), text("#dlg #dmsg"), off("#dlg #ok")]).toEqual([["WALLET", "SPOT"], ["0", false, false], "Nothing in wallet", true]);
+    });
     it("the mock-up's own sheets that rest on a balance (the transfer of the design before, a lending order's move): a dash, and off with the reason", async () => {
         await page("stage2=on&atab=balances");
         await until("the rows", () => there('#acct tr[data-token="2"] [data-transfer]'));

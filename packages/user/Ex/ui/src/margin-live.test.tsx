@@ -415,6 +415,34 @@ describe("a sheet opens with the focus on what is chosen", () => {
             else delete dialog.showModal;
         }
     });
+    it("the Transfer dialog opens with the focus in its amount, whatever opened it and whatever control the browser begins at: the press between From and To (Deposit, Withdraw, out of a margin account), or the choice of a place (into one)", async () => {
+        // (THE BROWSER'S OWN RULE again: a sheet shown takes the focus to its first control; `first`: which one that was)
+        const dialog = HTMLDialogElement.prototype as { showModal?: () => void }, was = dialog.showModal; // prettier-ignore
+        let first: string[] = [];
+        dialog.showModal = function (this: HTMLDialogElement) {
+            this.setAttribute("open", "");
+            const control = this.querySelector<HTMLElement>("button, input, select");
+            control?.focus();
+            first.push(control?.id || control?.parentElement?.id || "");
+        };
+        const row: Balance = { token: market.base, wallet: 900_000n, spot: 5_000_000n, in_orders: 0n, claimable: 0n };
+        const hooks = { margin_move: () => (h: (v: MoveQuote) => void) => (h(said<MoveQuote>("move-in-repays", "marginMove")), () => undefined) } as unknown as Partial<ExHooks>;
+        /** Deposit (out of the wallet) and Withdraw (into it): the dialog between the wallet and Spot. */
+        const fund = (out: boolean) => (m: typeof import("./components/margin")) => <m.TransferSheet anchor="WALLET" market={null} out={out} other="SPOT" token={1} close={() => undefined} balances={[row]} />;
+        const move = (dir: "in" | "out") => (m: typeof import("./components/margin")) => <m.MarginSheets sheet={{ kind: "move", market: 1, dir, token: 1 }} close={() => undefined} balances={[row]} />;
+        try {
+            const begun: (string | null)[][] = [];
+            for (const draw of [fund(true), fund(false), move("in"), move("out")]) {
+                first = [];
+                await mount("", LIVE, hooks, draw);
+                begun.push([...first, document.activeElement?.id ?? null]);
+            }
+            expect(begun).toEqual([["mv-swap", "mv-amt"], ["mv-swap", "mv-amt"], ["mv-place", "mv-amt"], ["mv-swap", "mv-amt"]]);
+        } finally {
+            if (was) dialog.showModal = was;
+            else delete dialog.showModal;
+        }
+    });
 });
 
 /**
@@ -1122,8 +1150,16 @@ describe("a transfer, on a network", () => {
     /** What the plugin is asked for a move's quote (the last asking: market, token, amount, where to), answered with its answer `name`. */
     let asked: unknown[] = [];
     const moving = (name: string) => ({ margin_move: (...args: unknown[]) => ((asked = args), (h: (v: MoveQuote) => void) => (h(said<MoveQuote>(name, "marginMove")), () => undefined)) }) as unknown as Partial<ExHooks>; // prettier-ignore
-    /** The dialog as an entry opens it. The exchange balance and the wallet have some of the base token (1), and nothing is known of the quote token (2). */
-    const sheet = (dir: "in" | "out", token?: number, place?: "WALLET" | "SPOT") => (m: typeof import("./components/margin")) => <m.MarginSheets sheet={{ kind: "move", market: 1, dir, ...(token ? { token } : {}), ...(place ? { place } : {}) }} close={() => undefined} balances={[{ token: market.base, wallet: 900_000n, spot: 5_000_000n, in_orders: 0n, claimable: 0n }]} />;
+    /**
+     * The dialog as an entry opens it. The exchange balance and the wallet have some of the base token (1); the balances
+     * have NO LINE of the quote token (2). `wallet`: what the wallet says of the base token (null: it has not let the app read).
+     */
+    const sheet = (dir: "in" | "out", token?: number, place?: "WALLET" | "SPOT", wallet: bigint | null = 900_000n) => (m: typeof import("./components/margin")) => <m.MarginSheets sheet={{ kind: "move", market: 1, dir, ...(token ? { token } : {}), ...(place ? { place } : {}) }} close={() => undefined} balances={[{ token: market.base, wallet, spot: 5_000_000n, in_orders: 0n, claimable: 0n }]} />;
+    /** Which tokens' own lines the plugin is asked for, by number (each asking); answered with `says` (a function of the numbers asked; absent: nothing is answered). */
+    let named: number[][] = [];
+    const lines = (says?: (tokens: number[]) => Balance[] | { unread: string }) => ({ balances: (tokens: number[] | null) => (named.push(tokens ?? []), (h: (v: Balance[] | { unread: string }) => void) => (says && h(says(tokens ?? [])), () => undefined)) }) as unknown as Partial<ExHooks>; // prettier-ignore
+    /** A token's own line as the plugin says one of a token the person holds nowhere at the exchange: what the wallet has of it (null: it may not be read). */
+    const line = (wallet: bigint | null) => (tokens: number[]): Balance[] => tokens.map((id) => ({ token: id === 1 ? market.base : market.quote, wallet, spot: 0n, in_orders: 0n, claimable: 0n }));
     /** An amount as the dialog writes what a place has: the figure alone (its token is the one chosen at the amount). */
     const figure = (atoms: bigint, token: number) => about(units(atoms, token === 1 ? 4 : 2), token === 1 ? 4 : 2);
     const ok = () => document.querySelector("#ok") as HTMLButtonElement;
@@ -1167,8 +1203,8 @@ describe("a transfer, on a network", () => {
     it("opens as its entry sets it: into the account or out of it, the place and the token; where no place is said, from the exchange balance if it has some of the token and else from the wallet", async () => {
         await mount("", LIVE, moving("move-in-repays"), sheet("in", 1));
         expect([rows()[0], document.querySelector('#mv-token [aria-pressed="true"]')?.textContent]).toEqual([["SPOT", "MARGIN"], "issuer.#1"]);
-        // (nothing of the quote token is in the exchange balance: from the wallet; what the wallet has of it is not known: no figure is drawn, and Show stands for it)
-        await mount("", LIVE, moving("move-in-repays"), sheet("in", 2));
+        // (nothing of the quote token is in the exchange balance: from the wallet, which has not let the app read: no figure is drawn, and Show stands for it)
+        await mount("", LIVE, { ...moving("move-in-repays"), ...lines(line(null)) }, sheet("in", 2, undefined, null));
         expect([rows()[0], document.querySelector('#mv-token [aria-pressed="true"]')?.textContent, text("#mv-r-avail"), document.querySelector("#mv-avail"), document.querySelector("#mv-max")]).toEqual([["WALLET", "MARGIN"], "issuer.#2", "AvailableShow", null, null]);
         // (the entry names the place: that place, though it has none; Max has nothing to fill)
         await mount("", LIVE, moving("move-in-repays"), sheet("in", 2, "SPOT"));
@@ -1181,7 +1217,7 @@ describe("a transfer, on a network", () => {
         await mount("", LIVE, moving("move-to-wallet"), sheet("out", 2, "WALLET"));
         expect(rows()[0]).toEqual(["MARGIN", "WALLET"]);
         // (no token said: into the account the quote token; out of it the base token where the account holds some)
-        await mount("", LIVE, moving("move-in-repays"), sheet("in"));
+        await mount("", LIVE, { ...moving("move-in-repays"), ...lines(line(0n)) }, sheet("in"));
         expect(document.querySelector('#mv-token [aria-pressed="true"]')?.textContent).toBe("issuer.#2");
         await mount("", LIVE, moving("move-to-wallet"), sheet("out"));
         expect([position.held.base > 0n, document.querySelector('#mv-token [aria-pressed="true"]')?.textContent]).toEqual([true, "issuer.#1"]);
@@ -1225,7 +1261,7 @@ describe("a transfer, on a network", () => {
     });
 
     it("Max fills the amount with all the From place has; the token chosen and the place chosen each empty the amount", async () => {
-        await mount("", LIVE, moving("move-in-repays"), sheet("in", 1));
+        await mount("", LIVE, { ...moving("move-in-repays"), ...lines(line(0n)) }, sheet("in", 1));
         const typed = () => (document.querySelector("#mv-amt") as HTMLInputElement).value;
         await press("#mv-max");
         await settle();
@@ -1260,28 +1296,136 @@ describe("a transfer, on a network", () => {
         expect([ok().disabled, text("#dmsg")]).toEqual([false, ""]);
     });
 
-    it("out of an account whose funds do not carry its loan nothing can go: opened that way the button is off with that reason, typed or not; into it a transfer goes, and the turn to the other way is off with the same reason", async () => {
+    /** The press between From and To; the amount's field; what the dialog says of its From place: the figure, whether Max can be pressed, the button off, and the line. */
+    const swap = () => document.querySelector("#mv-swap") as HTMLButtonElement;
+    const typed = () => (document.querySelector("#mv-amt") as HTMLInputElement).value;
+    const stands = () => [text("#mv-avail"), !(document.querySelector("#mv-max") as HTMLButtonElement | null)?.disabled, ok().disabled, text("#dmsg")];
+    /** The plugin's answers of a move: into the account as its play has it; out of it, that nothing can leave now. */
+    const nothingLeaves = { margin_move: (_market: number, _token: number, _amount: bigint, to: string) => (h: (v: MoveQuote) => void) => (h(to === "MARGIN" ? said<MoveQuote>("move-in-repays", "marginMove") : { ...said<MoveQuote>("move-to-wallet", "marginMove"), most: 0n }), () => undefined) } as unknown as Partial<ExHooks>; // prettier-ignore
+    const account = (of: Position) => ({ positions: () => (h: (v: Position[]) => void) => (h([of]), () => undefined) }) as unknown as Partial<ExHooks>;
+
+    it("out of an account whose funds do not carry its loan nothing can go: the press between From and To is there all the same and turns the two round, and then Available says what can leave, the button is off and its line says why, typed or not; opened that way it is the same; into it a transfer goes", async () => {
         const under: Position = { ...position, owes: { ...owes, holds: false, level: 1_180_000 } };
-        const hooks = { ...moving("move-in-repays"), positions: () => (h: (v: Position[]) => void) => (h([under]), () => undefined) } as unknown as Partial<ExHooks>;
-        const swap = () => document.querySelector("#mv-swap") as HTMLButtonElement;
-        await mount("", LIVE, hooks, sheet("in", 1));
+        const hooks = { ...nothingLeaves, ...account(under) };
+        let calls = await mount("", LIVE, hooks, sheet("in", 1));
         await type("#mv-amt", "40");
         await settle();
-        expect([ok().disabled, text("#dmsg"), swap().disabled, swap().title]).toEqual([false, "", true, "Margin level under 1.25x"]);
+        expect([ok().disabled, text("#dmsg"), swap().disabled, swap().title]).toEqual([false, "", false, "Swap From and To"]);
+        // TURNED ROUND: out of the account. What was typed is gone; nothing can leave, and the line says why with nothing typed
         await press("#mv-swap");
         await settle();
-        expect([rows()[0], (document.querySelector("#mv-amt") as HTMLInputElement).value]).toEqual([["SPOT", "MARGIN"], "40"]);
-        // (opened out of it, as by an address: the button says why, and the turn back into it is there)
-        const calls = await mount("", LIVE, hooks, sheet("out", 1));
-        expect([ok().disabled, text("#dmsg"), swap().disabled]).toEqual([true, "Margin level under 1.25x", false]);
+        expect([rows()[0], typed(), stands(), swap().disabled]).toEqual([["MARGIN", "SPOT"], "", ["0", false, true, "Margin level under 1.25x"], false]);
         await type("#mv-amt", "40");
         await settle();
         expect([ok().disabled, text("#dmsg")]).toEqual([true, "Margin level under 1.25x"]);
         await press("#ok");
         expect(calls).toEqual([]);
-        // (an account whose funds carry its loan: the turn is there)
-        await mount("", LIVE, moving("move-in-repays"), sheet("in", 1));
-        expect([swap().disabled, swap().title]).toEqual([false, "Swap From and To"]);
+        // (and round again: into it a transfer goes)
+        await press("#mv-swap");
+        await type("#mv-amt", "40");
+        await settle();
+        expect([rows()[0], ok().disabled, text("#dmsg")]).toEqual([["SPOT", "MARGIN"], false, ""]);
+        // (opened out of it, as by an address: the same, and the turn back into it is there)
+        calls = await mount("", LIVE, hooks, sheet("out", 1));
+        expect([stands(), swap().disabled]).toEqual([["0", false, true, "Margin level under 1.25x"], false]);
+        await type("#mv-amt", "40");
+        await settle();
+        expect([ok().disabled, text("#dmsg")]).toEqual([true, "Margin level under 1.25x"]);
+        await press("#ok");
+        expect(calls).toEqual([]);
+    });
+
+    it("the press between From and To is never off: where the place funds would then leave holds nothing that could go, it turns the two round all the same, Available says 0 with Max off, and the button is off with \"Nothing in Margin\", \"Nothing in Spot\" or \"Nothing in wallet\" in its line, typed or not; a place that has some of the market's other token says nothing while nothing is typed", async () => {
+        /** The dialog over these balances of the base token (1) and the quote token (2): [wallet, exchange balance] each; null: the balances have no line of it. */
+        const over = (dir: "in" | "out", place: "WALLET" | "SPOT", base: [bigint, bigint] | null, quote: [bigint, bigint] | null) => (m: typeof import("./components/margin")) => {
+            const row = (token: Market["base"], has: [bigint, bigint] | null): Balance[] => (has ? [{ token, wallet: has[0], spot: has[1], in_orders: 0n, claimable: 0n }] : []);
+            return <m.MarginSheets sheet={{ kind: "move", market: 1, dir, place, token: 1 }} close={() => undefined} balances={[...row(market.base, base), ...row(market.quote, quote)]} />;
+        };
+        // AN ACCOUNT THAT HOLDS NOTHING: into it from the exchange balance, then turned round
+        const empty: Position = { ...position, held: { base: 0n, quote: 0n }, owes: null };
+        let calls = await mount("", LIVE, { ...nothingLeaves, ...account(empty) }, over("in", "SPOT", [900_000n, 5_000_000n], null));
+        expect([rows()[0], stands(), swap().disabled, swap().title]).toEqual([["SPOT", "MARGIN"], [figure(5_000_000n, 1), true, true, ""], false, "Swap From and To"]);
+        await type("#mv-amt", "40");
+        await press("#mv-swap");
+        await settle();
+        expect([rows()[0], typed(), stands(), swap().disabled]).toEqual([["MARGIN", "SPOT"], "", ["0", false, true, "Nothing in Margin"], false]);
+        await type("#mv-amt", "40");
+        await settle();
+        expect([ok().disabled, text("#dmsg")]).toEqual([true, "Nothing in Margin"]);
+        await press("#ok");
+        expect(calls).toEqual([]);
+        // (round again, the exchange balance has some: the line says nothing, and it goes)
+        await press("#mv-swap");
+        await type("#mv-amt", "40");
+        await settle();
+        expect([rows()[0], ok().disabled, text("#dmsg")]).toEqual([["SPOT", "MARGIN"], false, ""]);
+        // AN EXCHANGE BALANCE WITH NONE OF EITHER TOKEN (a line with nothing of the one, no line of the other): out of the account to it, then turned round
+        calls = await mount("", LIVE, moving("move-to-wallet"), over("out", "SPOT", [900_000n, 0n], null));
+        expect([rows()[0], ok().disabled, text("#dmsg"), swap().disabled]).toEqual([["MARGIN", "SPOT"], true, "", false]);
+        await press("#mv-swap");
+        await settle();
+        expect([rows()[0], stands()]).toEqual([["SPOT", "MARGIN"], ["0", false, true, "Nothing in Spot"]]);
+        await type("#mv-amt", "40");
+        await settle();
+        await press("#ok");
+        expect([text("#dmsg"), calls]).toEqual(["Nothing in Spot", []]);
+        // A WALLET WITH NONE OF EITHER
+        calls = await mount("", LIVE, moving("move-to-wallet"), over("out", "WALLET", [0n, 5_000_000n], [0n, 0n]));
+        await press("#mv-swap");
+        await settle();
+        expect([rows()[0], stands(), swap().disabled]).toEqual([["WALLET", "MARGIN"], ["0", false, true, "Nothing in wallet"], false]);
+        await type("#mv-amt", "40");
+        await settle();
+        await press("#ok");
+        expect([text("#dmsg"), calls]).toEqual(["Nothing in wallet", []]);
+        // (the wallet has none of the token chosen and some of the market's other: 0, and nothing is said until an amount is typed; of the other it goes)
+        calls = await mount("", LIVE, moving("move-to-wallet"), over("in", "WALLET", [0n, 5_000_000n], [700n, 0n]));
+        expect([rows()[0], stands()]).toEqual([["WALLET", "MARGIN"], ["0", false, true, ""]]);
+        await type("#mv-amt", "40");
+        await settle();
+        expect([ok().disabled, text("#dmsg")]).toEqual([true, "Not enough in wallet"]);
+        await press(`#mv-token [data-v="${market.quote.id}"]`);
+        await type("#mv-amt", "7");
+        await settle();
+        expect([stands(), calls]).toEqual([[figure(700n, 2), true, false, ""], []]);
+    });
+
+    it("what the wallet has of a token the balances have no line of is asked by the token's number: a wallet that was read and has none of it is 0, with Max off, and \"Show\" stands only where the wallet has not let the app read; until it is answered no figure is drawn and the button is off; a line the balances have is not asked for again", async () => {
+        const drawn = () => [text("#mv-r-avail"), !!document.querySelector("#mv-read"), (document.querySelector("#mv-max") as HTMLButtonElement | null)?.disabled ?? null];
+        // READ, AND NONE: the wallet says its figure of the base token, and of the quote token, asked by its number, that it has none
+        named = [];
+        let calls = await mount("", LIVE, { ...moving("move-in-repays"), ...lines(line(0n)) }, sheet("in", 2));
+        expect([rows()[0], named, drawn(), text("#dmsg")]).toEqual([["WALLET", "MARGIN"], [[2]], ["Available0Max", false, true], ""]);
+        await type("#mv-amt", "5");
+        await settle();
+        expect([ok().disabled, text("#dmsg")]).toEqual([true, "Not enough in wallet"]);
+        await press("#ok");
+        expect(calls).toEqual([]);
+        // NOT READ: the wallet has not let the app read (no figure of any token): Show, and a transfer goes for the wallet to answer
+        calls = await mount("", LIVE, { ...moving("move-in-repays"), ...lines(line(null)) }, sheet("in", 2, undefined, null));
+        expect(drawn()).toEqual(["AvailableShow", true, null]);
+        await type("#mv-amt", "5");
+        await settle();
+        expect([ok().disabled, text("#dmsg")]).toEqual([false, ""]);
+        await press("#ok");
+        await settle();
+        expect(calls).toEqual([["deposit", 2, 500n, "MARGIN", 1, false]]);
+        // NOT ANSWERED YET: neither a figure nor Show, and the button off with nothing said
+        await mount("", LIVE, { ...moving("move-in-repays"), ...lines() }, sheet("in", 2));
+        await type("#mv-amt", "5");
+        await settle();
+        expect([drawn(), ok().disabled, text("#dmsg")]).toEqual([["Available—Max", false, true], true, ""]);
+        // THE LINE COULD NOT BE READ: a dash, and off with that reason, what failed the read behind Details
+        await mount("", LIVE, { ...moving("move-in-repays"), ...lines(() => ({ unread: "the wallet did not answer" })) }, sheet("in", 2));
+        await type("#mv-amt", "5");
+        await settle();
+        expect([drawn(), ok().disabled, text("#dmsg")]).toEqual([["Available—Max", false, true], true, "Balances not availableDetails"]);
+        await press("#dmsg .det");
+        expect(text("#dmsg .raw")).toBe("the wallet did not answer");
+        // (a token the balances have a line of: its figure is the line's, and nothing is asked)
+        named = [];
+        await mount("", LIVE, { ...moving("move-in-repays"), ...lines(line(0n)) }, sheet("in", 1, "WALLET"));
+        expect([named, text("#mv-avail")]).toEqual([[], figure(900_000n, 1)]);
     });
 });
 
