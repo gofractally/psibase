@@ -41,7 +41,7 @@ use picture::{Ev, Picture};
 use psibase::AccountNumber;
 use psibase_client_plugin::{
     self as pcp, envelope, host, kind, live::Live, table, Error, Page, Remote, Result, Signal,
-    Table,
+    Stream, Table,
 };
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use query::{Held, Root, TokenMeta, Want, World};
@@ -102,7 +102,7 @@ const ONE: &str = "1";
 
 // ------------------------------------------------------ what is held
 
-/// One opening of the subscription: `gone` ends it.
+/// One opening of the subscription: `gone` says that a newer one has its place.
 #[derive(Clone)]
 struct Sub {
     gone: Signal,
@@ -126,7 +126,8 @@ impl Sub {
 /// person's orders), and opens it anew when a part comes into use that the
 /// standing one does not name: the new answer has every part, and each is
 /// replaced by it. A part that is let go of opens nothing: its events are
-/// not folded any more, and the next opening does not name it.
+/// not folded any more, and the next opening does not name it. The opening
+/// before is the host's to end, not the plugin's ([`left_to_the_host`]).
 #[derive(Default)]
 struct Subs {
     /// The parts in use.
@@ -771,8 +772,10 @@ async fn follow(named: Vec<Part>, sub: Sub) -> Result<()> {
             Pin::new(&mut next).poll(cx).map(Some)
         })
         .await;
-        // Replaced by a newer opening: the stream is dropped here, which says so.
-        let Some(item) = item else { return Ok(()) };
+        // A newer opening has its place: this one is the host's to end.
+        let Some(item) = item else {
+            return left_to_the_host(updates).await;
+        };
         // The parts this opening names and that are still in use. None: a newer opening stands.
         let Some(parts) = standing(&sub) else {
             return Ok(());
@@ -844,6 +847,48 @@ async fn follow(named: Vec<Part>, sub: Sub) -> Result<()> {
     Ok(())
 }
 
+/// AN OPENING THAT A NEWER ONE TOOK THE PLACE OF IS NOT LET GO OF HERE: THE
+/// HOST ENDS IT. A host keeps one subscription a service, and ends the
+/// older one itself the moment it takes the newer ("replaced by a newer
+/// subscription"); so the older one's stream is kept, unread, until the host
+/// says it is over, and nothing is told to the host about it.
+///
+/// Let go of first, it was a subscription given up within a moment of its
+/// answer, at every market the person came to: the browser's host takes
+/// such a one as come to nothing and holds the app's NEXT subscription back
+/// (2 s, then longer), and what waits there is sent later whether or not
+/// anybody still listens to it, in no certain order: the list stood still
+/// for the wait, or, where one that had been let go of was sent last, until
+/// the person's next move (issue 3035).
+///
+/// The one case in which the host does not end it: the newer opening came
+/// to nothing before the host took it, and no opening stands. Then nobody
+/// listens to the older one and nothing replaces it, so it is let go of
+/// here.
+async fn left_to_the_host(mut updates: Stream<host::Update>) -> Result<()> {
+    loop {
+        // (Taken before the look below: what is said from here on is not missed.)
+        let mut said = SAID.with(Signal::wait);
+        if SUBS.with(|s| s.borrow().sub.is_none()) {
+            // (The stream is dropped: the host is told to stop it.)
+            return Ok(());
+        }
+        let over = poll_fn(|cx| {
+            let mut next = updates.next();
+            match Pin::new(&mut next).poll(cx) {
+                // (What it still says is nobody's: its parts are the newer opening's.)
+                Poll::Ready(Some(Ok(_))) => Poll::Ready(false),
+                Poll::Ready(_) => Poll::Ready(true),
+                Poll::Pending => Pin::new(&mut said).poll(cx).map(|_| false),
+            }
+        })
+        .await;
+        if over {
+            return Ok(());
+        }
+    }
+}
+
 /// The parts the opening names that are still in use. None: it does not stand any more.
 fn standing(sub: &Sub) -> Option<Vec<Part>> {
     SUBS.with(|s| {
@@ -870,8 +915,8 @@ fn freed(sub: &Sub) {
 
 /// The parts are in use. If the subscription that stands names them all,
 /// nothing is opened; else THE ONE SUBSCRIPTION IS OPENED ANEW, naming
-/// every part in use, and the one before it is let go of (the host ends it
-/// in any case). True: opened.
+/// every part in use, and the one before it is left to the host, which
+/// ends it ([`left_to_the_host`]). True: opened.
 fn start(parts: &[Part]) -> bool {
     let opened = SUBS.with(|s| {
         let mut s = s.borrow_mut();
