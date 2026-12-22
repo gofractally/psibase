@@ -14,7 +14,7 @@ import { refusalOf } from "@/lib/plugin";
  * that is said in place of the press. Nothing here for a list with no
  * such host.
  */
-export const NotAllowed = ({ nodes, onAllowed }: { nodes: readonly { host: string; allowed: boolean | null }[]; onAllowed: () => void }) => {
+export const NotAllowed = ({ nodes, onAllowed, testId = "not-allowed" }: { nodes: readonly { host: string; allowed: boolean | null }[]; onAllowed: () => void; testId?: string }) => {
     const { askHosts } = useSession();
     const [asked, setAsked] = useState<{ busy: boolean; said?: string }>({ busy: false });
     const hosts = [...new Set(nodes.filter((node) => node.allowed === false).map((node) => node.host))];
@@ -32,7 +32,7 @@ export const NotAllowed = ({ nodes, onAllowed }: { nodes: readonly { host: strin
         );
     };
     return (
-        <div className="note" role="status" data-testid="not-allowed">
+        <div className="note" role="status" data-testid={testId}>
             <span>
                 Allowing <b data-testid="not-allowed-hosts">{hosts.join(", ")}</b> is Home&apos;s to ask you.
             </span>

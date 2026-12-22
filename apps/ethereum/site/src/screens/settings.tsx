@@ -8,6 +8,7 @@ import { useSession } from "@/hooks/use-session";
 import { BRING_IN_PHRASE, SHOW_PHRASE, refusalOf, serversNext, serversOwn, serversPick, walletOpen, walletRead, walletTicket } from "@/lib/plugin";
 import { VAULT_READY, networkText, nodeQuiet, walletText } from "@/lib/words";
 
+import { BeaconNodes } from "@/components/beacon-nodes";
 import { NotAllowed } from "@/components/not-allowed";
 import { Failed, Info, OwnTab } from "@/components/ui";
 import { VaultNote } from "@/components/vault-note";
@@ -15,10 +16,12 @@ import { VaultNote } from "@/components/vault-note";
 const NO_VARIABLES = {};
 
 /**
- * SETTINGS: the Ethereum node the wallet asks, and its keys. Everything
- * shown is the answer of two live queries of the plugin (the nodes; the
- * wallet, for the vault and the wallets in it), and every choice is one of
- * the plugin's intents: the screen keeps none of them.
+ * SETTINGS: the Ethereum node the wallet asks, the beacon node a person's
+ * own proof of a deposit asks (components/beacon-nodes.tsx), and the
+ * wallet's keys. Everything shown is the answer of live queries of the
+ * plugin (the nodes; the beacon nodes; the wallet, for the vault and the
+ * wallets in it), and every choice is one of the plugin's intents: the
+ * screen keeps none of them.
  *
  * A NODE'S STATE IS AS OF WHEN IT WAS LAST ASKED: nothing here asks a node
  * to see whether it answers. The vault is asked when the screen is opened
@@ -173,6 +176,8 @@ export const SettingsScreen = () => {
                 <input type="checkbox" checked={servers.next} onChange={() => void done(serversNext(plugin, account, !servers.next))} data-testid="next" />
                 <span>Use the next one when one stops answering</span>
             </label>
+
+            <BeaconNodes account={account} />
 
             <h2>
                 <span>Keys</span>

@@ -14,11 +14,11 @@ import path from "node:path";
 import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { RouterProvider, createMemoryRouter } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SessionContext } from "@/hooks/use-session";
 import type { AskHosts } from "@/lib/ask-home";
-import type { EthCall, EthPlugin, LiveItem, Methods, Quote, TokenSaid } from "@/lib/plugin";
+import type { EthCall, EthPlugin, LiveItem, Methods, MoveInReview, Quote, TokenSaid } from "@/lib/plugin";
 import { vaultPages } from "@/lib/vault-pages";
 
 import { routes } from "./routes";
@@ -28,7 +28,7 @@ import { routes } from "./routes";
 const fixture = (name: string) => new Uint8Array(fs.readFileSync(path.resolve(__dirname, "fixtures", `${name}.bin`)));
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 
-type Query = "public" | "mine" | "batch" | "relay" | "wallet" | "servers";
+type Query = "public" | "mine" | "batch" | "relay" | "wallet" | "servers" | "moves" | "beacons";
 const REQUESTS: Record<Query, string> = {
     public: hex(fixture("public.request")),
     mine: hex(fixture("mine.request")),
@@ -36,6 +36,8 @@ const REQUESTS: Record<Query, string> = {
     relay: hex(fixture("relay.request")),
     wallet: hex(fixture("wallet.request")),
     servers: hex(fixture("servers.request")),
+    moves: hex(fixture("moves.request")),
+    beacons: hex(fixture("beacons.request")),
 };
 
 type Call = { account: string | null; method: keyof Methods; args: object };
@@ -512,7 +514,7 @@ describe("Move in", () => {
             "0.01",
             `0x13765838${"00".repeat(24)}000000000000ba56`,
         ]);
-        expect(text(id("in-next", sheet))).toBe("Nothing was sent. Send this from an Ethereum wallet of your own; the deposit shows here once its proof is published on this network.");
+        expect(text(id("in-next", sheet))).toBe("Nothing was sent. Send this from an Ethereum wallet of your own; then give the deposit's transaction hash below.");
         // Another amount typed: the call shown is not its call, and goes.
         await type(id("in-amount", sheet), "0.02");
         expect(id("call", sheet)).toBeNull();
@@ -807,7 +809,20 @@ describe("the About screen", () => {
         expect(text(id("term-treasury"))).toBe("@treasury");
         expect(text(id("term-signers"))).toContain("Two of three sign each batch:");
         expect($$("li", id("term-signers")!).map(text)).toEqual([`@sigone0x${"11".repeat(20)}`, `@sigtwo0x${"22".repeat(20)}`, `@sigtri0x${"33".repeat(20)}`]);
-        expect($$("h2").map(text)).toEqual(["The bridge", "Other coins", "Its terms", "Moving in", "Moving out", "The relay", "Your own Ethereum", "The Ethereum node", "Keys", "What the wallet does not do yet"]);
+        expect($$("h2").map(text)).toEqual([
+            "The bridge",
+            "Other coins",
+            "Its terms",
+            "Moving in",
+            "Bringing a deposit over",
+            "Moving out",
+            "The relay",
+            "Your own Ethereum",
+            "The Ethereum node",
+            "The beacon node",
+            "Keys",
+            "What the wallet does not do yet",
+        ]);
     });
 
     it("says a bridge that is not set up, and still how it works", async () => {
@@ -815,7 +830,7 @@ describe("the About screen", () => {
         await say("public", "public.not-set-up.answer", false);
         expect(text(id("not-set-up"))).toBe("The bridge is not set up on this network.");
         expect(id("terms")).toBeNull();
-        expect($$("h2").length).toBe(10);
+        expect($$("h2").length).toBe(12);
         // (How another coin is named, and what a contract's own word is worth, is said whether or not a bridge is set up.)
         expect(text(id("about-coins"))).toContain("until then it is eth.#N beside its contract's address");
     });
@@ -1426,8 +1441,10 @@ describe("Settings", () => {
         expect(text(id("no-wallet"))).toBe("The bridge is not set up on this network, and it is the bridge that says which Ethereum network your wallet is on.");
         await press(id("open-about"));
         expect(router.state.location.pathname).toBe("/about");
-        expect($$("#wallet, #nodes, #keys, #wallet-not").map((part) => part.tagName)).toEqual(["H2", "H2", "H2", "H2"]);
-        expect($$("li", id("wallet-not")!).length).toBe(6);
+        expect($$("#own-proof, #wallet, #nodes, #beacons, #keys, #wallet-not").map((part) => part.tagName)).toEqual(["H2", "H2", "H2", "H2", "H2", "H2"]);
+        // (The wallet moves coins in to the bridge now: that it does not is no longer on the list.)
+        expect($$("li", id("wallet-not")!).length).toBe(5);
+        expect(text(id("wallet-not"))).not.toContain("move coins in");
     });
 
     it("every i of the wallet's screens leads to the part of About that says it", async () => {
@@ -1440,9 +1457,400 @@ describe("Settings", () => {
         ]);
         await press(id("tab-settings"));
         await say("servers", "servers.own.answer");
+        await say("beacons", "beacons.own.answer");
         expect($$("a.i").map((mark) => [mark.getAttribute("aria-label"), mark.getAttribute("href")])).toEqual([
             ["About the Ethereum node", "/about#nodes"],
+            ["About the beacon node", "/about#beacons"],
             ["About the keys", "/about#keys"],
+        ]);
+        // And of a deposit she brings over herself, where one is listed.
+        await press(id("tab-wallet"));
+        await say("wallet", "wallet.read.answer");
+        await say("moves", "moves.ready.answer");
+        expect($$("a.i").map((mark) => [mark.getAttribute("aria-label"), mark.getAttribute("href")])).toEqual([
+            ["About your own Ethereum", "/about#wallet"],
+            ["About bringing a deposit over", "/about#own-proof"],
+            ["About what is listed", "/about#wallet-not"],
+        ]);
+    });
+});
+
+// ====================================================================================================================
+// A DEPOSIT THE PERSON BRINGS OVER THEMSELVES. The answers are the plugin's own
+// (../client-plugin/tests/own.rs, `what_the_pages_tests_read_of_a_deposit_on_its_way`): the evidence's deposit of 0.01
+// ETH for alicesmith, named by its hash and proven against a development node's test beacon chain; and a move in of
+// 0.02 ETH sent from the wallet. Her own beacon node there is beacon.example.
+
+const READY_SAID = "Final on Ethereum, and its proof is checked on this device. Bring it over sends 3 proof steps in 1 transaction of this network.";
+/** The deposits she follows, as the page lists them: what, and how far it has come. */
+const moveRows = () => ids("own-deposit").map((row) => [text(id("own-what", row)), text(id("own-state", row))]);
+/** The Wallet, open and read, on a bridge of one coin (ETH: token 7); the reads the screen asks for are answered at once. */
+const walletWithBridge = async () => {
+    plugin.answers = { wallet_open: null, wallet_read: null, deposit_read: null };
+    await draw("/");
+    await say("wallet", "wallet.coins.answer");
+    await say("public", "public.answer");
+};
+
+describe("a deposit she brings over herself", () => {
+    // THE FAULTS THIS CATCHES: a state of the page's own making; "Bring it over" offered where no proof is ready;
+    // the press sending for another deposit, or twice.
+    it("is drawn only where she follows one; each row is the plugin's: how far it has come and its sentence; Bring it over is offered only where the proof is ready, and is one call with that deposit's hash", async () => {
+        await walletWithBridge();
+        await say("moves", "moves.none.answer");
+        expect([id("own-deposits"), id("moves-read"), $$("h2").some((head) => text(head).startsWith("Moving in"))]).toEqual([null, null, false]);
+        // Sent from this wallet: said at once, with when to come back. Nothing to press for it.
+        await say("moves", "moves.sent.answer");
+        expect(moveRows()).toEqual([["Move in 0.02 eth", "sent"]]);
+        expect(text(id("own-said"))).toBe("Sent to Ethereum. Come back in a minute: it is in a block then.");
+        expect(text(id("own-deposit"))).toContain("sent from here");
+        expect([id("bring-over"), id("own-forget")]).toEqual([null, null]);
+        await say("moves", "moves.in-block.answer");
+        expect(moveRows()).toEqual([["Move in 0.02 eth", "in block 5"]]);
+        expect(text(id("own-said"))).toBe("In Ethereum block 5. Ethereum has made final up to block 3. Ethereum makes this final about 15 minutes after it is in a block: come back then.");
+        expect(id("bring-over")).toBeNull();
+        // Named by its hash, final, and its proof made on the device: the press is offered.
+        await say("moves", "moves.ready.answer");
+        expect(moveRows()).toEqual([["Move in 0.01 eth", "proof ready"]]);
+        expect([text(id("own-said")), text(id("own-account"))]).toEqual([READY_SAID, "· for @alicesmith"]);
+        expect(text(id("own-deposit"))).toContain("named by its hash");
+        const hash = id("own-deposit")!.getAttribute("data-hash")!;
+        expect(hash).toMatch(/^[0-9a-f]{64}$/);
+        const before = plugin.calls.length;
+        await press(id("bring-over"));
+        expect(plugin.calls.slice(before)).toEqual([{ account: "alicesmith", method: "deposit_bring", args: { hash } }]);
+        // While the plugin says it is under way, there is nothing to press again.
+        await say("moves", "moves.bringing.answer");
+        expect([moveRows()[0][1], disabled(id("bring-over")), id("own-forget")]).toEqual(["bringing it over…", true, null]);
+        await press(id("bring-over"));
+        expect(plugin.calls.length).toBe(before + 1);
+        await act(async () => plugin.answer("deposit_bring", ["a1"]));
+        await settle();
+        await say("moves", "moves.credited.answer");
+        expect(moveRows()).toEqual([["Move in 0.01 eth", "credited"]]);
+        expect([text(id("own-said")), id("bring-over"), id("moves-refused")]).toEqual(["Credited.", null, null]);
+        // Over: taking it off the list is the plugin's to do.
+        await press(id("own-forget"));
+        expect(plugin.calls.at(-1)).toEqual({ account: "alicesmith", method: "deposit_forget", args: { hash } });
+        // What is no deposit: said in the plugin's words, and never offered.
+        await say("moves", "moves.nothing.answer");
+        expect(moveRows()).toEqual([
+            ["A deposit", "nothing to bring over"],
+            ["Move in 0.01 eth", "credited"],
+        ]);
+        expect(text(id("own-said"))).toContain("This transaction is no deposit into the bridge's vault");
+        expect(id("bring-over")).toBeNull();
+    });
+
+    it("a press the plugin refuses is said in its words", async () => {
+        await walletWithBridge();
+        await say("moves", "moves.ready.answer");
+        await press(id("bring-over"));
+        await act(async () => plugin.answer("deposit_bring", new Error("the relay has moved on since this proof was made: nothing was sent. Read again.")));
+        await settle();
+        expect(text(id("moves-refused"))).toBe("the relay has moved on since this proof was made: nothing was sent. Read again.");
+    });
+
+    // THE FAULTS THIS CATCHES: a read because an answer came; a read on a timer; a read when nothing is on its way;
+    // no read when she comes back.
+    it("is read when she comes back or presses Read again, and only while one is on its way: never because an answer came, and by no timer", async () => {
+        // (Every timer the page or its library sets while this runs is seen: none may be one that reads later.)
+        const intervals = vi.spyOn(globalThis, "setInterval");
+        const timeouts = vi.spyOn(globalThis, "setTimeout");
+        await walletWithBridge();
+        expect(methods()).toEqual(["wallet_open", "wallet_read"]);
+        // Nothing is on its way: her coming back reads the wallet, and no deposit.
+        await say("moves", "moves.none.answer");
+        await comeBack();
+        expect(methods(2)).toEqual(["wallet_open", "wallet_read"]);
+        // One is on its way now, by the plugin's answer: the answer itself asks for nothing.
+        await say("moves", "moves.sent.answer");
+        expect(methods(4)).toEqual([]);
+        // She comes back: the wallet's read, and the deposits', once.
+        await comeBack();
+        expect(methods(4).sort()).toEqual(["deposit_read", "wallet_open", "wallet_read"]);
+        expect(plugin.calls.find((call) => call.method === "deposit_read")).toEqual({ account: "alicesmith", method: "deposit_read", args: {} });
+        // "Read again", of the deposits: that read alone.
+        await press(id("moves-read"));
+        expect(methods(7)).toEqual(["deposit_read"]);
+        // Answers come, one after another: nothing is asked.
+        await say("moves", "moves.in-block.answer");
+        await say("moves", "moves.ready.answer");
+        await say("beacons", "beacons.answering.answer");
+        expect(methods(8)).toEqual([]);
+        // All she follows is over: her coming back reads no deposit.
+        await say("moves", "moves.credited.answer");
+        await comeBack();
+        expect(methods(8)).toEqual(["wallet_open", "wallet_read"]);
+        expect(intervals).not.toHaveBeenCalled();
+        expect(timeouts.mock.calls.map(([, ms]) => Number(ms ?? 0)).filter((ms) => ms >= 1000)).toEqual([]);
+        intervals.mockRestore();
+        timeouts.mockRestore();
+    });
+
+    it("opened with one on its way: read once, when the plugin's list is known. On the Bridge screen too, where it is listed above what is under way", async () => {
+        plugin.answers = { deposit_read: null };
+        await draw("/bridge");
+        await say("public", "public.answer");
+        await say("mine", "mine.empty.answer");
+        expect(plugin.calls).toEqual([]);
+        await say("moves", "moves.in-block.answer");
+        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "deposit_read", args: {} }]);
+        await say("moves", "moves.ready.answer");
+        expect(plugin.calls.length).toBe(1);
+        expect(moveRows()).toEqual([["Move in 0.01 eth", "proof ready"]]);
+        const heads = $$("h2").map((head) => text($("span", head)));
+        expect(heads.indexOf("Moving in")).toBeGreaterThanOrEqual(0);
+        expect(heads.indexOf("Moving in")).toBeLessThan(heads.indexOf("Under way"));
+        await comeBack();
+        expect(methods(1)).toEqual(["deposit_read"]);
+        const hash = id("own-deposit")!.getAttribute("data-hash")!;
+        await press(id("bring-over"));
+        expect(plugin.calls.at(-1)).toEqual({ account: "alicesmith", method: "deposit_bring", args: { hash } });
+        // Another screen: nobody of this one is told any more.
+        expect(fronts.size).toBe(1);
+        await press(id("tab-relay"));
+        expect(fronts.size).toBe(0);
+        const before = plugin.calls.length;
+        await comeBack();
+        expect(plugin.calls.length).toBe(before);
+    });
+
+    // THE FAULT THIS CATCHES: a beacon node she never allowed drawn as one that fails, with no word of how it is
+    // allowed; or one that does not answer said to be hers to allow.
+    it("a beacon node she never allowed is said so in the plugin's words, and is Home's to ask about; one that does not answer is not", async () => {
+        await walletWithBridge();
+        await say("moves", "moves.beacon-not-allowed.answer");
+        await say("beacons", "beacons.not-allowed.answer");
+        expect(moveRows()).toEqual([["Move in 0.01 eth", "in block 2"]]);
+        expect(text(id("own-said"))).toContain("beacon.example is not allowed: you have not allowed this app to reach it.");
+        expect(text(id("moves-not-allowed"))).toBe("Allowing beacon.example is Home's to ask you.This network cannot ask yet.");
+        expect(text($("main"))).not.toContain("not answering");
+        await say("beacons", "beacons.not-answering.answer");
+        expect(id("moves-not-allowed")).toBeNull();
+    });
+
+    it("where Home can be asked about it, a yes reads the deposits again", async () => {
+        const asked: string[][] = [];
+        askHosts = (domains) => {
+            asked.push([...domains]);
+            return Promise.resolve(domains.map((domain) => ({ domain, allowed: true })));
+        };
+        await walletWithBridge();
+        await say("moves", "moves.beacon-not-allowed.answer");
+        await say("beacons", "beacons.not-allowed.answer");
+        const before = plugin.calls.length;
+        await press(id("ask-home", id("moves-not-allowed")!));
+        expect(asked).toEqual([["beacon.example"]]);
+        expect(plugin.calls.slice(before)).toEqual([{ account: "alicesmith", method: "deposit_read", args: {} }]);
+    });
+});
+
+describe("Move in, from the Wallet", () => {
+    const FROM = "f39fd6e51aad88f6f4ce6ab8827279cfffb92266";
+    const word = (units: bigint) => units.toString(16).padStart(64, "0");
+    /** 2.5 of the coin of six places, with an unspent allowance of another amount there: three transactions, at 2.1 gwei a gas at most. */
+    const REVIEW: MoveInReview = {
+        from: FROM,
+        token: 9,
+        units: 2500000,
+        amount: word(2500000n),
+        txs: [
+            { text: "Set what the vault may take of eth.usdt from you to nothing", to: "c0".repeat(20), nonce: 4, gas: 55000, fee_most: word(55000n * 2100000000n) },
+            { text: "Allow the vault to take 2.500000 eth.usdt from you", to: "c0".repeat(20), nonce: 5, gas: 100000, fee_most: word(100000n * 2100000000n) },
+            { text: "Deposit 2.500000 eth.usdt into the vault, to be credited to alicesmith", to: "00".repeat(19) + "aa", nonce: 6, gas: 300000, fee_most: word(300000n * 2100000000n).toUpperCase() },
+        ],
+        fee_most: word(455000n * 2100000000n),
+        max_fee: 2100000000,
+        bridge_fee: 2500,
+        publisher_part: 1250,
+        credited: 2497500,
+        server: "node.example",
+    };
+    const opened = async () => {
+        quiet();
+        await draw("/");
+        await say("wallet", "wallet.coins.answer");
+        await say("public", "public.coins.answer");
+        await press(id("open-move-in"));
+        return id("move-in-wallet")!;
+    };
+
+    // THE FAULTS THIS CATCHES: a transaction sent that the review did not list; the amount at another coin's scale;
+    // a move in with one press; a read made because it was sent.
+    it("is offered where the vault is ready and the bridge takes deposits; Review lists every Ethereum transaction in order, with its fee, and the bridge's fee; Move in sends exactly what was reviewed, and reads nothing", async () => {
+        quiet();
+        await draw("/");
+        await say("wallet", "wallet.coins.answer");
+        // (Until the bridge has said its coins, and while it is stopped, there is nothing to move in.)
+        expect(disabled(id("open-move-in"))).toBe(true);
+        await say("public", "public.stopped.answer");
+        expect(disabled(id("open-move-in"))).toBe(true);
+        await say("public", "public.coins.answer");
+        expect(disabled(id("open-move-in"))).toBe(false);
+        await press(id("open-move-in"));
+        const sheet = id("move-in-wallet")!;
+        expect($$("option", id("movein-coin", sheet)!).map((option) => [text(option), option.getAttribute("value")])).toEqual([
+            ["eth", "7"],
+            ["eth.usdt", "9"],
+        ]);
+        await choose(id("movein-coin", sheet), "9");
+        await type(id("movein-amount", sheet), "2.5");
+        expect([id("movein-review", sheet), id("movein-go", sheet)]).toEqual([null, null]);
+        const before = plugin.calls.length;
+        await press(id("movein-review-press", sheet));
+        const args = { from: FROM, token: 9, units: 2500000 };
+        expect(plugin.calls.slice(before)).toEqual([{ account: "alicesmith", method: "movein_quote", args }]);
+        // (Until the plugin has answered there is nothing to send.)
+        expect([id("movein-go", sheet), disabled(id("movein-review-press", sheet))]).toEqual([null, true]);
+        await act(async () => plugin.answer("movein_quote", REVIEW));
+        await settle();
+        expect(ids("movein-tx", sheet).map((tx) => [text(id("movein-tx-text", tx)), text(id("movein-tx-fee", tx))])).toEqual([
+            ["Set what the vault may take of eth.usdt from you to nothing", "fee at most 0.0001155 ETH"],
+            ["Allow the vault to take 2.500000 eth.usdt from you", "fee at most 0.00021 ETH"],
+            ["Deposit 2.500000 eth.usdt into the vault, to be credited to alicesmith", "fee at most 0.00063 ETH"],
+        ]);
+        expect([text(id("movein-fee-most", sheet)), text(id("movein-bridge-fee", sheet)), text(id("movein-publisher", sheet)), text(id("movein-credited", sheet)), text(id("movein-server", sheet))]).toEqual([
+            "0.0009555 ETH",
+            "0.0025 eth.usdt",
+            "0.00125 eth.usdt",
+            "2.4975 eth.usdt",
+            "node.example",
+        ]);
+        expect(id("movein-review-press", sheet)).toBeNull();
+        await press(id("movein-go", sheet));
+        expect(plugin.calls.slice(before + 1)).toEqual([{ account: "alicesmith", method: "movein_send", args }]);
+        await act(async () => plugin.answer("movein_send", "ab".repeat(32)));
+        await settle();
+        // Sent: the sheet is gone, the row is the plugin's to say, and nothing was read because of it.
+        expect(id("move-in-wallet")).toBeNull();
+        expect(plugin.calls.length).toBe(before + 2);
+    });
+
+    it("what is typed after a review drops it; a refusal is the plugin's words and keeps what was typed; what is not an amount of the coin is not sent on; a send that is refused is reviewed again", async () => {
+        const sheet = await opened();
+        await type(id("movein-amount", sheet), "1");
+        await press(id("movein-review-press", sheet));
+        await act(async () => plugin.answer("movein_quote", { ...REVIEW, token: 7, units: 100000000, txs: REVIEW.txs.slice(2) }));
+        await settle();
+        expect([ids("movein-tx", sheet).length, !!id("movein-go", sheet)]).toEqual([1, true]);
+        await type(id("movein-amount", sheet), "2");
+        expect([id("movein-review", sheet), id("movein-go", sheet)]).toEqual([null, null]);
+        await press(id("movein-review-press", sheet));
+        await act(async () => plugin.answer("movein_quote", new Error("this address holds the amount, and not Ethereum's fee on top of it")));
+        await settle();
+        expect([text(id("movein-refused", sheet)), (id("movein-amount", sheet) as HTMLInputElement).value, id("movein-go", sheet)]).toEqual(["this address holds the amount, and not Ethereum's fee on top of it", "2", null]);
+        // (Nine places are one more than ETH has here: the plugin is not asked.)
+        await type(id("movein-amount", sheet), "0.123456789");
+        const before = plugin.calls.length;
+        await press(id("movein-review-press", sheet));
+        expect([text(id("movein-refused", sheet)), plugin.calls.length]).toEqual(["this coin has at most 8 decimal places", before]);
+        // A send the plugin refuses: its words, and the review is gone (what was reviewed is sent once, or not at all).
+        await type(id("movein-amount", sheet), "1");
+        await press(id("movein-review-press", sheet));
+        await act(async () => plugin.answer("movein_quote", { ...REVIEW, token: 7, units: 100000000, txs: REVIEW.txs.slice(2) }));
+        await settle();
+        await press(id("movein-go", sheet));
+        await act(async () => plugin.answer("movein_send", new Error("this client has no vault: nothing was signed")));
+        await settle();
+        expect([text(id("movein-refused", sheet)), id("movein-go", sheet), !!id("movein-review-press", sheet)]).toEqual(["this client has no vault: nothing was signed", null, true]);
+        expect(methods(before)).toEqual(["movein_quote", "movein_send"]);
+    });
+});
+
+describe("a deposit named by its hash", () => {
+    // THE FAULT THIS CATCHES: the page judging what a hash is; a deposit said to be followed that the plugin refused.
+    it("the Bridge screen's Move in hands the hash to the plugin as typed, says a refusal in its words, and says where the deposit is then listed", async () => {
+        await draw();
+        await say("public", "public.answer");
+        await say("mine", "mine.empty.answer");
+        await press(button("Move in"));
+        const sheet = id("move-in")!;
+        expect(disabled(id("in-follow", sheet))).toBe(true);
+        await type(id("in-hash", sheet), " 0xAB12 ");
+        await press(id("in-follow", sheet));
+        expect(plugin.calls).toEqual([{ account: "alicesmith", method: "deposit_add", args: { hash: " 0xAB12 " } }]);
+        await act(async () => plugin.answer("deposit_add", new Error("a transaction's hash is 64 hex digits")));
+        await settle();
+        expect([text(id("in-hash-refused", sheet)), (id("in-hash", sheet) as HTMLInputElement).value, id("in-hash-followed", sheet)]).toEqual(["a transaction's hash is 64 hex digits", " 0xAB12 ", null]);
+        await type(id("in-hash", sheet), `0x${"ab".repeat(32)}`);
+        expect(id("in-hash-refused", sheet)).toBeNull();
+        await press(id("in-follow", sheet));
+        await act(async () => plugin.answer("deposit_add", null));
+        await settle();
+        expect([text(id("in-hash-followed", sheet)), (id("in-hash", sheet) as HTMLInputElement).value]).toEqual(["It is among your deposits, below.", ""]);
+        expect(methods()).toEqual(["deposit_add", "deposit_add"]);
+    });
+});
+
+describe("the beacon nodes, in Settings", () => {
+    const opened = async (beacons: string) => {
+        plugin.answers = { wallet_open: null };
+        await draw("/settings");
+        await say("servers", "servers.own.answer");
+        await say("wallet", "wallet.ready.answer");
+        await say("beacons", beacons);
+    };
+    const state = () => [text(id("beacon-said")), id("beacon")?.getAttribute("data-allowed"), id("beacon")?.getAttribute("data-answering")];
+
+    // THE FAULT THIS CATCHES: a beacon node asked to see whether it answers; her beacon node put among the Ethereum nodes.
+    it("a network the app names none for says so; her own is typed and handed to the plugin as typed; naming it reads nothing", async () => {
+        await opened("beacons.none.answer");
+        expect([text(id("no-beacons")), ids("beacon").length]).toEqual(["No beacon node is built in for Ethereum chain 1337. Give your own.", 0]);
+        expect([(id("beacon-own-address") as HTMLInputElement).value, id("beacon-own-remove")]).toEqual(["", null]);
+        await type(id("beacon-own-address"), " https://beacon.example ");
+        const before = plugin.calls.length;
+        await press(id("beacon-own-save"));
+        expect(plugin.calls.slice(before)).toEqual([{ account: "alicesmith", method: "beacons_own", args: { address: "https://beacon.example" } }]);
+        // Refused: the plugin's words, and what was typed stays.
+        await act(async () => plugin.answer("beacons_own", new Error("your own node is an https address")));
+        await settle();
+        expect([text(id("beacons-refused")), (id("beacon-own-address") as HTMLInputElement).value]).toEqual(["your own node is an https address", " https://beacon.example "]);
+        // Taken: it is listed, as the plugin says it, and nothing is known of it yet.
+        await say("beacons", "beacons.own.answer");
+        const node = id("beacon")!;
+        expect(text(node)).toBe("beacon.exampleyour ownNot asked yet.");
+        expect([node.getAttribute("data-allowed"), node.getAttribute("data-answering"), ($("input", node) as HTMLInputElement).checked]).toEqual(["null", "null", true]);
+        await press(id("beacon-own-save"));
+        await act(async () => plugin.answer("beacons_own", null));
+        await settle();
+        expect((id("beacon-own-address") as HTMLInputElement).value).toBe("https://beacon.example");
+        await press(id("beacon-own-remove"));
+        expect(plugin.calls.at(-1)).toEqual({ account: "alicesmith", method: "beacons_own", args: { address: "" } });
+        // The Ethereum nodes are another list; and nothing here asked for a read.
+        expect(ids("node").map((one) => one.getAttribute("data-address"))).toEqual(["node.example"]);
+        expect(methods().filter((method) => method.endsWith("_read"))).toEqual([]);
+    });
+
+    // THE FAULT THIS CATCHES: "not allowed" and "not answering" drawn as one state.
+    it("each beacon node's state as it was when last asked: not allowed (Home's to ask about), not answering (and why), answering (and when)", async () => {
+        await opened("beacons.not-allowed.answer");
+        expect(state()).toEqual(["Not allowed: you have not allowed this app to reach it.", "false", "null"]);
+        expect(text(id("beacons-not-allowed"))).toBe("Allowing beacon.example is Home's to ask you.This network cannot ask yet.");
+        await say("beacons", "beacons.not-answering.answer");
+        // (It gave no answer at all: the plugin claims nothing of whether it is allowed, and no longer says it is not.)
+        expect(state().slice(1)).toEqual(["null", "false"]);
+        expect(text(id("beacon-said"))).toMatch(/^Not answering: /);
+        expect(text(id("beacon-said"))).not.toContain("allowed");
+        expect(id("beacons-not-allowed")).toBeNull();
+        await say("beacons", "beacons.answering.answer");
+        expect(state().slice(1)).toEqual(["true", "true"]);
+        expect(text(id("beacon-said"))).toMatch(/^Answering\. Last answered /);
+    });
+
+    it("Ethereum itself: the beacon nodes the app names, the first asked first, and the two choices, each an intent of the plugin's", async () => {
+        await opened("beacons.mainnet.answer");
+        expect(ids("beacon").map((node) => [node.getAttribute("data-address"), text($(".chip", node)), ($("input", node) as HTMLInputElement).checked, text(id("beacon-said", node))])).toEqual([
+            ["ethereum-beacon-api.publicnode.com", "built in", true, "Not asked yet."],
+            ["lodestar-mainnet.chainsafe.io", "built in", false, "Not asked yet."],
+        ]);
+        expect((id("beacon-next") as HTMLInputElement).checked).toBe(true);
+        const before = plugin.calls.length;
+        await press($("input", ids("beacon")[1]));
+        await press(id("beacon-next"));
+        expect(plugin.calls.slice(before)).toEqual([
+            { account: "alicesmith", method: "beacons_pick", args: { address: "lodestar-mainnet.chainsafe.io" } },
+            { account: "alicesmith", method: "beacons_next", args: { on: false } },
         ]);
     });
 });
