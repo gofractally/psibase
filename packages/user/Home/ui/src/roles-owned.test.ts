@@ -10,7 +10,7 @@ import { type Action, connectRoles, connectRolesSend, roles } from "./roles-hook
 const registry = (answer: () => Promise<unknown>) => {
     const live = hooksLive();
     // (Nothing of background transactions, or of who may read the record of what was sent, is asked here: the door's part for them answers nothing.)
-    live.connect({ ask: () => answer(), intent: () => Promise.reject(new Error("nothing is pressed here")), on: () => undefined, listen: () => undefined, live: () => () => undefined, backgroundHeard: () => () => undefined, backgroundAnswer: () => Promise.resolve({ ok: true }), backgroundList: () => () => undefined, backgroundSet: () => Promise.resolve({ ok: true }), signedHeard: () => () => undefined, signedAnswer: () => Promise.resolve({ ok: true }), signedList: () => () => undefined, signedSet: () => Promise.resolve({ ok: true }), signedMissed: () => Promise.resolve({ ok: true, missed: [], more: false }), signedTold: () => Promise.resolve({ ok: true }) });
+    live.connect({ ask: () => answer(), intent: () => Promise.reject(new Error("nothing is pressed here")), on: () => undefined, listen: () => undefined, live: () => () => undefined, backgroundHeard: () => () => undefined, backgroundAnswer: () => Promise.resolve({ ok: true }), backgroundList: () => () => undefined, backgroundSet: () => Promise.resolve({ ok: true }), signedHeard: () => () => undefined, signedAnswer: () => Promise.resolve({ ok: true }), signedList: () => () => undefined, signedSet: () => Promise.resolve({ ok: true }), signedMissed: () => Promise.resolve({ ok: true, missed: [], more: false }), signedTold: () => Promise.resolve({ ok: true }), signedKeepHeard: () => () => undefined, signedKeepAnswer: () => Promise.resolve({ ok: true }) });
     return live.rolesOf;
 };
 

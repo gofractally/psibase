@@ -201,7 +201,8 @@ export type SignedKeepOver = { kind: "dock-signed-keep-over"; session: number; a
 
 /**
  * WHAT HOME'S QUESTION "KEEP LESS HISTORY ON THIS DEVICE?" ASKS OF THE SUPERVISOR, each member one message of its
- * contract. The dummy answers them from its sample.
+ * contract. The live hooks ask the frame of the supervisor's host that Home holds (carry.ts `signedKeepHeard`,
+ * `signedKeepAnswer`), the dummy answers them from its sample.
  */
 export interface SignedKeepHooks {
     /** Each question that comes and each that is over, as the supervisor says them. The function returned stops it. */
@@ -220,9 +221,9 @@ export interface SignedKeepHooks {
  * for events, a live query. And its way to the supervisor's own records: of background transactions, and of which
  * apps may read what this browser sent.
  */
-export type Door = Pick<Carrier, "ask" | "intent" | "on" | "listen" | "live" | "backgroundHeard" | "backgroundAnswer" | "backgroundList" | "backgroundSet" | "signedHeard" | "signedAnswer" | "signedList" | "signedSet" | "signedMissed" | "signedTold">;
+export type Door = Pick<Carrier, "ask" | "intent" | "on" | "listen" | "live" | "backgroundHeard" | "backgroundAnswer" | "backgroundList" | "backgroundSet" | "signedHeard" | "signedAnswer" | "signedList" | "signedSet" | "signedMissed" | "signedTold" | "signedKeepHeard" | "signedKeepAnswer">;
 
-export interface HomeHooks extends BackgroundHooks, SignedHooks {
+export interface HomeHooks extends BackgroundHooks, SignedHooks, SignedKeepHooks {
     /** The dock has its one supervisor: the way to the plugins from here on. (The dummy asks nothing of it.) */
     connect(door: Door): void;
     /**

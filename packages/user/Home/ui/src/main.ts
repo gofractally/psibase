@@ -74,6 +74,7 @@ import { settingsView } from "./settings";
 import { type SectionId, settingsAddress, settingsAt, settingsStoreFor, shownFor } from "./settings-core";
 import { sheetTurns } from "./sheet-turns";
 import { mountNotices, mountSigned } from "./signed";
+import { mountSignedKeep } from "./signed-keep";
 import { signedSwitchesWhileShown } from "./signed-core";
 import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-settings";
 
@@ -299,10 +300,10 @@ const greeted = new Map<string, number>();
 const slots = new Map<string, Slot>();
 /** A window of the dock's is over the stage (`underAsking`): everything under it is inert meanwhile. */
 let underAsk = false;
-/** A sheet of the dock's own is over the stage, its question about background transactions or about the record of what was sent (`underSheet`): everything under it is inert meanwhile. */
+/** A sheet of the dock's own is over the stage, its question about background transactions, about the record of what was sent or about keeping less of it (`underSheet`): everything under it is inert meanwhile. */
 let underBackground = false;
 /** The stage's children the dock's own sheets are drawn in: never inert themselves. */
-const SHEET_ROOTS = ["bg-root", "signed-root"];
+const SHEET_ROOTS = ["bg-root", "signed-root", "signed-keep-root"];
 const left = new Set<string>();
 /**
  * THE OPEN APPS (open-apps.ts): those the dock holds a frame of, the one most recently in front first (`draw` says
@@ -4581,6 +4582,10 @@ const endAsking = (undecided: boolean) => {
 const sheets = sheetTurns();
 const backgroundSheet = mountBackground($("bg-root"), sheets);
 const signedSheet = mountSigned($("signed-root"), sheets);
+// THE QUESTION BEFORE AN APP KEEPS LESS OF THAT RECORD ON THIS DEVICE (signed-keep.tsx): the supervisor's frame puts it
+// on the page's channel where a change of the two settings lowers a limit, and the dock answers there. One sheet of
+// the dock's is up at a time: this one takes its turn with the two above.
+const keepSheet = mountSignedKeep($("signed-keep-root"), sheets);
 const backgroundNotice = mountNotices($("bg-notice-root"));
 const backgroundApp = (app: string) => {
     const known = appOf(app) as App | undefined;
@@ -4597,19 +4602,20 @@ const signedSwitches = signedSwitchesWhileShown(hooks, () => drawPanels(), () =>
 const signedRowsSeen = () => void signedSwitches.now()?.seen(settingsPage.up && document.visibilityState === "visible" && shownFor(settingsWanted() ?? { word: "" }, document.body.dataset.width === "narrow", rolePath.length > 0).section === BACKGROUND_SECTION);
 document.addEventListener("visibilitychange", signedRowsSeen);
 /** Which of the dock's own sheets is up. */
-const sheetUp = { background: false, signed: false };
+const sheetUp = { background: false, signed: false, keep: false };
 /** What is under a sheet takes no press and no key while it is up; when it goes, what is under the dock's approval window, and a frame the dock covers, stay as they are (`underAsking`, `slotIs`). */
 const underSheet = (sheet: keyof typeof sheetUp) => (up: boolean) => {
     sheetUp[sheet] = up;
-    underBackground = sheetUp.background || sheetUp.signed;
+    underBackground = sheetUp.background || sheetUp.signed || sheetUp.keep;
     for (const child of $("stage").children) if (!SHEET_ROOTS.includes(child.id)) child.toggleAttribute("inert", underBackground || (child.id !== "ask" && (underAsk || (child instanceof HTMLIFrameElement && !!child.dataset.waiting))));
 };
-const [underBackgroundSheet, underSignedSheet] = [underSheet("background"), underSheet("signed")];
+const [underBackgroundSheet, underSignedSheet, underKeepSheet] = [underSheet("background"), underSheet("signed"), underSheet("keep")];
 /** The sheets and the notices, for who is signed in on this device as themselves; for nobody: none, and nothing is heard. */
 const drawBackground = () => {
     if (!who || apart !== undefined) {
         backgroundSheet.clear();
         signedSheet.clear();
+        keepSheet.clear();
         return backgroundNotice.clear();
     }
     // (ONE THING IS ASKED AT A TIME: while the dock's approval window or its bar is up, a sheet waits. And while the
@@ -4618,6 +4624,7 @@ const drawBackground = () => {
     const covered = !$("ask").hidden || !$("bar").hidden || pwa.sheet;
     backgroundSheet.draw(who, hooks, { app: backgroundApp, under: underBackgroundSheet, covered });
     signedSheet.draw(who, hooks, { app: backgroundApp, under: underSignedSheet, covered });
+    keepSheet.draw(who, hooks, { app: backgroundApp, under: underKeepSheet, covered });
     // (A press on the notice of a transaction this browser did not send opens the app that may read the record, as any app is opened.)
     backgroundNotice.draw(who, who, hooks, { app: backgroundApp, named: (app) => backgroundApp(app).name, capacity: () => (fuel && fuel !== "none" && fuelFull ? fuelFull : undefined), open: (app) => show(app, undefined, true) });
 };

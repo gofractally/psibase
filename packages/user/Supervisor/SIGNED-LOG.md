@@ -219,11 +219,13 @@ ONLY the dock's top page, and tells only it).
 **Carry** (`Home/ui/src/carry.ts`): `signed` in `CARRIED` and in `BACK`, and `"signed"` in
 `CARRIES`. Until Home says it carries `signed`, a page in Home is told the supervisor has no
 such call and asks nothing. Of a page's `signed` Home passes on the account and `before`,
-`limit`, `at`, `name` and `ask`. IT DOES NOT YET PASS `whole`, `space` OR `keep`: under Home
-each of the three reaches the frame as a plain reading. So a page in Home is handed one row
-without its bytes, and its request for the space or for a change of the settings is answered
-with rows, which the page library refuses as "unavailable" (an answer with no space in it).
-Nothing is changed by such a request. Home's to mend.
+`limit`, `at`, `name`, `ask`, `whole`, `space` and `keep` (of `keep` its two numbers, and
+nothing else a page wrote beside them). The request is held to the page library's own shape
+first (`isClientPluginRequest`, the checker this frame's entry uses): one with a mark of the
+wrong shape is NOT CARRIED AT ALL, as Home's other malformed requests are not. It is never
+sent on without the mark, which the frame would answer as a plain reading of rows. What the
+frame answers goes back to the page as it came, the same object: a whole row's actions, the
+bytes of each and the bytes that were sent are not read or made anew on the way.
 
 **The question.** When a page Home carries reads and the app has no line, the frame sends on
 THAT PAGE's channel:
@@ -301,6 +303,32 @@ question at a time for an account and an app. `dock-signed-keep-over` comes only
 question that timed out: not after Home's own answer, and not where the page's channel
 closed (Home closed it).
 
+What Home does with it (`Home/ui/src/carry.ts` `signedKeepHeard` and `signedKeepAnswer`, the
+sheet `signed-keep.tsx`, its words and its line of questions `signed-keep-core.ts`):
+
+- The question is taken only on the channel of a page of that same app. One that names
+  another app, or comes on the terminal page's channel or on no page's, is dropped and said
+  in Home's log.
+- ONE SHEET AT A TIME. Another app's question waits its turn, first asked first, as Home's
+  question about reading the log does; all of Home's sheets share one line of turns.
+- Both answers take no press for 1.2 seconds from when the sheet is in view; the × and
+  Escape close it at once. `shown_ms` is Home's own count from when the sheet was really in
+  view (not covered by another of Home's windows, the document in front), started anew when
+  it comes back into view.
+- "Not now", the ×, Escape and a sheet closed with nothing chosen send `signed-keep-no`.
+- A new `dock-signed-keep` on that channel for that account takes the place of the one that
+  is up, with its figures. Where the person had said yes to that very change and the frame
+  had taken the yes and not yet answered the page, the sheet says that the figures changed
+  and that nothing has been removed.
+- A question of a frame that was replaced (another `session`) is over when the next frame
+  asks. `dock-signed-keep-over`, a closed channel and a page that is gone take the sheet down.
+- A REFUSED YES LEAVES A TRUE PICTURE. `too-soon`: the question stays, to be answered again.
+  `not-asked`: the sheet says the history is kept as it was and that the question is no
+  longer open, with one press, "Close", which sends nothing. `not-the-dock`,
+  `not-signed-in`, `not-a-line`, `unavailable`, and no word from the frame in time: the sheet
+  says the history is kept as it was and why, in Home's words, with "Close", which sends
+  `signed-keep-no` (the app's page is still waiting for its answer).
+
 **The press is Home's word**, as for the outside hosts and for the same reason
 (OUTSIDE-HOSTS.md, "What it takes on the dock's word"): the supervisor's frame cannot see a
 press made in the page above it.
@@ -372,12 +400,11 @@ No page of an app and no plugin can reach that object.
   same number. Leave to read is kept the same way. Another long-named sender, a service or a
   method with no spelling stays number text.
 - Fuel per transaction in a row (a row is additive: it has room).
-- HOME'S SHEET FOR A LOWERED LIMIT (`dock-signed-keep`, answered with `signed-keep-yes` or
-  `signed-keep-no`) is Home's to draw. Until it does, a lowering asked from a page in Home
-  waits five minutes and is refused, and nothing changes.
-- HOME'S CARRY DOES NOT PASS `whole`, `space` OR `keep` ON ("For Home", "Carry"). Until it
-  does, a page in Home reads no space, changes no setting (raised or lowered) and is handed
-  no row's bytes. Activity's screen for the space and the two settings is built
+- HOME'S SHEET FOR A LOWERED LIMIT, AND ITS CARRY OF `whole`, `space` AND `keep`, HAVE NOT
+  BEEN SEEN ON A RUNNING NODE. They are built ("For Home") and tested without a browser, the
+  frame's messages played to Home's real carry; the sheet has been seen in Chromium and in
+  Playwright's WebKit on made-up questions only. No test runs Home's carry against this
+  frame's real code. Activity's screen for the space and the two settings is built
   (`packages/user/Activity/README.md`) and has been seen only on made-up rows.
 - HOME DOES NOT YET TELL THE FRAME WHAT ITS WINDOW IS (a tab, the installed app, a node of
   the person's own): `tellLevel` is there and nothing calls it, so "everything is kept" is
@@ -400,6 +427,10 @@ asked; the questions that are up), `frame-signed.test.ts`, `frame-signed-ask.tes
 library's side; what its calls post is also in common-lib's
 `test/client-plugin-frame.test.mjs`). `src/plugin/signed-push.test.ts` (a
 plugin's push through the real request path). Activity: `packages/user/Activity/tests/`.
+Home's side, in `packages/user/Home/ui/src/`: `carry-signed.test.ts` and
+`carry-signed-keep.test.ts` (what is carried, the two questions and Home's answers, with the
+frame's messages played by the test), `signed-keep-core.test.ts`, `signed-keep-view.test.ts`,
+`signed-keep-wire.test.ts`; each with planted faults (`*.faults.mjs` beside them).
 
 ON A NODE: `ui/e2e/signed-log.mjs`, Chromium with a virtual passkey against a running chain
 (`tools/page-load/boot-chain.sh`, then `psibase install Activity`):

@@ -45,6 +45,11 @@ import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // `signed-allow`, `signed-deny`). On its own channel too it asks what the person was not told of (`signed-missed`) and
 // says what they were shown (`signed-told`). WHAT THE FRAME'S HELLO DOES NOT NAME IS NOT SENT TO IT (`frameUp`): the
 // list and the switches only where it names `signed`, those two only where it names `signed-elsewhere`.
+// HOW MUCH OF THAT RECORD THIS DEVICE KEEPS (`Carrier.signedKeepHeard`): a page's `signed` is carried with its marks
+// (`whole`: one row with the bytes that were sent; `space`: what the records use; `keep`: a change of the two
+// settings), each held to the page library's own shape before it goes. Where a change lowers a limit the frame tells
+// the dock, on that page's channel, that the person is to be asked first (`dock-signed-keep`) and that nobody answered
+// in its time (`dock-signed-keep-over`); the dock answers on the same channel (`signed-keep-yes`, `signed-keep-no`).
 //
 // WHO THE DOCK IS ENTERED AS ON THIS DEVICE. The dock's account is the
 // node's word (the session cookie at the dock's host). What an app's page
@@ -101,9 +106,12 @@ import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // frame, `tell` to a page's window, so that this is tested without a
 // browser.
 import { actedOf, askedOf, overOf, rowsOf, saidOf, whyOf } from "./background-wire";
-import type { BackgroundActed, BackgroundAnswer, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy, SignedAnswer, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedSaid, SignedWhy } from "./hooks";
+import type { BackgroundActed, BackgroundAnswer, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy, SignedAnswer, SignedAsked, SignedElsewhere, SignedKeep, SignedKeepAsked, SignedKeepOver, SignedLine, SignedMissed, SignedOver, SignedSaid, SignedWhy } from "./hooks";
 import { eventBlockOf, failureOf, SESSION_ENDED } from "./roles-core";
-import { TOLD_MAX, elsewhereOf, isSentId, linesOf, missedOf, signedAskedOf, signedOverOf, signedSaidOf, signedWhyOf } from "./signed-wire";
+import { TOLD_MAX, elsewhereOf, isSentId, linesOf, missedOf, signedAskedOf, signedKeepAskedOf, signedKeepOverOf, signedOverOf, signedSaidOf, signedWhyOf } from "./signed-wire";
+// (The page library's own word on what a request to the supervisor's frame is: the one checker of a `signed` and its
+// marks, the frame's own. A file of types and plain checks: nothing of a page is in it.)
+import { isClientPluginRequest } from "../../../CommonApi/common/packages/common-lib/src/messaging/client-plugin";
 
 export const REQUEST = "CLIENT_PLUGIN_REQUEST";
 export const MESSAGE = "CLIENT_PLUGIN_MESSAGE";
@@ -377,6 +385,32 @@ export interface Carrier {
      */
     signedTold(ids: readonly string[]): Promise<SignedSaid>;
     /**
+     * HOW MUCH OF THE RECORD THIS DEVICE KEEPS, THE QUESTION BEFORE A LIMIT IS LOWERED (Supervisor SIGNED-LOG.md, "The
+     * question before a limit is lowered"; what each message is held to: signed-wire.ts). `onEvent` is handed each
+     * question and each end; the function returned stops it.
+     *   THE QUESTION (`dock-signed-keep`) IS TAKEN ONLY ON THE CHANNEL OF A PAGE OF THAT SAME APP THAT THE DOCK
+     *   CARRIES, as the question whether an app may read is: one that names another app, or comes on the terminal
+     *   page's channel or on a channel that is no page's, is dropped and said in the log (`dropped`).
+     *   ONE QUESTION AT A TIME FOR AN ACCOUNT ON A CHANNEL, as the frame keeps it: one that comes while another is up
+     *   there takes its place, and nothing is said of the one before (whoever hears takes the new figures for it).
+     *   ASKED AGAIN (`again`, the dock's own mark): the person said yes on that channel to this very change, the frame
+     *   took the yes, and the same change is put once more before the frame has answered the page: more would go than
+     *   was shown.
+     *   A QUESTION OF A FRAME THAT WAS REPLACED IS NOT THIS ONE'S: where a question comes with another frame's number
+     *   than one that is up, that one is over, and is said to be.
+     *   IT IS OVER (`dock-signed-keep-over`) at the frame's word on that same channel (nobody answered in its time);
+     *   and, said here in the frame's place, when that channel is closed: the frame says nothing of a question then.
+     */
+    signedKeepHeard(onEvent: (event: SignedKeepAsked | SignedKeepOver) => void): () => void;
+    /**
+     * THE PERSON'S ANSWER TO THE QUESTION `of`, on the channel that question came on: `signed-keep-yes` (with how long
+     * the question had been in view) or `signed-keep-no`. Never rejects. A question that is not up here (over, asked
+     * again with other figures, or its page gone) is answered `not-a-page` and nothing is sent; no word in time:
+     * `no-answer`. A refusal is the frame's own word, and the question stays up here until it is over or answered;
+     * but `not-asked`, the frame's word that it has no such question: that one is up no longer here either.
+     */
+    signedKeepAnswer(of: Pick<SignedKeepAsked, "session" | "ask">, yes: boolean, shown_ms: number): Promise<SignedSaid>;
+    /**
      * THE SUPERVISOR'S FRAME CAME UP, and said which questions of its own it answers (its hello's `answers`). A page's
      * request for one it did not name (`signed`, under a supervisor that has no such call yet) is answered here, at
      * once, that there is none: it is not sent, and the page does not wait for an answer nobody gives. What of the
@@ -524,6 +558,7 @@ export const carrier = (deps: {
                 deps.post({ type: REQUEST, channel, action: "close" });
                 backgroundOver(channel);
                 signedOver(channel);
+                keepOver(channel);
             }
     };
     /** The dock's own channel to the supervisor (no app's): for the one thing the dock asks for itself. */
@@ -630,7 +665,7 @@ export const carrier = (deps: {
         }
     };
     /** What the dock sent the frame of a line (or of what the person was shown) and waits to hear of, by id; what it asked was missed; and the one live list. */
-    const signedWaits = new Map<number, { channel: string; took?: string; resolve(said: SignedSaid): void; timer: ReturnType<typeof setTimeout> }>();
+    const signedWaits = new Map<number, { channel: string; took?: string; heard?(said: SignedSaid): void; resolve(said: SignedSaid): void; timer: ReturnType<typeof setTimeout> }>();
     const missedWaits = new Map<number, { resolve(said: SignedMissed): void; timer: ReturnType<typeof setTimeout> }>();
     /** The ids of the transactions the frame was told the person was shown, since this page was loaded: none is said a second time. */
     const toldOnce = new Set<string>();
@@ -657,17 +692,19 @@ export const carrier = (deps: {
         const said = signedSaidOf(payload);
         // (A line the frame wrote: that question is answered, and is up no longer.)
         if (said.ok && waits.took !== undefined) signedUp.delete(waits.took);
+        // (What the dock keeps of that word is kept before whoever waits is told, and before the frame's next message.)
+        waits.heard?.(said);
         waits.resolve(said);
         return true;
     };
-    /** Sends the frame something of the dock's about the record that it answers `{ id, ok }`, and waits for that word (not for ever). */
-    const signedPost = (channel: string, id: number, message: object, took?: string): Promise<SignedSaid> =>
+    /** Sends the frame something of the dock's about the record that it answers `{ id, ok }`, and waits for that word (not for ever). `heard`: handed the frame's word as it comes, before whoever waits. */
+    const signedPost = (channel: string, id: number, message: object, took?: string, heard?: (said: SignedSaid) => void): Promise<SignedSaid> =>
         new Promise((resolve) => {
             const timer = setTimeout(() => {
                 signedWaits.delete(id);
                 resolve({ ok: false, why: "no-answer" });
             }, ASK_WAIT_MS);
-            signedWaits.set(id, { channel, resolve, timer, ...(took === undefined ? {} : { took }) });
+            signedWaits.set(id, { channel, resolve, timer, ...(took === undefined ? {} : { took }), ...(heard ? { heard } : {}) });
             deps.post({ type: REQUEST, channel, id, ...message });
         });
     /** A line of the dock's, sent so. (Leave is given with the question the person answered: the same app, and how long it was in view. Taken back, it needs none.) */
@@ -696,6 +733,74 @@ export const carrier = (deps: {
         if (signedUp.has(upKey(asked))) return;
         signedUp.set(upKey(asked), { channel: name, session: asked.session, ask: asked.ask, app: channel.app });
         tellSigned(asked);
+    };
+    // ---- HOW MUCH OF THAT RECORD THIS DEVICE KEEPS: the question before a limit is lowered (`Carrier.signedKeepHeard` says the rule) ----
+    type KeepEvent = SignedKeepAsked | SignedKeepOver;
+    const keepTold = new Set<(event: KeepEvent) => void>();
+    const tellKeep = (event: KeepEvent) => {
+        for (const hear of [...keepTold]) hear(event);
+    };
+    /** The questions that are up, by the frame's number and their own: the page's channel each came on, and the question as the frame put it. */
+    const keepUp = new Map<string, { channel: string; asked: SignedKeepAsked }>();
+    /** The change the person said yes to on a channel, where the frame took that yes and has not answered the page since. */
+    const keepYes = new Map<string, SignedKeepAsked>();
+    /** The ids of the changes of the settings (a page's `signed` with `keep`) carried on a channel that the frame has not answered yet. */
+    const keepAsked = new Map<string, Set<number>>();
+    const sameKeep = (a: SignedKeep, b: SignedKeep) => a.keepDays === b.keepDays && a.quota === b.quota;
+    /** The questions that came on `channel` are over, and whoever hears is told; nothing is kept of what was asked or answered there. */
+    const keepOver = (channel: string) => {
+        keepYes.delete(channel);
+        keepAsked.delete(channel);
+        for (const [key, up] of [...keepUp]) {
+            if (up.channel !== channel) continue;
+            keepUp.delete(key);
+            tellKeep({ kind: "dock-signed-keep-over", session: up.asked.session, ask: up.asked.ask });
+        }
+    };
+    /** The frame answered the page's change of the settings numbered `id` on `channel` (its last word on it): a yes the person gave to it is used up. */
+    const keepAnswered = (channel: string, id: unknown) => {
+        const ids = keepAsked.get(channel);
+        if (typeof id !== "number" || !ids?.delete(id)) return;
+        if (!ids.size) {
+            keepAsked.delete(channel);
+            keepYes.delete(channel);
+        }
+    };
+    /** The question, or its end, as the frame said it on `name`: taken only on the channel of a page of that same app. */
+    const keepQuestion = (name: string, payload: unknown) => {
+        const channel = channels.get(name);
+        if ((payload as { kind?: unknown }).kind === "dock-signed-keep-over") {
+            const over = signedKeepOverOf(payload);
+            // (Only the channel a question came on says that it is over.)
+            if (!over || keepUp.get(upKey(over))?.channel !== name) return;
+            keepUp.delete(upKey(over));
+            return tellKeep(over);
+        }
+        const asked = signedKeepAskedOf(payload);
+        if (!asked) return deps.dropped?.("a question about keeping less of the record of what was sent that is not in its shape was dropped");
+        if (!channel || channel.terminal) return deps.dropped?.(`a question about keeping less of the record of what was sent, for ${asked.app}, came on a channel that is no page's of an app, and was dropped`);
+        if (asked.app !== channel.app) return deps.dropped?.(`a question about keeping less of the record of what was sent, for ${asked.app}, came on a page of ${channel.app}, and was dropped`);
+        // (Said a second time: the question that is up.)
+        if (keepUp.has(upKey(asked))) return;
+        for (const [key, up] of [...keepUp]) {
+            // A QUESTION OF A FRAME THAT WAS REPLACED IS NOT THIS ONE'S: it is over, and whoever hears is told. (Its
+            // number is the frame's own count, which the next frame starts anew: an answer to it would name a question
+            // of this frame's.)
+            if (up.asked.session !== asked.session) {
+                keepUp.delete(key);
+                tellKeep({ kind: "dock-signed-keep-over", session: up.asked.session, ask: up.asked.ask });
+            }
+            // ONE QUESTION AT A TIME FOR AN ACCOUNT ON A CHANNEL: this one takes the place of the one that was up, with
+            // its figures. Nothing is said of that one: whoever hears takes this one for it.
+            else if (up.channel === name && up.asked.account === asked.account) keepUp.delete(key);
+        }
+        // (THE PERSON SAID YES TO THIS VERY CHANGE, the frame took the yes, and it has not answered the page since: it
+        // asks once more because more would go than was shown.)
+        const yes = keepYes.get(name);
+        keepYes.delete(name);
+        const again = yes !== undefined && yes.account === asked.account && sameKeep(yes.was, asked.was) && sameKeep(yes.asked, asked.asked);
+        keepUp.set(upKey(asked), { channel: name, asked });
+        tellKeep(again ? { ...asked, again: true } : asked);
     };
     /** The dock's own channels to apps' plugins: `dock/<app>` → what waits on it and who listens. */
     type Own = {
@@ -868,6 +973,26 @@ export const carrier = (deps: {
             if (!up) return Promise.resolve({ ok: false, why: "not-a-page" });
             // (The line's app is the dock's own word for the channel the question came on. An id under zero: no id of the page's own library is there.)
             return signedSend(up.channel, --answerId, up.app, answer === "allow", shown_ms, upKey(up));
+        },
+        signedKeepHeard(onEvent) {
+            keepTold.add(onEvent);
+            return () => void keepTold.delete(onEvent);
+        },
+        signedKeepAnswer(of, yes, shown_ms) {
+            const up = keepUp.get(upKey(of));
+            // (Never asked, over, asked again with other figures, or its page is gone: there is no question to answer.)
+            if (!up) return Promise.resolve({ ok: false, why: "not-a-page" });
+            const key = upKey(up.asked);
+            // (An id under zero: no id of the page's own library is there. The question's number is the frame's own.)
+            return signedPost(up.channel, --answerId, yes ? { action: "signed-keep-yes", ask: up.asked.ask, shown_ms } : { action: "signed-keep-no", ask: up.asked.ask }, undefined, (said) => {
+                // (An answer the frame took: that question is answered, and is up no longer. A yes it took is kept until
+                // the frame answers the page, for where it asks the same once more. Refused because the frame has no
+                // such question any more (`not-asked`): up no longer here either, and nothing is said of it, whoever
+                // answered has the word. Refused for anything else: the question is as it was.)
+                if (keepUp.get(key) !== up || !(said.ok || said.why === "not-asked")) return;
+                keepUp.delete(key);
+                if (said.ok && yes) keepYes.set(up.channel, up.asked);
+            });
         },
         signedList(onSaid) {
             let stopped = false;
@@ -1087,16 +1212,23 @@ export const carrier = (deps: {
                 if (typeof m.id === "number") deps.post({ type: REQUEST, channel, action: "network-name", id: m.id });
             } else if (m.action === SIGNED) {
                 // A PAGE READS THE RECORD OF WHAT THIS BROWSER SENT: carried with what the page library sends of it
-                // (which account; from where, how many; one row; whether the person pressed to be asked) and nothing
-                // else. WHOSE record, and whether this app may read it, is the supervisor's to say: nothing here names
-                // an app. What is not such a request is not carried (the frame would not take it either).
-                const r = data as { before?: unknown; limit?: unknown; at?: unknown; name?: unknown; ask?: unknown };
-                const number = (value: unknown) => value === undefined || typeof value === "number";
-                if (typeof m.id !== "number" || typeof m.as !== "string" || !number(r.before) || !number(r.limit) || !number(r.at) || (r.name !== undefined && typeof r.name !== "string") || (r.ask !== undefined && r.ask !== true)) return true;
+                // (which account; from where, how many; one row, and whether with the bytes that were sent; whether the
+                // person pressed to be asked; that it is the space it asks for; a change of the two settings) and
+                // nothing else. WHOSE record, and whether this app may read it or change how much is kept, is the
+                // supervisor's to say: nothing here names an app.
+                // WHAT IS NOT SUCH A REQUEST IS NOT CARRIED AT ALL (the frame would not take it either): held to the page
+                // library's own shape, every mark of it. A mark of the wrong shape is never left out and the rest sent
+                // on, which would be answered as a plain reading of rows.
+                const r = data as { before?: unknown; limit?: unknown; at?: unknown; name?: unknown; whole?: unknown; ask?: unknown; space?: unknown; keep?: unknown };
+                const given = Object.fromEntries((["before", "limit", "at", "name", "whole", "ask", "space", "keep"] as const).flatMap((key) => (r[key] === undefined ? [] : [[key, r[key]]])));
+                const request: unknown = { type: REQUEST, channel, action: SIGNED, id: m.id, as: m.as, ...given };
+                if (!isClientPluginRequest(request) || request.action !== SIGNED) return true;
                 // (THE SUPERVISOR HERE HAS NO SUCH CALL, by its own hello: the page is told so at once, as it is at its own address.)
-                if (frameAnswers && !frameAnswers.includes(SIGNED)) return deps.tell(page, { type: MESSAGE, channel: m.channel, payload: { kind: "signed", id: m.id, ok: false, code: "unavailable", message: NO_SIGNED_CALL } }), true;
-                const given = Object.fromEntries((["before", "limit", "at", "name", "ask"] as const).flatMap((key) => (r[key] === undefined ? [] : [[key, r[key]]])));
-                deps.post({ type: REQUEST, channel, action: SIGNED, id: m.id, as: m.as, ...given });
+                if (frameAnswers && !frameAnswers.includes(SIGNED)) return deps.tell(page, { type: MESSAGE, channel: m.channel, payload: { kind: "signed", id: request.id, ok: false, code: "unavailable", message: NO_SIGNED_CALL } }), true;
+                // (Of a change of the settings the two numbers go on, and nothing else the page wrote beside them. Its
+                // id is kept until the frame answers it: `keepAnswered`.)
+                if (request.keep) keepAsked.set(channel, (keepAsked.get(channel) ?? new Set<number>()).add(request.id));
+                deps.post(request.keep ? { ...request, keep: { keepDays: request.keep.keepDays, quota: request.keep.quota } } : request);
             } else if (m.action === "seal" || m.action === "unseal") {
                 // (Not the terminal page's: no app's data is sealed or opened for it. The supervisor refuses it too.)
                 const s = data as { name?: unknown; data?: unknown };
@@ -1107,6 +1239,7 @@ export const carrier = (deps: {
                 deps.post({ type: REQUEST, channel, action: "close" });
                 backgroundOver(channel);
                 signedOver(channel);
+                keepOver(channel);
             }
             return true;
         },
@@ -1132,6 +1265,8 @@ export const carrier = (deps: {
                 return tellSigned(seen);
             }
             if (m.payload.kind === "dock-signed-ask" || m.payload.kind === "dock-signed-over") return signedQuestion(m.channel, m.payload);
+            // (And the question before a limit of that record is lowered, or that nobody answered it: the same rule. `keepQuestion`.)
+            if (m.payload.kind === "dock-signed-keep" || m.payload.kind === "dock-signed-keep-over") return keepQuestion(m.channel, m.payload);
             if (m.channel === OWN) {
                 // (The frame's word on the list of background switches, or on one that was turned: `backgroundWord`. Or on the list of who may read the record, or on a line of it: `signedWord`.)
                 const word = m.payload as { kind?: unknown; id?: unknown };
@@ -1339,6 +1474,9 @@ export const carrier = (deps: {
                     return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: { kind: "reply", id: reply.id, ok: false, source: "host", code: "unavailable", message: "what came with the answer is not its byte values (or is more than 8 MiB)" } });
                 return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: m.payload }, buffersOf(reply.beside));
             }
+            // (The frame's last word on a page's reading or its change of the settings: not that it waits while the person is asked. `keepAnswered`.)
+            if (kind === SIGNED && (m.payload as { asking?: unknown }).asking !== true) keepAnswered(m.channel, (m.payload as { id?: unknown }).id);
+            // (What a page is told goes on AS IT CAME, the same object: a row's actions and the bytes of each are not read here.)
             if (BACK.has(kind) || (channel.terminal && BACK_TO_TERMINAL.has(kind))) deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: m.payload });
         },
         gone: closeAll,
