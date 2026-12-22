@@ -215,6 +215,11 @@ pub enum Msg {
     /// A subscription whose answer was of too early a block
     /// (`--at-least-block`) is asked for again now.
     Subscribe(events::Command),
+    /// A plugin's read that the node refused somebody signed in
+    /// ([`read_done`]): the plugin's call `id`.
+    NotTaken {
+        id: u64,
+    },
     /// A plugin's call that waited to learn how its service takes a
     /// query ([`crate::pql`]): that is known now, AND THE ANSWER COMES
     /// WITH THE CALL.
@@ -852,6 +857,32 @@ const SHORT_ROW: u32 = 8;
 /// that is held ([`Driver::said_to`]): the browser host's `HELD_REASON`,
 /// word for word.
 const HELD_REASON: &str = "updates are on hold until your next action here";
+
+/// What a plugin is told when the node refuses somebody signed in a read:
+/// the browser host's words (Supervisor, host/deps.ts), under its kind,
+/// `not-signed-in`.
+const NOT_TAKEN: &str = "the network no longer takes this sign-in";
+
+/// A PLUGIN'S READ IS OVER: its answer, or why there is none, goes to the
+/// driver for the plugin's call `id`. A NODE THAT REFUSED SOMEBODY SIGNED
+/// IN THE READ (401, 403) NO LONGER TAKES THEIR SIGN-IN, and the driver is
+/// told that instead ([`Msg::NotTaken`]): one rule with the browser's
+/// host. A guest's read that is refused is failed in the node's words, as
+/// every other failure of a read is: nobody signed in.
+fn read_done(
+    tx: &mpsc::UnboundedSender<Msg>,
+    id: u64,
+    service: &str,
+    signed_in: bool,
+    result: Result<Vec<u8>>,
+) {
+    let _ = match result {
+        Err(error) if signed_in && crate::node::refused_the_caller(service, &error) => {
+            tx.send(Msg::NotTaken { id })
+        }
+        result => tx.send(Msg::Done { id, result }),
+    };
+}
 
 /// What a plugin asked to subscribe to, AS THE PLUGIN MADE THE REQUEST: its
 /// content type and its body, compared exactly (the browser host's
@@ -2722,6 +2753,12 @@ impl Driver {
                 self.sub_failed(&call.app);
                 self.done(call.id, Err(error));
             }
+            Msg::NotTaken { id } => {
+                self.done(
+                    id,
+                    Err(anyhow!("{}", failure(kind::NOT_SIGNED_IN, NOT_TAKEN))),
+                );
+            }
             Msg::Subscribe(command) => {
                 // Still wanted (its asker may have ended meanwhile)?
                 let wanted = match &command {
@@ -3066,6 +3103,7 @@ impl Driver {
         match call.method.as_str() {
             "query" => {
                 let a: args::query = psio::from_pssz(&call.body).map_err(bad)?;
+                let signed_in = !self.user.is_empty();
                 let (node, tx, service, at_least) = (
                     self.node.clone(),
                     self.tx.clone(),
@@ -3082,12 +3120,13 @@ impl Driver {
                     )
                     .await
                     .map(|answer| psio::to_pssz(&answer.body));
-                    let _ = tx.send(Msg::Done { id, result });
+                    read_done(&tx, id, &service, signed_in, result);
                 });
             }
             // The same with the block the answer was read at.
             "read" => {
                 let a: args::read = psio::from_pssz(&call.body).map_err(bad)?;
+                let signed_in = !self.user.is_empty();
                 let (node, tx, service, at_least) = (
                     self.node.clone(),
                     self.tx.clone(),
@@ -3104,13 +3143,14 @@ impl Driver {
                     )
                     .await
                     .map(|answer| psio::to_pssz(&answer));
-                    let _ = tx.send(Msg::Done { id, result });
+                    read_done(&tx, id, &service, signed_in, result);
                 });
             }
             // A read of a block or later: asked again while the node's
             // answer is of an earlier one.
             "read_at" => {
                 let a: args::read_at = psio::from_pssz(&call.body).map_err(bad)?;
+                let signed_in = !self.user.is_empty();
                 let floor = self.floor(self.whose(call.root));
                 let (node, tx, service, at_least) = (
                     self.node.clone(),
@@ -3129,7 +3169,7 @@ impl Driver {
                     let result = read_at_least(&node, &service, &a.request, at_least, why)
                         .await
                         .map(|answer| psio::to_pssz(&answer));
-                    let _ = tx.send(Msg::Done { id, result });
+                    read_done(&tx, id, &service, signed_in, result);
                 });
             }
             "subscribe" => {
@@ -11307,6 +11347,129 @@ pub(crate) mod tests {
         m.driver.node.doors.set(MARKET, crate::pql::Door::Text);
         m.subscribes_to(host::Query::graphql(LIST));
         assert_eq!(m.sent(), ["ask 1 { markets }"]);
+    }
+
+    const NOT_TAKEN_WORDS: &str = "not-signed-in: the network no longer takes this sign-in";
+
+    type Asked = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+    type Whole = std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>;
+
+    /// The node, played: it answers whatever it is asked with `status` and `body`.
+    async fn a_node_saying(
+        status: &'static str,
+        body: &'static str,
+    ) -> (crate::node::Node, Asked, Whole) {
+        crate::node::tests::node_playing(move |_, _| {
+            (status, String::new(), body.as_bytes().to_vec())
+        })
+        .await
+    }
+
+    /// What a node that gates says to nobody, where a path wants somebody.
+    const SIGN_IN_REQUIRED: &str = r#"{"error":"sign-in required"}"#;
+
+    impl Live {
+        /// The plugin reads, by the host's `method` ("query", "read",
+        /// "read_at"), OF ITS OWN ACCORD: the number of its request.
+        fn reads(&mut self, method: &str) -> u64 {
+            self.number += 1;
+            let query = host::Query::pql(b"what the market has".to_vec());
+            match method {
+                "read_at" => asks_host(
+                    &mut self.driver,
+                    &self.plugin,
+                    MARKET,
+                    None,
+                    self.number,
+                    method,
+                    &(query, 0u32),
+                ),
+                _ => asks_host(
+                    &mut self.driver,
+                    &self.plugin,
+                    MARKET,
+                    None,
+                    self.number,
+                    method,
+                    &(query,),
+                ),
+            }
+            self.number
+        }
+
+        /// The driver's steps until the plugin has an answer to its request
+        /// `number`: each step ends with what came to the driver.
+        async fn until_answered(&mut self, number: u64) {
+            for _ in 0..300 {
+                if !self.plugin.replies(number).is_empty() {
+                    break;
+                }
+                self.driver.step(Duration::from_millis(100)).await;
+            }
+            self.driver.settle();
+        }
+    }
+
+    /// SOMEBODY IS SIGNED IN AND THE NODE REFUSES THEM A READ (401, 403):
+    /// THE NETWORK NO LONGER TAKES THEIR SIGN-IN, and the plugin is told so
+    /// in the browser host's kind and words (Supervisor, host/deps.ts), by
+    /// each of the host's three reads. (It was told the node's words, with
+    /// no kind: "market: query refused (401 Unauthorized): ...".)
+    ///
+    /// FAULTS CAUGHT: the refusal handed on in the node's words, as it was,
+    /// by "query", by "read", by "read_at"; a 403 not taken for one.
+    #[tokio::test]
+    async fn a_read_the_node_refuses_somebody_signed_in_fails_as_a_sign_in_the_network_no_longer_takes(
+    ) {
+        for (status, method) in [
+            ("401 Unauthorized", "query"),
+            ("403 Forbidden", "read"),
+            ("401 Unauthorized", "read_at"),
+        ] {
+            let (node, _, _) = a_node_saying(status, SIGN_IN_REQUIRED).await;
+            let mut m = Live::made(&format!("refused-{method}"));
+            m.driver.node = node;
+            m.driver.node.token = Some("a token the node no longer takes".to_string());
+            let read = m.reads(method);
+            m.until_answered(read).await;
+            assert_eq!(
+                refusal(&m.plugin, read),
+                NOT_TAKEN_WORDS,
+                "{method}, {status}"
+            );
+        }
+    }
+
+    /// WHAT IS NO REFUSAL OF A SIGN-IN keeps the node's words: a guest's
+    /// read that a node which gates refuses (nobody signed in: there is no
+    /// sign-in to doubt), and a read of somebody signed in that fails in
+    /// any other way.
+    ///
+    /// FAULTS CAUGHT: a guest's refusal taken for one of a sign-in; every
+    /// refused read taken for one.
+    #[tokio::test]
+    async fn a_guests_refused_read_and_a_read_that_fails_otherwise_keep_the_nodes_words() {
+        let (node, _, _) = a_node_saying("401 Unauthorized", SIGN_IN_REQUIRED).await;
+        let mut m = Live::of("refused-guest", "", false);
+        m.driver.node = node;
+        m.driver.node.token = Some("a guest's token".to_string());
+        let read = m.reads("query");
+        m.until_answered(read).await;
+        assert_eq!(
+            refusal(&m.plugin, read),
+            format!("{MARKET}: query refused (401 Unauthorized): {SIGN_IN_REQUIRED}")
+        );
+
+        let (node, _, _) = a_node_saying("404 Not Found", "no such thing").await;
+        let mut m = Live::made("refused-otherwise");
+        m.driver.node = node;
+        m.driver.node.token = Some("alice's token".to_string());
+        let read = m.reads("query");
+        m.until_answered(read).await;
+        assert_eq!(
+            refusal(&m.plugin, read),
+            format!("{MARKET}: query refused (404 Not Found): no such thing")
+        );
     }
 
     #[test]

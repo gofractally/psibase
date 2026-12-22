@@ -222,6 +222,16 @@ pub fn query_refused_words(status: u16, body: &[u8]) -> String {
         .collect()
 }
 
+/// Whether `error` is a read of `service` that THE NODE REFUSED THE CALLER
+/// (401, 403), in the words [`Node::read`] fails with: it takes the caller
+/// for nobody where the path wants somebody, or does not let them.
+pub fn refused_the_caller(service: &str, error: &anyhow::Error) -> bool {
+    let words = format!("{error:#}");
+    [401, 403]
+        .iter()
+        .any(|status| words.starts_with(&format!("{service}: query refused ({status} ")))
+}
+
 /// What a node said when it was asked how a service takes a query.
 pub enum DoorSaid {
     /// Its schema, or that it has none and takes text. Kept: asked once.
