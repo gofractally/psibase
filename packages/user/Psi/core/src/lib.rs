@@ -438,8 +438,8 @@ pub mod ui {
 /// service by the file's content id (`setIcon`), and that the wallet
 /// reads, checks and shows; no code of psi's draws a coin in anybody's
 /// browser. The service stores the two files in its own account's files
-/// and registers them: at its `start`, at a bond's making, and with
-/// `setIcons` when a later version of this code changes a picture.
+/// and registers them: at its `start`, at a bond's making, and by its
+/// action `register` when a later version of this code changes a picture.
 ///
 /// - psi: the full moon in psi's night, with Psi cut into it.
 /// - a bond: a smaller moon under seven stars at dusk, the same for every
@@ -492,7 +492,7 @@ pub mod coins {
     /// Where their bytes are kept: the tier every node has and serves,
     /// and no transaction reads (the file store's `REPLICATED`).
     pub const TIER: u8 = 1;
-    /// The most bonds one `setIcons` gives their picture and words.
+    /// The most bonds one `register` gives their picture and words.
     pub const MAX_AT_ONCE: usize = 16;
 }
 

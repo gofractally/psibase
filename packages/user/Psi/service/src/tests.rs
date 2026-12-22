@@ -2096,7 +2096,7 @@ fn the_package_brings_its_site_and_lists_itself_in_the_store(
 /// token service was told by their content ids. The faults this catches:
 /// a start that registers nothing, or a picture the store does not have
 /// (the token service refuses it, and with it the start); a bond made
-/// without its picture, or with psi's; `setIcons` for psi alone, or
+/// without its picture, or with psi's; `register` for psi alone, or
 /// changing something when sent again, or naming a bond that is not one,
 /// or not registering the pictures this code holds for tokens that name
 /// none or another.
@@ -2113,7 +2113,7 @@ fn psis_tokens_have_their_pictures_psi_from_its_start_and_a_bond_from_its_making
     // Before psi is started: no picture, no file, and nothing to dress.
     assert_eq!(t.icon(t.token), None);
     assert_eq!(t.file(&coins::path(&coins::PSI)), None);
-    assert_eq!(err0(t.psi(carol).setIcons(vec![])), NOT_STARTED);
+    assert_eq!(err0(t.psi(carol).register(vec![])), NOT_STARTED);
 
     t.psi(PSI)
         .start(
@@ -2145,15 +2145,15 @@ fn psis_tokens_have_their_pictures_psi_from_its_start_and_a_bond_from_its_making
         .token;
     assert_eq!(t.icon(bond), Some(bond_id.clone()));
 
-    // `setIcons`: ANYBODY, and sent again it changes nothing.
-    t.psi(carol).setIcons(vec![]).get()?;
-    t.psi(carol).setIcons(vec![1]).get()?;
+    // `register`: ANYBODY, and sent again it changes nothing.
+    t.psi(carol).register(vec![]).get()?;
+    t.psi(carol).register(vec![1]).get()?;
     assert_eq!(t.icon(t.token), Some(psi_id.clone()));
     assert_eq!(t.icon(bond), Some(bond_id.clone()));
     // Refused: a closing no bond matures at; more than 16 at once.
-    assert_eq!(err0(t.psi(carol).setIcons(vec![1, 2])), NO_BOND);
-    assert_eq!(err0(t.psi(carol).setIcons(vec![1; 17])), TOO_MANY_BONDS);
-    t.psi(carol).setIcons(vec![1; 16]).get()?;
+    assert_eq!(err0(t.psi(carol).register(vec![1, 2])), NO_BOND);
+    assert_eq!(err0(t.psi(carol).register(vec![1; 17])), TOO_MANY_BONDS);
+    t.psi(carol).register(vec![1; 16]).get()?;
 
     // REGISTERED AGAIN: tokens that do not name the pictures this code
     // holds (here the issuer took them away; after an upgrade that
@@ -2161,12 +2161,12 @@ fn psis_tokens_have_their_pictures_psi_from_its_start_and_a_bond_from_its_making
     t.tok(PSI).removeIcon(t.token).get()?;
     t.tok(PSI).removeIcon(bond).get()?;
     assert_eq!((t.icon(t.token), t.icon(bond)), (None, None));
-    t.psi(carol).setIcons(vec![]).get()?;
+    t.psi(carol).register(vec![]).get()?;
     assert_eq!(
         (t.icon(t.token), t.icon(bond)),
         (Some(psi_id.clone()), None)
     );
-    t.psi(carol).setIcons(vec![1]).get()?;
+    t.psi(carol).register(vec![1]).get()?;
     assert_eq!(t.icon(bond), Some(bond_id));
     Ok(())
 }
@@ -2179,7 +2179,7 @@ fn psis_tokens_have_their_pictures_psi_from_its_start_and_a_bond_from_its_making
 /// faults this catches: a start that says nothing of psi's token, sets
 /// no mark or names no kind, or a mark the store does not have (the
 /// token service refuses it, and with it the start); a bond made without
-/// its words, or with the date of another closing; `setIcons` that
+/// its words, or with the date of another closing; `register` that
 /// leaves words that are not this code's, or says a bond's words of a
 /// bond that was not named.
 #[psibase::test_case(packages("Tokens", "Psi"))]
@@ -2246,8 +2246,8 @@ fn psis_tokens_have_their_words_psi_from_its_start_and_a_bond_from_its_making(
     assert_eq!(t.words_of(bond(1)), of_bond(1));
     assert_eq!(t.words_of(bond(3)), of_bond(3));
 
-    // `setIcons`, sent again, changes nothing.
-    t.psi(carol).setIcons(vec![1, 3]).get()?;
+    // `register`, sent again, changes nothing.
+    t.psi(carol).register(vec![1, 3]).get()?;
     assert_eq!(
         (t.words_of(t.token), t.mark()),
         (of_psi.clone(), Some(mark_id.clone()))
@@ -2276,7 +2276,7 @@ fn psis_tokens_have_their_words_psi_from_its_start_and_a_bond_from_its_making(
     let others = json!({ "displayName": "Other", "description": "other", "rim": "O" });
     assert_eq!(t.words_of(t.token), others);
     assert_eq!((t.mark(), t.kinds()), (None, json!([])));
-    t.psi(carol).setIcons(vec![3]).get()?;
+    t.psi(carol).register(vec![3]).get()?;
     assert_eq!(t.words_of(t.token), of_psi);
     assert_eq!((t.mark(), t.kinds()), (Some(mark_id), held));
     assert_eq!(

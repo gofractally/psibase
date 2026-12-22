@@ -596,9 +596,9 @@ pub mod service {
         );
         Tokens::call().setOffer(token, Kind(HELD), Some(Terms(HELD_TERMS)));
         // Its picture, where the bonds' face is in the store (`start`
-        // puts it there, and `setIcons` the face of a later version of
+        // puts it there, and `register` the face of a later version of
         // this code). Where it is not, the bond is made all the same and
-        // has none until `setIcons` names it.
+        // has none until `register` names it.
         if FilesQuery::call().fileSize(coins::BOND).is_some() {
             Tokens::call().setIcon(token, coins::BOND);
         }
@@ -632,7 +632,7 @@ pub mod service {
     /// person has its name (`psi_core::words`). The files are put where
     /// they are already (the store keeps a chunk it has), and the token
     /// service leaves what it has already as it is.
-    fn register(c: &Config) {
+    fn register_own(c: &Config) {
         for (id, svg) in [
             (coins::PSI, coins::PSI_SVG),
             (coins::BOND, coins::BOND_SVG),
@@ -689,7 +689,7 @@ pub mod service {
     /// row an account holds at it. Every term's bonds are for sale from
     /// the coming closing on. Emits `Config`, then `Carry` for each term
     /// (public). What this code holds of psi's tokens is registered
-    /// (`setIcons` says what; the token service says `IconSet`,
+    /// (`register` says what; the token service says `IconSet`,
     /// `Described`, `MarkSet` and `KindNamed`).
     ///
     /// Refused: "psi has been started"; "only psi itself may do this";
@@ -722,7 +722,7 @@ pub mod service {
         for term in TERMS {
             put_carry(term, first);
         }
-        register(&c);
+        register_own(&c);
     }
 
     /// REGISTERS THE PICTURES AND THE WORDS THIS CODE HOLDS
@@ -754,10 +754,10 @@ pub mod service {
     /// Refused: "psi has not been started"; "at most 16 bonds at once";
     /// "no such bond".
     #[action]
-    fn setIcons(bonds: Vec<u32>) {
+    fn register(bonds: Vec<u32>) {
         let c = config();
         require(bonds.len() <= coins::MAX_AT_ONCE, TOO_MANY_BONDS);
-        register(&c);
+        register_own(&c);
         let table = BondTable::read();
         for maturity in bonds {
             let bond = some(table.get_index_pk().get(&maturity), NO_BOND);

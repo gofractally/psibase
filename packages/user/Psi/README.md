@@ -78,7 +78,7 @@ tokens (`claim`) are still held at psi.
 | `claimDay(day)` | the payer, once the day is over | Its share of the psi that day sold, into its own balance where it lands, else held at psi |
 | `setLine(id, to, rate)` | psi | A budget line: `to` is due `rate` psi a day. Moves nothing: what the line was due stays due |
 | `payLine(id)` | anybody | Pays a line what it is due for the time passed |
-| `setIcons(bonds)` | anybody | For when a later version of the code changes a picture or a word: the pictures this code holds are stored in psi's files, and they and its words are registered: psi's coin and description for psi's token, psi's mark, the name of the account psi keeps for a person, and the bonds' face and a bond's words for each bond named (the closings they mature at, at most 16). Sent again it changes nothing |
+| `register(bonds)` | anybody | For when a later version of the code changes a picture or a word: the pictures this code holds are stored in psi's files, and they and its words are registered: psi's coin and description for psi's token, psi's mark, the name of the account psi keeps for a person, and the bonds' face and a bond's words for each bond named (the closings they mature at, at most 16). Sent again it changes nothing |
 
 A calendar shorter than a day (a test chain's) names bonds `bYYMMDDHHMM`.
 
@@ -93,7 +93,7 @@ service holds them and their content ids as constants (`psi_core::coins`), store
 its own account's files (at the top, beside the folder `site`, each under a name of its own
 content, in the tier every node serves) and tells the token service (`setIcon`, `setMark`):
 psi's token and psi's mark at `start`, a bond when it is made. `start` runs once and the
-pictures are constants of the code, so a later version that changes one needs `setIcons`:
+pictures are constants of the code, so a later version that changes one needs `register`:
 it stores the pictures the code then holds and registers them for psi's token, for psi's
 mark and for the bonds named; a bond that is not named
 keeps the face it was made with, which stays in the store under its own name.
@@ -118,8 +118,9 @@ A bond's two dated texts are made from the time it matures (`psi_core::bond_desc
 too, so that two bonds of one day are told apart: "1 psi on or after 19 Dec 2026, 15:30 UTC"
 and, on the rim, "19 DEC 26 15:30". A test of `psi-core` holds every one of these texts to
 the token service's bounds over ten years of closings of either calendar, since a text the
-token service refuses would stop a bond from being made. `setIcons` registers the words the
-code then holds as it does the pictures: psi's own always, a bond's for each bond named.
+token service refuses would stop a bond from being made. The action `register` puts in place
+the words the code then holds as it does the pictures: psi's own always, a bond's for each
+bond named.
 
 **What nobody bought rolls over** (the owner, 2026-12-19: "in the pools, if
 there are no bids, the amount forsale rolls over into the next pool

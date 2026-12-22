@@ -12,7 +12,7 @@
 //      of its issuer and nothing of the front shows; it turns back by itself after 7 seconds;
 //   5. the token's screen: the coin at its head (56); a press opens it large, with the token's unique name in the
 //      page's own text under it; a press turns it;
-//   6. PSI'S OWN PICTURE, where the chain's psi has registered one (`psi.setIcons`): a file of the account psi's own
+//   6. PSI'S OWN PICTURE, where the chain's psi has registered one (`psi.register`): a file of the account psi's own
 //      files, in no folder of the wallet's, read by its content id: it is the drawing kept with psi's code
 //      (PSI_SVG=<path to packages/user/Psi/coins/psi.svg>). Skipped, and said so, where the person has no psi or
 //      psi has no picture;
