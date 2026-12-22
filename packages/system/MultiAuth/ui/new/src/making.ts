@@ -13,15 +13,24 @@
 // NOTHING TYPED IS THE PERSON'S TO FIX: a name is made into what a name may be as it is typed (`cleanName`,
 // `cleanPerson` of page.ts, by the facts of the rule the hooks answer).
 //
-// "CREATE ACCOUNT" IS OFF WHERE THE PAGE KNOWS THE PRESS WOULD BE REFUSED, AND THE REASON IS SHOWN (`offOf`), each
-// in its own place: what the name lacks, at the marks under it; that it costs more than the person has, at the
-// price, with what they have; anything else in a line over the button. What the page cannot know (a name somebody
-// else has) is the network's to refuse: the account's row on the list then says so.
+// "CREATE ACCOUNT" IS OFF WHERE THE PAGE KNOWS THE PRESS WOULD BE REFUSED, AND THE REASON IS SAID AT THE BUTTON
+// (`offOf`): one short line right above it, which the button is described by. (At the button, and not under a
+// field: a list a browser draws under a field covers nothing the person has to read.) A price the person cannot
+// pay is also red where it stands. What the page cannot know (a name somebody else has) is the network's to refuse:
+// the account's row on the list then says so.
+//
+// THE FIELDS ARE NOBODY'S SIGN-IN (quiet.ts, and the library's `quiet-field.ts` behind it): what the account is to
+// be called is of no account yet, and somebody added is somebody else. They say nothing a password manager takes
+// for a sign-in's (no `name`, an example for a placeholder, none of a manager's words), and the one the person is
+// in is left as the view changes.
 //
 // AFTER THE PRESS THE PERSON IS BACK ON THE LIST AT ONCE (`leave`): the account is a row there, being made. The form
 // waits for nothing, and another account can be started while that one is on its way.
+import type { FieldWords } from "../../../../../user/CommonApi/common/packages/common-lib/src/quiet-field";
+
 import { type Amount, type Draft, type NameRule, type SharedHooks, why } from "./hooks";
-import { CHECK, CROSS, type Child, PEOPLE, avatar, clampNeeded, cleanName, cleanPerson, el, fits, handle, icon, majority, marksOf } from "./page";
+import { CHECK, CROSS, type Child, PEOPLE, avatar, clampNeeded, cleanName, cleanPerson, el, fits, handle, icon, majority, marksOf, reasonOf } from "./page";
+import { CALLED_WORDS, NEEDS_ID, PERSON_WORDS, leaveField, quietField } from "./quiet";
 import { type Making, answered, isMaking, removed, started } from "./welcome-core";
 import { PERSON } from "./welcome-words";
 
@@ -91,27 +100,36 @@ export const lacks = (cost: Amount | null, has: Amount | null): boolean => {
     return at(has) < at(cost);
 };
 
+// ---------------------------------------------------------------- what the fields say to a browser
+
+/**
+ * What the new account is to be called: the id its label points at and what a screen reader says, as "New shared
+ * account" has them (quiet.ts); the example is an account of one's own.
+ */
+export const CALLED = { ...CALLED_WORDS, example: "savings7" } as const satisfies FieldWords;
+/** Somebody to add to it. */
+export const ADDED = PERSON_WORDS;
+/** Under the field: what a name must have, and what it costs. The field is described by it. */
+const FACTS_ID = `${CALLED.id}-facts`;
+
 // ---------------------------------------------------------------- whether it can be sent
 
 /** What is asked for, as the form stands. `adding`: what is typed in "add a person" and not added. */
 export type Asked = { name: string; people: string[]; adding: string; needed: number };
 /** What the page knows: the person's accounts, the names on their way, what the name costs and what the person has. */
 export type Knows = { yours: string[]; making: string[]; cost: Amount | null; has: Amount | null };
-/**
- * Why "Create account" is off. "name": the marks under the name say it. "price": the price says it, with what the
- * person has. The others have a line of their own (`words`).
- */
-export type Off = { why: "name" | "price" } | { why: "yours" | "making" | "taken" | "typed"; words: string };
+/** Why "Create account" is off, and the line that says so at the button ("": nothing is typed yet, and nothing is said). */
+export type Off = { why: "name" | "price" | "yours" | "making" | "taken" | "typed"; words: string };
 
 /** Why the press would be refused, as far as the page knows; null: it can be pressed. */
 export const offOf = (rule: NameRule, asked: Asked, knows: Knows): Off | null => {
     const { name } = asked;
-    if (!fits(rule, name)) return { why: "name" };
+    if (!fits(rule, name)) return { why: "name", words: reasonOf(rule, { name, people: asked.people, needed: asked.needed }) };
     if (knows.yours.includes(name)) return { why: "yours", words: `You already have @${name}.` };
     if (knows.making.includes(name)) return { why: "making", words: `@${name} is being created.` };
     // (Somebody who is added is an account: a new one cannot have that name.)
     if (asked.people.includes(name)) return { why: "taken", words: `@${name} is taken.` };
-    if (lacks(knows.cost, knows.has)) return { why: "price" };
+    if (knows.has && lacks(knows.cost, knows.has)) return { why: "price", words: `You have ${said(knows.has)}` };
     // (Typed and not added: the account would be made without them.)
     if (asked.adding) return { why: "typed", words: `@${asked.adding} is not added yet.` };
     return null;
@@ -189,6 +207,8 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
     const create = () => {
         if (!rule || off(rule)) return;
         makings.start({ name: at.name, people: [...at.people], needed: at.needed }, again ? edit : "");
+        // (The person goes on to the list: the field they were in is left.)
+        leaveField();
         to.leave();
     };
 
@@ -196,7 +216,7 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
         // (With the last of them removed it is the plain case again: nothing of people is left open.)
         at = { ...at, people, adding: "", open: people.length > 1, needed: at.chosen ? clampNeeded(at.needed, people.length) : majority(people.length), chosen: at.chosen && people.length > 1 };
         draw();
-        card.querySelector<HTMLElement>(people.length > 1 ? "#add-person" : "#add-people")?.focus();
+        card.querySelector<HTMLElement>(people.length > 1 ? `#${ADDED.id}` : "#add-people")?.focus();
     };
     const addPerson = () => {
         if (!rule) return;
@@ -205,7 +225,7 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
         // (Nobody is held twice: what was typed is cleared, and the field stays.)
         at = { ...at, adding: "" };
         draw();
-        card.querySelector<HTMLElement>("#add-person")?.focus();
+        card.querySelector<HTMLElement>(`#${ADDED.id}`)?.focus();
     };
     const step = (by: number) => {
         at = { ...at, needed: clampNeeded(at.needed + by, at.people.length), chosen: true };
@@ -218,29 +238,27 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
         const short = lacks(cost(), has);
         return el(
             "div",
-            { class: "name-facts", id: "name-facts" },
-            el("ul", { class: "marks", id: "name-marks" }, ...marksOf(now, at.name).map((mark) => el("li", { class: mark.met ? "met" : "", "data-mark": mark.id, "data-met": String(mark.met) }, icon(CHECK, "tick"), mark.label))),
+            { class: "name-facts", id: FACTS_ID },
+            el("ul", { class: "marks", id: NEEDS_ID }, ...marksOf(now, at.name).map((mark) => el("li", { class: mark.met ? "met" : "", "data-mark": mark.id, "data-met": String(mark.met) }, icon(CHECK, "tick"), mark.label))),
             total
                 ? el(
                       "div",
                       // (Not yet answered for the name as it stands: the last figure stays, marked, and nothing flashes.)
                       { class: `price${short ? " short" : ""}`, id: "price", "data-short": String(short), "aria-busy": String(!cost()) },
                       el("span", { class: "cost" }, el("span", { class: "sr" }, "Price "), total.token.coin ? el("img", { class: "coin", src: total.token.coin, alt: "" }) : null, el("span", { id: "price-figure" }, figure(total)), ` ${total.token.name}`),
-                      short && has ? el("small", { class: "bad", id: "funds" }, `You have ${said(has)}`) : null,
                   )
                 : null,
         );
     };
 
-    /** The reason, where it has a line of its own, and the one primary action. */
+    /** The one primary action, and right above it the line that says why it is off. */
     const foot = (now: NameRule) => {
         const reason = off(now);
-        const described = !reason ? undefined : reason.why === "name" ? "name-marks" : reason.why === "price" ? "funds" : "why-off";
         return el(
             "div",
             { class: "foot", id: "foot" },
-            reason && "words" in reason ? el("p", { class: "why-off", id: "why-off", "data-why": reason.why, role: "status" }, reason.words) : null,
-            el("button", { class: "primary wide", id: "create", type: "submit", disabled: !!reason, "aria-describedby": described }, "Create account"),
+            reason?.words ? el("p", { class: "why-off", id: "why-off", "data-why": reason.why, role: "status" }, reason.words) : null,
+            el("button", { class: "primary wide", id: "create", type: "submit", disabled: !!reason, "aria-describedby": reason?.words ? "why-off" : undefined }, "Create account"),
         );
     };
 
@@ -253,20 +271,11 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
 
     const form = (now: NameRule) => {
         const shared = at.people.length > 1;
-        const input = el("input", {
-            id: "name",
-            type: "text",
-            name: "account-name",
-            autocomplete: "off",
-            autocapitalize: "none",
-            spellcheck: "false",
-            enterkeyhint: "done",
-            placeholder: "name",
-            "aria-label": "Account name",
-            "aria-describedby": "name-facts",
-        });
+        // (Nobody's sign-in, either of them: an example for a placeholder, no `name`, and what else the library has
+        // such a field say.)
+        const input = quietField(el("input", { enterkeyhint: "done", "aria-describedby": FACTS_ID }), CALLED);
         input.value = at.name;
-        const adding = el("input", { id: "add-person", type: "text", name: "person", autocomplete: "off", autocapitalize: "none", spellcheck: "false", enterkeyhint: "done", placeholder: "add a person", "aria-label": "Add a person" });
+        const adding = quietField(el("input", { enterkeyhint: "done" }), ADDED);
         adding.value = at.adding;
         const add = button("Add", "add", addPerson, "in-field", !at.adding);
         const made = el(
@@ -274,7 +283,7 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
             { class: "card", id: "new-account", novalidate: true, "data-shared": String(shared) },
             el("div", { class: "hero" }, icon(shared ? PEOPLE : PERSON, "big")),
             el("h1", {}, "New account"),
-            el("label", { class: "name-field", for: "name" }, el("span", { class: "at", "aria-hidden": "true" }, "@"), input),
+            el("label", { class: "name-field", for: CALLED.id }, el("span", { class: "at", "aria-hidden": "true" }, "@"), input),
             facts(now),
             shared
                 ? el(
@@ -301,7 +310,7 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
                       () => {
                           at = { ...at, open: true };
                           draw();
-                          card.querySelector<HTMLElement>("#add-person")?.focus();
+                          card.querySelector<HTMLElement>(`#${ADDED.id}`)?.focus();
                       },
                       "quiet add-people",
                   ),
@@ -386,6 +395,8 @@ export const mountMaking = (root: HTMLElement, hooks: MakingHooks, makings: Maki
     watchRule();
     return {
         stop: () => {
+            // (Another view takes the form's place: the field the person was in is left.)
+            leaveField();
             stops.forEach((end) => end?.());
             stopRule();
             stopQuote();

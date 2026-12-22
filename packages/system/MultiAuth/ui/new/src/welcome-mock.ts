@@ -35,7 +35,7 @@ import { tokenCoin } from "../../../../../user/CommonApi/common/packages/common-
 
 import type { Draft, Group, Invite, Live, Token } from "./hooks";
 import { type SampleGroup, makeDummy } from "./hooks-dummy";
-import { type Mounted, figure, makingsOf, mountMaking } from "./making";
+import { CALLED, type Mounted, figure, makingsOf, mountMaking } from "./making";
 import { standInQuote } from "./name-price-stand-in";
 import { el } from "./page";
 import { type Ways, type WelcomeHooks, guide, mount as mountWelcome } from "./welcome";
@@ -181,7 +181,7 @@ const route = () => {
         document.body.dataset.view = "form";
         shown = mountMaking(page, { session: dummy.session, making: { ...making, create }, watchShared: hooks.watchShared }, makings, { list: LIST, leave: () => void (window.location.hash = "") }, form[1]);
         // (`name` in the address: typed into the form as a person would type it, the first time the form opens.)
-        const name = page.querySelector<HTMLInputElement>("#name");
+        const name = page.querySelector<HTMLInputElement>(`#${CALLED.id}`);
         if (typed && name && !form[1]) {
             name.value = typed;
             name.dispatchEvent(new Event("input", { bubbles: true }));

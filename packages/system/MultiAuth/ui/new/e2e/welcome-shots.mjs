@@ -15,6 +15,11 @@
 // (Two controls stand under the list: there the walk first scrolls down to them, as a person reading down does.)
 // It waits for what the page shows and on no clock.
 //
+// AT EACH PICTURE IT ALSO SAYS WHETHER EVERY TEXT FIELD IN SIGHT IS NOBODY'S SIGN-IN to the engine that drew it
+// (`loud`, below): what the library has such a field say, no `name`, none of a password manager's words. THE LIST A
+// PASSWORD MANAGER DRAWS IS NOT SOMETHING A HEADLESS ENGINE HAS (Playwright's WebKit is not Safari, and has no
+// password manager): what is held is what a manager reads.
+//
 //   PLAYWRIGHT_CORE=<a directory that holds node_modules/playwright-core> SHOTS=<folder for the pictures>
 //       [ENGINE=chromium|webkit] [MOCK=<the built page, where it is not mock-dist's>] node e2e/welcome-shots.mjs
 // It ends "all held" or "<n> failed".
@@ -33,6 +38,8 @@ if (!shots || !fs.existsSync(mock)) {
 const pw = createRequire(process.env.PLAYWRIGHT_CORE ? path.join(process.env.PLAYWRIGHT_CORE, "/") : path.join(process.cwd(), "/"))("playwright-core");
 const engine = process.env.ENGINE === "webkit" ? "webkit" : "chromium";
 fs.mkdirSync(shots, { recursive: true });
+// What a field that is nobody's sign-in says, and the words a password manager reads: the library's own source.
+const { QUIET_ATTRIBUTES, WORDS_A_MANAGER_READS } = await import("../../../../../user/CommonApi/common/packages/common-lib/src/quiet-field.ts");
 
 let failed = 0;
 const browser = await pw[engine].launch({ headless: true });
@@ -48,6 +55,32 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
         if (!ok) failed++;
         console.log(ok ? "ok  " : "FAIL", `${width} ${scheme}: ${what}`);
     };
+    // EVERY TEXT FIELD IN SIGHT IS NOBODY'S SIGN-IN, as this engine has it: what the library has such a field say (its
+    // attributes), no `name`, none of a manager's words in its id, its placeholder or what labels it, and the rule
+    // that keeps Safari's own two buttons out of it among the page's styles.
+    const loud = () =>
+        page.evaluate(
+            ({ attributes, words }) => {
+                const reads = new RegExp(words, "i");
+                const faults = [];
+                const fields = [...document.querySelectorAll("#page input, #page textarea")].filter((field) => !["checkbox", "radio", "file", "hidden"].includes(field.getAttribute("type") ?? "text"));
+                for (const field of fields) {
+                    const what = field.id || field.tagName;
+                    for (const [name, value] of Object.entries(attributes)) if (field.getAttribute(name) !== value) faults.push(`${what}: ${name} is ${field.getAttribute(name)}`);
+                    if (field.hasAttribute("name")) faults.push(`${what}: has a name`);
+                    if (field.type !== "text") faults.push(`${what}: is of type ${field.type}`);
+                    const said = { id: field.id, placeholder: field.placeholder, "aria-label": field.getAttribute("aria-label") ?? "", title: field.title, label: [...(field.labels ?? [])].map((label) => label.textContent).join(" ") };
+                    for (const [where, text] of Object.entries(said)) if (reads.test(text)) faults.push(`${what}: its ${where} says "${text}"`);
+                    if (!said["aria-label"].trim()) faults.push(`${what}: nothing is said to a screen reader`);
+                    if (!field.placeholder) faults.push(`${what}: no example`);
+                }
+                const rules = [...document.styleSheets].flatMap((sheet) => [...sheet.cssRules]).map((rule) => rule.selectorText ?? "");
+                for (const button of ["credentials-auto-fill-button", "contacts-auto-fill-button"]) if (fields.length && !rules.some((selector) => selector.includes(`input[data-form-type="other"]::-webkit-${button}`))) faults.push(`no style rule keeps Safari's ${button} out of a field`);
+                return { faults, fields: fields.length };
+            },
+            { attributes: QUIET_ATTRIBUTES, words: WORDS_A_MANAGER_READS.source },
+        );
+    /** A picture, and what is held at each. It answers how many text fields were in sight. */
     const shot = async (name) => {
         const file = path.join(shots, `welcome-${name}-${width}-${scheme}${engine === "webkit" ? "-webkit" : ""}.png`);
         await page.screenshot({ path: file, fullPage: true });
@@ -60,9 +93,11 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
         );
         const wide = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
         const primary = await page.locator("#page .primary").count();
-        const ok = !small.length && !wide && primary <= 1;
+        const read = await loud();
+        const ok = !small.length && !wide && primary <= 1 && !read.faults.length;
         if (!ok) failed++;
-        console.log(ok ? "ok  " : "FAIL", path.basename(file), small.length ? `too small or out of the window: ${small.join(", ")}` : "", wide ? "wider than the window" : "", primary > 1 ? `${primary} primary actions` : "");
+        console.log(ok ? "ok  " : "FAIL", path.basename(file), small.length ? `too small or out of the window: ${small.join(", ")}` : "", wide ? "wider than the window" : "", primary > 1 ? `${primary} primary actions` : "", read.faults.length ? `a field a password manager would read as a sign-in's: ${read.faults.join("; ")}` : "");
+        return read.fields;
     };
     const open = async (show, rest = "") => {
         // (A fragment alone does not load the page anew: a blank page first.)
@@ -87,7 +122,7 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     };
     /** Typed key by key into the name, as a person types: what the price says after each key. */
     const typeName = async (typed) => {
-        await press("#name", "the name");
+        await press("#handle", "the name");
         const figures = [];
         for (const key of typed) {
             await page.keyboard.type(key);
@@ -115,13 +150,13 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
 
     // NEW ACCOUNT, THE PLAIN CASE: a name and nothing more. The price changes with each key.
     await press("#new", "New account");
-    await page.waitForSelector("#new-account #name");
+    await page.waitForSelector("#new-account #handle");
     held((await page.locator("#people, #needed, #add-person").count()) === 0 && (await page.locator("#add-people").count()) === 1, "the plain case has the name and a quiet Add people: nothing of people or approvals");
     held(await page.locator("#create").isDisabled(), "Create account is off with no name");
     held(!/\d of \d|approv/i.test(await page.locator("#new-account").innerText()), "nothing of the plain case reads as several people's");
-    await shot("form");
+    held((await shot("form")) === 1, "the plain case has one text field, and it is nobody's sign-in");
     const figures = await typeName("Rent Fund 9");
-    held((await page.locator("#name").inputValue()) === "rent-fund-9", `what is typed is made a name as it is typed: ${await page.locator("#name").inputValue()}`);
+    held((await page.locator("#handle").inputValue()) === "rent-fund-9", `what is typed is made a name as it is typed: ${await page.locator("#handle").inputValue()}`);
     held(new Set(figures).size > 4 && figures[0] !== figures.at(-1), `the price changes as the name is typed: ${figures.join(" | ")}`);
     held(/^[\d,]+(\.\d+)?$/.test(figures[0]) && figures[0].includes(","), `a large figure has its thousands commas: ${figures[0]}`);
     held((await page.locator("#price .cost").innerText()).endsWith("psi") && (await page.locator("#price img.coin").count()) === 1, "the token is its coin and its name");
@@ -153,7 +188,7 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
 
     // ADD PEOPLE: only then the People and the approvals needed; folded away again with the last of them removed.
     await press("#new", "New account");
-    await page.waitForSelector("#new-account #name");
+    await page.waitForSelector("#new-account #handle");
     await typeName("Our Team 12");
     await press("#add-people", "Add people");
     await page.waitForSelector("#add-person");
@@ -163,31 +198,31 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     await press("#add", "Add");
     await page.waitForSelector("#people");
     held((await page.locator("[data-person]").evaluateAll((all) => all.map((one) => one.dataset.person))).join() === "alice1,bob2" && (await page.locator("#needed-count").textContent()) === "2 of 2", "with somebody added there are the People and the approvals needed");
-    await shot("form-people");
+    held((await shot("form-people")) === 2, "with somebody added there are two text fields, and each is nobody's sign-in");
     await press('[data-person="bob2"] button', "the remove of bob2");
     await page.waitForSelector("#add-people");
     held((await page.locator("#people, #needed, #add-person").count()) === 0, "with the last of them removed, both are folded away again");
 
     // A NAME THE PERSON HAS: off, with the reason.
-    await page.locator("#name").fill("savings2");
+    await page.locator("#handle").fill("savings2");
     held((await page.locator("#create").isDisabled()) && (await page.locator("#why-off").textContent()) === "You already have @savings2.", "Create account is off for a name the person has, and says so");
     await shot("form-yours");
 
     // WHAT A NAME COSTS, by address: one the person cannot pay (what they have is said at the price), and one they can.
     await open("own", "&name=shop#new");
     await page.waitForSelector('#price[data-short="true"]');
-    held((await page.locator("#funds").textContent()) === "You have 1,000 psi" && (await page.locator("#create").isDisabled()), `a name that costs more than the person has: ${(await page.locator("#price").innerText()).replace(/\s+/g, " ")}`);
+    held((await page.locator("#create").isDisabled()) && (await page.locator("#why-off").count()) === 1, `a name that costs more than the person has: ${(await page.locator("#price").innerText()).replace(/\s+/g, " ")}`);
     await shot("form-price-short");
     await open("own", "&name=weekend-trip#new");
     await page.waitForSelector('#price[data-short="false"]');
-    held((await page.locator("#funds").count()) === 0 && (await page.locator("#create").isEnabled()), `a name the person can pay: ${(await page.locator("#price").innerText()).replace(/\s+/g, " ")}`);
+    held((await page.locator("#why-off").count()) === 0 && (await page.locator("#create").isEnabled()), `a name the person can pay: ${(await page.locator("#price").innerText()).replace(/\s+/g, " ")}`);
     await shot("form-price");
     // And a name that fits, which the person cannot pay (here they have 1 psi): the price alone puts the press off.
     await open("own", "&has=1&name=weekend-trip#new");
     await page.waitForSelector('#price[data-short="true"]');
     held(
-        (await page.locator('#name-marks [data-met="false"]').count()) === 0 && (await page.locator("#funds").textContent()) === "You have 1 psi" && (await page.locator("#create").isDisabled()) && (await page.locator("#why-off").count()) === 0,
-        "a name that fits and costs more than the person has: Create account is off, and what they have is said at the price",
+        (await page.locator('#handle-needs [data-met="false"]').count()) === 0 && (await page.locator("#why-off").textContent()) === "You have 1 psi" && (await page.locator("#create").isDisabled()),
+        "a name that fits and costs more than the person has: Create account is off, and what they have is said at the button",
     );
     await shot("form-price-alone");
 
@@ -219,7 +254,7 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     held((await page.locator('#accounts a[data-account="trip-fund8"]').count()) === 0, "it leads nowhere until it is made");
     await shot("making");
     await press("#new", "New account, while one is being made");
-    await page.waitForSelector("#new-account #name");
+    await page.waitForSelector("#new-account #handle");
     await typeName("Gift Box 3");
     await press("#create", "Create account");
     await page.waitForSelector('#accounts div[data-account="gift-box-3"][data-state="making"]');
@@ -234,9 +269,9 @@ for (const [width, height, scheme] of [[1280, 800, "dark"], [390, 844, "light"]]
     held((await page.locator('#accounts a[data-account="cafe-club6"]').count()) === 0 && (await bars()).length === 0, "it is not drawn as made, nor as being made");
     await shot("refused");
     await press('[data-account="cafe-club6"] .fix a', "Edit");
-    await page.waitForSelector("#new-account #name");
-    held((await page.locator("#name").inputValue()) === "cafe-club6", "Edit opens the form as it was asked for");
-    await page.locator("#name").fill("cafe-club7");
+    await page.waitForSelector("#new-account #handle");
+    held((await page.locator("#handle").inputValue()) === "cafe-club6", "Edit opens the form as it was asked for");
+    await page.locator("#handle").fill("cafe-club7");
     await press("#create", "Create account");
     await page.waitForSelector('#accounts div[data-account="cafe-club7"][data-state="making"]');
     held((await page.locator('[data-account="cafe-club6"]').count()) === 0, "sent again under another name, it takes the refused one's place");

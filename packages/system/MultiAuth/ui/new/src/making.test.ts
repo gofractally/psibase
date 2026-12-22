@@ -3,6 +3,8 @@
 // make (making.ts).
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { QUIET_ATTRIBUTES, WORDS_A_MANAGER_READS } from "../../../../../user/CommonApi/common/packages/common-lib/src/quiet-field";
+
 import type { Amount, Live, NameQuote, NameRule, Token } from "./hooks";
 import { type DummyOptions, type SampleGroup, makeDummy } from "./hooks-dummy";
 import { type MakingHooks, type Makings, figure, lacks, makingsOf, mountMaking, said } from "./making";
@@ -62,7 +64,9 @@ describe("the plain case, an account of the person's own", () => {
         expect.soft(page.q("#add-people")!.textContent).toBe("Add people");
         expect.soft(page.create().textContent).toBe("Create account");
         expect.soft(page.create().disabled).toBe(true);
-        page.type("#name", "ourteam12");
+        // (Nothing typed: the button is just off, and no line.)
+        expect.soft(page.q("#why-off")).toBeNull();
+        page.type("#handle", "ourteam12");
         expect.soft(page.create().disabled).toBe(false);
         // (Nothing of it reads as several people's: no number of approvals, no word of approving.)
         expect.soft(page.root.textContent).not.toMatch(/\d of \d|approv/i);
@@ -71,7 +75,7 @@ describe("the plain case, an account of the person's own", () => {
 
     it("asks the hooks once, for the person alone, and leaves for the list at once: before the network answers", async () => {
         const page = await open({ hold: true });
-        page.type("#name", "ourteam12");
+        page.type("#handle", "ourteam12");
         await page.submit();
         expect.soft(page.hooks.calls).toEqual(["create ourteam12 [alice1] 1"]);
         expect.soft(page.left.times).toBe(1);
@@ -84,7 +88,7 @@ describe("the plain case, an account of the person's own", () => {
 
     it("does not leave, and asks nothing, while Create account is off", async () => {
         const page = await open();
-        page.type("#name", "team");
+        page.type("#handle", "team");
         await page.submit();
         expect.soft(page.hooks.calls).toEqual([]);
         expect.soft(page.left.times).toBe(0);
@@ -92,16 +96,16 @@ describe("the plain case, an account of the person's own", () => {
 
     it("lets another be started while one is on its way; only the name that is on its way is not asked for again", async () => {
         const first = await open({ hold: true });
-        first.type("#name", "ourteam12");
+        first.type("#handle", "ourteam12");
         await first.submit();
         const again = await open({ hold: true }, { makings: first.makings });
-        again.type("#name", "gift-box-3");
+        again.type("#handle", "gift-box-3");
         expect.soft(again.create().disabled).toBe(false);
         expect.soft(again.q("#why-off")).toBeNull();
-        again.type("#name", "ourteam12");
+        again.type("#handle", "ourteam12");
         expect.soft(again.create().disabled).toBe(true);
         expect.soft(again.q("#why-off")!.textContent).toBe("@ourteam12 is being created.");
-        again.type("#name", "gift-box-3");
+        again.type("#handle", "gift-box-3");
         await again.submit();
         expect.soft(again.asked()).toEqual(["ourteam12", "gift-box-3"]);
         expect.soft(again.left.times).toBe(1);
@@ -111,8 +115,8 @@ describe("the plain case, an account of the person's own", () => {
 describe("what is typed", () => {
     it("is made a name as it is typed, the account's and a person's: nothing is the person's to fix", async () => {
         const page = await open();
-        page.type("#name", "Our Team 12!");
-        expect.soft(page.q<HTMLInputElement>("#name")!.value).toBe("our-team-12");
+        page.type("#handle", "Our Team 12!");
+        expect.soft(page.q<HTMLInputElement>("#handle")!.value).toBe("our-team-12");
         await page.press("#add-people");
         page.type("#add-person", "@BOB2");
         expect.soft(page.q<HTMLInputElement>("#add-person")!.value).toBe("bob2");
@@ -120,14 +124,16 @@ describe("what is typed", () => {
 });
 
 describe("why Create account is off", () => {
-    it("is said by the marks under the name where the name lacks something", async () => {
+    it("is said at the button, in one line it is described by, where the name lacks something", async () => {
         const page = await open();
-        page.type("#name", "team");
+        page.type("#handle", "team");
         expect.soft(page.create().disabled).toBe(true);
         expect.soft(page.q('[data-mark="length"]')!.dataset.met).toBe("false");
-        expect.soft(page.create().getAttribute("aria-describedby")).toBe("name-marks");
-        expect.soft(page.q("#why-off")).toBeNull();
-        page.type("#name", "ourteam12");
+        expect.soft(page.q("#why-off")!.textContent).toBe("Name too short: 8 characters at least");
+        expect.soft(page.create().getAttribute("aria-describedby")).toBe("why-off");
+        // (The line is right above the button: nothing stands between them.)
+        expect.soft(page.q("#why-off")!.nextElementSibling).toBe(page.create());
+        page.type("#handle", "ourteam12");
         expect.soft(page.q('[data-mark="length"]')!.dataset.met).toBe("true");
         expect.soft(page.create().disabled).toBe(false);
         expect.soft(page.create().getAttribute("aria-describedby")).toBeNull();
@@ -135,18 +141,18 @@ describe("why Create account is off", () => {
 
     it("is said in a line where the person has an account of that name already", async () => {
         const page = await open({ groups: [SAVINGS] });
-        page.type("#name", "savings22");
+        page.type("#handle", "savings22");
         expect.soft(page.create().disabled).toBe(true);
         expect.soft(page.q("#why-off")!.textContent).toBe("You already have @savings22.");
         expect.soft(page.create().getAttribute("aria-describedby")).toBe("why-off");
-        page.type("#name", "savings23");
+        page.type("#handle", "savings23");
         expect.soft(page.create().disabled).toBe(false);
         expect.soft(page.q("#why-off")).toBeNull();
     });
 
     it("is said in a line where the name is that of somebody added", async () => {
         const page = await open();
-        page.type("#name", "carol-three");
+        page.type("#handle", "carol-three");
         await page.add("carol-three");
         expect.soft(page.create().disabled).toBe(true);
         expect.soft(page.q("#why-off")!.textContent).toBe("@carol-three is taken.");
@@ -154,7 +160,7 @@ describe("why Create account is off", () => {
 
     it("is said in a line where somebody is typed and not added: the account is not made without them", async () => {
         const page = await open();
-        page.type("#name", "ourteam12");
+        page.type("#handle", "ourteam12");
         await page.press("#add-people");
         page.type("#add-person", "bob2");
         expect.soft(page.create().disabled).toBe(true);
@@ -172,56 +178,54 @@ describe("what a name costs", () => {
         expect.soft(page.q("#price")).toBeNull();
         const figures: (string | null | undefined)[] = [];
         for (const typed of ["o", "ou", "our", "ourteam", "ourteam1", "ourteam12"]) {
-            page.type("#name", typed);
+            page.type("#handle", typed);
             figures.push(page.q("#price-figure")?.textContent);
         }
         expect.soft(figures).toEqual(["100,000,000", "10,000,000", "1,000,000", "100", "10", "1"]);
         expect.soft(page.q("#price .cost")!.textContent).toBe("Price 1 psi");
         expect.soft(page.q<HTMLImageElement>("#price img.coin")!.getAttribute("src")).toBe(PSI.coin);
         // (Cleared, there is no name to price.)
-        page.type("#name", "");
+        page.type("#handle", "");
         expect.soft(page.q("#price")).toBeNull();
     });
 
-    it("puts Create account off where it is more than the person has, and says what they have at the price", async () => {
+    it("puts Create account off where it is more than the person has, and says what they have at the button", async () => {
         const page = await open({ quote: priced, funds: psi(5) });
-        page.type("#name", "ourteam1");
+        page.type("#handle", "ourteam1");
         expect.soft(page.q("#price-figure")!.textContent).toBe("10");
         expect.soft(page.q("#price")!.dataset.short).toBe("true");
-        expect.soft(page.q("#funds")!.textContent).toBe("You have 5 psi");
+        expect.soft([page.q("#why-off")!.textContent, page.q("#why-off")!.dataset.why]).toEqual(["You have 5 psi", "price"]);
         expect.soft(page.create().disabled).toBe(true);
-        expect.soft(page.create().getAttribute("aria-describedby")).toBe("funds");
-        expect.soft(page.q("#why-off")).toBeNull();
+        expect.soft(page.create().getAttribute("aria-describedby")).toBe("why-off");
         // A longer name, which they can pay.
-        page.type("#name", "ourteam12");
+        page.type("#handle", "ourteam12");
         expect.soft(page.q("#price")!.dataset.short).toBe("false");
-        expect.soft(page.q("#funds")).toBeNull();
+        expect.soft(page.q("#why-off")).toBeNull();
         expect.soft(page.create().disabled).toBe(false);
         // And the short one again, once they have enough: as what they have changes.
-        page.type("#name", "ourteam1");
+        page.type("#handle", "ourteam1");
         expect.soft(page.create().disabled).toBe(true);
         page.hooks.has(psi(10));
-        expect.soft(page.q("#funds")).toBeNull();
+        expect.soft(page.q("#why-off")).toBeNull();
         expect.soft(page.create().disabled).toBe(false);
     });
 
-    it("says what the person has also for a name that is too short to be made", async () => {
+    it("is shown, red where the person cannot pay it, also for a name the rule does not take: the line at the button is the name's", async () => {
         const page = await open({ quote: priced, funds: psi(5) });
-        page.type("#name", "team");
-        expect.soft(page.q("#price-figure")!.textContent).toBe("100,000");
-        expect.soft(page.q("#funds")!.textContent).toBe("You have 5 psi");
-        expect.soft(page.q('[data-mark="length"]')!.dataset.met).toBe("false");
+        page.type("#handle", "team");
+        expect.soft([page.q("#price-figure")!.textContent, page.q("#price")!.dataset.short]).toEqual(["100,000", "true"]);
+        expect.soft(page.q("#why-off")!.textContent).toBe("Name too short: 8 characters at least");
         expect.soft(page.create().disabled).toBe(true);
     });
 
     it("puts nothing off where what the person has is not known, and shows no price where names have none", async () => {
         const unknown = await open({ quote: priced });
-        unknown.type("#name", "ourteam1");
+        unknown.type("#handle", "ourteam1");
         expect.soft(unknown.q("#price-figure")!.textContent).toBe("10");
         expect.soft(unknown.q("#price")!.dataset.short).toBe("false");
         expect.soft(unknown.create().disabled).toBe(false);
         const free = await open();
-        free.type("#name", "ourteam1");
+        free.type("#handle", "ourteam1");
         expect.soft(free.q("#price")).toBeNull();
         expect.soft(free.create().disabled).toBe(false);
     });
@@ -235,11 +239,11 @@ describe("what a name costs", () => {
         mountMaking(page.root, hooks as typeof hooks & MakingHooks, page.makings, { list: "#", leave: () => {} });
         await settle();
         const answer = (name: string) => asked.filter((one) => one.name === name).forEach((one) => one.answer({ pending: false, followed: true, data: priced(name) }));
-        page.type("#name", "ourteam1");
+        page.type("#handle", "ourteam1");
         expect.soft(page.q("#price")).toBeNull();
         answer("ourteam1");
         expect.soft([page.q("#price-figure")!.textContent, page.q("#price")!.getAttribute("aria-busy")]).toEqual(["10", "false"]);
-        page.type("#name", "ourteam12");
+        page.type("#handle", "ourteam12");
         expect.soft([page.q("#price-figure")!.textContent, page.q("#price")!.getAttribute("aria-busy")]).toEqual(["10", "true"]);
         // (A late answer for the name that was typed before changes nothing.)
         asked[0].answer({ pending: false, followed: true, data: { total: psi(777) } });
@@ -268,7 +272,7 @@ describe("what a name costs", () => {
 describe("the people", () => {
     it("are folded away until somebody is added, there with the approvals needed once somebody is, and folded away again with the last of them removed", async () => {
         const page = await open();
-        page.type("#name", "ourteam12");
+        page.type("#handle", "ourteam12");
         await page.press("#add-people");
         // (The field to add somebody, and nothing else of people yet.)
         expect.soft(page.q("#add-person")).not.toBeNull();
@@ -294,7 +298,7 @@ describe("the people", () => {
 
     it("are asked for as they stand, with the number chosen, kept between 1 and the people there are", async () => {
         const page = await open();
-        page.type("#name", "ourteam12");
+        page.type("#handle", "ourteam12");
         await page.add("bob2");
         await page.add("carol3");
         await page.add("Bob2");
@@ -308,7 +312,7 @@ describe("the people", () => {
 
     it("are added on Enter in their own field, and that is not the form's press", async () => {
         const page = await open();
-        page.type("#name", "ourteam12");
+        page.type("#handle", "ourteam12");
         await page.press("#add-people");
         page.type("#add-person", "bob2");
         page.q("#add-person")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
@@ -352,20 +356,72 @@ describe("what the page keeps of the accounts it was asked to make", () => {
         await settle();
         expect.soft(first.asked()).toEqual(["cafe-club6: The name cafe-club6 is already taken. Choose another.", "gift-box-3"]);
         const page = await open({}, { makings: first.makings, edit: "cafe-club6" });
-        expect.soft(page.q<HTMLInputElement>("#name")!.value).toBe("cafe-club6");
+        expect.soft(page.q<HTMLInputElement>("#handle")!.value).toBe("cafe-club6");
         expect.soft(page.people()).toEqual([ME, "bob2"]);
         expect.soft(page.q("#needed-count")!.textContent).toBe("2 of 2");
-        page.type("#name", "cafe-club7");
+        page.type("#handle", "cafe-club7");
         await page.submit();
         expect.soft(page.asked()).toEqual(["cafe-club7", "gift-box-3"]);
         expect.soft(page.left.times).toBe(1);
     });
 });
 
+describe("what the form's fields say to a browser", () => {
+    /** Every field drawn that takes text. */
+    const fields = (root: ParentNode) => [...root.querySelectorAll<HTMLInputElement>("input, textarea")];
+    /** What a manager reads as a field's label: what it is labelled with, its title, the labels that hold it or point at it. */
+    const labelsOf = (field: HTMLInputElement): string[] => {
+        const said = [field.getAttribute("aria-label"), field.getAttribute("title")];
+        for (const label of field.ownerDocument.querySelectorAll("label")) if (label.contains(field) || (field.id && label.getAttribute("for") === field.id)) said.push(label.textContent);
+        return said.filter((words): words is string => !!words?.trim());
+    };
+    /** What is wrong with what the fields say, by the library's own attributes and words: none, for a field that is nobody's sign-in. */
+    const loud = (root: ParentNode): string[] =>
+        fields(root).flatMap((field) => [
+            ...Object.entries(QUIET_ATTRIBUTES).flatMap(([name, value]) => (field.getAttribute(name) === value ? [] : [`${field.id}: ${name} is ${field.getAttribute(name)}`])),
+            ...(field.hasAttribute("name") ? [`${field.id}: has a name`] : []),
+            ...(field.getAttribute("type") === "text" ? [] : [`${field.id}: is of type ${field.getAttribute("type")}`]),
+            ...[field.id, field.placeholder, ...labelsOf(field)].flatMap((words) => (WORDS_A_MANAGER_READS.test(words) ? [`${field.id}: says "${words}"`] : [])),
+            ...(field.getAttribute("aria-label")?.trim() ? [] : [`${field.id}: nothing is said to a screen reader`]),
+            ...(field.placeholder ? [] : [`${field.id}: no example`]),
+        ]);
+
+    it("is nobody's sign-in: what the library has such a field say, no name, an example, and none of a manager's words", async () => {
+        const page = await open();
+        expect.soft(fields(page.root).map((field) => field.id)).toEqual(["handle"]);
+        expect.soft(loud(page.root)).toEqual([]);
+        // The field somebody is added in, once it is there; and both with something typed and somebody added.
+        await page.press("#add-people");
+        expect.soft(fields(page.root).length).toBe(2);
+        expect.soft(loud(page.root)).toEqual([]);
+        page.type("#handle", "ourteam12");
+        await page.add("bob2");
+        expect.soft(fields(page.root).length).toBe(2);
+        expect.soft(loud(page.root)).toEqual([]);
+        // (The field is found by its label, and described by what stands under it.)
+        expect.soft(page.q("label.name-field")!.getAttribute("for")).toBe(page.q("#handle")!.id);
+        expect.soft(page.q(`#${page.q("#handle")!.getAttribute("aria-describedby")}`)!.querySelector("[data-mark]")).not.toBeNull();
+    });
+
+    it("is left as the account is asked for, and as the form is taken away: a list a browser drew over it goes with the focus", async () => {
+        const page = await open({ hold: true });
+        page.type("#handle", "ourteam12");
+        page.q("#handle")!.focus();
+        expect.soft(document.activeElement).toBe(page.q("#handle"));
+        await page.submit();
+        expect.soft(page.left.times).toBe(1);
+        expect.soft(document.activeElement).not.toBe(page.q("#handle"));
+        const again = await open();
+        again.q("#handle")!.focus();
+        again.mounted.stop();
+        expect.soft(document.activeElement).not.toBe(again.q("#handle"));
+    });
+});
+
 describe("the form's watches", () => {
     it("are one of what a name costs however much is typed, and all closed when the form is taken away", async () => {
         const page = await open({ quote: priced, funds: psi(5) });
-        for (const typed of ["o", "ou", "our", "ourteam12"]) page.type("#name", typed);
+        for (const typed of ["o", "ou", "our", "ourteam12"]) page.type("#handle", typed);
         // (The rule of a name, the person's accounts, what they have, and what the name as it stands costs.)
         expect.soft(page.hooks.watching()).toBe(4);
         page.mounted.stop();
@@ -384,10 +440,10 @@ describe("the form's watches", () => {
         page.mounted.stop();
         mountMaking(page.root, hooks as typeof hooks & MakingHooks, page.makings, { list: "#", leave: () => {} });
         await settle();
-        expect.soft(page.q("#name")).toBeNull();
+        expect.soft(page.q("#handle")).toBeNull();
         expect.soft(page.q("#unread-rule")!.textContent).toContain("Not available");
         await page.press("#refresh");
-        expect.soft(page.q("#name")).not.toBeNull();
+        expect.soft(page.q("#handle")).not.toBeNull();
         expect.soft(page.q("#unread-rule")).toBeNull();
     });
 });
