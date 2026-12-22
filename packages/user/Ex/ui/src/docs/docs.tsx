@@ -7,6 +7,7 @@ import { Link } from "../components/top";
 import { useArrive } from "../lib/arrive";
 import { DOCS, type DocName, docNamed } from "./contents";
 import "./docs.css";
+import { Fees } from "./fees";
 import { Interest } from "./interest";
 import { Defs } from "./kit";
 import { Margin } from "./margin";
@@ -16,7 +17,7 @@ import { PoolAndBook } from "./pool";
 import { Review } from "./review";
 import { Shares } from "./shares";
 
-const PAGES: Partial<Record<DocName, () => ReactNode>> = { money: Money, moves: Moves, pool: PoolAndBook, shares: Shares, margin: Margin, interest: Interest };
+const PAGES: Partial<Record<DocName, () => ReactNode>> = { money: Money, moves: Moves, pool: PoolAndBook, shares: Shares, fees: Fees, margin: Margin, interest: Interest };
 
 export default function Docs({ doc, part, moves }: { doc: string | null; part: string | null; moves: number }) {
     const entry = docNamed(doc), Page = entry ? PAGES[entry.name] : undefined, at = entry ? DOCS.indexOf(entry) : -1; // prettier-ignore

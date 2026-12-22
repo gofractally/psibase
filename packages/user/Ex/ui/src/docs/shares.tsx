@@ -1,6 +1,7 @@
 // POOL SHARES: what a share is, entering with one token or both, what shares earn, what they risk against simply
 // holding, leaving. Every figure is lib/example.ts's.
 import { FEE_PPM, POOL, SHARES, type Shared, TURN, USD, btc, price, sharesAt } from "../lib/example";
+import { usePage } from "../view";
 import { Arrow, C, DocLink, Fig, Fine, Next, Node, NotHere, Plot, Say } from "./kit";
 import { btcText, num, priceText, rateText, usdText } from "./say";
 
@@ -73,7 +74,7 @@ const Hold = () => (
 ); // prettier-ignore
 
 export function Shares() {
-    const e = SHARES.entry;
+    const e = SHARES.entry, { settings } = usePage(); // prettier-ignore
     return (
         <>
             <p className="lead">
@@ -125,7 +126,7 @@ export function Shares() {
 
             <h2 id="leave">Leaving</h2>
             <p>
-                <C k="exit-now">Exit pool pays both tokens at once: your shares&rsquo; part of each reserve and of the fees. The form says what you receive, and the page sends your exit with the least you accept of each token, a little under that: an exit that would pay less is refused.</C>
+                <C k="exit-now">Exit pool pays both tokens at once: your shares&rsquo; part of each reserve and of the fees. The form says what you receive, and the page sends your exit with the least you accept of each token, {rateText(settings.tolerance, 1)} under that: an exit that would pay less is refused.</C>
             </p>
             <p>
                 <C k="shares-market">Shares can also be sold. Anyone can make a market for a pool&rsquo;s shares against another token; it follows the same rules as every market, and where there is one the Pool tab offers &ldquo;Sell shares now&rdquo;.</C>

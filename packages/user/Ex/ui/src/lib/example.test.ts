@@ -5,8 +5,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { AFTER_SALES, type At, BEFORE_SALES, BOOK, BTC, DEAR, FALL, FEE_PPM, LEAST, LEVEL, LONG, POOL, type Part, SALES, SHARES, type Shared, TESTED, TURN, USD, YEAR, at, btc, buyInTurn, costAt, cover, enterWithUsd, feeOn, interest, leastResting, leave, movedBy, nextBit, partOf, poolAt, price, priceOf, ratePath, restsBack, sharesAt, standing, usd } from "./example";
-import { enter } from "./pool";
+import { AFTER_SALES, type At, BEFORE_SALES, BOOK, BTC, DEAR, FALL, FEE_MOST_PPM, FEE_PPM, LEAST, LEVEL, LONG, POOL, PAID, type Part, SALES, SHARES, SHORT, type Shared, TESTED, TURN, USD, YEAR, at, btc, buyInTurn, costAt, cover, enterWithUsd, feeOn, interest, leastResting, leave, movedBy, nextBit, partOf, poolAt, price, priceOf, ratePath, restsBack, sharesAt, standing, usd } from "./example";
+import { enter, fee as feeOf } from "./pool";
 import { minimumBase, restsAt } from "./price";
 import { take } from "./take";
 
@@ -310,5 +310,44 @@ describe("the example's figures, against the exchange's own test files", () => {
         // the shares hold more of the token that fell
         expect([twice.base < SHARES.before.base, twice.quote > SHARES.before.quote, half.base > SHARES.before.base, half.quote < SHARES.before.quote]).toEqual([true, true, true, true]);
         expect([Math.abs(twice.worth - (btc(twice.base) * 2 * price(POOL) + usd(twice.quote))) < 1e-6, twice.held]).toEqual([true, 100 * 2 * price(POOL) + 5_400_000]);
+    });
+
+    // -------------------------------------------------------------------- fees
+    it("a sale to the pool: 0.1 BTC brings what the short play's own sale brought, with the fee on top of what is sold, in BTC and in the one payment, and leaves the pool as it left it", () => {
+        // (`play-short`: the plays' market; its borrower sells 0.1 BTC to the pool as it was made)
+        const sale = vector("stage2/play-short").steps[3], r = sale.expect.result!; // prettier-ignore
+        expect([sale.action, sale.args.side, sale.args.amount]).toEqual(["take", 1, String(SHORT.sold)]);
+        expect([String(SHORT.gets), String(SHORT.fee)]).toEqual([r.quote, r.fee]);
+        expect(sale.expect.transfers.filter((t) => t.memo === "Payment for a trade").map((t) => [t.token, t.amount])).toEqual([[1, String(SHORT.total)]]);
+        expect(sale.expect.transfers.filter((t) => t.memo === "Order filled").map((t) => [t.token, t.amount])).toEqual([[2, String(SHORT.gets)]]);
+        // the fee lies beside the first token's reserve: a sale pays it in what it sells
+        expect(sharedAfter(sale)).toEqual({ ...SHORT.after, shares: POOL.base, feeBase: SHORT.fee, feeQuote: 0n });
+        expect(SHORT.total).toBe(SHORT.sold + SHORT.fee);
+    });
+
+    it("the fee is the market's part of all that is handed over, the fee included, and the least that is that: of the docs' purchase, of its sale, of each part of its order of 1 BTC; the page's own library charges the same", () => {
+        const charged: [bigint, bigint][] = [[LONG.fee, LONG.pays], [SHORT.fee, SHORT.sold], ...TURN.parts.map((p): [bigint, bigint] => [p.fee, p.quote])];
+        expect(charged.length).toBe(5);
+        for (const [fee, traded] of charged) {
+            // at least the market's part of the whole; one unit less would be under it
+            expect([String(traded), fee * 1_000_000n >= (traded + fee) * FEE_PPM, (fee - 1n) * 1_000_000n < (traded + fee - 1n) * FEE_PPM]).toEqual([String(traded), true, true]);
+            expect(fee).toBe(feeOf(traded, Number(FEE_PPM)));
+        }
+    });
+
+    it("where the docs' order's payment went: the pool's reserve grew by the price of what the pool sold, the resting orders are paid their price for all they sold, and the fee of every part is the rest of what was paid", () => {
+        expect(PAID.toReserve).toBe(TURN.after.quote - POOL.quote);
+        expect(PAID.toOrders).toBe(costAt(TURN.rests.base, TURN.rests.at));
+        expect([PAID.fromPool, PAID.fromOrders]).toEqual([POOL.base - TURN.after.base, TURN.rests.base]);
+        expect(PAID.fee).toBe(TURN.parts.reduce((all, p) => all + p.fee, 0n));
+        expect([PAID.all, PAID.toReserve + PAID.toOrders + PAID.fee]).toEqual([TURN.total, TURN.total]);
+    });
+
+    it("the most a market's fee can be is what the exchange's own file makes a market at and refuses one unit above; a market with no fee is made too", () => {
+        // (`create-refusals`: a fee of 100,001 millionths is `bad fee`; markets are made at 100,000 and at 0)
+        const made = vector("create-refusals").steps.filter((s) => s.action === "createMarket");
+        const fees = (refused: boolean) => made.filter((s) => (s.expect.refused === "bad fee") === refused && (refused || !s.expect.refused)).map((s) => BigInt(s.args.feePpm as number));
+        expect(fees(true)).toEqual([FEE_MOST_PPM + 1n]);
+        expect([fees(false).includes(FEE_MOST_PPM), fees(false).includes(0n), fees(false).every((f) => f <= FEE_MOST_PPM)]).toEqual([true, true, true]);
     });
 });

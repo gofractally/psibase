@@ -321,3 +321,25 @@ export function sharesAt(usdForOne: number) {
     const worth = btc(mine.base) * usdForOne + usd(mine.quote), held = btc(SHARES.before.base) * usdForOne + usd(SHARES.before.quote); // prettier-ignore
     return { base: mine.base, quote: mine.quote, worth, held, less: (held - worth) / held };
 }
+
+// -------------------------------------------------------------------- fees
+/** The most a market's fee can be, in millionths: 10% (`create-refusals`: one more is refused). */
+export const FEE_MOST_PPM = 100_000n;
+/**
+ * A sale to the pool alone: what `sold` of BTC brings. After it the pool's two amounts multiplied are what they were
+ * (rounded up, in the pool's favour); the fee is on top of what is sold, in BTC.
+ */
+export function sellToPool(p: Pool, sold: bigint, ppm: bigint = FEE_PPM) {
+    const gets = p.quote - ceilDiv(p.base * p.quote, p.base + sold), fee = feeOn(sold, ppm); // prettier-ignore
+    return { sold, gets, fee, total: sold + fee, after: { base: p.base + sold, quote: p.quote - gets } as Pool };
+}
+/** 0.1 BTC sold to the pool as it was made (`play-short`: its borrower's sale). */
+export const SHORT = sellToPool(POOL, BTC / 10n);
+/**
+ * WHERE THE PAYMENT OF THE DOCS' ORDER OF 1 BTC WENT (`TURN`): the price of what the pool sold into its reserve, the
+ * resting orders' price to them, and the fee of all of it to the pool, beside its reserve.
+ */
+export const PAID = (() => {
+    const [toPool, fromPool, toOrders, fromOrders] = [TURN.moved.toPool, TURN.moved.fromPool, TURN.moved.toOrders, TURN.moved.fromOrders];
+    return { all: TURN.total, toReserve: toPool - TURN.fee, fromPool, toOrders, fromOrders, fee: TURN.fee };
+})();
