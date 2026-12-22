@@ -1809,11 +1809,8 @@ const drawLauncher = () => {
         onOpen: (app) => {
             if (who !== as) return;
             closePanel();
-            if (app === STORE_APP) {
-                storeUp = true;
-                draw();
-                return $("store-back").focus({ preventScroll: true });
-            }
+            // (THE STORE'S ICON IS AN APP'S ICON LIKE ANY OTHER: the store's own page, in its frame, at the store's
+            // address, with one entry of the tab's history. Nothing of the dock's own is drawn in its place.)
             // (The person went somewhere by themselves: a welcome they were in is over. A press on an app whose page
             // did not come up is the second try. As a press on any row of the dock's that opens an app.)
             endWelcome();

@@ -44,7 +44,8 @@ const FAULTS = [
         find: "apps: seeded([...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured), settings?.get()),",
         put: 'apps: seeded([...((document.body.dataset.had ||= String(apps.length || "")), apps.slice(0, Number(document.body.dataset.had) || apps.length)), ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured), settings?.get()),',
     },
-    { name: "the App Store's icon opens the store's own page in the frame", file: MAIN, find: "            closePanel();\n            if (app === STORE_APP) {", put: "            closePanel();\n            if (app === STORE_APP && storeUp) {" },
+    // (NOT AMONG THESE ANY MORE: what the App Store's icon opens. It opens the store's own page at the store's address,
+    // as every icon opens its app, and that is held on the dummy hooks: address-faults.mjs.)
     { name: `"Remove" takes the icon away and the store is not asked`, file: MAIN, find: "            const removed = await hooks.removeApp(app);", put: '            const removed: Awaited<ReturnType<typeof hooks.removeApp>> = app ? { state: "applied" } : await hooks.removeApp(app);' },
     // (TWO THINGS say "Remove" cannot be asked for: the network is gone (`link.dark`), and the store did not answer
     // (`dockCant`). With every connection cut both are so, and either alone keeps the badges away: the fault takes

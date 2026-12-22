@@ -38,8 +38,12 @@ const pkg = path.join(here, "..");
  * that neither does). `walk`: the walk's file in this folder, run as
  * `node <walk> <engine> <page> none`. `me`: the file that was started, for the usage line. `scratchName`: the
  * scratch folder's name begins with it.
+ *
+ * ANOTHER PAGE THAN THE LAUNCHER'S MOCK (Home's own page on the dummy hooks, address-faults.mjs) says what it is built
+ * from: `documents`, the page's documents that are copied beside `src`; `config`, the vite config that builds it;
+ * `env`, the two names that config reads the copy's folder and the page's folder from.
  */
-export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName }) {
+export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName, documents = ["launcher-mock.html"], config = "vite.mock.config.mts", env: named = { root: "HOME_MOCK_ROOT", out: "HOME_MOCK_OUT" } }) {
     const args = process.argv.slice(2);
     const flag = (name) => args.find((arg) => arg === `--${name}` || arg.startsWith(`--${name}=`));
     const [engine, only] = args.filter((arg) => !arg.startsWith("--"));
@@ -102,12 +106,12 @@ export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName }) 
     const copy = (n) => {
         const root = path.join(scratch, `case-${n}`);
         const page = path.join(scratch, `page-${n}`, "index.html");
-        cpSync(path.join(pkg, "launcher-mock.html"), path.join(root, "launcher-mock.html"));
+        for (const document of documents) cpSync(path.join(pkg, document), path.join(root, document));
         cpSync(path.join(pkg, "src"), path.join(root, "src"), { recursive: true });
         return { root, page };
     };
     const build = async ({ root, page }) => {
-        const made = await run("yarn", ["vite", "build", "--config", "vite.mock.config.mts", "--logLevel", "error"], { HOME_MOCK_ROOT: root, HOME_MOCK_OUT: path.dirname(page) }, 180_000);
+        const made = await run("yarn", ["vite", "build", "--config", config, "--logLevel", "error"], { [named.root]: root, [named.out]: path.dirname(page) }, 180_000);
         return made.status === 0 ? null : made.out.trim().split("\n").slice(-6).join(" | ");
     };
     /** The walk on a copy's page: its green checks, and its reds in order (`first`: the first red of its part of the walk). */
