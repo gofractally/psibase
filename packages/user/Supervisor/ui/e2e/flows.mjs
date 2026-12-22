@@ -3233,9 +3233,23 @@ await flow("s1-forged-via-comes-to-rest", async (r) => {
 
 // ---- An app's page does not enter itself as another account by asking the plugins: it switches only by the visitor's word.
 
-/** What host:login says when an app that may not call `api.login` calls it (Host/plugin/login: `check_caller`, which names the function and the caller). */
+/**
+ * What host:login says when an app that may not call `api.login` calls it (Host/plugin/login: `check_caller`, which names
+ * the function and the caller). THE RULE REFUSES BY A PANIC: the page that asked is told only that the plugin trapped
+ * ("wasm trap: ..."), which says nothing of why; the rule's own words are written, as an error, to the console of the tab
+ * the supervisor's frame is in. So that is where the refusal is read.
+ */
 const LOGIN_RULE = `[login@host:login/api] Unauthorized caller: ${wallet}`;
-const byLoginRule = (said) => said.startsWith("refused") && said.includes(LOGIN_RULE);
+const saysLoginRule = (lines) => lines.filter((line) => line.includes(LOGIN_RULE)).length;
+/** Whether `answer` is a refusal and the rule's words are among `lines` (a tab's console): they may come a moment after the answer, and are waited for. */
+const byLoginRule = async (tab, answer, lines) => {
+    if (!answer.startsWith("refused")) return false;
+    for (const end = Date.now() + 10000; !saysLoginRule(lines); ) {
+        if (Date.now() > end) return false;
+        await tab.waitForTimeout(100);
+    }
+    return true;
+};
 /** A name that is no function of host:login's `api`. */
 const NO_SUCH_LOGIN = "loginAsAnother";
 
@@ -3260,23 +3274,32 @@ await flow("x4-app-does-not-enter-itself-by-a-plugin-call", async (r) => {
     // The wallet's page as a person has it: in Home's frame, where it asks Home's page for the supervisor.
     const view = pageOf(p, wallet).frame();
     if (!view) throw new Error(`Home shows no page of the wallet's: the tab is at ${label(p.page.url())}`);
-    const inHome = await view.evaluate(asks, ["login", other]);
-    // (Asked the same way of a name that is no function of that interface: what a refusal for want of the function says.)
+    // (Asked first of a name that is no function of that interface: what a refusal for want of the function says, and
+    // that the rule's words are not said for it. The tab's console is `p.log`, emptied as the round began.)
     const noSuch = await view.evaluate(asks, [NO_SUCH_LOGIN, other]);
+    const inHome = await view.evaluate(asks, ["login", other]);
+    const inHomeByRule = await byLoginRule(p.page, inHome, p.log);
     // And a page at the wallet's origin at the top of a tab (WALLET_BARE), which holds the supervisor's frame itself,
     // as an app's page that did not hand the tab to Home would.
     const bare = await p.context.newPage();
+    const bareSaid = [];
+    bare.on("console", (m) => bareSaid.push(m.text()));
     let atTop;
+    let atTopByRule = false;
     try {
         await bare.goto(WALLET_BARE);
         atTop = await bare.evaluate(asks, ["login", other]);
+        atTopByRule = await byLoginRule(bare, atTop, bareSaid);
     } finally {
         await bare.close().catch(() => undefined);
         await p.page.bringToFront().catch(() => undefined);
     }
     await settle(p, 3000);
     r.loads = p.nav.filter((n) => !n.redirect).length;
-    r.route = `${routeOf(p.nav)}${p.nav.length ? "; " : ""}in Home: "${inHome.slice(0, 110)}"; at the top of a tab: "${atTop.slice(0, 110)}"`;
+    // (Home's tab heard the rule's words once if `login` alone was refused by it there: the name that is no function was
+    // asked in the same tab, before it, and the round's wait is over.)
+    const saidInHome = saysLoginRule(p.log);
+    r.route = `${routeOf(p.nav)}${p.nav.length ? "; " : ""}in Home: "${inHome.slice(0, 110)}", the rule's words in the tab's console ${saidInHome} time(s); at the top of a tab: "${atTop.slice(0, 110)}", the rule's words there ${saysLoginRule(bareSaid)} time(s); a name that is no function: "${noSuch.slice(0, 110)}"`;
     r.passkey = passkeyAsked(p);
     r.presses = p.presses;
     const after = await sessionAt(p, wallet);
@@ -3284,10 +3307,11 @@ await flow("x4-app-does-not-enter-itself-by-a-plugin-call", async (r) => {
     // REFUSED BY THE RULE FOR WHO MAY CALL IT, AND NOT FOR WANT OF THE FUNCTION. `login` has moved once (it was host:accounts
     // activeApp.login), and a call to where a function no longer is is refused too: asked there, this flow held with no
     // rule behind it. So the refusal is read: the rule's own names the function and the app that called
-    // (Host/plugin/login `check_caller`), and a name that is no function there, asked beside it, is refused without those words.
-    expect(r, byLoginRule(inHome), `the wallet's page in Home asked host:login api.login("${other}") and was not refused by the rule for its callers ("${LOGIN_RULE}"): ${inHome}`);
-    expect(r, byLoginRule(atTop), `a page at the wallet's origin, at the top of a tab, asked host:login api.login("${other}") and was not refused by the rule for its callers ("${LOGIN_RULE}"): ${atTop}`);
-    expect(r, noSuch.startsWith("refused") && !byLoginRule(noSuch), `host:login api.${NO_SUCH_LOGIN}, which is no function, was answered as the rule answers \`login\`, so the refusal read above tells nothing apart: ${noSuch}`);
+    // (Host/plugin/login `check_caller`), in the console of the tab that asked, and a name that is no function there,
+    // asked in the same tab, is refused without those words: Home's tab hears them once, for `login`.
+    expect(r, inHomeByRule, `the wallet's page in Home asked host:login api.login("${other}") and was not refused by the rule for its callers ("${LOGIN_RULE}" in the tab's console): ${inHome}`);
+    expect(r, atTopByRule, `a page at the wallet's origin, at the top of a tab, asked host:login api.login("${other}") and was not refused by the rule for its callers ("${LOGIN_RULE}" in the tab's console): ${atTop}`);
+    expect(r, noSuch.startsWith("refused") && saidInHome === 1, `host:login api.${NO_SUCH_LOGIN}, which is no function, was not refused (${noSuch}), or was answered as the rule answers \`login\` (the rule's words were said ${saidInHome} time(s) in Home's tab, where \`login\` was asked once), so the refusal read above tells nothing apart`);
     expect(r, after === now, `the wallet's host was ${now}'s and, by its own page's call alone, is ${after ?? "nobody"}'s`);
     expect(r, (await sessionAt(p, homeApp)) === homeWas, `Home was ${homeWas}'s and, by the wallet's page's call alone, is ${(await sessionAt(p, homeApp)) ?? "nobody"}'s`);
     expect(r, shown.kind === "app" && shown.who === shownWas.who && shown.within === shownWas.within, `Home showed ${shownWas.says} and, after the wallet's page's call, shows ${shown.says}`);
