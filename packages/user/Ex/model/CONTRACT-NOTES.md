@@ -11604,9 +11604,14 @@ handed, and the kept product of those. Each of the three comparisons is red by i
 **NOT HERE.** A trade the row cannot pay until it has collected (the owner's fourth
 condition): the same test is run over such a trade with that rule.
 
-## 22 Dec, 06:55: A KNOWN DIVERGENCE FROM THE TESTED DESIGN, PINNED AS IT IS (not mended; the owner's to rule as a job of its own)
+## 22 Dec, 06:55: A KNOWN DIVERGENCE FROM THE TESTED DESIGN, PINNED AS IT IS (MENDED on 22 Dec, 08:30: the section of that hour; what follows is how it stood)
 
-**WHAT A PERSON SEES.** After forced covers in part, a borrower who adds a little collateral
+**NO LONGER SO.** Every deposit of collateral is accepted now, from one atom up (the section
+of 08:30). The test named below is gone; its play is the first state of
+`a_deposit_after_covers_in_part_leaves_him_on_the_group_he_stood_on`, and the rule as it
+stood here is the planted fault `DpOff`.
+
+**WHAT A PERSON SAW.** After forced covers in part, a borrower who adds a little collateral
 is refused `under the maintenance margin`; one who adds enough is accepted. The tested
 design (T) accepts every deposit: it has no margin row, and a deposit files nothing there.
 It is older than the covers by the group's record: the model as it stood before them
@@ -11874,3 +11879,182 @@ over for 15 and goes. (At 40: after his one claim 14 are behind and that sale ne
 with `collectMost` 1 the owner's claim of order 2 hands over for one, is paid 3,339,605 and
 event 18 says 3,001,997 unpaid; his claim at the end pays 3,002,299 (all his generation is
 due) and event 18 says 0.
+
+## 22 Dec, 08:30: A DEPOSIT AFTER COVERS IN PART LEAVES HIM ON THE GROUP HE STOOD ON (the divergence of 06:55 is mended: "filed no lower than the cover left him")
+
+The ruling, 22 Dec, as the coordinator gave it: of the three ways the first and no other,
+"filed no lower than the cover left him". A deposit of collateral that does not reach the
+next step of the ladder puts him back on the group he stood on, at the figure the cover
+wrote; so any deposit is accepted, as the tested design (T) accepts it. No new row, no new
+index, no change to where new loans file. The other two ways are not built.
+
+**WHAT A DEPOSIT DOES NOW.** A borrower may put any amount of collateral into his margin
+row, from one atom up, whatever covers came before. Where what his row then holds reaches a
+higher step of the ladder he is filed there, as always. Where it does not, and a cover has
+written the figure of the group he stands on, he stays on that group exactly as his
+hand-over left him: the same step, the same units, the same collateral counted. Nobody else
+of the group moves, and the group's record (its units, its collateral, the atoms it keeps
+for its members' roundings, so where its next cover starts) is to the atom what it was.
+What he put in lies in his margin row, his own, counted for nothing until, with what he
+adds later, it reaches a step; then all his row holds is counted, as the filing always
+counted it. His own action hands over for him first, as every action of his does, and his
+event 10 says the same step, units and `ratio`.
+
+**WHERE THE RULE BEFORE REFUSED** (the section of 06:55; measured again while the vector
+was made). A cover in part keeps the group's place, the number of its step, and writes its
+figure, the raised line's own. A person's own action filed him again by the ladder. While
+the figure the covers wrote has not passed the ladder's next step above the group's own,
+the ladder's step for his collateral is his group's own and that filing put him back on it
+by itself. Once it has, the ladder's step for his collateral is a fresh one UNDER the
+figure, and so under the raised line: `under the maintenance margin`, until he added enough
+to reach the ladder's next step (665,608 atoms in the pin's play, about half a hundredth
+of the 135,838,080 his position counts).
+
+**AS BUILT** (`margin_enter`, `margin_end`, `stands_on`, src/margin.rs).
+- `margin_enter` takes the sender's position off its group, as before; where a cover wrote
+  the group's figure it keeps the group's row as it was, for this action alone (`Stood`:
+  the row; and, where he was the group's last member and the row went, the units of the
+  group nobody answered for, which left the token's units with it). Nothing is stored.
+- `margin_end` works out where the filing puts him BEFORE it writes anything: the step
+  and the collateral a unit that step counts, or the refusal.
+- A DEPOSIT is `toMargin` of the token he does not owe, in an action that paid nothing
+  back, borrowed nothing and took nothing out. Where the filing would refuse it, or put him
+  on a figure NOT ABOVE the one the cover wrote for the group he stood on, `stands_on`
+  puts back exactly what `margin_enter` took: the group's row, his second key and, for the
+  group's last member, its spare units in the token's units and the count of steps in use.
+  His position's row is not written.
+- Every other action of his own (collateral taken out, a payment back, a loan, an order, a
+  cancel, a claim) is filed as before, and a cover reads the group as before.
+
+**THE TESTS** (`a_deposit_after_covers_in_part_leaves_him_on_the_group_he_stood_on`,
+tests/cover_accounting.rs). The pin's play: three borrow 1,000,003, 2,500,001 and 777,777
+base on one step and the line is raised to 0.12 and to 0.135, ten minutes apart. Four
+states: as the pin stood (two covers, two of the three behind); everybody handed over for;
+the last of his group (the other two have put in more and stand higher; the units their
+roundings left spare, three, are the group's still); one cover only. In each, 1, 10 and 10,000
+atoms and one atom less than reaches the next step (665,607 in the pin's state, the
+largest the rule before refused; after one cover one atom already reaches it).
+| the check | the planted fault, and what is red |
+|---|---|
+| a deposit after covers in part is accepted | `DpOff`, the rule before: `m1 puts in 1 atoms: under the maintenance margin` |
+| it leaves him where his hand-over alone leaves him (his row and its read against the same state after actions that only collect) | `DpAtomCounted`, an atom of what he put in counted as his group's: his row counts 135,838,081, with nothing put in 135,838,080 |
+| it moves nobody else and nothing of his group (the whole margin book against that state) | `DpSlackDropped`: the group keeps 0 atoms for roundings, kept 2. `DpSpareNotBack`, the last of his group: the token's units are 223,287,695,537, were ...540 |
+| what he put in is his own (every row of the ledger against that state, but for the atoms moved from his spot row to his margin row) | `DpAtomGained`, an atom of the pool's row paid into his margin row: after a deposit of 1 atom his row holds 137,258,452; with nothing put in, 137,258,450 |
+| a deposit that reaches the next step files him there, as before (one deposit of the least that reaches it; and the rest on top of what an earlier deposit left in his row: the books the rule before leaves) | `DpNeverUp` |
+| collateral taken out and a new loan after such a deposit file as they did before (each against the rule before, at the raised line and with the line back) | `DpAnyAction`: `m1 takes out what he put in: accepted; by the rule before: collateral in use` |
+
+**THE MEMBER-BY-MEMBER REFERENCE HAS TWO MORE CHECKS** (tests/common/per_borrower.rs; they
+hold in every play and stream the tests walk, with and without deposits):
+- a cover never starts OVER its members' sum (it was measured, 0 of 232; now it is held);
+- his own action leaves his row counting never more than his units at his group's figure.
+
+**DEPOSITS MIXED INTO THE HOURLY PLAYS**
+(`deposits_mixed_into_the_hourly_plays_keep_the_bounds_of_the_findings`). The four hourly
+plays of the vectors (three who owe USD between them, the price falling, a clock step
+every hour for twenty-five hours and a cover in part at each); after
+the clock step of every hour, and of every third hour, one of the three in turn puts in 1,
+10, 100, 1,000, 10,000, 2, 37, 512, 4,999 or 9,999 atoms of BTC. The allowance at nothing
+and at its defaults; one collected an action and nobody collecting: 32 walks, each held as
+every stream is (the reference at every cover and hand-over, every invariant, each
+covering action against the same action from the members' sum) and EVERY DEPOSIT ACCEPTED.
+Planted, red by name in the walks of one play: `DpOff` (`every deposit is accepted`),
+`DpAtomCounted` (`his own action leaves his row counting never more ...`: 1,027,224,187
+for units his group's figure counts 1,027,224,186 for), `DpSlackDropped` (`a cover never
+starts over the members' sum`: from 3,264,391,342 where its 3 members count ...341).
+THE TABLES (`the_tables_with_deposits_mixed_into_the_hourly_plays`, `--ignored`; the four
+plays together, 100 covers in part in every line; "before all": covers of the group of
+several before all had handed over; "start", "member", "group": the most atoms a cover
+started under the members' sum, one member stood under T's member-by-member figure, the
+members of one group together):
+| the allowance, collected an action | no deposit: before all; start, member, group; hand-overs | a deposit every hour | every third hour |
+|---|---|---|---|
+| nothing, 1 | 72; 6, 4, 6; 106 | 30; 3, 2, 3; 220 | 66; 5, 4, 6; 136 |
+| nothing, 2 | 72; 4, 3, 4; 178 | 0; 0, 0, 0; 250 | 48; 3, 2, 3; 202 |
+| nothing, nobody collecting | 72; 37, 25, 37; 10 | 72; 5, 4, 6; 90 | 72; 14, 9, 14; 37 |
+| defaults, 1 | 72; 6, 4, 7; 106 | 30; 3, 2, 3; 220 | 66; 5, 4, 6; 136 |
+| defaults, 2 | 72; 4, 3, 4; 178 | 0; 0, 0, 0; 250 | 48; 3, 2, 3; 202 |
+| defaults, nobody collecting | 72; 35, 25, 35; 10 | 72; 6, 4, 7; 90 | 72; 14, 9, 15; 37 |
+In every line: no cover started over the members' sum; none came earlier than from the
+members' sum and none was made only here; at most 2 of the 100 were one part of 2^20
+larger (11,300 atoms more bought), as without deposits. In these walks no figure is larger
+with deposits than without: a deposit is the depositor's own action, which hands over for
+him, so fewer covers find somebody behind.
+
+**THE JUDGE** (`a_deposit_after_covers_in_part_stands_where_the_tested_models_member_stands`,
+judge/judge.rs). T has no margin row and no deposit: collateral is what a level counts for
+a member's units, taken from his wallet when he joins the level, and all else he holds is
+his wallet's. So a deposit that leaves him on his group is no action there, and one that
+files him higher is its `SetLevel`; the judge counts his spot row and his margin row
+together against T's wallet, as everywhere. THE WORLD: the pin's loans and raises in a pool
+seven times the streams' (the pin's own pool is over the 2^40 - 1 atoms T's amounts end
+at), the allowance at nothing as in every judged run; so the figures are not the pin's own
+(the least that reaches the next step is 665,675 here).
+- The three after two covers, everybody handed over for: deposits of 1, 10, 10,000 and
+  665,674 atoms. The whole play is the same in both, step for step: before and after the
+  deposit he stands on step 514 with 52,232,674,083 units and 135,952,496 atoms counted,
+  here and in T; the later cover (the line to 0.15) buys 336,060 and sells 50,412,773 for
+  the three, the same in both; and so does every hand-over after it.
+- One alone after two covers (a group of one): 1, 10, 10,000 and 681,847 atoms, the same
+  ((514; 52,205,164,529; 135,863,633); the later cover buys 79,395). 681,848 file him on
+  step 518 in both (137,944,745 counted), and the later raise does not cover him.
+- The three after ONE cover: one atom already reaches the next step; he is filed on 516
+  in both and the later cover is the same.
+- Planted, the judge's own lines: `DpOff`: `we refuse the move: under the maintenance
+  margin`. `DpAtomCounted`: `taker's collateral counted on the base step 514: ours
+  135952497, tested 135952496`. `DpAtomGained`: `taker's quote: ours moved by 119351707,
+  tested by 119351706`.
+- SOMEBODY BEHIND (nobody collecting): the judge cannot go past finding 1 of 05:50. The
+  three after two covers part at the second cover, BEFORE the deposit (the figure a cover
+  writes); after one cover they part at the cover after the deposit, by the same line.
+  These states are held by the model's own walks above, inside the bounds of that finding.
+
+**FINDING 3 (met by the judge's play of the deposit; NOT OF THE DEPOSIT: the same with the
+rule before planted; the owner's to rule; AS BUILT STANDS; no bound was widened): A MEMBER'S
+COUNTED COLLATERAL CAN BE ONE ATOM UNDER T's MEMBER WITH EVERYBODY HANDED OVER.** Point 3 of
+finding 1 ("each member keeps never more than T's member, and fewer by at most his share
+of that difference", none here) is one atom too strong, for the cause of finding 2: a
+group of several keeps units no member answers for, and the figure a cover writes is what
+is left over ALL the group's units; T's level has its members' units alone. The two give a
+member the same atom unless his count is a whole number of atoms to within the part of
+those spare units. THE PLAY
+(`finding_a_member_is_counted_an_atom_under_where_his_count_is_whole_to_within_a_spare_unit`):
+the three after two covers, everybody handed over for; taker puts in the least that
+reaches the next step (665,675) and is filed on 518, in both; the line is raised to 0.15
+and the two who remain are covered, the same cover in both (257,483 bought), both counting
+406,956,912 for the group. Over T's 154,332,144,603 units maker's count is 310,390,940.0006,
+rounded up 310,390,941; over this model's 154,332,144,604 it is 310,390,939.9986, rounded
+up 310,390,940. Never an atom more for him; the atom stays in the group's count and is the
+pool's rounding. The judge's line for it is red in that play and the test pins the line.
+
+**WHERE THE MODEL AND T STILL PART AFTER A DEPOSIT** (neither was bent):
+1. WHAT HE PUT IN UNDER A STEP CANNOT LEAVE AGAIN WHILE HE STANDS AT THE RAISED LINE:
+   taking out the 10,000 atoms he put in, or one atom, is `collateral in use` (a withdrawal
+   files him by the ladder, under the figure the cover wrote), and so are the atoms his row
+   held uncounted before (1,420,370 in the pin's play). With the line back where it was all
+   three are accepted. As before the mend, action for action (`AFTER_A_DEPOSIT`). In T
+   those atoms never left his wallet: there is nothing for it to refuse.
+2. THE OTHER ACTIONS OF HIS OWN AT THE RAISED LINE ARE FILED BY THE LADDER STILL (printed
+   by `what_a_borrower_covered_in_part_is_answered_at_the_raised_line`, `--ignored`): in
+   the pin's play he owes 796,469 base; paying back 1 or 100 is `under the maintenance
+   margin`, the least payment accepted is 3,844; buying back 10,000 by a margin take is
+   refused, 100,000 accepted; the cancel and the `cancelAll` of his own small resting
+   margin ask (10,000 base) are accepted after the first cover and `under the maintenance
+   margin` after the second. T accepts every payment back. Not of this job.
+3. With somebody behind: finding 1, as above. 4. Finding 3, one atom.
+
+**THE VECTORS.** One new file, `cover-deposit-after-covers` (stage 2, 13 steps; rules CV2,
+MG4); no other file moved, and none moved before it was added (no file deposited a little
+after covers that had carried the figure past a step). Bob and carol sell 1,000,000 base
+borrowed on one step, each with the least quote of his own that files him there (11,983,535
+and 12,213,561); the line is raised to 0.12 and to 0.15, a cover in part each; bob puts in
+1 atom, 10,000, then 800,571 (all but one atom of what reaches the next step): accepted,
+his event 10 the same step, units and `ratio` each time; one atom more files him on the
+next step (event 11: two steps in use; `ratio` 0); the line to 0.16 covers carol's group
+alone. Planted, of the family `cover-deposit`: `DpOff` (refused at the first deposit),
+`DpNeverUp` (the atom that reaches the next step does not file him there).
+
+**WHAT RAN.** The model's suite whole: 179 green (10 more are printers, `--ignored`). The
+judge whole, printers too: 54 green. `ex-vec gen`: the one new file, no other moved.
+`check`: 204 vectors, none failed. `faults`: 194 caught by their families, 134 held by the
+crate's tests, none uncaught. `coverage`: 36 rules and 28 refusals looked for, none not
+covered.

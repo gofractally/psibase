@@ -6,6 +6,28 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-22 (second): A DEPOSIT OF COLLATERAL IS ALWAYS ACCEPTED (`../model/CONTRACT-NOTES.md`,
+  the section of 22 Dec, 08:30; the divergence from the tested design that the section of
+  06:55 pinned is mended). After forced
+  covers in part the figure of a borrower's group is the raised line's own, between two steps
+  of the ladder. A `toMargin` of the token he does not owe, in an action that pays nothing
+  back, borrows nothing and takes nothing out, from one atom up: where what his margin row
+  then holds reaches a higher step of the ladder he is filed there, as before; where it does
+  not, HE STAYS ON THE GROUP HE STOOD ON, AT THE FIGURE THE COVER WROTE, as his hand-over left
+  him (the action hands over for him first, like every action of his): his event 10 says the
+  same step, the same units and the same `ratio`; no other position, no group's record and no
+  debt row changes; what he put in lies in his margin row, his own, counted for nothing until
+  with what he adds later it reaches a step, and then all of it is counted. Before, such a
+  deposit was `under the maintenance margin`. Collateral taken out, a payment back, a loan, an
+  order, a cancel and a claim are filed as they were. ONE NEW FILE in `stage2/`,
+  `cover-deposit-after-covers` (rules CV2, MG4); no other file moved. Two borrow on one step,
+  two raises of the line cover the group in part; one of them puts in 1 atom, 10,000 atoms
+  and then all but one atom of what reaches the next step (each accepted, the same step,
+  units and `ratio`), then the one atom more (filed on the next step: event 11 says two steps
+  in use, his event 10 that step and `ratio` 0); a third raise covers the other one alone.
+  Planted faults of the family `cover-deposit`: `DpOff` (a deposit filed by the ladder under
+  the figure the cover wrote: refused), `DpNeverUp` (he is left on his group though he
+  reaches the next step).
 - 2026-12-22: FORCED COVERS BY THE GROUP'S RECORD (`../model/CONTRACT-NOTES.md`, the sections
   of 22 Dec). THE PARAMETERS HAVE FOUR MORE FIELDS, after `chaseWindow`, in this order: `sweep`
   (1), `roundingAtoms` (3), `roundingDebt` (1), `collectMost` (64). Every stage 2 file that

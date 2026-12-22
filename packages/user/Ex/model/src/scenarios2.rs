@@ -1263,6 +1263,109 @@ fn collecting() -> Vec<(String, Value)> {
     vec![v.done()]
 }
 
+/// A DEPOSIT AFTER COVERS IN PART (the owner's ruling by the coordinator, 22 Dec: filed no
+/// lower than the cover left him). One file, `cover-deposit-after-covers`. The script asks
+/// the model for the figures it needs (the least quote that files each of the two on the
+/// one step; the least deposit that reaches the next step, by the rule before, planted)
+/// and holds that each raise of the line covers the group in part and that each deposit
+/// does what the note says, so the file cannot lose its point unseen.
+fn deposit_after_covers() -> (String, Value) {
+    use crate::fault::{Fault, Faults};
+    let act = |s: &Step| crate::vector::action(s.0, &s.1).expect("an action");
+    let step_of = |m: &crate::Model, who: &str| {
+        let p = m.s2.margin.positions.get(&(who.to_string(), 1));
+        p.map(|p| (p.step, p.round))
+    };
+    let note = "A DEPOSIT OF COLLATERAL AFTER FORCED COVERS IN PART IS ALWAYS ACCEPTED (the owner's ruling, 22 Dec: filed no lower than the cover left him; the tested design accepts every deposit). The opening margin is set to the line's own figure. (1) Bob sells 1,000,000 base he borrows with the least quote of his own that files him on the step 12,000,000 would (his row then holds next to nothing his step does not count); carol the same, on bob's step: one group of two. (2) Ten minutes later the maintenance margin is raised to 0.12, and ten minutes after that to 0.15: each raise covers the group in part (events 13, 11, the pool's, 8), and the action hands over for one of the two (event 15, the transfer). The figure a cover writes for the group is the raised line's own, between two steps of the ladder; after the second it is past the group's own step, and the ladder's step under it would stand under the line. (3) Bob puts 1 atom of quote into his margin row, then 10,000, then all but one atom of what reaches the next step of the ladder: each is ACCEPTED and leaves him ON THE GROUP HE STOOD ON, at the figure the cover wrote, exactly as his hand-over left him (his own action hands over for him first: event 15 and its transfer in the first of them; the second hands over for carol, the collection): his event 10 says the same step, the same units and the same `ratio`, and more in his margin row; nobody else is moved, and what he put in lies in his margin row, his own, counted for nothing yet. (4) One atom more reaches the next step of the ladder: he is filed there (event 11: two steps in use; event 10: that step, `ratio` 0), counted for all his row holds, as one deposit of the whole would have filed him. (5) Ten minutes later the line is raised to 0.16: carol, alone on the group now, is covered in part again; bob, a step higher, is not. (Planted: a deposit filed by the ladder as before the ruling is refused `under the maintenance margin` at (3); one that never files him higher leaves him on his group at (4), to be covered with carol at (5).)";
+    let line = |ppm: u64| set_params(1, &[("openMarginPpm", 1_000_000), ("maintMarginPpm", ppm)]);
+    let quote = |amount: u64| mv("toMargin", 2, amount);
+    // The least quote of his own with which `who`'s sale of 1,000,000 base he borrows is
+    // filed on the step 12,000,000 files bob on: his row then holds next to nothing that
+    // the step does not count.
+    let least_own = |v: &V, who: &'static str| {
+        let (m, now) = (v.model(), v.clock);
+        let files = |own: u64| {
+            let m1 = m.step(now, who, &act(&quote(own))).ok()?.0;
+            let m2 = m1.step(now, who, &act(&sell_m(1_000_000))).ok()?.0;
+            step_of(&m2, who)
+        };
+        let target = match step_of(&m, "bob") {
+            Some(stands) => stands,
+            None => files(12_000_000).expect("the loan opens"),
+        };
+        // (The second sale is at a lower price: it needs a little more.)
+        let (mut lo, mut hi) = (1u64, 24_000_000);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if files(mid).is_some_and(|s| s >= target) {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        assert_eq!(files(lo), Some(target), "{who} with {lo} of his own");
+        vec![(who, quote(lo)), (who, sell_m(1_000_000))]
+    };
+    let mut v = s2("cover-deposit-after-covers", &["CV2", "MG4"], note, M)
+        .usual()
+        .step("ex", set_params(1, &[("openMarginPpm", 1_000_000)]))
+        .then(|v| least_own(v, "bob"))
+        .same()
+        .then(|v| least_own(v, "carol"));
+    for ppm in [120_000, 150_000] {
+        v = v.wait(600).then(|v| {
+            let (m, now) = (v.model(), v.clock);
+            let (_, out) = m.step(now, "ex", &act(&line(ppm))).expect("the line");
+            let parts = out.more.cover_steps.iter().filter(|c| c.num > 0);
+            assert_eq!(
+                parts.count(),
+                1,
+                "the raise to {ppm} covers the group in part"
+            );
+            vec![("ex", line(ppm))]
+        });
+    }
+    v = v.same().then(|v| {
+        let (m, now) = (v.model(), v.clock);
+        let stood = step_of(&m, "bob").expect("bob owes");
+        assert_eq!(step_of(&m, "carol"), Some(stood), "one group of two");
+        // The least that reaches the next step: by the rule before the ruling.
+        let mut before = m.clone();
+        before.faults = Faults::one(Fault::DpOff);
+        let reaches = |amount: u64| before.step(now, "bob", &act(&quote(amount))).is_ok();
+        let (mut lo, mut hi) = (1u64, 1 << 30);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if reaches(mid) {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        assert!(lo > 10_003, "{lo} atoms reach the next step");
+        // Each of the three leaves him where he stood; the atom after them files him higher.
+        let puts = [1, 10_000, lo - 10_002, 1];
+        let mut at = m;
+        for (i, amount) in puts.iter().enumerate() {
+            at = at
+                .step(now, "bob", &act(&quote(*amount)))
+                .expect("a deposit")
+                .0;
+            let higher = step_of(&at, "bob").is_some_and(|s| s.0 > stood.0);
+            assert_eq!(higher, i == 3, "the deposit {i} of {puts:?}");
+        }
+        puts.iter().map(|amount| ("bob", quote(*amount))).collect()
+    });
+    v = v.wait(600).then(|v| {
+        let (m, now) = (v.model(), v.clock);
+        let (_, out) = m.step(now, "ex", &act(&line(160_000))).expect("the line");
+        let covered: Vec<u32> = out.more.cover_steps.iter().map(|c| c.members).collect();
+        assert_eq!(covered, [1], "carol's group alone is covered");
+        vec![("ex", line(160_000))]
+    });
+    v.done()
+}
+
 /// Forced covers (margin, part 3). The rule names: CV1 when a cover is made, CV2 how much
 /// (the least part, and the exact collateral a unit written on the step), CV3 the charge,
 /// CV4 the whole cover and the crossing, CV5 filing meets a written ratio.
@@ -1326,6 +1429,7 @@ fn covers() -> Vec<(String, Value)> {
             })
             .done(),
     );
+    out.push(deposit_after_covers());
     for (name, note, stream) in cover_streams() {
         out.push(stream_vector(name, note, &stream));
     }

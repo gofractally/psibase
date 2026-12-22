@@ -2080,25 +2080,13 @@ fn a_claim_is_paid_as_far_as_its_row_reaches_and_the_rest_stays_claimable() {
     );
 }
 
-// ----- a known divergence from the tested design -------------------------------------------
+// ----- a deposit after covers in part --------------------------------------------------------
 
-/// A KNOWN DIVERGENCE FROM THE TESTED DESIGN, older than the covers by the group's record
-/// (found 22 Dec; the owner's to rule, as a job of its own). PINNED AS IT IS TODAY, NOT
-/// MENDED: AFTER COVERS IN PART, ADDING A LITTLE COLLATERAL IS REFUSED AND ADDING ENOUGH
-/// IS ACCEPTED. Three borrow on one step; the line is raised once, or twice (covers in
-/// part: the figure the last one wrote for the group is the line's own). Then `m1` moves
-/// quote into his margin row. Answered: the least amount that is accepted after `covers`
-/// covers, and what one atom less is refused with. (`f`: planted for the deposit alone.)
-///
-/// WHY: his own action files him again by the ladder, and where the ladder's step under
-/// the figure the cover wrote counts LESS collateral a unit than the cover left him at,
-/// that step is under the raised line. He must add enough to reach the next step of the
-/// ladder. The tested design accepts every deposit: it has no margin row, and a deposit
-/// files nothing there.
-fn a_little_collateral_after_covers(
-    f: Faults,
-    covers: u32,
-) -> Result<(u64, Option<String>), String> {
+/// THREE ON ONE STEP, COVERED IN PART `covers` TIMES (the play of the divergence pinned on
+/// 22 Dec, 06:55): three borrow on one step and the line is raised once for each cover.
+/// The figure the last cover wrote for the group is the line's own, between two steps of
+/// the ladder. No fault is planted in it. `settled`: everybody is handed over for after it.
+fn three_covered_in_part(covers: u32, settled: bool) -> Result<World, String> {
     let people = names(&["m1", "m2", "m3"]);
     let mut w = World::new(Faults::NONE, WIDE, &people, |p| {
         p.pos.open_margin_ppm = 1_000_000;
@@ -2117,12 +2105,25 @@ fn a_little_collateral_after_covers(
     check("the play", made as u32 == covers, || {
         format!("{covers} raises of the line made {made} covers in part")
     })?;
-    let mut m = w.m.clone();
+    if settled {
+        w.collect_all("the collection")?;
+    }
+    Ok(w)
+}
+
+/// `m` with `f` planted.
+fn planted(m: &Model, f: Faults) -> Model {
+    let mut m = m.clone();
     m.faults = f;
-    let puts = |amount: u64| m.step(w.now, "m1", &to_margin(QUOTE, amount)).map(|_| ());
-    check("the play", puts(1 << 30).is_ok(), || {
-        format!("a large deposit is refused: {:?}", puts(1 << 30))
-    })?;
+    m
+}
+
+/// THE LEAST DEPOSIT THAT REACHES THE NEXT STEP OF THE LADDER for `who` in `m`, and what
+/// one atom less is refused with BY THE RULE BEFORE 22 Dec, 08:30 (planted: `DpOff`, a
+/// deposit filed by the ladder under the figure the cover wrote, and so under the line).
+fn the_least_that_reaches_a_step(m: &Model, now: u32, who: &str) -> (u64, Option<String>) {
+    let m = planted(m, Faults::one(Fault::DpOff));
+    let puts = |amount: u64| m.step(now, who, &to_margin(QUOTE, amount)).map(|_| ());
     // (More collateral reaches a higher step: from the least that is accepted up, all are.)
     let (mut lo, mut hi) = (1u64, 1 << 30);
     while lo < hi {
@@ -2133,41 +2134,535 @@ fn a_little_collateral_after_covers(
             lo = mid + 1;
         }
     }
-    Ok((lo, (lo > 1).then(|| puts(lo - 1).err()).flatten()))
+    (lo, (lo > 1).then(|| puts(lo - 1).err()).flatten())
+}
+
+/// The margin book and the ledger of `m` alone (what an action leaves; the planted set and
+/// the counters of the run aside).
+fn books(m: &Model) -> (&ex_model::margin::Book, &Ledger) {
+    (&m.s2.margin, &m.ledger)
+}
+
+/// A DEPOSIT THAT DOES NOT REACH THE NEXT STEP: `who` moves `x` atoms of his collateral
+/// into his margin row, in `m` with `f` planted. Held:
+/// - it is ACCEPTED (the tested design accepts every deposit);
+/// - (a) HE STANDS WHERE HIS HAND-OVER ALONE LEAVES HIM: his position's row and its read
+///   are what they are after actions that do nothing but collect (pokes: as many as hand
+///   over for the same people the deposit's action handed over for);
+/// - (b) NOBODY ELSE AND NOTHING OF HIS GROUP HAS MOVED: the whole margin book is the
+///   pokes' (every position, every group's record and with it the start of its next
+///   cover, the units of each token, the second key, what the pool's row is owed);
+/// - WHAT HE PUT IN IS HIS OWN: the ledger is the pokes' but for `x` atoms moved from his
+///   spot row to his margin row.
+/// Answers the state the deposit left.
+fn a_deposit_stays(m: &Model, now: u32, f: Faults, who: &str, x: u64) -> Result<Model, String> {
+    let m = planted(m, f);
+    let handed =
+        |out: &Outcome| -> Vec<String> { out.more.handed.iter().map(|h| h.1.clone()).collect() };
+    let (put, out) = m.step(now, who, &to_margin(QUOTE, x)).map_err(|t| {
+        format!("[a deposit after covers in part is accepted] {who} puts in {x} atoms: {t}")
+    })?;
+    let (mut poked, mut collected) = (m.clone(), vec![]);
+    for _ in 0..handed(&out).len().max(1) {
+        let (next, out) = poked
+            .step(now, "lp", &Action::Two(Action2::Poke { market: MK }))
+            .map_err(|t| format!("[the play] a poke: {t}"))?;
+        collected.extend(handed(&out));
+        poked = next;
+    }
+    check("the play", handed(&out) == collected, || {
+        format!(
+            "the deposit of {who} handed over for {:?}, the pokes for {collected:?}",
+            handed(&out)
+        )
+    })?;
+    let key = (who.to_string(), MK);
+    let rows = |m: &Model| {
+        (
+            m.s2.margin.positions.get(&key).cloned(),
+            m.position(who, MK),
+        )
+    };
+    check(
+        "a deposit that reaches no higher step leaves him where the cover left him",
+        rows(&put) == rows(&poked) && rows(&put).0.is_some(),
+        || {
+            // (The row's step, units and counted collateral; all of it is compared.)
+            let short = |m: &Model| rows(m).0.map(|p| (p.step, p.units, p.held));
+            format!(
+                "{who} put in {x} atoms: his row (step, units, collateral counted) is {:?}; \
+                 with nothing put in, {:?}",
+                short(&put),
+                short(&poked)
+            )
+        },
+    )?;
+    check(
+        "a deposit moves nobody else and nothing of his group",
+        put.s2.margin == poked.s2.margin,
+        || {
+            // (Each group's units, count and atoms kept for roundings, and each token's
+            // units; all of the book is compared.)
+            let short = |m: &Model| {
+                let book = &m.s2.margin;
+                let steps: Vec<_> = book
+                    .steps
+                    .iter()
+                    .map(|(k, s)| (k.2, s.units, s.locked, s.slack))
+                    .collect();
+                let units: Vec<_> = book.debts.values().map(|d| d.shares).collect();
+                (steps, units)
+            };
+            let (a, b) = (&put.s2.margin, &poked.s2.margin);
+            format!(
+                "{who} put in {x} atoms: the groups (step, units, count, kept for roundings) \
+                 and the tokens' units are {:?}; with nothing put in, {:?} (positions the \
+                 same: {}; the second key: {}; owed: {})",
+                short(&put),
+                short(&poked),
+                a.positions == b.positions,
+                a.filed == b.filed,
+                a.owed == b.owed
+            )
+        },
+    )?;
+    let mut ledger = poked.ledger.clone();
+    let (spot, row) = (Address::spot(who), Address::margin(who, MK));
+    let moved = ledger
+        .rows
+        .get_mut(&(spot.clone(), QUOTE))
+        .and_then(|r| r.amount.checked_sub(x).map(|left| r.amount = left))
+        .is_some();
+    ledger
+        .rows
+        .entry((row.clone(), QUOTE))
+        .and_modify(|r| r.amount += x);
+    check(
+        "what he put in is his own, in his margin row",
+        moved && put.ledger == ledger,
+        || {
+            let held = |m: &Model, a: &Address| m.ledger.balance(a, QUOTE);
+            format!(
+                "{who} put in {x} atoms: his margin row holds {} and his spot row {}; with \
+                 nothing put in, {} and {}; the pool's row {} and {}",
+                held(&put, &row),
+                held(&put, &spot),
+                held(&poked, &row),
+                held(&poked, &spot),
+                held(&put, &Address::pool(MK)),
+                held(&poked, &Address::pool(MK))
+            )
+        },
+    )?;
+    Ok(put)
+}
+
+/// The same action by `who` from the same state under `f` and under the rule before the
+/// deposit's own (planted: `DpOff`): what each answered, and whether the two left the same
+/// margin book and ledger, or refused with the same words.
+fn as_before(m: &Model, now: u32, f: Faults, who: &str, a: &Action) -> (String, String, bool) {
+    let (here, there) = (
+        planted(m, f).step(now, who, a),
+        planted(m, Faults::one(Fault::DpOff)).step(now, who, a),
+    );
+    let says = |r: &Result<(Model, Outcome), String>| match r {
+        Ok(_) => "accepted".to_string(),
+        Err(t) => t.clone(),
+    };
+    let same = match (&here, &there) {
+        (Ok((a, _)), Ok((b, _))) => books(a) == books(b),
+        (Err(a), Err(b)) => a == b,
+        _ => false,
+    };
+    (says(&here), says(&there), same)
+}
+
+/// The least deposit that reaches the next step after two covers in the play above, atoms
+/// of quote: about half a hundredth of what his position counts. Until 22 Dec, 08:30 it
+/// was the least deposit ACCEPTED (the known divergence pinned at 06:55): every smaller
+/// one was refused `under the maintenance margin`.
+const LEAST_AFTER_TWO: u64 = 665_608;
+
+/// FILED NO LOWER THAN THE COVER LEFT HIM (the owner's ruling by the coordinator, 22 Dec;
+/// the tested design accepts every deposit and a deposit files nothing there). After
+/// covers in part the figure of his group is the raised line's own, between two steps of
+/// the ladder. A deposit of collateral that does not reach the next step of the ladder
+/// leaves him ON THE GROUP HE STOOD ON, AT THE FIGURE THE COVER WROTE, exactly as he
+/// stood: what he put in lies in his margin row, his own, counted for nothing until it
+/// reaches a step. One that reaches the next step files him there, as it always did.
+///
+/// THE STATES: (1) the play of the pin as it stood, two covers in part, two of the three
+/// behind, `m1` deposits; (2) the same with everybody handed over for; (3) the last of
+/// his group: the other two have put in more and stand higher, and the units their
+/// roundings left spare are the group's still; (4) one cover only.
+/// IN EACH, for 1, 10 and 10,000 atoms and for one atom less than reaches the next step:
+/// `a_deposit_stays`. Then:
+/// - A DEPOSIT THAT REACHES THE NEXT STEP FILES HIM THERE, AS BEFORE: one deposit of the
+///   least that reaches it, and one atom more on top of the largest of those above (what
+///   he put in counts once it reaches a step): each leaves the books the rule before left.
+/// - (c) A WITHDRAWAL AND A NEW LOAN AFTER SUCH A DEPOSIT FILE AS THEY DID BEFORE
+///   (`as_before`), and what they answer today is pinned.
+fn a_deposit_after_covers(f: Faults) -> Play {
+    let pin = three_covered_in_part(2, false)?;
+    let settled = three_covered_in_part(2, true)?;
+    let mut last = three_covered_in_part(2, true)?;
+    for (who, size) in [("m2", 2_500_001u64), ("m3", 777_777)] {
+        last.ok("more collateral", who, to_margin(QUOTE, 90 * size))?;
+    }
+    let once = three_covered_in_part(1, false)?;
+    check(
+        "the play",
+        last.step_of("m2") != last.step_of("m1") && last.step_of("m3") != last.step_of("m1"),
+        || "the other two still stand on the step".into(),
+    )?;
+    let mut least = vec![];
+    for (name, w) in [
+        ("as the pin stood", &pin),
+        ("everybody handed over for", &settled),
+        ("the last of his group", &last),
+        ("one cover", &once),
+    ] {
+        let (reaches, refused) = the_least_that_reaches_a_step(&w.m, w.now, "m1");
+        least.push(reaches);
+        // (After one cover his row already holds what the next step counts, to an atom.)
+        let amounts: Vec<u64> = [1, 10, 10_000, reaches - 1]
+            .into_iter()
+            .filter(|x| (1..reaches).contains(x))
+            .collect();
+        check(
+            "the play",
+            name == "one cover" || refused.as_deref() == Some("under the maintenance margin"),
+            || format!("{name}: by the rule before, one atom under {reaches} is {refused:?}"),
+        )?;
+        let mut put = None;
+        for x in amounts {
+            let state = a_deposit_stays(&w.m, w.now, f, "m1", x)
+                .map_err(|t| t.replacen("] ", &format!("] {name}: "), 1))?;
+            put = Some((x, state));
+        }
+        // ONE DEPOSIT OF ALL THAT REACHES THE NEXT STEP files him there, as before.
+        let whole = to_margin(QUOTE, reaches);
+        let (here, there, same) = as_before(&w.m, w.now, f, "m1", &whole);
+        check(
+            "a deposit that reaches the next step files him there, as before",
+            same && here == "accepted",
+            || format!("{name}: {reaches} atoms: {here}; by the rule before: {there}"),
+        )?;
+        let Some((x, put)) = put else {
+            continue;
+        };
+        // ... and so does THE REST ON TOP of what an earlier deposit left in his row,
+        // counted for nothing: the filing counts all his row holds, as it did before.
+        let rest = to_margin(QUOTE, reaches - x);
+        let (here, there, same) = as_before(&put, w.now, f, "m1", &rest);
+        check(
+            "a deposit that reaches the next step files him there, as before",
+            same && here == "accepted",
+            || {
+                format!(
+                    "{name}: {x} atoms, then {} more: {here}; by the rule before: {there}",
+                    reaches - x
+                )
+            },
+        )?;
+    }
+    check("the play", least[0] == LEAST_AFTER_TWO, || {
+        format!("the least that reaches the next step in each state: {least:?}")
+    })?;
+    // (c) AFTER SUCH A DEPOSIT: what he put in taken out again, one atom of it, and a new
+    // loan, each as the rule before files it: at the raised line, and with the line back
+    // where it was (the three are then accepted, and filed by the ladder).
+    let put = a_deposit_stays(&pin.m, pin.now, Faults::NONE, "m1", 10_000)?;
+    let mut params = put.s2.markets[&MK].params;
+    params.pos.maint_margin_ppm = 55_000;
+    let eased = put
+        .step(
+            pin.now,
+            "ex",
+            &Action::Two(Action2::SetParams { market: MK, params }),
+        )
+        .map_err(|t| format!("[the play] the line goes back: {t}"))?
+        .0;
+    let mut said = vec![];
+    for (line, m) in [("the line raised", &put), ("the line back", &eased)] {
+        for (what, a) in [
+            ("takes out what he put in", to_spot(10_000)),
+            ("takes out one atom", to_spot(1)),
+            ("borrows more", take(1, SELL, 100_000)),
+        ] {
+            let (here, there, same) = as_before(m, pin.now, f, "m1", &a);
+            check(
+                "a withdrawal and a new loan after such a deposit file as they did before",
+                same,
+                || format!("{line}: m1 {what}: {here}; by the rule before: {there}"),
+            )?;
+            said.push(here);
+        }
+    }
+    check("the play", said == AFTER_A_DEPOSIT, || {
+        format!("after such a deposit a withdrawal and a new loan answer {said:?}")
+    })
+}
+
+/// What `m1` is answered after his deposit of 10,000 atoms in the play of the pin: taking
+/// them out again, taking one atom out, borrowing 100,000 base more; at the raised line,
+/// and with the line back where it was. AS IT IS TODAY, and as the rule before the
+/// deposit's own answered. (WHAT HE PUT IN UNDER A STEP CANNOT LEAVE AGAIN WHILE HE STANDS
+/// AT THE LINE: a withdrawal files him by the ladder, under the figure the cover wrote.
+/// The tested design has no margin row: there what a deposit would be never left his
+/// wallet.)
+const AFTER_A_DEPOSIT: [&str; 6] = [
+    "collateral in use",
+    "collateral in use",
+    "under the opening margin",
+    "accepted",
+    "accepted",
+    "accepted",
+];
+
+fn to_spot(amount: u64) -> Action {
+    Action::ToSpot {
+        market: MK,
+        token: QUOTE,
+        amount,
+    }
 }
 
 #[test]
-fn known_divergence_a_little_collateral_after_two_covers_in_part_is_refused() {
-    let after = |f: Faults, covers: u32| {
-        a_little_collateral_after_covers(f, covers).unwrap_or_else(|t| panic!("{t}"))
-    };
-    assert_eq!(
-        after(Faults::NONE, 1),
-        (1, None),
-        "after ONE cover in part one atom of collateral is accepted"
-    );
-    assert_eq!(
-        after(Faults::NONE, 2),
-        (
-            LEAST_AFTER_TWO,
-            Some("under the maintenance margin".to_string())
-        ),
-        "after TWO covers in part: the least deposit that is accepted, and what one atom \
-         less is refused with (AS IT IS TODAY; the tested design accepts one atom)"
-    );
-    // No vanity: filed one step higher than his collateral reaches, one atom is enough.
-    assert_eq!(
-        after(Faults::one(Fault::MgFiledAbove), 2).0,
-        1,
-        "MgFiledAbove is planted and the least deposit is the same"
+fn a_deposit_after_covers_in_part_leaves_him_on_the_group_he_stood_on() {
+    red(
+        "a deposit after covers in part",
+        a_deposit_after_covers,
+        &[
+            (Fault::DpOff, "a deposit after covers in part is accepted"),
+            (
+                Fault::DpAtomCounted,
+                "a deposit that reaches no higher step leaves him where the cover left him",
+            ),
+            (
+                Fault::DpSlackDropped,
+                "a deposit moves nobody else and nothing of his group",
+            ),
+            (
+                Fault::DpSpareNotBack,
+                "a deposit moves nobody else and nothing of his group",
+            ),
+            (
+                Fault::DpNeverUp,
+                "a deposit that reaches the next step files him there, as before",
+            ),
+            (
+                Fault::DpAnyAction,
+                "a withdrawal and a new loan after such a deposit file as they did before",
+            ),
+            (
+                Fault::DpAtomGained,
+                "what he put in is his own, in his margin row",
+            ),
+        ],
     );
 }
 
-/// The least deposit accepted after two covers in the play above, atoms of quote: about
-/// half a hundredth of what his position counts. (With the collection at 2 an action it
-/// was 665,607: at 1 one more of his group is behind at the second cover, and he keeps an
-/// atom fewer: the finding of 22 Dec, 05:50.)
-const LEAST_AFTER_TWO: u64 = 665_608;
+/// THE MEASUREMENT (printed; `--ignored --nocapture`; it holds nothing): WHAT ELSE A
+/// BORROWER COVERED IN PART IS ANSWERED AT THE RAISED LINE, by his own actions other than a
+/// deposit of collateral. Each is sent from the state the covers left, on a copy.
+/// - In the play of the pin (three on one step, two covers in part): `m1` pays back a
+///   part of what he owes (the token owed into his margin row), in several sizes, and the
+///   least payment that is accepted; he buys back by a margin take.
+/// - In the play of `each_action_hands_over` with the line LEFT RAISED: the claim, the
+///   cancel and the `cancelAll` of a borrower's own margin order.
+#[test]
+#[ignore = "prints the measurement"]
+fn what_a_borrower_covered_in_part_is_answered_at_the_raised_line() {
+    let w = three_covered_in_part(2, false).unwrap_or_else(|t| panic!("{t}"));
+    let says = |m: &Model, now: u32, who: &str, a: &Action| match m.step(now, who, a) {
+        Ok((next, _)) => format!(
+            "ACCEPTED (he stands on step {:?})",
+            next.s2
+                .margin
+                .positions
+                .get(&(who.to_string(), MK))
+                .map(|p| p.step)
+        ),
+        Err(t) => format!("REFUSED `{t}`"),
+    };
+    let read = w.m.position("m1", MK).expect("his position");
+    let debt = &w.m.s2.margin.debts[&(MK, BASE)];
+    let owes = ex_model::margin::owed(read.units, debt.sd, debt.shares);
+    println!(
+        "three on one step, two covers in part: m1 stands on step {}, owes {owes} base, his \
+         position counts {} quote",
+        read.step, read.keeps
+    );
+    for x in [1u64, 100, 10_000, owes / 100, owes / 10, owes / 2, owes] {
+        println!(
+            "  m1 pays back {x} base (toMargin of the token owed): {}",
+            says(&w.m, w.now, "m1", &to_margin(BASE, x))
+        );
+    }
+    let pays = |x: u64| w.m.step(w.now, "m1", &to_margin(BASE, x)).is_ok();
+    let (mut lo, mut hi) = (1u64, owes);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if pays(mid) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    println!(
+        "  the least payment that is accepted: {lo} base of {owes} ({} parts in a million)",
+        lo as u128 * 1_000_000 / owes as u128
+    );
+    for x in [10_000u64, 100_000] {
+        println!(
+            "  m1 buys back {x} base by a margin take: {}",
+            says(&w.m, w.now, "m1", &take(1, BUY, x))
+        );
+    }
+    // The borrowers by an order that rests, the line left raised.
+    let people = names(&["clm", "cnl", "cal"]);
+    let mut w = World::new(Faults::NONE, (X, Y), &people, |p| {
+        p.pos.open_margin_ppm = 1_000_000;
+        p.cover.cover_min = 1;
+    });
+    let mut ids = vec![];
+    for (who, quarters) in [("clm", 601), ("cnl", 640), ("cal", 640)] {
+        w.ok("a loan by an order", who, to_margin(QUOTE, 360_000_000))
+            .unwrap_or_else(|t| panic!("{t}"));
+        let out = w
+            .ok("a loan by an order", who, order(SELL, 2_000_000, quarters))
+            .unwrap_or_else(|t| panic!("{t}"));
+        ids.push(placed(&out));
+    }
+    w.ok("the order is filled", "cyd", take(0, BUY, 4_000_000))
+        .unwrap_or_else(|t| panic!("{t}"));
+    for ppm in [150_000u32, 200_000, 250_000] {
+        w.now += 60;
+        let out = w
+            .line("the line is raised", ppm)
+            .unwrap_or_else(|t| panic!("{t}"));
+        let parts = out.more.cover_steps.iter().filter(|c| c.num > 0).count();
+        let whole = out.more.cover_steps.len() - parts;
+        println!("borrowers by an order: the line at {ppm}: {parts} covers in part, {whole} whole");
+        for (kind, who, a) in [
+            ("claims his order", "clm", Action::Claim { order: ids[0] }),
+            ("cancels his order", "cnl", Action::Cancel { order: ids[1] }),
+            ("cancels all", "cal", Action::CancelAll { market: MK }),
+            ("puts in 1 atom of collateral", "clm", to_margin(QUOTE, 1)),
+        ] {
+            println!(
+                "  {who} {kind} (the read: {:?}): {}",
+                w.m.position(who, MK).map(|n| (n.step, n.units, n.covers)),
+                says(&w.m, w.now, who, &a)
+            );
+        }
+    }
+    // A CLAIM THAT BRINGS LITTLE: one borrower by a large order that rests, filled in
+    // part; the line is raised (a cover in part); then a little more of his order is
+    // bought, and he claims it.
+    let people = names(&["clm"]);
+    let mut w = World::new(Faults::NONE, (X, Y), &people, |p| {
+        p.pos.open_margin_ppm = 1_000_000;
+        p.cover.cover_min = 1;
+    });
+    let go = |w: &mut World, label: &str, who: &str, a: Action| {
+        w.ok(label, who, a).unwrap_or_else(|t| panic!("{t}"))
+    };
+    go(
+        &mut w,
+        "a loan by an order",
+        "clm",
+        to_margin(QUOTE, 3_600_000_000),
+    );
+    let id = placed(&go(
+        &mut w,
+        "a loan by an order",
+        "clm",
+        order(SELL, 20_000_000, 601),
+    ));
+    go(
+        &mut w,
+        "the order is filled in part",
+        "cyd",
+        take(0, BUY, 4_000_000),
+    );
+    go(&mut w, "he claims", "clm", Action::Claim { order: id });
+    for ppm in (6..14).map(|i| 50_000u32 * i) {
+        w.now += 60;
+        let out = w
+            .line("the line is raised", ppm)
+            .unwrap_or_else(|t| panic!("{t}"));
+        let parts = out.more.cover_steps.iter().filter(|c| c.num > 0).count();
+        println!(
+            "one borrower by a large order: the line at {ppm}: {parts} covers in part of {}",
+            out.more.cover_steps.len()
+        );
+        if parts == 0 {
+            continue;
+        }
+        for bought in [10_000u64, 100_000, 1_000_000] {
+            let mut m = w.m.clone();
+            let filled = m.apply(w.now, "cyd", &take(0, BUY, bought));
+            let may = m.order_pays(id);
+            println!(
+                "  {bought} base more is bought ({:?}); his order may claim {may:?}; clm claims \
+                 (the read: {:?}): {}",
+                filled.map(|_| ()),
+                m.position("clm", MK).map(|n| (n.step, n.units, n.covers)),
+                says(&m, w.now, "clm", &Action::Claim { order: id })
+            );
+        }
+    }
+    // A CLAIM AND A CANCEL THAT BRING LESS THAN REACHES A STEP: three on one step, ten
+    // times the pin's sizes; `m1` has two small margin asks besides, one filled before the
+    // covers and not claimed, one resting far from the price.
+    let people = names(&["m1", "m2", "m3"]);
+    let mut w = World::new(Faults::NONE, WIDE, &people, |p| {
+        p.pos.open_margin_ppm = 1_000_000;
+        p.pos.step_cap_ppm = 0;
+        p.cover.cover_min = 1;
+    });
+    for (who, size) in people.iter().zip([10_000_030u64, 25_000_010, 7_777_770]) {
+        w.lend(who, size, 18 * size)
+            .unwrap_or_else(|t| panic!("{t}"));
+    }
+    let filled = placed(&go(&mut w, "an order", "m1", order(SELL, 10_000, 600)));
+    go(&mut w, "it is filled", "cyd", take(0, BUY, 10_000));
+    let rests = placed(&go(&mut w, "an order", "m1", order(SELL, 10_000, 608)));
+    println!(
+        "three on one step with two small margin asks of m1: the filled one may claim {:?}, \
+         the resting one {:?}; steps {:?}",
+        w.m.order_pays(filled),
+        w.m.order_figures(rests),
+        people.iter().map(|who| w.step_of(who)).collect::<Vec<_>>()
+    );
+    for i in 0..2 {
+        w.now += 600;
+        let out = w
+            .line("the line is raised", 120_000 + 15_000 * i)
+            .unwrap_or_else(|t| panic!("{t}"));
+        let parts = out.more.cover_steps.iter().filter(|c| c.num > 0).count();
+        println!(
+            "  the line at {}: {parts} covers in part of {}; the filled order may claim {:?}",
+            120_000 + 15_000 * i,
+            out.more.cover_steps.len(),
+            w.m.order_pays(filled)
+        );
+        for (kind, a) in [
+            ("claims the filled order", Action::Claim { order: filled }),
+            ("cancels the resting order", Action::Cancel { order: rests }),
+            ("cancels all", Action::CancelAll { market: MK }),
+            ("puts in 1 atom of collateral", to_margin(QUOTE, 1)),
+        ] {
+            println!(
+                "  m1 {kind} (the read: {:?}): {}",
+                w.m.position("m1", MK).map(|n| (n.step, n.units, n.covers)),
+                says(&w.m, w.now, "m1", &a)
+            );
+        }
+    }
+}
 
 // ----- the pool's price is its book's ------------------------------------------------------
 
@@ -2654,7 +3149,20 @@ fn walked_far(
     f: Faults,
     set: &[(&'static str, u64)],
 ) -> Result<(Seen, Ahead, u64), String> {
+    walked_whole(world, stream, f, set, &mut |_| Ok(()))
+}
+
+/// The same; `held` is shown what the stream's own steps left (before the end's pokes)
+/// and may fail the walk.
+fn walked_whole(
+    world: &StreamWorld,
+    stream: &[StreamOp],
+    f: Faults,
+    set: &[(&'static str, u64)],
+    held: &mut dyn FnMut(&per_borrower::Walked) -> Play,
+) -> Result<(Seen, Ahead, u64), String> {
     let done = per_borrower::walk_held(world, stream, f, set, MK)?;
+    held(&done)?;
     let (mut m, now, mut r) = (done.m, done.now, done.reference);
     // Everybody is handed over for at the end. (With `sweep` 0 nobody collects: it is set.)
     if m.s2.markets[&MK].params.cover.sweep == 0 {
@@ -2833,6 +3341,264 @@ fn a_cover_later_or_smaller_than_from_the_members_sum_is_seen() {
         assert!(
             said.iter().any(|t| t.starts_with(label)),
             "{fault:?} is planted and no covering action is red: {said:?}"
+        );
+    }
+}
+
+// ----- deposits mixed into the hourly plays --------------------------------------------------
+
+/// The hourly plays of the vectors (three who owe USD between them, the price falling, a
+/// clock step every hour for twenty-five hours: a cover of their group nearly every hour).
+const HOURLY: [&str; 4] = [
+    "play-sale-1p5-hourly",
+    "play-sale-3p6-hourly",
+    "play-sale-10-hourly",
+    "play-sale-limit-hourly",
+];
+
+/// What the deposits put in, atoms of BTC (the collateral of the plays; 10,000 atoms are a
+/// ten-thousandth of a BTC): from 1 to 10,000, none of them near a step of the ladder.
+const PUT_IN: [u64; 10] = [1, 10, 100, 1_000, 10_000, 2, 37, 512, 4_999, 9_999];
+
+/// AN HOURLY PLAY WITH DEPOSITS MIXED IN: after the clock step of every `every`th of its
+/// twenty-five hours one of the three borrowers, in turn, puts a little collateral into
+/// his margin row (`PUT_IN`, in turn). Every one is a deposit by a borrower whose group was
+/// covered in part: with a deposit every hour each is handed over for by his own action
+/// one hour in three; with one every third hour most covers find somebody behind.
+fn with_deposits(ops: &[StreamOp], every: usize) -> Vec<StreamOp> {
+    let hours = 25;
+    let (head, tail) = ops.split_at(ops.len() - 2 * hours);
+    let hour = [StreamOp::Wait(3_600), StreamOp::Poke(4)];
+    assert!(
+        tail.chunks(2)
+            .all(|c| matches!(c, [StreamOp::Wait(3_600), StreamOp::Poke(4)])),
+        "the play does not end with twenty-five hourly clock steps"
+    );
+    let mut all = head.to_vec();
+    let mut n = 0;
+    for h in 0..hours {
+        all.extend(hour);
+        if h % every == 0 {
+            // (maker, taker, lender: 1, 2, 3; base is token 0 of a stream.)
+            all.push(StreamOp::Put(1 + n % 3, 0, PUT_IN[n % PUT_IN.len()]));
+            n += 1;
+        }
+    }
+    all
+}
+
+/// One hourly play with deposits mixed in, walked as every stream is (`walked_far`: the
+/// reference at every cover and hand-over, every invariant, each covering action against
+/// the same action from the members' sum; everybody handed over for at the end), and
+/// EVERY DEPOSIT OF IT IS ACCEPTED. What the reference saw and how far ahead of the
+/// members' sum the covers came (measurements).
+fn mixed(
+    name: &str,
+    every: usize,
+    f: Faults,
+    set: &[(&'static str, u64)],
+) -> Result<(Seen, Ahead), String> {
+    let (_, world, ops) = the_streams()
+        .into_iter()
+        .find(|s| s.0 == name)
+        .expect("the play");
+    let ops = with_deposits(&ops, every);
+    let mut accepted = |done: &per_borrower::Walked| {
+        let refused = done.refused.iter().find(|(_, a, _)| {
+            matches!(a, Action::ToMargin { token, amount, .. }
+                if *token == BASE && *amount <= 10_000)
+        });
+        check("every deposit is accepted", refused.is_none(), || {
+            let (who, a, said) = refused.expect("one");
+            format!("{who} {a:?}: {said}")
+        })
+    };
+    walked_whole(&world, &ops, f, set, &mut accepted).map(|(seen, ahead, _)| (seen, ahead))
+}
+
+/// The walks of the deposits: each hourly play, a deposit every hour and every third hour,
+/// the allowance at nothing (as the judge runs) and at its defaults, the collection at 1
+/// an action (the default) and nobody collecting.
+fn the_mixed() -> Vec<(&'static str, usize, Vec<(&'static str, u64)>)> {
+    let mut all = vec![];
+    for name in HOURLY {
+        for every in [1, 3] {
+            for allowance in [&[("roundingAtoms", 0), ("roundingDebt", 0)][..], &[][..]] {
+                for sweep in [1u64, 0] {
+                    let mut set = allowance.to_vec();
+                    set.push(("sweep", sweep));
+                    all.push((name, every, set));
+                }
+            }
+        }
+    }
+    all
+}
+
+/// (d) THE BOUNDS OF THE EARLIER FINDINGS HOLD WITH DEPOSITS MIXED INTO THE PLAYS. Every
+/// walk of `the_mixed` is green: every deposit is accepted; no cover starts over its
+/// members' sum, and none more than one atom a member but one under it (and what the
+/// members behind stand under already); a member is left never more than the tested
+/// design's member; a depositor's row counts never more than his units at his group's
+/// figure; no cover comes later or is smaller than from the members' sum.
+#[test]
+fn deposits_mixed_into_the_hourly_plays_keep_the_bounds_of_the_findings() {
+    let mut all = Seen::default();
+    for (name, every, set) in the_mixed() {
+        let (seen, _) = mixed(name, every, Faults::NONE, &set)
+            .unwrap_or_else(|t| panic!("{name}, a deposit every {every} hours, {set:?}: {t}"));
+        all.add(&seen);
+    }
+    // What the walks are there to reach: covers of a group of several with somebody
+    // behind, started under the members' sum, with the deposits between them.
+    assert!(
+        all.again > 0 && all.start_under > 0 && all.under_most > 0,
+        "the walks do not reach the finding: {all:?}"
+    );
+    // No vanity: each bound with its fault planted, red by name in one of the walks.
+    for (fault, label) in [
+        (Fault::DpOff, "[every deposit is accepted]"),
+        (
+            Fault::DpAtomCounted,
+            "[his own action leaves his row counting never more than his units at his group's \
+             figure]",
+        ),
+        (
+            Fault::DpSlackDropped,
+            "[a cover never starts over the members' sum]",
+        ),
+    ] {
+        // (The walks of one play: a deposit every hour and every third, both allowances,
+        // one collected an action and nobody collecting.)
+        let said: Vec<String> = the_mixed()
+            .into_iter()
+            .filter(|(name, _, _)| *name == HOURLY[1])
+            .filter_map(|(name, every, set)| mixed(name, every, Faults::one(fault), &set).err())
+            .collect();
+        assert!(
+            !said.is_empty(),
+            "{fault:?} is planted and every walk is green"
+        );
+        assert!(
+            said.iter().all(|t| t.starts_with(label)),
+            "{fault:?} is planted and another check is red: {said:?}"
+        );
+    }
+}
+
+/// THE TABLES WITH DEPOSITS MIXED IN (printed; `--ignored --nocapture`; it holds nothing):
+/// for every walk of `the_mixed`, and with two collected an action, what the reference saw
+/// (how far under the members' sum a cover started, how often over it, what a member and
+/// a group stood under the tested design's line) and how far ahead of the members' sum
+/// the covers came; and beside each the same play with no deposit.
+#[test]
+#[ignore = "prints the measurement"]
+fn the_tables_with_deposits_mixed_into_the_hourly_plays() {
+    let line = |name: &str, s: &Seen, far: &Ahead| {
+        println!(
+            "{name}: covers in part {}, of them {} of a group of several before all had handed \
+             over; such a cover started at most {} atoms under the members' sum ({} times over \
+             it, at most {}); a member stood at most {} atoms under the tested design's line \
+             after a cover, the members of one group together {}; a hand-over wrote a row at \
+             most {} under it ({} hand-overs did); hand-overs {}; covers earlier than from \
+             the members' sum {} (at most {} s), larger {} (at most {} parts of 2^20, {} atoms \
+             bought more), made only here {}",
+            s.parts,
+            s.again,
+            s.start_under,
+            s.start_over_times,
+            s.start_over,
+            s.under_most,
+            s.under_group,
+            s.under_handed,
+            s.under_times,
+            s.hand_overs,
+            far.earlier,
+            far.seconds_most,
+            far.larger,
+            far.parts_most,
+            far.bought_most,
+            far.only
+        );
+    };
+    for (what, allowance) in [
+        (
+            "the allowance at nothing",
+            &[("roundingAtoms", 0), ("roundingDebt", 0)][..],
+        ),
+        ("the allowance at its defaults", &[][..]),
+    ] {
+        for sweep in [1u64, 2, 0] {
+            let mut set = allowance.to_vec();
+            set.push(("sweep", sweep));
+            for every in [0usize, 1, 3] {
+                let (mut all, mut far) = (Seen::default(), Ahead::default());
+                let with = match every {
+                    0 => "no deposit".to_string(),
+                    n => format!("a deposit every {n} hours"),
+                };
+                for name in HOURLY {
+                    let done = if every == 0 {
+                        let (_, world, ops) = the_streams()
+                            .into_iter()
+                            .find(|s| s.0 == name)
+                            .expect("the play");
+                        walked_far(&world, &ops, Faults::NONE, &set).map(|(s, a, _)| (s, a))
+                    } else {
+                        mixed(name, every, Faults::NONE, &set)
+                    };
+                    match done {
+                        Ok((seen, ahead)) => {
+                            line(
+                                &format!("{name}, {what}, sweep {sweep}, {with}"),
+                                &seen,
+                                &ahead,
+                            );
+                            all.add(&seen);
+                            far.add(&ahead);
+                        }
+                        Err(t) => println!("{name}, {what}, sweep {sweep}, {with}: {t}"),
+                    }
+                }
+                line(
+                    &format!("IN ALL, {what}, sweep {sweep}, {with}"),
+                    &all,
+                    &far,
+                );
+            }
+        }
+    }
+}
+
+/// THE RED LINES (printed; `--ignored --nocapture`; it holds nothing): what the play of
+/// the deposit and the walks with deposits mixed in say with each fault of the deposit
+/// planted. (That each is red, and by which check, is held by the two tests above.)
+#[test]
+#[ignore = "prints the measurement"]
+fn what_each_fault_of_the_deposit_says() {
+    for f in [
+        Fault::DpOff,
+        Fault::DpAtomCounted,
+        Fault::DpSlackDropped,
+        Fault::DpSpareNotBack,
+        Fault::DpNeverUp,
+        Fault::DpAnyAction,
+        Fault::DpAtomGained,
+    ] {
+        let said = a_deposit_after_covers(Faults::one(f)).err();
+        println!(
+            "{f:?}, the play of the deposit: {}",
+            said.unwrap_or("green".into())
+        );
+    }
+    for f in [Fault::DpOff, Fault::DpAtomCounted, Fault::DpSlackDropped] {
+        let said = the_mixed()
+            .into_iter()
+            .filter(|(name, _, _)| *name == HOURLY[1])
+            .find_map(|(name, every, set)| mixed(name, every, Faults::one(f), &set).err());
+        println!(
+            "{f:?}, the walks with deposits: {}",
+            said.unwrap_or("green".into())
         );
     }
 }

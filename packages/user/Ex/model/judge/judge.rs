@@ -3919,6 +3919,430 @@ fn finding_a_members_part_of_what_a_cover_bought_is_an_atom_under_at_an_exact_sh
     );
 }
 
+// ----- a deposit after covers in part --------------------------------------------------------
+
+/// THE WORLD OF THE PIN (the model's own play, `tests/cover_accounting.rs`
+/// `three_covered_in_part`) AS FAR AS THE TESTED MODEL TAKES IT. The pin's pool is a
+/// thousand times the streams', so that three loans of about a millionth of it stand on
+/// one step; the tested model's amounts end at 2^40 - 1 atoms, so the pool here is seven
+/// times the streams' (1,050,000,000,000 quote), the largest whole multiple it takes. The
+/// same loans, the same raises of the line; the opening margin at the line's own figure.
+/// (And the allowance at nothing, as in every judged run: the figures here are not the
+/// pin's own to the atom.)
+const PIN_WORLD: StreamWorld = StreamWorld {
+    precisions: (4, 4),
+    pool: (7_000_000_000, 1_050_000_000_000),
+    rich: 1 << 41,
+    open_margin: Some(1_000_000),
+    start: 300,
+};
+
+/// The three of the pin and what each borrows, base atoms: taker is its `m1` (the third
+/// is "lender", the fourth of `PEOPLE`).
+const PIN: [(usize, u64); 3] = [(TAKER, 1_000_003), (MAKER, 2_500_001), (3, 777_777)];
+
+/// THE PLAY OF THE PIN up to the deposit: the first `members` of the three sell base they
+/// borrow, each with eighteen times as much quote of his own (one step); then the line is
+/// raised once for each of `covers` covers in part, ten minutes apart (0.12, 0.135, ...;
+/// a clock step first, so that both have charged the ten minutes before the line moves).
+/// `settled`: after each raise everybody is handed over for (a poke each: the collection
+/// takes one an action), so that no cover finds a member behind. Not `settled`: the play
+/// is run with nobody collecting, and every cover after the first finds all behind.
+fn pin_stream(members: usize, covers: u32, settled: bool) -> Vec<MOp> {
+    let mut stream = vec![];
+    for (who, size) in &PIN[..members] {
+        stream.push(MOp::Put(*who, 1, 18 * size));
+        stream.push(MOp::Sell(*who, *size));
+    }
+    // (A cover of any size is made, as in the pin.)
+    stream.push(MOp::LeastCover(1));
+    for i in 0..covers {
+        stream.extend(raised(members, i, settled));
+    }
+    stream
+}
+
+/// Ten minutes on, a clock step; the line is raised for the cover after `i` covers; and,
+/// `settled`, everybody is handed over for.
+fn raised(members: usize, i: u32, settled: bool) -> Vec<MOp> {
+    let mut stream = vec![
+        MOp::Wait(600),
+        MOp::Poke(OTHER),
+        MOp::Line(120_000 + 15_000 * i),
+    ];
+    if settled {
+        stream.extend(std::iter::repeat_n(MOp::Poke(OTHER), members));
+    }
+    stream
+}
+
+/// THE LEAST DEPOSIT OF QUOTE THAT REACHES THE NEXT STEP OF THE LADDER for taker as both
+/// stand: found by this model with the rule before 22 Dec, 08:30 planted (`DpOff`: a
+/// deposit filed by the ladder, refused under the figure the cover wrote), on a copy.
+fn least_that_reaches_a_step(b: &Both) -> u64 {
+    let mut m = b.ours.clone();
+    m.faults = Faults::one(Fault::DpOff);
+    let puts = |amount: u64| {
+        let action = Action::ToMargin {
+            market: MK,
+            token: QUOTE,
+            amount,
+        };
+        m.step(b.now, PEOPLE[TAKER], &action).is_ok()
+    };
+    let (mut lo, mut hi) = (1u64, 1 << 34);
+    assert!(puts(hi), "no deposit reaches a step");
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if puts(mid) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    lo
+}
+
+/// Taker as each model has him: (this model's read: the step, the units, the collateral
+/// counted), (the tested model's member: the level, the units, what its level counts for
+/// them).
+type Stands = ((i32, u128, u64), (i32, u128, u64));
+
+fn taker_stands(b: &Both) -> Option<Stands> {
+    let r = b.ours.position(PEOPLE[TAKER], MK)?;
+    let p = b.t.debt[0].pos[TAKER]?;
+    Some((
+        (r.step, r.units, r.keeps),
+        (p.level, p.units, b.t.locked_at(0, p.units, p.level)),
+    ))
+}
+
+/// What a play of the deposit left: the least deposit that reached the next step, the
+/// atoms put in, taker before the deposit and after it, the later cover as both made it
+/// (the judge held the two the same), and both models.
+struct Deposited {
+    least: u64,
+    put: u64,
+    before: Stands,
+    after: Stands,
+    later: Vec<Made>,
+    both: Both,
+}
+
+/// ONE PLAY OF THE DEPOSIT THROUGH BOTH, step for step: `pin_stream`, then taker puts in
+/// `amount(least)` atoms of quote (his collateral), then the line is raised once more (the
+/// later cover of his group) and, `settled`, everybody is handed over for. After every
+/// step all that the judge compares everywhere: every cover's own figures, every position
+/// (the step against the level, the units, the collateral counted against what the tested
+/// model's level counts for them), every level's count, every balance, the pool.
+///
+/// THE TESTED MODEL'S SIDE OF A DEPOSIT: it has no margin row and no deposit. Collateral
+/// is what a level counts for a member's units, taken from his wallet when he joins the
+/// level; all else he holds is his wallet's. So a deposit that leaves him on his group is
+/// NO ACTION there (his member stays on its level with its units, and what he put in is
+/// in his wallet still: the judge counts his spot row and his margin row together, as
+/// everywhere); one that files him on a higher step is its `SetLevel` to that step, as
+/// for every filing (`settle_there`).
+fn deposited(
+    faults: Faults,
+    members: usize,
+    covers: u32,
+    settled: bool,
+    amount: impl Fn(u64) -> u64,
+) -> Result<Deposited, String> {
+    // (Not `settled`: nobody collects, `sweep` 0.)
+    let b = Both::covers_at(faults, &PIN_WORLD, (!settled).then_some(0));
+    let (_, b) = run_stream_from(b, &pin_stream(members, covers, settled))
+        .map_err(|e| format!("before the deposit: {e}"))?;
+    let least = least_that_reaches_a_step(&b);
+    let put = amount(least);
+    if put == 0 {
+        return Err(format!(
+            "no deposit is under the next step: {least} reaches it"
+        ));
+    }
+    let before = taker_stands(&b).ok_or("before the deposit: taker has no position")?;
+    let (_, b) = run_stream_from(b, &[MOp::Put(TAKER, 1, put)])
+        .map_err(|e| format!("the deposit of {put}: {e}"))?;
+    let after = taker_stands(&b).ok_or("after the deposit: taker has no position")?;
+    let (made, both) = run_stream_from(b, &raised(members, covers, settled))
+        .map_err(|e| format!("after the deposit of {put}: {e}"))?;
+    Ok(Deposited {
+        least,
+        put,
+        before,
+        after,
+        later: made.into_iter().map(|(_, made)| made).collect(),
+        both,
+    })
+}
+
+/// The least deposit that reaches the next step after the play of the pin, in this world.
+fn least_after(members: usize, covers: u32) -> u64 {
+    let b = Both::covers_at(Faults::NONE, &PIN_WORLD, None);
+    let (_, b) = run_stream_from(b, &pin_stream(members, covers, true)).expect("the play");
+    least_that_reaches_a_step(&b)
+}
+
+/// A DEPOSIT AFTER COVERS IN PART STANDS WHERE THE TESTED MODEL'S MEMBER STANDS (the
+/// owner's ruling by the coordinator, 22 Dec: filed no lower than the cover left him).
+/// The tested model accepts every deposit and files nothing for it. Here a deposit that
+/// does not reach the next step of the ladder leaves him on the group he stood on, at the
+/// figure the cover wrote.
+///
+/// THE STATES, each with everybody handed over for after every cover (so that no cover
+/// finds a member behind, and the two are compared to the atom throughout): the three of
+/// the pin after two covers in part; taker alone, a group of one, after two. IN EACH, for
+/// 1, 10 and 10,000 atoms and for one atom less than reaches the next step (the largest
+/// the rule before refused: 665,674 atoms for the three, 681,847 for the one), the whole
+/// play is the same in both, step for step: the deposit is accepted; his step, his units
+/// and his counted collateral are what they were, and the tested model's member is where
+/// it was; the later cover takes the same of his group in both, to the atom; and so does
+/// each hand-over after it.
+///
+/// A DEPOSIT THAT REACHES THE NEXT STEP files him there in both, as it did before the
+/// ruling: taker alone after two covers; and the three after ONE cover, where his row
+/// already holds what the next step counts and one atom reaches it (no deposit there is
+/// under the next step). For the three after two covers see the finding below.
+#[test]
+fn a_deposit_after_covers_in_part_stands_where_the_tested_models_member_stands() {
+    for (state, members, covers, least) in [
+        ("three after two covers", 3usize, 2u32, 665_675u64),
+        ("one alone after two covers", 1, 2, 681_848),
+    ] {
+        assert_eq!(
+            least_after(members, covers),
+            least,
+            "{state}: the least deposit that reaches the next step"
+        );
+        for put in [1, 10, 10_000, least - 1] {
+            let d = deposited(Faults::NONE, members, covers, true, |_| put)
+                .unwrap_or_else(|e| panic!("{state}, {put} atoms: the two differ: {e}"));
+            assert_eq!(
+                (d.before, d.before.0 .0, d.before.0 .1),
+                (d.after, d.after.1 .0, d.after.1 .1),
+                "{state}, {put} atoms: taker before the deposit and after it; his step and \
+                 units against the tested model's level and units"
+            );
+            // What the play is there to reach: a later cover in part of his group.
+            assert!(
+                d.later
+                    .iter()
+                    .any(|c| c.part_ppm > 0 && c.accounts == members as u32),
+                "{state}, {put} atoms: no later cover in part of the group: {:?}",
+                d.later
+            );
+        }
+    }
+    for (state, members, covers, least) in [
+        ("one alone after two covers", 1usize, 2u32, 681_848u64),
+        ("three after one cover", 3, 1, 1),
+    ] {
+        let d = deposited(Faults::NONE, members, covers, true, |least| least)
+            .unwrap_or_else(|e| panic!("{state}, the least that reaches: the two differ: {e}"));
+        assert!(
+            d.put == least && d.after.0 .0 > d.before.0 .0 && d.after.0 .0 == d.after.1 .0,
+            "{state}: {} atoms do not file him higher in both: {:?}, then {:?}",
+            d.put,
+            d.before,
+            d.after
+        );
+    }
+    // No vanity. The rule before (a deposit filed by the ladder): this model refuses what
+    // the tested model has no refusal for. An atom of what he put in counted as his
+    // group's: his counted collateral is one more than the tested model's level counts.
+    // An atom of the pool's row paid into his margin row: he holds an atom more than the
+    // tested model's wallet and level say, an atom he did not put in.
+    let said = |fault: Fault| {
+        deposited(Faults::one(fault), 3, 2, true, |_| 1)
+            .err()
+            .unwrap_or_else(|| panic!("{fault:?} is planted and the two agree"))
+    };
+    assert_eq!(
+        said(Fault::DpOff),
+        "the deposit of 1: step 0 (Put(2, 1, 1)): we refuse the move: under the maintenance margin"
+    );
+    assert_eq!(
+        said(Fault::DpAtomCounted),
+        "the deposit of 1: step 0 (Put(2, 1, 1)): taker's collateral counted on the base step 514: ours 135952497, tested 135952496 (never more; fewer by at most 0)"
+    );
+    assert_eq!(
+        said(Fault::DpAtomGained),
+        "the deposit of 1: step 0 (Put(2, 1, 1)): taker's quote: ours moved by 119351707, tested by 119351706; held back for the cancel that follows: 0"
+    );
+}
+
+/// FINDING (22 Dec, met by the play of the deposit; NOT OF THE DEPOSIT: the same with the
+/// rule before planted, `DpOff`; the owner's to rule, AS BUILT STANDS): IN A GROUP OF
+/// SEVERAL THAT KEEPS A UNIT NO MEMBER ANSWERS FOR, A MEMBER'S COUNTED COLLATERAL AFTER A
+/// COVER CAN BE ONE ATOM UNDER THE TESTED MODEL'S MEMBER, WITH EVERYBODY HANDED OVER. The
+/// figure a cover writes is what is left over the units kept; this model's group keeps the
+/// units its members' roundings left spare (one here), the tested model's level its
+/// members' units alone. The two figures give a member the same atom unless his count is
+/// a whole number of atoms to within the part of those units: then this model's is the
+/// atom under. The atom stays in the group's count (the two count the same for the group)
+/// and is the pool's rounding once all have handed over. Never an atom more for him.
+///
+/// THE PLAY: the three of the pin after two covers, everybody handed over for; taker puts
+/// in the least that reaches the next step (665,675) and is filed there, in both; ten
+/// minutes on the line is raised to 0.15 and the two who remain are covered: the same
+/// cover in both (257,483 bought). What is left over the tested model's 154,332,144,603
+/// units counts 310,390,940.0006 atoms for maker, rounded up 310,390,941; over this
+/// model's 154,332,144,604 it counts 310,390,939.9986, rounded up 310,390,940.
+#[test]
+fn finding_a_member_is_counted_an_atom_under_where_his_count_is_whole_to_within_a_spare_unit() {
+    for faults in [Faults::NONE, Faults::one(Fault::DpOff)] {
+        let said = deposited(faults, 3, 2, true, |least| least).err();
+        assert_eq!(
+            said.as_deref(),
+            Some("after the deposit of 665675: step 2 (Line(150000)): maker's collateral counted on the base step 514: ours 310390940, tested 310390941 (never more; fewer by at most 0)"),
+            "{faults:?}"
+        );
+    }
+    // The cover of that step itself is the same in both, the two groups count the same,
+    // and this model's keeps one unit that no member answers for.
+    let b = Both::covers_at(Faults::NONE, &PIN_WORLD, None);
+    let (_, b) = run_stream_from(b, &pin_stream(3, 2, true)).expect("the play");
+    let least = least_that_reaches_a_step(&b);
+    let before = [MOp::Put(TAKER, 1, least), MOp::Wait(600), MOp::Poke(OTHER)];
+    let (_, mut b) = run_stream_from(b, &before).expect("the deposit");
+    b.op(MOp::Line(150_000)).expect("the line is raised");
+    assert_eq!(
+        b.made[0], b.made[1],
+        "the cover, here and in the tested model"
+    );
+    let (group, level) = (
+        &b.ours.s2.margin.steps[&(MK, BASE, 514)],
+        &b.t.debt[0].levels[&514],
+    );
+    assert_eq!(
+        (group.units, group.locked, level.units, level.locked),
+        (154_332_144_604, 406_956_912, 154_332_144_603, 406_956_912),
+        "the group's units and count, here and in the tested model"
+    );
+}
+
+/// THE MEASUREMENT (printed; `--ignored --nocapture`; it holds nothing): each play of the
+/// deposit as both models leave it, and the play with nobody collecting (nobody is handed
+/// over for between the covers: the second cover finds all three behind).
+#[test]
+#[ignore]
+fn what_a_deposit_after_covers_in_part_leaves_in_both() {
+    for (state, members, covers, settled) in [
+        (
+            "three after two covers, all handed over",
+            3usize,
+            2u32,
+            true,
+        ),
+        ("one alone after two covers", 1, 2, true),
+        ("three after one cover, all handed over", 3, 1, true),
+        ("three after two covers, nobody collecting", 3, 2, false),
+        ("three after one cover, nobody collecting", 3, 1, false),
+    ] {
+        let amounts: [(&str, fn(u64) -> u64); 5] = [
+            ("1", |_| 1),
+            ("10", |_| 10),
+            ("10,000", |_| 10_000),
+            ("one under the next step", |least| least - 1),
+            ("the least that reaches the next step", |least| least),
+        ];
+        for (name, amount) in amounts {
+            match deposited(Faults::NONE, members, covers, settled, amount) {
+                Ok(d) => println!(
+                    "{state}, {name}: the least that reaches the next step is {}; he puts in \
+                     {}; before (step, units, counted) here {:?}, tested {:?}; after here \
+                     {:?}, tested {:?}; the later covers {:?}; the judge saw {:?}",
+                    d.least,
+                    d.put,
+                    d.before.0,
+                    d.before.1,
+                    d.after.0,
+                    d.after.1,
+                    d.later,
+                    d.both.seen
+                ),
+                Err(e) => println!("{state}, {name}: {e}"),
+            }
+        }
+    }
+}
+
+/// Both sides of the base debt as they stand: this model's groups (step, units, count,
+/// members, behind, kept for roundings) and each member's read (units, keeps, owes, covers
+/// to answer for); the tested model's levels (level, units, count, members) and each
+/// member (units, what its level counts for them).
+fn base_debt_in_both(b: &Both) -> String {
+    let book = &b.ours.s2.margin;
+    let groups: Vec<_> = book
+        .steps
+        .range((MK, BASE, i32::MIN)..=(MK, BASE, i32::MAX))
+        .map(|((_, _, step), s)| (*step, s.units, s.locked, s.members, s.behind, s.slack))
+        .collect();
+    let reads: Vec<_> = PEOPLE
+        .iter()
+        .filter_map(|who| {
+            let r = b.ours.position(who, MK)?;
+            Some((*who, r.step, r.units, r.keeps, r.owes, r.covers))
+        })
+        .collect();
+    let levels: Vec<_> = b.t.debt[0]
+        .levels
+        .iter()
+        .map(|(level, l)| (*level, l.units, l.locked, l.members.len()))
+        .collect();
+    let members: Vec<_> = (0..PEOPLE.len())
+        .filter_map(|who| {
+            let p = b.t.debt[0].pos[who]?;
+            Some((
+                PEOPLE[who],
+                p.level,
+                p.units,
+                b.t.locked_at(0, p.units, p.level),
+            ))
+        })
+        .collect();
+    format!(
+        "here: groups {groups:?}, reads {reads:?}; tested: levels {levels:?}, members {members:?}"
+    )
+}
+
+/// THE MEASUREMENT (printed; `--ignored --nocapture`; it holds nothing): the three of the
+/// pin after two covers, everybody handed over for; taker puts in the least that reaches
+/// the next step and is filed there (as before 22 Dec, 08:30: the same with `DpOff`
+/// planted); then the line is raised again. Both sides before that raise and after it.
+#[test]
+#[ignore]
+fn what_the_cover_after_a_member_filed_higher_leaves_in_both() {
+    for faults in [Faults::NONE, Faults::one(Fault::DpOff)] {
+        let b = Both::covers_at(faults, &PIN_WORLD, None);
+        let (_, b) = run_stream_from(b, &pin_stream(3, 2, true)).expect("the play");
+        let least = least_that_reaches_a_step(&b);
+        println!(
+            "{faults:?}: before the deposit of {least}: {}",
+            base_debt_in_both(&b)
+        );
+        let (_, mut b) = run_stream_from(
+            b,
+            &[MOp::Put(TAKER, 1, least), MOp::Wait(600), MOp::Poke(OTHER)],
+        )
+        .expect("the deposit");
+        println!("{faults:?}: before the raise: {}", base_debt_in_both(&b));
+        let done = b.op(MOp::Line(150_000));
+        b.claims();
+        println!(
+            "{faults:?}: after the raise ({done:?}): {}",
+            base_debt_in_both(&b)
+        );
+        let made = b.made.clone();
+        let compared = b.compare_covers().and_then(|_| b.compare_margin(true));
+        println!(
+            "{faults:?}: the covers here {:?}, tested {:?}; the comparison: {compared:?}",
+            made[0], made[1]
+        );
+    }
+}
+
 // ----- the plays of the finding, from the finding on ---------------------------------------
 
 /// THE PLAYS OF `BEHIND` FROM THE STEP OF THE FINDING ON. Step for step against the

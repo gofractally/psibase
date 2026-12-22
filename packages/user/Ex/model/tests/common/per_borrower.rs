@@ -368,6 +368,21 @@ impl Reference {
         let again = behind && members > 1;
         let apart = sum as i128 - (c.locked as i128 - c.slack as i128 - aside as i128);
         let most = if again { (n - 1 + under) as i128 } else { 0 };
+        // NEVER OVER IT: what a group holds for certain is never more than its members
+        // count between them (a cover from more would be later or smaller than the tested
+        // design's).
+        check(
+            "a cover never starts over the members' sum",
+            apart >= 0,
+            || {
+                format!(
+                    "the cover of step {} starts from {}; its {members} members count {sum} \
+                     (any of them behind: {behind})",
+                    c.step,
+                    c.locked as i128 - c.slack as i128 - aside as i128
+                )
+            },
+        )?;
         check(
             "a cover starts from the members' sum, or under it by the atoms kept for roundings",
             apart <= most && (again || apart == 0),
@@ -616,6 +631,25 @@ impl Reference {
             let fresh = b.is_some_and(|p| is.group(mk, p).is_some_and(|st| st.covers == p.seen));
             match (b, handed) {
                 (Some(p), _) if who == sender && fresh => {
+                    // HIS OWN ACTION leaves his row counting never more than the tested
+                    // design's member counts: his units at his group's figure (and his
+                    // allowance aside). A filing writes exactly that; a hand-over never
+                    // more; an action that leaves him on the group he stood on (a deposit
+                    // that reaches no higher step) leaves the row as it was.
+                    let ratio = is.ratio(mk, p.token, p.step, Faults::NONE);
+                    let most = counted(p.units + p.extra, ratio).map(|c| c + p.allow);
+                    check(
+                        "his own action leaves his row counting never more than his units at \
+                         his group's figure",
+                        most.is_some_and(|most| p.held <= most),
+                        || {
+                            format!(
+                                "{who}: his row counts {} for {} units on step {}; his group's \
+                                 figure counts {most:?} for them",
+                                p.held, p.units, p.step
+                            )
+                        },
+                    )?;
                     self.who.insert(who.clone(), Member::of(p));
                 }
                 (None, _) if who == sender => {
@@ -865,8 +899,9 @@ pub fn no_later_no_smaller(
 pub type Sent = (Model, u32, String, Action);
 
 /// What a walk leaves: the state, the second, the reference, how far ahead its covers
-/// came, the actions refused at the most one action may collect, and the covering
-/// actions that were made a second time from the members' sum (the first few).
+/// came, the actions refused at the most one action may collect, the covering actions
+/// that were made a second time from the members' sum (the first few), and every action
+/// that was refused (who, what, the words).
 pub struct Walked {
     pub m: Model,
     pub now: u32,
@@ -874,6 +909,7 @@ pub struct Walked {
     pub ahead: Ahead,
     pub at_the_most: u64,
     pub sent: Vec<Sent>,
+    pub refused: Vec<(String, Action, String)>,
 }
 
 /// ONE STREAM WALKED in its world, and after every accepted action: the reference (every
@@ -889,6 +925,7 @@ pub fn walk_held(
     let mut reference: Option<Reference> = None;
     let mut failed: Option<String> = None;
     let (mut at_the_most, mut ahead, mut sent) = (0u64, Ahead::default(), vec![]);
+    let mut refused = vec![];
     let (m, now) = scenarios2::walk(world, stream, f, set, &mut |m, time, who, a, done| {
         if failed.is_some() {
             return;
@@ -921,6 +958,7 @@ pub fn walk_held(
             Err(t) => {
                 use ex_model::cover::text::{COLLECTING, TOO_LARGE};
                 at_the_most += (t == TOO_LARGE || t == COLLECTING) as u64;
+                refused.push((who.to_string(), a.clone(), t.clone()));
             }
         }
     });
@@ -934,5 +972,6 @@ pub fn walk_held(
         ahead,
         at_the_most,
         sent,
+        refused,
     })
 }

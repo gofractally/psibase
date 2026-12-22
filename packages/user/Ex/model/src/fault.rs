@@ -364,6 +364,13 @@ faults! {
     CaRemainderLost = "", "what a claim paid in part leaves unpaid of the order's part by its shares is written nowhere";
     CaRemainderTwice = "", "the claim that pays what an earlier one left unpaid leaves it written on the order's row: it is paid again";
     CaUnpaidUnsaid = "", "what a claim left unpaid on an order changes and event 18 does not say it";
+    DpOff = "cover-deposit", "a deposit of collateral is filed by the ladder as every action of his own is, under the figure a cover wrote for his group where it does not reach the next step (the rule before 22 Dec, 08:30)";
+    DpAtomCounted = "", "a deposit that leaves him on the group he stood on counts an atom of what he put in as his group's";
+    DpSlackDropped = "", "a deposit that leaves him on the group he stood on drops the atoms the group keeps for its members' roundings";
+    DpSpareNotBack = "", "a deposit by the last member of a covered group puts him back on it, and not the units of the group that nobody answers for";
+    DpNeverUp = "cover-deposit", "a deposit leaves him on the group he stood on though what he put in reaches a higher step";
+    DpAnyAction = "", "whatever his own action is, it leaves him on the group he stood on where it would file him no higher (a withdrawal and a loan too)";
+    DpAtomGained = "", "a deposit that leaves him on the group he stood on pays an atom of the pool's row into his margin row";
 }
 
 /// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault

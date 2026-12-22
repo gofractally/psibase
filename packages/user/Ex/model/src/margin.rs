@@ -1355,6 +1355,22 @@ pub struct Notes {
     pub(crate) took_out: bool,
     /// The margin row's own funds that went to rest in an order: the token, the atoms.
     pub(crate) rested: Option<(u32, u64)>,
+    /// `toMargin`: the token and the atoms the action put into the margin row.
+    pub(crate) put_in: Option<(u32, u64)>,
+    /// The group the sender stood on, as it was before its position left it, where a
+    /// cover had written the group's figure (`margin_enter`): what a deposit that reaches
+    /// no higher figure leaves as it was (`margin_end`). Of this action alone; no row.
+    pub(crate) stood: Option<Stood>,
+}
+
+/// THE GROUP A POSITION STOOD ON, AS IT WAS BEFORE THE POSITION LEFT IT: the step's key
+/// and its row; and, where the position was the group's last and the row went, the units of
+/// the group nobody answered for, which left the token's units with it.
+#[derive(Clone)]
+pub struct Stood {
+    key: (u32, u32, i32),
+    step: Step,
+    gone: Option<u128>,
 }
 
 /// The three moves.
@@ -1492,6 +1508,14 @@ impl Run {
                     .get_mut(&sk)
                     .filter(|s| s.round == p.round)
                     .ok_or(alarm)?;
+                // (The group as it stands, should a deposit leave him on it: `margin_end`.
+                // Only where a cover wrote its figure: on the ladder's own figure a filing
+                // puts him where he stood by itself.)
+                let mut stood = (!st.ratio.is_zero()).then(|| Stood {
+                    key: sk,
+                    step: st.clone(),
+                    gone: None,
+                });
                 st.units = st.units.checked_sub(p.units).ok_or(alarm)?;
                 st.locked = st.locked.checked_sub(p.held).ok_or(alarm)?;
                 st.held = st.held.checked_sub(p.held).ok_or(alarm)?;
@@ -1518,7 +1542,11 @@ impl Run {
                     let debt = book.debts.get_mut(&(mk, p.token)).expect("row");
                     debt.shares = debt.shares.checked_sub(left).ok_or(alarm)?;
                     debt.steps -= 1;
+                    if let Some(stood) = &mut stood {
+                        stood.gone = Some(left);
+                    }
                 }
+                self.x2.mg.stood = stood;
             }
         }
         self.x2.mg.off = Some((mk, was));
@@ -1622,7 +1650,9 @@ impl Run {
         // 1. The payment.
         let have = self.held(mk, d);
         let debt = self.m.s2.margin.debts[&(mk, d)].clone();
+        let mut repaid = false;
         if let Some((n, removed, pay)) = payment(p.units, debt.sd, debt.shares, have, f) {
+            repaid = true;
             self.send(
                 d,
                 row.clone(),
@@ -1684,65 +1714,71 @@ impl Run {
         };
         let answers = p.units.checked_add(extra).ok_or("overflow")?;
         let counts = collateral.checked_sub(allow);
-        // (Part 3, the coordinator's reading: where the ladder's step for the collateral
-        // carries a ratio a cover wrote above it, the next one down that it reaches.)
-        let filed = counts
-            .and_then(|c| file(answers, c, f))
-            .and_then(|mut step| {
-                let book = &self.m.s2.margin;
-                let collateral = counts.expect("it was there");
-                // PLANTED (CvFiledAtLadder): on the ladder's step whatever is written there.
-                let above = |step: i32| {
-                    book.steps
-                        .get(&(mk, d, step))
-                        .filter(|s| !s.ratio.is_zero())
-                        .is_some_and(|s| counted(answers, s.ratio).is_none_or(|c| c > collateral))
-                };
-                while !f.has(Fault::CvFiledAtLadder) && above(step) {
-                    step -= LADDER_STRIDE;
-                    if step < -LADDER_SPAN {
-                        return None;
-                    }
-                }
-                Some(step)
-            });
-        let Some(step) = filed else {
-            return no(if loaned {
-                text::UNDER_OPENING
-            } else if took_out {
-                text::IN_USE
-            } else {
-                text::PAST_LINE
-            });
-        };
-        let mut step = step;
-        let book = &mut self.m.s2.margin;
         let was = self.x2.mg.off.and_then(|(_, r)| r);
-        let mut ratio = book.ratio(mk, d, step, f);
-        let mut fell = was.is_some_and(|r| ratio < r);
-        let fresh = !book.steps.contains_key(&(mk, d, step));
-        let occupied = book.debts[&(mk, d)].steps;
-        // NO STEP IS FREE (the owner, 22 Dec): he JOINS THE NEAREST GROUP IN USE THAT COUNTS
-        // LESS COLLATERAL THAN HE HAS: of the token's occupied steps, the one with the most
-        // collateral a unit that his collateral still reaches (a step a cover in part wrote
-        // is a step in use like any other, so they are compared by what they count, not by
-        // their numbers). What he holds beyond what that group counts is not counted and
-        // stays free to take out; the capacity and every test below are the step's he
-        // joins. Only if every group in use counts more than he has is he refused, and the
-        // refusal says how many atoms of collateral more join the lowest of them. A walk of
-        // at most `stepsMax` rows. While a step is free nothing of this runs.
-        // (T refused a loan and a move down that needed a step past the cap, and let any
-        // other filing take one: the cap was soft. Here EVERY filing that would need a step
-        // past the cap joins a group in use, so the cap holds; and one that neither borrows
-        // nor falls always reaches a group, its own.)
-        // PLANTED (MgStepsMaxOff): the cap is not held. (JnAlways): he joins a group in use
-        // though a step is free. (JnExtraLocked): only a loan joins; what else would need
-        // a step is refused, so what he holds beyond his group's count cannot leave.
-        let capped = occupied >= pp.steps_max && !f.has(Fault::MgStepsMaxOff);
-        let always = f.has(Fault::JnAlways) && occupied > 0;
-        if fresh && (capped || always) {
+        // WHERE THE FILING PUTS IT: the step, and the collateral a unit that step counts;
+        // or what the filing is refused with. Nothing is written yet.
+        let target: R<(i32, W)> = 'filing: {
+            let book = &self.m.s2.margin;
+            // (Part 3, the coordinator's reading: where the ladder's step for the
+            // collateral carries a ratio a cover wrote above it, the next one down that it
+            // reaches.)
+            let filed = counts
+                .and_then(|c| file(answers, c, f))
+                .and_then(|mut step| {
+                    let collateral = counts.expect("it was there");
+                    // PLANTED (CvFiledAtLadder): on the ladder's step whatever is written there.
+                    let above = |step: i32| {
+                        book.steps
+                            .get(&(mk, d, step))
+                            .filter(|s| !s.ratio.is_zero())
+                            .is_some_and(|s| {
+                                counted(answers, s.ratio).is_none_or(|c| c > collateral)
+                            })
+                    };
+                    while !f.has(Fault::CvFiledAtLadder) && above(step) {
+                        step -= LADDER_STRIDE;
+                        if step < -LADDER_SPAN {
+                            return None;
+                        }
+                    }
+                    Some(step)
+                });
+            let Some(step) = filed else {
+                break 'filing no(if loaned {
+                    text::UNDER_OPENING
+                } else if took_out {
+                    text::IN_USE
+                } else {
+                    text::PAST_LINE
+                });
+            };
+            let ratio = book.ratio(mk, d, step, f);
+            let fresh = !book.steps.contains_key(&(mk, d, step));
+            let occupied = book.debts[&(mk, d)].steps;
+            // NO STEP IS FREE (the owner, 22 Dec): he JOINS THE NEAREST GROUP IN USE THAT
+            // COUNTS LESS COLLATERAL THAN HE HAS: of the token's occupied steps, the one with
+            // the most collateral a unit that his collateral still reaches (a step a cover in
+            // part wrote is a step in use like any other, so they are compared by what they
+            // count, not by their numbers). What he holds beyond what that group counts is
+            // not counted and stays free to take out; the capacity and every test below are
+            // the step's he joins. Only if every group in use counts more than he has is he
+            // refused, and the refusal says how many atoms of collateral more join the lowest
+            // of them. A walk of at most `stepsMax` rows. While a step is free nothing of
+            // this runs.
+            // (T refused a loan and a move down that needed a step past the cap, and let any
+            // other filing take one: the cap was soft. Here EVERY filing that would need a
+            // step past the cap joins a group in use, so the cap holds; and one that neither
+            // borrows nor falls always reaches a group, its own.)
+            // PLANTED (MgStepsMaxOff): the cap is not held. (JnAlways): he joins a group in
+            // use though a step is free. (JnExtraLocked): only a loan joins; what else would
+            // need a step is refused, so what he holds beyond his group's count cannot leave.
+            let capped = occupied >= pp.steps_max && !f.has(Fault::MgStepsMaxOff);
+            let always = f.has(Fault::JnAlways) && occupied > 0;
+            if !(fresh && (capped || always)) {
+                break 'filing Ok((step, ratio));
+            }
             if !loaned && f.has(Fault::JnExtraLocked) {
-                return Err(format!("{} 0", text::NEEDS_MORE));
+                break 'filing Err(format!("{} 0", text::NEEDS_MORE));
             }
             let has = counts.expect("it was filed");
             let (mut joins, mut lowest): (Option<(i32, W)>, Option<W>) = (None, None);
@@ -1774,18 +1810,59 @@ impl Run {
             if let (true, Some(up)) = (f.has(Fault::JnHigher), above) {
                 joins = Some(up);
             }
-            let Some((at, r)) = joins else {
-                // PLANTED (JnFigureOff): the figure forgets the atoms no test counts.
-                let aside = if f.has(Fault::JnFigureOff) { 0 } else { allow };
-                let needs = lowest
-                    .and_then(|l| counted(answers, l))
-                    .and_then(|c| c.checked_add(aside))
-                    .map_or(u64::MAX, |c| c.saturating_sub(collateral));
-                return Err(format!("{} {needs}", text::NEEDS_MORE));
-            };
-            (step, ratio) = (at, r);
-            fell = was.is_some_and(|w| ratio < w);
+            match joins {
+                Some(joins) => Ok(joins),
+                None => {
+                    // PLANTED (JnFigureOff): the figure forgets the atoms no test counts.
+                    let aside = if f.has(Fault::JnFigureOff) { 0 } else { allow };
+                    let needs = lowest
+                        .and_then(|l| counted(answers, l))
+                        .and_then(|c| c.checked_add(aside))
+                        .map_or(u64::MAX, |c| c.saturating_sub(collateral));
+                    Err(format!("{} {needs}", text::NEEDS_MORE))
+                }
+            }
+        };
+        // FILED NO LOWER THAN A COVER LEFT HIM (the owner's ruling by the coordinator, 22
+        // Dec, 08:30; the tested design accepts every deposit, and a deposit files nothing
+        // there). The figure a cover in part writes for a group is the line's own, between
+        // two steps of the ladder: the ladder's step under it counts LESS collateral a unit
+        // than the cover left him at, and stands under the raised line. A DEPOSIT OF
+        // COLLATERAL (`toMargin` of the token he does not owe; nothing paid back, nothing
+        // borrowed, nothing taken out) that the filing would not put on a figure ABOVE the
+        // one the cover wrote for the group he stood on LEAVES HIM ON THAT GROUP AS HE
+        // STOOD: the group's row as it was before he left it, his own row as his hand-over
+        // wrote it. What he put in lies in his margin row, his own, counted for nothing
+        // until it reaches a step. So every deposit is accepted. No row, no index; every
+        // other action of his own, and every loan, is filed as before.
+        // PLANTED (DpOff): a deposit is filed as every action is. (DpAnyAction): every
+        // action is left so. (DpNeverUp): though it reaches a higher figure. (DpAtomGained):
+        // with an atom he did not put in.
+        let deposit = self.x2.mg.put_in.is_some_and(|(token, _)| token == c)
+            && !(repaid || loaned || took_out);
+        let stood = self.x2.mg.stood.take();
+        if let (true, Some(stood)) = (
+            (deposit || f.has(Fault::DpAnyAction)) && !f.has(Fault::DpOff),
+            stood,
+        ) {
+            let higher = matches!(&target, Ok((_, r)) if *r > stood.step.ratio);
+            if !higher || f.has(Fault::DpNeverUp) {
+                // PLANTED (DpAtomGained): an atom of the pool's row is paid into his row.
+                if f.has(Fault::DpAtomGained) {
+                    self.send(
+                        c,
+                        Address::pool(mk),
+                        row,
+                        1,
+                        Data::new(transfer::MOVE.0, mk),
+                    )?;
+                }
+                return self.stands_on(mk, d, &key.0, stood);
+            }
         }
+        let (step, ratio) = target?;
+        let fell = was.is_some_and(|r| ratio < r);
+        let book = &mut self.m.s2.margin;
         let sk = (mk, d, step);
         let round = book.round(mk, d, step);
         let fresh = !book.steps.contains_key(&sk);
@@ -1902,6 +1979,41 @@ impl Run {
         } else if fell && full() {
             return no(text::STEP_FULL);
         }
+        Ok(())
+    }
+
+    /// THE SENDER IS LEFT ON THE GROUP IT STOOD ON, AS IT STOOD (a deposit that reaches no
+    /// higher figure, `margin_end`): what `margin_enter` took away is put back to the atom.
+    /// The group's row as it was; the position's second key; and, where it was the group's
+    /// last member and the row had gone, the units of the group nobody answers for back
+    /// in the token's units. The position's own row was not written since its hand-over.
+    fn stands_on(&mut self, mk: u32, token: u32, who: &str, stood: Stood) -> R<()> {
+        let f = self.f();
+        let book = &mut self.m.s2.margin;
+        let key = (who.to_string(), mk);
+        let p = book.positions.get_mut(&key).ok_or("fault: margin books")?;
+        let mut st = stood.step;
+        // PLANTED (DpAtomCounted): an atom of what he put in is counted as the group's.
+        if f.has(Fault::DpAtomCounted) {
+            p.held += 1;
+            st.locked += 1;
+            st.held += 1;
+        }
+        // PLANTED (DpSlackDropped): the atoms the group keeps for roundings are dropped.
+        if f.has(Fault::DpSlackDropped) {
+            st.slack = 0;
+        }
+        book.filed
+            .insert((mk, token, p.step, p.round, p.seen, key.0.clone()));
+        if let Some(left) = stood.gone {
+            let debt = book.debts.get_mut(&(mk, token)).expect("row");
+            // PLANTED (DpSpareNotBack): the units nobody answers for stay out.
+            if !f.has(Fault::DpSpareNotBack) {
+                debt.shares += left;
+            }
+            debt.steps += 1;
+        }
+        book.steps.insert(stood.key, st);
         Ok(())
     }
 
@@ -2029,6 +2141,7 @@ impl Run {
                     return no("insufficient funds");
                 }
                 self.send(token, spot, row, amount, data)?;
+                self.x2.mg.put_in = Some((token, amount));
             }
             Move::ToSpot | Move::Withdraw => {
                 if self.held(mk, token) < amount {
