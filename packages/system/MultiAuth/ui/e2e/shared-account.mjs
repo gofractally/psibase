@@ -332,7 +332,9 @@ try {
             // (The image of the account of that name is beside the field as it is typed: its ring, and its robot once the drawings are in.)
             await robotIn(page1, "#handle-image", `the image beside the name ${OWN}`);
             await until('"Create account" on', async () => page1.locator("#create").isEnabled());
-            check((await page1.locator("#why-off").count()) === 0, `the form says "${await text(page1, "#why-off").catch(() => "")}" of a name that can be made`);
+            // (Read as it is, with no wait: a line that is not there is what is looked for.)
+            const off = (await page1.locator("#why-off").allInnerTexts()).map(words);
+            check(off.length === 0, `the form says "${off.join(" ")}" of a name that can be made`);
             check((await reads("accounts", "exists", { name: OWN })) === false, `${OWN} exists before it is made`);
             const before = counted(one);
             // BACK ON THE LIST AT ONCE, on the same page: the account is a row of it before the network has it.
@@ -678,8 +680,11 @@ try {
             check(same(read, want), `the offer says ${JSON.stringify(read)}, not ${JSON.stringify(want)}`);
             await inView(p.page, sheet.locator('[data-do="not-now"]'), "Not now");
             await inView(p.page, sheet.locator('[data-do="pay"]'), `Pay from ${who}`);
-            // (Nothing is said beside the controls behind it yet: the sheet says it.)
-            check((await own.locator("#said").count()) === 0, `behind the offer the page says "${words(await own.locator("#said").innerText().catch(() => ""))}"`);
+            // (Nothing is said beside the controls behind it yet: the sheet says it. Read as it is, with no wait:
+            // a line that is not there is what is looked for, and waiting for its words would wait out the time
+            // a locator gives a thing to come.)
+            const behind = (await own.locator("#said").allInnerTexts()).map(words);
+            check(behind.length === 0, `behind the offer the page says "${behind.join(" ")}"`);
             await plainWords(p, own, `the offer on the page of ${A}`);
             return read;
         };
