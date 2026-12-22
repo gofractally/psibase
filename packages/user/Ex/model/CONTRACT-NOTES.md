@@ -10821,3 +10821,211 @@ service's builder; read here, not built):
    whole purchase, no surcharge and no speed limit; with no order left, all from the
    pool. `check_state` already covers every position from the pool at the average with no
    orders at all; the pool as it stands with the first N levels is not checked.
+
+## 22 Dec, 02:40: FORCED COVERS BY THE GROUP'S RECORD (the hand-over, the collection, the read `position`; the declared shapes that changed)
+
+The owner, 22 Dec: "the money can stay in their account and their position is in the pool;
+the covered postions fund a pool; and they owe collateral to the covered pool on their next
+transaction. Nothing should scale linearly with the number of users - or it becomes an
+attack vector." This is change 2 of the section above ("THE COST OF COVERS"), built in the
+model. T covers member by member; what T's member-by-member lines give a borrower is kept as
+the tests' reference (`tests/common/per_borrower.rs`) and no longer runs in `src`.
+
+**WHAT A COVER DOES NOW** (`cover_part`, `cover_whole`). It reads and writes its group's
+`Step` row and nothing of any member: no position is read, no row of a position is written,
+no transfer leaves a member's margin row, no event goes to a member. The purchase, the debt
+row, the fee pot, the chase row and event 13 are as before. Counted for one cover in part and
+one whole cover (`the_work_of_one_cover_is_the_same_for_3_members_and_for_3000`): 1
+transfer, 9 events, 6 rows written, for a group of 3 and of 3,000 alike (`sweep` 1 there: the
+one transfer is the one hand-over the action's collection makes).
+
+**THE ROWS** (the declared shapes that changed).
+- `Step`, keyed (market, token owed, step) as before, gains: `round` (u32: which group this
+  is, of those that stood on the step); `kept` (256 bits over 2^256: THE RUNNING FIGURE, the
+  part of each unit still owed since the group began; 1 when the step is made, multiplied by
+  `(2^20 - n) / 2^20` rounded down at every cover in part); `held` (u64: the sum of its
+  members' `Position.held`); `spare` (u128: units kept out of a cover for its members'
+  roundings); `slack` (u64: atoms of `locked` kept for the same); `behind` (u32: members a
+  cover touched and nobody has brought to date); `covers` (u32), `seq` (u64), `time` (u32):
+  how many covers it has had and the tape's number and the time of the last; `bought`,
+  `charged` (256 bits each: what the covers bought and charged for each unit of the group at
+  `kept` 1, sums of `ceil(amount * kept / units)`). `units` and `locked` now say what the
+  group's members can add up to at most; while nobody is behind they are the sums, as before.
+- `Position`, keyed (account, market), gains: `round` (u32), `kept`, `bought`, `charged`
+  (the group's figures as they stood when the row was last brought to date), `held` (u64: its
+  counted collateral as it stood then), `seen` (u32: the group's `covers` then). ITS `units`,
+  `principal`, `cost` ARE AS OF THEN. What the position is now is the read, below.
+- `Closed`, NEW, keyed (market, token owed, step, round): a group covered whole. `all`,
+  `units` (the group's units as the cover found them; what of them no member has answered
+  for yet), `kept`, `surplus`, `left` (what the cover left of the collateral; what of it no
+  member has kept yet), `members` (who have not handed over), `covers`, `seq`, `time`,
+  `bought`, `charged`. ONE for each whole cover of a step, never one a member; removed by
+  its last member's hand-over. The step's place is free at once: the next filing there makes
+  a `Step` of the next round.
+- OWED TO THE POOL, NEW, keyed (market, token): atoms of that token the covered have yet to
+  hand the pool's row (`Book.owed`, signed 128 bits; under 0 only by the atoms the members'
+  roundings will leave). A cover adds what it took of its group, each hand-over takes what it
+  hands over. It is the sum over the steps of `held - locked` and over the closed groups of
+  their members' `held` less `left`; the check holds the sum.
+- THE POOL'S ROW OWES THE PAID ROW, NEW, keyed (market, token): atoms (`Book.paid_due`),
+  below.
+- THE POSITIONS' SECOND KEY is now (market, token owed, step, round, seen, account). It was
+  (market, token owed, step, account). Written only when the position's own row is written.
+- `Debt.residual` of the token sold gains, as before, what the rounding leaves; it now gains
+  it in two parts: at the cover, what is certain; when the group's last member behind has
+  been brought to date, what the members' roundings left of the atoms kept for them.
+
+**THE RUNNING FIGURE.** A member's true units are `ceil(units * Step.kept / Position.kept)`.
+No list of covers is kept and none is played again: ten covers between two of his actions
+cost one multiplication. A cover in part of `n / 2^20`: the group's units fall by
+`floor(units * n / 2^20)` less what tops `spare` up to one unit a member but one; `kept`
+becomes `floor(kept * (2^20 - n) / 2^20)`; the ratio written is T's own formula on the
+group's figures (the hair is one atom a member, as T's); `locked` becomes
+`counted(units, ratio)` and one atom a member but one. No part is made that would leave
+`kept` with 160 bits or fewer (a group covered down to 2^-96 of itself): the step is then
+covered whole. A group of ONE member comes out as T's cover of it, to the atom.
+
+**THE HAND-OVER** (`Run::hand_over`): the account's position is brought to date by ONE
+arithmetic (`Book::now`) and written: its units as above; `principal` and `cost` cut as at a
+payment of the units covered (`paid_part`, once); its counted collateral
+`min(counted(units, the step's ratio), Position.held)`, or after a whole cover
+`min(floor(surplus * units / all), Position.held)` and the row goes; then ONE transfer of
+`Position.held` less that, the margin row to the pool's row (`cover`), whatever the number
+of covers since; then event 15. Nothing is ever handed back to a covered row.
+
+WHO HANDS OVER, before anything else of the action reads or changes the position or the
+margin row (`margin_enter`), each with its own planted fault:
+| action | fault that skips it |
+|---|---|
+| `take` with `mode` 1 | `CaTakeUnhanded` |
+| `placeLimit` with `mode` 1 | `CaPlaceUnhanded` |
+| `claim` of the sender's margin order | `CaClaimUnhanded` |
+| `cancel` of the sender's margin order | `CaCancelUnhanded` |
+| `cancelAll` that reaches one | `CaCancelAllUnhanded` |
+| `toMargin` | `CaInUnhanded` |
+| `toSpot` | `CaOutUnhanded` |
+| `withdrawMargin` | `CaWithdrawUnhanded` |
+No other action reads or changes a position or a margin row. (A cover reads the group's
+record; the line of a step reads the step.)
+
+**THE COLLECTION** (`Run::collect`; the new parameter `sweep`). Every action that names a
+market, a `cancel` among them, hands over for at most `sweep` positions of that market that
+are behind, whoever they belong to, before its own effect; the covers the action makes and
+its own effect share the one count. The groups covered whole first.
+- THE PARAMETER, appended after `chaseWindow` (the 26th): `sweep`, default 2, at most 16
+  (`bad params` above it), 0: nobody collects and a position is brought to date by its
+  owner's own action alone. Not T's.
+- THE INDEX, no scan of positions: (1) the first `Closed` row of the market (one range read);
+  else (2) the market's `Step` rows in key order for the first with `behind` over 0 (at most
+  `stepsMax` rows a token, the rows the cover test reads anyway); then (3) the first row of
+  that group's range in the positions' second key, which is the member furthest behind (one
+  range read: `seen` stands before the account in the key). ITS COST: the second key is
+  written again at every hand-over (one index entry removed, one added), as it already was
+  at every filing.
+
+**EVENTS.**
+- 13 `coverMade`: unchanged. `accounts` is the members of the groups it covered, from their
+  records.
+- 15 `covered` is now (account, market, token, sold, repaid, charge, covers, time, seq), to
+  the account only, SENT BY THE HAND-OVER, one for each hand-over: `sold` all that left the
+  margin row; `repaid` and `charge` the account's part of what the covers bought and charged
+  (`floor(units * (the group's sum now - the sum then) / kept)`); `covers` how many covers it
+  answers for; `time` and `seq` the last of those covers' own (the tape's row of that cover
+  is `seq`). In JSON `covers`, `time`, `s`.
+- 10 `positionChanged` follows 15 as before, for each account handed over for and for the
+  sender.
+- A PAGE THAT SHOWS A POSITION: no event reaches the account at the cover. Event 13 goes to
+  everybody; a page that hears it for a market and token it owes in reads `position` again
+  (`tests/common/picture2.rs` does, and is held to a fresh read after every action).
+
+**THE READ** `position(account, market)` (`Model::position`): the position as it truly is
+now, by the hand-over's own arithmetic and nothing written: `token`, `step`, `units`,
+`principal`, `cost`, `keeps` (what of its margin row stays the position's), `owes` (what the
+row has yet to hand the pool's row), `answers`, `covers`, `seq`, `time`, `repaid`, `charge`
+(the covers since the row was written). `units` 0: its group was covered whole, nothing is
+owed, and no forced-cover price is read (`coverLine` answers none).
+
+**THE TRANSFERS.** At a cover: each level's row to the pool's row (the token owed), as
+before; the pool's row to PAID as far as it reaches (below); nothing from any member. At a
+hand-over: the margin row to the pool's row, `cover`, once; then the pool's row to PAID
+where it owes. Transfers of a cover name no trade, as before.
+
+**THE POOL'S ROW PAYS THE ORDERS BEFORE THE COVERED HAVE HANDED OVER** (the owner's page,
+"the one open point", way 1, as far as built). The books credit `unclaimed` in full, as
+before. The transfer pool's row to PAID moves what the pool's row holds; what it is short of
+is recorded as owed by the pool's row to the PAID row and is paid first out of every
+hand-over. The checks count it: I1 (the pool's row is its reserves and pots, less what is
+lent, less what it is owed, plus what it owes PAID), I3 and E4 (PAID and what it is owed are
+`unclaimed`). NOT BUILT: a `claim` paid in part. A claim, a cancel or any transfer the PAID
+row or the pool's row cannot make in full while it is owed is refused whole with the new
+text `pool is owed collateral`, after the action's collection has run (so each try brings up
+to `sweep` hand-overs in); nothing is lost and the order stays claimable. Paying a claim in
+part needs a remainder carried on the order, which no row has.
+MEASURED: in the 28 cover, chase and play streams of the vectors (1,133 actions, 232 with a
+cover) and in the seven cover streams of the fuzz, the pool's row reached every time: short
+0 times, 0 atoms, no refusal. In the case made for it
+(`a_tiny_pool_beside_a_large_book_pays_the_orders_as_the_covered_hand_over`: a pool of
+1,000,000 base and 150,000,000 quote with no debt limit, half its base and all but a
+seventy-fifth of its quote lent, orders fifty times its size) the cover of the four who owe
+base bought from the orders and the pool's row was short of 4,063,134 quote atoms of what it
+had to pay them; the two hand-overs of that same action paid 3,178,202 of it, and the
+owner's next claim collected the other two and was paid in full: no claim was refused. (A
+loan is tested against the pool alone, so who borrows half of a reserve needs four times
+the collateral: the case needs borrowers who put that up.)
+
+**THE ROUNDINGS, AND WHAT IS HELD AGAINST T's MEMBER-BY-MEMBER LINES.** T rounds a member at
+every cover; here he is rounded once for each time his row is brought to date. At a
+hand-over that answers for `k` covers (`tests/common/per_borrower.rs`, held at every
+hand-over of the plays of `tests/cover_accounting.rs`, of every cover, chase and play stream
+of the vectors with `sweep` 2 and 0, and of the fuzz's margin streams):
+- UNITS: never more than T's, at most `k - 1` fewer, never fewer than had every cover
+  rounded him down. (T rounds his units up `k` times, this once.) His exact share is never
+  undercut by more than 2^-96 of itself.
+- COLLATERAL HIS ROW KEEPS: never more than T's; fewer by no more than the collateral of the
+  units he holds fewer, and by what T's rounding would have handed him back (T can hand a
+  covered row an atom; nothing is handed back here).
+- `principal`, `cost`: never more than T's, lower by at most `k - 1` and the part of the
+  units he holds fewer.
+- His part of what the covers bought and charged: within `k - 1` atoms.
+- ONE COVER between two hand-overs: every figure is T's, to the atom.
+Seen in the streams and plays of the vectors: with `sweep` 2 no hand-over answered for more
+than 2 covers, 35 of 328 left a borrower 1 unit fewer than T (a unit is 1/65,536 of an atom
+at the first loan), none an atom of collateral fewer; with `sweep` 0, up to 36 covers a
+hand-over, at most 15 units fewer, 1 atom of collateral fewer in 1 hand-over of 45.
+THE GROUP: a cover of a group of `n` buys at most `n - 1` units fewer than T's sum over the
+members (the units kept spare). What the members' roundings leave of them stays in the
+step's units and LEAVES THE TOKEN'S UNITS when the group's last member leaves the step (a
+choice of this build, not T's: all who owe the token then owe it between them; nothing leaves
+what is owed, no total goes under zero).
+
+**WHAT THE STATE CHECK HOLDS NOW** (`margin::check_state`, after every accepted action):
+every position's own margin row holds at least its `held`, and what it has yet to hand over
+is inside that (the pool's claim is backed by tokens that are there); each group's members
+add up to its `held`, its `members` and its `behind`, their true units to no more than its
+units and what they keep to no more than its `locked`; a closed group likewise; the
+positions' second key says what the rows say; what the pool's row is owed is what the groups
+add up to; the token's units are the steps' units.
+
+**PLANTED FAULTS**, 24 new, family "" (each caught by a named check of
+`tests/cover_accounting.rs`; four also by the fuzz's cover streams): the eight above;
+`CaKeptForgotten`, `CaUnitsRoundDown`, `CaCountedAtLadder`, `CaPartsNotKept`,
+`CaSeenNotWritten`, `CaKeptNotCut`, `CaNoSpare`, `CaOwedNotCounted`, `CaLeftoverKept`,
+`CaEventAtCover`, `CaReadStale`, `CaLineReadStale`, `CaSweepUnbounded`, `CaSweepLiveFirst`,
+`CaPaidDueForgotten`, `CaPaidDueNotFirst`. Four older ones act where the work now is:
+`CvSurplusTaken` and `CvSurplusToFirst` in the hand-over after a whole cover,
+`CvCollateralStays` skips the hand-over's transfer, `CvDustNotBooked` also the rounding a
+group's last hand-over books.
+
+**FOR THE CHECKS ALONE** (no declared shape): an outcome's `More` lists what each cover did
+to each group (`cover_steps`), what each hand-over wrote (`handed`) and the atoms the pool's
+row was short of (`paid_short`); `scenarios2::walk` walks a stream with a caller looking on.
+
+**THE VECTORS** (`ex-vec gen`): all 95 files of `vectors/stage2` changed. 67 only in the
+parameter list (`"sweep": 2`). The 28 with covers (`chase-*`, `cover-filing-written-ratio`,
+`cover-stream-*`, `play-*`) also in event 15 (its three new fields; one for each hand-over,
+where there were one for each cover and account), in the transfers out of the covered rows
+(at the hand-over, not at the cover) and in the positions as rows (as last written).
+
+**NOT DONE HERE.** The judge (`judge/judge.rs`) compares positions and steps with T atom by
+atom after every step: it must read `position` and allow the bounds above where a hand-over
+answers for more than one cover; it was not changed and not run.

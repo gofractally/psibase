@@ -1,0 +1,1360 @@
+//! COVERS BY THE GROUP'S RECORD (22 Dec).
+//!
+//! A forced cover writes its group's record and nothing of any member: no row of a
+//! position, no transfer out of a member's margin row, no event to a member. Each member is
+//! brought to date later, by the HAND-OVER: at the start of his own next action that reads
+//! or changes his position or his margin row, or by anybody's action in the market (the
+//! COLLECTION, at most `sweep` positions an action).
+//!
+//! What these tests hold, each with a planted fault that turns it red:
+//!
+//! - every kind of action that must hand over first does (one fault for each kind);
+//! - the read `position` answers what the hand-over then writes, and nothing is owed and no
+//!   forced-cover price is read after a whole cover;
+//! - every hand-over leaves the borrower where the member-by-member way would have left
+//!   him, within the bounds `common/per_borrower.rs` states, in the plays here, in the
+//!   cover streams, the chase streams and the plays of the vectors;
+//! - the collection takes the groups covered whole first and never more than `sweep`;
+//! - the work of ONE cover (transfers, rows written, events) is the same for a group of 3
+//!   and of 3,000.
+
+use ex_model::check::check_invariants;
+use ex_model::cover::CoverEvent;
+use ex_model::fault::{Fault, Faults};
+use ex_model::ledger::{flags, terms};
+use ex_model::margin::Now;
+use ex_model::model::{Action, Answer, OrderInput};
+use ex_model::params::MarginParams;
+use ex_model::scenarios2::{self, StreamOp, StreamWorld};
+use ex_model::stage2::{Action2, Event2};
+use ex_model::{Address, Ledger, Model, Outcome, Ratio, Token};
+
+#[path = "common/per_borrower.rs"]
+mod per_borrower;
+use per_borrower::{Reference, Seen};
+
+const BASE: u32 = 1;
+const QUOTE: u32 = 2;
+const MK: u32 = 1;
+const BUY: u8 = 0;
+const SELL: u8 = 1;
+const RICH: u64 = 1 << 58;
+
+type Play = Result<(), String>;
+
+fn check(label: &str, ok: bool, what: impl FnOnce() -> String) -> Play {
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("[{label}] {}", what()))
+    }
+}
+
+/// A market of base and quote (4 decimals each) at 0.1%, margin and its protections open.
+/// Every accepted action is held to the member-by-member reference FIRST, then to every
+/// invariant.
+struct World {
+    m: Model,
+    now: u32,
+    reference: Reference,
+}
+
+impl World {
+    /// `people` are funded as borrowers; "lp" makes the pool, "cyd" trades.
+    fn new(
+        f: Faults,
+        pool: (u64, u64),
+        people: &[String],
+        set: impl FnOnce(&mut MarginParams),
+    ) -> World {
+        let mut ledger = Ledger::default();
+        for id in [BASE, QUOTE] {
+            ledger.tokens.insert(
+                id,
+                Token {
+                    precision: 4,
+                    flags: flags::LISTABLE,
+                    may_proxy: 0,
+                    issuer: "issuer".into(),
+                    supply: 0,
+                    denies_ex: false,
+                },
+            );
+            ledger.accepted.insert(id);
+            for who in ["lp", "cyd"] {
+                ledger.fund(&Address::spot(who), id, RICH, terms::SPOT);
+            }
+            for who in people {
+                ledger.fund(&Address::spot(who), id, 1 << 44, terms::SPOT);
+            }
+        }
+        let mut m = Model::new(ledger);
+        m.faults = f;
+        m.apply(1, "ex", &Action::Two(Action2::SetOpen { bits: 35 }))
+            .expect("the parts");
+        m.apply(
+            1,
+            "lp",
+            &Action::CreateMarket {
+                base: BASE,
+                quote: QUOTE,
+                base_amount: pool.0,
+                quote_amount: pool.1,
+                fee_ppm: 1_000,
+                base_name: String::new(),
+                quote_name: String::new(),
+            },
+        )
+        .expect("the market");
+        let mut params = m.s2.markets[&MK].params;
+        set(&mut params);
+        m.apply(
+            1,
+            "ex",
+            &Action::Two(Action2::SetParams { market: MK, params }),
+        )
+        .expect("the params");
+        let reference = Reference::read(&m, MK);
+        World {
+            m,
+            now: 1,
+            reference,
+        }
+    }
+
+    /// An action the model accepted is taken: the reference first, then every invariant.
+    fn adopt(&mut self, who: &str, a: &Action, next: Model, out: &Outcome) -> Play {
+        self.reference.follow(&self.m, &next, who, out)?;
+        check_invariants(&self.m, who, a, &next, out)
+            .map_err(|t| format!("[invariants] after {who} {a:?}: {t}"))?;
+        self.m = next;
+        Ok(())
+    }
+
+    fn act(&mut self, who: &str, a: Action) -> Result<Outcome, String> {
+        let (next, out) = self.m.step(self.now, who, &a)?;
+        self.adopt(who, &a, next, &out)?;
+        Ok(out)
+    }
+
+    /// An action the play says is accepted.
+    fn ok(&mut self, label: &str, who: &str, a: Action) -> Result<Outcome, String> {
+        self.act(who, a.clone()).map_err(|t| {
+            if t.starts_with('[') {
+                t
+            } else {
+                format!("[{label}] {who} {a:?} was refused: {t}")
+            }
+        })
+    }
+
+    fn params(
+        &mut self,
+        label: &str,
+        set: impl FnOnce(&mut MarginParams),
+    ) -> Result<Outcome, String> {
+        let mut params = self.m.s2.markets[&MK].params;
+        set(&mut params);
+        self.ok(
+            label,
+            "ex",
+            Action::Two(Action2::SetParams { market: MK, params }),
+        )
+    }
+
+    /// The line is moved: `maintMarginPpm`.
+    fn line(&mut self, label: &str, ppm: u32) -> Result<Outcome, String> {
+        self.params(label, |p| p.pos.maint_margin_ppm = ppm)
+    }
+
+    fn poke(&mut self, label: &str) -> Result<Outcome, String> {
+        self.ok(label, "lp", Action::Two(Action2::Poke { market: MK }))
+    }
+
+    fn held(&self, who: &str, token: u32) -> u64 {
+        self.m.ledger.balance(&Address::margin(who, MK), token)
+    }
+
+    /// `who` puts `own` quote in his margin row and sells `base` he borrows.
+    fn lend(&mut self, who: &str, base: u64, own: u64) -> Play {
+        self.ok("a loan", who, to_margin(QUOTE, own))?;
+        self.ok("a loan", who, take(1, SELL, base))?;
+        Ok(())
+    }
+
+    /// The step `who` is filed on.
+    fn step_of(&self, who: &str) -> Option<(i32, u32)> {
+        let p = self.m.s2.margin.positions.get(&(who.to_string(), MK))?;
+        Some((p.step, p.round))
+    }
+
+    /// Everybody a cover has touched is handed over for, by pokes (the collection).
+    fn collect_all(&mut self, label: &str) -> Play {
+        for _ in 0..10_000 {
+            if self.m.s2.margin.late(MK, Faults::NONE).is_none() {
+                return Ok(());
+            }
+            let out = self.poke(label)?;
+            check(label, !out.more.handed.is_empty(), || {
+                "somebody is behind and a poke handed over for nobody".into()
+            })?;
+        }
+        Err(format!(
+            "[{label}] ten thousand pokes and somebody is behind"
+        ))
+    }
+}
+
+fn to_margin(token: u32, amount: u64) -> Action {
+    Action::ToMargin {
+        market: MK,
+        token,
+        amount,
+    }
+}
+
+fn take(mode: u8, side: u8, amount: u64) -> Action {
+    Action::Take {
+        market: MK,
+        mode,
+        side,
+        amount,
+        worst_price: if side == BUY {
+            Ratio {
+                quote: u64::MAX,
+                base: 1,
+            }
+        } else {
+            Ratio {
+                quote: 1,
+                base: u64::MAX,
+            }
+        },
+        at_least: 0,
+    }
+}
+
+/// A margin order: `amount` base at `quarters / 4` quote a base atom.
+fn order(side: u8, amount: u64, quarters: u64) -> Action {
+    Action::PlaceLimit(OrderInput {
+        market: MK,
+        mode: 1,
+        side,
+        amount,
+        limit: Ratio {
+            quote: quarters,
+            base: 4,
+        },
+        kind: 0,
+    })
+}
+
+fn placed(out: &Outcome) -> u64 {
+    match &out.result {
+        Answer::Place(p) => p.order,
+        other => panic!("not a placement: {other:?}"),
+    }
+}
+
+/// The covers an action made (events 13): the token owed, the time, the tape's number.
+fn covers_made(out: &Outcome) -> Vec<(u32, u32, u64)> {
+    let made = |e: &Event2| match e {
+        Event2::Cover(CoverEvent::CoverMade {
+            token, time, seq, ..
+        }) => Some((*token, *time, *seq)),
+        _ => None,
+    };
+    out.more.events.iter().filter_map(made).collect()
+}
+
+/// The play clean, then with each fault planted: the named check is red.
+fn red(name: &str, play: fn(Faults) -> Play, faults: &[(Fault, &str)]) {
+    if let Err(t) = play(Faults::NONE) {
+        panic!("{name}: {t}");
+    }
+    for (f, label) in faults {
+        match play(Faults::one(*f)) {
+            Ok(()) => panic!("{name}: {f:?} is planted and nothing is red"),
+            Err(t) => assert!(
+                t.starts_with(&format!("[{label}]")),
+                "{name}: {f:?} is planted and another check is red: {t}"
+            ),
+        }
+    }
+}
+
+fn names(them: &[&str]) -> Vec<String> {
+    them.iter().map(|s| s.to_string()).collect()
+}
+
+// ----- every action that must hand over first does ----------------------------------------
+
+const X: u64 = 1_000_000_000;
+const Y: u64 = 150_000_000_000;
+
+/// ONE ACTION OF `who`, who is behind: it hands over first. Held: the action is accepted;
+/// it makes ONE hand-over, his own, for covers made before it; the first transfer that
+/// touches his margin row is the hand-over's, ONE transfer of all that his row owes; the
+/// read said beforehand what the hand-over wrote; and his event carries the cover's own
+/// time and number.
+fn hands_over_first(w: &mut World, kind: &str, who: &str, a: Action, cover: (u32, u64)) -> Play {
+    let label = format!("{kind} hands over first");
+    let read = w.m.position(who, MK);
+    let row = Address::margin(who, MK);
+    let done = w.m.step(w.now, who, &a);
+    let wrote: Option<Now> = match &done {
+        Ok((_, out)) => match &out.more.handed[..] {
+            [(MK, whose, now)] if whose == who && now.covers > 0 => {
+                let own: Vec<_> = out
+                    .transfers
+                    .iter()
+                    .filter(|t| t.from == row || t.to == row)
+                    .collect();
+                let first = own.first().is_some_and(|t| {
+                    t.data.w == "cover"
+                        && t.from == row
+                        && t.to == Address::pool(MK)
+                        && t.amount == now.owes
+                });
+                let once = own.iter().filter(|t| t.data.w == "cover").count() == 1;
+                (first && once && now.owes > 0).then(|| now.clone())
+            }
+            _ => None,
+        },
+        Err(_) => None,
+    };
+    check(&label, wrote.is_some(), || match &done {
+        Ok((_, out)) => format!(
+            "{who} was behind; his {kind} handed over {:?} and moved {:?}",
+            out.more.handed,
+            out.transfers
+                .iter()
+                .map(|t| (t.data.w, t.amount))
+                .collect::<Vec<_>>()
+        ),
+        Err(t) => format!("{who} was behind and his {kind} is refused: {t}"),
+    })?;
+    let (next, out) = done.expect("accepted");
+    let wrote = wrote.expect("handed over");
+    check(
+        "the read says what the hand-over then writes",
+        read.as_ref() == Some(&wrote),
+        || format!("{who}: the read said {read:?}, the hand-over wrote {wrote:?}"),
+    )?;
+    let said: Vec<_> = out
+        .more
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event2::Cover(CoverEvent::Covered {
+                account,
+                sold,
+                covers,
+                time,
+                seq,
+                ..
+            }) if account == who => Some((*sold, *covers, *time, *seq)),
+            _ => None,
+        })
+        .collect();
+    check(
+        "his event carries the cover's own time and number",
+        said == [(wrote.owes, wrote.covers, cover.0, cover.1)],
+        || format!("{who}: the cover was made at {cover:?}; his events say {said:?}"),
+    )?;
+    w.adopt(who, &a, next, &out)
+}
+
+fn each_action_hands_over(f: Faults) -> Play {
+    let people = names(&["tak", "plc", "clm", "cnl", "cal", "inn", "out", "wdr"]);
+    // No 1.25: a loan stands near its line. Nobody collects: each one's own action alone
+    // hands over.
+    let mut w = World::new(f, (X, Y), &people, |p| {
+        p.pos.open_margin_ppm = 1_000_000;
+        p.cover.sweep = 0;
+    });
+    // Three borrow by an order that rests: an ask of base they do not hold.
+    let own = 360_000_000;
+    let mut ids = vec![];
+    for (who, quarters) in [("clm", 601), ("cnl", 640), ("cal", 640)] {
+        w.ok("a loan by an order", who, to_margin(QUOTE, own))?;
+        let out = w.ok("a loan by an order", who, order(SELL, 2_000_000, quarters))?;
+        ids.push(placed(&out));
+    }
+    // clm's is filled by another's purchase: there is something to claim.
+    w.ok("the order is filled", "cyd", take(0, BUY, 4_000_000))?;
+    // Five borrow by a sale.
+    for who in ["tak", "plc", "inn", "out", "wdr"] {
+        w.lend(who, 2_000_000, 60_000_000)?;
+    }
+    // THE COVER: the line is moved past every one of them.
+    w.now += 60;
+    let out = w.line("the line is raised", 250_000)?;
+    let made = covers_made(&out);
+    check(
+        "the play",
+        !made.is_empty() && out.more.handed.is_empty(),
+        || {
+            format!(
+                "the raised line made {made:?} and handed over {:?}",
+                out.more.handed
+            )
+        },
+    )?;
+    // Each one's group, and the last cover of it: its time and its number on the tape.
+    let mut cover = std::collections::BTreeMap::new();
+    for who in &people {
+        let Some((step, round)) = w.step_of(who) else {
+            return Err(format!("[the play] {who} has no position"));
+        };
+        let last = out
+            .more
+            .cover_steps
+            .iter()
+            .rev()
+            .find(|c| (c.step, c.round) == (step, round));
+        let Some(c) = last else {
+            return Err(format!("[the play] the group of {who} was not covered"));
+        };
+        cover.insert(who.clone(), (w.now, c.seq));
+    }
+    // The line goes back: everybody has room again. A minute later each one acts.
+    w.line("the line goes back", 55_000)?;
+    w.now += 60;
+    let acts = [
+        ("a margin take", "tak", take(1, BUY, 100_000)),
+        ("a margin order", "plc", order(SELL, 100_000, 640)),
+        ("a claim", "clm", Action::Claim { order: ids[0] }),
+        ("a cancel", "cnl", Action::Cancel { order: ids[1] }),
+        ("a cancelAll", "cal", Action::CancelAll { market: MK }),
+        ("toMargin", "inn", to_margin(QUOTE, 1)),
+        (
+            "toSpot",
+            "out",
+            Action::ToSpot {
+                market: MK,
+                token: QUOTE,
+                amount: 1,
+            },
+        ),
+        (
+            "withdrawMargin",
+            "wdr",
+            Action::WithdrawMargin {
+                market: MK,
+                token: QUOTE,
+                amount: 1,
+            },
+        ),
+    ];
+    for (kind, who, a) in acts {
+        hands_over_first(&mut w, kind, who, a, cover[who])?;
+    }
+    check("the play", w.reference.settled(), || {
+        "somebody is still behind".into()
+    })
+}
+
+#[test]
+fn every_action_that_reads_or_changes_a_position_hands_over_first() {
+    red(
+        "each action hands over",
+        each_action_hands_over,
+        &[
+            (Fault::CaTakeUnhanded, "a margin take hands over first"),
+            (Fault::CaPlaceUnhanded, "a margin order hands over first"),
+            (Fault::CaClaimUnhanded, "a claim hands over first"),
+            (Fault::CaCancelUnhanded, "a cancel hands over first"),
+            (Fault::CaCancelAllUnhanded, "a cancelAll hands over first"),
+            (Fault::CaInUnhanded, "toMargin hands over first"),
+            (Fault::CaOutUnhanded, "toSpot hands over first"),
+            (Fault::CaWithdrawUnhanded, "withdrawMargin hands over first"),
+            (Fault::CvCollateralStays, "a margin take hands over first"),
+            (
+                Fault::CaReadStale,
+                "the read says what the hand-over then writes",
+            ),
+            (
+                Fault::CaEventAtCover,
+                "his event carries the cover's own time and number",
+            ),
+        ],
+    );
+}
+
+// ----- a group of many, many covers between hand-overs ------------------------------------
+
+/// A pool so large that a loan does not move its price: borrowers with the same collateral
+/// a unit stand on one step.
+const WIDE: (u64, u64) = (1_000_000_000_000, 150_000_000_000_000);
+
+/// Six on one step, of sizes with nothing round in them. The line is raised ten times: ten
+/// covers in part. `m1` acts after every raise (a cover between two of his actions: the
+/// member-by-member way's own figures, to the atom), `m2` after every second, `m3` after
+/// the fifth and the tenth; `m4`, `m5` and `m6` do nothing. (Who acts puts collateral in:
+/// his action files him again by the ladder, and with one atom more he would be filed
+/// under his line and refused. He stands on a step of his own from then on.) Then the
+/// rest is covered WHOLE; `m4` acts once (every one of those covers, one hand-over) and
+/// `m5` and `m6` never do: the collection hands over for them. Every hand-over is held to
+/// the reference (`World::adopt`).
+fn a_group_of_many(f: Faults) -> Play {
+    let people = names(&["m1", "m2", "m3", "m4", "m5", "m6"]);
+    let sizes = [
+        1_000_003u64,
+        2_500_001,
+        777_777,
+        4_000_000,
+        1_234_567,
+        3_333_333,
+    ];
+    let mut w = World::new(f, WIDE, &people, |p| {
+        p.pos.open_margin_ppm = 1_000_000;
+        p.pos.step_cap_ppm = 0;
+        p.cover.sweep = 0;
+        p.cover.cover_min = 1;
+    });
+    for (who, size) in people.iter().zip(sizes) {
+        w.lend(who, size, 18 * size)?;
+    }
+    let group = w.step_of("m1");
+    check(
+        "the play",
+        people.iter().all(|who| w.step_of(who) == group),
+        || "the six do not stand on one step".into(),
+    )?;
+    let mut quiet_covers = 0u32;
+    for (i, ppm) in (0..10).map(|i| (i, 120_000 + 15_000 * i)) {
+        w.now += 600;
+        let out = w.line("the line is raised", ppm)?;
+        let parts = out.more.cover_steps.iter().filter(|c| c.num > 0).count();
+        check(
+            "a raised line covers in part and writes no member",
+            parts > 0 && parts == out.more.cover_steps.len() && out.more.handed.is_empty(),
+            || {
+                format!(
+                    "at {ppm}: {:?}, handed {:?}",
+                    out.more.cover_steps, out.more.handed
+                )
+            },
+        )?;
+        // (The covers of the group of the three who do nothing: a raise can make more
+        // than one, a cover moves the average the next is tested at.)
+        let quiet = w.step_of("m6");
+        let covers = out.more.cover_steps.iter();
+        let made = covers.filter(|c| Some((c.step, c.round)) == quiet).count() as u32;
+        check("the play", made > 0, || {
+            format!("the raise to {ppm} made no cover of the quiet group")
+        })?;
+        quiet_covers += made;
+        let acts = [true, i % 2 == 1, i % 5 == 4];
+        for ((who, acts), size) in ["m1", "m2", "m3"].into_iter().zip(acts).zip(sizes) {
+            if acts {
+                w.ok("his own action", who, to_margin(QUOTE, 6 * size))?;
+            }
+        }
+    }
+    // The three who did nothing: every cover of the ten raises behind, and their rows say
+    // what they said.
+    let behind = w.m.position("m4", MK).map_or(0, |n| n.covers);
+    check(
+        "the play",
+        quiet_covers >= 10 && behind == quiet_covers && w.step_of("m5") == group,
+        || format!("{quiet_covers} covers of the quiet group; m4 is {behind} behind"),
+    )?;
+    // The rest WHOLE: no part is small enough any more.
+    w.now += 600;
+    w.params("the least cover is raised", |p| {
+        p.cover.cover_min = u32::MAX
+    })?;
+    let out = w.line("the line is raised", 300_000)?;
+    check(
+        "the play",
+        out.more.cover_steps.iter().all(|c| c.num == 0) && !out.more.cover_steps.is_empty(),
+        || format!("the last covers are {:?}", out.more.cover_steps),
+    )?;
+    // m4 acts once: all those covers and the whole one, ONE hand-over, and nothing is
+    // owed.
+    let all = w.m.position("m4", MK).map_or(0, |n| n.covers);
+    let out = w.ok("his own action", "m4", to_margin(QUOTE, 1))?;
+    check(
+        "the play",
+        matches!(&out.more.handed[..], [(MK, who, now)] if who == "m4" && now.covers == all)
+            && all > quiet_covers
+            && w.m.position("m4", MK).is_none(),
+        || {
+            format!(
+                "m4's action handed over {:?} for {all} covers",
+                out.more.handed
+            )
+        },
+    )?;
+    // m5 and m6 never act: anybody's action collects.
+    w.params("the collection", |p| p.cover.sweep = 2)?;
+    w.collect_all("the collection")?;
+    let quiet = ["m4", "m5", "m6"];
+    check(
+        "the play",
+        w.reference.settled()
+            && w.m.s2.margin.closed.is_empty()
+            && quiet.iter().all(|who| w.m.position(who, MK).is_none()),
+        || format!("left: {:?}", w.reference.who),
+    )
+}
+
+#[test]
+fn a_hand_over_leaves_a_borrower_where_the_member_by_member_way_would() {
+    red(
+        "a group of many",
+        a_group_of_many,
+        &[
+            (
+                Fault::CaKeptForgotten,
+                "his units are the member-by-member way's, rounded once",
+            ),
+            (
+                Fault::CaUnitsRoundDown,
+                "his units are the member-by-member way's, rounded once",
+            ),
+            (
+                Fault::CaCountedAtLadder,
+                "his row keeps what the member-by-member way leaves it, never more",
+            ),
+            (
+                Fault::MgPartRoundsUp,
+                "what his loan cost falls as at a payment of the units covered",
+            ),
+            (
+                Fault::CaPartsNotKept,
+                "his part of what the covers bought and charged",
+            ),
+            (Fault::CaKeptNotCut, "invariants"),
+            (Fault::CaNoSpare, "invariants"),
+            (Fault::CaOwedNotCounted, "invariants"),
+            (
+                Fault::CvSurplusTaken,
+                "his row keeps what the member-by-member way leaves it, never more",
+            ),
+            (
+                Fault::CvSurplusToFirst,
+                "his row keeps what the member-by-member way leaves it, never more",
+            ),
+        ],
+    );
+}
+
+// ----- what the roundings leave of a group's units ----------------------------------------
+
+/// Three on one step, one cover in part, each handed over by his own action. Then each
+/// leaves the step (more collateral: he is filed higher). What the three roundings left of
+/// the units the cover kept spare leaves the token's units with the last of them.
+fn the_spare_leaves_with_the_group(f: Faults) -> Play {
+    let people = names(&["m1", "m2", "m3"]);
+    let sizes = [1_000_003u64, 2_500_001, 777_777];
+    let mut w = World::new(f, WIDE, &people, |p| {
+        p.pos.open_margin_ppm = 1_000_000;
+        p.pos.step_cap_ppm = 0;
+        p.cover.sweep = 0;
+        p.cover.cover_min = 1;
+    });
+    for (who, size) in people.iter().zip(sizes) {
+        w.lend(who, size, 18 * size)?;
+    }
+    let group = w.step_of("m1").expect("filed");
+    w.now += 600;
+    w.line("the line is raised", 120_000)?;
+    w.line("the line goes back", 55_000)?;
+    let key = (MK, BASE, group.0);
+    let spare = |w: &World| {
+        let st = &w.m.s2.margin.steps[&key];
+        let theirs: u128 = people
+            .iter()
+            .filter(|who| w.step_of(who) == Some(group))
+            .map(|who| w.m.position(who, MK).map_or(0, |n| n.units))
+            .sum();
+        st.units - theirs
+    };
+    let left = spare(&w);
+    check("the play", (1..3).contains(&left), || {
+        format!("the cover left {left} units spare of the three's roundings")
+    })?;
+    // Each puts in half as much again and is filed higher: off this step.
+    for (who, size) in people.iter().zip(sizes) {
+        w.ok("more collateral", who, to_margin(QUOTE, 90 * size))?;
+        check("the play", w.step_of(who) != Some(group), || {
+            format!("{who} is still on the step")
+        })?;
+    }
+    let debt = &w.m.s2.margin.debts[&(MK, BASE)];
+    let theirs: u128 = people
+        .iter()
+        .map(|who| w.m.position(who, MK).map_or(0, |n| n.units))
+        .sum();
+    check(
+        "the units nobody answers for leave with the group's last member",
+        !w.m.s2.margin.steps.contains_key(&key) && debt.shares == theirs,
+        || {
+            format!(
+                "the three owe {theirs} units; the token's units are {}",
+                debt.shares
+            )
+        },
+    )
+}
+
+#[test]
+fn what_the_roundings_leave_of_a_groups_units_leaves_with_its_last_member() {
+    red(
+        "the spare",
+        the_spare_leaves_with_the_group,
+        &[(Fault::CaLeftoverKept, "invariants")],
+    );
+}
+
+// ----- after a whole cover ----------------------------------------------------------------
+
+/// Two on one step are covered WHOLE and nobody has handed over: the read says nothing is
+/// owed and what the row has yet to hand over, and no forced-cover price is read.
+fn after_a_whole_cover(f: Faults) -> Play {
+    let people = names(&["m1", "m2"]);
+    let mut w = World::new(f, WIDE, &people, |p| {
+        p.pos.open_margin_ppm = 1_000_000;
+        p.pos.step_cap_ppm = 0;
+        p.cover.sweep = 0;
+        p.cover.cover_min = u32::MAX;
+    });
+    for (who, size) in people.iter().zip([1_000_003u64, 2_500_001]) {
+        w.lend(who, size, 18 * size)?;
+    }
+    w.now += 600;
+    let out = w.line("the line is raised", 120_000)?;
+    check(
+        "the play",
+        out.more.cover_steps.len() == 1 && out.more.cover_steps[0].num == 0,
+        || format!("the covers are {:?}", out.more.cover_steps),
+    )?;
+    for who in &people {
+        let read = w.m.position(who, MK);
+        check(
+            "covered whole, the read says nothing is owed",
+            read.as_ref()
+                .is_some_and(|n| n.units == 0 && n.owes > 0 && n.covers == 1),
+            || format!("{who}: the read says {read:?}"),
+        )?;
+        let line = w.m.cover_line(who, MK, w.now);
+        check(
+            "covered whole, no forced-cover price is read",
+            line.is_none(),
+            || format!("{who}: the read says {line:?}"),
+        )?;
+    }
+    // Each one's own action hands over: what is left of his collateral is free.
+    for who in &people {
+        let before = w.held(who, QUOTE);
+        let owes = w.m.position(who, MK).map_or(0, |n| n.owes);
+        w.ok("his own action", who, to_margin(QUOTE, 1))?;
+        check(
+            "the play",
+            w.held(who, QUOTE) == before - owes + 1 && w.m.position(who, MK).is_none(),
+            || format!("{who}: his row held {before}, owed {owes}"),
+        )?;
+        w.ok(
+            "what the cover left is free to leave",
+            who,
+            Action::ToSpot {
+                market: MK,
+                token: QUOTE,
+                amount: before - owes + 1,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn after_a_whole_cover_nothing_is_owed_and_no_price_is_read() {
+    red(
+        "after a whole cover",
+        after_a_whole_cover,
+        &[
+            (
+                Fault::CaReadStale,
+                "covered whole, the read says nothing is owed",
+            ),
+            (
+                Fault::CaLineReadStale,
+                "covered whole, no forced-cover price is read",
+            ),
+        ],
+    );
+}
+
+// ----- the collection ---------------------------------------------------------------------
+
+/// Two groups of three: `a1..a3` are covered WHOLE, then `b1..b3` in part; nobody collects
+/// while that is done. Then `sweep` is 2: each action in the market hands over for two,
+/// and those of the group covered whole come first.
+fn the_closed_come_first(f: Faults) -> Play {
+    let people = names(&["a1", "a2", "a3", "b1", "b2", "b3"]);
+    let mut w = World::new(f, WIDE, &people, |p| {
+        p.pos.open_margin_ppm = 1_000_000;
+        p.pos.step_cap_ppm = 0;
+        p.cover.sweep = 0;
+        p.cover.cover_min = 1;
+    });
+    let sizes = [1_000_003u64, 2_500_001, 777_777];
+    // The a's near the line, the b's far above it.
+    for (who, size) in people[..3].iter().zip(sizes) {
+        w.lend(who, size, 18 * size)?;
+    }
+    for (who, size) in people[3..].iter().zip(sizes) {
+        w.lend(who, size, 45 * size)?;
+    }
+    let (a, b) = (w.step_of("a1"), w.step_of("b1"));
+    check(
+        "the play",
+        a != b
+            && people[..3].iter().all(|who| w.step_of(who) == a)
+            && people[3..].iter().all(|who| w.step_of(who) == b),
+        || format!("the a's stand on {a:?}, the b's on {b:?}"),
+    )?;
+    let whose = |c: &ex_model::cover::StepCover| Some((c.step, c.round));
+    // The a's WHOLE: the line passes them alone, and no part is small enough.
+    w.now += 600;
+    // (Two actions: a cover is made from the state as it stood, with the least cover of
+    // before the action.)
+    w.params("the least cover is raised", |p| {
+        p.cover.cover_min = u32::MAX
+    })?;
+    let out = w.line("the a's are covered whole", 200_000)?;
+    check(
+        "the play",
+        matches!(&out.more.cover_steps[..], [c] if whose(c) == a && c.num == 0),
+        || format!("the covers are {:?}", out.more.cover_steps),
+    )?;
+    // The b's in part.
+    w.params("the least cover is lowered", |p| p.cover.cover_min = 1)?;
+    let out = w.line("the b's are covered in part", 400_000)?;
+    check(
+        "the play",
+        matches!(&out.more.cover_steps[..], [c] if whose(c) == b && c.num > 0)
+            && w.step_of("b1") == b
+            && w.m.s2.margin.steps.len() == 1
+            && out.more.handed.is_empty(),
+        || format!("the covers are {:?}", out.more.cover_steps),
+    )?;
+    w.params("the collection", |p| p.cover.sweep = 2)?;
+    // Anybody's action in the market: two, of the group covered whole.
+    let mut handed = vec![];
+    for _ in 0..3 {
+        let out = w.poke("the collection")?;
+        let who: Vec<String> = out.more.handed.iter().map(|h| h.1.clone()).collect();
+        check("the play", who.len() == 2, || {
+            format!("a poke handed over for {who:?}")
+        })?;
+        handed.extend(who);
+        if handed.len() == 2 {
+            check(
+                "the groups covered whole come first",
+                handed.iter().all(|who| who.starts_with('a')),
+                || format!("the first two handed over for are {handed:?}"),
+            )?;
+        }
+    }
+    let mut all = handed.clone();
+    all.sort();
+    check(
+        "the play",
+        all == people && w.m.s2.margin.late(MK, Faults::NONE).is_none() && w.reference.settled(),
+        || format!("three pokes handed over for {handed:?}"),
+    )
+}
+
+/// Six on one step with `sweep` at its default: the action that makes the cover hands over
+/// for two of them and no more, and so does each action in the market after it; three
+/// actions, and nobody is behind.
+fn the_collection_is_bounded(f: Faults) -> Play {
+    let people = names(&["m1", "m2", "m3", "m4", "m5", "m6"]);
+    let sizes = [
+        1_000_003u64,
+        2_500_001,
+        777_777,
+        4_000_000,
+        1_234_567,
+        3_333_333,
+    ];
+    let mut w = World::new(f, WIDE, &people, |p| {
+        p.pos.open_margin_ppm = 1_000_000;
+        p.pos.step_cap_ppm = 0;
+        p.cover.cover_min = 1;
+    });
+    for (who, size) in people.iter().zip(sizes) {
+        w.lend(who, size, 18 * size)?;
+    }
+    w.now += 600;
+    let mut handed = vec![];
+    for i in 0..3 {
+        let out = if i == 0 {
+            w.line("the line is raised", 120_000)?
+        } else {
+            w.poke("the collection")?
+        };
+        let who: Vec<String> = out.more.handed.iter().map(|h| h.1.clone()).collect();
+        check(
+            "an action hands over for no more than `sweep`",
+            who.len() == 2 && (i > 0) == out.more.cover_steps.is_empty(),
+            || format!("action {i} handed over for {who:?}"),
+        )?;
+        handed.extend(who);
+    }
+    handed.sort();
+    check(
+        "the play",
+        handed == people && w.m.s2.margin.late(MK, Faults::NONE).is_none(),
+        || format!("three actions handed over for {handed:?}"),
+    )
+}
+
+#[test]
+fn the_collection_is_bounded_and_takes_the_groups_covered_whole_first() {
+    red(
+        "the collection is bounded",
+        the_collection_is_bounded,
+        &[
+            (
+                Fault::CaSweepUnbounded,
+                "an action hands over for no more than `sweep`",
+            ),
+            // (The collection finds the same one again: his row does not say it has seen
+            // the cover.)
+            (
+                Fault::CaSeenNotWritten,
+                "a hand-over answers once for every cover since the row was written",
+            ),
+        ],
+    );
+    red(
+        "the closed come first",
+        the_closed_come_first,
+        &[(
+            Fault::CaSweepLiveFirst,
+            "the groups covered whole come first",
+        )],
+    );
+}
+
+// ----- the open point: a tiny pool beside a large book --------------------------------------
+
+/// A plain order of `cyd`'s, resting: `amount` base at `quarters / 4`.
+fn resting(side: u8, amount: u64, quarters: u64) -> Action {
+    Action::PlaceLimit(OrderInput {
+        market: MK,
+        mode: 0,
+        side,
+        amount,
+        limit: Ratio {
+            quote: quarters,
+            base: 4,
+        },
+        kind: 0,
+    })
+}
+
+/// THE OPEN POINT, in the case made for it. A pool of 1,000,000 base and 150,000,000
+/// quote, with no debt limit, beside orders fifty times its size a quarter either side of
+/// its price. Four borrow half the pool's base and sell it to the bids; four borrow all
+/// but a seventy-fifth of its quote and buy base from the asks. (A loan is tested against
+/// the POOL alone, whatever the orders hold: who borrows half of a reserve needs four
+/// times the collateral, who borrows all but a seventy-fifth 5,625 times. They have it.)
+/// Then the line passes the four who owe base. Their cover buys from the ORDERS, and the
+/// pool's row must pay the orders' owner at once out of what it holds, before the covered
+/// have handed over: its quote is lent out.
+///
+/// Answers (a measurement): the atoms the pool's row still owed the PAID row when the
+/// covers' action ended, base and quote; and how many of the owner's claims were refused
+/// `pool is owed collateral` before the order was paid.
+fn a_tiny_pool(f: Faults) -> Result<([u64; 2], u32), String> {
+    let people = names(&["b1", "b2", "b3", "b4", "q1", "q2", "q3", "q4"]);
+    let mut w = World::new(f, (1_000_000, 150_000_000), &people, |p| {
+        p.pos.open_margin_ppm = 1_000_000;
+        p.pos.debt_limit_ppm = 0;
+        p.pos.step_cap_ppm = 0;
+        p.cover.cover_min = 1;
+    });
+    let bid = placed(&w.ok("the book", "cyd", resting(BUY, 50_000_000, 599))?);
+    let ask = placed(&w.ok("the book", "cyd", resting(SELL, 50_000_000, 601))?);
+    for i in 0..4 {
+        let (b, q) = (&people[i], &people[4 + i]);
+        w.ok("a loan of base", b, to_margin(QUOTE, 66_000_000))?;
+        w.ok("a loan of base", b, take(1, SELL, 125_000))?;
+        w.ok("a loan of quote", q, to_margin(BASE, 4_000_000_000))?;
+        w.ok("a loan of quote", q, take(1, BUY, 246_000))?;
+    }
+    let lent = |w: &World, token: u32| w.m.s2.margin.lent(MK, token);
+    check(
+        "the play",
+        lent(&w, BASE) >= 490_000 && lent(&w, QUOTE) >= 145_000_000,
+        || format!("lent: {} base, {} quote", lent(&w, BASE), lent(&w, QUOTE)),
+    )?;
+    // The owner collects what the loans' trades earned him: the covers' part is then all
+    // that the PAID row is to hold for him.
+    for id in [bid, ask] {
+        w.ok("the owner's claim", "cyd", Action::Claim { order: id })?;
+    }
+    // THE COVERS.
+    w.now += 600;
+    let out = w.line("the line is raised", 400_000)?;
+    let book = &w.m.s2.margin;
+    let due = [book.paid_due(MK, BASE), book.paid_due(MK, QUOTE)];
+    let mut short = [0u64; 2];
+    let fills: u64 = out
+        .transfers
+        .iter()
+        .filter(|t| t.to == Address::paid(MK))
+        .count() as u64;
+    check(
+        "the play",
+        !covers_made(&out).is_empty() && fills > 0 && out.more.paid_short > 0,
+        || {
+            format!(
+                "the raised line made {:?}; the pool's row was short of {}",
+                covers_made(&out),
+                out.more.paid_short
+            )
+        },
+    )?;
+    println!(
+        "a tiny pool beside a large book: at the cover the pool's row was short of {} atoms \
+         of what the orders were owed ({} of the action's transfers reached PAID)",
+        out.more.paid_short, fills
+    );
+    short[0] = due[0];
+    short[1] = due[1];
+    // THE OWNER CLAIMS, again and again. A claim the PAID row cannot pay is refused with
+    // the one text and nothing else; each try collects (`sweep` hand-overs), and a
+    // hand-over pays the PAID row first.
+    let mut refused = 0u32;
+    // (The cover bought base: from the asks.)
+    for id in [ask] {
+        let a = Action::Claim { order: id };
+        let mut paid = false;
+        for _ in 0..8 {
+            match w.act("cyd", a.clone()) {
+                Ok(_) => {
+                    paid = true;
+                    break;
+                }
+                Err(t) if t == ex_model::cover::text::OWED => {
+                    refused += 1;
+                    // (A refused action leaves nothing: somebody else's action collects.)
+                    w.poke("the collection")?;
+                }
+                Err(t) if t.starts_with('[') => return Err(t),
+                Err(t) => return Err(format!("[the owner's claim] refused: {t}")),
+            }
+        }
+        check(
+            "the orders are paid once the covered have handed over",
+            paid,
+            || format!("eight claims of order {id} and none is paid"),
+        )?;
+    }
+    w.collect_all("the collection")?;
+    let book = &w.m.s2.margin;
+    check(
+        "the orders are paid once the covered have handed over",
+        book.paid_due(MK, BASE) == 0 && book.paid_due(MK, QUOTE) == 0 && w.reference.settled(),
+        || {
+            format!(
+                "everybody has handed over and the pool's row owes the PAID row {} base, {} quote",
+                book.paid_due(MK, BASE),
+                book.paid_due(MK, QUOTE)
+            )
+        },
+    )?;
+    Ok((short, refused))
+}
+
+#[test]
+fn a_tiny_pool_beside_a_large_book_pays_the_orders_as_the_covered_hand_over() {
+    let (short, refused) = a_tiny_pool(Faults::NONE).unwrap_or_else(|t| panic!("{t}"));
+    println!(
+        "a tiny pool beside a large book: after the covers' action the pool's row still owed \
+         the PAID row {} base and {} quote atoms; claims refused `pool is owed collateral` \
+         before the order was paid: {refused}",
+        short[0], short[1]
+    );
+    // (The first: the model's own alarm refuses the action that made the cover, E4: the
+    // PAID row and what it is owed are not what the orders may claim.)
+    for (f, label, says) in [
+        (
+            Fault::CaPaidDueForgotten,
+            "[the line is raised]",
+            "fault: paid",
+        ),
+        (
+            Fault::CaPaidDueNotFirst,
+            "[the orders are paid once the covered have handed over]",
+            "",
+        ),
+        (Fault::CvFillsUnpaid, "[invariants]", ""),
+    ] {
+        match a_tiny_pool(Faults::one(f)) {
+            Ok(_) => panic!("{f:?} is planted and nothing is red"),
+            Err(t) => assert!(
+                t.starts_with(label) && t.contains(says),
+                "{f:?} is planted and another check is red: {t}"
+            ),
+        }
+    }
+}
+
+// ----- the work of one cover ---------------------------------------------------------------
+
+/// THE WORK OF ONE ACTION, counted: its transfers, its events, and the rows it wrote
+/// (positions, steps, closed groups, debts, rows of the positions' second key, rows of the
+/// ledger).
+fn work(before: &Model, next: &Model, out: &Outcome) -> (usize, usize, usize) {
+    fn changed<K: Ord, V: PartialEq>(
+        a: &std::collections::BTreeMap<K, V>,
+        b: &std::collections::BTreeMap<K, V>,
+    ) -> usize {
+        a.iter().filter(|(k, v)| b.get(k) != Some(v)).count()
+            + b.keys().filter(|k| !a.contains_key(k)).count()
+    }
+    let (was, is) = (&before.s2.margin, &next.s2.margin);
+    let rows = changed(&was.positions, &is.positions)
+        + changed(&was.steps, &is.steps)
+        + changed(&was.closed, &is.closed)
+        + changed(&was.debts, &is.debts)
+        + was.filed.symmetric_difference(&is.filed).count();
+    (
+        out.transfers.len(),
+        out.events.len() + out.more.events.len(),
+        rows,
+    )
+}
+
+/// `n` borrowers on one step; one cover in part, then one whole. The work of each.
+fn one_group_of(f: Faults, n: usize) -> Result<[(usize, usize, usize); 2], String> {
+    let people: Vec<String> = (0..n).map(|i| format!("b{i:04}")).collect();
+    // (`sweep` 1: each action hands over for one. The cover in part, the action that
+    // raises the least cover and the whole cover each do, so the group of 3 still has a
+    // member behind at its whole cover, as the group of 3,000 has: like against like.)
+    let mut w = World::new(f, WIDE, &people, |p| {
+        p.pos.open_margin_ppm = 1_000_000;
+        p.pos.step_cap_ppm = 0;
+        p.pos.debt_limit_ppm = 0;
+        p.cover.cover_min = 1;
+        p.cover.sweep = 1;
+    });
+    // (The setup is not held to the invariants action by action: they are read over the
+    // whole state, and three thousand loans would read it six thousand times. The state
+    // they leave is held to them below, with the covers' own actions.)
+    for (i, who) in people.iter().enumerate() {
+        let size = 20_000 + (i as u64 % 7);
+        for a in [to_margin(QUOTE, 18 * size), take(1, SELL, size)] {
+            w.m.apply(w.now, who, &a)
+                .map_err(|t| format!("[the play] the loan of {who}: {t}"))?;
+        }
+    }
+    w.reference = Reference::read(&w.m, MK);
+    let group = w.step_of(&people[0]);
+    let steps = &w.m.s2.margin.steps;
+    check(
+        "the play",
+        steps.len() == 1 && steps.values().all(|st| st.members as usize == n) && group.is_some(),
+        || format!("{n} borrowers stand on {} steps", steps.len()),
+    )?;
+    let mut counts = [(0, 0, 0); 2];
+    for (i, (min, ppm)) in [(1, 120_000), (u32::MAX, 300_000)].into_iter().enumerate() {
+        w.now += 600;
+        w.params("the least cover", |p| p.cover.cover_min = min)?;
+        let before = w.m.clone();
+        let out = w.line("the line is raised", ppm)?;
+        check(
+            "the play",
+            out.more.cover_steps.len() == 1
+                && out.more.cover_steps[0].members as usize == n
+                && (out.more.cover_steps[0].num == 0) == (i == 1),
+            || format!("the covers are {:?}", out.more.cover_steps),
+        )?;
+        counts[i] = work(&before, &w.m, &out);
+    }
+    Ok(counts)
+}
+
+#[test]
+fn the_work_of_one_cover_is_the_same_for_3_members_and_for_3000() {
+    let few = one_group_of(Faults::NONE, 3).unwrap_or_else(|t| panic!("{t}"));
+    let many = one_group_of(Faults::NONE, 3_000).unwrap_or_else(|t| panic!("{t}"));
+    println!("one cover in part, one whole: (transfers, events, rows written) {few:?} for 3 members, {many:?} for 3,000");
+    assert_eq!(
+        few, many,
+        "the work of a cover grows with its group: 3 members against 3,000"
+    );
+    // No vanity: an action that hands over for everybody who is behind does more for more.
+    let f = Faults::one(Fault::CaSweepUnbounded);
+    let (few, many) = (
+        one_group_of(f, 3).unwrap_or_else(|t| panic!("{t}")),
+        one_group_of(f, 40).unwrap_or_else(|t| panic!("{t}")),
+    );
+    assert_ne!(
+        few, many,
+        "CaSweepUnbounded is planted and the work is the same for 3 members and for 40"
+    );
+}
+
+// ----- the streams and the plays of the vectors --------------------------------------------
+
+/// One stream walked in its world with the reference beside it and every invariant; then
+/// everybody is handed over for (pokes). The first check that fails; or what was seen, and
+/// how many actions were refused because the pool's row is owed collateral (a
+/// measurement).
+fn walked(
+    world: &StreamWorld,
+    stream: &[StreamOp],
+    f: Faults,
+    set: &[(&'static str, u64)],
+) -> Result<(Seen, u64), String> {
+    let mut reference: Option<Reference> = None;
+    let mut failed: Option<String> = None;
+    let mut owed = 0u64;
+    let (mut m, now) = scenarios2::walk(world, stream, f, set, &mut |m, time, who, a, done| {
+        if failed.is_some() {
+            return;
+        }
+        let r = reference.get_or_insert_with(|| Reference::read(m, MK));
+        match done {
+            Ok((next, out)) => {
+                let held = r.follow(m, next, who, out).and_then(|_| {
+                    check_invariants(m, who, a, next, out).map_err(|t| format!("[invariants] {t}"))
+                });
+                if let Err(t) = held {
+                    failed = Some(format!("{t} (at {time}: {who} {a:?})"));
+                }
+            }
+            Err(t) if t.starts_with("fault:") => {
+                failed = Some(format!("[an alarm] {t} (at {time}: {who} {a:?})"));
+            }
+            Err(t) => owed += (t == ex_model::cover::text::OWED) as u64,
+        }
+    });
+    if let Some(t) = failed {
+        return Err(t);
+    }
+    let mut r = reference.unwrap_or_else(|| Reference::read(&m, MK));
+    // Everybody is handed over for at the end. (With `sweep` 0 nobody collects: it is set.)
+    if m.s2.markets[&MK].params.cover.sweep == 0 {
+        let mut params = m.s2.markets[&MK].params;
+        params.cover.sweep = 2;
+        let a = Action::Two(Action2::SetParams { market: MK, params });
+        let (next, out) = m
+            .step(now, "ex", &a)
+            .map_err(|t| format!("[the end] {t}"))?;
+        r.follow(&m, &next, "ex", &out)?;
+        m = next;
+    }
+    for _ in 0..10_000 {
+        if m.s2.margin.late(MK, Faults::NONE).is_none() {
+            break;
+        }
+        let a = Action::Two(Action2::Poke { market: MK });
+        let (next, out) = m
+            .step(now, "lp", &a)
+            .map_err(|t| format!("[the end] {t}"))?;
+        r.follow(&m, &next, "lp", &out)?;
+        check_invariants(&m, "lp", &a, &next, &out).map_err(|t| format!("[invariants] {t}"))?;
+        m = next;
+    }
+    check(
+        "everybody is handed over for at the end",
+        r.settled(),
+        || "the pokes ended and somebody is behind".into(),
+    )?;
+    Ok((r.seen, owed))
+}
+
+/// Every stream and play of the vectors: (its name, its world, its steps).
+fn the_streams() -> Vec<(String, StreamWorld, Vec<StreamOp>)> {
+    let mut all = vec![];
+    for (name, _, ops) in scenarios2::cover_streams() {
+        all.push((format!("cover-stream-{name}"), scenarios2::COVER_WORLD, ops));
+    }
+    for (name, _, ops) in scenarios2::chase_streams() {
+        all.push((format!("chase-{name}"), scenarios2::COVER_WORLD, ops));
+    }
+    for (name, _, ops) in scenarios2::play_streams() {
+        all.push((format!("play-{name}"), scenarios2::PLAY_WORLD, ops.clone()));
+    }
+    all
+}
+
+/// The streams with the default `sweep` (2) and with nobody collecting until the end
+/// (`sweep` 0: every hand-over is the borrower's own action, or the end's).
+#[test]
+fn the_streams_and_the_plays_end_where_the_member_by_member_way_ends() {
+    for sweep in [2u64, 0] {
+        let (mut all, mut refused) = (Seen::default(), 0);
+        for (name, world, ops) in the_streams() {
+            let (seen, owed) = walked(&world, &ops, Faults::NONE, &[("sweep", sweep)])
+                .unwrap_or_else(|t| panic!("{name} (sweep {sweep}): {t}"));
+            all.add(&seen);
+            refused += owed;
+        }
+        println!(
+            "sweep {sweep}: {} actions, {} with a cover; covers of a group in part {}, whole {}; \
+             hand-overs {}, the most covers one answered for {}; the most members of a covered \
+             group {}",
+            all.actions,
+            all.covering,
+            all.parts,
+            all.wholes,
+            all.hand_overs,
+            all.covers_most,
+            all.members_most
+        );
+        println!(
+            "sweep {sweep}: against the member-by-member way: units fewer in {} hand-overs, at \
+             most {}; collateral atoms fewer in {}, at most {}; that way would have handed \
+             back {} times, at most {} atoms; principal or cost lower by at most {}",
+            all.units_times,
+            all.units_most,
+            all.atoms_times,
+            all.atoms_most,
+            all.back_times,
+            all.back_most,
+            all.cost_most
+        );
+        println!(
+            "sweep {sweep}: THE OPEN POINT: the pool's row could not pay the orders at once in \
+             {} actions, {} atoms in all, at most {} in one; actions refused `pool is owed \
+             collateral`: {refused}",
+            all.short_times, all.short_atoms, all.short_most
+        );
+    }
+    // No vanity: with a fault planted in the hand-over's arithmetic a stream is red at the
+    // reference, by name.
+    for (f, label) in [
+        (
+            Fault::CaUnitsRoundDown,
+            "[his units are the member-by-member way's, rounded once]",
+        ),
+        (
+            Fault::CaCountedAtLadder,
+            "[his row keeps what the member-by-member way leaves it, never more]",
+        ),
+        (
+            Fault::CaPartsNotKept,
+            "[his part of what the covers bought and charged]",
+        ),
+    ] {
+        let found = the_streams()
+            .into_iter()
+            .find_map(|(_, world, ops)| walked(&world, &ops, Faults::one(f), &[]).err());
+        let text = found.unwrap_or_else(|| panic!("{f:?} is planted and every stream is green"));
+        assert!(
+            text.starts_with(label),
+            "{f:?} is planted and another check is red: {text}"
+        );
+    }
+}
