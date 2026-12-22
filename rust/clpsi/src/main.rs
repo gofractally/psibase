@@ -553,8 +553,15 @@ fn forget_key_of(home: &Home, key: Option<&str>) {
 }
 
 impl keep::Keys for VaultClient {
-    fn opens(&self, name: &str, secret: &str) -> bool {
-        VaultClient::opens(self, name, secret)
+    fn opens(&self, name: &str, secret: &str) -> Option<bool> {
+        // (The key first, the lock only where it did not open: a vault that locks between the two did not say.)
+        match VaultClient::opens(self, name, secret) {
+            true => Some(true),
+            false => match self.status() {
+                Ok(status) if !status.locked => Some(false),
+                _ => None,
+            },
+        }
     }
     fn forget(&self, name: &str, aside: bool) -> Result<Option<std::path::PathBuf>> {
         VaultClient::forget(self, name, aside)

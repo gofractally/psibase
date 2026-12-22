@@ -262,10 +262,12 @@ unlock` (the first time: choose it), or any clpsi command that needs a key,
 or `clpsi` itself before it takes the screen. clpsi keeps it nowhere: no
 file, no Keychain, no variable (`~/.clpsi/vault.lock` holds a salt, scrypt's
 cost and a public key). A program with no terminal cannot unlock: it is
-told to run `clpsi vault unlock` in a terminal. The one thing a locked vault
-takes is a sign-in through the browser, and then only where it replaces
+told to run `clpsi vault unlock` in a terminal. A locked vault takes two
+things. A sign-in through the browser, and then only where it replaces
 nothing; the terminal does not act as that account until the vault is
-unlocked, and the unlock says which accounts were taken in meanwhile.
+unlocked, and the unlock says which accounts were taken in meanwhile. And a
+SIGN-OUT, which needs no password: it opens nothing and only removes (the
+account's sealed box, and its key from the vault's list).
 While unlocked, other programs you run can ask this vault to open sealed
 data. `clpsi vault lock`, `status`, `password` (another one), `reset` (for a
 password nobody has: the lock and what the process held are dropped, the
@@ -379,8 +381,16 @@ protects the key at rest, not a session that is open.
     the user having refused the read): whether that opened the key was not checked, so the
     key is put aside and NOT deleted, and its path is said.
   - the file could not be deleted: its path is said.
-  - the vault could not be told (it is locked; its process is of another version of clpsi,
-    or does not start): "the vault did not forget `<name>` (…): what it holds of the account
+  - the vault is LOCKED. It forgets the account all the same, and nobody is asked its
+    password. But a locked vault opens nothing, so it does not say whether what clpsi kept
+    opens the key: the key is put aside and its file is KEPT, and its path is said: "the
+    vault is locked, so whether the passphrase clpsi kept for the key `<name>` opened it was
+    not asked: the key's file is kept, put aside as `<home>/keys/<name>.aside-<digits>`. If
+    you never put this key under a passphrase of your own, nothing opens that file and it
+    can be deleted". (Nothing kept for the key: its file stays in the vault, as when
+    unlocked, and nothing is said.)
+  - the vault could not be told (its process is of another version of clpsi, or does not
+    start): "the vault did not forget `<name>` (…): what it holds of the account
     goes when the vault process ends (`clpsi vault stop`), and the account's key may still be
     in this terminal's vault (`clpsi key list`)".
 

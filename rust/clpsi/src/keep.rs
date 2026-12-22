@@ -495,21 +495,24 @@ impl std::error::Error for StillKept {}
 /// The vault's side of an account, as signing out needs it (the vault
 /// process's client; a test's own).
 pub trait Keys {
-    /// Whether `secret` opens the key `name`. Nothing is unlocked by asking.
-    fn opens(&self, name: &str, secret: &str) -> bool;
-    /// THE VAULT FORGETS THE ACCOUNT `name`: its key roots and its unlocked
-    /// signing key. With `aside` its key is taken out of the vault's list
-    /// too: the file is renamed, and where it is now is answered (none:
-    /// the vault has no such file).
+    /// Whether `secret` opens the key `name`. None: the vault does not say,
+    /// because it is LOCKED and opens nothing. Nothing is unlocked by
+    /// asking.
+    fn opens(&self, name: &str, secret: &str) -> Option<bool>;
+    /// THE VAULT FORGETS THE ACCOUNT `name`, locked or not: its key roots
+    /// and its unlocked signing key. With `aside` its key is taken out of
+    /// the vault's list too: the file is renamed, and where it is now is
+    /// answered (none: the vault has no such file).
     fn forget(&self, name: &str, aside: bool) -> Result<Option<PathBuf>>;
     /// Deletes the file a key was put aside as.
     fn discard(&self, name: &str, aside: &std::path::Path) -> Result<()>;
 }
 
 /// The account whose key is `name` is signed out of this home. THE VAULT
-/// FORGETS IT FIRST, ALWAYS, whatever is kept ([`Keys::forget`]): the
-/// account's key roots and its unlocked signing key, so that nothing
-/// signs for it and nothing is opened for it until it signs in again.
+/// FORGETS IT FIRST, ALWAYS, whether it is locked or not and whatever is
+/// kept ([`Keys::forget`]): the account's key roots and its unlocked
+/// signing key, so that nothing signs for it and nothing is opened for it
+/// until it signs in again.
 /// Nobody is asked for anything. Then what clpsi kept for the key is
 /// removed, and:
 ///
@@ -520,6 +523,9 @@ pub trait Keys {
 /// - where a store did not let go of the passphrase, the key's file is
 ///   kept, put aside, and the user is told both: what to remove by hand
 ///   and where the file is;
+/// - A LOCKED VAULT opens nothing, so whether what was kept opens the key
+///   is not asked of it: the key is put aside all the same, its file is
+///   KEPT, and the user is told where it is;
 /// - a key that what was kept does NOT open (it is under a passphrase
 ///   somebody typed), or for which nothing is kept, stays in the vault:
 ///   that file is the person's own. (The roots are the vault's, and went.)
@@ -529,10 +535,11 @@ pub trait Keys {
 /// Nothing: nothing of the key or its passphrase remains.
 pub fn sign_out(keep: &Keep, keys: &dyn Keys, name: &str) -> Vec<String> {
     let kept = keep.kept(name);
-    let (read, opened) = (
-        !kept.is_empty(),
-        kept.iter().any(|secret| keys.opens(name, secret)),
-    );
+    let read = !kept.is_empty();
+    // Whether what is kept opens the key: yes, no, or (none) not said by a locked vault.
+    let opened = kept.iter().try_fold(false, |opened, secret| {
+        Some(opened || keys.opens(name, secret)?)
+    });
     drop(kept);
     let mut said = Vec::new();
     let forget = |aside: bool, said: &mut Vec<String>| match keys.forget(name, aside) {
@@ -547,8 +554,8 @@ pub fn sign_out(keep: &Keep, keys: &dyn Keys, name: &str) -> Vec<String> {
         }
     };
     // The vault first: from here on nothing signs for the account and nothing of its roots is answered. Its key
-    // goes out of the vault's list with them where what is kept opens it.
-    let aside = forget(opened, &mut said);
+    // goes out of the vault's list with them where what is kept opens it, and where a locked vault did not say.
+    let aside = forget(opened != Some(false), &mut said);
     match keep.forget(name) {
         // A store held something it did not give out (the Keychain, for
         // an item of another build's), and let it be removed: whether it
@@ -562,12 +569,17 @@ pub fn sign_out(keep: &Keep, keys: &dyn Keys, name: &str) -> Vec<String> {
                 ));
             }
         }
-        Ok(_) if !opened => {}
         Ok(_) => {
+            // (None: the key stays, it is not one that what was kept opens; or the vault did not forget, which is said.)
             let Some(aside) = aside else { return said };
             if !keep.gone(name) {
                 said.push(format!(
                     "the passphrase clpsi kept for the key `{name}` could not be confirmed removed: the key's file is kept, put aside as {}; delete it once the passphrase is gone",
+                    aside.display()
+                ));
+            } else if opened.is_none() {
+                said.push(format!(
+                    "the vault is locked, so whether the passphrase clpsi kept for the key `{name}` opened it was not asked: the key's file is kept, put aside as {}. If you never put this key under a passphrase of your own, nothing opens that file and it can be deleted",
                     aside.display()
                 ));
             } else if let Err(error) = keys.discard(name, &aside) {
@@ -576,13 +588,17 @@ pub fn sign_out(keep: &Keep, keys: &dyn Keys, name: &str) -> Vec<String> {
         }
         Err(still) => {
             let mut line = format!("the passphrase clpsi kept for the key `{name}` could not be removed from {} ({}): {}.", still.place, still.why, still.by_hand);
-            match &aside {
-                Some(aside) => line.push_str(&format!(
+            match (&aside, opened) {
+                (Some(aside), Some(true)) => line.push_str(&format!(
                     " Until then it still opens the key's file, which is kept, put aside as {}: delete that file too once the passphrase is gone.",
                     aside.display()
                 )),
-                None if opened => {}
-                None => line.push_str(" The key in the vault is not one it opens, and stays."),
+                (Some(aside), _) => line.push_str(&format!(
+                    " The vault is locked, so whether it opens the key's file was not asked: that file is kept, put aside as {}.",
+                    aside.display()
+                )),
+                (None, Some(false)) => line.push_str(" The key in the vault is not one it opens, and stays."),
+                (None, _) => {}
             }
             said.push(line);
         }
@@ -1031,6 +1047,8 @@ mod tests {
     struct Files {
         home: crate::config::Home,
         opens_with: String,
+        /// A locked vault: it does not say whether a passphrase opens a key.
+        locked: bool,
         /// A vault that cannot be told anything, and why.
         deaf: Option<&'static str>,
         /// What the vault was told to forget, in order: the account, and whether its key's file too.
@@ -1046,6 +1064,7 @@ mod tests {
             Files {
                 home: crate::config::Home(scratch.0.clone()),
                 opens_with: opens_with.to_string(),
+                locked: false,
                 deaf: None,
                 forgot: Default::default(),
             }
@@ -1067,8 +1086,10 @@ mod tests {
     }
 
     impl Keys for Files {
-        fn opens(&self, name: &str, secret: &str) -> bool {
-            self.home.path(format!("keys/{name}.key")).exists() && secret == self.opens_with
+        fn opens(&self, name: &str, secret: &str) -> Option<bool> {
+            (!self.locked).then(|| {
+                self.home.path(format!("keys/{name}.key")).exists() && secret == self.opens_with
+            })
         }
         fn forget(&self, name: &str, aside: bool) -> Result<Option<PathBuf>> {
             if let Some(why) = self.deaf {
@@ -1203,7 +1224,79 @@ mod tests {
         );
     }
 
-    /// A VAULT THAT CANNOT BE TOLD (it is locked; its process is of another version, or does not start):
+    /// SIGNING OUT WITH THE VAULT LOCKED. The vault does not say whether what clpsi kept opens the key, and is
+    /// told to forget the account all the same: with its key's file where something is kept for the key (the
+    /// file is put aside and KEPT, and the user is told where it is), without it where nothing is kept (a key
+    /// under a passphrase somebody typed stays, and nothing is said).
+    #[test]
+    fn with_the_vault_locked_the_account_is_forgotten_and_the_key_is_put_aside_kept_and_said() {
+        let scratch = Scratch::new("locked");
+        let keep = Keep::with(None, scratch.0.join("passphrases"));
+        let files = Files {
+            locked: true,
+            ..Files::new(&scratch, &["alice", "bob"], "made-for-alice")
+        };
+        keep.keep("alice", "made-for-alice").unwrap();
+        let said = sign_out(&keep, &files, "alice");
+        let list = files.list();
+        assert_eq!(
+            (
+                list.len(),
+                list[0].starts_with("alice.aside-"),
+                &list[1][..]
+            ),
+            (2, true, "bob.key"),
+            "alice's key is out of the vault's list and its file is kept: {list:?}"
+        );
+        assert_eq!(said.len(), 1, "{said:?}");
+        for part in [
+            "the vault is locked",
+            "whether the passphrase clpsi kept for the key `alice` opened it was not asked",
+            "the key's file is kept, put aside as",
+            list[0].as_str(),
+        ] {
+            assert!(said[0].contains(part), "{part}: {}", said[0]);
+        }
+        assert!(keep.gone("alice"), "what was kept for the key is removed");
+        assert_eq!(files.forgot(), vec![("alice".to_string(), true)]);
+        // Nothing is kept for bob: his key stays where it is, nothing is said, and the vault forgets him too.
+        assert!(sign_out(&keep, &files, "bob").is_empty());
+        assert_eq!(files.list(), list);
+        assert_eq!(files.forgot(), vec![("bob".to_string(), false)]);
+    }
+
+    #[test]
+    fn with_the_vault_locked_and_a_store_that_does_not_let_go_both_are_said_in_one_sentence() {
+        let scratch = Scratch::new("locked-holds-on");
+        let items = Arc::new(Mutex::new(HashMap::from([(
+            "alice".to_string(),
+            "made-for-alice".to_string(),
+        )])));
+        let keep = Keep::with(
+            Some(Box::new(Fake {
+                items,
+                refuses: false,
+                holds_on: true,
+            })),
+            scratch.0.join("passphrases"),
+        );
+        let files = Files {
+            locked: true,
+            ..Files::new(&scratch, &["alice"], "made-for-alice")
+        };
+        let said = sign_out(&keep, &files, "alice");
+        let aside = files.list();
+        assert_eq!(said.len(), 1, "{said:?}");
+        for part in [
+            "the passphrase clpsi kept for the key `alice` could not be removed from the Keychain",
+            "The vault is locked, so whether it opens the key's file was not asked: that file is kept, put aside as",
+            aside[0].as_str(),
+        ] {
+            assert!(said[0].contains(part), "{part}: {}", said[0]);
+        }
+    }
+
+    /// A VAULT THAT CANNOT BE TOLD (its process is of another version, or does not start):
     /// the sign-out says so in words, with the vault's own reason and what ends what it holds, and what
     /// was kept for the key is removed all the same.
     #[test]

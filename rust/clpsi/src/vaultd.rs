@@ -71,8 +71,9 @@ pub(crate) struct Ask {
     /// `passphrase`: what to keep that key's file under, `roots`:
     /// `psibase_vault::roots::Handed`, JSON; answers the signing key's
     /// public key, and `flag`: whether the vault is unlocked, so the keys
-    /// usable). Only unlocked: `lock_now`, `set_idle` (`text`: seconds),
-    /// and every operation above.
+    /// usable), and `forget`, which opens nothing and only removes:
+    /// signing out needs no password. Only unlocked: `lock_now`,
+    /// `set_idle` (`text`: seconds), and every other operation above.
     ///
     /// `export` IS ASKED THE VAULT'S PASSWORD EVERY TIME (`password`),
     /// unlocked or not: the password is what stands between a keyboard
@@ -172,12 +173,14 @@ pub(crate) const OPS: &[&str] = &[
 
 /// THE OPERATIONS A LOCKED VAULT ANSWERS: these and no other. (`take_in`
 /// by its own rule; `set_password` only while none is set; `lock_now` is
-/// nothing to a locked vault.)
+/// nothing to a locked vault; `forget` opens nothing and only removes:
+/// signing out needs no password.)
 pub(crate) const WHILE_LOCKED: &[&str] = &[
     "status",
     "unlock_vault",
     "set_password",
     "take_in",
+    "forget",
     "lock_now",
     "stop",
 ];
@@ -655,7 +658,8 @@ impl Server {
         })
     }
 
-    /// THE SIGN-OUT: what the process holds of the account `name` goes.
+    /// THE SIGN-OUT, LOCKED OR NOT: what the process holds of the account
+    /// `name` goes.
     /// The box of its key roots is dropped, so that no unlock brings them
     /// back, and the module forgets its unlocked signing key and its
     /// roots. With `text` `aside` the key's file is put aside too, as
@@ -1639,9 +1643,10 @@ impl VaultClient {
             .join(self.ask(Self::named("put_aside", name))?.text))
     }
     /// THE SIGN-OUT (`forget`): the vault process forgets the account,
-    /// its key roots and its unlocked signing key, and with `aside` its
-    /// key's file is put aside too (where it is now; none: the vault has
-    /// no such file). Nothing is opened and nobody is asked anything.
+    /// LOCKED OR NOT: its key roots and its unlocked signing key, and with
+    /// `aside` its key's file is put aside too (where it is now; none: the
+    /// vault has no such file). Nothing is opened and nobody is asked
+    /// anything.
     pub fn forget(&self, name: &str, aside: bool) -> Result<Option<PathBuf>> {
         let answer = self.ask(Ask {
             text: if aside { "aside" } else { "" }.to_string(),
@@ -3220,6 +3225,75 @@ mod tests {
         tidy(&dir);
     }
 
+    /// SIGNING OUT WITH THE VAULT LOCKED. Nobody is asked the vault's password and nothing is opened: the
+    /// vault stays locked, forgets the account (the box of its roots goes, so that no unlock brings them
+    /// back) and puts aside the key clpsi kept a passphrase for. That file is KEPT, because a locked vault
+    /// does not say whether the passphrase opened it, and the user is told where it is. Unlocked
+    /// afterwards, every request that needs her roots or her signing key is answered as on a home she
+    /// never signed in on, and the other account's roots as before. HER NEXT SIGN-IN, with the same
+    /// secret and another signing key, is taken in while the vault is still locked (it replaces nothing),
+    /// and what was sealed before the sign-out opens. Unlocked, the vault does say: a key that what is
+    /// kept does not open stays, and nothing is said.
+    /// FAULTS CAUGHT (each planted alone, seen to fail here, taken out): `forget` not among what a locked
+    /// vault answers; a locked vault's silence taken for "does not open"; an unlocked vault's "does not
+    /// open" taken for silence; `forget` moving no file while locked; leaving the roots' box.
+    #[test]
+    fn signing_out_with_the_vault_locked_forgets_the_account_and_the_next_sign_in_opens_the_same_data(
+    ) {
+        let dir =
+            std::env::temp_dir().join(format!("clpsi-vault-out-locked-{}", std::process::id()));
+        let (mut server, alices, bobs, handed) = with_alice_and_bob(&dir);
+        let bob = answered_for(&mut server, "bob", &bobs);
+        let never = never_answered_for("locked", "alice", &alices);
+        let asked = |op: &str, passphrase: &str| super::Ask {
+            op: op.into(),
+            passphrase: passphrase.into(),
+            ..super::Ask::default()
+        };
+        server.handle(asked("lock_now", "")).unwrap();
+        let client = super::VaultClient::within(&crate::config::Home(dir.clone()), server);
+        let keep = crate::keep::Keep::with(None, dir.join("passphrases"));
+        keep.keep("alice", "correct horse").unwrap();
+        let said = crate::keep::sign_out(&keep, &client, "alice");
+        let aside = format!("alice.aside-{}", std::process::id());
+        assert!(
+            said.len() == 1 && said[0].contains("the vault is locked") && said[0].contains(&aside),
+            "{said:?}"
+        );
+        let mut left = std::collections::BTreeMap::new();
+        files_under(&dir.join("keys"), &dir.join("keys"), &mut left);
+        assert_eq!(left.keys().collect::<Vec<_>>(), [aside.as_str(), "bob.key"]);
+        {
+            let mut server = inside(&client);
+            assert!(status_of(&mut server).locked, "the sign-out opened nothing");
+            server.handle(asked("unlock_vault", PASSWORD)).unwrap();
+            assert_eq!(answered_for(&mut server, "alice", &alices), never);
+            assert_eq!(answered_for(&mut server, "bob", &bobs)[3..], bob[3..]);
+            server.handle(asked("lock_now", "")).unwrap();
+        }
+        let usable = client.take_in("alice", &signing_key(11), "correct horse", &handed);
+        assert_eq!(usable.map_err(|error| format!("{error:#}")), Ok(false));
+        let opened = {
+            let mut server = inside(&client);
+            server.handle(asked("unlock_vault", PASSWORD)).unwrap();
+            server.handle(super::Ask {
+                op: "app_open".into(),
+                name: "alice".into(),
+                bytes: sealing("notes-x", "settings", &alices),
+                ..super::Ask::default()
+            })
+        };
+        assert_eq!(opened.unwrap().bytes, b"what was sealed");
+        keep.keep("bob", "of a key from before").unwrap();
+        let said = crate::keep::sign_out(&keep, &client, "bob");
+        assert!(
+            said.is_empty() && inside(&client).names().contains(&"bob".to_string()),
+            "{said:?}"
+        );
+        let _ = std::fs::remove_dir(dir.join("passphrases"));
+        tidy(&dir);
+    }
+
     // ------------------------------------------------------------------
     // THE LOCK (APP-KEYS-DESIGN.md, section 3A). Each test names the faults of the implementation it was
     // seen to fail with (planted with the operations unchanged, then taken out).
@@ -3535,7 +3609,7 @@ mod tests {
 
     /// WHICH OPERATIONS A LOCKED VAULT ANSWERS IS SAID HERE, NOT TAKEN FROM THE TABLE. The test above asks
     /// every operation that is NOT in [`super::WHILE_LOCKED`], so a name ADDED to that table left its sight.
-    /// This one has its own two lists: the six a locked vault answers, which the table must equal exactly,
+    /// This one has its own two lists: the seven a locked vault answers, which the table must equal exactly,
     /// and every other operation, each asked of a locked vault (one that was unlocked and locked again with
     /// alice's key and roots in it, and one freshly started) and each refused with the one sentence, which
     /// names no account. The two lists together must be the table of all operations ([`super::OPS`]): a
@@ -3544,23 +3618,23 @@ mod tests {
     /// `discard` or `export` added to `WHILE_LOCKED` (each caught by THIS test only); `names` or `has_roots`
     /// added (caught here and by a neighbour).
     #[test]
-    fn a_locked_vault_answers_these_six_operations_and_refuses_each_of_the_others_by_name() {
+    fn a_locked_vault_answers_these_seven_operations_and_refuses_each_of_the_others_by_name() {
         use super::{Ask, OPS, WHILE_LOCKED};
-        const ANSWERED: [&str; 6] = [
+        const ANSWERED: [&str; 7] = [
             "status",
             "unlock_vault",
             "set_password",
             "take_in",
+            "forget",
             "lock_now",
             "stop",
         ];
-        const REFUSED: [&str; 21] = [
+        const REFUSED: [&str; 20] = [
             "names",
             "generate",
             "import",
             "put_aside",
             "discard",
-            "forget",
             "has_roots",
             "app_decap",
             "app_sign",
@@ -3585,7 +3659,7 @@ mod tests {
         assert_eq!(
             sorted(WHILE_LOCKED),
             sorted(&ANSWERED),
-            "the table of what a locked vault answers is not the six"
+            "the table of what a locked vault answers is not the seven"
         );
         assert_eq!(
             sorted(OPS),

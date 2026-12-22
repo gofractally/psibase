@@ -304,7 +304,9 @@ and no protection of its file.
    not scrubbed, and a debugger or root is not stopped.)
 3. LOCKED, EVERY OPERATION IS REFUSED with one sentence ("the vault is locked: unlock it with its password
    (`clpsi vault unlock`, in a terminal)"), but these, which are ONE TABLE in the code (`WHILE_LOCKED`):
-   `status`; `unlock_vault`; `set_password` (only while none is set); `take_in`; `lock_now`; `stop`.
+   `status`; `unlock_vault`; `set_password` (only while none is set); `take_in`; `forget`; `lock_now`; `stop`.
+   (`forget` is the SIGN-OUT, which needs no password: it opens nothing and only removes, the account's box and,
+   where asked, its key's file from the vault's list by a rename. It answers nothing but that file's new name.)
    LOCKED, `status` NAMES NO ACCOUNT: whether a password is set, locked or not, the idle time, the seconds
    left, the wrong tries since the last unlock, the wait before the next try, and HOW MANY accounts were taken
    in while locked. So a program of the same user cannot learn from a locked vault which accounts are signed
