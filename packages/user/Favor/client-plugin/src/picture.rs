@@ -942,26 +942,13 @@ pub fn fold(body: &[u8], block: u32) -> bool {
 }
 
 /// The node sends the service's events of every block after `answered`
-/// from now on. What is held as of an earlier block may have missed a
-/// change, and what events were folded into before may be sent them
-/// again: neither is kept. It is marked, and NOTHING IS READ HERE: each
-/// open query reads what it selects of it when it is evaluated next
-/// ([`ensure`]), which the caller's announcement brings about; the rest is
-/// read when it is next asked for.
+/// from now on. What is not kept as it is then
+/// ([`crate::held::State::following_begins`]) is marked, and NOTHING IS
+/// READ HERE: each open query reads what it selects of it when it is
+/// evaluated next ([`ensure`]), which the caller's announcement brings
+/// about; the rest is read when it is next asked for.
 fn begin_following(answered: u32) {
-    with(|s| {
-        s.status = Status::Following;
-        s.ended = None;
-        s.follow_from = answered;
-        for part in crate::held::PARTS {
-            let meta = &mut s.meta[part as usize];
-            if meta.events_from <= answered || meta.heard != 0 {
-                meta.stale = true;
-            }
-        }
-        // (The ties held by themselves, like the rest.)
-        s.singles_stale();
-    });
+    with(|s| s.following_begins(answered));
 }
 
 /// Follows the service's events for as long as a live query is open: one
@@ -998,7 +985,7 @@ async fn follow() -> Result<()> {
                 let over = s.readers.is_empty();
                 if over {
                     s.status = Status::Idle;
-                    s.follow_from = 0;
+                    s.following_stopped();
                     s.ended = None;
                 }
                 over
@@ -1064,9 +1051,10 @@ async fn follow() -> Result<()> {
         };
         // It ended (the node has no place, the connection was lost, the
         // chain went another way, nobody is signed in): the open queries
-        // say so, and why. What is held stays as it is and is not read.
+        // say so, and why. What is held stays as it is and is not read:
+        // it is read when the events are followed again.
         let said = with(|s| {
-            s.follow_from = 0;
+            s.following_stopped();
             // The chain went another way: nothing held is the chain's any
             // more, and it is read again whatever block it is read at.
             if why.kind == pcp::kind::RESET {

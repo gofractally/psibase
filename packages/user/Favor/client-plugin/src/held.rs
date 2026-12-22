@@ -86,6 +86,11 @@ pub struct Meta {
     /// the number of the last event folded). The event of the next number
     /// is folded; of the others, see the module's words.
     pub entry: u64,
+    /// It was held when the service's events stopped being followed: the
+    /// chain may have gone another way since, and while nothing is
+    /// followed nobody says so. It is read when the events are followed
+    /// again ([`State::following_begins`]).
+    pub over_an_end: bool,
 }
 
 /// A tie as it is held: the account's own side, the other's, and how it
@@ -530,6 +535,44 @@ impl State {
         }
     }
 
+    /// THE SERVICE'S EVENTS ARE NO LONGER FOLLOWED: the subscription ended,
+    /// whatever it ended with, or was let go of because no query is open.
+    /// What is held stays as it is, and is answered from as not followed.
+    /// EVERY PART IS NOTED AS HELD OVER AN END: the chain can go another
+    /// way while no subscription is there to be told so, and then neither
+    /// a block that is not earlier nor "nothing heard since" shows that a
+    /// part is the branch's that was left.
+    pub fn following_stopped(&mut self) {
+        self.follow_from = 0;
+        for meta in &mut self.meta {
+            meta.over_an_end = true;
+        }
+    }
+
+    /// THE SERVICE'S EVENTS ARE FOLLOWED from the block after `answered`
+    /// (a subscription's answer). Not kept as it is: what was held over an
+    /// end ([`State::following_stopped`]), whatever its block; what is as
+    /// of an earlier block than the answer (it may have missed a change);
+    /// and what events were folded into since it was read (they may be
+    /// sent again). What was read since the last end, as of the answer's
+    /// block or a later one, stands. Each part that is not kept is marked,
+    /// and NOTHING IS READ HERE: a query reads what it selects of it when
+    /// it is evaluated next. (This is no fresh plugin after a break, which
+    /// is how a break is to be handled once a host can restart one: it is
+    /// the least that keeps a held part from outliving a break unread.)
+    pub fn following_begins(&mut self, answered: u32) {
+        self.status = Status::Following;
+        self.ended = None;
+        self.follow_from = answered;
+        for meta in &mut self.meta {
+            if meta.over_an_end || meta.events_from <= answered || meta.heard != 0 {
+                meta.stale = true;
+            }
+        }
+        // (The ties held by themselves, like the rest.)
+        self.singles_stale();
+    }
+
     /// THE CHAIN WENT ANOTHER WAY: the subscription ended with the kind
     /// `reset`, which is how the host says that blocks it sent events of
     /// were given up (or that the node no longer keeps the blocks since
@@ -719,6 +762,7 @@ impl State {
                 block: latest,
                 events_from: least + 1,
                 stale: again,
+                over_an_end: false,
                 heard: 0,
                 entry: match &brought {
                     Brought::Ties { entry, .. } | Brought::History { entry, .. } => *entry,
@@ -2200,5 +2244,87 @@ mod tests {
         );
         assert!(!s.needs_whole(Part::History));
         assert_eq!(s.meta[Part::History as usize].entry, 3);
+    }
+
+    /// Fault caught (by reading, at 44df4e73fa): what was held when a
+    /// subscription ended for another reason than `reset` was kept when
+    /// the next one was answered at the block it was read at, or an
+    /// earlier one, with nothing heard since. If the chain went another
+    /// way while nothing was followed, nobody had said so, and it was the
+    /// left branch's. What was held over an end is read when the events
+    /// are followed again; what was read since stands.
+    #[test]
+    fn what_was_held_when_following_stopped_is_read_when_the_events_are_followed_again() {
+        let requests = |block| {
+            (
+                vec![Brought::Requests {
+                    rows: Vec::new(),
+                    more: false,
+                    time: 1_800_000_000,
+                }],
+                (block, block),
+            )
+        };
+        // A first subscription, answered at the block all was read at:
+        // nothing was held over an end, and all of it stands.
+        let mut s = held(100);
+        s.following_begins(100);
+        assert_eq!((s.status, s.follow_from), (Status::Following, 100));
+        assert!(PARTS.iter().all(|part| !s.needs_whole(*part)));
+
+        // It ends. What is held is answered from as it is, not followed.
+        s.following_stopped();
+        assert_eq!(s.follow_from, 0);
+        assert!(PARTS.iter().all(|part| !s.needs_whole(*part)));
+        // The requests are read while nothing is followed (a query opened).
+        let (brought, blocks) = requests(100);
+        s.take(brought, blocks);
+        // Followed again from the same block, and nothing was heard: what
+        // was held over the end is read all the same, the requests stand.
+        s.following_begins(100);
+        for part in PARTS {
+            assert_eq!(s.needs_whole(part), part != Part::Requests, "{part:?}");
+        }
+        // Read, a part is held over no end any more.
+        s.take(
+            vec![Brought::Settings {
+                request_only: false,
+                ready: true,
+            }],
+            (101, 101),
+        );
+        assert!(!s.needs_whole(Part::Settings));
+        assert!(!s.meta[Part::Settings as usize].over_an_end);
+    }
+
+    /// What events were folded into since it was read is not kept either
+    /// when the events are followed again: the node sends the blocks
+    /// after its answer, which may be those. Here the history is being
+    /// read when the subscription ends, an event waits for that read and
+    /// is folded into what it brings, and the next subscription is
+    /// answered at the read's own block: block 22 will be sent again.
+    #[test]
+    fn what_folded_an_event_since_its_read_is_read_when_the_events_are_followed_again() {
+        let mut s = held(20);
+        s.status = Status::Following;
+        s.follow_from = 20;
+        s.reading.insert(Part::History);
+        s.hears(&recorded(5, Some((BOB, 150)), None), 22);
+        s.following_stopped();
+        s.reading.remove(&Part::History);
+        assert!(s.take(
+            vec![Brought::History {
+                rows: Vec::new(),
+                more: false,
+                before: String::new(),
+                entry: 4,
+            }],
+            (20, 20),
+        ));
+        let history = s.meta[Part::History as usize];
+        assert_eq!((history.heard, history.over_an_end), (22, false));
+        assert_eq!(s.history.len(), 1);
+        s.following_begins(20);
+        assert!(s.needs_whole(Part::History));
     }
 }

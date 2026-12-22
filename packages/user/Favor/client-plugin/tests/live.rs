@@ -1435,6 +1435,74 @@ fn after_the_chain_went_another_way_what_was_held_is_read_again_at_whatever_bloc
     assert_eq!(host.reads.len(), read + 2, "{:?}", &host.reads[read..]);
 }
 
+/// Fault caught (by reading, at 44df4e73fa): the chain can go another way
+/// while NO subscription is there to be told so, and what was held over
+/// that time was kept when the next subscription was answered at the
+/// block it had been read at, or an earlier one, with nothing heard
+/// since. Here the ties are read at block 100, the connection is lost,
+/// and the node's next answer is as of block 100 of another branch, on
+/// which bob extends more. What was held when the subscription ended is
+/// read when the events are followed again; until then it is said as it
+/// is, not followed, and nothing is read.
+#[test]
+fn what_was_held_when_the_connection_was_lost_is_read_when_the_events_are_followed_again() {
+    let mut host = Host::start();
+    host.node.block = 100;
+    host.node.ties.push(tie_row("bob", USD, 30, 500, 200));
+    let ties = Prepared::new(TIES);
+    let people = host.open(ties.request("{}"));
+    let extends = |answer: &[u8]| whole(&rows(&ties, answer, "ties")[0]["theyExtend"]);
+    assert_eq!(extends(&host.item(people).answer), 200);
+    let read = host.reads.len();
+
+    host.hold_subscriptions = true;
+    host.end_subscription("lost");
+    let item = host.items(people).pop().expect("not followed is said");
+    assert!(!item.followed);
+    assert_eq!(extends(&item.answer), 200);
+    assert_eq!(host.reads.len(), read, "{:?}", &host.reads[read..]);
+
+    host.node.ties[0] = tie_row("bob", USD, 30, 500, 900);
+    host.follow();
+    let item = host.items(people).pop().expect("followed again");
+    assert!(item.followed);
+    assert_eq!(extends(&item.answer), 900);
+    assert_eq!(host.reads.len(), read + 1, "{:?}", &host.reads[read..]);
+}
+
+/// The same where the subscription was LET GO OF, because no query was
+/// open for a while. The requests are held from before; a query of the
+/// ties has the events followed again, from the block the requests were
+/// read at; and a query that asks for the requests then is not answered
+/// from what was held over that time: it is read first.
+#[test]
+fn what_was_held_while_no_query_was_open_is_read_when_the_events_are_followed_again() {
+    let mut host = Host::start();
+    host.node.block = 100;
+    host.node
+        .requests
+        .push(request_row(&[1u8; 32], 150, common::T + 3600));
+    let requests = Prepared::new(REQUESTS);
+    let page = host.open(requests.request("{}"));
+    assert_eq!(listed(&requests, &host.item(page).answer), [1]);
+    // No query is open any more: at the subscription's next message it
+    // is let go of.
+    host.withdraw(page);
+    host.block(101, vec![]);
+    assert_eq!(host.let_go, [host.subscriptions[0]]);
+
+    // The chain as it is when a query is opened again lists no request.
+    host.node.requests.clear();
+    let ties = Prepared::new(TIES);
+    let keeps = host.open(ties.request("{}"));
+    assert!(host.items(keeps).pop().expect("the ties").followed);
+    assert_eq!(host.subscriptions.len(), 2);
+    let read = host.reads.len();
+    let page = host.open(requests.request("{}"));
+    assert_eq!(listed(&requests, &host.item(page).answer), [0u8; 0]);
+    assert_eq!(host.reads.len(), read + 1, "{:?}", &host.reads[read..]);
+}
+
 /// Fault looked for (by reading, at 4610a28dd6; not found): requests
 /// carry no number, so an `Asked` that is sent again after the favor that
 /// used its request would put the request back, as one that can be used.
