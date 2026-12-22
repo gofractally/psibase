@@ -135,8 +135,8 @@ Each with the alternative that was not taken.
    button (picture, name, fuel under the name), which opens the account's
    panel: who it is; the fuel section, which is one link to the Resources
    app; the balance of the system token and of no other; the accounts of
-   this device to switch to; "Log in to another account" and, under a rule
-   of its own, "＋ Create a new account"; Profile, Account & keys,
+   this device to switch to; "＋ New account" (the one row that makes an
+   account) and "Log in to another account"; Profile, Account & keys,
    Settings, Sign out. On a phone (up to 700 px wide): the network's icon at
    the left, the open app's icon and name CENTRED ON THE SCREEN, the
    account's picture at the right with the fuel under it; Apple's sizes
