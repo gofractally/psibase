@@ -45,7 +45,7 @@ import {
 /** A page whose place ends like a file: "New shared account" (/new.html), its app, the account menu's row for it, and the page's own mark. */
 const APP = "auth-multi";
 const ROW = "#me-make-shared";
-const FORM = "#new-shared #name";
+const FORM = "#new-shared #handle";
 /** Another single-page site of the chain (its package carries `_spa` and no `_routes`), with no server of its own. */
 const OTHER = "config";
 const from = Date.now();

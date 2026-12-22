@@ -19,7 +19,7 @@ pub struct Root {
 impl Root {
     pub fn new(user: String) -> Root {
         Root {
-            me: crate::names::number_of(&user).unwrap_or(0),
+            me: psibase_client_plugin::names::kept::number_of(&user).unwrap_or(0),
             user,
             pending: Cell::new(false),
         }
