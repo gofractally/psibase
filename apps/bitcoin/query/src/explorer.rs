@@ -4,6 +4,8 @@
 //! deposit's receipt, a finished request and a settled batch are HISTORY: the service keeps each
 //! 548 days (`btcbridge::HISTORY_SECONDS`) and then removes it (its clean-up). A row that was
 //! cleaned up is simply not there: not in a list, and `null` or "Unknown" where it is asked for.
+//! A batch is several rows, removed a step at a time with its own row last: while its own row is
+//! there it is answered as BEING CLEANED UP ([`being_cleaned`]).
 use btcbridge::*;
 use psibase::*;
 use serde::Serialize;
@@ -147,13 +149,36 @@ fn displayed_revision(batch: &Batch) -> u32 {
         batch.current_revision
     }
 }
-fn batch_summary(b: &Batch) -> Value {
-    // A settled batch is history, and the clean-up removes its revisions before its own row: a
-    // batch may be listed whose transaction is no longer there (`transaction`: null).
-    let transaction = RevisionTable::read()
-        .get_index_pk()
-        .get(&(b.id, displayed_revision(b)))
-        .map(|r| revision_summary(&r));
+/// The first second that is not expired at the block asked: the service's own figure
+/// (`first_kept`) of that block's time, as its clean-up takes it.
+fn kept_from() -> u64 {
+    first_kept(now())
+}
+/// WHETHER A BATCH IS BEING CLEANED UP: it is settled, and was settled before `kept_from`, the
+/// first second that is not expired. It is the clean-up's own comparison (`prune_batches`: a
+/// time settled from 1 up to that second, and not that second; an outstanding batch's is 0).
+/// NOTHING RECORDS THAT A BATCH'S CLEAN-UP BEGAN: from the second it expires any action may
+/// remove its signing links, its signatures and its revisions, its own row last, and what is
+/// left of them says nothing true of how it was signed. So from that second, whether or not a
+/// row of it has gone, it is answered as ITS OWN ROW AND `cleaning: true` ([`cleaned`]), and no
+/// figure read from the others. A batch that is not expired has every row it ever had.
+fn being_cleaned(b: &Batch, kept_from: u64) -> bool {
+    b.settled != 0 && b.settled < kept_from
+}
+/// A batch that is being cleaned up, as the detail and the lists answer it.
+fn cleaned(b: &Batch) -> Value {
+    json!({"batch":b,"cleaning":true})
+}
+fn batch_summary(b: &Batch, kept_from: u64) -> Value {
+    if being_cleaned(b, kept_from) {
+        return cleaned(b);
+    }
+    let transaction = revision_summary(
+        &RevisionTable::read()
+            .get_index_pk()
+            .get(&(b.id, displayed_revision(b)))
+            .unwrap(),
+    );
     let revisions: Vec<_> = (0..=b.current_revision)
         .filter_map(|n| RevisionTable::read().get_index_pk().get(&(b.id, n)))
         .map(|r| {
@@ -164,16 +189,19 @@ fn batch_summary(b: &Batch) -> Value {
     json!({"batch":b,"transaction":transaction,"revisions":revisions})
 }
 fn batch_detail(id: u32) -> Result<Value, String> {
+    // "Unknown batch": no batch has this number, or its own row was cleaned up, its last.
     let b = BatchTable::read()
         .get_index_pk()
         .get(&id)
         .ok_or("Unknown batch")?;
+    if being_cleaned(&b, kept_from()) {
+        return Ok(cleaned(&b));
+    }
     let active_revision = displayed_revision(&b);
-    // (A settled batch whose rows the clean-up is removing: answered as one that is gone.)
     let revision = RevisionTable::read()
         .get_index_pk()
         .get(&(id, active_revision))
-        .ok_or("Unknown batch")?;
+        .unwrap();
     let plan: btcbridge_core::Plan = serde_json::from_str(&revision.plan).unwrap();
     let links: Vec<_> = SigningLinkTable::read()
         .get_index_pk()
@@ -408,6 +436,9 @@ pub fn serve(path: &str, query: &str) -> Option<HttpReply> {
                 } else {
                     None
                 };
+                // (`batch`: null for a request in no batch, and for one whose batch's own row
+                // was cleaned up.)
+                let kept_from = kept_from();
                 let rows: Vec<_> = rows
                     .into_iter()
                     .take(limit)
@@ -416,7 +447,7 @@ pub fn serve(path: &str, query: &str) -> Option<HttpReply> {
                             BatchTable::read()
                                 .get_index_pk()
                                 .get(&w.batch)
-                                .map(|b| batch_summary(&b))
+                                .map(|b| batch_summary(&b, kept_from))
                         } else {
                             None
                         };
@@ -460,8 +491,9 @@ pub fn serve(path: &str, query: &str) -> Option<HttpReply> {
                 } else {
                     None
                 };
+                let kept_from = kept_from();
                 Ok(
-                    json!({"rows":rows.iter().take(limit).map(batch_summary).collect::<Vec<_>>(),"next":next}),
+                    json!({"rows":rows.iter().take(limit).map(|b| batch_summary(b, kept_from)).collect::<Vec<_>>(),"next":next}),
                 )
             }
             "/explorer/batch" => batch_detail(
