@@ -74,6 +74,9 @@ impl Open {
             for (slot, _, id) in self.watches.clone() {
                 for item in self.host.watched(id) {
                     self.model.item(slot, Ok(item));
+                    // (As the terminal's module does with every answer: a press that waited for it goes now.)
+                    let asks = self.model.due();
+                    self.run(asks);
                     moved = true;
                 }
             }
@@ -2455,4 +2458,1555 @@ fn the_same_account_under_the_other_text_of_its_number_is_the_same_person_to_the
     model.message = "Placed".into();
     model.signed_in("");
     assert_eq!((model.message.as_str(), model.user), ("", 0));
+}
+
+/// alice's view over two markets whose creator gave short names. The first names both its tokens (BTC, USD).
+/// The second names its base alone, and by ANOTHER name (XBT): a name is a market's own, said of the token
+/// there and nowhere else; its quote has none there.
+fn named_markets() -> Open {
+    let mut host = Host::start();
+    for (quote, quote_amount, base_name, quote_name) in [
+        (QUOTE, 20_000_000, "BTC", "USD"),
+        (OTHER, 5_000_000, "XBT", ""),
+    ] {
+        host.act(
+            "carol",
+            Action::CreateMarket {
+                base: BASE,
+                quote,
+                base_amount: 10_000_000,
+                quote_amount,
+                fee_ppm: 3000,
+                base_name: base_name.into(),
+                quote_name: quote_name.into(),
+            },
+        )
+        .unwrap();
+    }
+    host.block();
+    Open::over(host, "alice")
+}
+
+/// The history's lines under its heading, each as its cells with one space between: a line's own without its
+/// time and its price, a line under it as it stands.
+fn history_said(open: &Open) -> Vec<String> {
+    let shown = lines(&open.model);
+    let head = shown
+        .iter()
+        .position(|l| l.contains("Time") && l.contains("What"))
+        .unwrap_or_else(|| panic!("no history:\n{}", open.text()));
+    shown[head + 1..]
+        .iter()
+        .map(|l| {
+            let c = cells(l);
+            // (A line's own begins with its time, "01-15 08:00", and ends with its price or a dash.)
+            if c[0].len() == 5 && c[0].as_bytes()[2] == b'-' {
+                c[2..c.len() - 1].join(" ")
+            } else {
+                c.join(" ")
+            }
+        })
+        .collect()
+}
+
+/// A MARKET'S SHORT NAMES ARE WHAT ITS TOKENS ARE CALLED WHEREVER THE VIEW NAMES A TOKEN OF THAT MARKET: the
+/// list, the market with its book, the order form and what it refuses, the pool, an open order, a line of the
+/// history. A token the market gave no name is called what it was called before. A balance, a deposit and a
+/// withdrawal are of no market: the token's own name.
+#[test]
+fn a_market_says_its_tokens_by_the_short_names_it_was_given_and_a_token_given_none_as_before() {
+    let mut open = named_markets();
+    // (The least a market order hands over, at one whole token: what is too small is said with the token.)
+    open.host
+        .act("ex", Action::SetMinTake { n: 10_000 })
+        .unwrap();
+    open.block();
+    // THE LIST: a market is the pair of its names. The second market's quote has none there.
+    assert_eq!(
+        cells(&open.line("BTC/USD")),
+        ["›", "BTC/USD", "200.00", "—", "—"]
+    );
+    assert_eq!(
+        cells(&open.line("XBT/")),
+        ["XBT/issuer.#3", "5,000.00", "—", "—"]
+    );
+    // bob offers 5 at 210.00 and carol buys 1: the day's volume is said in the base, by its name here.
+    open.host.act("bob", limit(1, 1, 5_0000, 210, 100)).unwrap();
+    open.host
+        .act("carol", take(1, 0, 1_0000, 300, 100))
+        .unwrap();
+    open.block();
+    open.block();
+    assert_eq!(cells(&open.line("BTC/USD"))[3..], ["—", "1", "BTC"]);
+    // THE MARKET: its heading, its price, its volume and its book.
+    open.press("Enter");
+    assert_eq!(open.model.screen, Screen::Market);
+    let shown = lines(&open.model);
+    assert!(shown.iter().any(|l| l == "  BTC/USD"), "{}", open.text());
+    let price = open.line("Price ");
+    assert_eq!(cells(&price)[2], "USD", "{price}");
+    assert!(price.ends_with("Volume 1 BTC"), "{price}");
+    let sellers = shown.iter().position(|l| l.trim() == "Sellers").unwrap();
+    assert_eq!(cells(&shown[sellers + 1])[1..], ["5", "BTC"]);
+    // WHAT IS TOO SMALL, with what is enough: of a market sale the base, of a market purchase the quote, of a
+    // limit order the base at its price.
+    open.keys("s t").typed("0.5").press("Tab").typed("15");
+    assert!(
+        open.text().contains("\n  Minimum 1 BTC\n"),
+        "{}",
+        open.text()
+    );
+    open.keys("Esc b t")
+        .typed("0.004")
+        .press("Tab")
+        .typed("1000");
+    assert!(
+        open.text().contains("\n  Minimum 1 USD\n"),
+        "{}",
+        open.text()
+    );
+    open.keys("Esc b").typed("0.0005").press("Tab").typed("100");
+    assert!(
+        open.text()
+            .contains("\n  Minimum 0.002 BTC at this price\n"),
+        "{}",
+        open.text()
+    );
+    // THE ORDER FORM: what is bought, what pays for it.
+    open.keys("Esc b").typed("1.5").press("Tab").typed("190");
+    assert!(
+        open.text()
+            .contains("Buy BTC   [Limit]  Market    Standard"),
+        "{}",
+        open.text()
+    );
+    assert_eq!(cells(&open.line("Amount "))[1..], ["1.5", "BTC"]);
+    assert_eq!(cells(&open.line("› Price"))[3], "USD");
+    assert_eq!(
+        cells(&open.line("Available")),
+        ["Available", "10,000,000", "USD"]
+    );
+    assert_eq!(cells(&open.line("You pay"))[3], "USD");
+    open.press("Enter");
+    assert_eq!(open.model.message, "Order placed");
+    open.block();
+    // THE POOL.
+    open.keys("Esc p");
+    assert_eq!(open.model.screen, Screen::Pool);
+    assert!(
+        lines(&open.model).iter().any(|l| l == "  BTC/USD   Pool"),
+        "{}",
+        open.text()
+    );
+    let size = open.line("Pool size");
+    let size = cells(&size);
+    assert_eq!((size[3], size[4], size[6]), ("BTC", "+", "USD"));
+    // She buys 2 and sells 1 in each market.
+    let mut takes = |market: u32, side: u8, worst: (u64, u64)| {
+        let action = take(market, side, 1_0000 * (2 - side as u64), worst.0, worst.1);
+        took(&open.host.act("alice", action).unwrap()).1
+    };
+    takes(1, 0, (300, 100));
+    let sold = takes(1, 1, (1, 1_000));
+    takes(2, 0, (1, 1));
+    let sold_second = takes(2, 1, (1, 1_000_000));
+    open.block();
+    // HER OPEN ORDER: the market, what is left of it and what it would collect.
+    open.keys("Esc Esc 2");
+    let row = open.line("Buy");
+    let row = cells(&row);
+    assert_eq!(
+        (row[1], &row[4..]),
+        ("BTC/USD", &["1.5", "BTC", "0", "BTC", "—"][..]),
+        "{}",
+        open.text()
+    );
+    // A BALANCE IS OF NO MARKET: the token's own name. So is what is deposited.
+    open.press("3");
+    assert_eq!(cells(&open.line("issuer.#1 "))[..2], ["›", "issuer.#1"]);
+    assert!(
+        open.text().contains("\n  issuer.#2 ") && !open.text().contains("BTC"),
+        "{}",
+        open.text()
+    );
+    open.press("d").typed("12.5").press("Enter");
+    assert_eq!(open.model.message, "Deposited");
+    open.block();
+    // THE HISTORY: a line of a market says its tokens by that market's names; the deposit by the token's own.
+    open.host.block_after(2);
+    open.press("4");
+    let said = history_said(&open);
+    assert_eq!(
+        said,
+        [
+            "Deposit +12.5 issuer.#1".to_string(),
+            format!(
+                "Sold XBT/issuer.#3 +{} issuer.#3",
+                model::amount(sold_second, 0, 0)
+            ),
+            "Bought XBT/issuer.#3 +2 XBT".into(),
+            format!("Sold BTC/USD +{} USD", model::amount(sold, 2, 2)),
+            "Bought BTC/USD +2 BTC".into(),
+        ],
+        "{}",
+        open.text()
+    );
+    // (And her open order, over them: the market by its names, what is left in the base's.)
+    let resting = open.line("BTC/USD #");
+    assert_eq!(cells(&resting)[2..], ["Buy", row[3], "1.5", "BTC", "—"]);
+    // THE SECOND MARKET: its base by the name given there, its quote as before.
+    open.keys("1 Down Enter");
+    assert!(
+        lines(&open.model).iter().any(|l| l == "  XBT/issuer.#3"),
+        "{}",
+        open.text()
+    );
+    assert_eq!(cells(&open.line("Price "))[2], "issuer.#3");
+}
+
+/// What an action borrowed and what it paid back of a loan: its own transfers so marked.
+fn lent(out: &ex_model::Outcome) -> (u64, u64) {
+    let sum = |what: &str| -> u64 {
+        out.transfers
+            .iter()
+            .filter(|t| t.data.w == what)
+            .map(|t| t.amount)
+            .sum()
+    };
+    (
+        sum(ex_model::margin::transfer::BORROW.0),
+        sum(ex_model::margin::transfer::REPAY.0),
+    )
+}
+
+/// What an action of alice's did to her loan in market 1, by the chain's own rows: what it borrowed, what it
+/// paid back, and how much of what it paid was interest (the payment less what the loan's own sum fell by).
+struct Did {
+    out: ex_model::Outcome,
+    borrowed: u64,
+    repaid: u64,
+    interest: u64,
+}
+
+fn does(open: &mut Open, action: Action) -> Did {
+    let principal = |open: &Open| {
+        let positions = &open.host.chain.model.s2.margin.positions;
+        positions
+            .get(&("alice".to_string(), 1))
+            .map_or(0, |p| p.principal)
+    };
+    let before = principal(open);
+    let out = open.host.act("alice", action).unwrap();
+    let (borrowed, repaid) = lent(&out);
+    let interest = repaid - (before + borrowed - principal(open));
+    open.block();
+    Did {
+        out,
+        borrowed,
+        repaid,
+        interest,
+    }
+}
+
+/// THE MARGIN ACCOUNT'S LINES OF THE HISTORY. Funds moved say where to. A trade that borrowed says, on a line
+/// under it, what it borrowed. A loan made when an order was posted is a line that names the order, its amount
+/// what was borrowed. An order that paid her something and paid the loan back says both: the payout, and under
+/// it what was paid back and how much of that was interest. AN ORDER THAT PAID HER NOTHING, all it gave back
+/// going to the loan, IS NO PAYOUT: its line is the payment, its amount what was paid back, and so for the
+/// orders one "Cancel all" cancelled. The figures of a loan are of the token owed, said by its name in that
+/// market. A spot trade has no such line.
+#[test]
+fn the_history_says_funds_moved_a_loan_and_a_payment_with_its_interest_in_the_tokens_owed() {
+    let mut host = Host::start();
+    host.act(
+        "ex",
+        Action::Two(ex_model::stage2::Action2::SetOpen { bits: 35 }),
+    )
+    .unwrap();
+    // (1: 10,000 of token 1, here BTC, against 2,000,000.00 of token 2, which the market gave no name.)
+    host.act(
+        "carol",
+        Action::CreateMarket {
+            base: BASE,
+            quote: QUOTE,
+            base_amount: 100_000_000,
+            quote_amount: 200_000_000,
+            fee_ppm: 1000,
+            base_name: "BTC".into(),
+            quote_name: String::new(),
+        },
+    )
+    .unwrap();
+    host.block();
+    let mut open = Open::over(host, "alice");
+    let sell = |amount: u64, limit: (u64, u64)| {
+        Action::PlaceLimit(OrderInput {
+            market: 1,
+            mode: 1,
+            side: 1,
+            amount,
+            limit: Ratio {
+                quote: limit.0,
+                base: limit.1,
+            },
+            kind: 0,
+        })
+    };
+    let order_of = |did: &Did| match &did.out.result {
+        ex_model::Answer::Place(placed) => placed.order,
+        other => panic!("{other:?}"),
+    };
+    let (market, token) = (1, QUOTE);
+    // 200,000.00 into the market's margin account.
+    let amount = 20_000_000;
+    let moved_in = does(
+        &mut open,
+        Action::ToMargin {
+            market,
+            token,
+            amount,
+        },
+    );
+    // A short sale of 100 from it: the account holds none of the base, so the sale borrows it.
+    let short = does(
+        &mut open,
+        Action::Take {
+            market: 1,
+            mode: 1,
+            side: 1,
+            amount: 1_000_000,
+            worst_price: Ratio {
+                quote: 1,
+                base: 1_000,
+            },
+            at_least: 0,
+        },
+    );
+    let (_, got, _, _) = took(&short.out);
+    assert!(short.borrowed > 1_000_000, "{}", short.borrowed);
+    // An order to sell 50 more at 225.00, which rests: its loan is made when it is posted.
+    let first = does(&mut open, sell(500_000, (9, 4)));
+    assert_eq!(first.borrowed, 500_000);
+    // And one to sell 50 at 199.00, a little over the pool's price. Bob buys 90: through the pool and into
+    // that order, which is left partly filled.
+    let second = does(&mut open, sell(500_000, (199, 100)));
+    open.host.act("bob", take(1, 0, 900_000, 1_000, 1)).unwrap();
+    open.block();
+    // Ten days on she cancels the first. It earned nothing, and what it gives back pays the loan, the interest
+    // of the ten days in it: she is paid nothing.
+    open.host.block_after(10 * 86_400);
+    open.sync();
+    let cancelled = does(
+        &mut open,
+        Action::Cancel {
+            order: order_of(&first),
+        },
+    );
+    assert!(
+        cancelled.interest > 0 && cancelled.interest < cancelled.repaid,
+        "{} of {}",
+        cancelled.interest,
+        cancelled.repaid
+    );
+    // A spot purchase.
+    open.host
+        .act("alice", take(1, 0, 50_000, 1_000, 1))
+        .unwrap();
+    open.block();
+    // A day on she cancels the second: what it earned is paid to her margin account, and what it gives back
+    // pays the loan.
+    open.host.block_after(86_400);
+    open.sync();
+    let held = |open: &Open| {
+        let ledger = &open.host.chain.model.ledger;
+        ledger.balance(&Address::margin("alice", 1), QUOTE)
+    };
+    let before = held(&open);
+    let paid = does(
+        &mut open,
+        Action::Cancel {
+            order: order_of(&second),
+        },
+    );
+    let earned = held(&open) - before;
+    assert!(
+        earned > 0 && paid.repaid > 0 && paid.repaid < second.borrowed && paid.interest > 0,
+        "{earned}, {} of {}, {}",
+        paid.repaid,
+        second.borrowed,
+        paid.interest
+    );
+    // Two more orders that rest, and a day on one "cancel all": neither earned anything.
+    let third = does(&mut open, sell(200_000, (9, 4)));
+    let fourth = does(&mut open, sell(300_000, (9, 4)));
+    open.host.block_after(86_400);
+    open.sync();
+    let all = does(&mut open, Action::CancelAll { market: 1 });
+    assert!(all.interest > 0 && all.interest < all.repaid);
+    // Funds out of the margin account: to her own balance, and to her exchange balance.
+    let amount = 1_000_000;
+    let out = does(
+        &mut open,
+        Action::WithdrawMargin {
+            market,
+            token,
+            amount,
+        },
+    );
+    let amount = 2_000_000;
+    let back = does(
+        &mut open,
+        Action::ToSpot {
+            market,
+            token,
+            amount,
+        },
+    );
+    // (No move paid anything back or borrowed: its line stands alone.)
+    for moved in [&moved_in, &out, &back] {
+        assert_eq!((moved.borrowed, moved.repaid), (0, 0));
+    }
+    open.press("4");
+    assert_eq!(open.model.screen, Screen::History);
+    let btc = |atoms: u64| model::amount(atoms, 4, 4);
+    assert_eq!(
+        history_said(&open),
+        [
+            "Moved to spot BTC/issuer.#2 −20,000 issuer.#2".to_string(),
+            "Moved to wallet BTC/issuer.#2 −10,000 issuer.#2".into(),
+            // (The orders one "cancel all" cancelled paid her nothing: the line is the payment.)
+            format!(
+                "Repaid from cancelled orders BTC/issuer.#2 −{} BTC",
+                btc(all.repaid)
+            ),
+            format!("of which interest {} BTC", btc(all.interest)),
+            format!(
+                "Borrowed for order #{} BTC/issuer.#2 +{} BTC",
+                order_of(&fourth),
+                btc(fourth.borrowed)
+            ),
+            format!(
+                "Borrowed for order #{} BTC/issuer.#2 +{} BTC",
+                order_of(&third),
+                btc(third.borrowed)
+            ),
+            // (An order that paid her something: a payout, and under it what of the loan it paid back.)
+            format!(
+                "Order paid out #{} BTC/issuer.#2 +{} issuer.#2",
+                order_of(&second),
+                model::amount(earned, 2, 2)
+            ),
+            format!("Repaid {} BTC", btc(paid.repaid)),
+            format!("of which interest {} BTC", btc(paid.interest)),
+            "Bought BTC/issuer.#2 +5 BTC".into(),
+            // (An order that paid her nothing: the line is the payment, and nothing is said twice.)
+            format!(
+                "Repaid from order #{} BTC/issuer.#2 −{} BTC",
+                order_of(&first),
+                btc(cancelled.repaid)
+            ),
+            format!("of which interest {} BTC", btc(cancelled.interest)),
+            // (A loan's own line has what was borrowed as its amount, and no line under it.)
+            format!(
+                "Borrowed for order #{} BTC/issuer.#2 +{} BTC",
+                order_of(&second),
+                btc(second.borrowed)
+            ),
+            format!(
+                "Borrowed for order #{} BTC/issuer.#2 +50 BTC",
+                order_of(&first)
+            ),
+            format!("Sold BTC/issuer.#2 +{} issuer.#2", model::amount(got, 2, 2)),
+            format!("Borrowed {} BTC", btc(short.borrowed)),
+            "Moved to margin BTC/issuer.#2 +200,000 issuer.#2".into(),
+        ],
+        "{}",
+        open.text()
+    );
+}
+
+/// A FORCED COVER IN THE HISTORY, in the page's words. Alice owes on a loan (a short sale: BTC; a purchase:
+/// USD); bob's trades move the price against her hour by hour, and once the market's average has followed far
+/// enough one of them (an action of his, not hers) makes the exchange sell some of her collateral for the loan.
+/// Her history then has the line "Forced cover": what was sold of her collateral, out of the account, at the
+/// cover's own price; and under it what of the loan that paid back, and the charge in the token it was taken
+/// in (the one sold). The figures are the plugin's own of that line.
+#[test]
+fn the_history_says_a_forced_cover_what_it_sold_what_it_paid_back_and_its_charge() {
+    // (Her loan's side, what she puts in first, and the side of bob's trades: against her.)
+    for (short, own, against) in [
+        (true, (QUOTE, 200_000u64), 0u8),
+        (false, (BASE, 100_000), 1),
+    ] {
+        let mut open = margin_markets("alice");
+        let put = Action::ToMargin {
+            market: 1,
+            token: own.0,
+            amount: own.1,
+        };
+        does(&mut open, put);
+        does(&mut open, margin_take(short as u8, 200_000));
+        let owed = |open: &Open| {
+            let book = &open.host.chain.model.s2.margin;
+            book.positions
+                .get(&("alice".to_string(), 1))
+                .map_or(0, |p| p.units)
+        };
+        let opened = owed(&open);
+        // (One trade moves the price only so far from the market's average: hour by hour.)
+        for _ in 0..12 {
+            open.host.block_after(3_600);
+            let worst = if against == 0 { (1_000, 1) } else { (1, 1_000) };
+            open.host
+                .act("bob", take(1, against, 3_000_000, worst.0, worst.1))
+                .unwrap();
+            open.block();
+            if owed(&open) < opened {
+                break;
+            }
+        }
+        assert!(owed(&open) < opened, "this play covers her");
+        open.press("4");
+        assert_eq!(open.model.screen, Screen::History);
+        let said = open.host.now(
+            "{ history(last: 100, what: [\"FORCED_COVER\"]) { side base quote fee feeToken repaid loanToken avg { quote base } } }",
+        );
+        let c = &said["history"][0];
+        // (A short: BTC was owed and bought back with her USD. A purchase on loan: her BTC was sold for the USD owed.)
+        let (side, loan, sold) = if short {
+            ("BUY", BASE, QUOTE)
+        } else {
+            ("SELL", QUOTE, BASE)
+        };
+        assert_eq!(
+            (
+                c["side"].as_str(),
+                figure(&c["loanToken"]),
+                figure(&c["feeToken"])
+            ),
+            (Some(side), loan as u64, sold as u64),
+            "{said}"
+        );
+        let of = |token: u32, atoms: &serde_json::Value| match token {
+            BASE => format!("{} BTC", model::amount(figure(atoms), 4, 4)),
+            _ => format!("{} USD", model::amount(figure(atoms), 2, 2)),
+        };
+        // (The newest line is the first under the heading: its own cells, then the two lines under it.)
+        let shown = lines(&open.model);
+        let head = shown
+            .iter()
+            .position(|l| l.contains("Time") && l.contains("What"))
+            .unwrap_or_else(|| panic!("no history:\n{}", open.text()));
+        let price = model::fixed(
+            figure(&c["avg"]["quote"]) as f64 / figure(&c["avg"]["base"]) as f64 * 100.0,
+            2,
+        );
+        let was_sold = if short { &c["quote"] } else { &c["base"] };
+        assert_eq!(
+            [
+                cells(&shown[head + 1])[2..].join(" "),
+                cells(&shown[head + 2]).join(" "),
+                cells(&shown[head + 3]).join(" ")
+            ],
+            [
+                format!("Forced cover BTC/USD −{} {price}", of(sold, was_sold)),
+                format!("Repaid {}", of(loan, &c["repaid"])),
+                format!("Charge {}", of(sold, &c["fee"])),
+            ],
+            "{}",
+            open.text()
+        );
+    }
+}
+
+/// A FORCED COVER ON THE MARKET'S TAPE, in the history's own words for it. Alice owes on a loan (a short sale:
+/// BTC; a purchase: USD); bob's trades move the price against her hour by hour, and one of them makes the
+/// exchange sell some of her collateral for the loan. The market's Trades then have a row for the cover, under
+/// bob's own trade of that action: the cover's own time, Sell (her BTC was sold for the USD owed) or Buy (BTC
+/// was bought back with her USD), its own price, the BTC it was of, and "Forced cover" behind it. A trade's row
+/// is as it was, with nothing behind it. The side, the amount and the time are the exchange's own word of the
+/// cover (its event to everybody); the price is the plugin's of that row.
+#[test]
+fn the_tape_says_a_forced_cover_in_the_historys_words_and_a_trade_as_before() {
+    use ex_model::cover::CoverEvent;
+    use ex_model::stage2::Event2;
+    for (short, own, against) in [
+        (true, (QUOTE, 200_000u64), 0u8),
+        (false, (BASE, 100_000), 1),
+    ] {
+        let mut open = margin_markets("alice");
+        let put = Action::ToMargin {
+            market: 1,
+            token: own.0,
+            amount: own.1,
+        };
+        does(&mut open, put);
+        does(&mut open, margin_take(short as u8, 200_000));
+        let owed = |open: &Open| {
+            let book = &open.host.chain.model.s2.margin;
+            book.positions
+                .get(&("alice".to_string(), 1))
+                .map_or(0, |p| p.units)
+        };
+        let opened = owed(&open);
+        let mut covering = None;
+        for _ in 0..12 {
+            open.host.block_after(3_600);
+            let worst = if against == 0 { (1_000, 1) } else { (1, 1_000) };
+            let out = open
+                .host
+                .act("bob", take(1, against, 3_000_000, worst.0, worst.1))
+                .unwrap();
+            open.block();
+            if owed(&open) < opened {
+                covering = Some(out);
+                break;
+            }
+        }
+        // (The exchange's own word of each cover of that action: the token owed, what was bought of it, what
+        // was sold for it, and the cover's own time.)
+        let made: Vec<(u32, u64, u64, u32)> = covering
+            .expect("this play covers her")
+            .more
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event2::Cover(CoverEvent::CoverMade {
+                    token,
+                    bought,
+                    sold,
+                    time,
+                    ..
+                }) => Some((*token, *bought, *sold, *time)),
+                _ => None,
+            })
+            .collect();
+        assert!(!made.is_empty(), "his trade covered her");
+        open.press("Enter");
+        assert_eq!(open.model.screen, Screen::Market);
+        let said = open
+            .host
+            .now("{ trades(market: 1, last: 12) { px { text } } }");
+        let rows = said["trades"].as_array().expect("the tape");
+        let shown = lines(&open.model);
+        let head = shown
+            .iter()
+            .position(|l| l.trim() == "Trades")
+            .unwrap_or_else(|| panic!("no tape:\n{}", open.text()));
+        let tape: Vec<Vec<&str>> = shown[head + 1..]
+            .iter()
+            .take_while(|l| !l.trim().is_empty())
+            .map(|l| cells(l))
+            .collect();
+        assert_eq!(tape.len(), rows.len(), "{}", open.text());
+        // His own trade is the newest row, and nothing stands behind it; the covers of his action are under it,
+        // the newest first, each with the words behind it; and no other row has them.
+        assert_eq!(tape[0].len(), 4, "{:?}", tape[0]);
+        let marked = tape
+            .iter()
+            .filter(|row| row.ends_with(&["Forced", "cover"]))
+            .count();
+        assert_eq!(marked, made.len(), "{}", open.text());
+        for (at, &(token, bought, sold, time)) in made.iter().rev().enumerate() {
+            // (A short: BTC was owed and bought back. A purchase on loan: her BTC was sold for the USD owed.)
+            let (word, loan, base) = if short {
+                ("Buy", BASE, bought)
+            } else {
+                ("Sell", QUOTE, sold)
+            };
+            assert_eq!(token, loan);
+            let price = model::places(rows[1 + at]["px"]["text"].as_str().unwrap(), 2);
+            assert_eq!(
+                tape[1 + at],
+                [
+                    &model::clock(time)[..],
+                    word,
+                    &price[..],
+                    &model::amount(base, 4, 4)[..],
+                    "Forced",
+                    "cover"
+                ],
+                "{}",
+                open.text()
+            );
+        }
+    }
+}
+
+/// What a table's rows are of: each row's first cell, whole, with the spaces inside it (the rows from `from`
+/// down to the first empty line).
+fn named(open: &Open, from: usize) -> Vec<String> {
+    lines(&open.model)[from..]
+        .iter()
+        .take_while(|l| !l.trim().is_empty())
+        .map(|l| {
+            let row: String = l.chars().skip(2).collect();
+            row.split("  ").next().unwrap().to_string()
+        })
+        .collect()
+}
+
+/// A POOL'S SHARES ARE CALLED BY THEIR POOL, its two tokens by the names that market gave them, wherever the
+/// view names them: a balance, the form that deposits or withdraws them, a line of the history, a market made of
+/// them. The token service's word for such a token (an issuer and a number) is on no screen. In a market whose
+/// maker gave the shares a short name they go by that name.
+#[test]
+fn a_pools_shares_are_called_by_their_pool_and_never_by_the_token_services_word_for_them() {
+    let mut open = named_markets();
+    // She enters both pools: 10 of each market's base.
+    for (market, base, quote) in [(1u32, 100_000u64, 200_000u64), (2, 100_000, 50_000)] {
+        let receipt = open
+            .host
+            .intent("enter_pool", psio::to_pssz(&(market, base, quote, 0u64)));
+        assert_eq!(receipt.state, state::APPLIED, "{:?}", receipt.refused);
+    }
+    // carol makes a market of the first pool's shares (token 4) against token 3, naming neither, and one of
+    // the second pool's shares (token 5) against token 2, where she names the shares LP.
+    for (base, quote, base_name) in [(4u32, OTHER, ""), (5, QUOTE, "LP")] {
+        let made = Action::CreateMarket {
+            base,
+            quote,
+            base_amount: 1_000_000,
+            quote_amount: 1_000_000,
+            fee_ppm: 3000,
+            base_name: base_name.into(),
+            quote_name: String::new(),
+        };
+        open.host.act("carol", made).unwrap();
+    }
+    open.block();
+    // THE LIST: a market of a pool's shares is the pool's name and the other token; where its maker named
+    // the shares, that name.
+    assert_eq!(
+        named(&open, 3),
+        [
+            "BTC/USD",
+            "XBT/issuer.#3",
+            "BTC/USD Pool/issuer.#3",
+            "LP/issuer.#2"
+        ],
+        "{}",
+        open.text()
+    );
+    // HER BALANCES: the shares of each pool, by the pool.
+    open.press("3");
+    assert_eq!(
+        named(&open, 3),
+        [
+            "issuer.#1",
+            "issuer.#2",
+            "issuer.#3",
+            "BTC/USD Pool",
+            "XBT/issuer.#3 Pool"
+        ],
+        "{}",
+        open.text()
+    );
+    // THE FORM: she withdraws one share of the first pool, and deposits half of it again.
+    open.keys("Down Down Down w");
+    assert_eq!(
+        lines(&open.model)[2..5],
+        [
+            "  Withdraw BTC/USD Pool",
+            "› Amount       _ BTC/USD Pool",
+            "  Available    10 BTC/USD Pool"
+        ],
+        "{}",
+        open.text()
+    );
+    open.typed("1").press("Enter");
+    assert_eq!(open.model.message, "Withdrawn");
+    open.block();
+    open.keys("Down Down Down d");
+    assert_eq!(
+        lines(&open.model)[2..5],
+        [
+            "  Deposit BTC/USD Pool",
+            "› Amount       _ BTC/USD Pool",
+            "  In wallet    1 BTC/USD Pool"
+        ],
+        "{}",
+        open.text()
+    );
+    open.typed("0.5").press("Enter");
+    assert_eq!(open.model.message, "Deposited");
+    open.block();
+    // THE HISTORY: both, newest first.
+    open.host.block_after(2);
+    open.press("4");
+    assert_eq!(
+        history_said(&open)[..2],
+        ["Deposit +0.5 BTC/USD Pool", "Withdraw −1 BTC/USD Pool"],
+        "{}",
+        open.text()
+    );
+    // THE MARKET MADE OF THE SHARES: its heading, and what its price is in.
+    open.keys("1 Down Down Enter");
+    assert_eq!(lines(&open.model)[2], "  BTC/USD Pool/issuer.#3");
+    open.keys("b");
+    assert!(
+        open.text().contains("Buy BTC/USD Pool   [Limit]"),
+        "{}",
+        open.text()
+    );
+}
+
+/// SHARES OF A POOL OF SHARES OF A POOL, and on: each is called by its pool, whose shares are called by theirs.
+/// Past the fourth the innermost pool is cut short, and is still not named by the token service's word.
+#[test]
+fn shares_of_pools_of_pools_are_named_through_four_pools_and_cut_short_past_them() {
+    let mut host = Host::start();
+    let make = |host: &mut Host, base: u32, quote: u32, base_amount: u64| {
+        let made = Action::CreateMarket {
+            base,
+            quote,
+            base_amount,
+            quote_amount: 1_000,
+            fee_ppm: 3000,
+            base_name: String::new(),
+            quote_name: String::new(),
+        };
+        host.act("carol", made).unwrap();
+    };
+    // Market 1 of tokens 1 and 2 (its shares: token 4); market 2 of those shares and token 3 (token 5); and so
+    // to market 6, of the shares of market 5.
+    make(&mut host, BASE, QUOTE, 10_000_000);
+    for (shares, amount) in (4u32..).zip([1_000_000u64, 100_000, 10_000, 1_000, 100]) {
+        make(&mut host, shares, OTHER, amount);
+    }
+    host.block();
+    let open = Open::over(host, "carol");
+    let first = "issuer.#1/issuer.#2";
+    assert_eq!(
+        named(&open, 3),
+        [
+            first.to_string(),
+            format!("{first} Pool/issuer.#3"),
+            format!("{first} Pool/issuer.#3 Pool/issuer.#3"),
+            format!("{first} Pool/issuer.#3 Pool/issuer.#3 Pool/issuer.#3"),
+            // (Four pools deep: written whole.)
+            format!("{first} Pool/issuer.#3 Pool/issuer.#3 Pool/issuer.#3 Pool/issuer.#3"),
+            // (Five: the innermost is cut short.)
+            "… Pool/issuer.#3 Pool/issuer.#3 Pool/issuer.#3 Pool/issuer.#3 Pool/issuer.#3"
+                .to_string(),
+        ],
+        "{}",
+        open.text()
+    );
+}
+
+/// `user`'s view over [`margin_host`]'s chain.
+fn margin_markets(user: &str) -> Open {
+    Open::over(margin_host(), user)
+}
+
+/// A chain with margin open and two markets by carol, each with short names: 1, BTC/USD (10,000 BTC against
+/// 2,000,000.00 USD), and 2, XBT/EUR (the same base against token 3).
+fn margin_host() -> Host {
+    margin_host_on(ledger())
+}
+
+/// The same chain, on which `who` has what alice has (anybody but the ledger's three is issued it).
+fn margin_host_of(who: &str) -> Host {
+    let mut ledger = ledger();
+    if !["alice", "bob", "carol"].contains(&who) {
+        for id in [BASE, QUOTE, OTHER] {
+            ledger
+                .issue(&Address::spot(who), id, 1_000_000_000, terms::SPOT)
+                .unwrap();
+            ledger
+                .issue(&Address::wallet(who), id, 500_000_000, terms::OWN)
+                .unwrap();
+        }
+    }
+    margin_host_on(ledger)
+}
+
+fn margin_host_on(ledger: Ledger) -> Host {
+    let mut host = Host::on(ledger);
+    host.act(
+        "ex",
+        Action::Two(ex_model::stage2::Action2::SetOpen { bits: 35 }),
+    )
+    .unwrap();
+    for (quote, base_amount, quote_amount, base_name, quote_name) in [
+        (QUOTE, 100_000_000, 200_000_000, "BTC", "USD"),
+        (OTHER, 10_000_000, 5_000_000, "XBT", "EUR"),
+    ] {
+        host.act(
+            "carol",
+            Action::CreateMarket {
+                base: BASE,
+                quote,
+                base_amount,
+                quote_amount,
+                fee_ppm: 1000,
+                base_name: base_name.into(),
+                quote_name: quote_name.into(),
+            },
+        )
+        .unwrap();
+    }
+    host.block();
+    host
+}
+
+/// A figure of the plugin's answer: a number, or a number's text.
+fn figure(v: &serde_json::Value) -> u64 {
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        .unwrap_or_else(|| panic!("a number: {v}"))
+}
+
+/// WHAT THE PLUGIN SAYS of the signed-in person's margin account of market 1 now: the figures the screen is
+/// to show. (They are held to the chain in the plugin's own tests.)
+fn told(open: &mut Open) -> serde_json::Value {
+    open.host.now(
+        "{ positions(market: 1) { held { base quote } owes { token amount interestDay level holds at { base quote } inADay { base quote } } } marginMarket(market: 1) { openMarginPpm } }",
+    )
+}
+
+/// THE FORCED-COVER PRICE'S LINE of market 1, from what the plugin says of the loan (`owes`), by this test's
+/// own hand: the page's "Liq. price"; the price as USD a BTC (USD of 2 decimals over BTC of 4), to the two
+/// places a price of this market is said to; "≈" before it; and the same a day on behind it. None: the plugin
+/// says no price, and the screen has no such line.
+fn liq_line(owes: &serde_json::Value) -> Option<String> {
+    let price = |p: &serde_json::Value| {
+        model::fixed(
+            figure(&p["quote"]) as f64 / figure(&p["base"]) as f64 * 100.0,
+            2,
+        )
+    };
+    (!owes["at"].is_null()).then(|| {
+        format!(
+            "Liq. price ≈ {} ≈ {} in a day",
+            price(&owes["at"]),
+            price(&owes["inADay"])
+        )
+    })
+}
+
+/// The Margin screen under its head line, each line as its cells with one space between.
+fn account(open: &Open) -> Vec<String> {
+    let shown = lines(&open.model);
+    let head = shown
+        .iter()
+        .position(|l| l.ends_with("   Margin"))
+        .unwrap_or_else(|| panic!("no margin screen:\n{}", open.text()));
+    shown[head + 1..]
+        .iter()
+        .map(|l| cells(l).join(" "))
+        .collect()
+}
+
+/// A level in millionths as the page says it, by this test's own hand: times, two places, cut.
+fn times(level: u64) -> String {
+    format!("{}.{:02}x", level / 1_000_000, level % 1_000_000 / 10_000)
+}
+
+fn margin_take(side: u8, amount: u64) -> Action {
+    Action::Take {
+        market: 1,
+        mode: 1,
+        side,
+        amount,
+        worst_price: match side {
+            1 => Ratio {
+                quote: 1,
+                base: 1_000,
+            },
+            _ => Ratio {
+                quote: 1_000,
+                base: 1,
+            },
+        },
+        at_least: 0,
+    }
+}
+
+/// A MARKET'S MARGIN ACCOUNT, in the page's words and a trader's figures alone: what is borrowed, in the
+/// token owed by its name in this market; what a day of it costs; the collateral; the margin level in times,
+/// with what a loan must have where the level is under it; the largest level the plugin says as "over"; and
+/// THE FORCED-COVER PRICE as the plugin says it (the page's "Liq. price"), with "≈" and the same a day on.
+/// The market's screen names the key; the account's query is open on its screen alone.
+#[test]
+fn a_markets_margin_screen_says_what_is_borrowed_its_cost_a_day_the_collateral_and_the_level() {
+    let mut open = margin_markets("alice");
+    let slots = |open: &Open| open.watches.iter().map(|w| w.0).collect::<Vec<_>>();
+    open.press("Enter");
+    assert_eq!(open.line("Margin"), "  m   Margin", "{}", open.text());
+    assert!(open.model.hint().contains("m margin"));
+    open.press("m");
+    assert_eq!(
+        slots(&open),
+        [Slot::List, Slot::Mine, Slot::Market, Slot::Position]
+    );
+    assert_eq!(open.model.hint(), "Esc back");
+
+    // NOTHING IN IT, then 2,000.00 USD moved in: nothing is borrowed, and they are her collateral.
+    assert_eq!(open.line("   Margin"), "  BTC/USD   Margin");
+    assert_eq!(account(&open), ["Nothing borrowed", "Collateral —"]);
+    let usd = Action::ToMargin {
+        market: 1,
+        token: QUOTE,
+        amount: 200_000,
+    };
+    does(&mut open, usd);
+    assert_eq!(account(&open), ["Nothing borrowed", "Collateral 2,000 USD"]);
+
+    // THE LARGEST SHORT SALE that collateral carries (the plugin says how much): BTC is borrowed.
+    let asked = "{ quote(market: 1, mode: \"MARGIN\", side: \"SELL\", amount: 100000000, limitQuote: 1, limitBase: 1000, atLeast: 0) { refusal { most } } }";
+    let most = figure(&open.host.now(asked)["quote"]["refusal"]["most"]);
+    does(&mut open, margin_take(1, most));
+    let said = told(&mut open);
+    let (o, held) = (&said["positions"][0]["owes"], &said["positions"][0]["held"]);
+    assert_eq!(
+        account(&open),
+        [
+            format!("Borrowed {} BTC", model::amount(figure(&o["amount"]), 4, 4)),
+            format!(
+                "Interest {} BTC a day",
+                model::amount(figure(&o["interestDay"]), 4, 4)
+            ),
+            format!(
+                "Collateral {} USD",
+                model::amount(figure(&held["quote"]), 2, 2)
+            ),
+            format!("Margin level {}", times(figure(&o["level"]))),
+            liq_line(o).expect("this play has a forced-cover price"),
+        ],
+        "{said}"
+    );
+
+    // THE PRICE MOVES AGAINST HER: the level is under what a loan must have, and the screen says so.
+    open.host
+        .act("bob", take(1, 0, 3_000_000, 1_000, 1))
+        .unwrap();
+    open.block();
+    let said = told(&mut open);
+    let o = &said["positions"][0]["owes"];
+    assert_eq!(o["holds"], false, "this play moves the price far enough");
+    assert_eq!(
+        account(&open)[3],
+        format!(
+            "Margin level {} Under {}",
+            times(figure(&o["level"])),
+            times(figure(&said["marginMarket"]["openMarginPpm"]))
+        ),
+        "{said}"
+    );
+
+    // SHE PAYS NEARLY ALL OF IT BACK: the collateral is thousands of times what the loan needs, and the level
+    // is said as over the largest figure there is. (The payment leaves an atom of the BTC in the account: what
+    // it holds of both tokens is said.)
+    let nearly = Action::ToMargin {
+        market: 1,
+        token: BASE,
+        amount: figure(&o["amount"]) - 20,
+    };
+    does(&mut open, nearly);
+    let said = told(&mut open);
+    let (o, held) = (&said["positions"][0]["owes"], &said["positions"][0]["held"]);
+    assert_eq!(
+        account(&open)[0..4],
+        [
+            format!("Borrowed {} BTC", model::amount(figure(&o["amount"]), 4, 4)),
+            format!(
+                "Interest {} BTC a day",
+                model::amount(figure(&o["interestDay"]), 4, 4)
+            ),
+            format!(
+                "Collateral {} BTC + {} USD",
+                model::amount(figure(&held["base"]), 4, 4),
+                model::amount(figure(&held["quote"]), 2, 2)
+            ),
+            "Margin level over 4,294x".to_string(),
+        ],
+        "{said}"
+    );
+    // (So small a loan against so much is covered only at a price of millions: said all the same.)
+    assert_eq!(account(&open).get(4).cloned(), liq_line(o), "{said}");
+
+    // LEFT: Esc is the market again, and the account's query is withdrawn.
+    open.press("Esc");
+    assert_eq!(open.model.screen, Screen::Market);
+    assert_eq!(slots(&open), [Slot::List, Slot::Mine, Slot::Market]);
+}
+
+/// A LOAN OF THE QUOTE TOKEN (a purchase on loan) is said in the quote, and its collateral is the base.
+#[test]
+fn a_loan_of_the_quote_is_said_in_the_quote_and_its_collateral_in_the_base() {
+    let mut open = margin_markets("alice");
+    let btc = Action::ToMargin {
+        market: 1,
+        token: BASE,
+        amount: 100_000,
+    };
+    does(&mut open, btc);
+    does(&mut open, margin_take(0, 200_000));
+    open.keys("Enter m");
+    let said = told(&mut open);
+    let (o, held) = (&said["positions"][0]["owes"], &said["positions"][0]["held"]);
+    assert_eq!(
+        account(&open),
+        [
+            format!("Borrowed {} USD", model::amount(figure(&o["amount"]), 2, 2)),
+            format!(
+                "Interest {} USD a day",
+                model::amount(figure(&o["interestDay"]), 2, 2)
+            ),
+            format!(
+                "Collateral {} BTC",
+                model::amount(figure(&held["base"]), 4, 4)
+            ),
+            format!("Margin level {}", times(figure(&o["level"]))),
+            liq_line(o).expect("this play has a forced-cover price"),
+        ],
+        "{said}"
+    );
+}
+
+/// THE ACCOUNT SHOWN IS THE OPEN MARKET'S, OF WHO IS SIGNED IN. While another market's account is still
+/// held and this one's answer is out, nothing of the other is shown. Another person signed in is shown
+/// nothing of the one before. Nobody signed in: no account is asked for.
+#[test]
+fn the_margin_screen_shows_the_open_markets_account_of_who_is_signed_in_and_no_other() {
+    let mut open = margin_markets("alice");
+    let usd = Action::ToMargin {
+        market: 1,
+        token: QUOTE,
+        amount: 200_000,
+    };
+    does(&mut open, usd);
+    does(&mut open, margin_take(1, 100_000));
+    open.keys("Enter m");
+    assert!(
+        account(&open)[0].starts_with("Borrowed 10"),
+        "{}",
+        open.text()
+    );
+
+    // The second market: until its account is answered, the first's is not shown under its name.
+    open.keys("Esc Esc Down Enter");
+    open.model.press("m");
+    assert_eq!(open.line("   Margin"), "  XBT/EUR   Margin");
+    assert_eq!(account(&open), ["…"], "the answer is still out");
+    open.sync();
+    assert_eq!(account(&open), ["Nothing borrowed", "Collateral —"]);
+
+    // Back on the first, another person signed in: nothing of alice's stays on the screen.
+    open.keys("Esc Esc Up Enter m");
+    assert!(
+        account(&open)[0].starts_with("Borrowed 10"),
+        "{}",
+        open.text()
+    );
+    open.model.signed_in("bob");
+    assert_eq!(account(&open), ["…"], "bob's answer is still out");
+
+    // Nobody signed in: the screen says so, and no account is asked for.
+    let mut open = margin_markets("");
+    open.keys("Enter m");
+    assert_eq!(account(&open), ["Sign in"]);
+    assert!(!open.opened.contains(&Slot::Position));
+}
+
+/// A MARGIN LEVEL IS SAID IN TIMES, two places, CUT (never said higher than it is), grouped; the plugin's
+/// largest figure stands for anything over it and is said as "over".
+#[test]
+fn a_margin_level_is_said_in_times_cut_to_two_places() {
+    let said: Vec<String> = [
+        1_600_000,
+        1_268_800,
+        1_999_999,
+        1_009_999,
+        999_999,
+        0,
+        1_234_567_891,
+        u32::MAX - 1,
+        u32::MAX,
+    ]
+    .into_iter()
+    .map(model::times)
+    .collect();
+    assert_eq!(
+        said,
+        [
+            "1.60x",
+            "1.26x",
+            "1.99x",
+            "1.00x",
+            "0.99x",
+            "0.00x",
+            "1,234.56x",
+            "4,294.96x",
+            "over 4,294x"
+        ]
+    );
+}
+
+/// AN ACCOUNT THE WALLET HAS NOT SAID (it cannot read what the exchange holds) is not shown as an empty one:
+/// the screen says that the balances could not be read, under the mark of a picture that is not live. When
+/// the wallet can say it, it is shown, with no key pressed.
+#[test]
+fn a_margin_account_the_wallet_has_not_said_is_not_shown_as_an_empty_one() {
+    let mut host = margin_host();
+    host.wallet.fail_held = Some("the wallet could not read what the exchange holds".into());
+    let mut open = Open::over(host, "alice");
+    open.keys("Enter m");
+    assert_eq!(
+        account(&open),
+        [
+            model::NO_BALANCES,
+            "the wallet could not read what the exchange holds"
+        ],
+        "{}",
+        open.text()
+    );
+    assert_eq!(lines(&open.model)[1], "Not live   r   Refresh");
+    open.host.wallet.fail_held = None;
+    open.block();
+    assert_eq!(account(&open), ["Nothing borrowed", "Collateral —"]);
+}
+
+// ------------------------------------------------- rows the wallet could not say (issue 3015)
+
+/// What the played wallet fails the read of the person's rows with: no word of a person's.
+const UNREAD: &str = "the node could not be asked for what ex holds";
+/// A name the coding of names does not hold: the account's number is a hash of it.
+const HASHED: &str = "tkbznonku";
+
+/// `who`'s view over [`margin_host_of`]'s chain, where the wallet cannot say what the exchange holds for them.
+fn unread_view(who: &str) -> Open {
+    let mut host = margin_host_of(who);
+    host.wallet.fail_held = Some(UNREAD.into());
+    Open::over(host, who)
+}
+
+/// The first line that says `with`, as its cells; the two lines under it; and the line the terminal draws
+/// dim (the model's `detail`; none: "").
+fn noted(open: &Open, with: &str) -> [String; 4] {
+    let shown = lines(&open.model);
+    let at = shown
+        .iter()
+        .position(|l| l.contains(with))
+        .unwrap_or_else(|| panic!("no line says {with:?}:\n{}", open.text()));
+    let line = |at: usize| shown.get(at).cloned().unwrap_or_default();
+    let dim = model::detail(&open.model, &shown).map(line);
+    [
+        cells(&shown[at]).join(" "),
+        line(at + 1),
+        line(at + 2),
+        dim.unwrap_or_default(),
+    ]
+}
+
+/// How often the screen says that the balances could not be read.
+fn says_unread(open: &Open) -> usize {
+    lines(&open.model)
+        .iter()
+        .filter(|l| l.contains(model::NO_BALANCES))
+        .count()
+}
+
+/// WHERE THE WALLET COULD NOT SAY THE PERSON'S ROWS, EVERY PLACE THAT WOULD SHOW A BALANCE OF THEIRS SAYS SO:
+/// in a person's words, once, with what failed the read under it as the one dim line of the screen. Never
+/// nothing, and never a figure: not an empty margin account, not "Available 0", not "Your shares 0". When the
+/// wallet says the rows, the screen is what a view that never met the failure shows, with no key pressed.
+fn where_the_rows_could_not_be_read_the_account_says_so(who: &str) {
+    let mut open = unread_view(who);
+    let said = |under: &str| -> [String; 4] {
+        [
+            under.to_string(),
+            format!("  {}", model::NO_BALANCES),
+            format!("  {UNREAD}"),
+            format!("  {UNREAD}"),
+        ]
+    };
+    // THE MARGIN ACCOUNT.
+    open.keys("Enter m");
+    assert_eq!(
+        noted(&open, "   Margin"),
+        said("BTC/USD Margin"),
+        "{who}:\n{}",
+        open.text()
+    );
+    // THE ORDER FORM: what she could sell, and what she could pay with.
+    open.keys("Esc s");
+    assert_eq!(
+        noted(&open, "Available"),
+        said("Available —"),
+        "{who}:\n{}",
+        open.text()
+    );
+    // THE POOL: her shares.
+    open.keys("Esc p");
+    assert_eq!(
+        noted(&open, "Your shares"),
+        said("Your shares —"),
+        "{who}:\n{}",
+        open.text()
+    );
+    // THE BALANCES: the list's own place, and no row made up.
+    open.keys("Esc Esc 3");
+    let shown = lines(&open.model);
+    assert_eq!(
+        (
+            shown[shown.len() - 3..].to_vec(),
+            model::detail(&open.model, &shown)
+        ),
+        (
+            vec![
+                String::new(),
+                format!("  {}", model::NO_BALANCES),
+                format!("  {UNREAD}")
+            ],
+            Some(shown.len() - 1)
+        ),
+        "{who}:\n{}",
+        open.text()
+    );
+
+    // THE WALLET SAYS THE ROWS: with no key pressed the list is the true one, and so is every other place.
+    open.host.wallet.fail_held = None;
+    open.block();
+    let places = ["1 Enter s", "Esc p", "Esc m"];
+    let mut recovered = vec![open.text()];
+    recovered.extend(places.map(|keys| open.keys(keys).text()));
+    // (A view that never met the failure, over the same chain. Started when this one is done with: the
+    // plugin under the two is one.)
+    let mut fresh = Open::over(margin_host_of(who), who);
+    let mut never = vec![fresh.press("3").text()];
+    never.extend(places.map(|keys| fresh.keys(keys).text()));
+    assert_eq!(recovered, never, "{who}");
+}
+
+#[test]
+fn where_the_rows_could_not_be_read_the_account_says_so_under_a_name_that_is_spelled() {
+    where_the_rows_could_not_be_read_the_account_says_so("alice");
+}
+
+#[test]
+fn where_the_rows_could_not_be_read_the_account_says_so_under_a_name_that_is_hashed() {
+    where_the_rows_could_not_be_read_the_account_says_so(HASHED);
+}
+
+/// NO ORDER IS SENT BLIND. Where what the order would do could not be read (the wallet could not say her
+/// rows), Enter sends nothing and says why, in the words the account says it in; the form says them once
+/// before the press. When the wallet says the rows the form is what a view that never met the failure shows
+/// (no key pressed, and the refusal's words gone), and Enter sends the order.
+fn an_order_whose_reading_failed_is_not_sent(who: &str) {
+    let mut open = unread_view(who);
+    open.keys("Enter b").typed("1").press("Tab").typed("150");
+    let before = (says_unread(&open), open.text().contains("You pay"));
+    open.press("Enter");
+    assert_eq!(
+        (
+            open.asked,
+            open.sent().len(),
+            open.model.message.as_str(),
+            open.model.failed
+        ),
+        (0, 0, model::NO_BALANCES, true),
+        "{who}:\n{}",
+        open.text()
+    );
+    assert_eq!(before, (1, false), "{who}: the form before the press");
+
+    open.host.wallet.fail_held = None;
+    open.block();
+    let recovered = open.text();
+    open.press("Enter");
+    assert_eq!(
+        (open.sent(), open.model.message.as_str()),
+        (vec!["placeLimit".to_string()], "Order placed"),
+        "{who}"
+    );
+    // (A view that never met the failure, over the same chain. Started when this one is done with: the
+    // plugin under the two is one.)
+    let mut fresh = Open::over(margin_host_of(who), who);
+    fresh.keys("Enter b").typed("1").press("Tab").typed("150");
+    assert!(fresh.text().contains("You pay"), "{}", fresh.text());
+    assert_eq!(recovered, fresh.text(), "{who}");
+}
+
+#[test]
+fn an_order_whose_reading_failed_is_not_sent_under_a_name_that_is_spelled() {
+    an_order_whose_reading_failed_is_not_sent("alice");
+}
+
+#[test]
+fn an_order_whose_reading_failed_is_not_sent_under_a_name_that_is_hashed() {
+    an_order_whose_reading_failed_is_not_sent(HASHED);
+}
+
+/// THE POOL'S ENTER IS NEVER SILENT. Where her rows could not be read: leaving is refused in the words the
+/// account says it in (shares that could not be read are not "more than your shares"), and so is entering,
+/// whose form says no shares of a reading that failed. When the wallet says the rows the form is what a view
+/// that never met the failure shows, and Enter enters.
+fn a_pool_form_whose_reading_failed_says_why_on_enter(who: &str) {
+    let mut open = unread_view(who);
+    open.keys("Enter p x").typed("5").press("Enter");
+    assert_eq!(
+        (open.asked, open.model.message.as_str(), open.model.failed),
+        (0, model::NO_BALANCES, true),
+        "{who}: leaving\n{}",
+        open.text()
+    );
+    open.keys("Esc e").typed("10").press("Tab").typed("2000");
+    assert_eq!(
+        (says_unread(&open), open.text().contains("\n  Shares ")),
+        (1, false),
+        "{who}:\n{}",
+        open.text()
+    );
+    open.press("Enter");
+    assert_eq!(
+        (open.asked, open.model.message.as_str(), open.model.failed),
+        (0, model::NO_BALANCES, true),
+        "{who}: entering\n{}",
+        open.text()
+    );
+
+    open.host.wallet.fail_held = None;
+    open.block();
+    let recovered = open.text();
+    open.press("Enter");
+    assert_eq!(
+        (open.sent(), open.model.message.as_str()),
+        (vec!["enterPool".to_string()], "Entered"),
+        "{who}"
+    );
+    // (A view that never met the failure, over the same chain. Started when this one is done with: the
+    // plugin under the two is one.)
+    let mut fresh = Open::over(margin_host_of(who), who);
+    fresh
+        .keys("Enter p e")
+        .typed("10")
+        .press("Tab")
+        .typed("2000");
+    assert!(fresh.text().contains("\n  Shares "), "{}", fresh.text());
+    assert_eq!(recovered, fresh.text(), "{who}");
+}
+
+#[test]
+fn a_pool_form_whose_reading_failed_says_why_on_enter_under_a_name_that_is_spelled() {
+    a_pool_form_whose_reading_failed_says_why_on_enter("alice");
+}
+
+#[test]
+fn a_pool_form_whose_reading_failed_says_why_on_enter_under_a_name_that_is_hashed() {
+    a_pool_form_whose_reading_failed_says_why_on_enter(HASHED);
+}
+
+/// ENTER BEFORE THE ORDER'S READING HAS COME WAITS FOR IT, as the page's button does: nothing is sent without
+/// the preview's check. The screen says that it waits; when the reading comes the order is refused in the
+/// reading's words, or sent; any key before that withdraws the press. (The model is handed the last key and
+/// Enter with no answer between them, as a terminal hands it two keys in a row.)
+fn an_order_entered_before_its_reading_waits_for_it(who: &str) {
+    let mut open = Open::over(margin_host_of(who), who);
+    let last = |open: &Open| lines(&open.model).last().cloned().unwrap_or_default();
+    // A SALE OF MORE THAN SHE HOLDS (100,000 BTC), at a price over the market's, where all of it would rest:
+    // the reading refuses it.
+    open.keys("Enter s Tab").typed("250").press("Tab");
+    open.typed("200000");
+    let typed = open.model.press("0");
+    let entered = open.model.press("Enter");
+    assert_eq!(
+        (
+            typed.len(),
+            entered.len(),
+            open.model.waiting,
+            last(&open).as_str()
+        ),
+        (0, 0, true, "  …"),
+        "{who}:\n{}",
+        open.text()
+    );
+    open.sync();
+    assert_eq!(
+        (
+            open.asked,
+            open.model.message.as_str(),
+            open.model.failed,
+            open.model.waiting
+        ),
+        (0, "Not enough balance", true, false),
+        "{who}:\n{}",
+        open.text()
+    );
+    // A PURCHASE SHE CAN PAY: sent when its reading has come.
+    open.keys("Esc b Tab").typed("150").press("Tab");
+    open.model.press("1");
+    open.model.press("Enter");
+    open.sync();
+    assert_eq!(
+        (open.sent(), open.model.message.as_str(), open.model.waiting),
+        (vec!["placeLimit".to_string()], "Order placed", false),
+        "{who}:\n{}",
+        open.text()
+    );
+    // ANY KEY WITHDRAWS THE PRESS: the reading comes, and nothing more is sent.
+    open.keys("Esc b Tab").typed("150").press("Tab");
+    open.model.press("1");
+    open.model.press("Enter");
+    open.model.press("Tab");
+    open.sync();
+    assert_eq!(
+        (
+            open.asked,
+            open.model.waiting,
+            open.text().contains("You pay")
+        ),
+        (1, false, true),
+        "{who}:\n{}",
+        open.text()
+    );
+}
+
+#[test]
+fn an_order_entered_before_its_reading_waits_for_it_under_a_name_that_is_spelled() {
+    an_order_entered_before_its_reading_waits_for_it("alice");
+}
+
+#[test]
+fn an_order_entered_before_its_reading_waits_for_it_under_a_name_that_is_hashed() {
+    an_order_entered_before_its_reading_waits_for_it(HASHED);
+}
+
+/// THE SAME OF THE POOL: Enter before the entry's reading has come waits for it, and enters with the shares it
+/// says. Never silence, and never an entry without the reading.
+fn a_pool_entry_entered_before_its_reading_waits_for_it(who: &str) {
+    let mut open = Open::over(margin_host_of(who), who);
+    open.keys("Enter p e").typed("10").press("Tab").typed("200");
+    let typed = open.model.press("0");
+    let entered = open.model.press("Enter");
+    assert_eq!(
+        (
+            typed.len(),
+            entered.len(),
+            open.model.waiting,
+            lines(&open.model).last().cloned()
+        ),
+        (0, 0, true, Some("  …".to_string())),
+        "{who}:\n{}",
+        open.text()
+    );
+    open.sync();
+    assert_eq!(
+        (open.sent(), open.model.message.as_str(), open.model.waiting),
+        (vec!["enterPool".to_string()], "Entered", false),
+        "{who}:\n{}",
+        open.text()
+    );
+}
+
+#[test]
+fn a_pool_entry_entered_before_its_reading_waits_for_it_under_a_name_that_is_spelled() {
+    a_pool_entry_entered_before_its_reading_waits_for_it("alice");
+}
+
+#[test]
+fn a_pool_entry_entered_before_its_reading_waits_for_it_under_a_name_that_is_hashed() {
+    a_pool_entry_entered_before_its_reading_waits_for_it(HASHED);
 }

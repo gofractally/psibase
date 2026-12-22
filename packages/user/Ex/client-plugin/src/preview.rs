@@ -8,16 +8,49 @@
 //! figures, and the level limit. An order cannot cross more levels than
 //! the limit, and the picture holds at least that many, so a preview walks
 //! exactly the levels the action would.
+//!
+//! STAGE 2: the parts that are open, the market's clock, parameters,
+//! surcharge pots and debts are in the dry run as the picture has them,
+//! and the person's margin account and what they owe ([`Me`]). A dry run
+//! is made AT THE CHAIN'S TIME the picture is of ([`as_of`]): no clock of
+//! the device. What the picture does not hold: the exit queue (events 12
+//! and 14), and other people's loans (CONTRACT-NOTES 18).
 
 use crate::picture::{MarketP, Open, Side};
 use ex_client_api::live::{
-    CurvePoint, Depth, Pair, ParsedPrice, PoolEntry, Price as LivePrice, Quote, Ratio as LiveRatio,
-    BUY, SELL,
+    CurvePoint, Depth, MarginMarket, MarginQuote, MarginSide, MoveQuote, Owes, OwesDetails, Pair,
+    ParsedPrice, PoolEntry, Price as LivePrice, Quote, Ratio as LiveRatio, Refusal, BUY, SELL,
 };
+use ex_client_api::refusal as said;
+use ex_model::cover::{forced_cover, ForcedCover};
 use ex_model::ledger::{flags, terms, Row, Token};
+use ex_model::margin::{self, Position};
 use ex_model::math::{self, ASK, BID};
-use ex_model::model::{Action, Answer, Event, Gen, Level, Market, OrderInput};
+use ex_model::model::{Action, Answer, Event, Gen, Level, Market, OrderInput, Outcome};
+use ex_model::params::bit;
+use ex_model::wide::W;
 use ex_model::{Address, Faults, Ledger, Model, Price, Ratio};
+
+/// The person's own, for a dry run in one market.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Me {
+    /// The exchange balance of (base, quote); none: ample (funds apart).
+    pub spot: Option<(u64, u64)>,
+    /// The margin account of the market: (base, quote), as the wallet says.
+    pub margin: (u64, u64),
+    /// What is owed in the market.
+    pub owes: Option<Position>,
+    /// The collateral a unit a forced cover in part wrote on the group the
+    /// loan stands in; zero: none, the ladder's figure of its step stands.
+    pub ratio: W,
+}
+
+/// The chain's time a dry run is made at: the newest the picture heard of
+/// in the market. (The market's clock made its step at that time: a dry
+/// run makes none, and charges no interest the chain has not charged.)
+pub fn as_of(open: &Open) -> u32 {
+    open.chain_time.max(open.two.clock.map_or(0, |c| c.time))
+}
 
 /// The account the dry run is made as.
 const ME: &str = "me";
@@ -39,9 +72,62 @@ fn pair(p: ex_model::Pair) -> Pair {
 }
 
 /// The pictured market as a model: the pool, the levels held (each its
-/// open generation), and the person's spot rows (`funds`; none: ample).
-pub fn model(open: &Open, funds: Option<(u64, u64)>) -> Model {
+/// open generation), stage 2's rows of the market, and the person's own
+/// rows (`me`).
+pub fn model(open: &Open, me: &Me) -> Model {
     let m = &open.market;
+    let two = &open.two;
+    // Stage 2 with the market's own row alone (its clock and parameters): a market
+    // that has none is run as stage 1 runs it.
+    let staged = two.clock.zip(two.params);
+    let mut book = margin::Book::default();
+    if staged.is_some() {
+        for (token, debt) in &two.debts {
+            book.debts.insert((m.id, *token), debt.clone());
+        }
+        // The no-chase rows: a trade back after a forced cover pays what the service charges.
+        for (token, chase) in &two.chases {
+            book.chases.insert((m.id, *token), *chase);
+        }
+        // What the person owes, on a step of its own: who else is filed on it is not pictured.
+        if let Some(p) = me
+            .owes
+            .as_ref()
+            .filter(|p| book.debts.contains_key(&(m.id, p.token)))
+        {
+            // (The group's collateral a unit: what a cover in part wrote, else the ladder's.)
+            let ratio = if me.ratio.is_zero() {
+                margin::rung(p.step, Faults::NONE)
+            } else {
+                me.ratio
+            };
+            let locked = margin::rung_raw(p.step, Faults::NONE)
+                .and_then(|_| margin::counted(p.units, ratio));
+            if let Some(locked) = locked {
+                book.steps.insert(
+                    (m.id, p.token, p.step),
+                    margin::Step {
+                        units: p.units,
+                        locked,
+                        members: 1,
+                        ratio: me.ratio,
+                        ..margin::Step::default()
+                    },
+                );
+                book.positions.insert((ME.to_string(), m.id), p.clone());
+            }
+        }
+    }
+    // The pool's row: the reserve, the fee pot and the surcharge pot, less what is lent
+    // (`Book::lent`: the model's own figure).
+    let pool_row = |reserve: u64, fees: u64, pot: u64, token: u32| -> u64 {
+        (reserve as i128 + fees as i128 + pot as i128 - book.lent(m.id, token))
+            .clamp(0, u64::MAX as i128) as u64
+    };
+    let pool = (
+        pool_row(m.x, m.fx, two.pot[0], m.base),
+        pool_row(m.y, m.fy, two.pot[1], m.quote),
+    );
     let mut ledger = Ledger::default();
     for (id, precision) in [(m.base, m.bp), (m.quote, 0), (m.share_token, m.bp)] {
         ledger.tokens.insert(
@@ -67,21 +153,16 @@ pub fn model(open: &Open, funds: Option<(u64, u64)>) -> Model {
             },
         );
     };
-    put(
-        Address::pool(m.id),
-        m.base,
-        m.x.saturating_add(m.fx),
-        terms::POOL,
-    );
-    put(
-        Address::pool(m.id),
-        m.quote,
-        m.y.saturating_add(m.fy),
-        terms::POOL,
-    );
-    let (base, quote) = funds.unwrap_or((AMPLE, AMPLE));
+    put(Address::pool(m.id), m.base, pool.0, terms::POOL);
+    put(Address::pool(m.id), m.quote, pool.1, terms::POOL);
+    let (base, quote) = me.spot.unwrap_or((AMPLE, AMPLE));
     put(Address::spot(ME), m.base, base, terms::SPOT);
     put(Address::spot(ME), m.quote, quote, terms::SPOT);
+    for (token, amount) in [(m.base, me.margin.0), (m.quote, me.margin.1)] {
+        if amount > 0 {
+            put(Address::margin(ME, m.id), token, amount, terms::MARGIN);
+        }
+    }
     let mut model = Model::new(Ledger::default());
     for side in [BID, ASK] {
         let offered = if side == BID { m.quote } else { m.base };
@@ -136,18 +217,37 @@ pub fn model(open: &Open, funds: Option<(u64, u64)>) -> Model {
             y: m.y,
             fx: m.fx,
             fy: m.fy,
-            sx: 0,
-            sy: 0,
+            sx: two.pot[0],
+            sy: two.pot[1],
             t: m.t,
             k: m.k,
             unclaimed: [0, 0],
             last: None,
             next_g,
-            // Point (e): the plugin's picture has no short names yet.
-            base_name: String::new(),
-            quote_name: String::new(),
+            base_name: m.base_name.clone(),
+            quote_name: m.quote_name.clone(),
         },
     );
+    if let Some((c, params)) = staged {
+        model.s2.open = two.open;
+        model.s2.markets.insert(
+            m.id,
+            ex_model::stage2::Market2 {
+                params,
+                time: c.time,
+                slow: c.slow,
+                dev: ex_model::clock::Deviation {
+                    variance: c.variance,
+                    sample: c.sample,
+                    sum: c.sum,
+                },
+                // (The exit queue is not pictured.)
+                exit_due: [0, 0],
+                queue: Default::default(),
+            },
+        );
+        model.s2.margin = book;
+    }
     model
 }
 
@@ -163,7 +263,6 @@ pub fn kind_number(kind: &str) -> u8 {
     match kind {
         "STANDARD" => 0,
         "POST_ONLY" => 1,
-        "LEND" => 2,
         _ => 255,
     }
 }
@@ -171,7 +270,265 @@ pub fn kind_number(kind: &str) -> u8 {
 pub fn mode_number(mode: &str) -> u8 {
     match mode {
         "SPOT" => 0,
-        _ => 1,
+        "MARGIN" => 1,
+        _ => 255,
+    }
+}
+
+/// The text the service refuses a price off the grid with.
+const OFF_GRID: &str = "not on the grid at this distance from the average";
+const INSUFFICIENT: &str = "insufficient funds";
+/// The text the service refuses an order under the smallest of its kind with (a limit order under the
+/// minimum at its price, a market order that would hand over less than the least).
+const TOO_SMALL: &str = "order too small";
+/// The text the service refuses a market's short name with.
+pub const BAD_NAME: &str = "bad name";
+
+/// The kind of a refusal ([`ex_client_api::refusal`]) from the service's
+/// own text (alone, or at the end of what the host says it with). None:
+/// another refusal.
+pub fn kind_of(text: &str) -> Option<&'static str> {
+    use margin::text as t;
+    [
+        (t::NOT_OPEN, said::NOT_OPEN),
+        (t::NOT_THIS_MARKET, said::NOT_THIS_MARKET),
+        (INSUFFICIENT, said::INSUFFICIENT),
+        (t::OWES_OTHER, said::OWES_OTHER),
+        (t::BORROW_SMALL, said::BORROW_TOO_SMALL),
+        (t::STEPS_MAX, said::RISK_GROUPS_IN_USE),
+        (t::UNDER_OPENING, said::UNDER_OPENING),
+        (t::IN_USE, said::COLLATERAL_IN_USE),
+        (t::DEBT_LIMIT, said::DEBT_LIMIT),
+        (t::STEP_FULL, said::RISK_GROUP_FULL),
+        (t::PAST_LINE, said::UNDER_MAINTENANCE),
+        (t::LENT_OUT, said::POOL_LENT_OUT),
+        (OFF_GRID, said::OFF_GRID),
+        (BAD_NAME, said::BAD_NAME),
+    ]
+    .into_iter()
+    .find_map(|(words, kind)| text.ends_with(words).then_some(kind))
+}
+
+/// The refusals an action is given for being too large: a smaller one may pass.
+fn too_much(text: &str) -> bool {
+    matches!(
+        kind_of(text),
+        Some(
+            said::UNDER_OPENING
+                | said::COLLATERAL_IN_USE
+                | said::DEBT_LIMIT
+                | said::RISK_GROUP_FULL
+                | said::UNDER_MAINTENANCE
+                | said::POOL_LENT_OUT
+        )
+    )
+}
+
+fn refusal(kind: &str) -> Refusal {
+    Refusal {
+        kind: kind.to_string(),
+        ..Refusal::default()
+    }
+}
+
+/// The nearest prices below and above `g` at which an order may rest now:
+/// each on the grid at its OWN distance from the average (the model's
+/// `grid_bits` and `on_grid`). A price of the coarsest grid is at most 64
+/// places away.
+fn grid_neighbours(slow: i64, g: Price) -> (Option<Price>, Option<Price>) {
+    let on = |index: u32| {
+        let p = Price::at(index);
+        (p.valid() && ex_model::clock::on_grid(p, ex_model::clock::grid_bits(p, slow))).then_some(p)
+    };
+    let at = g.index();
+    (
+        (1..=64u32).filter_map(|d| at.checked_sub(d)).find_map(on),
+        (1..=64u32)
+            .map(|d| at + d)
+            .filter(|i| *i < math::PRICES)
+            .find_map(on),
+    )
+}
+
+/// The rate a year, in millionths, whose stored figure is `rate`: the
+/// largest the model's own `per_year` does not put above it.
+pub fn rate_ppm(rate: u128) -> u32 {
+    math::largest(u32::MAX as u64, |ppm| margin::per_year(ppm as u32) <= rate) as u32
+}
+
+/// What `ME` owes in a model's market, by the model's own figures.
+struct Owed {
+    token: u32,
+    amount: u64,
+    collateral_token: u32,
+    collateral: u64,
+    interest_day: u64,
+    holds: bool,
+    level: u32,
+    counted: u64,
+}
+
+/// `pool`: the pool the service's test is made against, (base, quote, product).
+fn owed_in(model: &Model, id: u32, pool: (u64, u64, u128)) -> Option<Owed> {
+    let p = model.s2.margin.positions.get(&(ME.to_string(), id))?;
+    let d = model.s2.margin.debts.get(&(id, p.token))?;
+    let m = model.markets.get(&id)?;
+    let pp = model.s2.markets.get(&id)?.params.pos;
+    let base_owed = p.token == m.base;
+    let collateral_token = if base_owed { m.quote } else { m.base };
+    // WHAT IS OWED: the position's part of the token's debt, the interest charged so far in it.
+    let amount = margin::owed(p.units, d.sd, d.shares);
+    let ratio = model.s2.margin.ratio(id, p.token, p.step, Faults::NONE);
+    let pool = if base_owed {
+        margin::Pool {
+            xd: pool.0,
+            xc: pool.1,
+            k: pool.2,
+        }
+    } else {
+        margin::Pool {
+            xd: pool.1,
+            xc: pool.0,
+            k: pool.2,
+        }
+    };
+    // THE SERVICE'S OPENING TEST, on the position as it is filed, with `figure` in the 1.25's place.
+    let test = |figure: u32| {
+        let pos = margin::PositionParams {
+            open_margin_ppm: figure,
+            ..pp
+        };
+        margin::opening_ok(d.shares, d.sd, ratio, pool, m.fee_ppm, &pos, Faults::NONE)
+    };
+    Some(Owed {
+        token: p.token,
+        amount,
+        collateral_token,
+        collateral: model
+            .ledger
+            .balance(&Address::margin(ME, id), collateral_token),
+        interest_day: (margin::interest(margin::fp(amount), d.rate, 86_400, Faults::NONE)
+            >> margin::FP) as u64,
+        // THE 1.25: that test with the market's own figure.
+        holds: test(pp.open_margin_ppm),
+        // THE LEVEL: the largest figure with which that test still holds. The test is one comparison, the
+        // collateral as the service counts it against what the loan needs TIMES THE FIGURE, so this is the
+        // first over the second in millionths, rounded down; and `holds` is the level being at or over the
+        // market's figure. Nothing is worked out here: the model's own test is asked (as `rate_ppm` asks
+        // `per_year`), up to 34 times. The figure is a u32 in that test: a level over 4,294.967295 is said
+        // as that.
+        level: math::largest(u32::MAX as u64, |figure| test(figure as u32)) as u32,
+        counted: margin::counted(p.units, ratio).unwrap_or(u64::MAX),
+    })
+}
+
+/// THE FORCED-COVER PRICE of what `ME` owes in a model's market, at chain
+/// time `time`: the model's ONE function (`cover::forced_cover`) on what
+/// the model itself gathers of its rows for it (`Model::line_of`: the
+/// group's collateral a unit, the token's whole debt row, the market's
+/// kept product, fee and parameters, the slow average). Nothing is worked
+/// out here. None: nothing is owed, or no price brings a cover.
+fn cover_line(model: &Model, id: u32, time: u32) -> Option<ForcedCover> {
+    let (_, of) = model.line_of(ME, id)?;
+    forced_cover(&of, time, Faults::NONE)
+}
+
+fn held_in(model: &Model, m: &MarketP) -> Pair {
+    let row = Address::margin(ME, m.id);
+    Pair {
+        base: model.ledger.balance(&row, m.base),
+        quote: model.ledger.balance(&row, m.quote),
+    }
+}
+
+/// WHAT THE PERSON OWES in the open market now. None: nothing. It fails
+/// where the picture has a loan and not the market's rows it is read by.
+pub fn owes(open: &Open, me: &Me) -> Result<Option<Owes>, String> {
+    let Some(p) = &me.owes else {
+        return Ok(None);
+    };
+    let m = &open.market;
+    let stands = model(open, me);
+    let (Some(d), Some(o)) = (
+        open.two.debts.get(&p.token),
+        owed_in(&stands, m.id, (m.x, m.y, m.k)),
+    ) else {
+        return Err("the exchange's answer has no debt of the token owed".into());
+    };
+    let line = cover_line(&stands, m.id, as_of(open));
+    let (quote, base) = if p.token == m.base {
+        (p.cost, p.principal)
+    } else {
+        (p.principal, p.cost)
+    };
+    Ok(Some(Owes {
+        token: o.token,
+        amount: o.amount,
+        collateral_token: o.collateral_token,
+        collateral: o.collateral,
+        rate_ppm: rate_ppm(d.rate),
+        interest_day: o.interest_day,
+        at: line.map(|l| pair(l.at)),
+        in_a_day: line.map(|l| pair(l.in_a_day)),
+        due_at: line.and_then(|l| l.due_at),
+        holds: o.holds,
+        borrowed: p.principal,
+        cost: p.cost,
+        entry: (quote > 0 && base > 0).then_some(LiveRatio { quote, base }),
+        as_of: d.time,
+        details: OwesDetails {
+            step: p.step,
+            units: p.units.to_string(),
+            counted: o.counted,
+        },
+        level: o.level,
+    }))
+}
+
+/// What of the person's loan would be paid back now if `brings` more atoms
+/// of the token owed came into the margin account (an order's cancel or
+/// claim): the model's own `payment`. None: nothing is owed.
+pub fn repays(open: &Open, me: &Me, brings: u64) -> Option<u64> {
+    let p = me.owes.as_ref()?;
+    let d = open.two.debts.get(&p.token)?;
+    let held = if p.token == open.market.base {
+        me.margin.0
+    } else {
+        me.margin.1
+    };
+    Some(
+        margin::payment(
+            p.units,
+            d.sd,
+            d.shares,
+            held.saturating_add(brings),
+            Faults::NONE,
+        )
+        .map_or(0, |(_, _, pay)| pay),
+    )
+}
+
+/// Margin in the open market, as borrowers see it.
+pub fn margin_market(open: &Open) -> MarginMarket {
+    let m = &open.market;
+    let two = &open.two;
+    let pos = two.clock.and(two.params).map(|p| p.pos);
+    let side = |token: u32| {
+        let (d, pos) = (two.debts.get(&token)?, pos?);
+        Some(MarginSide {
+            token,
+            borrowed: margin::ceil_atoms(d.sd),
+            rate_ppm: rate_ppm(d.rate),
+            min_borrow: pos.min_borrow as u64,
+        })
+    };
+    MarginMarket {
+        market: m.id,
+        open: pos.is_some() && two.open & bit::MARGIN == bit::MARGIN,
+        open_margin_ppm: pos.map_or(0, |p| p.open_margin_ppm),
+        base: side(m.base),
+        quote: side(m.quote),
+        as_of: as_of(open),
     }
 }
 
@@ -191,9 +548,10 @@ pub fn reach(open: &Open, taker_side: u8) -> Option<Price> {
 }
 
 /// What an order would do now. `at_least` none: a limit order
-/// (`placeLimit`); some: a market order (`take`). `funds`: the person's
-/// spot balance of (base, quote) if pictured: the refusal then says
-/// `insufficient funds` where the action would.
+/// (`placeLimit`); some: a market order (`take`). `me`: the person's funds,
+/// margin account and loan in the market if pictured: the refusal is then
+/// the one the action would be given now, and a margin order's figures are
+/// said.
 #[allow(clippy::too_many_arguments)]
 pub fn quote(
     open: &Open,
@@ -203,7 +561,7 @@ pub fn quote(
     kind: &str,
     mode: &str,
     at_least: Option<u64>,
-    funds: Option<(u64, u64)>,
+    me: Option<&Me>,
 ) -> Quote {
     let refused = |text: &str| Quote {
         refused: Some(text.to_string()),
@@ -212,7 +570,8 @@ pub fn quote(
     let Some(side) = side_number(side) else {
         return refused("bad side");
     };
-    let (bp, id) = (open.market.bp, open.market.id);
+    let m = &open.market;
+    let (bp, id) = (m.bp, m.id);
     let limit = Ratio {
         quote: limit.0,
         base: limit.1,
@@ -233,10 +592,20 @@ pub fn quote(
         ),
         ..Quote::default()
     };
-    let action = match at_least {
+    let asked = amount;
+    let action = |mode: u8, amount: u64| match at_least {
+        // (A smaller amount tried: all or nothing stays all or nothing of it.)
+        Some(at_least) if amount != asked => Action::Take {
+            market: id,
+            mode,
+            side,
+            amount,
+            worst_price: limit,
+            at_least: at_least.min(amount),
+        },
         Some(at_least) => Action::Take {
             market: id,
-            mode: mode_number(mode),
+            mode,
             side,
             amount,
             worst_price: limit,
@@ -244,63 +613,265 @@ pub fn quote(
         },
         None => Action::PlaceLimit(OrderInput {
             market: id,
-            mode: mode_number(mode),
+            mode,
             side,
             amount,
             limit,
             kind: kind_number(kind),
         }),
     };
-    // Funds apart first: what the order would do.
-    let done = match model(open, None).step(0, ME, &action) {
-        Ok((_, done)) => done,
-        Err(text) => {
-            out.refused = Some(text);
-            return out;
-        }
-    };
-    out.levels = done
-        .events
-        .iter()
-        .find_map(|e| {
-            if let Event::Traded { levels, .. } = e {
-                Some(*levels)
-            } else {
-                None
-            }
-        })
-        .unwrap_or(0);
-    let (rested, rests_at) = match done.result {
-        Answer::Take(t) => {
-            (out.base, out.quote, out.fee, out.returned) =
-                (t.base, t.quote, t.fee, amount - t.base);
-            (0, None)
-        }
-        Answer::Place(p) => {
-            (out.base, out.quote, out.fee, out.returned, out.rests) =
-                (p.base, p.quote, p.fee, p.returned, p.rested);
-            out.rests_at = p.rests_at.map(live_price);
-            if let Some(g) = p.rests_at {
-                out.minimum = math::min_base(g, bp).min(u64::MAX as u128) as u64;
-            }
-            (p.rested, p.rests_at)
-        }
-        _ => (0, None),
-    };
-    // What the order takes from the spot row: the trade and what rests.
-    out.at_most = if side == math::BUY {
-        let resting = rests_at.map_or(0, |g| math::quote_ceil(rested, g).unwrap_or(u64::MAX));
-        out.quote.saturating_add(out.fee).saturating_add(resting)
+    let now = as_of(open);
+    let run = |mode: u8, amount: u64, me: &Me| model(open, me).step(now, ME, &action(mode, amount));
+    // (A buy pays with the quote token, a sell with the base.)
+    let (pays, pot) = if side == math::BUY {
+        (m.quote, open.two.pot[1])
     } else {
-        out.base.saturating_add(out.fee).saturating_add(rested)
+        (m.base, open.two.pot[0])
     };
-    // Then with the person's funds: the refusal the action would give now.
-    if funds.is_some() {
-        if let Err(text) = model(open, funds).step(0, ME, &action) {
+    let mode = mode_number(mode);
+    // Funds apart first: what the order would do.
+    let trade = run(0, amount, &Me::default());
+    if let Ok((after, done)) = &trade {
+        out.levels = done
+            .events
+            .iter()
+            .find_map(|e| {
+                if let Event::Traded { levels, .. } = e {
+                    Some(*levels)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0);
+        match &done.result {
+            Answer::Take(t) => {
+                (out.base, out.quote, out.fee, out.returned) =
+                    (t.base, t.quote, t.fee, amount - t.base);
+            }
+            Answer::Place(p) => {
+                (out.base, out.quote, out.fee, out.returned, out.rests) =
+                    (p.base, p.quote, p.fee, p.returned, p.rested);
+                out.rests_at = p.rests_at.map(live_price);
+                if let Some(g) = p.rests_at {
+                    out.minimum = math::min_base(g, bp).min(u64::MAX as u128) as u64;
+                }
+            }
+            _ => {}
+        }
+        // What the order takes from the row it pays from: the trade, the fee, the
+        // surcharge and what rests, as the model's own transfers left that row.
+        out.at_most = AMPLE.saturating_sub(after.ledger.balance(&Address::spot(ME), pays));
+        // The surcharge: what the action added to the market's pot of the token handed over.
+        let after_pot =
+            after
+                .markets
+                .get(&id)
+                .map_or(pot, |k| if side == math::BUY { k.sy } else { k.sx });
+        out.surcharge = after_pot.saturating_sub(pot);
+    }
+    let off_grid = |r: &mut Refusal| {
+        if let (Some(g), Some(c)) = (back, open.two.clock) {
+            let (below, above) = grid_neighbours(c.slow, g);
+            (r.below, r.above) = (below.map(live_price), above.map(live_price));
+        }
+    };
+    if mode == 0 {
+        // A spot order: the refusal funds apart; then the one the person's funds give.
+        let text = match (trade, me) {
+            (Err(text), _) => Some(text),
+            (Ok(_), Some(me)) => run(0, amount, me).err(),
+            (Ok(_), None) => None,
+        };
+        if let Some(text) = text {
+            out.refusal = kind_of(&text).map(|kind| {
+                let mut r = refusal(kind);
+                if kind == said::OFF_GRID {
+                    off_grid(&mut r);
+                }
+                r
+            });
+            out.refused = Some(text);
+        }
+        return out;
+    }
+    // A MARGIN order: the action itself, run as the person. (Nobody's margin account
+    // pictured: with ample funds in it, which leaves the refusals that are nobody's own.)
+    let nobody = Me {
+        margin: (AMPLE, AMPLE),
+        ..Me::default()
+    };
+    let person = me.unwrap_or(&nobody);
+    match run(mode, amount, person) {
+        Ok((after, done)) => {
+            if me.is_some() {
+                let lent = done.more.lent.unwrap_or_default();
+                let owed = owed_in(&after, id, (m.x, m.y, m.k));
+                let line = cover_line(&after, id, now);
+                out.margin = Some(MarginQuote {
+                    uses: out.at_most.saturating_sub(lent.borrowed),
+                    // THE LOAN IS MADE AT THE POSTING, for what trades and for what rests.
+                    borrows: lent.borrowed,
+                    borrows_now: lent.borrowed > 0 && out.rests > 0,
+                    repays: lent.repaid,
+                    held_after: held_in(&after, m),
+                    owes_token: owed.as_ref().map(|o| o.token),
+                    owes_after: owed.as_ref().map_or(0, |o| o.amount),
+                    collateral_after: owed.as_ref().map_or(0, |o| o.collateral),
+                    interest_day_after: owed.as_ref().map_or(0, |o| o.interest_day),
+                    holds_after: owed.as_ref().is_none_or(|o| o.holds),
+                    at_after: line.map(|l| pair(l.at)),
+                    in_a_day_after: line.map(|l| pair(l.in_a_day)),
+                    level_after: owed.as_ref().map(|o| o.level),
+                });
+            }
+        }
+        Err(text) => {
+            let mut r = kind_of(&text).map(refusal);
+            if let (Some(r), Some(me)) = (&mut r, me) {
+                let other = if pays == m.base { m.quote } else { m.base };
+                match r.kind.as_str() {
+                    said::OWES_OTHER => r.token = me.owes.as_ref().map(|p| p.token),
+                    said::BORROW_TOO_SMALL => {
+                        r.token = Some(pays);
+                        r.least = open.two.params.map(|p| p.pos.min_borrow as u64);
+                    }
+                    _ if too_much(&text) => {
+                        // The largest amount that is not refused for being too large; said
+                        // if the order of that amount is accepted.
+                        let most = math::largest(amount, |a| {
+                            a == 0 || !run(mode, a, me).is_err_and(|why| too_much(&why))
+                        });
+                        match (most > 0).then(|| run(mode, most, me)) {
+                            Some(Ok((_, done))) => {
+                                r.most = Some(most);
+                                r.most_borrow = Some(done.more.lent.unwrap_or_default().borrowed);
+                            }
+                            // NONE PASSES, and the order of that amount is refused for
+                            // something else than its size (its loan under the least loan):
+                            // nothing more is said.
+                            Some(Err(why)) if !why.ends_with(TOO_SMALL) => {}
+                            // NONE PASSES, FOR THE SMALLEST ORDER IS TOO LARGE. The service
+                            // tests an order's size before anything that says too much, so
+                            // every amount under the smallest order of this kind at this price
+                            // (a limit order's minimum; a market order's least, measured on
+                            // what it hands over and so, of a buy, in the quote token) counts
+                            // above as not too large. The largest of them is refused as too
+                            // small an order, or there is none: one atom more is refused as
+                            // too large, so the size test let it through, and IT is the
+                            // smallest order, in the amount's own unit.
+                            _ => r.least_order = Some(most + 1),
+                        }
+                        if r.kind == said::UNDER_OPENING {
+                            // The least collateral more that makes this same order pass.
+                            r.token = Some(other);
+                            let with = |extra: u64| {
+                                let mut richer = me.clone();
+                                let row = if other == m.base {
+                                    &mut richer.margin.0
+                                } else {
+                                    &mut richer.margin.1
+                                };
+                                *row = row.saturating_add(extra);
+                                run(mode, amount, &richer)
+                            };
+                            let short = math::largest(AMPLE, |extra| {
+                                with(extra)
+                                    .is_err_and(|why| kind_of(&why) == Some(said::UNDER_OPENING))
+                            });
+                            if short < AMPLE && with(short + 1).is_ok() {
+                                r.more = Some(short + 1);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(r) = &mut r {
+                if r.kind == said::OFF_GRID {
+                    off_grid(r);
+                }
+            }
+            out.refusal = r;
             out.refused = Some(text);
         }
     }
     out
+}
+
+/// What moving `amount` of `token` would do now: `to` MARGIN (from the
+/// exchange balance into the margin account of the market), SPOT (out of
+/// it into the exchange balance) or WALLET (out of it into the person's
+/// own balance). The action itself, run on what is pictured.
+pub fn margin_move(open: &Open, token: u32, amount: u64, to: &str, me: &Me) -> MoveQuote {
+    let m = &open.market;
+    let id = m.id;
+    let action = |amount: u64| match to {
+        "MARGIN" => Some(Action::ToMargin {
+            market: id,
+            token,
+            amount,
+        }),
+        "SPOT" => Some(Action::ToSpot {
+            market: id,
+            token,
+            amount,
+        }),
+        "WALLET" => Some(Action::WithdrawMargin {
+            market: id,
+            token,
+            amount,
+        }),
+        _ => None,
+    };
+    let now = as_of(open);
+    let run = |amount: u64| match action(amount) {
+        Some(action) => model(open, me).step(now, ME, &action),
+        None => Err("bad target".to_string()),
+    };
+    let stands = model(open, me);
+    let figures = |model: &Model, out: &mut MoveQuote| {
+        let owed = owed_in(model, id, (m.x, m.y, m.k));
+        out.held_after = held_in(model, m);
+        out.owes_after = owed.as_ref().map_or(0, |o| o.amount);
+        out.holds_after = owed.as_ref().is_none_or(|o| o.holds);
+        out.level_after = owed.as_ref().map(|o| o.level);
+    };
+    let mut out = MoveQuote::default();
+    // The most this move can move now: of what the account it leaves holds, the largest
+    // amount the action is not refused.
+    let has = match (to, token == m.base, token == m.quote) {
+        ("MARGIN", true, _) => me.spot.map(|s| s.0),
+        ("MARGIN", _, true) => me.spot.map(|s| s.1),
+        ("SPOT" | "WALLET", true, _) => Some(me.margin.0),
+        ("SPOT" | "WALLET", _, true) => Some(me.margin.1),
+        _ => None,
+    };
+    out.most = has.map(|has| math::largest(has, |a| a == 0 || run(a).is_ok()));
+    match run(amount) {
+        Ok((after, done)) => {
+            out.repays = repaid(&done);
+            figures(&after, &mut out);
+        }
+        Err(text) => {
+            figures(&stands, &mut out);
+            out.refusal = kind_of(&text).map(|kind| Refusal {
+                token: Some(token),
+                most: out.most,
+                ..refusal(kind)
+            });
+            out.refused = Some(text);
+        }
+    }
+    out
+}
+
+/// What an action paid back of a loan: its own `repay` transfers.
+fn repaid(done: &Outcome) -> u64 {
+    done.transfers
+        .iter()
+        .filter(|t| t.data.w == margin::transfer::REPAY.0)
+        .map(|t| t.amount)
+        .sum()
 }
 
 /// What `enterPool(market, base, quote, 0)` would do now, by the service's
@@ -324,13 +895,18 @@ pub fn pool_entry(open: &Open, base: u64, quote: u64, funds: Option<(u64, u64)>)
         quote,
         at_least: 0,
     };
-    let ample = (base.max(1), quote.max(1));
-    let (after, done) = match model(open, Some(ample)).step(0, ME, &action) {
+    let ample = Me {
+        spot: Some((base.max(1), quote.max(1))),
+        ..Me::default()
+    };
+    let now = as_of(open);
+    let (after, done) = match model(open, &ample).step(now, ME, &action) {
         Ok(done) => done,
         Err(text) => return refused(text),
     };
+    // (An accepted entry's answer is an entry: the model answers `EnterPool` with nothing else.)
     let Answer::Enter(e) = done.result else {
-        return refused("nothing done".into());
+        unreachable!("a pool entry's answer");
     };
     // WHOLE: nothing stopped the conversion. What came back is then too
     // little to make a share of: entering again with it is refused.
@@ -341,7 +917,7 @@ pub fn pool_entry(open: &Open, base: u64, quote: u64, funds: Option<(u64, u64)>)
             quote: e.returned.quote,
             at_least: 0,
         };
-        after.step(0, ME, &again).is_err()
+        after.step(now, ME, &again).is_err()
     };
     let now = &after.markets[&m.id];
     let mut out = PoolEntry {

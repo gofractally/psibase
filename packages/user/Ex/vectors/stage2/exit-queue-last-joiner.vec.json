@@ -65,7 +65,9 @@
                 "rateFloorPpm": 5000,
                 "rateCeilingPpm": 5000000,
                 "rateInitialPpm": 50000,
-                "rateCatchupMax": 512
+                "rateCatchupMax": 512,
+                "coverMin": 10000,
+                "chaseWindow": 600
               }
             ]
           },
@@ -161,7 +163,9 @@
           "rateFloorPpm": 5000,
           "rateCeilingPpm": 5000000,
           "rateInitialPpm": 50000,
-          "rateCatchupMax": 512
+          "rateCatchupMax": 512,
+          "coverMin": 10000,
+          "chaseWindow": 600
         }
       },
       "expect": {
@@ -196,7 +200,9 @@
                 "rateFloorPpm": 5000,
                 "rateCeilingPpm": 5000000,
                 "rateInitialPpm": 50000,
-                "rateCatchupMax": 512
+                "rateCatchupMax": 512,
+                "coverMin": 10000,
+                "chaseWindow": 600
               }
             ]
           },
@@ -835,7 +841,7 @@
         }
       },
       {
-        "query": "public { config { defaults { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax } } }",
+        "query": "public { config { defaults { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow } } }",
         "answer": {
           "public": {
             "config": {
@@ -862,7 +868,9 @@
                 "rateFloorPpm": 5000,
                 "rateCeilingPpm": 5000000,
                 "rateInitialPpm": 50000,
-                "rateCatchupMax": 512
+                "rateCatchupMax": 512,
+                "coverMin": 10000,
+                "chaseWindow": 600
               }
             }
           }

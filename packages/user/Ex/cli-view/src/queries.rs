@@ -7,13 +7,13 @@
 psio_pql_macros::pql_query! {
     pub mod list,
     schema = "../client-plugin/api/schema.bin",
-    query = "{ markets { id base { id name precision } quote { id name precision } feePpm shareToken pool { base quote } last { m x text } prevClose { m x } day { base quote } } }",
+    query = "{ markets { id base { id name precision } quote { id name precision } baseName quoteName feePpm shareToken pool { base quote } last { m x text } prevClose { m x } day { base quote } } }",
 }
 
 psio_pql_macros::pql_query! {
     pub mod market,
     schema = "../client-plugin/api/schema.bin",
-    query = "query($id: Int!) { market(id: $id) { id base { id name precision } quote { id name precision } feePpm shareToken pool { base quote feeBase feeQuote shares } bestBid { m x } bestAsk { m x } last { m x text } prevClose { m x } day { high { text } low { text } base quote } } book(market: $id) { side price { m x } remaining } trades(market: $id, last: 12) { seq side base px { text } time } }",
+    query = "query($id: Int!) { market(id: $id) { id base { id name precision } quote { id name precision } baseName quoteName feePpm shareToken pool { base quote feeBase feeQuote shares } bestBid { m x } bestAsk { m x } last { m x text } prevClose { m x } day { high { text } low { text } base quote } } book(market: $id) { side price { m x } remaining } trades(market: $id, last: 12) { seq side base px { text } time cover } }",
 }
 
 psio_pql_macros::pql_query! {
@@ -25,7 +25,13 @@ psio_pql_macros::pql_query! {
 psio_pql_macros::pql_query! {
     pub mod history,
     schema = "../client-plugin/api/schema.bin",
-    query = "{ history(last: 20) { seq time what market side order token amount incoming base quote avg { quote base } } historyState { behind failed } }",
+    query = "{ history(last: 20) { seq time what market side order token amount incoming base quote avg { quote base } borrowed repaid interest loanToken to fee feeToken } historyState { behind failed } }",
+}
+
+psio_pql_macros::pql_query! {
+    pub mod position,
+    schema = "../client-plugin/api/schema.bin",
+    query = "query($market: Int!) { positions(market: $market) { market held { base quote } owes { token amount interestDay level holds at { base quote } inADay { base quote } } } marginMarket(market: $market) { openMarginPpm } }",
 }
 
 psio_pql_macros::pql_query! {

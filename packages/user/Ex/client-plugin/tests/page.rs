@@ -31,10 +31,6 @@ fn cases() -> Vec<(&'static str, Value)> {
             "pool-history",
             json!({ "market": 1, "interval": 60, "last": 10, "before": null }),
         ),
-        (
-            "rate-history",
-            json!({ "market": 1, "token": 1, "interval": 60, "last": 10, "before": null }),
-        ),
         ("stamp", json!({})),
         ("orders", json!({ "market": null })),
         ("stops", json!({ "market": 1 })),
@@ -76,6 +72,9 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
                 .to_str()
                 .and_then(|n| n.strip_suffix(".graphql").map(String::from))
         })
+        // (`rateHistory` is gone from the plugin's schema: it answered nothing, and comes back when an
+        // index of rates is declared. The page's file for it is the page's to remove.)
+        .filter(|name| name != "rate-history")
         .collect();
     let mut named: Vec<&str> = cases().iter().map(|c| c.0).collect();
     let mut found: Vec<&str> = files.iter().map(String::as_str).collect();

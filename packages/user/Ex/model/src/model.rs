@@ -117,10 +117,14 @@ pub struct Model {
     pub markets: BTreeMap<u32, Market>,
     pub levels: BTreeMap<LevelKey, Level>,
     pub orders: BTreeMap<u64, Order>,
-    /// The block the next action is in, and the trades it has had so far
-    /// (`traded.seq`). `at_block` moves it.
+    /// The block the next action is in, and the rows of the tape it has had
+    /// so far: its trades (`traded.seq`) and its forced covers
+    /// (`coverMade.seq`), counted together. `at_block` moves it.
     pub block: u32,
     pub trades_in_block: u32,
+    /// THE TAPE (src/tape.rs): each market's ring, which the index service
+    /// keeps on a chain and the read `trades` answers.
+    pub tape: BTreeMap<u32, crate::tape::Tape>,
     pub faults: Faults,
     /// Stage 2 (actions-2.md section 2): everything it adds to the state.
     pub s2: crate::stage2::State,
@@ -353,6 +357,7 @@ impl Data {
             "move" => "Margin transfer",
             "borrow" => "Margin borrow",
             "repay" => "Margin repayment",
+            "cover" => "Forced cover",
             _ => "Rounding to the pool",
         }
         .to_string()
@@ -427,7 +432,9 @@ pub enum Event {
         kind: u8,
         open: bool,
     },
-    /// `seq` = block number << 32 | the number of this trade in the block.
+    /// `seq` = block number << 32 | the number of this row of the tape in
+    /// the block: trades and forced covers (`coverMade.seq`) are counted
+    /// together, in the order made.
     /// `px`: the price reached by the final fill (list 13).
     Traded {
         market: u32,
@@ -512,6 +519,7 @@ pub(crate) struct Legs {
     pub(crate) band_cut: bool,
 }
 
+#[derive(Clone)]
 pub(crate) struct Run {
     pub(crate) m: Model,
     pub(crate) sender: String,
@@ -550,6 +558,7 @@ impl Model {
             orders: BTreeMap::new(),
             block: 0,
             trades_in_block: 0,
+            tape: BTreeMap::new(),
             faults: Faults::NONE,
             s2: crate::stage2::State::new(),
         }
@@ -619,15 +628,15 @@ impl Model {
             run.m.trades_in_block += 1;
         }
         let more = run.more2(self);
-        Ok((
-            run.m,
-            Outcome {
-                result,
-                transfers: run.transfers,
-                events,
-                more,
-            },
-        ))
+        let out = Outcome {
+            result,
+            transfers: run.transfers,
+            events,
+            more,
+        };
+        // The tape: a row for each event 13 and for event 3, by their numbers.
+        crate::tape::keep(&mut run.m, time, &out);
+        Ok((run.m, out))
     }
 
     /// `step`, kept: the state changes only when the action is accepted.
@@ -784,8 +793,24 @@ impl Run {
             .get_mut(&g)
             .expect("generation")
     }
+    /// The block's next number on the tape. An action's trade carries it
+    /// (its event 3 and its transfers); the count goes on when the action is
+    /// accepted.
     pub(crate) fn seq(&self) -> u64 {
         (self.m.block as u64) << 32 | self.m.trades_in_block as u64
+    }
+    /// A FORCED COVER'S NUMBER: the block's next, TAKEN where the cover is
+    /// made, so that the cover made after it and the action's own trade carry
+    /// the numbers after. (A trade already made in the action holds the next
+    /// number until the action ends: a cover made after it, which only the
+    /// planted `CvAfterAction` does, takes the one after that.)
+    pub(crate) fn cover_seq(&mut self) -> u64 {
+        let seq = self.seq() + self.traded.is_some() as u64;
+        // PLANTED (TpCoverSeqNotTaken): the number is read and not taken.
+        if !self.f().has(Fault::TpCoverSeqNotTaken) {
+            self.m.trades_in_block += 1;
+        }
+        seq
     }
     pub(crate) fn spot(&self, token: u32) -> u64 {
         self.m.ledger.balance(&Address::spot(&self.sender), token)
@@ -823,7 +848,12 @@ impl Run {
         };
         // Margin, part 2: a margin row is debited in its beneficiary's own action only, and
         // the pool's row cannot pay what it has lent.
-        if from.is_margin() && from.beneficiary != self.sender {
+        // (Part 3: but by a forced cover, which takes from the covered row what the cover
+        // cost.)
+        if from.is_margin()
+            && from.beneficiary != self.sender
+            && data.w != crate::cover::transfer::COVER.0
+        {
             return no("fault: margin");
         }
         // PLANTED (MgLentOutUnsaid): the transfer is tried, and the ledger refuses it.
@@ -855,16 +885,42 @@ impl Run {
     }
 
     pub(crate) fn act(&mut self, action: &Action) -> R<Answer> {
+        // Margin, part 3: an action that names a market (but an order's cancel) makes the
+        // market's clock step first, with the covers time has made due; then the covers
+        // its own effect would make due are made BEFORE that effect, from the state as it
+        // stood (T `apply_r4`, `r4_covers`).
+        let covered = self.margin_named(action).filter(|mk| {
+            self.m.s2.is_open(crate::margin::BIT)
+                && self.m.markets.contains_key(mk)
+                && self.m.s2.markets.contains_key(mk)
+        });
+        let Some(mk) = covered else {
+            return self.act_plain(action);
+        };
+        if matches!(action, Action::Cancel { .. }) {
+            // T: a cancel makes no cover. Nothing but the sender's own position can be
+            // past its line after one.
+            let answer = self.act_plain(action)?;
+            if !self.failing(mk).is_empty() {
+                return no(crate::margin::text::PAST_LINE);
+            }
+            return Ok(answer);
+        }
+        self.clock_step(mk)?;
+        self.covers(mk, crate::cover::ACTION, &|run: &mut Run| {
+            run.act_plain(action)
+        })
+    }
+
+    /// The action's own effect.
+    fn act_plain(&mut self, action: &Action) -> R<Answer> {
         // Stage 2: the clock step first (C1) and the actions actions-2.md
         // adds or replaces; then what it does after stage 1's effects.
-        let named = self.margin_named(action);
         let answer = match self.before2(action) {
             Some(answer) => answer?,
             None => self.act1(action)?,
         };
         self.after2(action, &answer)?;
-        // Margin, part 2 (until part 3): a step past its line is a cover due.
-        self.cover_check(named)?;
         Ok(answer)
     }
 
@@ -1428,6 +1484,8 @@ impl Run {
             };
             (fee, fee - own)
         };
+        // Margin, part 3: the no chase bands of this take, laid out once.
+        let chase = self.chase2(mk, !buy, ppm);
         while l.left > 0 && l.used < max {
             let found = if hidden { None } else { self.m.best(mk, book) };
             if let (false, Some((key, g))) = (buy, found) {
@@ -1453,7 +1511,15 @@ impl Run {
             }
             // Stage 2, the surcharge's bands over the reserve of the token handed in: the
             // rate of the band the pool stands in, and where that band ends.
-            let (rate, end) = self.schedule2(mk, !buy, ppm).at(if buy { y } else { x });
+            // PLANTED (ChaseBandsEachRound): laid out again from the reserve as it stands.
+            let chase = if f.has(Fault::ChaseBandsEachRound) {
+                self.chase2(mk, !buy, ppm)
+            } else {
+                chase.clone()
+            };
+            let (rate, end) = self
+                .schedule2(mk, !buy, ppm, &chase)
+                .at(if buy { y } else { x });
             // The hand-over (point 6, 4): with a level ahead the pool is
             // taken only while its reserve stands above the level's limit
             // on the kept product; otherwise the level comes first. Stage 2: the limit
@@ -2290,6 +2356,9 @@ impl Run {
         let excess = w(a).mul(w(ry0)).cmp(&w(b).mul(w(rx0)));
         let max = self.m.max_levels;
         let mut used = 0;
+        // Margin, part 3: the no chase bands of the conversion, laid out once for the token
+        // it hands the pool (at its first pool leg of that token).
+        let mut chases: [Option<Option<crate::clock::Schedule>>; 2] = [None, None];
         while used < max && excess.is_ne() {
             let sell = excess.is_gt();
             let m = self.m.markets[&mk].clone();
@@ -2318,9 +2387,17 @@ impl Run {
             // Stage 2, the surcharge's bands: the conversion's pool leg pays the rate of the
             // band the pool stands in and ends at that band's end (`edge`); the round after
             // it goes on in the next band.
-            let (rate, end) = self
-                .schedule2(mk, sell, ppm)
-                .at(if sell { m.x } else { m.y });
+            let chase = match &chases[sell as usize] {
+                Some(chase) => chase.clone(),
+                None => {
+                    let chase = self.chase2(mk, sell, ppm);
+                    chases[sell as usize] = Some(chase.clone());
+                    chase
+                }
+            };
+            let (rate, end) =
+                self.schedule2(mk, sell, ppm, &chase)
+                    .at(if sell { m.x } else { m.y });
             // The hand-over knows the fee, as a take's does.
             // PLANTED (EnterHandOverByPrice): as if the pool leg paid the market's fee.
             let over = if f.has(Fault::EnterHandOverByPrice) {
@@ -2766,6 +2843,12 @@ impl Run {
         let Some((base, quote)) = amounts else {
             return Ok(Answer::None);
         };
+        // (Margin, part 3: the covers the action itself makes before its effect.)
+        if self.m.s2.is_open(crate::margin::BIT) && self.m.s2.markets.contains_key(&mk) {
+            self.covers_first(mk, crate::cover::ACTION, &|run: &mut Run| {
+                run.act_plain(action)
+            })?;
+        }
         let answer = Answer::Enter(self.enter_alone(mk, base, quote)?.0);
         self.after2(action, &answer)?;
         Ok(answer)

@@ -78,6 +78,7 @@ import https from "node:https";
 import { createRequire } from "node:module";
 import path from "node:path";
 import tls from "node:tls";
+import { menuDrawnForGood, press as pressByTheLibrary, reds } from "../../../../system/MultiAuth/ui/e2e/press.mjs";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "./first-contact.mjs";
 
@@ -117,7 +118,7 @@ const tag = `[${ENGINE} ${W}x${H}]`;
 
 // ------------------------------------------------------------------ the count
 let passed = 0, failed = 0, presses = 0;
-const reds = [];
+// (The reds are kept in the walks' library's `reds`: what its press says of a row of Home's menus is among this walk's.)
 /** Every request made of the passkey, in order: { op, at, immediate, ok }. */
 const asked = [];
 /** Every transaction the browser pushed: the node's answer. */
@@ -284,7 +285,11 @@ await equip(page);
 context.on("page", (p) => void equip(p).catch((e) => said.push(`${at()} [walk] a new window was given no passkey device: ${e.message}`)));
 
 // ------------------------------------------------------------------ looking, then pressing where it is drawn
-/** Where a thing is drawn once it has stopped moving (a menu that opens slides into place). */
+/**
+ * Where a thing is drawn once it has stopped moving (a menu that opens slides into place). THIS WALK'S OWN, for what
+ * is not a row of Home's menus: a page that goes to another address under the look is looked at again, which the
+ * walks' library's `atRest` does not do.
+ */
 const atRest = async (p, loc) => {
     let box = await loc.boundingBox();
     for (const end = Date.now() + 3000; Date.now() < end; ) {
@@ -295,6 +300,20 @@ const atRest = async (p, loc) => {
         if (still) break;
     }
     return box;
+};
+/**
+ * A ROW OF ONE OF HOME'S MENUS is pressed by the library's own press: once its menu has stopped moving, where the row
+ * is drawn then, and a row that Home drew anew under the look is found again. Counted as a press of this walk.
+ */
+const pressRow = async (p, selector, what) => {
+    const label = await pressByTheLibrary({ tag, presses: 0 }, p, p, selector, what);
+    presses += 1;
+    return label;
+};
+/** A row of the account's menu: looked for once the menu is drawn for good (the library's wait), then pressed the same way. */
+const pressMenuRow = async (p, selector, what) => {
+    await menuDrawnForGood(p, "#panel-me.open", "the account's menu");
+    return pressRow(p, selector, what);
 };
 /** A press, where the thing is drawn: shown, at rest, inside the window without scrolling, on top at its own centre. */
 const press = async (p, selector, what) => {
@@ -460,7 +479,7 @@ const openInHome = async (p, app) => {
     const screen = p.locator("#launcher-root:not([hidden]) #track");
     if (!(await screen.isVisible().catch(() => false))) {
         await press(p, "#net", "Home's bar, the network's menu");
-        await press(p, '#panel-net.open [data-do="desktop"] >> visible=true', "the network's menu, Home");
+        await pressRow(p, '#panel-net.open [data-do="desktop"] >> visible=true', "the network's menu, Home");
     }
     await screen.waitFor({ state: "visible", timeout: T });
     await press(p, `#track .slot[data-key="${app}"] .launch`, `Home's home screen, the icon of ${app}`);
@@ -550,7 +569,7 @@ if (REFUSE) {
     await step(`R1. with ${REFUSE}'s host refusing to end its session, ${ONE} presses Home's "Sign out": Home does not say it is done, the sign-in page asks`, async () => {
         const from = navs.length;
         await press(page, "#me", "Home's bar, the account's menu");
-        await press(page, '#panel-me.open [data-do="sign-out"] >> visible=true', "the account's menu");
+        await pressMenuRow(page, '#panel-me.open [data-do="sign-out"] >> visible=true', "the account's menu");
         const where = await until(`where "Sign out" leaves the window`, async () => {
             if (hostOf(page) === `supervisor.${root}` && (await page.locator("#leave-go").isVisible().catch(() => false))) return "asked";
             return (await signedOutHome(page)) ? "home" : false;
@@ -586,7 +605,7 @@ if (REFUSE) {
 
 await step(`3. ${ONE} presses Home's "Sign out": Home is nobody's`, async () => {
     await press(page, "#me", "Home's bar, the account's menu");
-    await press(page, '#panel-me.open [data-do="sign-out"] >> visible=true', "the account's menu");
+    await pressMenuRow(page, '#panel-me.open [data-do="sign-out"] >> visible=true', "the account's menu");
     // (Where the sign-out could not be done by Home's own frame the page goes to the sign-in page, which asks.)
     let asks = 0;
     await until(`Home as nobody after "Sign out"`, async () => {
@@ -726,7 +745,7 @@ await step(`6. ${ONE} comes back: "Log in to another account", the row "Log in a
     await page.goto(`${HOME}/`);
     await until(`Home as ${TWO} in the first window`, () => atHomeAs(page, TWO));
     await press(page, "#me", "Home's bar, the account's menu");
-    await press(page, '#panel-me.open [data-do="switch"] >> visible=true', "the account's menu, Log in to another account");
+    await pressMenuRow(page, '#panel-me.open [data-do="switch"] >> visible=true', "the account's menu, Log in to another account");
     await page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
     const row = page.locator("button.si-btn:visible", { hasText: new RegExp(`^\\s*Log in as ${ONE}\\s*$`) }).first();
     await row.waitFor({ state: "visible", timeout: T });
@@ -780,7 +799,7 @@ await step(`7b. ${ONE} presses Home's "Sign out" again, from Home's first page: 
     await page.goto(`${HOME}/`);
     await until(`Home as ${ONE}`, () => atHomeAs(page, ONE));
     await press(page, "#me", "Home's bar, the account's menu");
-    await press(page, '#panel-me.open [data-do="sign-out"] >> visible=true', "the account's menu");
+    await pressMenuRow(page, '#panel-me.open [data-do="sign-out"] >> visible=true', "the account's menu");
     let asks = 0;
     await until(`Home as nobody after "Sign out"`, async () => {
         if (await signedOutHome(page)) return true;

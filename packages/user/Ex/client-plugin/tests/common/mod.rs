@@ -8,6 +8,7 @@
 use ex_client_plugin::__dispatcher as plugin;
 pub use ex_client_plugin::api;
 use ex_client_plugin::api::Receipt;
+use ex_client_plugin::files;
 use ex_client_plugin::picture::Picture;
 pub use ex_mock_backends::MockEx;
 pub use ex_model::ledger::{flags, terms, Token};
@@ -145,6 +146,13 @@ pub struct Wallet {
     /// of the block before; only then does the wallet hear the block. (The two plugins are two modules on one
     /// socket: which of them is handed a block first is the host's. Met on a node, 2026-12-18.)
     pub late: bool,
+    /// THE WALLET'S ANSWERS OF `heldBy` ARE ON THEIR WAY: what it would say at a block is made then (the rows as
+    /// it read them, the block its tables were at) and reaches the exchange's plugin only with
+    /// [`Host::held_arrives`], the oldest first. (The real one reads the node for each answer, one token after
+    /// another: a block or more can go by before its answer is there.)
+    pub on_its_way: bool,
+    /// Those answers: the request, the block, the answer.
+    out: Vec<(u64, u32, Vec<u8>)>,
     /// The person's balances as the wallet's tables have them, while it is `behind`.
     seen: Option<Ledger>,
     ids: u64,
@@ -463,7 +471,13 @@ struct Sub {
     text: String,
     /// The first block whose events it is sent: the one that was open when it was answered.
     from: u32,
+    /// When it was answered, by the device's clock (ms).
+    at: u64,
 }
+
+/// How long a subscription is kept after its answer for the browser's host to take it as of use to its plugin
+/// (`Supervisor/ui/src/host/host.ts`, `KEPT_MS`).
+const KEPT_MS: u64 = 1000;
 
 /// A READ OF THE INDEX ALONE: a series (candles, pool points) or a page of the tape. The mock answers `ex`'s
 /// own rows as of the open block so far and the index as of the blocks before it; such a read holds nothing
@@ -495,6 +509,7 @@ pub struct Host {
     pub chain: MockEx,
     pub user: String,
     pub wallet: Wallet,
+    pub files: Files,
     /// The node follows a subscription with events (false: it answers and
     /// says `no-place`; the next subscription is held until `place`).
     pub follows: bool,
@@ -507,6 +522,35 @@ pub struct Host {
     pub no_session: bool,
     subs: BTreeMap<u64, Sub>,
     held_subs: Vec<(u64, String)>,
+    /// THE BROWSER'S HOST, AS IT TAKES A SUBSCRIPTION ITS PLUGIN LETS GO OF: the main line's
+    /// `Supervisor/ui/src/host/host.ts` as of the commit 9ecce0bd71 (`cancelled`, `letGo`, `subFailed`,
+    /// `retryAfter`, `due`, `passOn`, `moment`; `events.ts`: `subscribe`).
+    ///
+    ///   - One the plugin lets go of within `KEPT_MS` of its answer CAME TO NOTHING, as one the node refused. One
+    ///     that was kept that long (found so when it is let go of, or at a block) ends the count. One the host
+    ///     ended itself for a newer one (`replaced by a newer subscription`) is not counted.
+    ///   - After one came to nothing THE APP'S NEXT SUBSCRIPTIONS ARE HELD, ON NO TIMER: the call stays open, the
+    ///     plugin is told nothing, and nothing is scheduled. They are passed on at A MOMENT OF THE APP'S PAGE (it
+    ///     calls its plugin, or opens a live query on it) that comes after the wait: 2 s after one, doubling, a
+    ///     minute at the most, from the last. A moment inside the wait does nothing. From the moment that passed
+    ///     them on, the app's subscriptions are not held, until the next that comes to nothing.
+    ///   - One that is held and that its plugin lets go of is never asked for.
+    pub browser: bool,
+    /// How many subscriptions in a row came to nothing, when the last did (ms), and whether a moment of the
+    /// app's page has come since, after the wait.
+    failed_subs: Option<(u32, u64, bool)>,
+    /// The subscriptions that are held, in the order they were asked: the request and the text.
+    held_back: Vec<(u64, String)>,
+    /// A SUBSCRIPTION THAT FAILS BEFORE IT REACHES THE NODE (the browser's host could not make its query ready,
+    /// `host.ts` `subscribe`): it is failed at once in these words and counted as come to nothing; the
+    /// service's older subscription is not touched, and is the node's still.
+    pub fail_unsent: Option<String>,
+    /// THE HOST IS STILL MAKING THE NEXT SUBSCRIPTION READY (the browser's host fetches the service's schema
+    /// before it can compile a query, `host.ts` `subscribe`): what is asked now is not sent, and the
+    /// service's older subscription is the node's still.
+    pub making_ready: bool,
+    /// What was asked while the host was making ready: not sent (and nothing here ever sends it).
+    not_ready: Vec<(u64, String)>,
     /// Every subscription asked for, by its query's text.
     pub subscribed: Vec<String>,
     /// Every read (`read`, `read_at`), by its query's text.
@@ -532,8 +576,15 @@ pub struct Host {
     slow: Vec<(u64, u32, String)>,
     /// This many more reads are answered; then the connection is gone (`fail_reads`).
     pub fail_after: Option<usize>,
+    /// THE NODE ANSWERS A READ IN ANOTHER FORM THAN IT IS ASKED IN (a node whose services are of another
+    /// version than the plugin): the body of a read the node answers is passed through this before it is
+    /// sent (the query's text, the body). A subscription's answer is not.
+    pub reform: Option<fn(&str, String) -> String>,
     /// The device takes no write (its store is full, or gone): a table's write fails.
     pub fail_writes: bool,
+    /// The host's answer to an applied transaction names no block (`Applied.block` is a trailing optional: a
+    /// node that does not say it).
+    pub names_no_block: bool,
     /// Every transaction that was applied, and every one the chain refused.
     pub applied: Vec<Vec<Step>>,
     pub refused: Vec<String>,
@@ -598,6 +649,105 @@ pub fn ledger() -> Ledger {
 
 fn failure(kind: &str, text: &str) -> Vec<u8> {
     psio::to_pssz(&format!("{kind}: {text}"))
+}
+
+/// THE FILES APP'S PLUGIN (`ipfs`, its interface `ipfs.apps`), PLAYED AS THE REAL ONE ANSWERS ANOTHER APP'S
+/// PLUGIN (`packages/user/Ipfs/client-plugin/src/apps.rs`: `app_usage`, `app_read`, `app_write`). Nothing a
+/// caller passes names an app or an account: the app is the caller's by the broker's stamp ([`FILES_CALLER`]),
+/// the account is the one the host says is acting, and a path is made here, as
+/// `/apps/<that app>/<the path given>`.
+#[derive(Default)]
+pub struct Files {
+    /// THE ACCOUNT LET THE EXCHANGE KEEP FILES (the grant on the chain; the network gives `ex` none by
+    /// default). Without it the real plugin answers `app_usage` "not granted", and at an `app_write` it puts
+    /// ITS QUESTION to the person on its own page and answers `needs-user`.
+    pub granted: bool,
+    /// What is kept: by the account and the whole path, the file's bytes.
+    pub kept: BTreeMap<(String, String), Vec<u8>>,
+    /// Every call, by method, in order.
+    pub asked: Vec<String>,
+    /// These calls fail in these words (the store could not be reached; the chain refused the write).
+    pub fail: BTreeMap<&'static str, String>,
+}
+
+/// The app whose plugin these tests run: the broker's stamp on what it asks of another app's plugin.
+pub const FILES_CALLER: &str = "ex";
+
+/// What the Files app's plugin answers a call of the exchange's plugin, `user` acting.
+pub fn files_answer(kept: &mut Files, user: &str, envelope: &Envelope) -> (&'static str, Vec<u8>) {
+    use files::apps::api::args as f;
+    kept.asked.push(envelope.method.clone());
+    if let Some(words) = kept.fail.get(envelope.method.as_str()) {
+        return refused(words.clone());
+    }
+    if user.is_empty() {
+        return (ERROR, failure("not-signed-in", "sign in to keep files"));
+    }
+    // (`inside` and `full` of the real one.)
+    let whole = |path: &str| -> Result<String, (&'static str, Vec<u8>)> {
+        let names: Vec<&str> = path.split('/').filter(|name| !name.is_empty()).collect();
+        if names.iter().any(|name| *name == "." || *name == "..") {
+            return Err(refused("a path inside the app's folder has no . or .."));
+        }
+        if names.is_empty() {
+            return Err(refused("name a file"));
+        }
+        Ok(format!("/apps/{FILES_CALLER}/{}", names.join("/")))
+    };
+    match envelope.method.as_str() {
+        "app_usage" => {
+            let a: f::app_usage = psio::from_pssz(&envelope.body).unwrap();
+            if a.tier != files::apps::tier::FILES {
+                return refused("an app's folder is kept in the files tier only, for now");
+            }
+            let used = kept
+                .kept
+                .iter()
+                .filter(|((account, _), _)| account == user)
+                .map(|(_, bytes)| bytes.len() as u64)
+                .sum();
+            (
+                OK,
+                psio::to_pssz(&files::apps::Usage {
+                    granted: kept.granted,
+                    quota: if kept.granted { 65536 } else { 0 },
+                    used,
+                }),
+            )
+        }
+        "app_read" => {
+            let a: f::app_read = psio::from_pssz(&envelope.body).unwrap();
+            match whole(&a.path) {
+                Ok(path) => (
+                    OK,
+                    psio::to_pssz(&kept.kept.get(&(user.to_string(), path)).cloned()),
+                ),
+                Err(refusal) => refusal,
+            }
+        }
+        "app_write" => {
+            let a: f::app_write = psio::from_pssz(&envelope.body).unwrap();
+            let path = match whole(&a.path) {
+                Ok(path) => path,
+                Err(refusal) => return refusal,
+            };
+            if a.bytes.len() > files::apps::MAX_FILE {
+                return refused("a file of an app's folder is at most 1,048,576 bytes, for now");
+            }
+            if !kept.granted {
+                return (
+                    ERROR,
+                    failure(
+                        "needs-user",
+                        "ipfs grant-ex: whether ex may keep files for you is yours to decide, in Files",
+                    ),
+                );
+            }
+            kept.kept.insert((user.to_string(), path), a.bytes);
+            (OK, Vec::new())
+        }
+        other => panic!("the exchange's plugin asked the Files app's plugin for {other}"),
+    }
 }
 
 /// BOTH REAL HOSTS KEEP ONE SUBSCRIPTION A SERVICE: a new one replaces the service's earlier one, which
@@ -863,16 +1013,25 @@ impl Host {
                 read: Some(true),
                 ..Wallet::default()
             },
+            files: Files::default(),
             follows: true,
             refuse_subscriptions: None,
             no_session: false,
             subs: BTreeMap::new(),
             held_subs: Vec::new(),
+            browser: false,
+            failed_subs: None,
+            held_back: Vec::new(),
+            fail_unsent: None,
+            making_ready: false,
+            not_ready: Vec::new(),
             subscribed: Vec::new(),
             reads: Vec::new(),
             fail_reads: false,
             fail_after: None,
+            reform: None,
             fail_writes: false,
+            names_no_block: false,
             applied: Vec::new(),
             refused: Vec::new(),
             gate: Gate::default(),
@@ -931,6 +1090,9 @@ impl Host {
         broker::set_now(self.chain.time as u64 * 1000);
         self.subs.clear();
         self.held_subs.clear();
+        self.held_back.clear();
+        self.not_ready.clear();
+        self.failed_subs = None;
         self.sleepers.clear();
         self.wallet.lives.clear();
         self.wallet.own_lives.clear();
@@ -1002,6 +1164,10 @@ impl Host {
         let (status, body) = self
             .chain
             .answered(self.reader().map(str::to_string).as_deref(), text);
+        let body = match self.reform {
+            Some(reform) if status == 200 => reform(text, body),
+            _ => body,
+        };
         let mut block = self.stamp();
         if at_least >= self.chain.block || of_the_index_alone(text) {
             let finished = self.chain.block - 1;
@@ -1048,7 +1214,8 @@ impl Host {
         );
         if self.follows {
             let from = self.chain.block;
-            self.subs.insert(id, Sub { text, from });
+            let at = psibase_client_plugin::now_ms();
+            self.subs.insert(id, Sub { text, from, at });
         } else {
             broker::reply(
                 plugin,
@@ -1057,6 +1224,114 @@ impl Host {
                 failure("no-place", "the node sends no events now"),
             );
         }
+    }
+
+    /// THE WAIT of an app whose subscriptions came to nothing (`retryAfter`): how long from now before a moment
+    /// of its page passes its subscriptions on. A bound on what a moment causes: nothing happens when it is over.
+    fn retry_after(&self) -> u64 {
+        match self.failed_subs {
+            Some((count, at, _)) if self.browser => (1000u64 << count.min(6))
+                .min(60_000)
+                .saturating_sub(psibase_client_plugin::now_ms().saturating_sub(at)),
+            _ => 0,
+        }
+    }
+
+    /// One more of the app's subscriptions came to nothing (`subFailed`): from now its subscriptions are held.
+    fn sub_failed(&mut self) {
+        let count = self.failed_subs.map_or(0, |f| f.0) + 1;
+        self.failed_subs = Some((count, psibase_client_plugin::now_ms(), false));
+    }
+
+    /// A subscription is asked for (`due`): at once; but after one of the app's came to nothing it is held, until
+    /// a moment of the app's page that comes after the wait.
+    fn due(&mut self, id: u64, text: String) {
+        match self.failed_subs {
+            Some((_, _, false)) if self.browser => self.held_back.push((id, text)),
+            _ => self.pass_on(id, text),
+        }
+    }
+
+    /// A subscription is passed on: its query is made ready, and it is sent to the node.
+    fn pass_on(&mut self, id: u64, text: String) {
+        // (The host is making it ready: not sent, and no cancel finds it.)
+        if self.making_ready {
+            self.not_ready.push((id, text));
+            return;
+        }
+        // (It cannot be made ready: failed before it is sent, a subscription that came to nothing; the
+        // service's older one is not touched.)
+        if let Some(why) = self.fail_unsent.clone() {
+            broker::reply(plugin, id, ERROR, failure("refused", &why));
+            if self.browser {
+                self.sub_failed();
+            }
+            return;
+        }
+        self.send_subscription(id, text);
+    }
+
+    /// A MOMENT OF THE APP'S PAGE (`moment`, `passOn`): it calls its plugin, or opens a live query on it. Where
+    /// the wait since a subscription came to nothing is over, what is held is passed on, in the order asked,
+    /// and from here the app's subscriptions are not held. Inside the wait: nothing.
+    fn moment(&mut self) {
+        if !self.browser {
+            return;
+        }
+        if let Some((count, at, false)) = self.failed_subs {
+            if self.retry_after() > 0 {
+                return;
+            }
+            self.failed_subs = Some((count, at, true));
+        }
+        for (id, text) in std::mem::take(&mut self.held_back) {
+            self.pass_on(id, text);
+        }
+    }
+
+    /// The host sends a subscription to the node.
+    fn send_subscription(&mut self, id: u64, text: String) {
+        // ONE SUBSCRIPTION A SERVICE, as both real hosts keep it: the older one is over.
+        let older: Vec<u64> = self
+            .subs
+            .keys()
+            .copied()
+            .chain(self.held_subs.iter().map(|(id, _)| *id))
+            .collect();
+        self.subs.clear();
+        self.held_subs.clear();
+        for old in older {
+            broker::reply(plugin, old, ERROR, failure("host", REPLACED));
+        }
+        if let Some(why) = &self.refuse_subscriptions {
+            broker::reply(plugin, id, ERROR, failure("refused", why));
+            return;
+        }
+        // After `no-place` the host holds the next subscription until the node can be asked.
+        if self.follows {
+            self.answer_subscription(id, text);
+        } else if self.subscribed.iter().filter(|t| **t == text).count() == 1 {
+            self.answer_subscription(id, text);
+        } else {
+            // (Held by the host: the plugin's wait for it is not timed.)
+            broker::reply(
+                plugin,
+                id,
+                psibase_client_plugin::envelope::HELD,
+                Vec::new(),
+            );
+            self.held_subs.push((id, text));
+        }
+    }
+
+    /// The subscriptions the browser's host holds: asked, open, and not passed on to the node.
+    pub fn subscriptions_held_back(&self) -> usize {
+        self.held_back.len()
+    }
+
+    /// How many subscriptions in a row the browser's host took as come to nothing.
+    pub fn subscriptions_counted_failed(&self) -> u32 {
+        self.failed_subs.map_or(0, |f| f.0)
     }
 
     /// One transaction, whole or not at all.
@@ -1089,7 +1364,7 @@ impl Host {
                 self.applied.push(steps);
                 let done = Applied {
                     id: format!("{:04x}", self.applied.len()),
-                    block: Some(self.stamp()),
+                    block: (!self.names_no_block).then(|| self.stamp()),
                 };
                 (OK, psio::to_pssz(&done))
             }
@@ -1199,21 +1474,49 @@ impl Host {
         for id in ids {
             let answer = self.held_answer(&self.wallet.lives[&id].0);
             if answer != self.wallet.lives[&id].1 {
-                broker::reply(
-                    plugin,
-                    id,
-                    NEXT,
-                    psio::to_pssz(&Live {
-                        block,
-                        pending: false,
-                        followed: self.follows,
-                        answer: answer.clone(),
-                    }),
-                );
+                if self.wallet.on_its_way {
+                    self.wallet.out.push((id, block, answer.clone()));
+                } else {
+                    broker::reply(
+                        plugin,
+                        id,
+                        NEXT,
+                        psio::to_pssz(&Live {
+                            block,
+                            pending: false,
+                            followed: self.follows,
+                            answer: answer.clone(),
+                        }),
+                    );
+                }
                 self.wallet.lives.get_mut(&id).unwrap().1 = answer;
             }
         }
         self.own_lives_again();
+    }
+
+    /// THE OLDEST ANSWER OF `heldBy` THAT WAS ON ITS WAY REACHES THE PLUGIN: the rows as the wallet read them
+    /// when it made the answer, stamped with the block its tables were at then; or, `stamp`, with a later block.
+    /// THE REAL WALLET'S STAMP IS THE BLOCK ITS TABLES ARE AT WHEN IT HAS DONE READING
+    /// (`Tokens/client-plugin/src/live.rs`, `evaluate`: `block: state::block()` at its end, each read made for
+    /// the block the tables were at when that read began): a wallet that hears the next block while it reads
+    /// says the rows of the block before under the next block's number, and then answers again.
+    pub fn held_arrives(&mut self, stamp: Option<u32>) {
+        let (id, block, answer) = self.wallet.out.remove(0);
+        if self.wallet.lives.contains_key(&id) {
+            broker::reply(
+                plugin,
+                id,
+                NEXT,
+                psio::to_pssz(&Live {
+                    block: stamp.unwrap_or(block),
+                    pending: false,
+                    followed: self.follows,
+                    answer,
+                }),
+            );
+        }
+        self.serve(None);
     }
 
     fn own_lives_again(&mut self) {
@@ -1301,11 +1604,27 @@ impl Host {
                     }
                     continue;
                 }
+                if envelope.to == files::SERVICE {
+                    let (method, body) = files_answer(&mut self.files, &self.user, &envelope);
+                    broker::reply(plugin, id, method, body);
+                    continue;
+                }
                 if envelope.to == HOST && envelope.method == CANCEL {
                     let gone: u64 = psio::from_pssz(&envelope.body).unwrap();
                     self.wallet.lives.remove(&gone);
                     self.wallet.own_lives.remove(&gone);
-                    self.subs.remove(&gone);
+                    if let Some(sub) = self.subs.remove(&gone) {
+                        // (The browser's host: let go of as soon as it was answered, it came to nothing.)
+                        if self.browser {
+                            let now = psibase_client_plugin::now_ms();
+                            match now.saturating_sub(sub.at) >= KEPT_MS {
+                                true => self.failed_subs = None,
+                                false => self.sub_failed(),
+                            }
+                        }
+                    }
+                    // (One that is held was not asked for, and now never is.)
+                    self.held_back.retain(|(id, _)| *id != gone);
                     self.held_subs.retain(|(id, _)| *id != gone);
                     self.sleepers.retain(|(_, id)| *id != gone);
                     continue;
@@ -1338,37 +1657,7 @@ impl Host {
                         let a: args::subscribe = psio::from_pssz(&envelope.body).unwrap();
                         let text = String::from_utf8(a.request.body).unwrap();
                         self.subscribed.push(text.clone());
-                        // ONE SUBSCRIPTION A SERVICE, as both real hosts keep it: the older one is over.
-                        let older: Vec<u64> = self
-                            .subs
-                            .keys()
-                            .copied()
-                            .chain(self.held_subs.iter().map(|(id, _)| *id))
-                            .collect();
-                        self.subs.clear();
-                        self.held_subs.clear();
-                        for old in older {
-                            broker::reply(plugin, old, ERROR, failure("host", REPLACED));
-                        }
-                        if let Some(why) = &self.refuse_subscriptions {
-                            broker::reply(plugin, id, ERROR, failure("refused", why));
-                            continue;
-                        }
-                        // After `no-place` the host holds the next subscription until the node can be asked.
-                        if self.follows {
-                            self.answer_subscription(id, text);
-                        } else if self.subscribed.iter().filter(|t| **t == text).count() == 1 {
-                            self.answer_subscription(id, text);
-                        } else {
-                            // (Held by the host: the plugin's wait for it is not timed.)
-                            broker::reply(
-                                plugin,
-                                id,
-                                psibase_client_plugin::envelope::HELD,
-                                Vec::new(),
-                            );
-                            self.held_subs.push((id, text));
-                        }
+                        self.due(id, text);
                         continue;
                     }
                     "read" | "read_at" => {
@@ -1542,6 +1831,15 @@ impl Host {
 
     /// Every subscription that was answered before `block` ended is sent the block's events, whole.
     fn send_events(&mut self, block: u32) {
+        // (The browser's host, at a block: a subscription that was kept is the end of the count.)
+        let now = psibase_client_plugin::now_ms();
+        if self
+            .subs
+            .values()
+            .any(|sub| now.saturating_sub(sub.at) >= KEPT_MS)
+        {
+            self.failed_subs = None;
+        }
         let ids: Vec<u64> = self
             .subs
             .iter()
@@ -1658,6 +1956,9 @@ impl Host {
         broker::reset();
         self.subs.clear();
         self.held_subs.clear();
+        self.held_back.clear();
+        self.not_ready.clear();
+        self.failed_subs = None;
         self.sleepers.clear();
         self.late_reads.clear();
         self.wallet.lives.clear();
@@ -1740,6 +2041,11 @@ impl Host {
     }
 
     pub fn send(&mut self, origin: &str, from: &str, method: &str, body: Vec<u8>) -> u64 {
+        // (The exchange's own page calls its plugin or opens a live query on it: a moment, taken by the
+        // browser's host before the plugin has the call.)
+        if origin == "ex" && from == VIEW {
+            self.moment();
+        }
         let request = next_request();
         rt::deliver(
             Envelope {
@@ -1879,6 +2185,11 @@ impl Host {
     pub fn open_transactions(&self) -> usize {
         self.txs.len()
     }
+
+    /// Every transaction the plugin ever opened with the host: sent, dropped, or still open.
+    pub fn transactions_opened(&self) -> u64 {
+        self.next_tx - 1
+    }
 }
 
 /// The model's action for one of the service's, by its method and packed arguments.
@@ -1895,17 +2206,20 @@ pub fn model_action(method: &str, data: &[u8]) -> Result<Action, String> {
             token: args::<(u32,)>(data)?.0,
         },
         "createMarket" => {
-            let (base, quote, base_amount, quote_amount, fee_ppm) =
-                args::<(u32, u32, u64, u64, u32)>(data)?;
+            // (The two short names are the action's last two fields, each optional and bounded to 8 bytes, as
+            // the service declares them: absent is none, and the five older arguments alone are read so.)
+            type Name = Option<psio::pssz::BoundedString<8>>;
+            let (base, quote, base_amount, quote_amount, fee_ppm, base_name, quote_name) =
+                args::<(u32, u32, u64, u64, u32, Name, Name)>(data)?;
+            let text = |name: Name| name.map(|n| n.into_inner()).unwrap_or_default();
             Action::CreateMarket {
                 base,
                 quote,
                 base_amount,
                 quote_amount,
                 fee_ppm,
-                // The plugin sends the five arguments (the older caller): no short names.
-                base_name: String::new(),
-                quote_name: String::new(),
+                base_name: text(base_name),
+                quote_name: text(quote_name),
             }
         }
         "enterPool" => {
@@ -1964,6 +2278,26 @@ pub fn model_action(method: &str, data: &[u8]) -> Result<Action, String> {
                     base: worst.base,
                 },
                 at_least,
+            }
+        }
+        "toMargin" | "toSpot" | "withdrawMargin" => {
+            let (market, token, amount) = args::<(u32, u32, u64)>(data)?;
+            match method {
+                "toMargin" => Action::ToMargin {
+                    market,
+                    token,
+                    amount,
+                },
+                "toSpot" => Action::ToSpot {
+                    market,
+                    token,
+                    amount,
+                },
+                _ => Action::WithdrawMargin {
+                    market,
+                    token,
+                    amount,
+                },
             }
         }
         other => return Err(format!("ex has no action {other}")),
@@ -2113,6 +2447,13 @@ pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
             return Err(format!("the best price of side {side}"));
         }
     }
+    // Stage 2: the parts open, the clock, the parameters, the surcharge pots, the debts.
+    if ho.two != fo.two {
+        return Err(format!(
+            "the open market's stage 2 rows: {:?} != {:?}",
+            ho.two, fo.two
+        ));
+    }
     // The tape: the plugin holds the newest 500, the fresh read the newest 100.
     let newest: Vec<_> = ho.tape.values().rev().take(fo.tape.len()).rev().collect();
     if newest != fo.tape.values().collect::<Vec<_>>() {
@@ -2138,6 +2479,21 @@ pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
         let gone = hm.orders.keys().find(|id| !fm.orders.contains_key(id));
         return Err(format!(
             "the person's orders: {odd:?}; held and not there: {gone:?}"
+        ));
+    }
+    if hm.by_market != fm.by_market {
+        return Err("the index of the person's orders by market".into());
+    }
+    if hm.owes != fm.owes {
+        return Err(format!(
+            "what the person owes: {:?} != {:?}",
+            hm.owes, fm.owes
+        ));
+    }
+    if hm.ratio != fm.ratio {
+        return Err(format!(
+            "what a cover wrote on the person's group: {:?} != {:?}",
+            hm.ratio, fm.ratio
         ));
     }
     // (The person's balances are no part of the picture: the wallet says them. A test holds them to the rows.)

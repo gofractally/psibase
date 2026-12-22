@@ -4,9 +4,10 @@
 // adds `name`: the form then comes with that name in it, and "Log in" is the one press.
 //
 // AN ADDRESS IS WRITTEN BY ANYBODY. The name is the only thing taken from it, and only if it is an account's name
-// to the letter; it is put in the form's field, as if typed, and nothing is done with it until the person presses.
+// to the letter (by the tree's one rule, as the form's own field takes a typed one: it may begin with a digit); it
+// is put in the form's field, as if typed, and nothing is done with it until the person presses.
 // A name that is not one is not taken: the form comes empty.
-import { ACCOUNT_NAME } from "./destination";
+import { accountNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 
 export interface LogInLink {
     /** The address asks for the log-in form. */
@@ -18,7 +19,7 @@ export interface LogInLink {
 export const logInLink = (query: URLSearchParams): LogInLink => {
     const screen = query.get("step") === "account" && query.get("intent") === "login";
     const names = query.getAll("name");
-    const name = screen && names.length === 1 && ACCOUNT_NAME.test(names[0]) && !names[0].endsWith("-") ? names[0] : "";
+    const name = screen && names.length === 1 && accountNamePattern.test(names[0]) ? names[0] : "";
     return { screen, name };
 };
 

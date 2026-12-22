@@ -49,6 +49,8 @@ pub struct MarginParams {
     pub deviation_floor_ppm: u32,
     /// Margin, part 2: the fields it appends (src/margin.rs), after part 1's.
     pub pos: crate::margin::PositionParams,
+    /// Margin, part 3: the fields it appends (src/cover.rs), after part 2's.
+    pub cover: crate::cover::CoverParams,
 }
 
 impl Default for MarginParams {
@@ -66,6 +68,7 @@ impl Default for MarginParams {
             surcharge_cap_ppm: 30_000,
             deviation_floor_ppm: 2_500,
             pos: crate::margin::PositionParams::default(),
+            cover: crate::cover::CoverParams::default(),
         }
     }
 }
@@ -87,6 +90,7 @@ impl MarginParams {
             ("deviationFloorPpm", self.deviation_floor_ppm as u64),
         ];
         all.extend(self.pos.fields());
+        all.extend(self.cover.fields());
         all
     }
 
@@ -105,7 +109,7 @@ impl MarginParams {
             "exitGenerationsMax" => &mut self.exit_generations_max,
             "surchargeCapPpm" => &mut self.surcharge_cap_ppm,
             "deviationFloorPpm" => &mut self.deviation_floor_ppm,
-            other => return self.pos.set(other, n),
+            other => return self.pos.set(other, n) || self.cover.set(other, n),
         };
         *slot = n;
         true
@@ -121,5 +125,6 @@ impl MarginParams {
             && (1..=32).contains(&p.exit_generations_max)
             && p.surcharge_cap_ppm <= million / 2
             && p.pos.valid()
+            && p.cover.valid()
     }
 }

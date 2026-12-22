@@ -3,6 +3,9 @@
 //! after the read starts by event 0); and derivation 7 (a person's exit from
 //! events 12 and 14). It reads the model's state only in `read`; `agrees`
 //! compares it with a fresh read.
+//!
+//! THE TAPE (21 Dec): the read `trades`, then a row for each event 3 and each
+//! event 13 (a forced cover is a row of the tape), by their `seq`.
 
 #![allow(dead_code)]
 use ex_model::ledger::Address;
@@ -23,6 +26,12 @@ pub struct Gen {
 }
 
 /// The low 256 bits of a figure the service states in 256 bits.
+/// The ratio written on the group a position stands in (0: none is).
+fn written(m: &Model, market: u32, p: Option<&Position>) -> ex_model::wide::W {
+    p.and_then(|p| m.s2.margin.steps.get(&(market, p.token, p.step)))
+        .map_or(ex_model::wide::W::default(), |s| s.ratio)
+}
+
 pub fn limbs(v: ex_model::wide::W) -> [u64; 4] {
     assert!(v.0[4..].iter().all(|l| *l == 0), "more than 256 bits");
     [v.0[0], v.0[1], v.0[2], v.0[3]]
@@ -74,10 +83,18 @@ pub struct Picture2 {
     pub exits: BTreeMap<(String, u32), Exit>,
     /// By (market, token): the debt's row as event 11 said it.
     pub debts: BTreeMap<(u32, u32), Debt>,
+    /// By (market, token): the chase row as event 7 said it, `(top, low, since)`.
+    pub chases: BTreeMap<(u32, u32), (i64, i64, u32)>,
     /// By (account, market): the position (none: nothing is owed) and the
     /// margin rows [base, quote], as event 10 said them. A person who owes
     /// nothing is pictured from their first event 10 after the read.
-    pub positions: BTreeMap<(String, u32), (Option<Position>, [u64; 2])>,
+    /// (Part 3: and the ratio a cover wrote on the group it stands in; 0: none.)
+    pub positions: BTreeMap<(String, u32), (Option<Position>, [u64; 2], ex_model::wide::W)>,
+    /// By market: the tape, by `seq`: the rows the read answered, then one for each
+    /// event 3 and each event 13 (a repeat changes nothing).
+    pub tape: BTreeMap<u32, BTreeMap<u64, ex_model::tape::Row>>,
+    /// By market: its base token (the market's read; event 0 for one made after it).
+    pub base_token: BTreeMap<u32, u32>,
     /// Events applied, by number.
     pub applied: BTreeMap<u8, u32>,
     /// Exits whose `waiting` and `claimable` were derived and compared: in
@@ -136,13 +153,39 @@ impl Picture2 {
             queue: BTreeMap::new(),
             exits: s.exits.clone(),
             debts: s.margin.debts.clone(),
+            // (The market's read, `chase { token top low since }`.)
+            chases: s
+                .markets
+                .keys()
+                .flat_map(|market| {
+                    ex_model::cover::chase_rows(m, *market)
+                        .into_iter()
+                        .map(|(token, c)| ((*market, token), (c.top, c.low, c.since)))
+                })
+                .collect(),
             positions: BTreeMap::new(),
+            // (The read `trades(market, last: 100)`: the newest rows of the ring.)
+            tape: m
+                .markets
+                .keys()
+                .map(|id| {
+                    let rows = m.trades(*id, None, None);
+                    (*id, rows.into_iter().map(|r| (r.seq, r)).collect())
+                })
+                .collect(),
+            base_token: m.markets.iter().map(|(id, mk)| (*id, mk.base)).collect(),
             applied: BTreeMap::new(),
             derived: [0, 0],
         };
         for (key, pos) in &s.margin.positions {
-            p.positions
-                .insert(key.clone(), (Some(pos.clone()), held(m, &key.0, key.1)));
+            p.positions.insert(
+                key.clone(),
+                (
+                    Some(pos.clone()),
+                    held(m, &key.0, key.1),
+                    written(m, key.1, Some(pos)),
+                ),
+            );
         }
         for (id, m2) in &s.markets {
             p.params.insert(*id, m2.params);
@@ -175,6 +218,28 @@ impl Picture2 {
     /// Applies the stage 2 events of one accepted action. Absolute values:
     /// applying an event twice changes nothing.
     pub fn step(&mut self, out: &Outcome) {
+        // 0 and 3: a market's base token; a trade's row of the tape.
+        for e in &out.events {
+            match e {
+                ex_model::Event::MarketCreated { market, base, .. } => {
+                    self.base_token.insert(*market, *base);
+                }
+                ex_model::Event::Traded {
+                    market,
+                    side,
+                    base,
+                    quote,
+                    px,
+                    time,
+                    seq,
+                    ..
+                } => {
+                    let row = ex_model::tape::Row::of_trade(*seq, *side, *base, *quote, *px, *time);
+                    self.tape.entry(*market).or_default().insert(*seq, row);
+                }
+                _ => {}
+            }
+        }
         for e in &out.more.events {
             *self.applied.entry(e.number()).or_default() += 1;
             match e.clone() {
@@ -295,6 +360,7 @@ impl Picture2 {
                     step,
                     principal,
                     cost,
+                    ratio,
                 }) => {
                     let position = (units != 0).then_some(Position {
                         token,
@@ -303,8 +369,46 @@ impl Picture2 {
                         principal,
                         cost,
                     });
-                    self.positions.insert((account, market), (position, held));
+                    self.positions
+                        .insert((account, market), (position, held, ratio));
                 }
+                // 7: the chase row, whole.
+                Event2::Cover(ex_model::cover::CoverEvent::ChaseChanged {
+                    market,
+                    token,
+                    top,
+                    low,
+                    since,
+                }) => {
+                    self.chases.insert((market, token), (top, low, since));
+                }
+                // 13: a forced cover is a row of the tape, from the event's own fields.
+                Event2::Cover(ex_model::cover::CoverEvent::CoverMade {
+                    market,
+                    token,
+                    time,
+                    bought,
+                    sold,
+                    seq,
+                    ..
+                }) => {
+                    // (No row where either amount is 0.)
+                    let row = ex_model::tape::Row::of_cover(
+                        self.base_token[&market],
+                        token,
+                        time,
+                        bought,
+                        sold,
+                        seq,
+                        ex_model::Faults::NONE,
+                    );
+                    self.tape
+                        .entry(market)
+                        .or_default()
+                        .extend(row.map(|r| (seq, r)));
+                }
+                // 15 says what happened; the rows 13 and 15 changed are in 8, 11 and 10.
+                Event2::Cover(_) => {}
             }
         }
     }
@@ -363,6 +467,32 @@ impl Picture2 {
                 self.exits, fresh.exits
             ));
         }
+        // The tape: the rows the picture holds are the read's, covers among them (all of
+        // them while the read is not a full page; its newest page after that).
+        for id in m.markets.keys() {
+            let read = m.trades(*id, None, None);
+            let page = if read.len() < ex_model::tape::PAGE {
+                usize::MAX
+            } else {
+                ex_model::tape::PAGE
+            };
+            let pictured: Vec<ex_model::tape::Row> = self
+                .tape
+                .get(id)
+                .map(|rows| rows.values().rev().take(page).copied().collect())
+                .unwrap_or_default();
+            if pictured != read {
+                return Err(format!(
+                    "the tape of market {id}: pictured {pictured:?}, read {read:?}"
+                ));
+            }
+        }
+        if self.chases != fresh.chases {
+            return Err(format!(
+                "chase (event 7): pictured {:?}, read {:?}",
+                self.chases, fresh.chases
+            ));
+        }
         if self.debts != fresh.debts {
             return Err(format!(
                 "debt (event 11): pictured {:?}, read {:?}",
@@ -378,9 +508,11 @@ impl Picture2 {
             }
         }
         for (key, pictured) in &self.positions {
+            let position = m.s2.margin.positions.get(key);
             let read = (
-                m.s2.margin.positions.get(key).cloned(),
+                position.cloned(),
                 held(m, &key.0, key.1),
+                written(m, key.1, position),
             );
             if *pictured != read {
                 return Err(format!(

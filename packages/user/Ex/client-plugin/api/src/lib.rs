@@ -5,7 +5,10 @@
 //! against the published schema, answered now and again whenever what it
 //! selects changes) and SENDS INTENTS (each answers a [`Receipt`]). THE
 //! CONTRACT HAS NO CALL THAT READS: nothing below hands a view data but
-//! `live`.
+//! `live`. (ONE FILE THAT IS NO DATA OF THE EXCHANGE'S: `settings_read` and
+//! `settings_write` are the store of the person's own settings file, for
+//! the shared library's helper, as Home's and Chat's plugins have them:
+//! the vault's sealed bytes, which this plugin cannot open.)
 //!
 //! Only the exchange's own view may call it. The plugin never signs: every
 //! intent is one transaction built here and signed through Home's frame.
@@ -25,6 +28,16 @@ pub const WALLET: &str = "tokens";
 /// A field or an intent of this app's own view, asked by another.
 pub const NOT_YOURS: &str = "this is for the exchange's own view";
 
+/// THE PERSON'S SETTINGS FOR THE EXCHANGE (their starred markets): the one file `apps/ex/<this>` of the
+/// account's own files (`Supervisor/DOCK-APPS.md`, "An app's settings"). The vault's sealed bytes: this
+/// plugin neither makes nor opens them.
+pub const SETTINGS_FILE: &str = "preferences";
+/// The most the file is.
+pub const MAX_SETTINGS: usize = 32 * 1024;
+/// The kind of what `settings_write` says where the account keeps no folder for the exchange (the person
+/// has not let it keep files): a view tells it from a failure by it, and keeps the device's copy.
+pub const NO_FOLDER: &str = "no-folder";
+
 /// The kind of a spot row in the token service (tokens-contract.md A3).
 pub const SPOT_KIND: u8 = 16;
 
@@ -33,8 +46,41 @@ pub mod state {
     pub const REFUSED: &str = "REFUSED";
 }
 
-/// What the service answers to every margin action in stage 1.
+/// What the service answers to every margin action while margin is not open.
 pub const MARGIN_NOT_OPEN: &str = "margin not open";
+/// The kind of a margin account's row in the token service: one a market
+/// (its tag) and token.
+pub const MARGIN_KIND: u8 = 17;
+
+/// The kinds of a refusal ([`live::Refusal`], [`Receipt::kind`]).
+pub mod refusal {
+    pub const NOT_OPEN: &str = "NOT_OPEN";
+    pub const NOT_THIS_MARKET: &str = "NOT_THIS_MARKET";
+    pub const INSUFFICIENT: &str = "INSUFFICIENT";
+    pub const OWES_OTHER: &str = "OWES_OTHER";
+    pub const BORROW_TOO_SMALL: &str = "BORROW_TOO_SMALL";
+    pub const RISK_GROUPS_IN_USE: &str = "RISK_GROUPS_IN_USE";
+    pub const UNDER_OPENING: &str = "UNDER_OPENING";
+    pub const COLLATERAL_IN_USE: &str = "COLLATERAL_IN_USE";
+    pub const DEBT_LIMIT: &str = "DEBT_LIMIT";
+    pub const RISK_GROUP_FULL: &str = "RISK_GROUP_FULL";
+    pub const UNDER_MAINTENANCE: &str = "UNDER_MAINTENANCE";
+    pub const POOL_LENT_OUT: &str = "POOL_LENT_OUT";
+    pub const OFF_GRID: &str = "OFF_GRID";
+    /// A market's short name that is no name (`create_market`).
+    pub const BAD_NAME: &str = "BAD_NAME";
+}
+/// A market's short name WHERE IT IS PACKED (`createMarket`'s two last
+/// arguments, event 0's two names): a text of at most 8 bytes, as the
+/// service declares it. Writer and reader must declare the same bound: the
+/// bound is part of the packing.
+pub type ShortName = psio::pssz::BoundedString<8>;
+/// A short name AS A CALLER GIVES IT to `create_market`: up to 32 bytes
+/// (eight characters of any script) reach the plugin, so that a text that
+/// is no name is answered by its kind and not by the packing's own words.
+/// (A bound keeps the five older arguments readable; no bound would not.)
+pub type NameText = psio::pssz::BoundedString<32>;
+
 /// An expiration that is already past.
 pub const EXPIRED: &str = "expired";
 
@@ -55,12 +101,27 @@ pub const EXPIRED: &str = "expired";
 /// open in that market after it (the view offers the same press again).
 /// `None`: not said (any other intent, a refusal, or the one read after the
 /// action could not be had: the orders are cancelled all the same).
+///
+/// `kind`: of a REFUSED intent whose refusal is one of [`refusal`]'s kinds,
+/// that kind (from the service's text; no figures: `quote` and `marginMove`
+/// say those before the press). `None`: applied, or refused otherwise.
+///
+/// `block`: of an APPLIED intent, THE BLOCK ITS ACTION WAS APPLIED IN, as
+/// the host said it of the plugin's own transaction. It is the number the
+/// answers of a live query are stamped with (`Live.block`): the first
+/// answer stamped with it or with a later one is of the chain after the
+/// action, and none stamped before it is. `None`: not applied; an intent
+/// that made no transaction of the plugin's own; or a host that named no
+/// block. It is never the plugin's own reckoning. (A trailing optional,
+/// added later.)
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Receipt {
     pub state: String,
     pub id: Option<String>,
     pub refused: Option<String>,
     pub more: Option<bool>,
+    pub kind: Option<String>,
+    pub block: Option<u32>,
 }
 
 impl Receipt {
@@ -90,8 +151,10 @@ pub struct RatioInput {
 }
 
 /// An order as the person enters it. `side`: BUY or SELL. `kind`: STANDARD
-/// or POST_ONLY. `mode`: SPOT. `amount`: base atoms. `expires` and `auto`
-/// are the CLIENT's: not sent to the service.
+/// or POST_ONLY. `mode`: SPOT, or MARGIN (it pays from the person's margin
+/// account of the market and BORROWS, AT ITS POSTING, what that lacks).
+/// `amount`: base atoms. `expires` and `auto` are the CLIENT's: not sent to
+/// the service.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct OrderInput {
     pub market: u32,
@@ -129,7 +192,9 @@ interface! {
         fn request_read() -> Receipt;
         /// ONE transaction: `ex.open(token)`, the wallet's payment from the
         /// person's balance into their exchange balance, `ex.report(token)`.
-        /// `target`: SPOT (MARGIN: stage 2, refused).
+        /// `target`: SPOT; or MARGIN, with `market`: the same and then
+        /// `ex.toMargin(market, token, amount)`, into the person's margin
+        /// account of that market.
         fn deposit(token: u32, amount: u64, target: String, market: Option<u32>, standing: bool) -> Receipt;
         /// The person's own transfer out of the exchange balance, asked of
         /// the wallet's plugin, then `ex.report(token)`.
@@ -141,9 +206,18 @@ interface! {
         /// person's balance into their exchange balance (each asked of the
         /// wallet's plugin: the person approves it there). A payment
         /// declined, or the market refused: nothing has moved.
-        fn create_market(base: u32, quote: u32, base_amount: u64, quote_amount: u64, fee_ppm: u32) -> Receipt;
+        /// `base_name`, `quote_name`: the short names the creator gives
+        /// the two tokens in this market (0 to 8 characters, each a capital
+        /// letter or a digit; none or "": no name). A text that is no name
+        /// is REFUSED `bad name`, kind BAD_NAME: one of more than 8 bytes
+        /// by the plugin (the action cannot pack it: [`ShortName`]), before
+        /// anybody is asked to pay; another by the service. The five older
+        /// arguments alone are read as before: no names.
+        fn create_market(base: u32, quote: u32, base_amount: u64, quote_amount: u64, fee_ppm: u32, base_name: Option<NameText>, quote_name: Option<NameText>) -> Receipt;
         fn place_limit(order: OrderInput) -> Receipt;
-        fn take(market: u32, side: String, amount: u64, worst_price: RatioInput, at_least: u64) -> Receipt;
+        /// `mode`: none or SPOT; MARGIN: from the person's margin account
+        /// of the market, borrowing what that lacks.
+        fn take(market: u32, side: String, amount: u64, worst_price: RatioInput, at_least: u64, mode: Option<String>) -> Receipt;
         fn cancel(order: u64) -> Receipt;
         fn cancel_all(market: u32) -> Receipt;
         fn claim(order: u64) -> Receipt;
@@ -162,9 +236,25 @@ interface! {
         /// THE PERSON ASKS for the picture to be read again (the button of
         /// a view that is not live). It answers nothing to draw.
         fn refresh() -> bool;
-        /// STAGE 2: each answers REFUSED `margin not open`.
+        /// From the person's exchange balance into their margin account of
+        /// `market` (`ex.toMargin`). Funds of the token owed pay the loan
+        /// back first.
         fn to_margin(market: u32, token: u32, amount: u64) -> Receipt;
+        /// Out of the margin account into the exchange balance
+        /// (`ex.toSpot`), and straight into the person's own balance
+        /// (`ex.withdrawMargin`). What a loan needs as collateral cannot
+        /// leave.
         fn to_spot(market: u32, token: u32, amount: u64) -> Receipt;
         fn withdraw_margin(market: u32, token: u32, amount: u64) -> Receipt;
+        /// THE PERSON'S SETTINGS FILE (`apps/ex/` + [`SETTINGS_FILE`], in the files of the account the
+        /// person acts as), read through the Files app's plugin: the store of the shared library's helper
+        /// (common-lib `openSettings`). The vault's sealed bytes, as they are kept. None: nothing is kept.
+        /// A read that failed or was refused is a failure, never none. Asks the person nothing.
+        fn settings_read() -> Option<Vec<u8>>;
+        /// Writes it (at most [`MAX_SETTINGS`] bytes): one transaction of the account's, which the Files
+        /// app's plugin sends under the grant the account gave the exchange there, with no question.
+        /// Where the account keeps no folder for the exchange, nothing is sent and nobody is asked: the
+        /// failure's kind is [`NO_FOLDER`].
+        fn settings_write(bytes: Vec<u8>);
     }
 }
