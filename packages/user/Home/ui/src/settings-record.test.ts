@@ -14,10 +14,10 @@ import { describe, expect, it } from "vitest";
 import * as psio from "../../../../../external/psio/js/src/index";
 
 import { accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
-import type { SettingsOutcome } from "../../../CommonApi/common/packages/common-lib/src/settings-record";
+import { type SettingsOutcome, settingsRefusedWords } from "../../../CommonApi/common/packages/common-lib/src/settings-record";
 import { APPEARANCE, AccountNumber, Appearance, Folder, HomeRecord, Launcher, Slot, homeSettings, noHomeSettings } from "./settings-record";
 
-const { bool, field, fromHex, list, optional, record, toHex, tuple, u8, u32, variant } = psio;
+const { bool, bytes, field, fromHex, list, optional, record, toHex, tuple, u8, u32, variant } = psio;
 
 const API = join(dirname(fileURLToPath(import.meta.url)), "../../client-plugin/api");
 const SCHEMA = readFileSync(join(API, "settings.schema.json"), "utf8");
@@ -171,25 +171,47 @@ describe("one written form for a map from apps", () => {
 });
 
 describe("a new case needs a new v", () => {
-    // What stands in a place as a LATER build may declare it: ONE MORE CASE. (The members that are not set here are
-    // no bytes, whatever their type.)
+    // What stands in a place as a LATER build may declare it: ONE MORE CASE. A member that is not set is written by
+    // the kind of its type: no byte for the look and the home screen (`unset`), one byte for a map (`noMap`).
     const LaterLauncher = record("Launcher", { pages: field(list(list(variant({ App: AccountNumber, Folder, Link: u32 }))), { max: 1024, element: { max: 1024 } }) }, CAP);
     const unset = optional(u8);
-    const LaterSettings = record("HomeSettings", { v: u8, appearance: unset, reach: unset, media: unset, asks: unset, hosts_refused: unset, launcher: optional(LaterLauncher) }, CAP);
-    const linked = (v: number) => LaterSettings.encodeChecked({ v, appearance: null, reach: null, media: null, asks: null, hosts_refused: null, launcher: { pages: [[{ type: "Link", value: 9 }]] } });
+    const noMap = optional(bytes);
+    const LaterSettings = record("HomeSettings", { v: u8, appearance: unset, reach: noMap, media: noMap, asks: noMap, hosts_refused: noMap, launcher: optional(LaterLauncher) }, CAP);
+    type Place = { type: "App"; value: AccountNumber } | { type: "Link"; value: number };
+    const placed = (v: number, place: Place) => LaterSettings.encodeChecked({ v, appearance: null, reach: null, media: null, asks: null, hosts_refused: null, launcher: { pages: [[place]] } });
+    const linked = (v: number) => placed(v, { type: "Link", value: 9 });
     // The record with its look as the number it is in bytes: what lets a test write a look by its number.
     const Looks = record("HomeSettings", { v: u8, appearance: optional(u8) }, CAP);
     const looking = (v: number, appearance: number) => Looks.encodeChecked({ v, appearance });
 
     it("a third thing in a place is no record under this version, and another version's under the next", () => {
-        // THE SAME `v`: the bytes are no record to this build, in psio's word. THE NEXT `v`: another build's record,
-        // which the page can word.
-        expect([kindOf(homeSettings.get(linked(1))), homeSettings.get(linked(2))]).toEqual(["pssz", NEXT_VERSION]);
+        // THE SAME `v`: the bytes are no record to this build, in psio's word, and FOR THE THIRD CASE: the same
+        // declaration's bytes with an app in that place are a record. THE NEXT `v`: another build's record, which
+        // the page can word.
+        const one = homeSettings.get(placed(1, { type: "App", value: app("chat") }));
+        expect([one.ok && textOf(one.value.shown), homeSettings.get(linked(1)), homeSettings.get(linked(2))]).toEqual([
+            '{"v":1,"appearance":null,"reach":null,"media":null,"asks":null,"hosts_refused":null,"launcher":{"pages":[[{"App":"chat"}]]}}',
+            { ok: false, refused: { kind: "pssz", why: "pssz IR: variant selector out of range" } },
+            NEXT_VERSION,
+        ]);
     });
 
     it("a look this build knows, written as its number, is that look; a fourth under the next version is another version's", () => {
         const light = homeSettings.get(looking(1, 2));
         expect([light.ok && light.value.shown.appearance, homeSettings.get(looking(2, 3))]).toEqual([APPEARANCE.Light, NEXT_VERSION]);
+    });
+
+    // A LOOK IS ONE OF THE THREE. The bytes are `appearance-light` with 3 where its 2 stands: psio's JavaScript reads
+    // them (an enum is its number on the wire), and the record refuses them in the words Rust's has.
+    it("a fourth look under this version is no record, read or to be written: not valid, in the words of Rust's record", () => {
+        const NOT_VALID = { ok: false, refused: { kind: "pssz", why: "pssz: value is not an enumerator" } };
+        const fourth = fromHex("030001030003");
+        const got = homeSettings.get(fourth);
+        expect([hexOf(looking(1, 3)), got, homeSettings.set({ ...noHomeSettings(), appearance: 3 }), got.ok || settingsRefusedWords(got.refused)]).toEqual(["030001030003", NOT_VALID, NOT_VALID, "not valid (pssz: value is not an enumerator)"]);
+        // In what a later build wrote as well (one member more, at the end): it is no record, so nothing of it is shown.
+        const Later = record("HomeSettings", { v: u8, appearance: optional(u8), reach: noMap, media: noMap, asks: noMap, hosts_refused: noMap, launcher: unset, more: optional(u8) }, CAP);
+        const later = (appearance: number) => kindOf(homeSettings.get(Later.encodeChecked({ v: 1, appearance, reach: null, media: null, asks: null, hosts_refused: null, launcher: null, more: 1 })));
+        expect([later(2), later(3)]).toEqual(["ok", "pssz"]);
     });
 });
 

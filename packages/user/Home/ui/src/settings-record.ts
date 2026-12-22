@@ -19,9 +19,8 @@
 // looked up in one by going through its entries and comparing the numbers. What stands in a place of a page is
 // `{ type: "App", value: <app> }` or `{ type: "Folder", value: <folder> }`.
 //
-// NOT AS IN RUST: A LOOK THAT IS NONE OF THE THREE. psio's JavaScript reads and writes an enum as its number, any
-// number of its width, where the Rust record refuses the bytes (settings-record.ts of common-lib says more). What
-// is given a look from this record holds it to `APPEARANCE`, and writes no other.
+// A LOOK IS ONE OF THE THREE, here as in Rust: `homeSettings` refuses a record whose look names no case, read or
+// to be written, in the words Rust's record has for it (`lookHeld`, below, says why that is this file's to say).
 import * as psio from "../../../../../external/psio/js/src/types";
 
 import { accountName, accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
@@ -101,5 +100,20 @@ export type HomeRecord = psio.Infer<typeof HomeRecord>;
 /** The record with nothing set: of the version this build knows, so that it is one that can be written. */
 export const noHomeSettings = (): HomeRecord => ({ v: HOME_SETTINGS_V, appearance: null, reach: null, media: null, asks: null, hosts_refused: null, launcher: null });
 
+/** What psio's typed layer says of a number that names no case of an enum (Rust's record refuses the dock's bytes with it). */
+export const NO_SUCH_CASE = "pssz: value is not an enumerator";
+const LOOKS: readonly number[] = Object.values(APPEARANCE);
+/**
+ * A LOOK IS ONE OF THE THREE: a record whose `appearance` is a number that names no case is no record, as it is none
+ * to the Rust record (the terminal, the dock's plugin).
+ *
+ * On the wire an enum is its number, any number of its width, and that is deliberate (external/psio/docs/pssz-spec.md,
+ * 4.5): psio's reader is right to take it. Refusing a number that names no case is the TYPED LAYER's, and psio's
+ * JavaScript has no way yet for a typed record to declare an enum closed (gofractally/psio issue 35, "JavaScript: a
+ * typed record cannot declare an enum closed"). Until it has, the record says it here. THIS CHECK GOES when psio's
+ * JavaScript can declare the enum closed: `Appearance` is then declared so, and psio refuses by itself.
+ */
+export const lookHeld = (record: { readonly appearance: number | null }): string | undefined => (record.appearance === null || LOOKS.includes(record.appearance) ? undefined : NO_SUCH_CASE);
+
 /** THE ONE WAY between the dock's kept plain bytes and its record. */
-export const homeSettings = settingsRecord(psio, HomeRecord, HOME_SETTINGS_V);
+export const homeSettings = settingsRecord(psio, HomeRecord, HOME_SETTINGS_V, lookHeld);
