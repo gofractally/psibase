@@ -125,6 +125,53 @@ impl Token {
     }
 }
 
+/// WHAT A TOKEN'S ISSUER SAYS OF IT, for a wallet to show beside the
+/// token's unique name (`tokensDisplay`): three short texts (`describe`)
+/// and the two tokens it stands for (`setHalves`). NONE OF IT IS UNIQUE
+/// AND NONE OF IT IS THE TOKEN'S IDENTITY: it is shown as text beside
+/// `Token.label`, never in its place and never as an account.
+#[derive(psio::GraphqlObject, Clone, Debug, PartialEq, Eq)]
+pub struct TokenDisplay {
+    /// The token this is said of.
+    pub token_id: TokenId,
+    /// What the issuer calls the token: at most 32 bytes, one line.
+    /// Empty: it said none.
+    pub display_name: String,
+    /// What the token is: at most 60 characters, one line. Empty: none.
+    pub description: String,
+    /// The words on its coin's rim: at most 16 bytes, one line. Empty:
+    /// none.
+    pub rim: String,
+    /// The two tokens the token stands for (a pool's share), or null. It
+    /// is the issuer's word: nothing here holds it true.
+    pub halves: Option<Halves>,
+}
+
+/// The two tokens a token stands for (`setHalves`). Each was a token
+/// when the issuer said so; one whose record was swept since is still
+/// named, and `token` then answers null for it.
+#[derive(psio::GraphqlObject, Clone, Debug, PartialEq, Eq)]
+pub struct Halves {
+    /// The first half's token.
+    pub a: TokenId,
+    /// The second half's token.
+    pub b: TokenId,
+}
+
+/// A TRUSTEE'S NAME FOR A KIND OF ACCOUNT IT KEEPS (`nameKind`,
+/// `kindNames`): "Trading balance" for an exchange's kind 16. It is the
+/// trustee's word about its own accounts: shown as text beside the
+/// trustee's account name, never as an account.
+#[derive(psio::GraphqlObject, Clone, Debug, PartialEq, Eq)]
+pub struct NamedKind {
+    /// The account that keeps accounts of this kind, and named it.
+    pub trustee: AccountNumber,
+    /// The kind named: 16 to 255.
+    pub kind: Kind,
+    /// The name: 1 to 24 bytes, one line.
+    pub name: String,
+}
+
 /// A token's details as of this request, by its number.
 pub fn token_details(id: u32) -> Option<Token> {
     view::read_token(&Chain::reader(tokens::SERVICE), id).map(|info| Token::new(id, &info))
@@ -364,15 +411,17 @@ pub struct TokenChange {
     /// WHAT CHANGED, as a number: 0 created, 1 a setting turned on, 2
     /// what it proxies, 3 cancelled, 4 named, 5 icon set, 6 icon removed,
     /// 7 the issuer's history turned on, 8 turned off, 9 the record of
-    /// the cancelled token removed.
+    /// the cancelled token removed, 10 described (`describe`), 11 its
+    /// halves said (`setHalves`).
     pub what: u8,
     /// `what`, as a word: "created", "settings", "proxies", "cancelled",
     /// "named", "iconSet", "iconRemoved", "historyOn", "historyOff",
-    /// "removed".
+    /// "removed", "described", "halvesSet".
     pub what_name: String,
     /// The change's value: created, `max_issued`; settings, the whole
     /// settings byte; proxies, `proxies | may_proxy << 8`; cancelled, the
-    /// deadline in seconds; named, the name's code; otherwise 0.
+    /// deadline in seconds; named, the name's code; halvesSet,
+    /// `a | b << 32` (0: taken away); otherwise 0.
     pub value: Amount,
     /// The token's issuer.
     pub by: AccountNumber,
@@ -443,6 +492,8 @@ impl Activity {
                         Change::HistoryOn => "historyOn",
                         Change::HistoryOff => "historyOff",
                         Change::Removed => "removed",
+                        Change::Described => "described",
+                        Change::HalvesSet => "halvesSet",
                     }
                     .to_string(),
                     value: Amount::new(*value),

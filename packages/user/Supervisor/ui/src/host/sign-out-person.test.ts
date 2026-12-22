@@ -146,7 +146,7 @@ describe("the dock's sign-out", () => {
         const source = readFileSync(new URL("../supervisor.ts", import.meta.url), "utf8");
         const body = source.slice(source.indexOf("hostSignOut(callerOrigin: string)"), source.indexOf("// For host/sign-out.ts only, AND ONLY FOR THE DOCK'S SIGN-OUT"));
         const who = body.indexOf('getCallArgs("host", "accounts", "api", "get-current-user", [])');
-        const out = body.indexOf('getCallArgs("host", "accounts", "active-app", "logout", [])');
+        const out = body.indexOf('getCallArgs("host", "login", "api", "logout", [])');
         expect(who).toBeGreaterThan(0);
         expect(out).toBeGreaterThan(who);
         expect(body.slice(out)).toMatch(/return was;/);
@@ -515,7 +515,7 @@ describe("every host session a sign-in page begins is one the dock's sign-out en
     const pages = readdirSync(folder).filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"));
     /** Each call that signs an app in, in the sign-in pages' own files: the file, and what it gives as the app. */
     const calls = pages.flatMap((file) =>
-        [...readFileSync(new URL(file, folder), "utf8").matchAll(/\b(?:adoptFromVault|adoptFor|loginFor)\(\s*([^,()]+),|accountsAdmin\("(?:adoptVaultAccountFor|adoptAccountFor|loginFor)",\s*([^,()]+),/g)].map((m) => ({ file, app: (m[1] ?? m[2]).trim() })),
+        [...readFileSync(new URL(file, folder), "utf8").matchAll(/\b(?:adoptFromVault|adoptFor|loginFor)\(\s*([^,()]+),|loginAdmin\("(?:adoptVaultAccountFor|adoptAccountFor|loginFor)",\s*([^,()]+),/g)].map((m) => ({ file, app: (m[1] ?? m[2]).trim() })),
     );
     const fixed = (app: string) => /^["'`]/.test(app);
 
