@@ -125,6 +125,20 @@ pub struct Host {
     /// Otherwise the node answers it at once and its next block follows:
     /// the plugin is sent the service's events from then on.
     pub hold_subscriptions: bool,
+    /// THE CHAIN'S HEAD, as the host says it to a plugin that follows it
+    /// (`host::subscribe_head`): the head subscriptions the plugin made,
+    /// by request, in order.
+    pub heads: Vec<u64>,
+    /// The head the host knows: what a head subscription is answered with
+    /// at once, and what `head` says to those that are open.
+    pub head: u32,
+    /// A block's events are sent BEFORE the block is the head, as a node
+    /// sends a transaction's events when it is applied: `block` does not
+    /// move the head then, and the test says when the head is there
+    /// (`head`). Otherwise a block is the head when its events are sent.
+    pub hold_head: bool,
+    /// The requests the plugin let go of (a stream it dropped), in order.
+    pub cancelled: Vec<u64>,
     /// The replies that came, by the request they answer.
     replies: BTreeMap<u64, Envelope>,
     /// The items of the streams that are open, by request.
@@ -232,6 +246,12 @@ impl Host {
                 }
                 if envelope.to == FILES && envelope.request != 0 {
                     self.files_call(envelope);
+                    continue;
+                }
+                if envelope.to == HOST && envelope.method == CANCEL {
+                    if let Ok(request) = psio::from_pssz::<u64>(&envelope.body) {
+                        self.cancelled.push(request);
+                    }
                     continue;
                 }
                 if envelope.to != HOST || envelope.request == 0 {
@@ -373,6 +393,19 @@ impl Host {
                         continue;
                     }
                     "subscribe" => {
+                        let a: args::subscribe = psio::from_pssz(&envelope.body).unwrap();
+                        if a.request.content_type == psibase_client_plugin::host::HEAD {
+                            // As the host: answered at once with the head
+                            // it knows, and asked nothing of the node.
+                            self.heads.push(envelope.request);
+                            let update = Update {
+                                block: self.head,
+                                answer: Some(Vec::new()),
+                                events: vec![],
+                            };
+                            broker::reply(plugin, envelope.request, NEXT, psio::to_pssz(&update));
+                            continue;
+                        }
                         self.subscriptions.push(envelope.request);
                         if !self.hold_subscriptions {
                             let block = self.node.block;
@@ -593,11 +626,53 @@ impl Host {
     /// The block `block`, with these events of the service in it, as a
     /// subscriber is sent it.
     pub fn block(&mut self, block: u32, events: Vec<Vec<u8>>) {
+        if !self.hold_head {
+            self.head = self.head.max(block);
+        }
         self.update(Update {
             block,
             answer: None,
             events,
         });
+    }
+
+    /// The head subscriptions the plugin has open: made, and not let go of.
+    pub fn open_heads(&self) -> Vec<u64> {
+        self.heads
+            .iter()
+            .copied()
+            .filter(|request| !self.cancelled.contains(request))
+            .collect()
+    }
+
+    /// The block `block` is the chain's head: said to every head
+    /// subscription that is open, as the host says each new block.
+    pub fn head(&mut self, block: u32) {
+        self.head = block;
+        for request in self.open_heads() {
+            let update = Update {
+                block,
+                answer: None,
+                events: vec![],
+            };
+            broker::reply(plugin, request, NEXT, psio::to_pssz(&update));
+        }
+        self.serve();
+    }
+
+    /// The head subscriptions that are open end, as the host says an end
+    /// of `kind` (the connection the head came on is gone).
+    pub fn end_heads(&mut self, kind: &str) {
+        for request in self.open_heads() {
+            self.cancelled.push(request);
+            broker::reply(
+                plugin,
+                request,
+                ERROR,
+                psio::to_pssz(&psibase_client_plugin::failure(kind, "as the host says it")),
+            );
+        }
+        self.serve();
     }
 
     /// The newest subscription ends, as the host says an end of `kind`.
