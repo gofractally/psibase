@@ -248,13 +248,17 @@ const ex = (p, page, scope) => {
             await until("the page's last word has gone", async () => (await x.count("#toast")) === 0, 15000);
             await x.press(selector, what);
         },
-        /** The market shown is `id` (the picker, where it is another). */
+        /**
+         * The market shown is `id`. Where it is another: the menu under the market's name is the person's favourites,
+         * and every market is in the list of all markets, which the menu leads to; its card there opens it.
+         */
         shown: async () => Number(((await x.scope.locator("#detailtext").textContent().catch(() => "")) ?? "").match(/^market (\d+) /)?.[1] ?? 0),
         market: async (id) => {
             if ((await x.shown()) !== id) {
                 await x.section("chart");
                 await x.press("#pick", "the market's name");
-                await x.press(`#picker [data-mk="${id}"]`, `the picker: market ${id}`);
+                await x.press("#allmk", "the menu: All markets");
+                await x.press(`#allmarkets .card[data-mk="${id}"] .open`, `the list of all markets: market ${id}'s card`);
             }
             await until(`market ${id} shown`, async () => (await x.shown()) === id);
         },

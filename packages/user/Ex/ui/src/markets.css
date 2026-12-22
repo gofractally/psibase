@@ -1,14 +1,9 @@
-/* THE MARKETS' CARDS AND THEIR LIST (components/markets.tsx). The exchange's own palette and type (ex.css): the one
-   colour added is a star's. Up and down are never said by colour alone: an arrow and a sign go with it.
+/* THE MARKETS' CARDS AND THEIR LIST (components/markets.tsx). The exchange's own palette and type (ex.css). Up and
+   down are never said by colour alone: an arrow and a sign go with it. (A star is star.css's.)
    EVERY RULE HERE IS INSIDE `.mkts` (the list of all markets, and the landing page's top markets) or one of their own
    ids: none reaches a market's page, which has classes of the same names (.acts, .buy, .sell). */
-:root{--star:#c08400}
-@media (prefers-color-scheme:dark){
-  :root:not([data-scheme=light]){--star:#f0c14b}
-}
-:root[data-scheme=dark]{--star:#f0c14b}
 
-/* ---- a change, a line, a star ---- */
+/* ---- a change, a line ---- */
 .mkts .arr{flex:none;width:9px;height:9px;fill:currentColor}
 .mkts .chg{display:inline-flex;align-items:center;gap:4px;font-weight:600;white-space:nowrap}
 .mkts .chg.up{color:var(--up-ink)} .mkts .chg.down{color:var(--down-ink)} .mkts .chg.flat{color:var(--ink2)} .mkts .chg.none{color:var(--ink3);font-weight:500}
@@ -19,17 +14,6 @@
 .mkts .spark .area{fill:currentColor;opacity:.1}
 .mkts .spark .base{stroke:currentColor;stroke-width:1;stroke-dasharray:2 3;opacity:.5;vector-effect:non-scaling-stroke}
 
-.mkts .star{flex:none;display:inline-grid;place-items:center;width:40px;height:40px;border-radius:50%;color:var(--ink3)}
-.mkts .star svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round}
-.mkts .star:hover:not(:disabled){background:var(--chip);color:var(--ink)}
-.mkts .star[aria-pressed=true],.mkts .star[aria-pressed=true]:hover:not(:disabled){color:var(--star)}
-.mkts .star[aria-pressed=true] svg{fill:currentColor}
-.mkts .star:disabled{cursor:default}
-/* a star that is kept for the person (orders, shares, a position): a small lock on it */
-.mkts .star{position:relative}
-.mkts .star svg.lock{position:absolute;left:50%;top:50%;width:11px;height:11px;margin:2px 0 0 3px;fill:var(--ink2);stroke:none;filter:drop-shadow(0 0 1.5px var(--panel)) drop-shadow(0 0 1.5px var(--panel))}
-.mkts .star svg.lock .bow{fill:none;stroke:var(--ink2);stroke-width:1.5}
-.mkts .tag.mine{margin-left:6px;padding:1px 7px;font-size:11px;font-weight:550;box-shadow:inset 0 0 0 1px var(--line)}
 .mkts .ttl small>.tag.mine:first-child{margin-left:0}
 
 .mkts .ttl{min-width:0;display:flex;flex-direction:column;line-height:1.25;text-align:left}

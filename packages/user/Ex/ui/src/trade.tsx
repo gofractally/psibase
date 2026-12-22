@@ -11,6 +11,7 @@ import { OrderForm } from "./components/form";
 import { MarginForm, type MarginSheet, MarginSheets } from "./components/margin";
 import { Book, ChartPanel, type ChartMode, Details, Strip, Trades } from "./components/market";
 import type { Level, Market, MarketId, Mode, Order, OrderId, Position, Price, Stamp } from "./hooks";
+import type { Favs } from "./lib/markets";
 import { useNarrow } from "./lib/use";
 import { type Pending, type Sheet, usePage } from "./view";
 
@@ -24,6 +25,8 @@ type OfSheets = ComponentProps<typeof Sheets>;
 
 export type TradeProps = {
     market: Market; stamp: Stamp | undefined; book: Level[]; orders: Order[];
+    /** The person's favourites: the menu under the market's name, and the star beside it. */
+    favs: Favs;
     stops: OfAccount["stops"]; balances: OfAccount["balances"]; listed: OfSheets["listed"]; extras: OfAccount["extras"];
     /** The market's margin side, the person's margin account of this market, and their accounts of every market. */
     marginSide: OfChart["rates"]; own: Position | undefined; positions: Position[];
@@ -72,7 +75,7 @@ export default function Trade(p: TradeProps) {
     return (
         <>
             <main id="app" data-ntab={p.ntab} data-stage2={features.stage2 ? "on" : "off"}>
-                <Strip market={market} stamp={stamp} punit={punit} />
+                <Strip market={market} stamp={stamp} punit={punit} favs={p.favs} />
                 <nav id="ntabs" aria-label="Sections">
                     {NTABS.map(([t, text]) => <button key={t} data-ntab={t} aria-pressed={t === p.ntab} onClick={() => p.setNtab(t)}>{text}</button>)}
                 </nav>

@@ -294,7 +294,7 @@ export function App() {
     return (
         <PageContext.Provider value={page}>
             <Trade
-                market={market} stamp={stamp} book={book} orders={orders} stops={stops} balances={balances} listed={listed} extras={extras}
+                market={market} stamp={stamp} book={book} orders={orders} favs={favs} stops={stops} balances={balances} listed={listed} extras={extras}
                 marginSide={marginSide} own={own} positions={positions} marginBalances={marginBalances} before={before} margin={margin}
                 marginOpen={marginOpen} mode={mode} setMode={setMode} tail={tail && !isUnread(tail) ? tail : null} unread={unread} kept={kept} pages={pages} failed={failed}
                 ntab={ntab} setNtab={setNtab} atab={atab} setAtab={setAtab} chart={chart} setChart={setChart} interval={interval} setInterval={setIv}

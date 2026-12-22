@@ -138,6 +138,25 @@ function walker(page, narrow) {
             await w.press(`#${id}`);
             await w.press(`#${id}-list [data-v="${value}"]`);
         },
+        /**
+         * THE MENU UNDER THE MARKET'S NAME, as it stands open: her favourites, each row by its market's number and, where
+         * the market is there by itself, why ("1 3 orders, 2 1 order, 4").
+         */
+        menu: () => page.evaluate(() => [...document.querySelectorAll("#picker [data-mk]")].map((r) => `${r.getAttribute("data-mk")} ${r.querySelector(".tag.mine")?.textContent ?? ""}`.trim()).join(", ")),
+        /** A MARKET THAT IS NOT IN HER MENU is opened as a person does it: the menu's All markets, and the market's card in the list of them all. */
+        async other(id) {
+            await w.press("#pick");
+            await w.press("#allmk");
+            await w.until(`the list of all markets, with market ${id}'s card`, async () => (await w.count("#strip")) === 0 && (await w.count(`#allmarkets .card[data-mk="${id}"] .open`)) === 1);
+            await w.press(`#allmarkets .card[data-mk="${id}"] .open`);
+            await w.until(`market ${id}'s page`, async () => (await w.count("#strip #pair")) === 1);
+        },
+        /** The star by the market's name is pressed: the market shown is then a favourite she chose (or, pressed again, no longer one). */
+        async star(on) {
+            ok((await w.attr("#strip .star", "aria-pressed")) === String(!on), `the star by the name is ${on ? "on already" : "not on"}`);
+            await w.press("#strip .star");
+            await w.until(`the star by the name ${on ? "on" : "off"}`, async () => (await w.attr("#strip .star", "aria-pressed")) === String(on));
+        },
         value: (selector) => page.locator(selector).first().inputValue(),
         count: (selector) => page.locator(selector).count(),
         async until(what, test, ms = 4000) {
@@ -462,16 +481,28 @@ async function stage1(context, narrow, scheme, tag) {
     await w.press("#mode button:nth-child(1)");
     await w.targets("the chart");
 
-    // ---- the market picker
+    // ---- the menu under the market's name: her favourites, and only those. She has orders in two of the six markets.
     await w.press("#pick");
-    ok((await w.count("#picker [data-mk]")) === 6, "the picker does not list the six sample markets");
-    ok((await page.locator("#picker .sidetag").first().textContent()) === "Side pool of BTC/USD", "the side pool is not named as one");
-    await w.targets("the picker");
+    ok((await w.menu()) === "1 3 orders, 2 1 order", `the menu under the name is not the two markets she has orders in, each with how many: ${await w.menu()}`);
+    ok((await w.text("#picker > #allmk")) === "All markets" && (await w.text("#picker > #newmk")) === "+ New market", "under her favourites the menu does not lead to all markets and to a new one");
+    await w.targets("the menu");
     await w.press('#picker [data-mk="2"]');
     await w.until("ETH/USD shown", async () => (await w.pair()) === "My ether/USD");
+    // A MARKET SHE HAS NOTHING IN is in the list of all markets, which the menu leads to. The star by its name puts it
+    // into the menu, where it has no reason beside it (she chose it); a side pool is named as one there.
+    await w.other(4);
+    ok((await w.pair()) === "BTCUSD/USD", `the card of the list of all markets opened ${await w.pair()}`);
+    await w.star(true);
     await w.press("#pick");
+    ok((await w.menu()) === "1 3 orders, 2 1 order, 4", `with the market shown starred the menu is: ${await w.menu()}`);
+    ok((await page.locator("#picker .sidetag").first().textContent()) === "Side pool of BTC/USD", "the side pool is not named as one");
+    ok((await w.attr('#picker [data-mk="4"]', "aria-current")) === "true", "the market shown is not marked in the menu");
+    await w.targets("the menu, with a market she starred");
+    if (!narrow) await shot(w, `${tag} menu`);
     await w.press('#picker [data-mk="1"]');
     await w.until("BTC/USD shown", async () => (await w.pair()) === "BTC/USD");
+    // (a market that is there by itself keeps its star: it is on, and cannot be taken off)
+    ok((await w.attr("#strip .star", "aria-pressed")) === "true" && (await page.isDisabled("#strip .star")), "the star of a market she has orders in is not on and kept");
 
     // ---- a price picked in the book goes into the form
     await w.section("book");
@@ -797,8 +828,9 @@ async function stage1(context, narrow, scheme, tag) {
     await w.press("#ok");
     await w.toast("Market created");
     await w.until("the new market is shown", async () => (await w.pair()) === "ETHLP/USD" && (await w.text("#feestat")) === "0.30%");
+    // (she made it, and has its pool's shares: it is in her menu by itself)
     await w.press("#pick");
-    ok((await w.count("#picker [data-mk]")) === 7, "the new market is not in the picker");
+    ok(/(^|, )7 Pool shares(,|$)/.test(await w.menu()), `the market she made is not in her menu for its pool's shares: ${await w.menu()}`);
     await w.press("#newmk");
     ok((await w.text("dialog h3")) === "New market" && !(await page.isDisabled("#m-base")), "New market does not open");
     // Nothing typed: the sheet's button is off, and its line says nothing.
@@ -1099,9 +1131,7 @@ async function tokens(context, narrow, scheme, tag) {
     }
 
     // ---- two tokens called the same: each its own coin everywhere, and its own handle in the strip
-    await w.press("#pick");
-    await w.targets("the picker");
-    await w.press('#picker [data-mk="6"]');
+    await w.other(6);
     await w.until("the look-alike market", async () => (await w.pair()) === "USD/USD");
     const alike = await page.evaluate(() => ({
         strip: [...document.querySelectorAll("#pair .tok")].map((t) => [t.querySelector(".hd").textContent, t.querySelector(".face").getAttribute("src")]),
@@ -1121,6 +1151,10 @@ async function tokens(context, narrow, scheme, tag) {
     ok(held.filter((r) => r.includes(" ")).join(", ") === "2 mybank.usd, 9 mybanc.usd", `her balances write a handle under: ${held.join(", ")}`);
     await w.overflow("balances with two tokens that read alike");
     await w.tokenAreas("balances with two tokens that read alike");
+    // (the other BTC/USD is a market she has nothing in: opened from the list of all markets and starred, it is in her menu beside the first)
+    await w.other(7);
+    await w.until("the other BTC/USD, by its dollar's handle", () => page.evaluate(() => [...document.querySelectorAll("#pair .hd")].map((e) => e.textContent).join(" ") === "bridge-a.btc-main mybanc.usd"));
+    await w.star(true);
     await w.press("#pick");
     await w.targets("the menu with two markets that read alike");
     const menu = await page.evaluate(() => [...document.querySelectorAll("#picker [data-mk]")].map((r) => {
@@ -1130,8 +1164,8 @@ async function tokens(context, narrow, scheme, tag) {
     ok(menu.filter((m) => m.marked).map((m) => m.is).join(", ") === "1 BTC/USD bridge-a.btc-main mybank.usd, 7 BTC/USD bridge-a.btc-main mybanc.usd", `the menu writes handles in: ${menu.map((m) => m.is).join(", ")}`);
     await w.overflow("the menu with two markets that read alike");
     await shot(w, `${tag} alike menu`);
-    await w.press('#picker [data-mk="7"]');
-    await w.until("the other BTC/USD, by its dollar's handle", () => page.evaluate(() => [...document.querySelectorAll("#pair .hd")].map((e) => e.textContent).join(" ") === "bridge-a.btc-main mybanc.usd"));
+    await w.press('#picker [data-mk="1"]');
+    await w.until("the first BTC/USD, by its dollar's handle", () => page.evaluate(() => [...document.querySelectorAll("#pair .hd")].map((e) => e.textContent).join(" ") === "bridge-a.btc-main mybank.usd"));
     await done(w, `${tag} alike`);
 
     // ---- a new market of such tokens: each row shows its token in full, the lists too; the short names are its maker's
@@ -1390,9 +1424,16 @@ async function twins(context, narrow, tag) {
         ok(JSON.stringify(texts) === JSON.stringify(want), `${where}: the fees after the names are ${JSON.stringify(texts)}`);
         ok(got.every((f) => f.whole), `${where}: a fee after a name is not shown whole inside its cell`);
     };
-    // THE MENU: every row's fee is in view inside the row; the two rows of BTC/USD differ by theirs; the market that is
-    // the side pool of one of the two says of which, by its fee, and its row is no wider for it.
+    // THE MENU: every row's fee is in view inside the row; the two rows of BTC/USD differ by theirs (she has orders in
+    // both); the market that is the side pool of one of the two says of which, by its fee, and its row is no wider
+    // for it (she has nothing there: it is opened from the list of all markets and starred, and the first is come back to).
+    await w.other(4);
+    await w.star(true);
     await w.press("#pick");
+    await w.press('#picker [data-mk="1"]');
+    await w.until("the first market is shown again", async () => (await w.text("#feestat")) === "0.10%" && (await w.pair()) === "BTC/USD");
+    await w.press("#pick");
+    ok((await w.menu()) === "1 3 orders, 2 1 order, 4, 8 1 order", `her menu on the network with two markets of one pair: ${await w.menu()}`);
     const rows = await page.evaluate(() => [...document.querySelectorAll("#picker [data-mk]")].map((r) => {
         const fee = r.querySelector(":scope > .fee"), b = fee?.getBoundingClientRect(), box = r.getBoundingClientRect(); // prettier-ignore
         const tag = r.querySelector(".sidetag"), words = document.createRange(), price = r.querySelector(":scope > span:not(.fee)").getBoundingClientRect(); // prettier-ignore

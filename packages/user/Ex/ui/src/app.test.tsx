@@ -1431,6 +1431,10 @@ const drawn = (tok: Element) => {
     };
 };
 const named = (tok: Element | null) => tok && drawn(tok).name;
+/** She starred every market there is: the menu under a market's name, which is her favourites, then has them all. */
+const starred = (mock: Dummy) => {
+    for (let id = 1; id <= 8; id++) void mock.set_favourite(id, true);
+};
 
 describe("how a token is shown", () => {
     it("its short name is the person's own label before the name the market's maker gave it, that before its issuer's, and outside any market its issuer's name or with none its handle; without a picture its coin is a lettered disc", async () => {
@@ -1501,9 +1505,9 @@ describe("how a token is shown", () => {
         expect(rows().length).toBeGreaterThan(6);
         expect(rows().filter(([id, t]) => id !== 2 && id !== 9 && (t.handle !== null || !t.name)).map(([id]) => id)).toEqual([]);
         await act(async () => root?.unmount());
-        // THE MENU as the sample network is: no two markets read alike (four of them end in USD, and one is USD/USD), and none has a handle written.
+        // THE MENU (of somebody who starred every market) as the sample network is: no two markets read alike (four of them end in USD, and one is USD/USD), and none has a handle written.
         const menu = async (query: string) => {
-            doc = await page(query);
+            doc = await page(query, starred);
             await press(doc, "#pick");
             return [...doc.querySelectorAll("#picker [data-mk]")].map((r) => [Number(r.getAttribute("data-mk")), [...r.querySelectorAll("b > .pair > .tok")].map((t) => drawn(t).name).join("/"), [...r.querySelectorAll("b > .pair > .tok")].map((t) => drawn(t).handle)] as const);
         };
@@ -1532,8 +1536,9 @@ describe("how a token is shown", () => {
         expect([...tokensAlike([named3(1, "Gold"), named3(2, "Silver"), named3(3, "Gold"), named3(2, "Silver")], [])].sort()).toEqual([1, 3]);
     });
     it("two markets of the same two tokens are told apart by their fee wherever a row could read as the other's: a market's cell in the account's tables, the name of its pool's shares, the market menu; a market that is the only one of its two tokens keeps its plain name", async () => {
-        // THE SAMPLE NETWORK WITH ONE MARKET MORE of BTC and USD, at 0.30% (the first is at 0.10%). She has orders in both, and one in ETH/USD.
-        let doc = await page("markets=twin&atab=orders");
+        // THE SAMPLE NETWORK WITH ONE MARKET MORE of BTC and USD, at 0.30% (the first is at 0.10%). She has orders in both, and one in ETH/USD;
+        // she starred every market, and her menu has them all.
+        let doc = await page("markets=twin&atab=orders", starred);
         const cell = (row: Element) => (row.querySelector(".pair-fee") ?? row.querySelector(".pair"))?.textContent ?? null;
         expect(Object.fromEntries([...doc.querySelectorAll("#acct tr[data-mark]")].map((r) => [r.getAttribute("data-mark"), cell(r)]))).toEqual({ 9101: "BTC/USD 0.10%", 9102: "BTC/USD 0.10%", 9107: "BTC/USD 0.10%", 9110: "My ether/USD", 9115: "BTC/USD 0.30%" });
         expect(doc.querySelector("#cancelall")?.textContent).toBe("Cancel all BTC/USD 0.10%");
@@ -1546,7 +1551,7 @@ describe("how a token is shown", () => {
         expect(menu()).toEqual([[1, "BTC/USD", "0.10%", null, null, null], [2, "My ether/USD", "0.15%", null, null, null], [3, "PSI/USD", "0.30%", null, null, null], [4, "BTCUSD/USD", "0.10%", null, null, "Side pool of BTC/USD 0.10%"], [5, "BTCS/USD27", "0.10%", null, null, null], [6, "USD/USD", "0.10%", null, null, null], [8, "BTC/USD", "0.30%", null, null, null]]); // prettier-ignore
         await act(async () => root?.unmount());
         // THE SHARES OF THE TWO POOLS (her balances): each called by its pool and its pool's fee, the fee a piece of its own after the name; neither needs its handle
-        doc = await page("markets=twin&atab=balances");
+        doc = await page("markets=twin&atab=balances", starred);
         const shares = (id: number) => [doc.querySelector(`#acct tr[data-token="${id}"] .held .tok`)!].map((t) => [drawn(t).name, t.querySelector(":scope > .fee")?.textContent ?? null, drawn(t).handle, drawn(t).title])[0];
         expect([shares(5), shares(15)]).toEqual([
             ["BTC/USD Pool", " 0.10%", null, "BTC/USD Pool 0.10% · bridge-a.btc-main/mybank.usd Pool 0.10%"],
@@ -1562,7 +1567,7 @@ describe("how a token is shown", () => {
         expect([...new Set([...doc.querySelectorAll("#hlines tr[data-what=FILL]")].map(cell))].sort()).toEqual(["BTC/USD 0.10%", "BTC/USD 0.30%", "My ether/USD", "PSI/USD"]);
         await act(async () => root?.unmount());
         // THE SAMPLE NETWORK AS IT IS: no two markets are of the same two tokens, and no fee is written beside a name
-        doc = await page("atab=orders");
+        doc = await page("atab=orders", starred);
         await press(doc, "#pick");
         expect([cell(doc.querySelector('#acct tr[data-mark="9101"]')!), doc.querySelector("#cancelall")?.textContent, doc.querySelector('#picker [data-mk="4"] .sidetag')?.textContent, doc.querySelectorAll(".pair-fee, .tok > .fee").length]).toEqual(["BTC/USD", "Cancel all BTC/USD", "Side pool of BTC/USD", 0]);
         // THE RULE ITSELF, on lists made for it.
@@ -1922,6 +1927,82 @@ describe("a new market of two tokens a pool already prices", () => {
         await press(doc, "#dlg #ok");
         await until(() => !doc.querySelector("#dlg"));
         expect(make.mock.calls.map((c) => c.slice(0, 5))).toEqual([[2, 3, 1_070_000_000n, 50_000_000n, 2500]]);
+    });
+});
+
+// THE SAMPLE PERSON, on the six sample markets: three orders in BTC/USD (market 1) and one in ETH/USD (2), shares of
+// BTC/USD's pool, nothing in the other four, and no market starred.
+describe("the menu under a market's name is the person's favourites: the markets she starred, and by themselves the ones she has something in", () => {
+    /** The menu's rows: each market's number and, where it is there by itself, why. */
+    const rows = (doc: Document) => [...doc.querySelectorAll("#picker [data-mk]")].map((r) => [Number(r.getAttribute("data-mk")), r.querySelector(".tag.mine")?.textContent ?? null]);
+    /** The star by the market's name: whether it is on, and whether it can be pressed. Null: none is drawn. */
+    const star = (doc: Document) => [doc.querySelector<HTMLButtonElement>("#strip .star")].map((s) => (s ? [s.getAttribute("aria-pressed") === "true", !s.disabled] : null))[0];
+    it("it lists the markets she has orders in, each with how many, and no other market; under them All markets leads to the list of every one, and New market is kept", async () => {
+        const doc = await page("");
+        await press(doc, "#pick");
+        expect(rows(doc)).toEqual([[1, "3 orders"], [2, "1 order"]]);
+        // (a row is the market: its name, its price, its fee; the market shown is marked)
+        expect([...doc.querySelectorAll("#picker [data-mk]")].map((r) => [[...r.querySelectorAll("b > .pair .nm")].map((n) => n.textContent).join("/"), r.querySelector(":scope > .fee")?.textContent, r.getAttribute("aria-current")])).toEqual([["BTC/USD", "0.10%", "true"], ["My ether/USD", "0.15%", "false"]]); // prettier-ignore
+        expect([...doc.querySelectorAll("#picker > button:not([data-mk])")].map((b) => [b.id, b.textContent])).toEqual([["allmk", "All markets"], ["newmk", "+ New market"]]);
+        // A ROW opens its market.
+        await press(doc, '#picker [data-mk="2"]');
+        expect([strip(doc), doc.querySelector("#picker")]).toEqual(["My ether/USD", null]);
+        // ALL MARKETS: the list of every market, at its own address; the market's page is gone.
+        await press(doc, "#pick");
+        await press(doc, "#allmk");
+        await until(() => !!doc.querySelector("#allmarkets .card"));
+        expect([location.hash, [...doc.querySelectorAll("#allmarkets .card")].map((c) => Number(c.getAttribute("data-mk"))).sort(), doc.querySelector("#strip")]).toEqual(["#markets", [1, 2, 3, 4, 5, 6], null]);
+    });
+    it("a market she has nothing in is not in the menu until she stars it by its name, and leaves it when the star is taken off", async () => {
+        const doc = await page("market=3");
+        const set = vi.spyOn(mockOf(), "set_favourite");
+        await press(doc, "#pick");
+        expect([strip(doc), star(doc), rows(doc)]).toEqual(["PSI/USD", [false, true], [[1, "3 orders"], [2, "1 order"]]]);
+        await press(doc, "#strip .star");
+        await until(() => rows(doc).length === 3);
+        // (it stands where the list of markets has it, with no reason beside it: she chose it; the menu stayed open)
+        expect([star(doc), rows(doc), set.mock.calls]).toEqual([[true, true], [[1, "3 orders"], [2, "1 order"], [3, null]], [[3, true]]]);
+        expect(doc.querySelector('#picker [data-mk="3"]')?.getAttribute("aria-current")).toBe("true");
+        await press(doc, "#strip .star");
+        await until(() => rows(doc).length === 2);
+        expect([star(doc), rows(doc), set.mock.calls]).toEqual([[false, true], [[1, "3 orders"], [2, "1 order"]], [[3, true], [3, false]]]);
+    });
+    it("an order placed in a market brings it into the menu by itself, and its star is on and cannot be taken off while the order stands; cancelled, the market leaves", async () => {
+        const doc = await page("market=3");
+        const mock = mockOf(), psi = (await first(mock.markets(100, null))).find((m) => m.id === 3)!, { parsePrice } = await import("./lib/price"); // prettier-ignore
+        const set = vi.spyOn(mock, "set_favourite");
+        await press(doc, "#pick");
+        expect([star(doc), rows(doc).map(([id]) => id)]).toEqual([[false, true], [1, 2]]);
+        await act(async () => void (await mock.place_limit({ market: 3, mode: "SPOT", side: "BUY", amount: 10_000_000n, limit: parsePrice("0.1", psi.base.precision, psi.quote.precision, "BUY")!, kind: "STANDARD", expires: null, auto: false })));
+        await until(() => rows(doc).length === 3);
+        expect([star(doc), rows(doc), doc.querySelector("#strip .star")?.getAttribute("title")]).toEqual([[true, false], [[1, "3 orders"], [2, "1 order"], [3, "1 order"]], "1 order"]);
+        // (a press on it changes nothing and asks nothing)
+        await press(doc, "#strip .star");
+        expect([star(doc), set.mock.calls]).toEqual([[true, false], []]);
+        const placed = (await first(mock.orders(3)))[0];
+        await act(async () => void (await mock.cancel(placed.id)));
+        await until(() => rows(doc).length === 2);
+        expect([star(doc), rows(doc).map(([id]) => id)]).toEqual([[false, true], [1, 2]]);
+    });
+    it("with her orders gone a market stays in the menu for what else she has there: its pool's shares, and before them a margin account", async () => {
+        const gone = async (query: string) => {
+            const doc = await page(query);
+            await press(doc, "#pick");
+            expect(rows(doc)[0]).toEqual([1, "3 orders"]);
+            await act(async () => void (await mockOf().cancel_all(1)));
+            await until(() => rows(doc)[0]?.[1] !== "3 orders");
+            const said = rows(doc);
+            await act(async () => root?.unmount());
+            return said;
+        };
+        expect(await gone("")).toEqual([[1, "Pool shares"], [2, "1 order"]]);
+        expect(await gone("margin=long")).toEqual([[1, "Position"], [2, "1 order"]]);
+    });
+    it("where the network keeps no stars there is none by the name, and the menu is the markets she has something in", async () => {
+        const doc = await page("flags=network&market=3");
+        await press(doc, "#pick");
+        expect([strip(doc), star(doc), doc.querySelectorAll("#strip .star, #picker .star").length, rows(doc)]).toEqual(["PSI/USD", null, 0, [[1, "3 orders"], [2, "1 order"]]]);
+        expect([...doc.querySelectorAll("#picker > button:not([data-mk])")].map((b) => b.id)).toEqual(["allmk", "newmk"]);
     });
 });
 

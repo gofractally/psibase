@@ -50,6 +50,8 @@ button{cursor:pointer;border:0;background:none;padding:0}
 #pick{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 12px 0 10px;border-radius:8px;background:var(--chip);
   font-size:17px;font-weight:650}
 #pick .car{width:0;height:0;border:5px solid transparent;border-top-color:var(--ink2);margin-top:5px}
+/* (the market's star, star.css, stands against its name) */
+#strip>.star{margin:0 -10px 0 -14px}
 #last{font-size:22px;font-weight:650;min-width:120px}
 .stat{display:flex;flex-direction:column;line-height:1.2}
 .stat small{font-size:11px;color:var(--ink3)}
@@ -73,6 +75,13 @@ button{cursor:pointer;border:0;background:none;padding:0}
   border-radius:8px;text-align:left}
 #picker .row:hover,#picker .row[aria-current=true]{background:var(--chip)}
 #picker .row b{font-weight:600} #picker .row span{text-align:right}
+#picker .row b small{display:block;margin-top:2px;line-height:1.2}
+#picker .row b small>.tag.mine{margin-left:0}
+/* (under the favourites: the way to every other market, and a new one) */
+#picker .all{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:44px;padding:0 10px;border-radius:8px;font-weight:550}
+#picker .all::after{content:"";flex:none;width:7px;height:7px;margin-right:4px;border:solid var(--ink3);border-width:2px 2px 0 0;transform:rotate(45deg)}
+#picker .all:hover{background:var(--chip)}
+#picker .row+.all{margin-top:4px;border-top:1px solid var(--line2);border-radius:0}
 #picker .new{width:100%;min-height:44px;margin-top:4px;border-top:1px solid var(--line2);color:var(--accent);font-weight:550;border-radius:0 0 8px 8px}
 
 /* chart */
@@ -300,6 +309,9 @@ th.grp{text-align:center;border-bottom:0;padding-bottom:0}
   #acct{min-height:260px;max-height:560px}
   .pool,.posgrid{grid-template-columns:1fr 1fr}
   #picker{left:8px;top:54px}
+  /* (a narrow strip has no room beside a name with its handles: the star ends the strip, after Live. It is 44 px to
+     press and takes a line no higher than the figures beside it) */
+  #strip>.star{order:1;width:44px;height:44px;margin:-8px -10px}
   td,th{padding-left:8px;padding-right:8px}
   .hide-n{display:none} .show-n{display:block}
   #acct td,#acct th{padding-left:5px;padding-right:5px} #acct th:first-child,#acct td:first-child{padding-left:10px}

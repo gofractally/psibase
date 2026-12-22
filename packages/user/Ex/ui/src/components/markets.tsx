@@ -20,10 +20,10 @@ import { type HomeView, readHome, writeHome } from "../lib/place";
 import { useLive, useSize } from "../lib/use";
 import "../markets.css";
 import { DAY, type Day, dayChange, daySince, dayVolume, marketsAlike, prices, tokenLabel, usePage } from "../view";
+import { STAR, Star } from "./star";
 import { Pair, Tok } from "./token";
 
 // ------------------------------------------------------------ small parts
-const STAR = "M12 3.4l2.65 5.45 6 .82-4.37 4.2 1.07 5.93L12 16.98 6.65 19.8l1.07-5.93-4.37-4.2 6-.82z";
 const Arrow = ({ trend }: { trend: Trend }) => (
     <svg className="arr" viewBox="0 0 10 10" aria-hidden="true">
         {trend === "up" ? <path d="M5 1.2 9.2 8.6H.8z" /> : trend === "down" ? <path d="M5 8.8.8 1.4h8.4z" /> : trend === "flat" ? <rect x="1" y="4" width="8" height="2" rx="1" /> : null}
@@ -48,22 +48,6 @@ export function Spark({ line, trend }: { line: number[]; trend: Trend }) {
             <path className="ln" d={d} />
         </svg>
     );
-}
-
-/**
- * A market's star. One that is a favourite by itself (the person has orders, shares or a position there) keeps it:
- * the reason is beside it. Drawn only where the build keeps favourites (`home.favourites`): a star that could not be
- * kept is not offered.
- */
-export function Star({ market, favs }: { market: MarketId; favs: Favs }) {
-    const why = favs.auto.get(market), on = !!why || favs.stars.includes(market); // prettier-ignore
-    if (!home.favourites) return null;
-    return (
-        <button className="star" aria-pressed={on} aria-label={on ? "Favourite" : "Add to favourites"} disabled={!!why} title={why} onClick={(e) => { e.stopPropagation(); favs.toggle(market); }}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d={STAR} /></svg>
-            {why && <svg className="lock" viewBox="0 0 12 12" aria-hidden="true"><path className="bow" d="M3.9 5.6V4.1a2.1 2.1 0 014.2 0v1.5" /><rect x="2.4" y="5.4" width="7.2" height="5.2" rx="1.3" /></svg>}
-        </button>
-    ); // prettier-ignore
 }
 
 const Icon = ({ d }: { d: ReactNode }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>; // prettier-ignore
