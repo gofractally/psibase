@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Group, Invite, Waiting } from "./hooks";
-import { type Known, LOADING, after, pageOf, rowOf, waitsOf, welcomeOf } from "./welcome-core";
+import { type Known, LOADING, type Page, after, pageOf, rowOf, waitsOf, welcomeOf } from "./welcome-core";
 
 const waiting = (id: number, flags: Partial<Waiting> = {}): Waiting => ({ id, proposer: "bob2", reason: "", approvals: 1, needed: 2, yours: false, ready: false, sendable: false, ...flags });
 const group = (account: string, more: Partial<Group> = {}): Group => ({ account, pending: false, people: ["alice1", "bob2", "carol3"], invited: [], needed: 2, approvers: 3, waiting: [], ...more });
@@ -115,14 +115,16 @@ describe("the page", () => {
 });
 
 describe("the welcome", () => {
+    const some = (rows: Group[], invites: Invite[]): Page => ({ at: "some", rows: rows.map(rowOf), invites, live: true });
+
     it("is whole where the person is in no shared account, invited or not", () => {
-        expect.soft(welcomeOf(pageOf(read<Group[]>([]), read<Invite[]>([])))).toBe("whole");
-        expect.soft(welcomeOf(pageOf(read<Group[]>([]), read([invite("bakery5")])))).toBe("whole");
+        expect.soft(welcomeOf({ at: "none" })).toBe("whole");
+        expect.soft(welcomeOf(some([], [invite("bakery5")]))).toBe("whole");
     });
 
     it("is a slim strip where they are in one, and while that is not known", () => {
-        expect.soft(welcomeOf(pageOf(read([group("team7")]), read<Invite[]>([])))).toBe("slim");
-        expect.soft(welcomeOf(pageOf(read([group("team7")]), read([invite("bakery5")])))).toBe("slim");
+        expect.soft(welcomeOf(some([group("team7")], []))).toBe("slim");
+        expect.soft(welcomeOf(some([group("team7")], [invite("bakery5")]))).toBe("slim");
         expect.soft(welcomeOf({ at: "loading" })).toBe("slim");
         expect.soft(welcomeOf({ at: "unread" })).toBe("slim");
     });
