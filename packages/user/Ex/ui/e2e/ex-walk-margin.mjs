@@ -20,7 +20,9 @@
 //
 // THE STEPS (the job's numbers):
 //   1  a market with margin open: LENDER makes it from the page, and its form offers Spot and Margin
-//   2  LENDER enters the pool; what the Pool tab and the Pool chart say then, and again while a loan stands
+//   2  LENDER enters the pool; what the Pool tab and the Pool chart say then, and again while a loan stands: under
+//      "Lent out" what is owed of each token, the part of the pool that is, and the rate; what that pays the pool a
+//      day, and the lender's part of it. Each borrower opens the same tab while their own loan stands
 //   3  a borrower moves funds from the wallet to Margin with the Transfer dialog (which stands beside Limit and
 //      Market), then buys with a margin order; the page says what is owed, the collateral, the interest
 //      ("@ x% APR"), the margin level and the forced-cover price
@@ -47,9 +49,13 @@
 // one (the page says it before any block). HOW THE PAGE WRITES A FIGURE is stated here and held:
 //   an amount owed, held, borrowed or repaid   four digits that say something, never more places than the token
 //                                              has, TO THE NEAREST (so it may read a little more or less than is there)
-//   Balances (Spot, Margin, In wallet), the
-//   wallet's figure in the dialog, Max         to the last unit, exact
+//   Balances (Spot, Margin, In wallet), and in
+//   the Transfer dialog what the place funds
+//   leave has ("Available") and Max            to the last unit, exact: a person types from these, and a figure
+//                                              rounded for reading could say more than is there
 //   a rate                                     per cent a year, two places, to the nearest: "@ 5.00% APR"
+//   the part of a pool that is lent            per cent, two places, CUT: it never says more than is lent; under a
+//                                              hundredth of a per cent of something lent it says "<0.01%"
 //   a margin level                             two places, ROUNDED DOWN: 1.249 is "1.24x"
 //   a price                                    the places of the market's price line (three from 1 to under 100),
 //                                              to the nearest; a forced-cover price after "≈"
@@ -78,6 +84,12 @@ const reads = (amount, places) => {
     const d = Math.max(0, Math.min(places, v > 0 ? 3 - Math.floor(Math.log10(v)) : 0));
     const text = v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
     return text.includes(".") ? text.replace(/0+$/, "").replace(/\.$/, "") : text;
+};
+/** An amount to its last unit, as the page writes a balance: grouped, no zeros at the end. */
+const exact = (amount, places) => {
+    const v = BigInt(amount), unit = 10n ** BigInt(places); // prettier-ignore
+    const part = places ? (v % unit).toString().padStart(places, "0").replace(/0+$/, "") : "";
+    return (v / unit).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (part ? "." + part : "");
 };
 const pct = (ppm) => `${(ppm / 1e4).toFixed(2)}%`;
 const times = (ppm) => `${(Math.floor(ppm / 1e4 + 1e-6) / 100).toFixed(2)}x`;
@@ -357,6 +369,51 @@ try {
         const rates = await until("the Pool chart", async () => ((await x.count("#plot")) ? ((await x.text("#brates")) || "(no line of rates)") : undefined), 15000).catch(() => "(no Pool chart)"); // prettier-ignore
         return { tab, rates };
     };
+    /** How the page writes the part of a pool that is lent: per cent, two places, CUT (never more than is lent); under a hundredth of a per cent of something lent, "<0.01%". */
+    const cut2 = (lent, has) => { const ppm = Number((lent * 1000000n) / has); return lent > 0n && ppm < 100 ? "<0.01%" : `${(Math.floor(ppm / 100) / 100).toFixed(2)}%`; }; // prettier-ignore
+    /**
+     * WHAT THE POOL TAB SAYS TO WHOEVER LENDS, held. Under "Lent out" a line a token: what is owed of it now (the
+     * model's figure of the one loan that stands, `owes`; none: 0), the part that is of what the pool has of the token
+     * (the node's own figures of the pool: its side and the fees kept beside it), and the rate after @ (the model's, of
+     * the token owed). Then "Interest a day": what that loan pays a day, the model's own figure of it; and "Your part"
+     * of it, by the person's shares (`all`: they hold every share; else none).
+     */
+    const lentSays = async (p, x, owes, all, picture) => {
+        const N = p.label.toUpperCase();
+        await x.atab("pool");
+        await until("the Pool tab's lines of what is lent", async () => (await x.count("#lent [data-lent]")) > 0, 20000).catch(() => {});
+        if (!(await x.count("#lent [data-lent]"))) {
+            hold(p, false, `(2) THE POOL TAB SAYS NOTHING OF WHAT THE POOL LENDS to ${N}: "${words(await x.scope.locator("#acct").innerText()).slice(0, 300)}"`);
+            return "no line of what is lent";
+        }
+        const pool = (await chain(`{ public { market(id: ${M}) { pool { base quote feeBase feeQuote } } } }`)).public.market.pool;
+        const said = [];
+        for (const [side, at, places, has] of [["quote", 1, PQ, BigInt(pool.quote) + BigInt(pool.feeQuote)], ["base", 0, PB, BigInt(pool.base) + BigInt(pool.feeBase)]]) {
+            const mine = owes && owes.token === at + 1 ? owes : null; // (the model's tokens: 1 aurum, 2 argent)
+            const lent = mine ? BigInt(mine.amount) : 0n;
+            const want = `${reads(lent, places)} ${called[at]} · ${cut2(lent, has)} @ `;
+            const line = await until(`the line of ${called[at]}`, async () => { const s = await x.text(`#lent [data-lent="${side}"]`); return tight(s).startsWith(tight(want)) ? s : undefined; }, 20000).catch(() => x.text(`#lent [data-lent="${side}"]`)); // prettier-ignore
+            hold(p, tight(line).startsWith(tight(want)), `(6) THE POOL TAB'S LINE OF ${called[at]} LENT OUT, to ${N}: the page says "${line}"; the model has ${lent} atoms owed, of ${has} the pool has of it (the node): "${want}..." is how the page writes that`);
+            const rate = /@ ([\d.]+)% APR$/.exec(line.trim())?.[1];
+            if (mine) hold(p, `${rate}%` === pct(mine.ratePpm), `(6) THE RATE OF THE ${called[at]} LENT, to ${N}: the page says "${line}"; the model's rate is ${pct(mine.ratePpm)}`);
+            else hold(p, !!rate, `(2) THE LINE OF ${called[at]} SAYS NO RATE, to ${N}: "${line}"`);
+            const tips = await x.scope.locator(`#lent [data-lent="${side}"] [data-part]`).evaluateAll((all) => all.map((e) => e.getAttribute("title") ?? ""));
+            hold(p, tips.length === 3 && tips.every(Boolean) && new Set(tips).size === 3, `(2) THE THREE FIGURES OF THE LINE OF ${called[at]} DO NOT EACH HAVE A TIP OF THEIR OWN, to ${N}: ${JSON.stringify(tips)}`);
+            said.push(line.replace(/\s+/g, " ").trim());
+        } // prettier-ignore
+        // (the tab's figures are said in argent unless the person chose aurum beside the tabs: nobody here does)
+        const day = owes ? (owes.token === 2 ? BigInt(owes.interestDay) : null) : 0n;
+        let interest = "(not held: the loan is of aurum, said in argent at the pool's price)";
+        if (day !== null) {
+            const want = `≈ ${reads(day, PQ)} ${called[1]}`;
+            interest = await shows(p, `the Pool tab's Interest a day, to ${N}`, () => x.text("#interestday"), want);
+            const part = await x.text("#myinterest");
+            hold(p, tight(part) === tight(all ? want : `≈ 0 ${called[1]}`), `(6) ${N}'S PART OF THE INTEREST A DAY: the page says "${part}"; ${all ? `they hold every share, and the pool's is "${want}"` : "they hold no share"}`);
+            interest += `, Your part ${part}`;
+        }
+        if (picture) await shot(p, p.page, picture);
+        return `Lent out: ${said.join(" | ")}; Interest a day ${interest}`;
+    };
     await step(lender, "2 LENDER enters the pool (the pool lends: there is no Lend order): 1,000 aurum and 2,000 argent deposited from the wallet, then Enter pool; what the page says to a lender", async () => {
         const x = xl.x;
         lender.markPrompts();
@@ -395,8 +452,9 @@ try {
         const mine = await until("the Pool tab says the shares", async () => (atoms((await x.text("#myshares")).split("·")[0], PB) === shares ? x.text("#myshares") : undefined), 20000).catch(() => x.text("#myshares"));
         hold(lender, atoms(mine.split("·")[0], PB) === shares, `(6) LENDER'S SHARES: the Pool tab says "${mine}"; the model gives ${shares} atoms`);
         const says = await poolSays(x);
+        const lent = await lentSays(lender, x, null, true, null);
         hold(lender, questions.join() === "1,1,0", `THE WALLET'S QUESTIONS for two deposits and the pool's entry were ${questions.join(", ")}: one each for a deposit and none for the entry is the rule`);
-        return `before: "${before}"; the sheet: "${sheet.slice(0, 260)}"; the model: ${JSON.stringify(answer.result)}; THE POOL TAB SAYS: ${says.tab.join(" | ")}; THE POOL CHART'S LINE OF RATES: "${says.rates}"; nothing on either says what is lent or that the shares earn interest; THE WALLET'S QUESTIONS: ${questions[0]} and ${questions[1]} for the two deposits, ${questions[2]} for the entry; ${tally(lender, pushes)}`;
+        return `before: "${before}"; the sheet: "${sheet.slice(0, 260)}"; the model: ${JSON.stringify(answer.result)}; THE POOL TAB SAYS: ${says.tab.join(" | ")}; THE POOL CHART'S LINE OF RATES: "${says.rates}"; with nothing lent yet, ${lent}; THE WALLET'S QUESTIONS: ${questions[0]} and ${questions[1]} for the two deposits, ${questions[2]} for the entry; ${tally(lender, pushes)}`;
     });
     if (stopHere("pool")) throw stopped();
 
@@ -684,6 +742,9 @@ try {
                 figure = `; with ${needs[1]} ${needs[2]} less a thousandth put in the model refuses the order, with a thousandth more it takes it`;
             }
             const offer = await x.text("#offers");
+            // (the picture is of the form with its reason: the page's word of the order before, which it takes away
+            // itself, would stand over the button on a narrow page)
+            await until("the page's last word has gone", async () => (await x.count("#toast")) === 0, 15000);
             await shot(p, p.page, "4-refused-order");
             // THE MOST THE PAGE OFFERS: a press fills the amount with it; the model takes that order, and refuses one unit more.
             let most = "(no offer)";
@@ -711,10 +772,16 @@ try {
                 const says = await poolSays(xls);
                 const o = play().of(who).owes;
                 hold(lender, tight(says.rates).includes(tight(`${pct(o.ratePpm)} ${called[1]}`)), `(6) THE POOL CHART'S RATE OF ARGENT: "${says.rates}"; the model's rate of the argent lent is ${o.ratePpm} ppm a year (${pct(o.ratePpm)})`);
-                await shot(lender, lender.page, "2-lender-while-a-loan-stands");
-                return `THE POOL TAB SAYS: ${says.tab.join(" | ")}; THE POOL CHART'S LINE OF RATES: "${says.rates}"; ${o.amount} atoms of argent are lent out of this pool now (the model), at ${pct(o.ratePpm)} a year: the page says the rate to a lender, and says nowhere how much is lent, nor that the shares earn it`;
+                const lent = await lentSays(lender, xls, o, true, "2-lender-pool-tab-while-a-loan-stands");
+                return `${lent}; THE POOL CHART'S LINE OF RATES: "${says.rates}"; the model: ${o.amount} atoms of argent are owed to this pool now, at ${pct(o.ratePpm)} a year, ${o.interestDay} atoms a day; THE POOL TAB SAYS: ${(await poolSays(xls)).tab.join(" | ")}`;
             }, { fatal: false });
         }
+
+        await step(p, `2 ${N}, who holds no share, opens the Pool tab while the loan stands: what the pool lends now, what part of the pool that is, at what rate, and what it pays the pool a day`, async () => {
+            const said = await lentSays(p, x, play().of(who).owes, false, "2-pool-tab-while-a-loan-stands");
+            await x.atab("positions");
+            return said;
+        }, { fatal: false });
 
         // ------------------------------------------------------------ 5: pays back, part and then all
         const open = plan.by === "position"
@@ -740,6 +807,7 @@ try {
                 said.level = await shows(p, `${N}'s payment of ${text}: Margin level after`, () => x.text("#mv-after b"), times(after.levelBefore));
             }
             const says = words(await x.scope.locator("#dlg").innerText());
+            if (!all) await shot(p, p.page, "5-transfer-from-the-wallet-says-what-it-repays");
             const asked = await transferred(1, `the payment of ${text} argent from the wallet`);
             hold(p, moved(asked[0], "argent", PQ) === amount, `(5) THE WALLET'S PAGE DID NOT SAY THE ${text} argent TYPED: ${sentence(asked[0])}`);
             purse[who].silver -= amount;
@@ -810,7 +878,15 @@ try {
             await outDialog(GOLD, "aurum");
             await x.type("#mv-amt", "1", "the dialog: the amount");
             await x.send("#dlg #ok", "the dialog: Transfer");
+            // (the wallet's question; or, where the wallet is never asked, the exchange's own word that it is done)
+            const first = await until("the wallet's question, or the exchange's word of the transfer", async () => (walletAsk(p.page) ? "asked" : /Transferred/.test(await x.text("#toast").catch(() => "")) ? "done" : undefined), 60000);
+            if (first !== "asked") {
+                hold(p, false, `(5) THE WALLET WAS NOT ASKED for a transfer out of Margin to the wallet: the exchange says "Transferred", and no question of the wallet's came`);
+                return `the wallet was not asked; ${await balances(p, x, who, "after a transfer to the wallet that the wallet was not asked about")}`;
+            }
             await namedByHome(p.page);
+            await until("the wallet's question is drawn", async () => (await walletAsk(p.page)?.getByRole("button", { name: /^Decline$/ }).first().isVisible().catch(() => false)) || undefined, 30000).catch(() => {});
+            await shot(p, p.page, "5-the-wallets-one-question-margin-to-wallet");
             const said = await answerWallet(p, p.page, /^Decline$/, "the wallet's page: Decline");
             hold(p, takes(said, "aurum", PB) === gold("1"), `(5) THE WALLET'S PAGE DID NOT ASK TO TAKE THE 1 aurum TYPED OUT OF THE ACCOUNT AT THE EXCHANGE: ${asksToTake(said)}`);
             await until("the wallet's page has gone", async () => !walletAsk(p.page), 30000);
@@ -832,7 +908,7 @@ try {
                 const has = BigInt(play().of(who).held[at]);
                 if (has === 0n) continue;
                 await outDialog(token, name);
-                const most = await shows(p, `${N}'s dialog, Margin to the wallet: Available of ${name}`, () => x.text("#mv-avail"), reads(has, places));
+                const most = await shows(p, `${N}'s dialog, Margin to the wallet: Available of ${name}`, () => x.text("#mv-avail"), exact(has, places));
                 await x.press("#mv-max", "the dialog: Max");
                 const filled = await until("Max fills the amount", async () => (await x.value("#mv-amt")) || undefined, 10000).catch(() => "");
                 hold(p, atoms(filled, places) === has, `(5) MAX DOES NOT FILL IN ALL THAT IS THERE, TO THE LAST UNIT: the amount is "${filled}"; the margin account holds ${has} atoms of ${name}`);
