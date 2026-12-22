@@ -644,6 +644,28 @@ fn the_approval_screen_names_who_asks_first_and_on_the_approve_key_and_shows_the
     );
 }
 
+/// The fault this catches: the terminal's question about reading naming
+/// less than an app is then told (the page's and the plugin's own words
+/// are held by their own tests).
+#[test]
+fn the_question_about_reading_names_all_that_the_app_would_read() {
+    let screen = presented(&api::Requested {
+        what: api::what::BALANCES.into(),
+        token: 0,
+        amount: String::new(),
+        units: String::new(),
+        ..payment(None, "")
+    });
+    for said in [
+        "@shop asks to see your balances",
+        "The app @shop wants to read, on this device: your balances;",
+        "what waits for you to accept; which tokens you have accepted or rejected.",
+        "It can read them whenever you use it; it cannot move anything.",
+    ] {
+        assert!(screen.contains(said), "{said}:\n{screen}");
+    }
+}
+
 #[test]
 fn a_later_approval_says_when_the_first_was_and_a_decline_is_one_key() {
     // 1 800 000 000 s is 2027-01-15.
