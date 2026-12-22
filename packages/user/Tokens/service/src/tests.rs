@@ -320,6 +320,16 @@ fn push(chain: &Chain, sender: Account, action: &Action) -> Result<Done, String>
         }
         Action::SetIcon { token, handle } => done(w.setIcon(token, handle)),
         Action::RemoveIcon { token } => done(w.removeIcon(token)),
+        Action::Describe {
+            token,
+            display_name,
+            description,
+            rim,
+        } => done(w.describe(token, display_name, description, rim)),
+        Action::SetMark { handle } => done(w.setMark(handle)),
+        Action::RemoveMark => done(w.removeMark()),
+        Action::NameKind { kind, name } => done(w.nameKind(kind, name)),
+        Action::SetHalves { token, a, b } => done(w.setHalves(token, a, b)),
         Action::CreateNamed {
             precision,
             max_issued,
@@ -595,6 +605,54 @@ fn assert_same_rows(chain: &Chain, model: &MemLedger, at: usize) {
         .map(|(token, handle)| (*token, *handle))
         .collect();
     assert_eq!(icons, expected, "the icons of tokens, at {at}");
+
+    // The display data: what issuers say their tokens are, accounts'
+    // marks, trustees' names for their kinds of account, and the two
+    // tokens a token stands for. Row for row.
+    let words: Vec<_> = chain
+        .open::<_, WordsTable>()
+        .get_index_pk()
+        .iter()
+        .map(|r| {
+            (
+                r.token,
+                tokens_core::ledger::Words {
+                    display_name: r.display_name,
+                    description: r.description,
+                    rim: r.rim,
+                },
+            )
+        })
+        .collect();
+    let expected: Vec<_> = s.words.clone().into_iter().collect();
+    assert_eq!(words, expected, "what issuers say tokens are, at {at}");
+    let marks: BTreeSet<_> = chain
+        .open::<_, MarkTable>()
+        .get_index_pk()
+        .iter()
+        .map(|r| (r.issuer.value, r.handle))
+        .collect();
+    let expected: BTreeSet<_> = s.marks.iter().map(|(a, h)| (*a, *h)).collect();
+    assert_eq!(marks, expected, "the marks of accounts, at {at}");
+    let kind_names: BTreeSet<_> = chain
+        .open::<_, KindNameTable>()
+        .get_index_pk()
+        .iter()
+        .map(|r| ((r.trustee.value, r.kind), r.name))
+        .collect();
+    let expected: BTreeSet<_> = s.kind_names.clone().into_iter().collect();
+    assert_eq!(
+        kind_names, expected,
+        "trustees' names for their kinds of account, at {at}"
+    );
+    let halves: Vec<_> = chain
+        .open::<_, HalvesTable>()
+        .get_index_pk()
+        .iter()
+        .map(|r| (r.token, (r.a, r.b)))
+        .collect();
+    let expected: Vec<_> = s.halves.clone().into_iter().collect();
+    assert_eq!(halves, expected, "the halves of tokens, at {at}");
 
     // The names issuers gave their tokens.
     let names: Vec<_> = chain
@@ -2188,7 +2246,8 @@ impl<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>> P
 }
 
 /// The action was refused, in words that contain `why`.
-fn refused(r: impl Pushed, why: &str) {
+#[track_caller]
+pub(crate) fn refused(r: impl Pushed, why: &str) {
     let error = r.error().unwrap_or_default();
     assert!(error.contains(why), "{error:?} is not {why:?}");
 }

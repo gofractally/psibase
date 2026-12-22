@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { accountNumber } from "../../../../../shared-ui/lib/account-codec.ts";
 import { headline, sitePath } from "../plugin/roles-host";
 import { actingOf } from "./acting";
-import { type Leaving, actionsOf as wireActionsOf, answerOf, isAccount, saidOf, whyNotCounted, whyNotLeaving, whyNotSent, whyNotTheDocks, whyNotWrapped, workingOf } from "./roles-wire";
+import { type Leaving, actionsOf as wireActionsOf, answerOf, isAccount, outOfFuel, refusedForFuel, saidOf, sendFailure, whyNotCounted, whyNotLeaving, whyNotSent, whyNotTheDocks, whyNotWrapped, workingOf } from "./roles-wire";
 import { accountNumber as packedAccountNumber, actionsOf, methodNumber, packSignedTransaction, packTransaction, transactionOfSigned } from "./transaction";
 
 const propose = { sender: "alice", service: "auth-multi", method: "propose", data: "0a0b" };
@@ -138,6 +138,49 @@ describe("the door where a send of the dock's leaves", () => {
     });
     it("bytes that are not one signed transaction: not sent", () => {
         expect(whyNotLeaving(named, () => actionsOf(transactionOfSigned(Uint8Array.of(1, 2, 3))), number)).toMatch(/could not be read/);
+    });
+});
+
+// A SEND AS AN ENTERED ACCOUNT THAT THE NODE REFUSES BECAUSE THAT ACCOUNT HAS NO FUEL (gofractally/psibase#3031): the
+// account pays for what is sent as it. The host reads the node's words in ONE place and gives the dock a code.
+describe("a send of the dock's that the account billed for it cannot pay", () => {
+    /** A failed call as the supervisor gives it on (acting.ts `failedBy`): its words, and whose plugin produced it. */
+    const failed = (message: string, producer?: string) => Object.assign(new Error(message), { unanswered: false }, producer ? { producer } : {});
+    it("is the resource service's sentence about exactly the account that sends, from the transaction's own plugin", () => {
+        expect(refusedForFuel("shop-2026", failed("shop-2026 has insufficient resource balance", "transact"))).toBe(true);
+        expect(refusedForFuel("acme", failed("acme has insufficient resource balance", "transact"))).toBe(true);
+    });
+    it("nothing else is: another account's fuel, the words inside a longer text or cut off, another plugin's words, another refusal", () => {
+        for (const [message, producer] of [
+            ["alice has insufficient resource balance", "transact"],
+            ["shop-20260 has insufficient resource balance", "transact"],
+            ["xshop-2026 has insufficient resource balance", "transact"],
+            ["shop-2026 has insufficient resource balance.", "transact"],
+            ["shop-2026 has insufficient resource balance for this", "transact"],
+            ["profiles: shop-2026 has insufficient resource balance", "transact"],
+            ["shop-2026 has insufficient resource", "transact"],
+            ["SHOP-2026 has insufficient resource balance", "transact"],
+            ["Missing required authority", "transact"],
+            ["", "transact"],
+            // (The same words, said by a plugin that is not the transaction's own: an app's, the account's own service's, nobody's.)
+            ["shop-2026 has insufficient resource balance", "profiles"],
+            ["shop-2026 has insufficient resource balance", "auth-multi"],
+            ["shop-2026 has insufficient resource balance", "transact2"],
+            ["shop-2026 has insufficient resource balance", undefined],
+        ] as const)
+            expect(refusedForFuel("shop-2026", failed(message, producer)), `${producer}: ${message}`).toBe(false);
+        // (No sender: nothing is anybody's fuel. What is no failure at all.)
+        expect(refusedForFuel("", failed(" has insufficient resource balance", "transact"))).toBe(false);
+        for (const not of [undefined, null, "shop-2026 has insufficient resource balance", 7]) expect(refusedForFuel("shop-2026", not)).toBe(false);
+    });
+    it("the frame answers it with the code and words that can be read; any other failure with its words and NO code, whatever code it carries", () => {
+        expect(sendFailure(outOfFuel("shop-2026"))).toEqual({ ok: false, code: "out-of-fuel", message: "roles: shop-2026 is out of fuel" });
+        expect(sendFailure(failed("shop-2026 has insufficient resource balance", "transact"))).toEqual({ ok: false, message: "shop-2026 has insufficient resource balance" });
+        expect(sendFailure(Object.assign(new Error("roles: nothing was sent"), { code: "refused" }))).toEqual({ ok: false, message: "roles: nothing was sent" });
+        expect(sendFailure(Object.assign(new Error("no"), { code: 7 }))).toEqual({ ok: false, message: "no" });
+        expect(sendFailure("the frame is gone")).toEqual({ ok: false, message: "the frame is gone" });
+        // (Its words are cut as every failure's are.)
+        expect(sendFailure(new Error("x".repeat(400))).message).toHaveLength(300);
     });
 });
 

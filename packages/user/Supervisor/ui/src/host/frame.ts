@@ -43,7 +43,7 @@
 // behind `transact`, and a client plugin's transaction is handed to it
 // (`legacy.submit`). The host never sees a key. (The design's vault, its
 // own origin running vault.wasm, replaces this; it is not built.)
-import { type WireAction, actionsOf, isAccount, saidOf, whyNotCounted, whyNotTheDocks } from "./roles-wire";
+import { type WireAction, actionsOf, isAccount, saidOf, sendFailure, whyNotCounted, whyNotTheDocks } from "./roles-wire";
 import {
     CLIENT_PLUGIN_MESSAGE,
     type ClientPluginRequest,
@@ -830,9 +830,10 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                         ? legacy.rolesWorking?.(page.origin, account, actions[0]).then((said) => said ?? null)
                       : legacy.rolesSend?.(page.origin, user, account, actions, acting).then(() => true);
             if (!doing) return fail("this frame does not unwind sends");
+            // (A FAILED SEND carries its one code where it has it, "out of fuel": ./roles-wire.ts `sendFailure`.)
             const said = await doing.then(
                 (value) => ({ ok: true as const, value }),
-                (e: unknown) => ({ ok: false as const, message: String((e as Error)?.message ?? e).slice(0, 300) }),
+                (e: unknown) => (request.action === "roles-send" ? sendFailure(e) : { ok: false as const, message: String((e as Error)?.message ?? e).slice(0, 300) }),
             );
             if (page.closed || page.user !== user) return;
             return post({ kind: "roles", id: request.id, ...said });

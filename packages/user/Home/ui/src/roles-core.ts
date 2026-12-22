@@ -244,7 +244,7 @@ export interface ApprovalSheet {
     title: string;
     /** WHO SENDS the transaction that "Approve" signs: the account in use, or the person (what then goes out is that account's layers' own, a proposal). */
     sender: string;
-    /** THE DOCK'S OWN SENTENCE OF WHAT "Approve" DOES, over the list: who signs, where, as whom it is sent, and that it may wait. Nothing the app wrote is in it. */
+    /** THE DOCK'S OWN SENTENCE OF WHAT "Approve" DOES, over the list: who signs and where (WHO SENDS is the line's, and is not said again), and that it may wait ONLY WHERE IT CAN. Nothing the app wrote is in it. */
     says: string;
     /** The dock's own line over the list: whose naming the lines under it are. */
     named: string;
@@ -256,7 +256,14 @@ export interface ApprovalSheet {
 /**
  * WHAT THE SHEET SAYS: the account; WHO SENDS the transaction (the layer in turn: it is the one that answered
  * keys); THE DOCK'S OWN SENTENCE of what "Approve" does (issue 2701: the surface that
- * takes an approval says in its own fixed words what is approved); and every action of `handed[0]` (WHAT THE APP
+ * takes an approval says in its own fixed words what is approved); and the list of what the app asked for.
+ * NOTHING IS SAID TWICE, AND EVERY WORD IS TRUE OF THE ROAD TAKEN (issue 3031): who sends is the line's alone, and
+ * the sentence says that what is asked may wait as a proposal only where it can:
+ *   THE ACCOUNT IN USE ITSELF SENDS (`at` 0: its service answered keys, one person's approval being enough): what
+ *     the app asked for goes out as it is and runs; nothing can wait, and nothing is said of waiting.
+ *   THE PERSON, OR AN ACCOUNT BETWEEN, SENDS FOR IT: what goes out is an action of the service of the layer above,
+ *     and whether what the app asked for then runs or waits is that service's own word, known after the send.
+ * The list: every action of `handed[0]` (WHAT THE APP
  * ASKED FOR, never what a layer made of it), in order, each as "<service> · <method>", its argument behind
  * "Details": the size, and the bytes up to a bound. A line is the app's own naming (the method is any text it
  * chose): it is drawn set apart as the app's, under the dock's line that says so (approvals.ts `approvalBody`).
@@ -264,7 +271,7 @@ export interface ApprovalSheet {
 export const approvalOf = (relay: Relay, nameOf: (account: string) => string): ApprovalSheet => ({
     title: `As ${nameOf(relay.order[0])}`,
     sender: relay.at === 0 ? `Sent by ${nameOf(relay.order[0])}` : relay.at === relay.order.length - 1 ? `Sent by you, for ${nameOf(relay.order[0])}` : `Sent by ${nameOf(relay.order[relay.at])}, for ${nameOf(relay.order[0])}`,
-    says: `Approve signs the actions below on this device and sends them as ${nameOf(relay.order[0])}. If ${nameOf(relay.order[0])} needs more approvals, they wait as a proposal.`,
+    says: relay.at === 0 ? "Approve signs the actions below on this device." : `Approve signs the actions below on this device. If ${nameOf(relay.order[0])} needs more approvals, they wait as a proposal.`,
     named: "What the app asked to send, as it named it:",
     actions: (relay.handed[0] ?? []).map((action) => {
         const hex = typeof action.data === "string" && /^(?:[0-9a-f]{2})*$/i.test(action.data) ? action.data : undefined;
@@ -463,6 +470,19 @@ export const REFUSED = "refused";
 export const isRefusal = (failure: unknown): boolean => (failure as { code?: unknown } | null)?.code === REFUSED;
 /** A failure of the frame's as the dock's carrier gives it on: its words, with its code where it said one. */
 export const failureOf = (message: unknown, code: unknown, otherwise: string): Error => Object.assign(new Error(typeof message === "string" ? message.slice(0, 300) : otherwise), typeof code === "string" ? { code: code.slice(0, 32) } : {});
+/**
+ * THE CODE OF THE FRAME'S ANSWER where a send AS AN ACCOUNT THE PERSON ENTERED was refused by the node because that
+ * account, which pays for what is sent as it, has no fuel (Supervisor host/roles-wire.ts `OUT_OF_FUEL`).
+ */
+export const OUT_OF_FUEL = "out-of-fuel";
+/**
+ * THE DOCK'S PLAIN LINE FOR A SEND IN A ROLE THAT WAS NOT SENT: the window's title, over the way to the page of the
+ * account in use. THE NODE'S WORDS ARE NEVER SHOWN AND NEVER READ HERE: the dock goes by the frame's code, and by
+ * nothing in a failure's text. `OUT_OF_FUEL`: `sender`, the account that sent it (on the direct road the account in
+ * use itself), pays for it and has no fuel. Anything else: that it was not sent as `account`, and no more.
+ */
+export const notSentWords = (failure: unknown, account: string, sender: string, nameOf: (account: string) => string): string =>
+    (failure as { code?: unknown } | null | undefined)?.code === OUT_OF_FUEL ? `It was not sent: ${nameOf(sender)} is out of fuel` : `It was not sent as ${nameOf(account)}`;
 /** The dock's small notice while the role in use cannot be confirmed: said once that has lasted (`saysUnread`). */
 export const cantConfirmWords = (name: string): string => `Can't confirm ${name} just now`;
 /** What a send is answered meanwhile. */

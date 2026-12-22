@@ -20,7 +20,7 @@
 // (`ask`), and what an event says, is the text of the account's NUMBER. For most accounts the two are one text. So
 // an account of the plugin's is never looked for in the record by `account` (that is for showing), but by `number`:
 // the text of its number, which the plugin says beside it.
-import { account, clientPlugin, ownsTab } from "/common/common-lib.js";
+import { account, clientPlugin, leaveField, ownsTab, quietField } from "/common/common-lib.js";
 import { MOTION, SERVICE, UNION, ask, redrawsOn, count, details, f, face, h, plugin, proposedNotice, reasonOf, span, standing, time, top, when } from "/lib.js";
 
 const page = document.getElementById("page");
@@ -258,9 +258,26 @@ const unionPage = async (name) => {
 
 // ---------------------------------------------------------------------- home
 
+/**
+ * "OPEN A UNION" is typed into a field that takes an account's name and is NOBODY'S SIGN-IN. What such a field says
+ * to a browser and a password manager is the library's (`quietField`): an example for a placeholder, never a
+ * description ("account name" is read as a sign-in's first field, and the manager lays its saved accounts over the
+ * page), no `name`, and none of a manager's words in its id or in what a screen reader is told.
+ */
+const FIND_WORDS = { example: "tradeunion", id: "find-union", label: "Which union" };
+const FIND = `#${FIND_WORDS.id}`;
+
 const homePage = async () => {
-    const find = h("input", { class: "uv-box", name: "union", placeholder: "A union's account name", autocomplete: "off", autocapitalize: "none", maxlength: "18", "aria-label": "A union's account name" });
-    const finder = h("form", { class: "uv-find", onsubmit: (e) => (e.preventDefault(), find.value.trim() && location.assign(`/?union=${encodeURIComponent(find.value.trim().toLowerCase())}`)) }, find, h("button", { class: "uv-btn", type: "submit", text: "Open" }));
+    const find = quietField(h("input", { class: "uv-box", maxlength: "18" }), FIND_WORDS);
+    const open = (e) => {
+        e.preventDefault();
+        const union = find.value.trim().toLowerCase();
+        if (!union) return;
+        // (The union's page takes this one's place: the field the person was in is left.)
+        leaveField();
+        location.assign(`/?union=${encodeURIComponent(union)}`);
+    };
+    const finder = h("form", { class: "uv-find", onsubmit: open }, find, h("button", { class: "uv-btn", type: "submit", text: "Open" }));
     if (!me) return [top(null, me), h("div", { class: "uv-body" }, h("p", { class: "uv-note", text: "Sign in to see the unions you are a member of and what waits for your vote." }), h("h2", { class: "uv-h", text: "Open a union" }), finder)];
     // (The reader's unions are the client plugin's to say, each with the votes the reader holds in it.)
     const [{ awaiting }, unions] = await Promise.all([ask(`query { awaiting(member: "${me}") { ${MOTION} } }`), clientPlugin().call("unions", {})]);
@@ -293,8 +310,11 @@ let shown;
 async function draw() {
     try {
         const body = here.has("motion") ? await motionPage(here.get("motion").replace(/\D/g, "")) : here.has("union") ? await unionPage(here.get("union").toLowerCase().replace(/[^a-z0-9#-]/g, "")) : await homePage();
+        // (What was drawn goes, and a field the person was in with it: the field is left first. The library's `leaveField`.)
+        leaveField();
         page.replaceChildren(...body);
     } catch (e) {
+        leaveField();
         page.replaceChildren(top(null, me), h("div", { class: "uv-body" }, h("p", { class: "uv-note bad", role: "alert", text: `This page could not be read. ${reasonOf(e)}` }), h("div", { class: "uv-acts one" }, h("button", { class: "uv-btn", type: "button", text: "Try again", onclick: () => void draw() }))));
     }
     shown = said;
@@ -309,7 +329,7 @@ await draw();
 // is not taken from them: the start page with a name typed into "Open a union" waits.
 // (The event's block is the library's to mind: it has raised this page's read floor before this runs; see `ask`.)
 clientPlugin().on("roles_members_changed", (args) => {
-    const typing = !!page.querySelector('input[name="union"]')?.value;
+    const typing = !!page.querySelector(FIND)?.value;
     if (!redrawsOn(shows, args?.account, typing)) return;
     said = shown;
     void draw();

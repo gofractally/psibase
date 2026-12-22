@@ -6,7 +6,6 @@
 appstore: S1 S3
 auth-multi: S1
 chat: S1
-favor: S1 S3
 forum: S1
 hosts: S1
 invite: S1 S3

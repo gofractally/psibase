@@ -55,12 +55,16 @@ const AUTH: Record<string, string> = { alice: "auth-sig", "shop-2026": "auth-del
  * account the sender of every action added, asks THAT account's auth service for the claim (`claims`: who was asked),
  * has the key store sign, and posts the signed transaction through the supervisor's request hook.
  * `finish`: a transact plugin that does something else with what was added.
+ * `refuses`: THE NODE REFUSES THE PUSH in these words: the transaction's plugin fails as the real one does (its typed
+ * error of a push, with the refusal: Transact plugin admin `finish`), after the transaction left through the door.
  */
-const supervisorWith = (finish?: (added: Added[], signedIn: string) => Added[]) => {
+const supervisorWith = (finish?: (added: Added[], signedIn: string) => Added[], refill?: { service: string }, refuses?: string) => {
     const supervisor = new Supervisor();
     const pushed: Added[][] = [];
     const claims: string[] = [];
     const asked: string[] = [];
+    /** How many times the refill's function was RUN (`refill`: the service whose plugin it is, as the chain maps the transaction plugin's import). */
+    const refills: string[] = [];
     let added: Added[] = [];
     /** Who called the plugin that is running: the frame below its own on the host's stack. */
     const stackTop = () => (supervisor as unknown as { context?: { stack: { peek(depth: number): { service: string } | undefined } } }).context?.stack.peek(1)?.service;
@@ -77,15 +81,29 @@ const supervisorWith = (finish?: (added: Added[], signedIn: string) => Added[]) 
         // An app's own plugin: asked by its page, it adds one action of its own to the open transaction.
         plugin("tokens", "plugin", () => supervisor.call({ service: "transact", plugin: "plugin", intf: "api", method: "add-action-to-transaction", params: ["credit", Uint8Array.of(5)] } as never)),
         plugin("accounts", "query", (method, params) => (method === "get-account" && AUTH[String(params[0])] ? { authService: AUTH[String(params[0])] } : undefined)),
+        // THE REFILL OF FUEL, as a plugin that tops the tank up does it: asked by the transaction's plugin before the
+        // transaction is made, it adds its own action to the open transaction. (The network's own adds nothing now;
+        // one that does is what the host's door was written against: supervisor.ts `call`.)
+        ...(refill
+            ? [
+                  plugin(refill.service, "plugin", (method) => {
+                      refills.push(method);
+                      return supervisor.call({ service: "transact", plugin: "plugin", intf: "api", method: "add-action-to-transaction", params: ["refill", Uint8Array.of(8)] } as never);
+                  }),
+              ]
+            : []),
         plugin("transact", "admin", (method) => {
             if (method === "start-tx") added = [];
             if (method === "finish-tx" && added.length) {
+                // (As the real one: the refill is asked for first, for the sender of the first action. Transact plugin admin `finish`)
+                if (refill) supervisor.call({ service: refill.service, plugin: "plugin", intf: "transact", method: "auto-fill-gas-tank", params: [added[0].sender] } as never);
                 const who = signedIn();
                 claims.push(`${AUTH[who]} for ${who}`);
                 const leaves = finish ? finish(added, who) : added;
                 const signature = supervisor.sign(new Uint8Array(32), KEY as unknown as string);
                 const body = packSignedTransaction(packTransaction(leaves, undefined, [{ service: accountNumber("verify-sig")!, data: KEY }]), [signature]);
                 supervisor.checkOutgoing({ uri: PUSH, method: "POST", headers: [], body: { tag: "bytes", val: body } } as never);
+                if (refuses !== undefined) throw { code: 500, producer: { service: "transact", plugin: "admin" }, message: refuses, refusal: { cause: "service", trxId: new Uint8Array(32), bytes: new TextEncoder().encode(refuses), text: refuses } };
                 pushed.push(leaves);
             }
             return null;
@@ -105,7 +123,7 @@ const supervisorWith = (finish?: (added: Added[], signedIn: string) => Added[]) 
             if (!ctx.plugins.some((e) => e.id.plugin === p.id.plugin)) ctx.plugins.push(p);
         }
     });
-    return { supervisor, pushed, claims, asked };
+    return { supervisor, pushed, claims, asked, refills };
 };
 
 const save = { sender: "shop-2026", service: "profiles", method: "setProfile", data: "01" };
@@ -196,6 +214,51 @@ describe("Supervisor.rolesSend", () => {
         const { supervisor, pushed } = supervisorWith((added) => added.map((a) => ({ ...a, sender: "acme" })));
         await expect(supervisor.rolesSend(HOME, "alice", "acme", [propose], acme)).rejects.toThrow(/action 0 is not sent by alice/);
         expect(pushed).toEqual([]);
+    });
+
+    // FAULT: the refill of fuel is asked for in a send of the dock's as in any legacy transaction. What it adds is an
+    // action nobody named, sent by whoever the transaction's plugin is told is signed in: in a send as an entered
+    // account, the ACCOUNT buying fuel by the person's setting. (And what leaves would no longer be what was named:
+    // the send would be refused where it leaves, for every account with a refill due.)
+    for (const service of ["vserver", "virtual-server"])
+        it(`THE REFILL OF FUEL IS NOT PUT INTO A SEND OF THE DOCK'S (its plugin at ${service}): as an entered account, and as the person, exactly what was named leaves and the refill is not asked for`, async () => {
+            // (How a send ended, as words: each check below then says its own, whatever became of the one before.)
+            const ended = (send: Promise<void>) => send.then(() => "sent", (e: unknown) => String((e as Error)?.message ?? e));
+            const direct = supervisorWith(undefined, { service });
+            expect.soft(await ended(direct.supervisor.rolesSend(HOME, "alice", "shop-2026", [save, credit], shop))).toBe("sent");
+            expect.soft(direct.pushed.map(said)).toEqual([["shop-2026 profiles::setProfile 1", "shop-2026 tokens::credit "]]);
+            expect.soft(direct.refills).toEqual([]);
+            const proposal = supervisorWith(undefined, { service });
+            expect.soft(await ended(proposal.supervisor.rolesSend(HOME, "alice", "acme", [propose], acme))).toBe("sent");
+            expect.soft(proposal.pushed.map(said)).toEqual([["alice auth-multi::propose 10,11"]]);
+            expect.soft(proposal.refills).toEqual([]);
+        });
+    it("THE CONTROL: in a legacy page's own call the refill is asked for and what it adds leaves with the page's action, as before", async () => {
+        const { supervisor, pushed, refills } = supervisorWith(undefined, { service: "vserver" });
+        vi.spyOn(window.parent, "postMessage").mockImplementation(() => undefined);
+        await supervisor.entry(TOKENS, "page-call-2", { service: "tokens", plugin: "plugin", intf: "api", method: "credit", params: [] } as never);
+        expect(pushed.map(said)).toEqual([["alice tokens::credit 5", "alice vserver::refill 8"]]);
+        expect(new Set(refills)).toEqual(new Set(["auto-fill-gas-tank"]));
+    });
+
+    // FAULT: a send as an entered account that the node refuses because THAT ACCOUNT cannot pay is told to the dock
+    // like any other failure (the dock then cannot say why, short of reading the node's words itself); or the code is
+    // given for somebody else's fuel, for another refusal, or for the person's own send.
+    it("OUT OF FUEL: the node refuses a send as an entered account because that account cannot pay for it: the dock is told so by a code of its own, and nothing else is given that code", async () => {
+        const ended = (send: Promise<void>) => send.then(() => ({ sent: true }) as object, (e: unknown) => ({ code: (e as { code?: unknown }).code, message: String((e as Error)?.message ?? e) }));
+        const dry = supervisorWith(undefined, undefined, "shop-2026 has insufficient resource balance");
+        expect.soft(await ended(dry.supervisor.rolesSend(HOME, "alice", "shop-2026", [save], shop))).toEqual({ code: "out-of-fuel", message: "roles: shop-2026 is out of fuel" });
+        expect.soft(dry.pushed).toEqual([]);
+        // (Another account's fuel; the words in a longer text; another refusal: the failure as it came, and no code.)
+        for (const words of ["alice has insufficient resource balance", "profiles: shop-2026 has insufficient resource balance", "Missing required authority"]) {
+            const other = supervisorWith(undefined, undefined, words);
+            expect.soft(await ended(other.supervisor.rolesSend(HOME, "alice", "shop-2026", [save], shop)), words).toEqual({ code: undefined, message: words });
+        }
+        // (THE PERSON'S OWN SEND, a proposal: the person pays for it, and the person's fuel is not the account's.)
+        for (const words of ["alice has insufficient resource balance", "acme has insufficient resource balance"]) {
+            const own = supervisorWith(undefined, undefined, words);
+            expect.soft(await ended(own.supervisor.rolesSend(HOME, "alice", "acme", [propose], acme)), words).toEqual({ code: undefined, message: words });
+        }
     });
 
     it("THE ACCOUNT IS TOLD FOR THAT ONE SEND AND NO LONGER: the next send of the same frame, the person's own, is the person's", async () => {

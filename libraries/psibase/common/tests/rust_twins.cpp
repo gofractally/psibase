@@ -15,6 +15,7 @@
 #include <psibase/Memo.hpp>
 #include <psibase/MethodNumber.hpp>
 #include <psibase/Rpc.hpp>
+#include <psibase/Service.hpp>
 #include <psibase/SnapshotHeader.hpp>
 #include <psibase/SocketInfo.hpp>
 #include <psibase/TokenName.hpp>
@@ -65,6 +66,8 @@
 #include <psio/json.hpp>
 #include <psio/key.hpp>
 #include <psio/pssz.hpp>
+#include <psio/pssz_ir.hpp>
+#include <psio/pssz_ir_json.hpp>
 #include <psio/schema_builder.hpp>
 
 #include <catch2/catch_all.hpp>
@@ -72,6 +75,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <limits>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -106,6 +110,24 @@ namespace
          out += digits[c & 15];
       }
       return out;
+   }
+
+   // The decimals of the fixture, which the test of `psibase_types()` below
+   // reads as well: nothing; one decimal place; four with trailing zeros;
+   // the largest quantity at the most places; then nothing at four places
+   // ("0.0000"), a quantity shorter than its places ("0.0005": zeros after
+   // the point that the quantity does not have), a fraction that ends in
+   // zeros ("12.5000"), and the largest quantity at no places.
+   std::vector<UserService::Decimal> decimals()
+   {
+      using UserService::Decimal;
+      using UserService::Precision;
+      using UserService::Quantity;
+      constexpr auto max64   = std::numeric_limits<std::uint64_t>::max();
+      auto           decimal = [](std::uint64_t quantity, std::uint8_t places)
+      { return Decimal{Quantity{quantity}, Precision{places}}; };
+      return {decimal(0, 0),     decimal(15, 1), decimal(1'0000, 4),  decimal(max64, 8),
+              decimal(0, 4),     decimal(5, 4),  decimal(12'5000, 4), decimal(max64, 0)};
    }
 
    // A JSON string holding `text`.
@@ -249,10 +271,7 @@ namespace
       f.add<Precision>("Precision", {Precision{0}, Precision{4}, Precision{8}});
       auto quantity = [](std::uint64_t value) { return Quantity{value}; };
       f.add<Quantity>("Quantity", {quantity(0), quantity(1), quantity(1'0000), quantity(max64)});
-      f.add<Decimal>(
-          "Decimal",
-          {Decimal{quantity(0), Precision{0}}, Decimal{quantity(15), Precision{1}},
-           Decimal{quantity(1'0000), Precision{4}}, Decimal{quantity(max64), Precision{8}}});
+      f.add<Decimal>("Decimal", decimals());
 
       // A token's name and a content id: their texts in JSON, their bytes
       // in PSSZ. (A number that is no name's code, and bytes that are no
@@ -736,6 +755,16 @@ namespace
       CALL(Tokens, "tokens", denyHolder, 1, bob);
       CALL(Tokens, "tokens", forgetHolder, 1, alice);
       CALL(Tokens, "tokens", setIcon, 1, packageHandle);
+      // The display data: `describe` holds three strings after a number;
+      // `nameKind` a byte and a string; `setHalves` three numbers;
+      // `setMark` a content id's 36 bytes.
+      CALL(Tokens, "tokens", describe, 1, std::string{"Bond due 13 December 2027"},
+           std::string{"Pays one psi at the full moon it is named for"},
+           std::string{"2027 \xc2\xb7 12 \xc2\xb7 13"});
+      CALL(Tokens, "tokens", describe, 1, std::string{}, std::string{}, std::string{});
+      CALL(Tokens, "tokens", setMark, packageHandle);
+      CALL(Tokens, "tokens", nameKind, std::uint8_t{16}, std::string{"Trading balance"});
+      CALL(Tokens, "tokens", setHalves, 7, 1, 3);
       CALL(Tokens, "tokens", createNamed, UserService::Precision{4}, quantity(1'0000),
            Tokens::TokenSettings::issuerSeesAll,
            Tokens::Proxies::transfer | Tokens::Proxies::accept,
@@ -816,6 +845,200 @@ namespace
       return std::move(f).text();
    }
 }  // namespace
+
+// A DECIMAL THROUGH `psibase_types()`: the text the type itself writes.
+//
+// THE FAULT this keeps out: with no handler for the id `Decimal`, a decimal
+// read by its schema (the node's text door does that for every compiled
+// answer it writes as JSON for a page or a script) was written as the record
+// under it, {"quantity":{"value":15},"precision":1}, where typed code and
+// every reader have its decimal number, "1.5".
+//
+// The handler is written over the wire (common/src/schema.cpp: the type is
+// the Tokens package's, which the common library does not include), so it is
+// held here to the type's own bytes and text, for every decimal of the
+// fixture. The Rust test psio_twins holds `psibase::schema_handlers()` to
+// the same lines of the fixture.
+TEST_CASE("A Decimal through psibase_types() is the text the type writes", "[twins]")
+{
+   using UserService::Decimal;
+   namespace st = psio::schema_types;
+   namespace ir = psio::pssz_ir;
+   static_assert(psio::schema_custom_id<Decimal>() == "Decimal");
+
+   const auto        schema = psio::SchemaBuilder{}.insert<Decimal>("Decimal").build();
+   const st::AnyType root{st::Type{"Decimal"}};
+   const auto        handlers = psibase::psibase_types();
+   auto written = [&](auto format, std::span<const char> from, std::string& text)
+   { return ir::pssz_to_json(schema, root, format, from, text, nullptr, &handlers); };
+   auto read = [&](auto format, std::string_view text, std::vector<char>& out)
+   {
+      return ir::json_to_pssz(schema, root, format, std::span<const char>{text}, out, nullptr,
+                              psio::json_parser::automatic, &handlers);
+   };
+
+   for (const Decimal& value : decimals())
+   {
+      const std::string typed = psio::to_ijson(value);
+      INFO(typed);
+      // Its decimal number in a string, and never the record.
+      CHECK(typed == "\"" + value.str() + "\"");
+      const std::vector<char> bytes = psio::to_pssz(value);
+      for (bool interoperable : {true, false})
+      {
+         std::string text;
+         REQUIRE((interoperable ? written(psio::ijson{}, bytes, text)
+                                : written(psio::json{}, bytes, text))
+                     .ok());
+         CHECK(text == typed);
+         std::vector<char> packed;
+         REQUIRE((interoperable ? read(psio::ijson{}, typed, packed)
+                                : read(psio::json{}, typed, packed))
+                     .ok());
+         CHECK(packed == bytes);
+      }
+   }
+
+   // The two that a planted fault in the handler's padding shows on, with
+   // their bytes: the record's header and its two members (where the
+   // quantity is, then the places), then the quantity's own header and its
+   // number.
+   {
+      const std::vector<char> small = psio::to_pssz(decimals()[5]);
+      CHECK(hex(small) == "020204080500000000000000");
+      std::string text;
+      REQUIRE(written(psio::ijson{}, small, text).ok());
+      CHECK(text == R"("0.0005")");
+      text.clear();
+      REQUIRE(written(psio::ijson{}, psio::to_pssz(decimals()[6]), text).ok());
+      CHECK(text == R"("12.5000")");
+   }
+
+   // Every spelling `Decimal::parse` reads is read here, to the same bytes:
+   // a missing whole part, a trailing point, leading zeros. The digits after
+   // the point are the precision.
+   {
+      const std::pair<std::string_view, std::string_view> spelled[] = {
+          {".5", "0.5"}, {"5.", "5"}, {"007", "7"}, {"01.50", "1.50"}, {"12.5", "12.5"}};
+      for (const auto& [text, canonical] : spelled)
+      {
+         INFO(text);
+         const auto value = Decimal::parse(text);
+         REQUIRE(value);
+         CHECK(value->str() == canonical);
+         std::vector<char> packed;
+         REQUIRE(read(psio::ijson{}, "\"" + std::string{text} + "\"", packed).ok());
+         CHECK(packed == psio::to_pssz(*value));
+      }
+   }
+
+   // What is no decimal number is no value: by the schema as for the type.
+   // An empty text, a point alone, two points, a sign, a space, an exponent,
+   // hex, a letter, a ninth place, one more than a quantity holds (at no
+   // places and at eight), the record under the id, and a bare number.
+   {
+      const std::vector<std::string> bad = {
+          R"("")",      R"(".")",       R"("1.2.3")",      R"("+1")",   R"("-1")",
+          R"(" 1")",    R"("1 ")",      R"("1e3")",        R"("0x10")", R"("1a")",
+          R"("0.123456789")",           R"("18446744073709551616")",
+          R"("184467440737.09551616")", R"({"quantity":{"value":15},"precision":1})",
+          "15"};
+      for (const auto& text : bad)
+      {
+         INFO(text);
+         std::vector<char> out;
+         CHECK_FALSE(read(psio::ijson{}, text, out).ok());
+         out.clear();
+         CHECK_FALSE(read(psio::json{}, text, out).ok());
+      }
+   }
+
+   // More places than 8 are no decimal: the bytes are refused, in the words
+   // of the invariant of `Precision`, which Rust has too.
+   {
+      auto nine = psio::to_pssz(decimals()[1]);
+      REQUIRE(hex(nine) == "020201080f00000000000000");
+      nine[2] = 9;
+      std::string text;
+      const auto  status = written(psio::ijson{}, nine, text);
+      REQUIRE_FALSE(status.ok());
+      CHECK(std::string{status.error().what} == "Value 9 outside allowed Precision range: 0 to 8");
+      CHECK_FALSE(psio::validate<Decimal>(psio::pssz{}, std::span<const char>{nine}).ok());
+   }
+}
+
+namespace twins_test
+{
+   // A service with an amount among the members of an event.
+   struct Shop
+   {
+      static constexpr auto service = psibase::AccountNumber{"shop"};
+
+      void init() {}
+
+      struct Events
+      {
+         struct History
+         {
+            void sold(psibase::AccountNumber buyer, UserService::Decimal price) {}
+         };
+      };
+   };
+   PSIO_REFLECT(Shop, method(init))
+   PSIBASE_REFLECT_HISTORY_EVENTS(Shop, method(sold, buyer, price))
+}  // namespace twins_test
+
+// AN AMOUNT AMONG AN EVENT'S MEMBERS is its decimal number too, wherever an
+// event is read by its schema with `psibase_types()`: the Events service
+// (packages/user/Events/src/types.cpp takes its table from here) and traces.
+// One spelling of a decimal for every reader of the table.
+//
+// The bytes and the text are the ones of the Rust test
+// `a_decimal_among_an_events_members_is_its_decimal_number`
+// (rust/psibase/tests/service_schema.rs), which reads them through
+// `psibase::schema_handlers()`.
+TEST_CASE("A Decimal among an event's members is its decimal number through psibase_types()",
+          "[twins]")
+{
+   using twins_test::Shop;
+   using UserService::Decimal;
+   using UserService::Precision;
+   using UserService::Quantity;
+   namespace ir = psio::pssz_ir;
+
+   const auto  schema   = psibase::ServiceSchema::make<Shop>();
+   const auto  handlers = psibase::psibase_types();
+   const auto& sold     = schema.history.at("sold").type;
+   const std::vector<char> bytes = psio::method_args_to_pssz<Shop::Events::History, 0>(
+       psibase::AccountNumber{"alice"},
+       Decimal{Quantity{std::uint64_t{12'5000}}, Precision{std::uint8_t{4}}});
+   // The record's header and where its price is, the buyer, then the decimal.
+   CHECK(hex(bytes) == "0900000000008f1709090202040848e8010000000000");
+
+   const std::string expected = R"({"buyer":"alice","price":"12.5000"})";
+   for (bool interoperable : {true, false})
+   {
+      std::string text;
+      REQUIRE((interoperable ? ir::pssz_to_json(schema.types, sold, psio::ijson{},
+                                                std::span<const char>{bytes}, text, nullptr,
+                                                &handlers)
+                             : ir::pssz_to_json(schema.types, sold, psio::json{},
+                                                std::span<const char>{bytes}, text, nullptr,
+                                                &handlers))
+                  .ok());
+      CHECK(text == expected);
+      std::vector<char> packed;
+      REQUIRE((interoperable
+                   ? ir::json_to_pssz(schema.types, sold, psio::ijson{},
+                                      std::span<const char>{expected}, packed, nullptr,
+                                      psio::json_parser::automatic, &handlers)
+                   : ir::json_to_pssz(schema.types, sold, psio::json{},
+                                      std::span<const char>{expected}, packed, nullptr,
+                                      psio::json_parser::automatic, &handlers))
+                  .ok());
+      CHECK(packed == bytes);
+   }
+}
 
 TEST_CASE("The fixture of the types Rust also declares is current", "[twins]")
 {

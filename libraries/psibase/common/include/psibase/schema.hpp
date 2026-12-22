@@ -358,7 +358,9 @@ namespace psibase
 
    /// The handlers of the custom types every psibase schema may name:
    /// `AccountNumber`, `MethodNumber`, a token's `TokenName`, a
-   /// `ContentId`, and the token ledger's `Amount`, `Volume`, `Tag` and `Seq`
+   /// `ContentId`, the token ledger's `Amount`, `Volume`, `Tag` and `Seq`,
+   /// and a `Decimal` (an amount with its decimal places, as its decimal
+   /// number: "12.50")
    /// (their text form and invariant). The same ids, with the same texts,
    /// are in Rust `psibase::schema_handlers()`, in the browser host's table
    /// (packages/user/Supervisor/ui/src/host/pql.ts) and in the Config

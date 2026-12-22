@@ -1,17 +1,24 @@
 // HOME · THE MOCK'S PICTURES OF WHAT THE DOCK ITSELF ASKS A PERSON TO APPROVE (launcher-mock.tsx; approvals.ts): the
-// question about a host for an app's files, in the dock's bar, and the window of a send in a role in its three
-// states (the dock's own sheet; a layer's own page; refused). Drawn with Home's own style sheets, by the builders
+// question about a host for an app's files, in the dock's bar, and the window of a send in a role in its
+// states (the dock's own sheet, on each road a send can take; a layer's own page; refused). Drawn with Home's own style sheets, by the builders
 // Home's page draws them with, on sample words. PICTURES: a press on them does nothing here, and the window's
 // frame is put together here as main.ts `drawRoleAsk` puts it together (its title bar, strip and foot are the page's).
 //
 // THE STATES (a fragment of the address; each with `-long` for long names and long words):
 //   #host-ask        an app asks for a host for its files
-//   #role-approve    a send in a role: the dock's own sheet, before a key is used
+//   #role-approve          a send in a role: the dock's own sheet, before a key is used. THE ACCOUNT IN USE ITSELF
+//                          SENDS (its service answered keys: one person's approval is enough)
+//   #role-approve-person   the same sheet where THE PERSON SENDS FOR IT (its service answered an action of its own
+//                          for the person: what is asked may wait there for more approvals)
+//   #role-approve-rung     the same sheet where AN ACCOUNT BETWEEN SENDS FOR IT (the account in use was entered
+//                          through another, and that one's service answered keys)
 //   #role-layer      a send in a role: the page of the account's own sign-in service is up
-//   #role-refused    a send in a role that the account's service refused, with the reason it gave
-import { approvalBody, hostQuestion, layerWords, refusalSaid, refusedBy } from "./approvals";
+//   #role-refused    a send in a role that the account's service refused, with the reason it gave (Close alone)
+//   #role-out-of-fuel      a send as the account in use that the node refused because that account, which pays for
+//                          it, is out of fuel: the dock's plain line, and the way to the account's page
+import { approvalBody, hostQuestion, layerWords, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import { namedApp } from "./arrive";
-import { type Entered, type Relay, approvalOf, pathWords, relayStart, stripOf } from "./roles-core";
+import { type Entered, type Relay, OUT_OF_FUEL, approvalOf, notSentWords, pathWords, relayOn, relayStart, stripOf } from "./roles-core";
 import "./roles.css";
 
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string>, ...kids: (Node | string)[]) => HTMLElementTagNameMap[K];
@@ -26,8 +33,10 @@ const LAYER_PAGE = `<!doctype html><meta name="color-scheme" content="dark light
 export const approvalsState = (hash: string, el: El, mark: (account: string, label: string) => Node): void => {
     document.getElementById("bar")?.remove();
     document.getElementById("ask")?.remove();
-    const [, word, long] = /^#(host-ask|role-approve|role-layer|role-refused)(-long)?$/.exec(hash) ?? [];
+    const [, word, long] = /^#(host-ask|role-approve|role-approve-person|role-approve-rung|role-layer|role-refused|role-out-of-fuel)(-long)?$/.exec(hash) ?? [];
     if (!word) return;
+    /** The dock's own sheet is up: on which road (who sends what "Approve" signs). */
+    const road = word === "role-approve" ? "account" : word === "role-approve-person" ? "person" : word === "role-approve-rung" ? "rung" : undefined;
     const asker = long ? LONG_APP : { app: "psitube", name: "PsiTube Video" };
     if (word === "host-ask") {
         const claimants = long ? ["hosting-co1", "files4all", "store-it-99", "big-disks-7", "more1", "more2"] : ["hosting-co1"];
@@ -36,20 +45,34 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
     }
     const account = long ? LONG_ACCOUNT : "Larimer LLC";
     const shop: Entered = { account: "larimer-llc1", name: account, level: "approve", ownedBy: "alice" };
-    const nameOf = (of: string) => (of === shop.account ? account : of);
-    const relay = relayStart("alice", [shop], [
+    // (An account between: the one in use was entered through it.)
+    const between: Entered = { account: "larimer-hold1", name: long ? "Larimer Family Holdings of the Blue Ridge, Limited" : "Larimer Holdings", level: "approve" };
+    const entered = road === "rung" ? [between, shop] : [shop];
+    const nameOf = (of: string) => (of === shop.account ? account : of === between.account ? between.name : of);
+    const asked = relayStart("alice", entered, [
         { sender: "", service: "profiles", method: "setProfile", data: "0a0b0c" },
         { sender: "", service: "tokens", method: long ? "Approve: this one is free, and it is the dock that says so" : "credit", data: "" },
     ]) as Relay;
-    const path = pathWords("alice", [shop]);
+    // (Where another than the account in use sends: its service answered one action of its own for the next on the path, and the turn went on.)
+    const relay = road === "person" || road === "rung" ? (relayOn(asked, [{ sender: "", service: "auth-multi", method: "propose", data: "0a0b" }]) as Relay) : asked;
+    const path = pathWords("alice", entered);
     const askedBy = `${path} · asked by ${namedApp(asker.app, asker.name)}`;
     const sheet = approvalOf(relay, nameOf);
-    const refused = word === "role-refused" ? refusedBy(account, long ? LONG_REASON : "Not on a Sunday", "page") : undefined;
+    // (OUT OF FUEL: what the frame's failure with that code is made into, as main.ts makes it; the account in use itself sent.)
+    const refused =
+        word === "role-refused"
+            ? refusedBy(account, long ? LONG_REASON : "Not on a Sunday", "page")
+            : word === "role-out-of-fuel"
+              ? refusedPlainly(notSentWords({ code: OUT_OF_FUEL }, shop.account, shop.account, nameOf))
+              : undefined;
+    // (THE WAY TO THE ACCOUNT'S PAGE is drawn where main.ts draws it, `refuse(…, true)`: after a send that went out
+    // and was not sent. Not where the account's own service said no: its reason is the answer, and Close the one press.)
+    const toPage = word === "role-out-of-fuel";
     const layer = word === "role-layer" ? layerWords({ service: "auth-sig", name: "Auth Sig", forWhom: account, asker, path }) : undefined;
     const row = el("div", { class: "row" });
-    if (word === "role-approve") row.append(el("button", { class: "press", type: "button", id: "ask-role-approve" }, sheet.approve));
+    if (road) row.append(el("button", { class: "press", type: "button", id: "ask-role-approve" }, sheet.approve));
     row.append(el("button", { class: `press${refused ? "" : " quiet"}`, type: "button", id: "ask-role-close" }, refused ? "Close" : sheet.cancel));
-    if (refused) row.append(el("button", { class: "press quiet", type: "button", id: "ask-role-page" }, `See ${account}'s page`));
+    if (refused && toPage) row.append(el("button", { class: "press quiet", type: "button", id: "ask-role-page" }, `See ${account}'s page`));
     const ask = el(
         "section",
         { id: "ask", role: "dialog", "aria-modal": "true", "aria-labelledby": "ask-app", "aria-describedby": "ask-why", "data-own": "1", "data-layer": layer ? shop.account : "" },
@@ -66,7 +89,7 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
             "div",
             { id: "ask-role", "data-outcome": refused ? "refused" : "" },
             el("div", { id: "ask-layer-box" }, ...(layer ? [el("iframe", { id: "ask-layer", title: `auth-sig asks for ${account}`, srcdoc: LAYER_PAGE })] : [])),
-            el("div", { id: "ask-approve", ...(word === "role-approve" ? {} : { hidden: "" }) }, ...(word === "role-approve" ? approvalBody(el, sheet) : [])),
+            el("div", { id: "ask-approve", ...(road ? {} : { hidden: "" }) }, ...(road ? approvalBody(el, sheet) : [])),
             el("div", { id: "ask-role-foot" }, ...(refused?.said ? [refusalSaid(el, refused.said)] : []), row),
         ),
     );

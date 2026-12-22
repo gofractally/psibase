@@ -312,6 +312,15 @@ pub const BR: u8 = 1;
 /// in which that file is `app.js.br`.
 pub const BR_ENDING: &str = ".br";
 
+/// THE WORDS OF ONE REFUSAL (gofractally/psibase#3098): a conditional
+/// write (`setPathIf`, `setAppPathIf`) found at the path something other
+/// than what its writer said it read. The service aborts with exactly
+/// these words and with them for nothing else, so a writer tells this
+/// refusal from every other failure: it reads the file again and decides
+/// again. The client plugin reads them here.
+pub const CHANGED_SINCE_READ: &str =
+    "what is at that path is not what the writer read: read it again";
+
 /// The encoding as a reply's `Content-Encoding` says it; empty: none.
 pub fn encoding_name(encoding: u8) -> &'static str {
     if encoding == BR {

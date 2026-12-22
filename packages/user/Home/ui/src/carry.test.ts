@@ -160,6 +160,28 @@ describe("another app's plugin needs the person's decision", () => {
     });
 });
 
+describe("the dock's own asks for a send in a role", () => {
+    it("one the frame refused is rejected with the frame's words AND ITS CODE (the dock acts on the code: “out of fuel”); one it answered resolves with what it said", async () => {
+        const { carry, posted } = made();
+        /** The number the carrier gave the ask it posted last: the frame's answer names it. */
+        const asked = () => posted.at(-1)!.id as number;
+        const send = carry.roles("roles-send", "alice", { account: "acme", actions: [] });
+        expect(posted).toEqual([
+            { type: REQUEST, channel: "dock", action: "open" },
+            { type: REQUEST, channel: "dock", action: "roles-send", id: asked(), as: "alice", account: "acme", actions: [] },
+        ]);
+        carry.back(back("dock", { kind: "roles", id: asked(), ok: false, code: "out-of-fuel", message: "roles: acme is out of fuel" }));
+        expect(await send.then(() => undefined, (e: Error & { code?: unknown }) => [e.message, e.code])).toEqual(["roles: acme is out of fuel", "out-of-fuel"]);
+        // (A failure the frame gave no code: its words alone.)
+        const plain = carry.roles("roles-send", "alice", { account: "acme", actions: [] });
+        carry.back(back("dock", { kind: "roles", id: asked(), ok: false, message: "acme has insufficient resource balance" }));
+        expect(await plain.then(() => undefined, (e: Error & { code?: unknown }) => [e.message, e.code])).toEqual(["acme has insufficient resource balance", undefined]);
+        const sent = carry.roles("roles-send", "alice", { account: "acme", actions: [] });
+        carry.back(back("dock", { kind: "roles", id: asked(), ok: true, value: true }));
+        expect(await sent).toBe(true);
+    });
+});
+
 describe("the network's name, for the dock's header", () => {
     it("is asked of the supervisor once, on a channel of the dock's own, and is what it says: a name, or nothing", async () => {
         const { carry, posted, told } = made();
