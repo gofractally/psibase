@@ -245,13 +245,48 @@ All of it is automatic once the page loads the library:
 
 | The page tells the dock | The dock tells the page |
 |---|---|
-| its route and title (the address bar follows) | a route to go to (Back, a link from another app) |
+| its route and title (the address bar follows), and each move within itself (an entry of the tab's history) | a route to go to (a link from another app), and its place when Back or Forward comes to it |
 | its height | who the dock is signed in as: the page's account |
 | a page of its own the tab should go to (`dock.leave`) | the user's preferences, in its hello and whenever they change (section 10) |
 | | whether it is shown to the person, in its hello and whenever that changes (section 13) |
 
 `dock.onRoute(handler)` lets a page that moves within itself take a route
 without a reload.
+
+**Back and Forward: the tab's history is the dock's.** In the dock a page
+gets no entries of its own in the tab's history. (A frame's own entries die
+with its document: after the tab was loaded again, Back stepped over them
+and nothing happened.) The library sees to it, and a page that uses the
+browser's history as in any tab needs no change:
+
+- `history.pushState(state, "", url)`, a person's move: the library writes
+  the address in place and tells the dock (`pushed`), and THE DOCK MAKES
+  THE ENTRY, at the app's own address for that place.
+- `history.replaceState`, a correction of the same place: as before, the
+  address follows and no entry is made.
+- Back or Forward: the dock tells the page its place, and THE PAGE IS NOT
+  LOADED AGAIN. Where the page called `dock.onRoute(handler)`, the handler
+  gets the path and nothing else happens. Otherwise the library writes the
+  address in place, with the `state` the page gave for that place, and
+  dispatches `popstate` on the window: a router that listens to `popstate`
+  (react-router, one written by hand) follows by itself.
+- A `pushState` made while the page is being told a place (inside the
+  `onRoute` handler, or inside a `popstate` listener, in the same turn) is
+  that place and adds no entry.
+- A press on a plain link to another page of the app adds an entry (Back
+  returns to the page the link was on); `dock.go(href)` and a page that
+  sends itself on as it starts add none.
+
+What to keep in mind: a view is decided by its address alone. The `state`
+is kept in the page's memory, so after the tab was loaded again a place the
+person steps back to is loaded by its address, with no state. The frame has
+no entries, so `history.length` says nothing of the page's own moves. A
+move to a fragment of the same page (`#part`) is the browser's own and
+still makes an entry of the frame's. The dock writes at most sixty entries
+or corrections for apps' pages in thirty seconds; what a page says beyond
+that is written once, late. A page built with a library from before this
+keeps entries of its own, as before, with the fault after a reload: build
+against the current library.
 
 **The dock loads every page of the frame.** A framed page does not load
 another address in its own frame. The library sees to it for a plain link to
