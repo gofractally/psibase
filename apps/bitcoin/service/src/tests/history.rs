@@ -3209,9 +3209,9 @@ fn the_worst_complete_removes_96_rows_the_heaviest_a_batch_has_and_its_cost_is_h
     // that go to the pool.
     for (samples, gone, left, removed, pooled) in [
         // 64 requests, 23 signature rows and 9 revisions: its own row is left.
-        (&heaviest, (64, 32), (0, 0, 0, 1), 885_570, 884_794),
+        (&heaviest, (64, 32), (0, 0, 0, 1), 885_320, 884_544),
         // 64 requests and 32 signing links.
-        (&links, (64, 32), (1696, 27, 9, 1), 128_511, 127_735),
+        (&links, (64, 32), (1696, 27, 9, 1), 128_261, 127_485),
         // Nothing. (What it removes is what it rewrites: the bytes of rows
         // and index entries written again at another size or key.)
         (&plain, (0, 0), (1728, 27, 9, 1), 23_565, 22_789),

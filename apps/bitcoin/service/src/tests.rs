@@ -325,6 +325,31 @@ fn the_bridge_is_set_up_once_by_its_own_account_on_the_keys_the_providers_publis
         psibase::services::token_types::label(APP, Some(named.name), token),
         "btc"
     );
+    // WHAT A WALLET SHOWS OF IT, as the token service answers anybody (the
+    // words spelled out here, not the service's own constants): what the
+    // token is, with no display name and nothing for a coin's rim; and the
+    // name of what the bridge holds for an account, its one kind.
+    let shown: serde_json::Value = chain.graphql_auth(
+        Tokens::SERVICE,
+        &format!(
+            "query {{ tokensDisplay(ids: [{token}]) {{ tokenId displayName description rim }} \
+             kindNames(trustees: [\"btc\"]) {{ trustee kind name }} }}"
+        ),
+        &chain.login(world.alice, Tokens::SERVICE)?,
+    )?;
+    assert_eq!(
+        shown["data"],
+        serde_json::json!({
+            "tokensDisplay": [{
+                "tokenId": token,
+                "displayName": "",
+                "description": "Bitcoin, kept 1 for 1 by the bridge",
+                "rim": "",
+            }],
+            "kindNames": [{ "trustee": "btc", "kind": 16, "name": "Held for you" }],
+        }),
+        "{shown}"
+    );
     assert!(refused(
         Wrapper::push_from(&chain, APP)
             .init(policy, world.treasury)

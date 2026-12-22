@@ -66,6 +66,16 @@ pub const TOKEN_NAME: &str = "btc";
 pub const GIVEN_UP: tokens::TokenSettings = tokens::TokenSettings::UNRECALLABLE
     .with(tokens::TokenSettings::UNFREEZABLE)
     .with(tokens::TokenSettings::UNCANCELLABLE);
+/// What the token is, in the bridge's words: a wallet shows it beside the
+/// token's unique name (`tokens.describe`: at most 60 characters). The
+/// token has no display name and no words for a coin's rim: it is shown by
+/// its unique name, `btc`.
+pub const DESCRIPTION: &str = "Bitcoin, kept 1 for 1 by the bridge";
+/// The bridge's name for what it holds for an account ([`HELD`]): a wallet
+/// shows it under the bridge's account name where it would otherwise say
+/// the kind's number (`tokens.nameKind`: at most 24 bytes). They are the
+/// words of the app's own Bridge screen.
+pub const HELD_NAME: &str = "Held for you";
 /// What the bridge holds for `account`.
 pub fn held_for(account: AccountNumber) -> Address {
     Address::held(SERVICE, account, HELD)
@@ -648,6 +658,11 @@ pub mod service {
         );
         t.setState(token, tokens::STATE_REJECT);
         t.setOffer(token, HELD, Some(HELD_TERMS));
+        // WHAT A WALLET SHOWS OF IT is registered with the token service,
+        // once, here: what the token is, and the name of what the bridge
+        // holds for an account. No wallet asks the bridge's own code.
+        t.describe(token, String::new(), DESCRIPTION.into(), String::new());
+        t.nameKind(HELD.0, HELD_NAME.into());
         let config = Config {
             policy: serde_json::to_string(&p).unwrap(),
             token,
