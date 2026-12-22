@@ -211,14 +211,17 @@ export const PARTS: { part: Part; name: string; what: string; doc: DocName }[] =
  */
 export const here = (f: Features, part: Part): boolean =>
     part === "spot" ? true : part === "margin" ? f.stage2 || !!f.margin : part === "lending" ? !!f.lending : part === "stops" ? f.stage2 || !!f.margin_stops : f.stage2;
-/** One line on a page about a part that is not on this network: with the way to the status box. Nothing where it is. */
-export function NotHere({ part }: { part: Part }) {
+/**
+ * One line on a page about a part that is not on this network: with the way to the status box. Nothing where it is.
+ * `children`: what the line says of the place it stands at, where that is not the page's whole subject.
+ */
+export function NotHere({ part, children }: { part: Part; children?: ReactNode }) {
     const { features } = usePage();
     if (here(features, part)) return null;
     return (
         <p className="nothere" data-nothere={part} role="note">
             <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" /><path d="M8 4.5v4M8 11v.5" /></svg>
-            <span><b>Not on this network.</b> This page says how {PARTS.find((p) => p.part === part)!.name.toLowerCase()} works where it is switched on. <Link to={{ at: "landing", part: "status" }}>What is on this network</Link></span>
+            <span><b>Not on this network.</b> {children ?? <>This page says how {PARTS.find((p) => p.part === part)!.name.toLowerCase()} works where it is switched on.</>} <Link to={{ at: "landing", part: "status" }}>What is on this network</Link></span>
         </p>
     );
 }

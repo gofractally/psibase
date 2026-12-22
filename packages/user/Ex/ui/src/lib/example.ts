@@ -248,3 +248,76 @@ export const BOOK = (() => {
     const typed = (usdForOne: number, side: "buy" | "sell") => ({ typed: usdForOne, rests: restsBack(at(usdForOne), side) });
     return { under, over, step: priceOf(over) - priceOf(under), buy: typed(53_950, "buy"), sell: typed(54_100, "sell"), least, leastWorth: costAt(least, over) };
 })();
+
+// ------------------------------------------------------------- pool shares
+/** A pool with its shares, and the fees kept beside its two reserves. */
+export type Shared = Pool & { shares: bigint; feeBase: bigint; feeQuote: bigint };
+/**
+ * ENTERING THE POOL WITH USD ALONE (the service's rule 4, against the pool; `p` a pool as it was made). The exchange
+ * buys BTC from the pool with a part of the USD, the fee on top and into the pool's fees: the most BTC for which what
+ * is left of the USD still goes with it in the pool's proportion. Then the most shares are made that the two pay
+ * for, of the reserves and of the fees alike. Every rounding is in the pool's favour.
+ */
+export function enterWithUsd(p: Shared, brings: bigint, ppm: bigint = FEE_PPM) {
+    const kept = p.base * p.quote, all = { base: p.base + p.feeBase, quote: p.quote + p.feeQuote }; // prettier-ignore
+    const buy = (out: bigint) => {
+        const cost = ceilDiv(kept, p.base - out) - p.quote, pays = cost > 1n ? cost : 1n; // prettier-ignore
+        return { pays, fee: feeOn(pays, ppm) };
+    };
+    const inProportion = (out: bigint) => {
+        const spent = buy(out).pays + buy(out).fee;
+        return spent <= brings && (brings - spent) * (all.base - out) >= out * (all.quote + spent);
+    };
+    let bought = 0n, most = p.base - 1n; // prettier-ignore
+    while (bought < most) {
+        const half = (bought + most + 1n) / 2n;
+        if (inProportion(half)) bought = half;
+        else most = half - 1n;
+    }
+    const { pays, fee } = bought > 0n ? buy(bought) : { pays: 0n, fee: 0n };
+    const then: Shared = { ...p, base: p.base - bought, quote: p.quote + pays, feeQuote: p.feeQuote + fee }, has = { base: bought, quote: brings - pays - fee }; // prettier-ignore
+    const costs = (s: bigint) => ({ base: ceilDiv(then.base * s, p.shares) + ceilDiv(then.feeBase * s, p.shares), quote: ceilDiv(then.quote * s, p.shares) + ceilDiv(then.feeQuote * s, p.shares) });
+    // (what is left of the USD goes with the BTC bought in the pool's proportion or better: the BTC bought is what the shares are counted from)
+    let shares = (has.base * p.shares) / (then.base + then.feeBase);
+    while (shares > 0n && (costs(shares).base > has.base || costs(shares).quote > has.quote)) shares--;
+    const paidIn = costs(shares), part = (of: bigint) => ceilDiv(of * shares, p.shares); // prettier-ignore
+    const after: Shared = { base: then.base + part(then.base), quote: then.quote + part(then.quote), feeBase: then.feeBase + part(then.feeBase), feeQuote: then.feeQuote + part(then.feeQuote), shares: p.shares + shares };
+    return { brings, converted: pays, bought, fee, shares, paidIn, back: { base: has.base - paidIn.base, quote: has.quote - paidIn.quote }, after };
+}
+/**
+ * LEAVING THE POOL (the service's rule 5): what `shares` are paid, their part of each reserve and of the fees kept
+ * beside it, each rounded down; and the pool after.
+ */
+export function leave(p: Shared, shares: bigint) {
+    const part = (of: bigint) => (of * shares) / p.shares;
+    const after: Shared = { base: p.base - part(p.base), quote: p.quote - part(p.quote), feeBase: p.feeBase - part(p.feeBase), feeQuote: p.feeQuote - part(p.feeQuote), shares: p.shares - shares };
+    return { base: part(p.base) + part(p.feeBase), quote: part(p.quote) + part(p.feeQuote), fees: { base: part(p.feeBase), quote: part(p.feeQuote) }, after };
+}
+/** The pool's two reserves when its price is `usdForOne`, by its own rule: the two multiplied are what they were. */
+export function poolAt(p: Pool, usdForOne: number): Pool {
+    const kept = p.base * p.quote, to = at(usdForOne), base = root((kept * to.base) / to.quote); // prettier-ignore
+    return { base, quote: ceilDiv(kept, base) };
+}
+/**
+ * THE DOCS' SHARES. `made`: the pool as it was made, its first shares as many as its BTC (1,000). `traded`: the same
+ * pool after the docs' order of 1 BTC (`TURN`), that order's fee beside the reserve. `one`: what one share began as.
+ * `mine`: 100 of the shares, and what they are of the pool before and after that order. `entry`: somebody enters the
+ * pool as made with 108,000 USD and no BTC.
+ */
+export const SHARES = (() => {
+    const made: Shared = { ...POOL, shares: POOL.base, feeBase: 0n, feeQuote: 0n };
+    const traded: Shared = { ...TURN.after, shares: made.shares, feeBase: 0n, feeQuote: TURN.fee };
+    const mine = 100n * BTC;
+    return { made, traded, one: leave(made, BTC), mine, before: leave(made, mine), after: leave(traded, mine), entry: enterWithUsd(made, 108_000n * USD) };
+})();
+/**
+ * THOSE 100 SHARES AGAINST SIMPLY HOLDING what they began as (100 BTC and 5,400,000 USD), when the pool's price is
+ * `usdForOne` and nothing but trading has moved it: what the shares are of the pool then, what that is worth in USD,
+ * what the two tokens held outside the pool would be worth, and how much less the shares are worth, as a part of it.
+ * The fees the shares earned on the way are not counted.
+ */
+export function sharesAt(usdForOne: number) {
+    const now = poolAt(POOL, usdForOne), mine = leave({ ...now, shares: SHARES.made.shares, feeBase: 0n, feeQuote: 0n }, SHARES.mine); // prettier-ignore
+    const worth = btc(mine.base) * usdForOne + usd(mine.quote), held = btc(SHARES.before.base) * usdForOne + usd(SHARES.before.quote); // prettier-ignore
+    return { base: mine.base, quote: mine.quote, worth, held, less: (held - worth) / held };
+}

@@ -8,6 +8,7 @@ export const DOCS: DocEntry[] = [
     { name: "money", title: "Where your money is", line: "Wallet, spot, an open order, the pool, margin: where it sits and who can take it out." },
     { name: "moves", title: "How money moves", line: "In and out, a trade with the pool, orders that share a fill, an order on a loan." },
     { name: "pool", title: "The pool and the order book", line: "Who fills an order and at what price: the pool and resting orders in turn, the prices orders rest at." },
+    { name: "shares", title: "Pool shares", line: "What a share is and earns, entering with one token or both, what it risks against holding, leaving." },
     { name: "margin", title: "Margin, and when it is called", line: "What you owe and hold, the 1.25x rule, when a part is sold and how much." },
     { name: "interest", title: "How interest is calculated", line: "The rate, what moves it, what a loan costs by the hour and the day, who is paid." },
 ];

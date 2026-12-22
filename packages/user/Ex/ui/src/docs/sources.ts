@@ -58,7 +58,7 @@ export const SOURCES: Record<string, string> = {
     "rests-until": "BUILT service/src/lib.rs: an order is cancelled by its owner alone (`cancel`, `cancelAll`: \"Owner only\") and no action moves one; service/src/rules.rs `place_checks` (no rule reads the time for an order); vectors/timeless-long-rest.",
     "rest-not-after": "BUILT vectors/rest-not-after-limit (an order that the limit on prices stopped rests nothing: what is left is not taken from the spot account), vectors/rest-limit-by-count.",
     "take-transfers": "BUILT vectors/take-level-three: one purchase through three prices of resting orders is six transfers: one delivery from each price's account, one payment to the market's account for all three, one to the pool (its parts and every fee), one delivery from the pool. lib/example.test.ts holds the example's rule to them.",
-    "prices-far": "BUILT model/src/clock.rs `grid_bits`, `on_grid` (`GRID_NEAR_PPM` 1%, one binary digit fewer for each doubling of the distance, never under four); service/src/rules.rs \"not on the grid at this distance from the average\"; vectors/stage2/grid-far, vectors/stage2/grid-from-the-average. RULE r4 \"the price grid\" [owner's rule].",
+    "prices-far": "BUILT model/src/clock.rs `grid_bits`, `on_grid` (`GRID_NEAR_PPM` 1%, one binary digit fewer for each doubling of the distance, never under four); service/src/rules.rs \"not on the grid at this distance from the average\"; vectors/stage2/grid-far, vectors/stage2/grid-from-the-average. RULE r4 \"the price grid\" [owner's rule]. Margin is not opened without this part: service/src/two.rs `set_open` (\"missing part\").",
     "no-operator": "BUILT service/src/rules.rs: every rule of the exchange is a function of the service, the same for every market; vectors/ replay them.",
 
     // ---- the pool, markets
@@ -66,7 +66,19 @@ export const SOURCES: Record<string, string> = {
     "create": "BUILT service/src/rules.rs `create_market` (no permission asked; both reserves needed: \"pool too small\"); vectors/create-first-shares, vectors/create-refusals.",
     "fee-set": "BUILT service/src/rules.rs `create_market(…, fee_ppm)`; service/src/math.rs `MAX_FEE_PPM`. RULE owner: the fee is set when the market is made.",
     "names": "BUILT hooks `create_market(…, names)`; vectors/names-given. RULE owner 20 Dec: the market's maker gives the short names.",
-    "first-shares": "BUILT service/src/rules.rs `create_market` (`pay_person(share_token, …, sender, shares)`); vectors/create-first-shares.",
+    "first-shares": "BUILT service/src/rules.rs `create_market` (`pay_person(share_token, …, sender, shares)`); vectors/create-first-shares (the first shares are as many as the first token paid in).",
+    "share-part": "BUILT service/src/rules.rs `exit` (rule 5: the part of each reserve and of the fees kept beside it, each rounded down), `enter` (what is paid in is rounded up, the shares down); vectors/exit-with-pot. lib/example.test.ts holds the example's rule to each exit of that file.",
+    "enter-fee": "BUILT service/src/rules.rs `enter` (the conversion is priced as a trade with the pool, its fee into the pool's fees); vectors/enter-worked-example, vectors/enter-quote-only (lib/example.test.ts holds the example's entry to it), vectors/adv-fee-enter-exit (in with one token and out at once gives no more than the trade does).",
+    "enter-both": "BUILT vectors/enter-proportion (both tokens in the pool's proportion: nothing converted, no fee); service/src/lib.rs `enterInProportion`.",
+    "enter-least": "BUILT service/src/lib.rs `enterPool(…, atLeast)`: \"too few shares\"; vectors/enter-refusals. Page: components/dialogs.tsx \"Converts\", \"Fee\", \"You receive\", \"At least\".",
+    "enter-back": "BUILT vectors/enter-quote-only (`returned`: what pays for no whole unit of a share is not taken; the transfer from the spot account is what was brought less it). lib/example.test.ts holds the example's entry to that file and to the page's own lib/pool.ts `enter`. Page: components/dialogs.tsx \"Returned\".",
+    "enter-book": "BUILT vectors/enter-through-levels, vectors/enter-through-asks (the conversion trades with the pool and with resting orders), vectors/enter-stopped-by-limit (it stops at the limit on prices, and what it could not convert never leaves the spot account).",
+    "shares-risk": "BUILT service/src/rules.rs `legs` (the pool's part of a trade keeps the product of its two reserves, so it sells what rises and buys what falls). lib/example.test.ts holds the example's pool at a price to the reserves of vectors/stage2/play-long at each of its prices. USUAL: so it is with every pool of this kind.",
+    "surcharge-to-pool": "RULE r4 section 7 [owner]: all fees and surcharges go to the pool. BUILT service/src/rules.rs `exit` (a leaving share is paid its part of the surcharges kept, as of the fees); model/src/check.rs \"share value\" (what is kept of them for a share never falls).",
+    "exit-now": "BUILT service/src/lib.rs `exitPool(market, shares, atLeast)` (rule 5: paid at once; \"too little\" where either token would be under `atLeast`); vectors/exit-with-pot. Page: components/dialogs.tsx \"Exit pool\" (\"You receive\"; the least is sent with it).",
+    "shares-market": "BUILT vectors/shares-market-on-share-token (a market in a pool's shares: the same rules, no special case). RULE r4 section 8 [owner]: shares can be sold to someone else at any time. Page: components/account.tsx \"Sell shares now\", \"Create a market for these shares\".",
+    "exit-slow": "RULE r4 section 8 [owner] and its addition of 12 Dec [owner]: at most 5% of the pool's shares per 24 hours, paid out a little at a time, pro rata among those who wait. Not built: the status box says so from `features.stage2`.",
+    "exit-last": "BUILT service/src/rules.rs `exit`: \"pool too small\"; vectors/exit-with-pot (all the shares but one can leave; the one cannot).",
 
     // ---- margin and lending
     "interest-to-pool": "BUILT model/src/margin.rs: interest is added to what is owed to the pool; vectors/stage2/margin-interest-share, vectors/stage2/play-interest.",
@@ -111,7 +123,7 @@ export const SOURCES: Record<string, string> = {
     "ref-margin": "BUILT model/src/margin.rs `open_margin_ppm` 1,250,000; vectors/stage2/margin-loan-refusals. RULE owner 20 Dec: every position stands above 1.25x after any movement.",
     "ref-token": "BUILT service/src/rules.rs `create_market`: \"token not listable\"; service/src/chain.rs `listable`; vectors/rejected-listing.",
     "ref-lent": "BUILT model/src/model.rs `send`: \"pool is lent out\", a payment the pool's account cannot make because of what it has lent; ui/src/view.ts `REFUSALS.POOL_LENT_OUT` (\"The pool cannot pay this out now\").",
-    "band": "RULE r4 section 6: the speed limit, always on: the pool's price moves at most a set distance from the averages, beyond it the pool does not trade, resting orders it passes are filled. BUILT vectors/stage2/band-edge, vectors/stage2/band-follows-average, vectors/stage2/band-level-beyond.",
+    "band": "RULE r4 section 6: the speed limit, always on: the pool's price moves at most a set distance from the averages, beyond it the pool does not trade, resting orders it passes are filled. BUILT vectors/stage2/band-edge, vectors/stage2/band-follows-average, vectors/stage2/band-level-beyond. Margin is not opened without this part: service/src/two.rs `set_open` (\"missing part\").",
     "ref-nothing": "BUILT service/src/rules.rs (its head): a refusal aborts the whole action, so what the rule had already written is undone; vectors/*-refusals.",
 
     // ---- other venues

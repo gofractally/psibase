@@ -5,17 +5,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { AFTER_SALES, type At, BEFORE_SALES, BOOK, BTC, DEAR, FALL, FEE_PPM, LEAST, LEVEL, LONG, POOL, type Part, SALES, TESTED, TURN, YEAR, at, buyInTurn, costAt, cover, feeOn, interest, leastResting, movedBy, nextBit, partOf, price, priceOf, ratePath, restsBack, standing, usd } from "./example";
+import { AFTER_SALES, type At, BEFORE_SALES, BOOK, BTC, DEAR, FALL, FEE_PPM, LEAST, LEVEL, LONG, POOL, type Part, SALES, SHARES, type Shared, TESTED, TURN, USD, YEAR, at, btc, buyInTurn, costAt, cover, enterWithUsd, feeOn, interest, leastResting, leave, movedBy, nextBit, partOf, poolAt, price, priceOf, ratePath, restsBack, sharesAt, standing, usd } from "./example";
+import { enter } from "./pool";
 import { minimumBase, restsAt } from "./price";
 import { take } from "./take";
 
 type Transfer = { token: number; from: string; to: string; amount: string; memo: string };
 type Event = { name: string; fields: (string | number)[] };
-type Step = { time: number; sender: string; action: string; args: Record<string, unknown>; expect: { result: Record<string, string> | null; refused?: string | null; transfers: Transfer[]; events: Event[] } };
+type Step = { time: number; sender: string; action: string; args: Record<string, unknown>; expect: { result: Record<string, string> | null; refused?: string | null; transfers: Transfer[]; events?: Event[] } };
 type Vector = { steps: Step[]; final: { rows: { address: string; token: number; amount: string }[] } };
 const vector = (name: string): Vector => JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../../vectors", name + ".vec.json"), "utf8"));
 
-const events = (s: Step, name: string) => s.expect.events.filter((e) => e.name === name).map((e) => e.fields);
+const events = (s: Step, name: string) => (s.expect.events ?? []).filter((e) => e.name === name).map((e) => e.fields);
 /** The pool after a step, as its event says it. */
 const poolAfter = (s: Step) => { const [f] = events(s, "poolChanged"); return { base: BigInt(f[1]), quote: BigInt(f[2]) }; }; // prettier-ignore
 /** What is owed of USD in the whole market after a step (the event counts it in 2^32 parts of the smallest unit), and the rate, in percent a year. */
@@ -230,5 +231,84 @@ describe("the example's figures, against the exchange's own test files", () => {
         expect(leastResting({ quote: 1_024n, base: 1n }, 10_000n)).toBe(minimumBase({ m: 512, x: 1 }, 4));
         expect(BOOK.leastWorth).toBe(costAt(BOOK.least, LEVEL.at));
         expect(Math.abs(usd(BOOK.leastWorth) - BOOK.step)).toBeLessThan(0.001);
+    });
+
+    // ------------------------------------------------------------- pool shares
+    type Two = { base: string; quote: string };
+    /** The pool after a step with its shares and the fees beside its reserves, as its event says it. */
+    const sharedAfter = (s: Step): Shared => { const [f] = events(s, "poolChanged"); return { base: BigInt(f[1]), quote: BigInt(f[2]), shares: BigInt(f[3]), feeBase: BigInt(f[4]), feeQuote: BigInt(f[5]) }; }; // prettier-ignore
+
+    it("entering with one token: the example's rule gives the play's entry with the second token alone, what was paid in and what came back, and the pool it left", () => {
+        // (`enter-quote-only`: a pool of 1,000,000,000 and 2,000,000,000; somebody brings 200,000,000 of the second token and none of the first)
+        const play = vector("enter-quote-only"), entered = play.steps[1], r = entered.expect.result as unknown as { shares: string; sold: Two; bought: Two; fee: string; paidIn: Two; returned: Two }; // prettier-ignore
+        expect([entered.action, entered.args.base]).toEqual(["enterPool", "0"]);
+        const e = enterWithUsd(sharedAfter(play.steps[0]), BigInt(entered.args.quote as string));
+        expect([e.shares, e.converted, e.bought, e.fee].map(String)).toEqual([r.shares, r.sold.quote, r.bought.base, r.fee]);
+        expect([e.paidIn.base, e.paidIn.quote, e.back.base, e.back.quote].map(String)).toEqual([r.paidIn.base, r.paidIn.quote, r.returned.base, r.returned.quote]);
+        expect(e.after).toEqual(sharedAfter(entered));
+        // what leaves the spot account is what was brought less what comes back, in one transfer; the shares are made for the one who enters
+        expect(entered.expect.transfers.map((t) => [t.memo, t.amount])).toEqual([["Pool entry", String(e.brings - e.back.quote)], ["Pool entry", r.shares]]);
+    });
+
+    it("the docs' entry with 108,000 USD: the page's own pool library says the same, and all that was brought is accounted for", () => {
+        const e = SHARES.entry, made = SHARES.made; // prettier-ignore
+        const lib = enter({ base: made.base, quote: made.quote, fee_base: 0n, fee_quote: 0n, shares: made.shares }, 0n, e.brings, Number(FEE_PPM), made.base * made.quote);
+        expect([e.shares, e.converted, e.bought, e.fee, e.paidIn, e.back]).toEqual([lib.entry.shares, lib.entry.sold.quote, lib.entry.bought.base, lib.entry.fee, lib.entry.paid_in, lib.entry.returned]);
+        expect(e.after).toEqual({ base: lib.after.base, quote: lib.after.quote, feeBase: lib.after.fee_base, feeQuote: lib.after.fee_quote, shares: lib.after.shares });
+        expect(e.brings).toBe(108_000n * USD);
+        expect(e.converted + e.fee + e.paidIn.quote + e.back.quote).toBe(e.brings);
+        expect(e.paidIn.base + e.back.base).toBe(e.bought);
+        expect(e.fee).toBe(feeOn(e.converted));
+        // and so for entries of every size, also into pools with fees beside their reserves (the docs' pool after that entry; the play's pool after its trades and an entry): the two agree to the unit
+        const all = (r: ReturnType<typeof enterWithUsd>) => [r.shares, r.converted, r.bought, r.fee, r.paidIn.base, r.paidIn.quote, r.back.base, r.back.quote, r.after.base, r.after.quote, r.after.feeBase, r.after.feeQuote, r.after.shares];
+        for (const pool of [made, e.after, sharedAfter(vector("exit-with-pot").steps[3])]) {
+            for (let i = 1; i <= 40; i++) {
+                const brings = (pool.quote * BigInt(i * i * i)) / 104_729n + BigInt(i), theirs = enter({ base: pool.base, quote: pool.quote, fee_base: pool.feeBase, fee_quote: pool.feeQuote, shares: pool.shares }, 0n, brings, Number(FEE_PPM), pool.base * pool.quote); // prettier-ignore
+                expect([String(brings), ...all(enterWithUsd(pool, brings))]).toEqual([String(brings), theirs.entry.shares, theirs.entry.sold.quote, theirs.entry.bought.base, theirs.entry.fee, theirs.entry.paid_in.base, theirs.entry.paid_in.quote, theirs.entry.returned.base, theirs.entry.returned.quote, theirs.after.base, theirs.after.quote, theirs.after.fee_base, theirs.after.fee_quote, theirs.after.shares]);
+            }
+        }
+    });
+
+    it("leaving: the example's rule pays what each of the play's exits paid, the part of the reserves and of the fees together, and leaves the pool as they left it", () => {
+        // (`exit-with-pot`: trades have put fees beside the reserves; then exits of 1,000, of 1,000,000,000, of 4,000,000 and of 998,992 shares)
+        const play = vector("exit-with-pot").steps, changed = (s: Step) => (s.expect.events ?? []).some((v) => v.name === "poolChanged"); // prettier-ignore
+        const exits = play.flatMap((s, i) => (s.action === "exitPool" && changed(s) ? [i] : []));
+        expect(exits.length).toBe(4);
+        for (const i of exits) {
+            const out = leave(sharedAfter(play.slice(0, i).findLast(changed)!), BigInt(play[i].args.shares as string));
+            expect(play[i].expect.transfers.filter((t) => t.from === "ex.ex.18.1").map((t) => t.amount)).toEqual([String(out.base), String(out.quote)]);
+            expect(out.after).toEqual(sharedAfter(play[i]));
+        }
+        // (the second of them is paid a part of the fees as well: more than its part of the reserve alone)
+        const second = leave(sharedAfter(play.slice(0, exits[1]).findLast(changed)!), BigInt(play[exits[1]].args.shares as string));
+        expect([second.fees.base > 0n, second.fees.quote > 0n]).toEqual([true, true]);
+    });
+
+    it("the docs' 100 shares: a tenth of the pool as it was made, whose first shares are as many as its BTC; after the docs' order a tenth of what it left and of its fee, which lies beside the USD", () => {
+        // (`create-first-shares`: the first shares are the first token's amount; `take-level-three`: a purchase's fee lies beside the second reserve)
+        const first = vector("create-first-shares").steps[0], bought = vector("take-level-three").steps.find((s) => s.action === "take")!; // prettier-ignore
+        expect([first.action, String(sharedAfter(first).shares)]).toEqual(["createMarket", first.args.baseAmount]);
+        expect([String(sharedAfter(bought).feeBase), String(sharedAfter(bought).feeQuote)]).toEqual(["0", bought.expect.result!.fee]);
+        expect(SHARES.made).toEqual({ ...POOL, shares: POOL.base, feeBase: 0n, feeQuote: 0n });
+        expect(SHARES.traded).toEqual({ ...TURN.after, shares: POOL.base, feeBase: 0n, feeQuote: TURN.fee });
+        expect([SHARES.mine * 10n, SHARES.one.base, SHARES.one.quote]).toEqual([SHARES.made.shares, BTC, 54_000n * USD]);
+        expect([SHARES.before.base, SHARES.before.quote, SHARES.before.fees.quote]).toEqual([POOL.base / 10n, POOL.quote / 10n, 0n]);
+        expect([SHARES.after.base, SHARES.after.quote, SHARES.after.fees.quote]).toEqual([TURN.after.base / 10n, TURN.after.quote / 10n + TURN.fee / 10n, TURN.fee / 10n]);
+    });
+
+    it("the pool at a price: its own rule gives the reserves the long play's pool had at each of its prices; the docs' shares against holding follow from it, the same shortfall at twice and at half the price", () => {
+        for (const s of long.steps.slice(3)) {
+            const had = poolAfter(s), says = poolAt(POOL, price(had)); // prettier-ignore
+            expect([Math.abs(Number(says.base - had.base)) / Number(had.base) < 1e-6, Math.abs(Number(says.quote - had.quote)) / Number(had.quote) < 1e-6]).toEqual([true, true]);
+        }
+        // at the price they were entered at the shares are what they were, and worth what holding is
+        expect(sharesAt(price(POOL))).toEqual({ base: SHARES.before.base, quote: SHARES.before.quote, worth: 10_800_000, held: 10_800_000, less: 0 });
+        const twice = sharesAt(2 * price(POOL)), half = sharesAt(price(POOL) / 2); // prettier-ignore
+        // (a pool that keeps the product of its reserves is worth twice the root of the price's change over one more than it)
+        expect([Math.abs(twice.less - (1 - (2 * Math.SQRT2) / 3)) < 1e-9, Math.abs(half.less - twice.less) < 1e-9]).toEqual([true, true]);
+        expect((twice.less * 100).toFixed(2)).toBe("5.72");
+        // the shares hold more of the token that fell
+        expect([twice.base < SHARES.before.base, twice.quote > SHARES.before.quote, half.base > SHARES.before.base, half.quote < SHARES.before.quote]).toEqual([true, true, true, true]);
+        expect([Math.abs(twice.worth - (btc(twice.base) * 2 * price(POOL) + usd(twice.quote))) < 1e-6, twice.held]).toEqual([true, 100 * 2 * price(POOL) + 5_400_000]);
     });
 });
