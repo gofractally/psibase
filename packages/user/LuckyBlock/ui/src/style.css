@@ -394,7 +394,7 @@
 }
 .arcade dialog::backdrop { background: #020d0aaf; backdrop-filter: blur(5px) }
 .arcade article { padding: clamp(20px,4vw,32px); display: grid; gap: 18px; line-height: 1.6 }
-.panel-head, .lookup { display: flex; justify-content: space-between; align-items: center; gap: 12px }
+.panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px }
 .panel-head h2 { font-size: 25px; color: var(--cream); letter-spacing: -.03em; font-weight: 700 }
 .close { display: flex; align-items: center; color: var(--gold) }
 .paytable, .notice {
@@ -412,11 +412,8 @@
 .proof dd { overflow-wrap: anywhere; font-variant-numeric: tabular-nums }
 .proof code { font-size: 13px }
 .proof dt { color: var(--gold) }
-.lookup { align-items: end }
-.lookup label { flex: 1; min-width: 0 }
-.lookup input { width: 100%; border: 1px solid var(--rim); border-radius: 7px; color: var(--cream); background: #081911 }
-.lookup button, .claim { background: var(--gold); padding: 10px 14px; color: #191506; font-weight: 700; border-radius: 7px }
-.lookup button:disabled { opacity: .5 }
+.claim { background: var(--gold); padding: 10px 14px; color: #191506; font-weight: 700; border-radius: 7px }
+.claim:disabled { opacity: .5 }
 
 @media (max-width: 960px) {
     .instruments { grid-template-columns: 1fr 1.1fr 2.5fr .85fr 1.1fr }
@@ -496,8 +493,6 @@
 .ladder tbody tr:first-child, .ladder td:nth-child(2) { color: #ffd17b; font-weight: 700 }
 .ladder tr > :first-child { text-align: left }
 .ladder td i { display: inline-block; width: 28px; height: 28px; vertical-align: middle; background: url("./machine/symbols.webp") no-repeat 0 0 / 300% 300% }
-.ladder label { font-size: 13px; display: flex; align-items: center; justify-content: space-between; gap: 10px }
-.ladder input { color: var(--cream); width: 102px; font-size: 14px; background: #041610; border: 1px solid var(--rim); border-radius: 7px; text-align: right }
 
 
 .batch-line {

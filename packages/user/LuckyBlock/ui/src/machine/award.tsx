@@ -10,7 +10,7 @@ export function Award({ units, award, shares }: Props) {
     return (
         <div className="award" data-tier={tier}>
             <div className="award-face" data-wide={amount.length > 7}>
-                {shares > 0 ? <span>POW JACKPOT</span> : <><span>+{amount} pts</span> {caption}</>}
+                {shares > 0 ? <span>LUCKY BLOCK</span> : <><span>+{amount} pts</span> {caption}</>}
             </div>
         </div>
     );

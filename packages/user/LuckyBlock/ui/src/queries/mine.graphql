@@ -1,0 +1,20 @@
+# The signed-in person's own: what is earned and not yet paid, and what
+# they hold in rounds not yet credited. Asked only while somebody is
+# signed in (it fails for nobody).
+{
+    me {
+        account
+        number
+        token
+        earned
+        rounds {
+            window
+            weight
+            token
+            share
+            sending
+        }
+        more
+        collecting
+    }
+}

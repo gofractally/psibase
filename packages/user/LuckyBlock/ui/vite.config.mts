@@ -7,13 +7,14 @@ import { createPsibaseConfig, createSharedViteConfig, getSharedUIPlugins, verify
 const appDirectory = path.resolve(__dirname);
 verifyViteCache(appDirectory);
 
-// Installed by the plugin in production. Serve the same binary for local spins.
-function serveGenerator(server: ViteDevServer | PreviewServer) {
-    server.middlewares.use("/pow.wasm", (_req, res) => {
-        fs.readFile(path.resolve(appDirectory, "../client-plugin/dist/pow.wasm"), (error, data) => {
+// The package installs the miner beside the page (/miner.wasm). A local run of the page serves the same
+// file from where the miner's build puts it.
+function serveMiner(server: ViteDevServer | PreviewServer) {
+    server.middlewares.use("/miner.wasm", (_req, res) => {
+        fs.readFile(path.resolve(appDirectory, "../client-plugin/dist/miner.wasm"), (error, data) => {
             if (error) {
                 res.statusCode = 404;
-                res.end("Build the WasmPow client plugin first.");
+                res.end("Build LuckyBlock's miner first.");
                 return;
             }
             res.setHeader("Content-Type", "application/wasm");
@@ -24,7 +25,7 @@ function serveGenerator(server: ViteDevServer | PreviewServer) {
 
 export default defineConfig((config) => ({
     plugins: [
-        { name: "wasmpow-practice", configureServer: serveGenerator, configurePreviewServer: serveGenerator },
+        { name: "luckyblock-miner", configureServer: serveMiner, configurePreviewServer: serveMiner },
         createSharedViteConfig({ manualChunks: { vendor: ["react", "react-dom"] } }),
         createPsibaseConfig(config, { appDirectory }),
         ...getSharedUIPlugins(),

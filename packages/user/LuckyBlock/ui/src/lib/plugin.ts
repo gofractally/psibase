@@ -1,49 +1,28 @@
-import type { ClientPluginState } from "@psibase/common-lib";
+// LuckyBlock's client plugin (../../client-plugin/api/src/lib.rs), as this page uses it. The page is a
+// VIEW of it: what it shows of the chain is the answer of one of the plugin's live queries (live.ts,
+// queries/), and what a person does on the chain here is one of these three methods. Nothing else is
+// asked of anything. (The tries themselves are made in the page's background thread: miner/.)
+// (Types only: a local run of the page, with no network behind it, loads nothing of the host's library.
+// chain.tsx connects.)
+import type { ClientPlugin } from "@psibase/common-lib";
 
-export type Work = {
-    active: boolean;
-    account: string;
-    ticket: string;
-    seed: string;
-    difficulty: number;
-    round: string;
-    expires_at: string;
-    epoch: string;
-    target_shares_per_block: number;
-    token: number;
-    owner_sequence: string;
-    block_num: number;
-};
+/** A 64-bit number as a call carries it: a number where one holds it, its digits beyond. */
+type U64 = number | string;
 
-export type Reward = {
-    available: boolean;
-    epoch: string;
-    /** Account reward weight in units of 1/10,000 of a share. */
-    shares: string;
-    /** Epoch reward weight in units of 1/10,000 of a share. */
-    total_shares: string;
-    closed: boolean;
-    claimed: boolean;
-    claimable_units: string;
-    token: number;
-};
-
+/** Each method answers the id of the transaction it sent. */
 export type Methods = {
-    work: { args: Record<string, never>; result: Work };
-    tick: { args: Record<string, never>; result: void };
-    submit: { args: { ticket: string; nonce: string; digest: string }; result: string };
-    submit_batch: { args: { ticket: string; nonces: string[]; digests: string[] }; result: string };
-    reward: { args: { epoch: string }; result: Reward };
-    claim: { args: { epoch: string }; result: string };
+    /** Opens the round of the window of now, if nobody has. Anybody may; whoever is first in a window does. */
+    open: { args: Record<string, never>; result: string };
+    /** Sends wins of the round of `window`: 1 to 16 nonces, ascending. */
+    submit: { args: { window: number; nonces: U64[] }; result: string };
+    /** Credits the person's shares of rounds that take no more wins, and pays them what is earned. */
+    collect: { args: Record<string, never>; result: string };
 };
 
-export type Events = Record<string, never>;
+/** What the page uses of the plugin's handle (a test plays exactly this). */
+export type LuckyPlugin = Pick<ClientPlugin<Methods, Record<string, never>>, "call" | "live" | "state" | "onState" | "onSession">;
 
-export interface WasmPowPlugin {
-    call<K extends keyof Methods>(method: K, args: Methods[K]["args"]): Promise<Methods[K]["result"]>;
-    state(): ClientPluginState;
-    onState(handler: (state: ClientPluginState) => void): () => void;
-    onSession(handler: (state: ClientPluginState) => void): () => void;
-}
+export const u64 = (value: bigint): U64 => (value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : value.toString());
 
-export const why = (error: unknown): string => error instanceof Error ? error.message : String(error);
+/** A refusal, in the words it came in. */
+export const why = (error: unknown): string => (error instanceof Error ? error.message : String(error));

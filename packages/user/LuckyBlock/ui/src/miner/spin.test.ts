@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { formatStrength, jackpotChance, proofStrength, rewardUnits } from "./payline";
-import { fromHex, leadingZeroBits, TICKET_BYTES } from "./pow";
+import { fromHex, leadingZeroBits } from "./bytes";
+import { TICKET_BYTES } from "./engine";
 import { practiceWork, PRACTICE_BITS } from "./spin";
 
 const hex = (value: bigint) => value.toString(16).padStart(64, "0");
@@ -63,7 +64,8 @@ describe("network eligibility", () => {
         const bytes = fromHex(work.ticket);
         expect(bytes).toHaveLength(TICKET_BYTES);
         expect(bytes[32]).toBe(PRACTICE_BITS);
-        expect(work.seed).toBe(work.ticket.slice(0, 64));
-        expect(practiceWork().seed).not.toBe(work.seed);
+        expect(work.window).toBe(0);
+        expect(work.program).toBe("");
+        expect(practiceWork().ticket.slice(0, 64)).not.toBe(work.ticket.slice(0, 64));
     });
 });

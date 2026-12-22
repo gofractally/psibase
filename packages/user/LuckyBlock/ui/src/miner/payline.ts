@@ -30,7 +30,7 @@ export function proofStrength(digest: string, difficulty: number) {
     return Number(qualifying(difficulty) * 10_000n / rank) / 100;
 }
 
-// Chance of at least one qualifying network proof in a spin of this size.
+// The chance that a spin of this many tries finds at least one win of a round.
 export function jackpotChance(attempts: number, difficulty: number) {
     return -Math.expm1(attempts * Math.log1p(-(2 ** -difficulty)));
 }
@@ -42,7 +42,7 @@ export function formatStrength(percent: number) {
 export const WEIGHT_SCALE = 10_000;
 export const MAX_WEIGHT = 1_000;
 
-// Matches the integer comparison in wasm_pow_proof::reward_weight.
+// The weight the chain gives a win (the service's rule, `luckyblock_core::weight`): shown here, decided there.
 export function rewardUnits(digest: string, difficulty: number) {
     const hash = BigInt("0x" + digest);
     const target = qualifying(difficulty);

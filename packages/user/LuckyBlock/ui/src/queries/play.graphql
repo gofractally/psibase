@@ -1,0 +1,34 @@
+# What mining runs by, and the rounds of these windows (the page asks for
+# the window of now and the one before: a round takes wins through the
+# window after its own), each with what the person holds in it.
+query ($windows: [Int!]!) {
+    state {
+        token
+        label
+        precision
+        pot
+        newest
+        windowSeconds
+        targetWins
+        maxBatch
+    }
+    rounds(windows: $windows) {
+        window
+        seed
+        difficulty
+        program
+        token
+        pot
+        weight
+        wins
+        finder
+        opensAt
+        closesAt
+        mine {
+            weight
+            next
+            share
+            sending
+        }
+    }
+}

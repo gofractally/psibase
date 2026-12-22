@@ -1,79 +1,56 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+// THE PAGE: the slot machine, the line of what waits to be sent, and three panels. It is a view: every
+// figure of the chain here is read from the hook's answers (hooks/use-lucky.ts), and every word about
+// what a win is paid follows what the plugin says of the round.
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Activity, CircleHelp, Cpu, Gem, ReceiptText, Target, Trophy, Volume2, VolumeX, X } from "lucide-react";
 
-import type { WasmPowPlugin } from "@/lib/plugin";
-import { useWasmPow } from "@/hooks/use-wasmpow";
+import { useLucky } from "@/hooks/use-lucky";
+import type { LuckyPlugin } from "@/lib/plugin";
+import { amount, inRounds } from "@/lib/rounds";
 import { MachineAudio } from "@/machine/audio";
 import { Cabinet } from "@/machine/cabinet";
 import cube from "@/machine/cube.svg";
-import { additionalPow, expiry, sendAt } from "@/miner/batch";
+import { dueAt, expiry } from "@/miner/batch";
 import { formatShares, formatStrength, jackpotChance, payTable, rewardUnits, SLOT_COUNT, symbols } from "@/miner/payline";
 import { MAX_BATCH } from "@/miner/spin";
 
-type Miner = ReturnType<typeof useWasmPow>;
-type Panel = "How to play" | "Rewards" | "Proof details";
-type Props = { plugin: WasmPowPlugin | null; signIn?: () => void; accountMenu?: ReactNode };
+type Miner = ReturnType<typeof useLucky>;
+type Panel = "How to play" | "Rewards" | "Spin details";
+type Props = { plugin: LuckyPlugin | null; signIn?: () => void; accountMenu?: ReactNode };
 
-const amount = (text: string): string => {
-    const units = BigInt(text || "0");
-    const whole = units / 10_000n;
-    const fraction = (units % 10_000n).toString().padStart(4, "0").replace(/0+$/, "");
-    return `${whole}${fraction ? `.${fraction}` : ""} POW`;
-};
+/** What the network's token is called here; "tokens" until the plugin has said. */
+const coin = (m: Miner) => m.state?.label || "tokens";
 
-function Instructions({ practice }: { practice: boolean }) {
+/** An amount of `token` in words: in the token mining pays now where it is that one, else in its units. */
+const paid = (m: Miner, units: bigint, token: number) =>
+    m.state && token === m.state.token ? amount(units, m.state.precision, m.state.label) : `${units.toLocaleString("en-US")} units of token ${token}`;
+
+const minutes = (seconds: number) => `${Number((seconds / 60).toFixed(1))} minutes`;
+
+function Instructions({ m }: { m: Miner }) {
     return <>
-        <p>Pull the red handle, press <strong>Spin</strong> or hit the space bar. Your browser tests nonces in WebAssembly for up to three seconds while the reels spin.</p>
-        <p>The best hash determines your prize. The reels account for how many attempts you finished, so the odds stay the same across devices. About <strong>12.05% of spins</strong> pay points.</p>
+        <p>Pull the red handle, press <strong>Spin</strong> or hit the space bar. For up to three seconds your browser makes tries in WebAssembly while the reels spin.</p>
+        <p>The best try sets the reels. About <strong>12.05% of spins</strong> pay points, and a longer spin pays more.</p>
         <div className="paytable">
-            <b>Triple</b><span>60 to 5,000 points per 1,000 attempts</span>
+            <b>Triple</b><span>60 to 5,000 points per 1,000 tries</span>
             <b>Pair</b><span>Two alike anywhere · 2 to 40 per 1,000</span>
-            <b>Mixed</b><span>Three different symbols · no local points</span>
+            <b>Mixed</b><span>Three different symbols · no points</span>
         </div>
-        <p>More attempts scale up the prize. With 3,000 attempts, two cherries pay 6 points. Three cherries pay 360. See <strong>Rewards</strong> for every payout and its odds.</p>
-        <p><strong>POW jackpot</strong> means the spin also found a network proof, even if all three symbols differ. The chance depends on your speed and the network target. Check Proof details for the odds. Only accepted proofs earn POW. Your local points stay on the meter either way.</p>
-        <p><strong>Auto pull</strong> repeats after a spin. Switch it off to finish the current spin. Stop or hide the tab to end mining immediately. Any transaction already sent can still be confirmed.</p>
-        {!practice && <p>With a live ticket, the same hashes also compete for network shares. Qualifying proofs share a transaction. If the batch fills, the strongest proofs from this spin take the remaining slots. The batch sends at {MAX_BATCH} proofs or five seconds before the round closes. The lowest accepted hash in each 30-second round links the next round to this one. Every accepted proof earns its share weight. Stop ends mining and leaves automatic submission on. Discard cancels the queued batch. Keep this tab visible until confirmation. Hiding it pauses submission and closing it loses unsent proofs.</p>}
-        {practice && <p className="notice">Local play uses real computation. It sends no proofs and earns no POW.</p>}
+        {m.inPractice
+            ? <p className="notice">Local play makes real tries. It sends nothing and earns no {coin(m)}.</p>
+            : <>
+                <p>A <strong>lucky block</strong> is a try good enough for the network’s round. Every round’s pot of {coin(m)} is shared among its lucky blocks, a better one counting for more.</p>
+                <p>Lucky blocks are sent together: when {MAX_BATCH} wait, a minute after the first, or before their round closes. Keep this tab in view until they are taken.</p>
+            </>}
+        <p><strong>Auto pull</strong> repeats after each spin. Stop, or hiding the tab, ends a spin at once.</p>
+        <p>Points stay on this device and have no value. <strong>Rewards</strong> lists every payout and what you have earned.</p>
     </>;
 }
 
-function toUnits(input: string) {
-    const [whole, frac = ""] = input.split(".");
-    return BigInt(whole || "0") * 10_000n + BigInt(frac.padEnd(4, "0"));
-}
-
-function BatchValue({ others, sample }: { others: bigint; sample: number }) {
-    const [mine, setMine] = useState("0");
-    const [batch, setBatch] = useState(String((sample || 56_598) / 10_000));
-    const [cost, setCost] = useState("0");
-    const extra = additionalPow(toUnits(mine), others * 10_000n, toUnits(batch));
-    const net = extra - toUnits(cost);
-    const field = (label: string, value: string, update: (s: string) => void) =>
-        <label>{label}<input type="text" inputMode="decimal" value={value} onChange={e => {
-            if (/^\d{0,12}(?:\.\d{0,4})?$/.test(e.target.value)) update(e.target.value);
-        }} /></label>;
+function PayTable() {
     return <section className="ladder">
-        <h3>What is another batch worth?</h3>
-        <p>Try a batch against the other miners’ shares above. These estimates assume the remaining pool stays fixed and your batch arrives on time.</p>
-        {field("Your existing shares", mine, setMine)}
-        {field("Additional batch shares", batch, setBatch)}
-        {field("Submission cost in POW", cost, setCost)}
-        <output className="notice">
-            <span>Added payout · {amount(String(extra))}</span>
-            <strong>After cost · {net < 0n ? "−" + amount(String(-net)) : amount(String(net))}</strong>
-        </output>
-        <p>Example only. The miner does not check network prices or use these inputs to send a batch.</p>
-    </section>;
-}
-
-function PayTable({ m }: { m: Miner }) {
-    const [other, setOther] = useState("10000");
-    const others = BigInt(other || "0");
-    const sample = m.pending?.units ?? m.result?.shareUnits ?? 0;
-    return <section className="ladder">
-        <h3>Local points</h3>
-        <p>Multiply the award by your attempts divided by 1,000. Pairs can land anywhere. Each row shows its combined chance per spin.</p>
+        <h3>Points</h3>
+        <p>Multiply by your tries over 1,000. Pairs can land anywhere.</p>
         <table>
             <thead><tr><th>Match</th><th>Pts / 1k</th><th>Per spin</th></tr></thead>
             <tbody>{payTable.map(({ award, count, matches, stops }) => {
@@ -85,99 +62,90 @@ function PayTable({ m }: { m: Miner }) {
                 </tr>;
             })}</tbody>
         </table>
-        <p>The <a href="https://easy.vegas/games/slots/par_sheets/Blazing7s.pdf" target="_blank" rel="noopener noreferrer">Bally 8200 three-credit table</a> pays on 44,964 of 373,248 outcomes. LuckyBlock uses those frequencies and averages 2.781 points per 1,000 attempts. No points are deducted.</p>
-        <h3>Network shares</h3>
-        <p>Network proofs have a separate target. Each earns its target multiple, rounded down to four decimals and capped at 1,000 shares. A 3.4172× proof and a 1.3× proof earn 4.7172 shares together.</p>
-        <label>Other miners’ shares in five minutes
-            <input type="text" inputMode="numeric" value={other} maxLength={12}
-                onChange={(e) => { if (/^\d*$/.test(e.target.value)) setOther(e.target.value); }} />
-        </label>
-        <BatchValue others={others} sample={sample} />
+        <p>The frequencies are those of the <a href="https://easy.vegas/games/slots/par_sheets/Blazing7s.pdf" target="_blank" rel="noopener noreferrer">Bally 8200 three-credit table</a>: 44,964 of 373,248 outcomes pay, 2.781 points per 1,000 tries on average. No points are ever taken.</p>
     </section>;
 }
 
-function Rewards({ m, signIn }: { m: Miner; signIn?: () => void }) {
-    const [claiming, setClaiming] = useState(false);
-    const reward = m.reward;
+function Earnings({ m }: { m: Miner }) {
+    const { me, state } = m;
+    if (!state) return <p role="status">{m.started ? "Reading the network…" : "Mining has not been started on this network."}</p>;
+    const round = m.rounds.find((r) => !!r);
+    const waiting = inRounds(me ?? undefined, state.token);
     return <>
-        <p className="notice"><strong>{formatShares(m.points)} points this session</strong>
-            Local points stay on this device and have no token value.</p>
-        <p>Every five-minute epoch with accepted shares splits <strong>100 POW</strong> in proportion to each account’s reward shares. Claim after the epoch closes and its three-second grace period ends.</p>
-        {m.inPractice ? <p>Local play sends no proofs. Open LuckyBlock on Psibase and sign in to mine for POW.</p> :
-            !m.account ? <button className="claim" onClick={signIn}>Sign in to mine for POW</button> : <>
-            <div className="notice">
-                <strong>{formatShares(m.sessionUnits)} shares this session</strong>
-                <span>{formatShares(m.credits)} confirmed · {formatShares(m.pending?.units ?? 0)} queued</span>
-            </div>
-            <p>{m.accepted.toLocaleString()} confirmed {m.accepted === 1 ? "proof" : "proofs"} this session{m.work && " · Ticket epoch " + m.work.epoch}</p>
-            <form className="lookup" onSubmit={(e) => { e.preventDefault(); void m.readReward(m.rewardEpoch); }}>
-                <label>Epoch<input type="text" inputMode="numeric" pattern="[0-9]+" required value={m.rewardEpoch}
-                    onChange={(e) => m.setRewardEpoch(e.target.value)} /></label>
-                <button type="submit" disabled={!m.rewardEpoch}>Check reward</button>
-            </form>
-            {reward && <p>{reward.available
-                ? `You earned ${formatShares(reward.shares)} of ${formatShares(reward.total_shares)} shares. ` +
-                  (reward.claimed ? "Already claimed." : reward.closed ? amount(reward.claimable_units) + " available." : "Epoch still open.")
-                : "No shares for your account in this epoch."}</p>}
-            {reward?.available && reward.closed && !reward.claimed && BigInt(reward.claimable_units) > 0n &&
-                <button className="claim" disabled={claiming} onClick={() => {
-                    setClaiming(true);
-                    void m.claim().finally(() => setClaiming(false));
-                }}>Claim {amount(reward.claimable_units)}</button>}
-            <p>If you require deposit approval, accept the pending transfer in Tokens.</p>
-            {m.networkIssue && <p role="alert">{m.networkIssue}</p>}
-        </>}
-        <PayTable m={m} />
+        <dl className="proof">
+            <dt>Earned</dt><dd>{me ? paid(m, me.earned, me.token || state.token) : "…"}</dd>
+            <dt title="Your share of rounds still open, as they stand. It falls as others win.">In open rounds</dt>
+            <dd>{me ? "≈ " + paid(m, waiting, state.token) : "…"}{me?.more && " and more"}</dd>
+            <dt>Each round</dt><dd>{paid(m, state.pot, state.token)} every {minutes(state.windowSeconds)}</dd>
+            {round && <><dt>This round</dt><dd>{round.wins.toLocaleString()} lucky {round.wins === 1 ? "block" : "blocks"} so far</dd></>}
+        </dl>
+        <button className="claim" disabled={!m.canCollect || m.collecting} onClick={() => void m.collect()}>
+            {m.collecting ? "Collecting…" : "Collect"}
+        </button>
+        <p>A round pays once it has closed, {minutes(state.windowSeconds * 2)} after it opened. If the amount does not show in your balance, accept it in the Wallet.</p>
+        {!m.followed && <p>This network is not sending changes right now: the figures are as of your last action.</p>}
     </>;
 }
 
-function Proof({ m }: { m: Miner }) {
-    const proof = m.result;
-    if (!proof) return <p>Complete a spin to see the best hash, nonce and gas used by its WebAssembly program.</p>;
-    const chance = jackpotChance(proof.attempts, proof.work.difficulty);
+function Rewards({ m, signIn }: { m: Miner; signIn?: () => void }) {
     return <>
-        <p className="notice"><strong>{formatShares(proof.pointUnits)} points · {proof.reels.map((i) => symbols[i]).join(" · ")}</strong>
-            {proof.localOnly ? "Local spin · no submission" : "Round " + proof.work.round + " · " + formatShares(proof.shareUnits) + " network shares found"}</p>
+        {m.inPractice ? <p>Local play sends nothing. Open LuckyBlock on the network and sign in to mine for {coin(m)}.</p> :
+            !m.account ? <button className="claim" onClick={signIn}>Sign in to mine for {coin(m)}</button> :
+            <Earnings m={m} />}
+        {(m.chainIssue || m.networkIssue) && <p role="alert">{m.chainIssue || m.networkIssue}</p>}
+        <p className="notice"><strong>{formatShares(m.points)} points this session</strong>
+            Points stay on this device and have no value.</p>
+        <PayTable />
+    </>;
+}
+
+function Spin({ m }: { m: Miner }) {
+    const spin = m.result;
+    if (!spin) return <p>Complete a spin to see its best try.</p>;
+    const chance = jackpotChance(spin.attempts, spin.work.difficulty);
+    return <>
+        <p className="notice"><strong>{formatShares(spin.pointUnits)} points · {spin.reels.map((i) => symbols[i]).join(" · ")}</strong>
+            {spin.localOnly ? "Local spin · nothing sent" : "Round " + spin.work.window + " · " + spin.winners.length + " lucky " + (spin.winners.length === 1 ? "block" : "blocks")}</p>
         <dl className="proof">
-            <dt>Award</dt><dd>{proof.award.toLocaleString()} pts per 1,000 attempts</dd>
-            <dt>Attempts</dt><dd>{proof.attempts.toLocaleString()}</dd>
-            <dt>Outcome</dt><dd>{(proof.slot + 1).toLocaleString()} of {SLOT_COUNT.toLocaleString()}</dd>
-            <dt>Gas used</dt><dd>{proof.gas.toLocaleString()}</dd>
-            <dt>Nonce</dt><dd>{proof.nonce}</dd>
-            <dt>Work ticket</dt><dd><code>{proof.work.ticket}</code></dd>
-            <dt>Best hash</dt><dd><code>{proof.digest}</code></dd>
-            <dt>Leading zeros</dt><dd>{proof.bits} bits</dd>
-            {!proof.localOnly && <>
-                <dt>Network target</dt><dd>{proof.work.difficulty} bits</dd>
-                <dt>POW jackpot</dt><dd>{chance > .9999 ? ">99.99%" : (chance * 100).toPrecision(3) + "%"} chance with this many attempts</dd>
+            <dt>Award</dt><dd>{spin.award.toLocaleString()} pts per 1,000 tries</dd>
+            <dt>Tries</dt><dd>{spin.attempts.toLocaleString()}</dd>
+            <dt>Outcome</dt><dd>{(spin.slot + 1).toLocaleString()} of {SLOT_COUNT.toLocaleString()}</dd>
+            <dt>Nonce</dt><dd>{spin.nonce}</dd>
+            <dt>Best hash</dt><dd><code>{spin.digest}</code></dd>
+            <dt>Leading zeros</dt><dd>{spin.bits} bits</dd>
+            {!spin.localOnly && <>
+                <dt>Round’s target</dt><dd>{spin.work.difficulty} bits</dd>
+                <dt>Lucky block</dt><dd>{chance > .9999 ? ">99.99%" : (chance * 100).toPrecision(3) + "%"} chance with this many tries</dd>
             </>}
-            <dt>Checkpoints</dt><dd>2 × 64 KiB SHA-256 per attempt</dd>
         </dl>
-        {proof.winners.length > 0 && <details className="winners">
-            <summary>POW jackpot · {proof.winners.length} network {proof.winners.length === 1 ? "proof" : "proofs"} found</summary>
-            {proof.winners.map(w => <div key={w.nonce}><code>{w.nonce}</code>
-                <strong>{formatShares(rewardUnits(w.digest, proof.work.difficulty))}×</strong></div>)}
+        {spin.winners.length > 0 && <details className="winners">
+            <summary>{spin.winners.length} lucky {spin.winners.length === 1 ? "block" : "blocks"} found</summary>
+            {spin.winners.map((w) => <div key={w.nonce}><code>{w.nonce}</code>
+                <strong>{formatShares(rewardUnits(w.digest, spin.work.difficulty))}×</strong></div>)}
         </details>}
-        <p>The best hash and number of attempts determine your outcome. Lower numbers earn bigger awards. Network shares use the ticket’s own target. Check Rewards for confirmed totals.</p>
+        <p>A try runs the round’s own program on a number made from your account and the nonce, and hashes what it gives. The lower the hash, the better the try.</p>
     </>;
 }
 
 function status(m: Miner) {
     if (m.failure) return m.failure;
     if (m.phase === "preparing") return "Preparing the next spin…";
-    if (m.phase === "mining") return m.localOnly ? "Mining locally…" : "Mining for points and POW…";
+    if (m.phase === "mining") return m.localOnly ? "Mining locally…" : `Mining for points and ${coin(m)}…`;
     if (m.phase === "settling") return "Reels slowing…";
     if (!m.result) return m.auto ? "Spin to start auto pull" : m.attempts ? "Spin stopped" : "Pull the handle or press Spin";
     const score = m.result.pointUnits ? "+" + formatShares(m.result.pointUnits) + " points" : "No match";
     if (m.result.shareUnits) {
-        const bonus = formatShares(m.result.shareUnits) + " shares found";
-        return (m.result.pointUnits ? score : "POW jackpot") + "  ·  " + bonus;
+        const found = m.result.winners.length;
+        return (m.result.pointUnits ? score + "  ·  " : "") + (found === 1 ? "Lucky block found" : found + " lucky blocks found");
     }
     if (!m.result.pointUnits) return "No match  ·  " + formatStrength(m.strength) + " spin rank";
     return score + "  ·  " + formatShares(m.points) + " total";
 }
 
-function Submission({ m }: { m: Miner }) {
+const blocks = (count: number) => `${count.toLocaleString()} lucky ${count === 1 ? "block" : "blocks"}`;
+
+/** What waits to be sent, and when it goes. */
+function Waiting({ m }: { m: Miner }) {
     const [now, setNow] = useState(Date.now);
     const batch = m.pending;
     useEffect(() => {
@@ -186,18 +154,15 @@ function Submission({ m }: { m: Miner }) {
         const timer = setInterval(() => setNow(Date.now()), 250);
         return () => clearInterval(timer);
     }, [batch]);
-    if (!batch && m.networkIssue) return <div className="batch-line" role="alert">{m.networkIssue}</div>;
-    if (!batch) return m.accepted > 0 && <div className="batch-line">
-        <strong>{formatShares(m.credits)} shares confirmed</strong> · {m.accepted} {m.accepted === 1 ? "proof" : "proofs"} this session
-    </div>;
-    const when = batch.retry ? expiry(batch.work) : sendAt(batch.work);
-    const seconds = Math.max(0, Math.ceil((when - now) / 1000));
+    const issue = m.networkIssue || m.chainIssue;
+    if (!batch && issue) return <div className="batch-line" role="alert">{issue}</div>;
+    if (!batch) return m.accepted > 0 && <div className="batch-line"><strong>{blocks(m.accepted)} taken</strong> this session</div>;
+    const seconds = Math.max(0, Math.ceil(((batch.retry ? expiry(batch.work) : dueAt(batch)) - now) / 1000));
     return <div className="batch-line">
-        <div><strong>{formatShares(batch.units)} shares queued</strong>
-            <span>{formatShares(m.credits)} confirmed</span>
-            {batch.retry && m.networkIssue && <span role="alert">{m.networkIssue}</span>}
-            <span>{m.sending ? "Sending…" : batch.retry ? `Expires in ${seconds}s` : `Auto send in ${seconds}s`}</span></div>
-        <button disabled={m.sending || m.spinning} onClick={m.sendNow}>{batch.retry ? "Retry" : "Send now"}</button>
+        <div><strong>{blocks(batch.winners.length)} waiting</strong>
+            {batch.retry && issue && <span role="alert">{issue}</span>}
+            <span>{m.sending ? "Sending…" : batch.retry ? `Round closes in ${seconds}s` : `Sends in ${seconds}s`}</span></div>
+        <button disabled={m.sending || m.spinning} onClick={m.sendNow}>{batch.retry ? "Send again" : "Send now"}</button>
         <button disabled={m.sending || m.spinning} onClick={m.discard}>Discard</button>
     </div>;
 }
@@ -207,7 +172,7 @@ function Readout({ icon, label, value }: { icon: ReactNode; label: string; value
 }
 
 export function App({ plugin, signIn, accountMenu }: Props) {
-    const m = useWasmPow(plugin, !plugin);
+    const m = useLucky(plugin, !plugin);
     const [audio] = useState(() => new MachineAudio());
     const [muted, setMuted] = useState(audio.isMuted);
     const soundAction = muted ? "Unmute sound" : "Mute sound";
@@ -246,15 +211,15 @@ export function App({ plugin, signIn, accountMenu }: Props) {
             <Cabinet miner={m} audio={audio} paused={!!panel} />
 
             <footer>
-                {!m.inPractice && <Submission m={m} />}
+                {!m.inPractice && <Waiting m={m} />}
                 <div className="instruments">
-                    <Readout icon={<Cpu />} label="Attempts" value={m.attempts.toLocaleString()} />
-                    <Readout icon={<Activity />} label={m.rate && !m.busy ? "Last rate" : "Hash rate"} value={Math.round(m.rate).toLocaleString() + " H/s"} />
+                    <Readout icon={<Cpu />} label="Tries" value={m.attempts.toLocaleString()} />
+                    <Readout icon={<Activity />} label={m.rate && !m.busy ? "Last rate" : "Rate"} value={Math.round(m.rate).toLocaleString() + " / s"} />
                     <div className={"message" + ((m.result?.award || m.result?.shareUnits) && !m.busy ? " success" : "")} role="status">
                         <Gem aria-hidden="true"/><span>{status(m)}</span><Gem aria-hidden="true"/>
                     </div>
                     <Readout icon={<Target />} label="Hit rate" value="12.05%" />
-                    <button className="details" onClick={() => open("Proof details")}><ReceiptText/>Proof details</button>
+                    <button className="details" onClick={() => open("Spin details")}><ReceiptText/>Spin details</button>
                 </div>
             </footer>
 
@@ -265,9 +230,9 @@ export function App({ plugin, signIn, accountMenu }: Props) {
                         <h2 id="panel-name">{panel}</h2>
                         <button className="close" onClick={() => dialog.current?.close()} aria-label="Close"><X/></button>
                     </div>
-                    {panel === "How to play" && <Instructions practice={m.inPractice} />}
+                    {panel === "How to play" && <Instructions m={m} />}
                     {panel === "Rewards" && <Rewards m={m} signIn={signIn && (() => { dialog.current?.close(); signIn(); })} />}
-                    {panel === "Proof details" && <Proof m={m} />}
+                    {panel === "Spin details" && <Spin m={m} />}
                 </article>
             </dialog>
         </main>

@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import type { useWasmPow } from "@/hooks/use-wasmpow";
+import type { useLucky } from "@/hooks/use-lucky";
 import { formatStrength } from "@/miner/payline";
 import { Award } from "./award";
 import { RewardMeter } from "./reward-meter";
 import type { MachineAudio } from "./audio";
 import backdrop from "./lucky-block.webp";
-import { createTransport } from "./transport";
+import type { createTransport } from "./transport";
 
 type Props = {
-    miner: ReturnType<typeof useWasmPow>;
+    miner: ReturnType<typeof useLucky>;
     audio: MachineAudio;
     paused: boolean;
 };
@@ -45,7 +45,9 @@ export function Cabinet({ miner, audio, paused }: Props) {
         };
         screen.addEventListener("webglcontextlost", lost);
         screen.addEventListener("webglcontextrestored", restore);
-        void photo.current!.decode().then(() => createTransport(screen, audio)).then((machine) => {
+        // The picture of the machine shows first. What draws the reels (three.js, the page's largest
+        // part) is fetched only now, behind it.
+        void photo.current!.decode().then(() => import("./transport")).then(({ createTransport }) => createTransport(screen, audio)).then((machine) => {
             if (dead) return machine.dispose();
             transport.current = machine;
             setReady(true);

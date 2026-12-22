@@ -1,215 +1,183 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
 
+import { leadingZeroBits, toHex } from "./bytes";
+import { type Engine, MAX_WINS, TICKET_BYTES } from "./engine";
+import { rewardUnits } from "./payline";
 import { localPayline } from "./points";
-import { type PowExports, TICKET_BYTES, toHex } from "./pow";
 import { mine } from "./search";
-import { MAX_BATCH, SPIN_MS, type WorkerReply, type WorkerRequest } from "./spin";
+import { MAX_BATCH, MAX_NONCE, SPIN_MS, type WorkerReply, type WorkerRequest } from "./spin";
 
-afterEach(() => vi.restoreAllMocks());
+// A stand-in for a round's miner: a nonce's digest is a hash of the nonce, so which nonces win at a
+// difficulty is fixed and a test can say them. Each try takes `msPerTry` of the test's clock.
+const digestOf = (nonce: bigint) => new Uint8Array(createHash("sha256").update(nonce.toString()).digest());
+const wins = (nonce: bigint, difficulty: number) => leadingZeroBits(digestOf(nonce)) >= difficulty;
 
-// Both hashes are real. At the default zero-bit target every nonce qualifies.
-function fixture(msPerRun = 500, difficulty = 0) {
+function fixture(msPerTry = 100, difficulty = 0) {
     let ms = 0;
     const ticket = new Uint8Array(TICKET_BYTES);
     ticket[32] = difficulty;
-    const request: WorkerRequest = { id: 1, ticket: toHex(ticket), practice: false, deadline: SPIN_MS };
+    const request: WorkerRequest = { id: 1, ticket: toHex(ticket), program: "", first: "0", practice: false, deadline: SPIN_MS };
     const replies: WorkerReply[] = [];
-    const run = vi.fn(() => {
-        ms += msPerRun;
-        return 0n;
-    });
-    const module: PowExports = {
-        run,
-        gas_limit: () => 20,
-        gas_used: () => 10,
-        completed: () => 1,
-        output_hi: () => 0n,
+    const runs: { first: bigint; tries: number }[] = [];
+    const engine: Engine = {
+        search(ticket, first, tries) {
+            runs.push({ first, tries });
+            let best: { nonce: bigint; digest: Uint8Array } | undefined;
+            const found = [];
+            let tried = 0;
+            for (let nonce = first; tried < tries && nonce <= MAX_NONCE; nonce++) {
+                const digest = digestOf(nonce);
+                tried++;
+                ms += msPerTry;
+                if (!best || toHex(digest) < toHex(best.digest)) best = { nonce, digest };
+                if (leadingZeroBits(digest) >= ticket[32]) {
+                    found.push({ nonce, digest });
+                    if (found.length === MAX_WINS) break;
+                }
+            }
+            return { tried, best: best ?? { nonce: first, digest: new Uint8Array(32).fill(255) }, wins: found };
+        },
     };
-    const load = vi.fn(async () => module);
+    const load = vi.fn(async () => engine);
     const search = async (clock = () => ms, stopped = () => false) => {
         await mine(request, load, (reply) => replies.push(reply), clock, stopped);
         const last = replies.at(-1);
         if (last?.kind !== "complete") throw new Error("Missing worker completion");
         return last;
     };
-    return { request, replies, run, load, search };
+    return { request, replies, runs, load, search, tries: () => runs.reduce((sum, run) => sum + run.tries, 0) };
 }
 
-describe("local scoring", () => {
-    it("lands on the same pair offline and live, even with one slot left in the batch", async () => {
-        vi.spyOn(crypto, "getRandomValues").mockReturnValue(new BigUint64Array([613n]));
-        const local = fixture(500, 4);
+describe("a spin", () => {
+    it("tries nonces from the first on, keeps the wins ascending and says where it stopped", async () => {
+        const f = fixture(100, 2);
+        f.request.first = "1000";
+        const result = await f.search();
+        // Thirty tries of 100 ms fill the spin's three seconds.
+        expect(result.attempts).toBe(30);
+        expect(result.next).toBe("1030");
+        const tried = Array.from({ length: 30 }, (_, i) => 1000n + BigInt(i));
+        const won = tried.filter((nonce) => wins(nonce, 2));
+        expect(won.length).toBeGreaterThan(1);
+        expect(result.winners).toEqual(won.map((nonce) => ({ nonce: nonce.toString(), digest: toHex(digestOf(nonce)) })));
+        expect(result.rewardUnits).toBe(result.winners.reduce((sum, w) => sum + rewardUnits(w.digest, 2), 0));
+        // The smallest digest of all the tries settles the reels, win or not.
+        const best = tried.map((nonce) => ({ nonce, digest: toHex(digestOf(nonce)) })).sort((a, b) => (a.digest < b.digest ? -1 : 1))[0];
+        expect(result).toMatchObject({ nonce: best.nonce.toString(), digest: best.digest, bits: leadingZeroBits(digestOf(best.nonce)) });
+        expect(localPayline(result.digest, result.attempts).slot).toBeGreaterThanOrEqual(0);
+    });
+
+    it("keeps no win of a local spin, and settles on the same digest", async () => {
+        const local = fixture(100, 2);
         local.request.practice = true;
-        const limited = fixture(500, 4);
-        limited.request.limit = 1;
         const offline = await local.search();
-        const one = await limited.search();
-        const full = await fixture(500, 4).search();
-        expect(offline).toMatchObject({ attempts: 6, nonce: "618", winners: [], rewardUnits: 0 });
-        expect(one.winners.map(w => w.nonce)).toEqual(["618"]);
-        expect(full.winners.map(w => w.nonce)).toEqual(["616", "618"]);
-        const line = localPayline(offline.digest, offline.attempts);
-        expect(line).toMatchObject({ slot: 35_989, award: 2, pointUnits: 120 });
-        expect(new Set(line.reels).size).toBe(2);
-        for (const live of [one, full]) {
-            expect(live).toEqual({ ...offline, winners: live.winners, rewardUnits: live.rewardUnits });
-            expect(localPayline(live.digest, live.attempts)).toEqual(line);
-        }
+        const live = await fixture(100, 2).search();
+        expect(offline).toMatchObject({ winners: [], rewardUnits: 0 });
+        expect(live.winners.length).toBeGreaterThan(0);
+        expect(offline).toEqual({ ...live, winners: [], rewardUnits: 0 });
         for (const report of local.replies) expect(report).toMatchObject({ rewardUnits: 0 });
     });
 
-    it.each([
-        { start: 0n, bits: 14, nonce: "5", slot: 33_823, symbols: 2, award: 2 },
-        { start: 238n, bits: 24, nonce: "243", slot: 834, symbols: 1, award: 200 },
-        { start: 0n, bits: 24, nonce: "0", slot: 97_687, symbols: 3, award: 0 },
-    ])("settles slot $slot when no digest meets the network target", async ({ start, bits, nonce, slot, symbols, award }) => {
-        vi.spyOn(crypto, "getRandomValues").mockReturnValue(new BigUint64Array([start]));
-        const result = await fixture(500, bits).search();
-        expect(result).toMatchObject({ attempts: 6, winners: [], rewardUnits: 0, nonce });
-        const line = localPayline(result.digest, result.attempts);
-        expect(line).toMatchObject({ slot, award, pointUnits: 60 * award });
-        expect(new Set(line.reels).size).toBe(symbols);
-    });
-
-    it("settles only the final result, keeping a live share on a local miss", async () => {
-        vi.spyOn(crypto, "getRandomValues").mockReturnValue(new BigUint64Array([0n]));
-        const f = fixture(500, 4);
-        const result = await f.search();
-        // This digest would land a pair after four attempts, then a miss after six.
-        const progress = f.replies[3];
-        expect(progress).toMatchObject({ kind: "progress", attempts: 4, digest: result.digest });
-        expect(localPayline(result.digest, 4).slot).toBe(36_882);
-        for (const report of f.replies) {
-            expect(report).not.toHaveProperty("pointUnits");
-            expect(report).not.toHaveProperty("hits");
-        }
-        expect(result).toMatchObject({ attempts: 6, nonce: "1", rewardUnits: 24_341 });
-        expect(result.winners).toEqual([{ nonce: "1", digest: result.digest }]);
-        const line = localPayline(result.digest, result.attempts);
-        expect(line).toMatchObject({ slot: 53_934, pointUnits: 0, award: 0 });
-        expect(new Set(line.reels).size).toBe(3);
-    });
-});
-
-describe("ticket batches", () => {
-    it("keeps searching after filling the maximum batch without exceeding the time or size limits", async () => {
-        vi.spyOn(crypto, "getRandomValues").mockReturnValue(new BigUint64Array([0n]));
-        const f = fixture(10);
-        f.request.deadline = SPIN_MS * 10;
-        f.request.limit = MAX_BATCH + 1;
-        const result = await f.search();
-        expect(result.winners).toHaveLength(MAX_BATCH);
-        expect(new Set(result.winners.map(w => w.nonce)).size).toBe(MAX_BATCH);
-        expect(f.run).toHaveBeenCalledTimes(SPIN_MS / 10);
-        expect(result.elapsedMs).toBe(SPIN_MS);
-    });
-
-    it("replaces only the weakest proof and removes its weight when the ticket is full", async () => {
-        vi.spyOn(crypto, "getRandomValues").mockReturnValue(new BigUint64Array([0n]));
-        const f = fixture(250);
+    it("keeps the strongest wins that fit when there are more than the batch has room for", async () => {
+        const f = fixture(100);
         f.request.limit = 3;
         const result = await f.search();
-        expect(f.replies[2]).toMatchObject({ attempts: 3, rewardUnits: 157_084 });
-        expect(f.replies[7]).toMatchObject({ attempts: 8, rewardUnits: 891_236 });
-        expect(result).toMatchObject({ attempts: 12, nonce: "7", rewardUnits: 902_557 });
-        expect(result.winners.map(w => w.nonce)).toEqual(["1", "7", "9"]);
+        // Every nonce wins at no difficulty: the three smallest digests of the thirty, by nonce.
+        const all = Array.from({ length: 30 }, (_, i) => ({ nonce: BigInt(i), digest: toHex(digestOf(BigInt(i))) }));
+        const strongest = [...all].sort((a, b) => (a.digest < b.digest ? -1 : 1)).slice(0, 3);
+        const byNonce = strongest.sort((a, b) => (a.nonce < b.nonce ? -1 : 1));
+        expect(result.attempts).toBe(30);
+        expect(result.winners).toEqual(byNonce.map(({ nonce, digest }) => ({ nonce: nonce.toString(), digest })));
+        expect(result.rewardUnits).toBe(byNonce.reduce((sum, w) => sum + rewardUnits(w.digest, 0), 0));
     });
 
-    it("honors the remaining slots and sorts numerically across uint64 rollover", async () => {
-        const max = (1n << 64n) - 1n;
-        vi.spyOn(crypto, "getRandomValues").mockReturnValue(new BigUint64Array([max - 1n]));
-        const f = fixture(SPIN_MS / 5);
-        f.request.limit = 5;
+    it("never keeps more than a transaction carries", async () => {
+        const f = fixture(10);
+        f.request.limit = MAX_BATCH + 5;
         const result = await f.search();
-        expect(f.run).toHaveBeenCalledTimes(5);
-        expect(result.winners.map(w => w.nonce)).toEqual(["0", "1", "2", String(max - 1n), String(max)]);
+        expect(result.winners).toHaveLength(MAX_BATCH);
+        expect(new Set(result.winners.map((w) => w.nonce)).size).toBe(MAX_BATCH);
+        const nonces = result.winners.map((w) => BigInt(w.nonce));
+        expect(nonces).toEqual([...nonces].sort((a, b) => (a < b ? -1 : 1)));
     });
 
-    it("includes only qualifying nonces and reports the strongest one for the reels", async () => {
-        vi.spyOn(crypto, "getRandomValues").mockReturnValue(new BigUint64Array([0n]));
-        const f = fixture(250, 1);
-        const result = await f.search();
-        expect(result.winners.map(w => w.nonce)).toEqual(["1", "3", "4", "5", "6", "8", "9", "10"]);
-        expect(result).toMatchObject({ nonce: "6", digest: result.winners[4].digest, bits: 5, attempts: 12 });
-    });
-
-    it("accumulates each winner's fixed-point weight through the final partial reporting interval", async () => {
-        vi.spyOn(crypto, "getRandomValues").mockReturnValue(new BigUint64Array([0n]));
-        const f = fixture(50, 1);
-        f.request.deadline = 550;
+    it("steers a run of tries to about forty milliseconds", async () => {
+        const f = fixture(1, 40);
         await f.search();
-        expect(f.replies).toMatchObject([
-            { kind: "progress", attempts: 3, rewardUnits: 28_600 },
-            { kind: "progress", attempts: 6, rewardUnits: 70_559 },
-            { kind: "progress", attempts: 9, rewardUnits: 378_496 },
-            { kind: "complete", attempts: 11, rewardUnits: 452_709 },
-        ]);
+        expect(f.runs[0].tries).toBe(1);
+        expect(f.runs.at(-1)!.tries).toBe(40);
+        // No nonce is tried twice or skipped.
+        let next = 0n;
+        for (const run of f.runs) {
+            expect(run.first).toBe(next);
+            next += BigInt(run.tries);
+        }
     });
 
-    it("starts a fresh nonce range when a ticket is reused", async () => {
-        vi.spyOn(crypto, "getRandomValues")
-            .mockReturnValueOnce(new BigUint64Array([4n]))
-            .mockReturnValueOnce(new BigUint64Array([42n]));
-        const f = fixture(SPIN_MS);
-        f.request.deadline = 2 * SPIN_MS;
-        expect((await f.search()).nonce).toBe("4");
-        const next = await f.search();
-        expect(next.nonce).toBe("42");
-        expect(next.winners).toEqual([{ nonce: "42", digest: next.digest }]);
+    it("ends at the largest nonce there is", async () => {
+        const f = fixture(100);
+        f.request.first = (MAX_NONCE - 2n).toString();
+        const result = await f.search();
+        expect(result.attempts).toBe(3);
+        expect(result.winners.map((w) => w.nonce)).toEqual([MAX_NONCE - 2n, MAX_NONCE - 1n, MAX_NONCE].map(String));
+        expect(result.next).toBe((MAX_NONCE + 1n).toString());
     });
 
-    it("does no work when the batch is already full", async () => {
+    it("refuses a batch with no room, and a first nonce that is none", async () => {
         const f = fixture();
         f.request.limit = 0;
         await expect(f.search()).rejects.toThrow("capacity");
+        f.request.limit = undefined;
+        for (const first of ["-1", "1.5", "", (MAX_NONCE + 1n).toString()]) {
+            f.request.first = first;
+            await expect(f.search()).rejects.toThrow("first nonce");
+        }
         expect(f.load).not.toHaveBeenCalled();
     });
 });
 
-describe("spin window", () => {
-    it("skips generation if the worker receives an expired request", async () => {
+describe("the spin's time", () => {
+    it("makes no miner for a request that came too late", async () => {
         const f = fixture();
         await expect(f.search(() => SPIN_MS)).rejects.toThrow("not ready in time");
         expect(f.load).not.toHaveBeenCalled();
     });
 
-    it("checks again after the input hash, before calling WebAssembly", async () => {
+    it("tries nothing when the miner was ready only after the time", async () => {
         const f = fixture();
-        const times = [0, 1, SPIN_MS];
+        const times = [0, SPIN_MS];
         await expect(f.search(() => times.shift() ?? SPIN_MS)).rejects.toThrow("not ready in time");
-        expect(f.run).not.toHaveBeenCalled();
+        expect(f.runs).toEqual([]);
     });
 
-    it("checks for Stop after the input hash and before entering WebAssembly", async () => {
-        const f = fixture();
-        const stopped = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
-        await expect(f.search(undefined, stopped)).rejects.toThrow("not ready in time");
-        expect(f.run).not.toHaveBeenCalled();
+    it("does not count a run that ended after the caller's deadline", async () => {
+        const f = fixture(500);
+        f.request.deadline = 775;
+        const result = await f.search();
+        // The first run of one try ended at 500 ms; the second ended at 1,000, past the deadline.
+        expect(f.runs).toHaveLength(2);
+        expect(result.attempts).toBe(1);
+        expect(result.next).toBe("1");
+        expect(result.winners).toEqual([{ nonce: "0", digest: toHex(digestOf(0n)) }]);
     });
 
-    it("processes queued stop commands even before the first progress event", async () => {
+    it("reads a Stop between runs and says nothing after it", async () => {
         const f = fixture(10);
         let stopped = false;
-        const poll = vi.fn(async () => { stopped = true; });
-        await mine(f.request, f.load, reply => f.replies.push(reply),
-            () => f.run.mock.calls.length * 10, () => stopped, poll);
+        const poll = vi.fn(async () => {
+            stopped = true;
+        });
+        await mine(f.request, f.load, (reply) => f.replies.push(reply), () => f.tries() * 10, () => stopped, poll);
         expect(poll).toHaveBeenCalledOnce();
-        expect(f.run).toHaveBeenCalledTimes(4);
+        expect(f.runs).toHaveLength(1);
         expect(f.replies).toEqual([]);
     });
 
-    it("never starts a second attempt after Stop", async () => {
+    it("never starts a second run after Stop", async () => {
         const f = fixture();
-        await f.search(undefined, () => f.run.mock.calls.length > 0);
-        expect(f.run).toHaveBeenCalledTimes(1);
-    });
-
-    it("excludes work completed past the caller's deadline", async () => {
-        const f = fixture();
-        f.request.deadline = 775;
-        const result = await f.search();
-        expect(f.run).toHaveBeenCalledTimes(2);
-        expect(result.attempts).toBe(1);
-        expect(result.winners).toEqual([{ nonce: result.nonce, digest: result.digest }]);
+        await mine(f.request, f.load, (reply) => f.replies.push(reply), () => f.tries() * 100, () => f.runs.length > 0);
+        expect(f.runs).toHaveLength(1);
+        expect(f.replies).toEqual([]);
     });
 });
