@@ -65,6 +65,43 @@ export const percentText = (hundredths: number): string => {
 /** A count as a person reads it: 26673412 is "26,673,412". */
 export const countText = (count: bigint | number): string => count.toLocaleString("en-US");
 
+/** The vault's state as the wallet says it (../../../client-plugin/api/src/lib.rs, `vault`). */
+export const VAULT_NONE = 0;
+export const VAULT_LOCKED = 1;
+export const VAULT_READY = 2;
+export const VAULT_UNAVAILABLE = 3;
+export const VAULT_NOT_ASKED = 4;
+
+/** A send's `state` (`send_state`). */
+export const SEND_SENT = 0;
+export const SEND_IN_BLOCK = 1;
+
+/** A send's state in a few words: "sent", "in block 77", "failed in block 78". */
+export const sendState = (send: { state: number; block: bigint }): string =>
+    send.state === SEND_SENT ? "sent" : send.state === SEND_IN_BLOCK ? `in block ${send.block}` : `failed in block ${send.block}`;
+
+/** An Ethereum network, by the name people know it by; one this page has no name for, by its number. */
+export const networkText = (chainId: bigint): string => (chainId === 1n ? "Ethereum Mainnet" : chainId === 11155111n ? "Sepolia" : `Ethereum chain ${chainId}`);
+
+/** The wallet's own phrase in the vault, and the kind of name a phrase brought in has. */
+export const OWN_WALLET = "ethereum";
+/** A wallet of the vault's, as a person reads it: the app's own, or the n-th brought in. */
+export const walletText = (name: string): string => (name === OWN_WALLET ? "This vault's wallet" : name.startsWith("imported/") ? `Brought in, ${name.slice("imported/".length)}` : name);
+
+/**
+ * What there is to say of a node where the plugin has no sentence of its
+ * own (why one is not allowed, or not answering, is the plugin's: `said`):
+ * it answered, and when; or nobody has asked it since the plugin started.
+ */
+export const nodeQuiet = (node: { answering: boolean | null; answered: bigint }, format?: Intl.DateTimeFormat): string =>
+    node.answering ? `Answering. Last answered ${momentText(node.answered, format)}.` : "Not asked yet.";
+
+/** What a contract says of itself, as DATA: in quotes. Nothing said: said so. */
+export const quoted = (said: string): string => (said ? `“${said}”` : "nothing");
+
+/** A time the plugin says in milliseconds since 1970 (when the wallet was read, when something was sent). */
+export const momentText = (milliseconds: bigint, format: Intl.DateTimeFormat = DEVICE): string => format.format(new Date(Number(milliseconds)));
+
 /** A time the plugin says (seconds since 1970), by the device's clock and words; `format`: another's (a test's). */
 export const timeText = (seconds: bigint, format: Intl.DateTimeFormat = DEVICE): string => format.format(new Date(Number(seconds) * 1000));
 const DEVICE = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });

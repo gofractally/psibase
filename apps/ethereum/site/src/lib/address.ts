@@ -19,5 +19,8 @@ export const addressText = (digits: string): string => {
     return out;
 };
 
+/** The bytes of an answer (a coin's contract, an address) as their hex digits, in lower case. */
+export const hexOfBytes = (bytes: Uint8Array): string => [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+
 /** Hex digits (a call's data, a block's hash) as Ethereum's tools write them: `0x` and lower case. */
 export const hexText = (hex: string): string => `0x${hex.replace(/^0x/i, "").toLowerCase()}`;

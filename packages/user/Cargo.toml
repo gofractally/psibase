@@ -243,6 +243,7 @@ exclude = [
     "Explorer/plugin",
     "Host/plugin/accounts",
     "Host/plugin/auth",
+    "Host/plugin/login",
     "Host/plugin/crypto",
     "Host/plugin/vault",
     "Host/plugin/client",

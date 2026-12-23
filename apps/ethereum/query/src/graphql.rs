@@ -11,21 +11,39 @@
 //! answers what the event of the same name says, so that a client that
 //! read and one that was told hold the same.
 //!
-//! `bridge`: the bridge's terms and totals and its three signers.
-//! Anybody's to read.
-//! `mine(owner)`: what is one account's own (what the bridge holds for it,
-//! its credited deposits, its withdrawals). Answered to that account and
-//! to nobody else.
-//! `batches`, `batch(nonce)`: the batches, and one batch's payments as
-//! Ethereum will see them. Anybody's to read; neither says whose a
-//! payment is.
+//! `bridge`: the bridge's terms, its three signers and its one outstanding
+//! batch. Anybody's to read.
+//! `coins(after)`, `coin(token)`: the coins (ETH, and each ERC20 coin whose
+//! registration was proven), each with its token, its contract and its
+//! counts. Anybody's to read.
+//! `mine(owner)`: what is one account's own (its credited deposits and its
+//! withdrawals, each with its coin, and what the bridge holds for it of
+//! ETH). `held(owner, tokens)`: what the bridge holds for it of any coins.
+//! Answered to that account and to nobody else.
+//! `batches`, `batch(nonce)`: the batches, each with its payments as
+//! Ethereum will see them, and one batch's call. Anybody's to read;
+//! neither says whose a payment is.
 //! `credited(ids)`: whether the bridge has credited a deposit of the
 //! vault's. The vault's deposits are public on Ethereum; it says nothing
 //! of whose.
 //!
-//! Every list is bounded: the newest rows, at most the stated number.
-//! Nothing here writes.
-use ethbridge::{BatchTable, ConfigTable, CustodyTable, DepositTable, RequestTable};
+//! AN ADDRESS OR A HASH IS BYTES here as in the service's rows and events,
+//! not text: the scalars `Address` (20 bytes), `Hash` (32), `Signature`
+//! (65) and `Bytes` (any number) are their bytes in pql. (JSON has no
+//! bytes: where an answer is written as JSON, the door that writes it
+//! chooses the form, a list of numbers or hex digits. A reader of JSON
+//! takes either, as the client plugin does.)
+//!
+//! WHAT NO EVENT KEEPS CURRENT, and so is asked when it is wanted: what
+//! the bridge holds for an account (`mine.held`, `held`: the token
+//! service's, which the account moves without the bridge), `credited`
+//! (said to a deposit's owner only), and `batch.published` (the signing
+//! app's). And a row that is removed is not said (the service's text says
+//! when: 548 days after a deposit was credited, a request finished or a
+//! batch settled).
+//!
+//! Every list is bounded: at most the stated number. Nothing here writes.
+use ethbridge::{BatchTable, CoinTable, ConfigTable, CustodyTable, DepositTable, RequestTable};
 use psibase::{AccountNumber, ServiceWrapper, Table};
 
 /// The most deposits, and withdrawals, of one account answered.
@@ -34,6 +52,58 @@ pub const MAX_ROWS: usize = 50;
 pub const MAX_BATCHES: usize = 20;
 /// The most deposits one `credited` asks about.
 pub const MAX_IDS: usize = 32;
+/// The most coins one `coins` answers, and one `held` asks about.
+pub const MAX_COINS: usize = 50;
+
+/// THE BYTES OF AN ANSWER: a scalar each, which is its bytes on the wire
+/// (pql) and nothing else, of the length its name says. (psio's GraphQL has
+/// no answer for a plain `[u8; 20]`; it has one for a type declared a
+/// scalar, as the token service's `TransferData` is.)
+macro_rules! bytes_scalar {
+    ($(#[$doc:meta])* $name:ident($inner:ty) as $said:literal, $about:literal) => {
+        $(#[$doc])*
+        #[derive(
+            Debug,
+            Clone,
+            PartialEq,
+            Eq,
+            psio::PsszPack,
+            psio::PsszUnpack,
+            psio::ToPsszSchema,
+            psio::JsonText,
+            psio::Serde,
+        )]
+        #[psio(transparent)]
+        pub struct $name(pub $inner);
+        psio::graphql_scalar!($name as $said, doc = $about);
+    };
+}
+bytes_scalar!(
+    /// An Ethereum address: an account's, or a coin's contract.
+    Address([u8; 20]) as "Address",
+    "An Ethereum address: its 20 bytes."
+);
+bytes_scalar!(
+    /// A hash of 32 bytes: an Ethereum block's, a batch's digest.
+    Hash([u8; 32]) as "Hash",
+    "A hash: its 32 bytes."
+);
+bytes_scalar!(
+    /// A signature as the vault reads it: r, s and v.
+    Signature([u8; 65]) as "Signature",
+    "A signature as the vault reads it: its 65 bytes (r, s and v)."
+);
+bytes_scalar!(
+    /// Bytes of any number: the data of a call.
+    Bytes(Vec<u8>) as "Bytes",
+    "Bytes, of any number."
+);
+fn address(bytes: &[u8; 20]) -> Address {
+    Address(*bytes)
+}
+fn hash(bytes: &[u8; 32]) -> Hash {
+    Hash(*bytes)
+}
 
 pub struct Query {
     /// Who is asking, as the node says; none for a visitor.
@@ -50,39 +120,51 @@ pub struct Signer {
     pub index: u32,
     /// The signing provider whose key it is.
     pub provider: String,
-    /// The key's Ethereum address (40 hex digits).
-    pub address: String,
+    /// The key's Ethereum address.
+    pub address: Address,
 }
 
-/// The bridge: its terms (`BridgeUi::Terms`) and its totals
-/// (`BridgeUi::Totals`).
+/// The bridge: its terms (`BridgeUi::Terms`), and the one batch
+/// outstanding (the batch `BridgeUi::Batch` last said outstanding).
 #[derive(psio::GraphqlObject)]
 pub struct Bridge {
-    /// The bridge's token: one unit is 10 gwei.
-    pub token: u32,
     /// The Ethereum network the vault is on.
     pub chain_id: u64,
-    /// The vault's address there (40 hex digits).
-    pub vault: String,
+    /// The vault's address there.
+    pub vault: Address,
     pub paused: bool,
     /// The share of a deposit kept as its fee, in hundredths of a percent.
     pub fee_bps: u32,
     /// The share of that fee paid to whoever published the deposit's
     /// proof, in hundredths of a percent; the rest is the treasury's.
     pub publisher_bps: u32,
-    /// What a withdrawal costs, in units.
+    /// What a withdrawal of ETH costs, in units of ETH. A withdrawal of
+    /// another coin costs nothing here.
     pub withdrawal_fee: u64,
     /// How many queued withdrawals make a batch at once.
     pub batch_size: u32,
     pub treasury: String,
     /// The vault's three signers, two of whom must sign a batch.
     pub signers: Vec<Signer>,
+    /// The one batch outstanding; null: none is.
+    pub batch: Option<u64>,
+}
+
+/// A coin as it is now (`BridgeUi::Coin`).
+#[derive(psio::GraphqlObject)]
+pub struct Coin {
+    /// The coin's token here. (Its name is the token service's.)
+    pub token: u32,
+    /// The coin's contract on Ethereum; all zeros: ETH.
+    pub contract: Address,
+    /// What the contract said when the vault registered it.
+    pub decimals: u8,
+    /// The decimal places of a unit here.
+    pub places: u8,
     /// The units in the vault.
     pub reserve: u64,
     /// Of them, locked for withdrawals asked for and not yet paid.
     pub locked: u64,
-    /// The one batch outstanding; null: none is.
-    pub batch: Option<u64>,
 }
 
 /// A deposit that was proven and credited (`BridgeUi::Credited`).
@@ -90,29 +172,38 @@ pub struct Bridge {
 pub struct Deposit {
     /// The vault's number of the deposit.
     pub id: u64,
-    /// In units: what was deposited, what of it is held for the account,
-    /// what was kept as the fee, and what of the fee its publisher got.
+    /// The coin's token.
+    pub token: u32,
+    /// In units of the coin: what was deposited, what of it is held for
+    /// the account, what was kept as the fee, and what of the fee its
+    /// publisher got.
     pub amount: u64,
     pub credited: u64,
     pub fee: u64,
     pub bounty: u64,
     /// Who published the proof.
     pub publisher: String,
-    /// The Ethereum block it was proven in (64 hex digits).
-    pub block: String,
+    /// The Ethereum block it was proven in.
+    pub block: Hash,
+    /// When it was credited (seconds since 1970).
+    pub time: u64,
 }
 
 /// A withdrawal as it is now (`BridgeUi::Request`).
 #[derive(psio::GraphqlObject)]
 pub struct Withdrawal {
     pub id: u64,
-    /// The Ethereum address it pays (40 hex digits).
-    pub address: String,
-    /// In units: what is paid, and what it costs.
+    /// The coin's token.
+    pub token: u32,
+    /// The Ethereum address it pays.
+    pub receiver: Address,
+    /// In units of the coin: what is paid, and what it costs.
     pub amount: u64,
     pub fee: u64,
-    /// When it was asked (seconds since 1970).
+    /// When it was asked, and when it was paid or cancelled (seconds since
+    /// 1970; zero while it is neither).
     pub created: u64,
+    pub finished: u64,
     /// 0 waiting for a batch; 1 in a batch; 2 paid; 3 cancelled.
     pub status: u8,
     /// The batch it is in; null: none.
@@ -122,7 +213,8 @@ pub struct Withdrawal {
 /// What is one account's own.
 #[derive(psio::GraphqlObject)]
 pub struct Mine {
-    /// What the bridge holds for the account, in units.
+    /// What the bridge holds for the account of ETH, in units. (Of another
+    /// coin: `held`.)
     pub held: u64,
     /// Its credited deposits, the newest (the vault's highest number)
     /// first: at most 50.
@@ -130,6 +222,17 @@ pub struct Mine {
     /// Its withdrawals, whatever became of them, the newest first: at
     /// most 50.
     pub withdrawals: Vec<Withdrawal>,
+}
+
+/// One payment of a batch, as Ethereum will see it: no request and no
+/// account (whose it is, is its owner's to know).
+#[derive(psio::GraphqlObject)]
+pub struct Payment {
+    /// The coin's token.
+    pub token: u32,
+    pub receiver: Address,
+    /// In units of the coin.
+    pub units: u64,
 }
 
 /// A batch as it is now (`BridgeUi::Batch`).
@@ -140,41 +243,49 @@ pub struct Batch {
     pub status: u8,
     /// Bit `i` is set when signer `i`'s signature is gathered.
     pub gathered: u8,
-    /// Two are: the batch's call can be sent to the vault.
-    pub ready: bool,
-    /// How many payments, and their sum in units.
-    pub count: u32,
-    pub total: u64,
-    /// The Ethereum block whose proof settled it; empty before.
-    pub block: String,
+    /// When it was made, and when it was settled (seconds since 1970;
+    /// zero while it is outstanding).
+    pub made: u64,
+    pub settled: u64,
+    /// The Ethereum block whose proof settled it; all zeros before.
+    pub block: Hash,
+    /// What the three signers sign.
+    pub digest: Hash,
+    /// What it pays, in the vault's order: at most 32.
+    pub payments: Vec<Payment>,
+    /// Once two signatures are gathered: the two the vault is called
+    /// with, in the order it asks for (65 bytes each); none before.
+    pub signatures: Vec<Signature>,
 }
 
-/// One payment of a batch, as Ethereum will see it: no request and no
-/// account (whose it is, is its owner's to know).
-#[derive(psio::GraphqlObject)]
-pub struct Payment {
-    pub address: String,
-    pub amount: u64,
-}
-
-/// What a batch pays and how it is signed.
+/// A batch, and how to execute it.
 #[derive(psio::GraphqlObject)]
 pub struct BatchDetail {
-    pub nonce: u64,
-    pub payments: Vec<Payment>,
-    /// What the three signers sign (64 hex digits).
-    pub digest: String,
+    pub batch: Batch,
     /// For each of the three signers: its provider has published its
     /// signature, so `gather` for that signer can succeed. THE SIGNING
     /// APP'S, AS OF THIS READ: the bridge is not told when one is
     /// published, and says nothing of it.
     pub published: Vec<bool>,
-    /// The call to the vault that executes the batch (hex), once two
-    /// signatures are gathered; empty before.
-    pub call: String,
+    /// The data of the call to the vault that executes the batch, once
+    /// two signatures are gathered; empty before. (It is the batch's
+    /// number, its payments with each coin's contract, and its two
+    /// signatures, as the vault's `execute` takes them.)
+    pub call: Bytes,
 }
 
-fn batch_said(row: &ethbridge::Batch) -> Batch {
+fn coin_said(row: &ethbridge::Coin) -> Coin {
+    Coin {
+        token: row.token,
+        contract: address(&row.contract),
+        decimals: row.decimals,
+        places: row.places,
+        reserve: row.reserve,
+        locked: row.locked,
+    }
+}
+
+fn batch_said(row: &ethbridge::Batch, signers: &[[u8; 20]; 3]) -> Batch {
     Batch {
         nonce: row.nonce,
         status: row.status,
@@ -184,23 +295,41 @@ fn batch_said(row: &ethbridge::Batch) -> Batch {
             .enumerate()
             .filter(|(_, s)| !s.is_empty())
             .fold(0, |bits, (i, _)| bits | 1 << i),
-        ready: !row.calldata.is_empty(),
-        count: row.requests.len() as u32,
-        total: row.total,
-        block: row.block.clone(),
+        made: row.made,
+        settled: row.settled,
+        block: hash(&row.block),
+        digest: hash(&row.digest),
+        // The row's payments name their requests: not answered here.
+        payments: row
+            .payments
+            .iter()
+            .map(|p| Payment {
+                token: p.token,
+                receiver: address(&p.receiver),
+                units: p.units,
+            })
+            .collect(),
+        signatures: ethbridge::call_signatures(row, signers)
+            .into_iter()
+            .map(Signature)
+            .collect(),
     }
+}
+
+/// Whether the bridge is set up (its signers are known then).
+fn set_up() -> bool {
+    ConfigTable::read().get_index_pk().get(&()).is_some()
 }
 
 #[psio::graphql_object]
 impl Query {
-    /// The bridge's terms and totals; null before the bridge is set up.
-    /// Anybody's to read.
+    /// The bridge's terms; null before the bridge is set up. Anybody's to
+    /// read.
     fn bridge(&self) -> Option<Bridge> {
         let config = ConfigTable::read().get_index_pk().get(&())?;
         Some(Bridge {
-            token: config.token,
             chain_id: config.chain_id,
-            vault: config.vault,
+            vault: address(&config.vault),
             paused: config.paused,
             fee_bps: config.fee_bps as u32,
             publisher_bps: config.publisher_bps as u32,
@@ -214,13 +343,36 @@ impl Query {
                 .map(|custody| Signer {
                     index: custody.index as u32,
                     provider: custody.provider.to_string(),
-                    address: custody.address,
+                    address: address(&custody.address),
                 })
                 .collect(),
-            reserve: config.reserve,
-            locked: config.escrow,
             batch: config.active,
         })
+    }
+
+    /// The coins, in the order of their tokens (ETH, the first made, is
+    /// first): at most 50, those whose token is above `after` (null: from
+    /// the first). Anybody's to read.
+    fn coins(&self, after: Option<u32>) -> Vec<Coin> {
+        let from = after.map_or(0, |token| token.saturating_add(1));
+        if after == Some(u32::MAX) {
+            return vec![];
+        }
+        CoinTable::read()
+            .get_index_pk()
+            .range(from..=u32::MAX)
+            .take(MAX_COINS)
+            .map(|row| coin_said(&row))
+            .collect()
+    }
+
+    /// The coin whose token is `token`; null: the bridge has no such coin.
+    /// Anybody's to read.
+    fn coin(&self, token: u32) -> Option<Coin> {
+        CoinTable::read()
+            .get_index_pk()
+            .get(&token)
+            .map(|row| coin_said(&row))
     }
 
     /// What is `owner`'s own. Only `owner` may ask.
@@ -228,11 +380,10 @@ impl Query {
         if self.user != Some(owner) {
             return Err("this is the account's own: only that account may read it".to_string());
         }
-        let held = if ConfigTable::read().get_index_pk().get(&()).is_some() {
-            ethbridge::Wrapper::call().heldFor(owner)
-        } else {
-            0
-        };
+        // (ETH's coin is there once the bridge is set up.)
+        let held = ethbridge::coin_of(&ethbridge::ETH).map_or(0, |eth| {
+            ethbridge::Wrapper::call().heldFor(eth.token, owner)
+        });
         let deposits = DepositTable::read()
             .get_index_by_owner()
             .range((owner, 0)..=(owner, u64::MAX))
@@ -240,12 +391,14 @@ impl Query {
             .take(MAX_ROWS)
             .map(|d| Deposit {
                 id: d.id,
+                token: d.token,
                 amount: d.amount,
                 credited: d.credited,
                 fee: d.fee,
                 bounty: d.bounty,
                 publisher: d.publisher.to_string(),
-                block: d.block,
+                block: hash(&d.block),
+                time: d.time,
             })
             .collect();
         let withdrawals = RequestTable::read()
@@ -255,10 +408,12 @@ impl Query {
             .take(MAX_ROWS)
             .map(|r| Withdrawal {
                 id: r.id,
-                address: r.address,
+                token: r.token,
+                receiver: address(&r.receiver),
                 amount: r.amount,
                 fee: r.fee,
                 created: r.created,
+                finished: r.finished,
                 status: r.status,
                 batch: r.batch,
             })
@@ -270,39 +425,48 @@ impl Query {
         })
     }
 
+    /// What the bridge holds for `owner` of each of the coins `tokens`, in
+    /// units, in the order given: at most 50 at a time. Only `owner` may
+    /// ask.
+    fn held(&self, owner: AccountNumber, tokens: Vec<u32>) -> Answer<Vec<u64>> {
+        if self.user != Some(owner) {
+            return Err("this is the account's own: only that account may read it".to_string());
+        }
+        if tokens.len() > MAX_COINS {
+            return Err("at most 50 coins at a time".to_string());
+        }
+        let coins = CoinTable::read();
+        tokens
+            .iter()
+            .map(|token| match coins.get_index_pk().get(token) {
+                Some(_) => Ok(ethbridge::Wrapper::call().heldFor(*token, owner)),
+                None => Err(format!("the bridge has no coin with the token {token}")),
+            })
+            .collect()
+    }
+
     /// The batches, the newest first: at most 20. Anybody's to read.
     fn batches(&self) -> Vec<Batch> {
+        if !set_up() {
+            return vec![];
+        }
+        let signers = ethbridge::signers();
         BatchTable::read()
             .get_index_pk()
             .iter()
             .rev()
             .take(MAX_BATCHES)
-            .map(|row| batch_said(&row))
+            .map(|row| batch_said(&row, &signers))
             .collect()
     }
 
-    /// What the batch `nonce` pays and how it is signed; null for no
-    /// batch. Anybody's to read: it is what the vault is asked to do,
-    /// public on Ethereum once sent.
+    /// The batch `nonce` and how to execute it; null for no batch.
+    /// Anybody's to read: it is what the vault is asked to do, public on
+    /// Ethereum once sent.
     fn batch(&self, nonce: u64) -> Option<BatchDetail> {
         let row = BatchTable::read().get_index_pk().get(&nonce)?;
-        // The row's payments name their requests: not read here.
-        #[derive(serde::Deserialize)]
-        struct Paid {
-            address: String,
-            amount: u64,
-        }
-        let payments: Vec<Paid> = serde_json::from_str(&row.payments).unwrap_or_default();
         Some(BatchDetail {
-            nonce: row.nonce,
-            payments: payments
-                .into_iter()
-                .map(|p| Payment {
-                    address: p.address,
-                    amount: p.amount,
-                })
-                .collect(),
-            digest: row.digest,
+            batch: batch_said(&row, &ethbridge::signers()),
             // (Another service's rows are not this one's to open: the
             // signing app is ASKED.)
             published: row
@@ -314,7 +478,7 @@ impl Query {
                         .is_some_and(|request| request.complete)
                 })
                 .collect(),
-            call: row.calldata,
+            call: Bytes(ethbridge::call_of(&row)),
         })
     }
 
@@ -324,9 +488,6 @@ impl Query {
         if ids.len() > MAX_IDS {
             return Err("at most 32 deposits at a time".to_string());
         }
-        Ok(ids
-            .iter()
-            .map(|id| DepositTable::read().get_index_pk().get(id).is_some())
-            .collect())
+        Ok(ids.iter().map(|id| ethbridge::is_credited(*id)).collect())
     }
 }

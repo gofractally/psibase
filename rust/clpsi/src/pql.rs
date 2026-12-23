@@ -165,6 +165,7 @@ pub const OTHER_DEFINITIONS: &str = "the service refused the query as compiled f
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use psibase::services::token_types::{Decimal, Precision, Quantity};
     use psio::graphql::Limits;
 
     /// A small service, to compile against and to answer with.
@@ -190,6 +191,15 @@ pub mod tests {
         /// One of the chain's own leaf types, in and out.
         async fn owner(&self, account: psibase::AccountNumber) -> psibase::AccountNumber {
             account
+        }
+        /// An amount with its decimal places, out: `quantity` of the
+        /// smallest unit at `places` decimal places.
+        async fn price(&self, quantity: u64, places: u8) -> Decimal {
+            Decimal::new(Quantity::new(quantity), Precision::new(places).unwrap())
+        }
+        /// And in: the decimal that was given.
+        async fn worth(&self, of: Decimal) -> Decimal {
+            of
         }
     }
     /// The same service after an upgrade: `thing` takes another argument.
@@ -312,6 +322,53 @@ pub mod tests {
         );
     }
 
+    /// Amounts out: nothing; nothing at four places; fewer digits than
+    /// places; a fraction that ends in zeros; the largest quantity at no
+    /// places and at the most.
+    const PRICES: &str = concat!(
+        "{ a: price(quantity: 0, places: 0) b: price(quantity: 0, places: 4)",
+        " c: price(quantity: 5, places: 4) d: price(quantity: 125000, places: 4)",
+        " e: price(quantity: 18446744073709551615, places: 0)",
+        " f: price(quantity: 18446744073709551615, places: 8) }"
+    );
+    /// Amounts in, in every spelling the type reads: the digits after the
+    /// point are the places; a missing whole part, a trailing point and
+    /// leading zeros are read.
+    const WORTHS: &str = concat!(
+        r#"{ a: worth(of: "12.5000") b: worth(of: "12.5") c: worth(of: "7")"#,
+        r#" d: worth(of: ".5") e: worth(of: "5.") f: worth(of: "007") }"#
+    );
+
+    /// AN AMOUNT WITH ITS DECIMAL PLACES is its decimal number in the JSON
+    /// this host writes from a compiled answer, and is read from the same
+    /// text as an argument: the text `Decimal`'s `Display` writes and its
+    /// `FromStr` reads. (The browser's host is held to the same requests
+    /// and the same JSON by the fixture below.)
+    #[test]
+    fn a_decimal_is_written_and_read_as_its_decimal_number() {
+        let schema = schema_of_root();
+        let prices = compiled(&schema, PRICES);
+        assert_eq!(
+            json(prices.answer(&answer_of_root(None, &prices.body)).unwrap()),
+            concat!(
+                r#"{"data":{"a":"0","b":"0.0000","c":"0.0005","d":"12.5000","#,
+                r#""e":"18446744073709551615","f":"184467440737.09551615"}}"#
+            )
+        );
+        let worths = compiled(&schema, WORTHS);
+        assert_eq!(
+            json(worths.answer(&answer_of_root(None, &worths.body)).unwrap()),
+            r#"{"data":{"a":"12.5000","b":"12.5","c":"7","d":"0.5","e":"5","f":"7"}}"#
+        );
+        // A ninth place, a sign and one more than a quantity holds are no
+        // decimal: the text does not compile.
+        let published = published(&schema).unwrap();
+        for bad in ["0.123456789", "-1", "18446744073709551616", ""] {
+            let text = format!(r#"{{ worth(of: "{bad}") }}"#);
+            assert!(compile(&published, &text).is_err(), "{bad:?}");
+        }
+    }
+
     /// What the browser's host (packages/user/Supervisor/ui/src/host/pql.ts)
     /// is tested with: this service's schemas, and for each text the
     /// request this host sends and the answer it reads, so that the two
@@ -334,6 +391,8 @@ pub mod tests {
                 "upgraded",
                 "upgraded",
             ),
+            (PRICES, None, "root", "root"),
+            (WORTHS, None, "root", "root"),
         ];
         let cases: Vec<serde_json::Value> = cases
             .iter()

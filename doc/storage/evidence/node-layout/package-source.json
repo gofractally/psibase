@@ -1,5 +1,5 @@
 {
-  "source": "/Users/dlarimer/psibase-exchange/build-exchange-pagination/share/psibase/packages",
+  "source": "<home>/psibase-exchange/build-exchange-pagination/share/psibase/packages",
   "scope": "Frozen preexisting builtin package set for limited old-wire fresh-node startup only; not merged app qualification",
   "sha256": {
     "TokenSwap.psi": "e81db057379be77ab3a3fd377cd7529ab2b803a016cada8f2a4898f67a4fc857",
