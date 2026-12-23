@@ -278,25 +278,47 @@ export const newAccount = async (label, name, hasPrf = true) => {
     return p;
 };
 
-/** The vault origin's records of the key store: the names of the public keys it keeps keys for. */
-export const vaultKeys = async (p) => {
+// THE PLACES OF THE VAULT'S KEY STORE. The vault keeps its records in a database of its origin, "psibase-vault". A
+// browser that keeps a framed origin's storage apart under each site (Safari) gives the vault's frame under a page
+// of another origin a store of its own, which the vault's own pages do not see. The walks' Safari storage mode
+// (Vault e2e/partitioned.mjs, in Chromium) plays that by the database's NAME: "psibase-vault@<the top page's
+// origin>" for the vault's frames under a page of that origin, "psibase-vault" for the vault's own pages. A tab at
+// the vault's own address sees them all there, so a walk can say IN WHICH PLACE a key is kept.
+/** The place of the vault's own pages (and, as any browser, of its frames too). */
+export const VAULT_OWN = "psibase-vault";
+/** The place of the vault's frames under a page of `host` (the sign-in pages' host: "supervisor"), in the Safari storage mode. */
+export const vaultPlaceUnder = (host) => `${VAULT_OWN}@${S}://${host}.${root}`;
+/**
+ * The vault origin's records of the key store: the names of the public keys it keeps keys for, each with its
+ * `place`. Those of the vault's own pages; `everyPlace`: those of every place of the vault's.
+ */
+export const vaultKeys = async (p, { everyPlace = false } = {}) => {
     const tab = await p.context.newPage();
     await tab.goto(`${S}://vault.${root}/frame.html`);
-    const ids = await tab.evaluate(async () => {
-        // (Opening a database that is not there would make an empty one in the vault's place.)
-        if (!(await indexedDB.databases()).some((d) => d.name === "psibase-vault")) return [];
-        const db = await new Promise((ok, no) => {
-            const r = indexedDB.open("psibase-vault");
-            r.onsuccess = () => ok(r.result);
-            r.onerror = () => no(r.error);
-        });
-        if (!db.objectStoreNames.contains("vaults")) return [];
-        return new Promise((ok, no) => {
-            const q = db.transaction("vaults").objectStore("vaults").getAll();
-            q.onsuccess = () => ok(q.result.filter((x) => String(x.id).startsWith("key:")).map((x) => ({ id: x.id.slice(4), account: x.account })));
-            q.onerror = () => no(q.error);
-        });
-    });
+    const ids = await tab.evaluate(async (own) => {
+        const kept = [];
+        // (Only databases that are there: opening one that is not would make an empty one in the vault's place.)
+        for (const { name } of await indexedDB.databases()) {
+            if (name !== own && !String(name).startsWith(`${own}@`)) continue;
+            const db = await new Promise((ok, no) => {
+                const r = indexedDB.open(name);
+                r.onsuccess = () => ok(r.result);
+                r.onerror = () => no(r.error);
+            });
+            try {
+                if (!db.objectStoreNames.contains("vaults")) continue;
+                const rows = await new Promise((ok, no) => {
+                    const q = db.transaction("vaults").objectStore("vaults").getAll();
+                    q.onsuccess = () => ok(q.result);
+                    q.onerror = () => no(q.error);
+                });
+                for (const x of rows) if (String(x.id).startsWith("key:")) kept.push({ place: name, id: x.id.slice(4), account: x.account });
+            } finally {
+                db.close();
+            }
+        }
+        return kept;
+    }, VAULT_OWN);
     await tab.close();
-    return ids;
+    return everyPlace ? ids : ids.filter((k) => k.place === VAULT_OWN);
 };

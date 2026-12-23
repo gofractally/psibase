@@ -17,7 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { S, SIGN_IN, T, accounts, app, carryOn, check, done, notice, person, port, prompts, readableName, record, root, sessionSub, snap, step, toFirstScreen, vaultKeys } from "./signin-lib.mjs";
+import { S, SIGN_IN, T, VAULT_OWN, accounts, app, carryOn, check, done, notice, person, port, prompts, readableName, record, root, sessionSub, snap, step, toFirstScreen, vaultKeys, vaultPlaceUnder } from "./signin-lib.mjs";
 
 const { findCli } = await import(process.env.CHAIN_CLI ?? new URL("../../../Tokens/ui/e2e/chain-cli.mjs", import.meta.url).href);
 const cli = findCli(port);
@@ -74,6 +74,15 @@ const acctNotice = async (page) => {
     await page.waitForSelector("#acct-notice:not([hidden])", { timeout: T });
     return (await page.locator("#acct-notice").innerText()).trim();
 };
+// WHERE THE VAULT KEEPS WHAT (signin-lib.mjs, the places of the vault's key store). A key that is imported is handed
+// to the vault BY THE SIGN-IN PAGE, through the vault's frame under that page: as any browser that frame's store is
+// the vault's own; where a framed origin's storage is kept apart under each site (the Safari storage mode) it is the
+// vault's place under the sign-in pages, and the vault's own pages do not hold the key. The key the account is
+// changed over to is the passkey's, made on the vault's OWN page: in the vault's own place in either mode. Each line
+// below names the place it expects, and reads every place of the vault's.
+const SAFARI = process.env.VAULT_PARTITIONED === "1" && process.env.FRAMES_PARTITIONED === "1";
+const IMPORTED_IN = SAFARI ? vaultPlaceUnder("supervisor") : VAULT_OWN;
+const everywhere = (p) => vaultKeys(p, { everyPlace: true });
 
 await step(a, `${K} is an account and this device has no passkey for it: the vault's page asks, the visitor has none, and the first screen offers recovery and a key file`, async (page) => {
     await toFirstScreen(page);
@@ -100,7 +109,8 @@ await step(a, "a key that is not the account's is refused, and nothing is kept",
     await page.fill("#import-key", other);
     await page.click("#import-go");
     const said = await acctNotice(page);
-    check((await vaultKeys(a)).length === 0, `the vault keeps ${JSON.stringify(await vaultKeys(a))}`);
+    const kept = await everywhere(a);
+    check(kept.length === 0, `a place of the vault's keeps a key: ${JSON.stringify(kept)}`);
     check((await sessionSub(a)) === undefined, "somebody was signed in");
     return `"${said}"`;
 });
@@ -116,15 +126,16 @@ await step(a, `the account's key, pasted as text, signs the browser in as ${K}: 
     check((await sessionSub(a)) === K, `the app's session is ${await sessionSub(a)}`);
     const r = await record(a, K);
     check(String(r.active.seq) === "0" && String(r.owner.seq) === "0", `the account was changed: ${JSON.stringify(r)}`);
-    const kept = await vaultKeys(a);
-    check(kept.some((k) => k.id === key.id), `the vault keeps ${JSON.stringify(kept)}, not the key of ${K}`);
+    const kept = await everywhere(a);
+    const at = kept.filter((k) => k.id === key.id).map((k) => k.place);
+    check(at.join() === IMPORTED_IN, `the key of ${K} is kept in ${at.join(" and ") || "no place of the vault's"}, and a key imported on the sign-in page belongs in ${IMPORTED_IN} and nowhere else: the vault keeps ${JSON.stringify(kept)}`);
     await page.goto(`${SIGN_IN}?step=manage&app=${app}&path=/&account=${K}`);
     await page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
     check(await nowherePrivate(a), "the private key is in the sign-in page's storage");
     const text = (await page.innerText("#mg-body")).replace(/\s+/g, " ");
     check(text.includes("Imported from a key file") && text.includes("Change it to your passkey"), `the manage step says: ${text.slice(0, 200)}`);
     check(signsFromFile(K, key.file), "the key file stopped working");
-    return `in as ${K}; the vault keeps ${kept.length} key(s); the key file still signs`;
+    return `in as ${K}; the vault keeps the account's key in ${IMPORTED_IN}, of ${kept.length} key(s) in all its places; the key file still signs`;
 });
 
 await step(a, `change it to your passkey: the key file signs once more, as owner, and from then on ${K}'s signing key is the passkey's, kept by the vault for ${K}`, async (page) => {
@@ -137,8 +148,8 @@ await step(a, `change it to your passkey: the key file signs once more, as owner
     await carryOn(a, K);
     const r = await record(a, K);
     check(String(r.active.seq) === "1", `the signing key was not replaced: ${JSON.stringify(r)}`);
-    const kept = await vaultKeys(a);
-    check(kept.some((k) => k.account === K), `the vault keeps no key for ${K} under its vault: ${JSON.stringify(kept)}`);
+    const kept = await everywhere(a);
+    check(kept.some((k) => k.account === K && k.place === VAULT_OWN), `the vault's own pages (${VAULT_OWN}) keep no key for ${K} under its vault: the vault keeps ${JSON.stringify(kept)}`);
     await page.goto(`${SIGN_IN}?step=manage&app=${app}&path=/&account=${K}`);
     await page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
     const text = (await page.innerText("#mg-body")).replace(/\s+/g, " ");
