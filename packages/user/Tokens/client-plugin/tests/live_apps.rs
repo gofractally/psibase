@@ -1117,6 +1117,40 @@ fn an_apps_open_list_of_its_transfers_is_its_own_alone_and_its_newest_page_follo
     );
 }
 
+/// The fault this catches: an app's open list of ONE token read as its
+/// list of every token (the token the query names lost on the way to the
+/// node): the app would be told its transfers of other tokens in a list
+/// it asked of one.
+#[test]
+fn an_apps_open_list_of_one_token_is_read_of_that_token() {
+    let subscription = start();
+    answer(subscription, 40);
+    let of_one = Prepared::new("{ transfersWith(token: 1, first: 3) { edges { cursor } } }");
+    let page = open_as(7, "shop", "shop", of_one.request("{}"));
+    let asked = queries();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(
+        asked[0]
+            .1
+            .contains(r#"history(user: "alice", last: 3, tokenId: 1)"#),
+        "{asked:?}"
+    );
+    let deposit = next_seq();
+    reply(
+        asked[0].0,
+        OK,
+        token_answer(&history_page(
+            &[entry(deposit, ALICE, AT_THE_SHOP, 25_000, "", "")],
+            false,
+            deposit,
+        )),
+    );
+    assert_eq!(
+        of_one.read(&item(page).answer)["data"]["transfersWith"]["edges"],
+        serde_json::json!([{ "cursor": deposit.to_string() }])
+    );
+}
+
 /// The fault this catches: see `live_host::one_block_behind`, of the read
 /// of an app's transfers (a page of the person's history).
 #[test]
