@@ -242,5 +242,10 @@ export interface HomeHooks extends BackgroundHooks, SignedHooks {
     adoptKey(key: Pick<ChangedKey, "account" | "app" | "now">): Promise<Receipt>;
     /** The key in use stays in use, and this one is not listed again. Refused with no words: as for `adoptKey`. */
     dismissKey(key: Pick<ChangedKey, "account" | "app" | "now">): Promise<Receipt>;
-    writeSettings(bytes: Uint8Array): Promise<Receipt>;
+    /**
+     * The account's settings file is written, AS `as`: THE ACCOUNT WHOSE SETTINGS THESE ARE (settings-file.ts), which
+     * need not be the account in use by the time the write is made. The press names it, and the supervisor carries
+     * it out as that account or not at all.
+     */
+    writeSettings(bytes: Uint8Array, as: string): Promise<Receipt>;
 }
