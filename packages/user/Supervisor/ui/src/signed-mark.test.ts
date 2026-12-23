@@ -1,7 +1,7 @@
 // When the supervisor's frame under an app's page asks the vault's frame who the app was entered as (signed-mark.ts).
 import { afterEach, describe, expect, it } from "vitest";
 
-import { asksVault, markOwnPage, markSigned, seesOwnPage, signed, signedButApart, takenUp, takenUpKey, takesUp, vaultSaid } from "./signed-mark";
+import { asksVault, markOwnPage, markSigned, placedLast, seesOwnPage, signed, signedButApart, takenUp, takenUpKey, takesUp, vaultSaid } from "./signed-mark";
 
 // WHOSE STORAGE A DOCUMENT OF THIS ORIGIN SEES (gofractally/psibase#3190). Each test is one browser: what its pages
 // and frames keep is this window's storage and cookies, and "a frame" is this window with another window at the top.
@@ -176,7 +176,30 @@ describe("whether the host-only frame has a sign-in taken up before it answers w
     });
 });
 
-describe("the frame's note of what it took up last for an app (written by the legacy path alone: supervisor.ts `seedFromVault`)", () => {
+// WHAT IS NOTED AS TAKEN UP IS READ FROM THE VAULT'S FRAME'S ANSWER IN ONE PLACE, for the frame that takes a sign-in
+// up under an app's page and for the frame an account arrives in (supervisor.ts `seedFromVault`, `arrivedAs`).
+describe("whose keys the vault's frame says were placed last for an app, and when (`placedLast`)", () => {
+    it("THE FIRST ACCOUNT IT NAMES, AND THE MOMENT IT GIVES: the one placed last is first, whoever else the app was entered as here before", () => {
+        expect(placedLast({ partition: true, accounts: ["alice"], at: 1797774710212 })).toEqual({ account: "alice", at: 1797774710212 });
+        expect(placedLast({ partition: true, accounts: ["bob", "alice"], at: 2000 })).toEqual({ account: "bob", at: 2000 });
+        // (What is no name is passed over: the first NAME.)
+        expect(placedLast({ partition: true, accounts: [7, null, "carol", "alice"], at: 5 })).toEqual({ account: "carol", at: 5 });
+    });
+    it("a grant with no moment given is placed at 0, as the vault's frame and the note both have it; a moment is a number", () => {
+        expect(placedLast({ partition: true, accounts: ["alice"] })).toEqual({ account: "alice", at: 0 });
+        expect(placedLast({ partition: true, accounts: ["alice"], at: "2000" })).toEqual({ account: "alice", at: 0 });
+    });
+    it("ONLY A FRAME THAT SAYS IT IS KEPT APART KEEPS GRANTS: one that is not, an answer that does not say, names nobody, though it lists accounts", () => {
+        for (const held of [{ partition: false, accounts: ["alice"], at: 2000 }, { accounts: ["alice"], at: 2000 }, { partition: "true", accounts: ["alice"], at: 2000 }, { partition: 1, accounts: ["alice"], at: 2000 }])
+            expect(placedLast(held), JSON.stringify(held)).toBeUndefined();
+    });
+    it("no account named, or no answer at all: nobody", () => {
+        for (const held of [{ partition: true, accounts: [] }, { partition: true, accounts: [""] }, { partition: true, accounts: "alice" }, { partition: true }, undefined, null, 7, "held", []])
+            expect(placedLast(held), JSON.stringify(held)).toBeUndefined();
+    });
+});
+
+describe("the frame's note of what it took up last for an app (written by the legacy path alone: supervisor.ts `seedFromVault`, `arrivedAs`)", () => {
     const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
     afterEach(() => {
         if (before) Object.defineProperty(globalThis, "localStorage", before);

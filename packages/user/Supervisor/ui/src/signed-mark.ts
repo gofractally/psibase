@@ -117,11 +117,26 @@ export const asksVault = (apart: boolean, device: string | undefined, plugins: s
 export const takesUp = (apart: boolean, behind: boolean | undefined): boolean => apart || behind === true;
 
 /**
- * WHERE A FRAME NOTES WHAT IT TOOK UP LAST FOR `app`, in its own storage (supervisor.ts `seedFromVault`, which alone
- * writes it): the account whose keys the vault's frame said were placed last, and the moment they were placed. No
- * key, no token, no secret: an account's name and a time.
+ * WHERE A FRAME NOTES WHAT IT TOOK UP LAST FOR `app`, in its own storage: the account whose keys the vault's frame
+ * said were placed last, and the moment they were placed. No key, no token, no secret: an account's name and a time.
+ * Written by supervisor.ts alone, at the two places where a frame has the plugins told who the app is entered as
+ * from the vault's word: `seedFromVault` (a sign-in taken up under an app's page) and `arrivedAs` (a new account
+ * that arrives at the app: the arriving frame IS the taking up, in the same storage the app's frame sees next).
  */
 export const takenUpKey = (app: string): string => `psibase.taken-up.v1.${app}`;
+
+/**
+ * WHOSE KEYS WERE PLACED LAST for an app, and when, as the vault's frame answered `ks/held` (`held`, as it came):
+ * only where that frame says it is kept apart (it keeps grants only there), the FIRST account it names, and the
+ * moment it gives (none given: 0, as the vault's frame and the note both have it). Anything else names nobody.
+ * The one reading of that answer for what is noted as taken up (`takenUpKey`).
+ */
+export const placedLast = (held: unknown): { account: string; at: number } | undefined => {
+    const said = held as { partition?: unknown; accounts?: unknown; at?: unknown } | null | undefined;
+    if (typeof said !== "object" || said === null || said.partition !== true || !Array.isArray(said.accounts)) return undefined;
+    const latest = (said.accounts as unknown[]).filter((a): a is string => typeof a === "string")[0];
+    return latest ? { account: latest, at: typeof said.at === "number" ? said.at : 0 } : undefined;
+};
 
 /** That note as it is stored, for the frame that asks whether anything is left to take up (host/entered-as.ts `nothingLeft`). Null: none, or no storage. Read only. */
 export const takenUp = (app: string): string | null => {

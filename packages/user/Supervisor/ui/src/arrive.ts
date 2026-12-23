@@ -127,7 +127,8 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
         // vault's own page give this app's pages their keys (arrived-list.ts `arrivedAt`). No passkey is asked for.
         if (held.ok && keyless(held.value, account)) return "nothing";
         const { startLegacySupervisor } = await import("./legacy-start");
-        await (await startLegacySupervisor()).arrivedAs(appOrigin, account);
+        // (With what the vault's frame answered: the telling is noted as this storage's taking up, supervisor.ts `arrivedAs`.)
+        await (await startLegacySupervisor()).arrivedAs(appOrigin, account, held.ok ? held.value : undefined);
     } catch (e) {
         // The host has its session all the same; the app's own frame asks the vault's who it is entered as.
         console.warn(`arrive: the account was not recorded for the plugins (${(e as Error)?.message ?? e})`);
