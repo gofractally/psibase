@@ -1,3 +1,5 @@
+use psibase_plugin_workspace_hack as _;
+
 #[allow(warnings)]
 mod bindings;
 use std::str::FromStr;

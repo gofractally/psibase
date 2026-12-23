@@ -31,6 +31,18 @@ if (${FORCE_COLORED_OUTPUT})
     endif ()
 endif ()
 
+# Warnings fail the build: C and C++ here and in the wasm project (CMake 3.24
+# and later), and Rust wherever cargo is started in the build directory, which
+# is where cargo looks for this file. Cargo applies it to path crates only, not
+# to registry or git dependencies, and builds nothing again because of it.
+option(PSIBASE_WARNINGS_AS_ERRORS "Treat C, C++ and Rust warnings as errors" ON)
+set(CMAKE_COMPILE_WARNING_AS_ERROR ${PSIBASE_WARNINGS_AS_ERRORS})
+if(PSIBASE_WARNINGS_AS_ERRORS)
+    file(WRITE ${CMAKE_BINARY_DIR}/.cargo/config.toml "[build]\nwarnings = \"deny\"\n")
+else()
+    file(REMOVE ${CMAKE_BINARY_DIR}/.cargo/config.toml)
+endif()
+
 file(WRITE ${CMAKE_BINARY_DIR}/CTestTestfile.cmake)
 
 option(BUILD_STATIC "Build static binaries" OFF)
@@ -543,6 +555,7 @@ if(DEFINED WASI_SDK_PREFIX)
             -DWASM_CLANG_SUFFIX=${WASM_CLANG_SUFFIX}
             -DCMAKE_SYSROOT=${WASI_SDK_PREFIX}/share/wasi-sysroot
             -DFORCE_COLORED_OUTPUT=${FORCE_COLORED_OUTPUT}
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=${PSIBASE_WARNINGS_AS_ERRORS}
             -DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}
             -DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}
             -DCMAKE_FIND_ROOT_PATH=${CMAKE_CURRENT_BINARY_DIR}/wasm/deps
