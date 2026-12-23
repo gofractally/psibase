@@ -72,6 +72,7 @@ import { hostLink, placeShows } from "./host-link";
 import { type PressHold, pressHold } from "./press-hold";
 import { settingsView } from "./settings";
 import { type SectionId, settingsAddress, settingsAt, settingsStoreFor, shownFor } from "./settings-core";
+import { settingsFileOf, toHex } from "./settings-file";
 import { sheetTurns } from "./sheet-turns";
 import { mountNotices, mountSigned } from "./signed";
 import { signedSwitchesWhileShown } from "./signed-core";
@@ -2524,21 +2525,10 @@ const closeApp = (app: string, byKey: boolean) => {
 // cookie of the network's domain, read by each page before it draws; and to each page under the bar, a word).
 
 let settings: Settings<HomeSettings> | undefined;
-/** The settings file's name in the dock's folder of the account's files (Home client-plugin `SETTINGS_FILE`; Supervisor host/user-preferences.ts). */
-const SETTINGS_NAME = "preferences";
 /** Whether the settings on this page are the account's file's (read, and nothing here unwritten). Until then: the device's copy. */
 let synced = false;
 let syncing = false;
 let syncedAt = 0;
-const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-const fromHex = (text: string) => {
-    // (A plugin's answer writes bytes as hex in capitals; the vault's in small letters.)
-    const hex = text.toLowerCase();
-    if (hex.length % 2 || /[^0-9a-f]/.test(hex)) throw new Error("not bytes");
-    const out = new Uint8Array(hex.length / 2);
-    for (let i = 0; i < out.length; ++i) out[i] = parseInt(hex.slice(2 * i, 2 * i + 2), 16);
-    return out;
-};
 const carrying = (): Carrier => {
     if (!carry || apart !== undefined || device === undefined) throw new Error("the supervisor is not this account's yet");
     return carry;
@@ -2603,6 +2593,10 @@ const takeSettings = () => {
     /** A write of the file got through, and the store has not kept the device's copy since. */
     let wroteFile = false;
     let made: Settings<HomeSettings> | undefined = undefined;
+    // THE VAULT'S TWO CALLS AND THE FILE, EACH AS THIS ACCOUNT (settings-file.ts): the one write is made a moment
+    // after the change, and whoever is in use by then, it is sealed and written as the account these settings were
+    // opened for, or not at all. (Written: the store keeps the device's copy next, `cache.write` below.)
+    const file = inRole ? undefined : settingsFileOf(as, { carrying, read: () => asked(hooks.settingsFile), write: (bytes, account) => hooks.writeSettings(bytes, account), notWritten, written: () => void (wroteFile = true) });
     const mine = (settings = openSettings<HomeSettings>({
         account: who,
         app: DOCK_APP,
@@ -2624,43 +2618,8 @@ const takeSettings = () => {
                 drawPanels();
             },
         },
-        // THE VAULT'S TWO CALLS, through the one supervisor on the dock's own channel (carry.ts `seal`): the app is the
-        // supervisor's word (the dock's origin), the account is this one, and no key comes here.
-        seal: inRole ? undefined : {
-            seal: async (plain) => {
-                try {
-                    return fromHex(await carrying().seal("seal", SETTINGS_NAME, toHex(plain), as));
-                } catch (e) {
-                    // NOT SEALED (the vault is locked, or has no settings key until the passkey next opens it): as below.
-                    notWritten();
-                    throw e;
-                }
-            },
-            open: async (sealed) => fromHex(await carrying().seal("unseal", SETTINGS_NAME, toHex(sealed), as)),
-        },
-        // THE FILE, `@<account>/apps/home/preferences` of the account's own files: the dock's client plugin asks the
-        // Files app's for it (Home client-plugin; the dock's hooks). A write is one transaction from the account's fuel;
-        // nobody is asked.
-        store: inRole ? undefined : {
-            read: async () => {
-                carrying();
-                return asked(hooks.settingsFile);
-            },
-            write: async (bytes) => {
-                try {
-                    carrying();
-                    const wrote = await hooks.writeSettings(bytes);
-                    if (wrote.state !== "applied") throw new Error(wrote.refused ?? "not written");
-                } catch (e) {
-                    // NOT WRITTEN (the folder was ended in Files, no fuel, the node is away): the device's copy holds
-                    // the change, the panel says where the settings are kept now, and nobody is asked anything.
-                    notWritten();
-                    throw e;
-                }
-                // (Written: the store keeps the device's copy next, `cache.write` above.)
-                wroteFile = true;
-            },
-        },
+        seal: file?.seal,
+        store: file?.store,
     }));
     made = mine;
     synced = false;

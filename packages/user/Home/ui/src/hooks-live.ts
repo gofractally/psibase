@@ -334,9 +334,10 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
      * What the person does: applied, or refused in the plugin's words. Never rejects. SAID TO THE SUPERVISOR AS A
      * PRESS (`Door.intent`), which a question (`ask`) never is: on the dock's channel to an app's plugin a question
      * only reads, and only this has a transaction signed (Supervisor DOCK-APPS.md, section 14).
+     * `as`: the account the press is for, where it says one (`Door.intent`); otherwise the account its channel was told.
      */
-    const intent = (app: string, method: string, args: object, applied: (said: unknown) => boolean = () => true): Promise<Receipt> =>
-        (door ? door.intent(app, method, args) : Promise.reject(new Error("no supervisor yet"))).then(
+    const intent = (app: string, method: string, args: object, applied: (said: unknown) => boolean = () => true, as?: string): Promise<Receipt> =>
+        (door ? door.intent(app, method, args, as) : Promise.reject(new Error("no supervisor yet"))).then(
             (said): Receipt => ({ state: applied(said) ? "applied" : "refused" }),
             (why: unknown): Receipt => ({ state: "refused", refused: wordsOf(why) }),
         );
@@ -578,7 +579,8 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
         // (`false`: it is no longer the key that was shown, or nothing was held: refused, with no words of the plugin's.)
         adoptKey: (key) => intent(KEY_ROOTS_APP, "adopt_key", { account: key.account, app: key.app, now: key.now }, (said) => said === true),
         dismissKey: (key) => intent(KEY_ROOTS_APP, "dismiss_key", { account: key.account, app: key.app, now: key.now }, (said) => said === true),
-        writeSettings: (bytes) => intent(DOCK, "settings_write", { bytes: toHex(bytes) }),
+        // (AS THE ACCOUNT WHOSE SETTINGS THEY ARE: the write is made a moment after the change, and the account in use may be another by then.)
+        writeSettings: (bytes, as) => intent(DOCK, "settings_write", { bytes: toHex(bytes) }, undefined, as),
     };
 };
 

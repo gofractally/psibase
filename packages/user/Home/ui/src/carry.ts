@@ -233,8 +233,13 @@ export interface Carrier {
      * THE PERSON IS BEHIND IT (`intent: true`). The supervisor then takes the call as it takes that app's own page's:
      * the plugin's own service's actions are signed as the person. ONLY FOR A PRESS, and only of an app the dock
      * means by name; never for something the dock asks by itself. Answers and fails as `ask` does.
+     *
+     * `as`: THE ACCOUNT THE PRESS IS FOR, where what was pressed belongs to one account and may be carried out a
+     * moment later (a change of an account's settings: settings-file.ts). The call then names THAT account and not
+     * the one its channel was last told, so the supervisor's frame has it carried out by a host that runs as that
+     * account or not at all: a press made for one account is never carried out as the next one in use.
      */
-    intent(app: string, method: string, args?: object): Promise<unknown>;
+    intent(app: string, method: string, args?: object, as?: string): Promise<unknown>;
     /**
      * `app`'s plugin said `event` on the dock's own channel to it (opened by the first `ask`, `live` or `listen`).
      * `block`: the block the host says the event is of. `record`: what the plugin said with it (the event's own
@@ -752,12 +757,17 @@ export const carrier = (deps: {
      * BEFORE THE CHANNEL'S FIRST STATE no account can be named. A READ is sent unnamed, and the host the channel is
      * put on first answers it. A PRESS IS NOT SENT: it fails at once (`ACCOUNT_NOT_KNOWN`), and the channel is opened
      * all the same, so that its state comes.
+     *
+     * `as`: A PRESS THAT SAYS WHICH ACCOUNT IT IS FOR (`intent`) NAMES THAT ACCOUNT, whatever its channel was last
+     * told and also before the channel was told anything: there is an account to name, and the frame refuses the
+     * call on a channel that is another account's ("nothing was done").
      */
-    const asked = (app: string, method: string, args: object | undefined, pressed: boolean): Promise<unknown> =>
+    const asked = (app: string, method: string, args: object | undefined, pressed: boolean, as?: string): Promise<unknown> =>
         new Promise((resolve, reject) => {
             if (!APP.test(app) || !deps.who() || !deps.asks(app)) return reject(new Error("not asked"));
             const { channel, of } = ownChannel(app);
-            if (pressed && !of.told) return reject(new Error(ACCOUNT_NOT_KNOWN));
+            const named = as ?? of.told?.user;
+            if (pressed && named === undefined) return reject(new Error(ACCOUNT_NOT_KNOWN));
             const id = ++askId;
             const mine = of;
             const timer = setTimeout(() => {
@@ -765,7 +775,7 @@ export const carrier = (deps: {
                 reject(new Error("no answer"));
             }, ASK_WAIT_MS);
             of.waiting.set(id, { resolve, reject, timer });
-            deps.post({ type: REQUEST, channel, action: "call", id, method, args: JSON.stringify(args ?? {}), ...(pressed ? { intent: true } : {}), ...(of.told ? { as: of.told.user } : {}) });
+            deps.post({ type: REQUEST, channel, action: "call", id, method, args: JSON.stringify(args ?? {}), ...(pressed ? { intent: true } : {}), ...(named === undefined ? {} : { as: named }) });
         });
     /** Every live query open on a channel of the dock's own is over: each is told once, and none is open any more. */
     const endLives = (of: Own, why: string) => {
@@ -995,8 +1005,8 @@ export const carrier = (deps: {
         ask(app, method, args) {
             return asked(app, method, args, false);
         },
-        intent(app, method, args) {
-            return asked(app, method, args, true);
+        intent(app, method, args, as) {
+            return asked(app, method, args, true, as);
         },
         listen(app) {
             // (The dock's own plugin as well: its channel is the one the page's own host says its state on.)

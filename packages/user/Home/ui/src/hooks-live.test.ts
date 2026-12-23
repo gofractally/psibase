@@ -26,6 +26,8 @@ const door = () => {
     const asked: Asked[] = [];
     /** What was said to be A PRESS OF THE PERSON (`intent`): the same three. */
     const pressed: Asked[] = [];
+    /** For which account each press said it is (`intent`'s fourth word); undefined: it said none. */
+    const pressedFor: (string | undefined)[] = [];
     const listened: string[] = [];
     const lives: Opened[] = [];
     const heard = new Map<string, ((block: number | undefined, record: unknown) => void)[]>();
@@ -49,8 +51,9 @@ const door = () => {
             asked.push([app, method, args]);
             return new Promise((resolve) => resolve(answer(app, method, args)));
         },
-        intent: (app, method, args) => {
+        intent: (app, method, args, as) => {
             pressed.push([app, method, args]);
+            pressedFor.push(as);
             return new Promise((resolve) => resolve(answer(app, method, args)));
         },
         on: (app, event, handler) => void heard.set(`${app} ${event}`, [...(heard.get(`${app} ${event}`) ?? []), handler]),
@@ -107,6 +110,7 @@ const door = () => {
         way,
         asked,
         pressed,
+        pressedFor,
         listened,
         lives,
         heard,
@@ -154,7 +158,7 @@ const CALLED: [name: string, call: (hooks: HomeHooks) => Promise<unknown>, asks:
     ["removeApp", (h) => h.removeApp("chat"), ["appstore", "remove", { account: "chat" }]],
     ["adoptKey", (h) => h.adoptKey({ ...KEY, was: "3f9a 11c0 7e52 a8d4", answer: true } as typeof KEY), ["key-roots", "adopt_key", KEY]],
     ["dismissKey", (h) => h.dismissKey({ ...KEY, was: "3f9a 11c0 7e52 a8d4", answer: true } as typeof KEY), ["key-roots", "dismiss_key", KEY]],
-    ["writeSettings", (h) => h.writeSettings(BYTES), ["home", "settings_write", { bytes: "00ff80" }]],
+    ["writeSettings", (h) => h.writeSettings(BYTES, "alice1"), ["home", "settings_write", { bytes: "00ff80" }]],
 ];
 
 afterEach(() => {
@@ -183,6 +187,18 @@ describe("what the live hooks ask: the questions the dock's page asked before, o
         await call(hooks);
         expect(pressed).toEqual([asks]);
         expect(asked).toEqual([]);
+    });
+    it("WHICH ACCOUNT A PRESS IS FOR: the write of an account's settings says the account whose settings they are; every other press says none (its channel's account is named for it)", async () => {
+        const { hooks, pressed, pressedFor } = made();
+        const presses = CALLED.filter(([name]) => PRESSED.includes(name));
+        for (const [, call] of presses) await call(hooks);
+        expect(pressed.map(([, method], i) => [method, pressedFor[i]])).toEqual([
+            ["add", undefined],
+            ["remove", undefined],
+            ["adopt_key", undefined],
+            ["dismiss_key", undefined],
+            ["settings_write", "alice1"],
+        ]);
     });
     it("the number in those questions is the one the page had: a store page of 24", () => {
         expect(STORE_PAGE).toBe(24);
@@ -474,7 +490,7 @@ describe("what the person does comes back as a receipt, never as a failure throw
         }
         // (Adding an app, removing one and writing the settings answer nothing to read: done is done.)
         answers(() => null);
-        expect([await hooks.addApp("chat"), await hooks.removeApp("chat"), await hooks.writeSettings(BYTES)]).toEqual([{ state: "applied" }, { state: "applied" }, { state: "applied" }]);
+        expect([await hooks.addApp("chat"), await hooks.removeApp("chat"), await hooks.writeSettings(BYTES, "alice1")]).toEqual([{ state: "applied" }, { state: "applied" }, { state: "applied" }]);
     });
 });
 

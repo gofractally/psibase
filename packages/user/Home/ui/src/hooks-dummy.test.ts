@@ -141,7 +141,7 @@ describe("what the person does changes the sample, and whoever watches is handed
         expect(await dummy.hooks.adoptKey(key)).toEqual({ state: "applied" });
         expect(keys.items[keys.items.length - 1].data?.keys).toEqual([]);
         const bytes = new Uint8Array([0, 0xff, 0x80]);
-        expect(await dummy.hooks.writeSettings(bytes)).toEqual({ state: "applied" });
+        expect(await dummy.hooks.writeSettings(bytes, "alice1")).toEqual({ state: "applied" });
         expect(file.items[1].data).toBe(bytes);
         expect(dummy.done.map((one) => one.did)).toEqual(["addApp", "addApp", "addApp", "removeApp", "removeApp", "dismissKey", "adoptKey", "writeSettings"]);
         expect(dummy.done[0].with).toBe("forum");

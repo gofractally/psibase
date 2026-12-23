@@ -251,6 +251,48 @@ describe("which account a call on a channel of the dock's own names (`as`): the 
     });
 });
 
+describe("a press that says which account it is for (`intent(..., as)`: a change of an account's settings, written a moment later)", () => {
+    const calls = (h: ReturnType<typeof made>, from = 0) =>
+        h
+            .postedOn(CHANNEL)
+            .slice(from)
+            .filter((m) => m.action === "call")
+            .map(({ id: _id, ...rest }) => rest);
+    const call = (as: string, more: object = {}) => ({ type: REQUEST, channel: CHANNEL, action: "call", method: "buy", args: "{}", ...more, as });
+    const ended = (doing: Promise<unknown>) => doing.then((answer) => `answered ${JSON.stringify(answer)}`, (why: Error) => why.message); // prettier-ignore
+
+    it("NAMES THAT ACCOUNT, not the one its channel was last told; a press that says none, and a read, name the channel's as before", async () => {
+        const h = made();
+        await h.says(41, "alice");
+        // (The account in use is another by now: the channel is bob's.)
+        await h.says(0, "bob");
+        await h.says(42, "bob");
+        const from = h.postedOn(CHANNEL).length;
+        const forAlice = ended(h.carry.intent("shop", "buy", {}, "alice"));
+        void h.carry.intent("shop", "buy", {}).catch(() => undefined);
+        void h.carry.ask("shop", "buy", {}).catch(() => undefined);
+        expect(calls(h, from)).toEqual([call("alice", { intent: true }), call("bob", { intent: true }), call("bob")]);
+        // THE FRAME'S REFUSAL of the one that names alice on a channel that is bob's, in its own words, is what the press is told.
+        const id = h.postedOn(CHANNEL).slice(from)[0].id;
+        h.carry.back({ type: MESSAGE, channel: CHANNEL, payload: { kind: "reply", id, ok: false, source: "host", code: "another-account", message: "this app is entered as bob, not as alice: nothing was done" } });
+        expect(await forAlice).toBe("this app is entered as bob, not as alice: nothing was done");
+    });
+
+    it("IS POSTED BEFORE THE CHANNEL'S FIRST STATE, named (there is an account to name); the first state ends it not, and the host that comes answers it", async () => {
+        const h = made();
+        const pressed = ended(h.carry.intent("shop", "buy", {}, "alice"));
+        // (`made` asked one read before: the press is the second call, posted at once.)
+        expect(calls(h).slice(1)).toEqual([call("alice", { intent: true })]);
+        const id = h.postedOn(CHANNEL).at(-1)!.id;
+        await h.says(0, "alice");
+        await h.says(41, "alice");
+        h.carry.back({ type: MESSAGE, channel: CHANNEL, payload: { kind: "reply", id, ok: true, json: JSON.stringify({ done: "for alice" }) } });
+        expect(await pressed).toBe('answered {"done":"for alice"}');
+        // (A press that says no account is still not sent before the first state: below, on a channel of its own.)
+        expect(await ended(h.carry.intent("mart", "buy", {}))).toBe(ACCOUNT_NOT_KNOWN);
+    });
+});
+
 describe("THE HOST A CHANNEL WAS BEING PUT ON COULD NOT START: the carrier ends nothing that was asked, and each call is told the frame's own answer", () => {
     it("what was asked since \"starting\" waits on, and is told \"the host could not start\" when the frame answers it; the account told last stands; the live queries are ended with the frame's reason, once", async () => {
         const h = made();
