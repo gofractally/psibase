@@ -13,8 +13,14 @@
 //
 // Whether the controls are IN THE WINDOW is a matter of layout: the walk on a node measures it
 // (../../e2e/shared-account.mjs).
+//
+// THE PAGE'S OWN MOVES (the last group): a tab of either row, "Review", "‹ Waiting" and the return to the list after
+// "Reject" each SET THE ADDRESS AND DRAW, THEMSELVES, and add one entry to the tab's history. The page is told of no
+// change of the fragment in that group (`deaf`), and what it draws, it draws all the same. Back and Forward are
+// stood in for (the address put back with no word to the page, then the browser's word): what a browser itself does
+// at Back, and that the dock is told each place (the shared library's doing, not this module's), are the walk's.
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { world } from "./world";
 
@@ -120,6 +126,14 @@ const show = async (hooks: Record<string, any>, hash = `#/${ACCOUNT}/waiting`) =
     return hooks;
 };
 const said = () => q("#said");
+
+/**
+ * WHILE TRUE THE PAGE IS TOLD OF NO CHANGE OF THE FRAGMENT: `hashchange` is stopped here, ahead of the page's own
+ * listener (this one is the window's first: the page is loaded after). What the page then draws, it draws by itself.
+ * (A counter would not do: this DOM says `hashchange` at `pushState` and `replaceState` too, which no browser does.)
+ */
+let deaf = false;
+window.addEventListener("hashchange", (event) => void (deaf && event.stopImmediatePropagation()));
 
 beforeAll(async () => {
     // (The page asks nothing by the clock in a test: its two re-reads are the walk's to see.)
@@ -611,5 +625,114 @@ describe("after Approve is pressed", () => {
         expect(location.hash).toBe(`#/${ACCOUNT}/waiting`);
         expect(said()!.textContent).toBe("Rejected.");
         expect(hooks.approve).not.toHaveBeenCalled();
+    });
+});
+
+describe("the page's own moves: the address is set and the page drawn by the page itself, told of no change of the fragment", () => {
+    const [PEOPLE, WAITING, ONE] = [`#/${ACCOUNT}/people`, `#/${ACCOUNT}/waiting`, `#/${ACCOUNT}/waiting/7`];
+    const fragment = (to: unknown) => new URL(String(to), location.href).hash;
+    let push: ReturnType<typeof vi.spyOn>;
+    let replace: ReturnType<typeof vi.spyOn>;
+    /** The entries the page added to the tab's history, and the addresses it put in the place of the one it was at. */
+    const entries = () => ({ added: push.mock.calls.map((call) => fragment(call[2])), inPlace: replace.mock.calls.map((call) => fragment(call[2])) });
+    /** What is drawn: the tab, the tab its row shows as the one that is on, and what is under it. */
+    const drawn = () => [
+        q("#tab")?.dataset.tab,
+        all(".ptabs .tab.on").map((tab) => tab.dataset.tab).join(),
+        q(".told") ? "the proposal" : q(`[data-proposal="7"]`) ? "the list" : q(`[data-card="nothing-waiting"]`) ? "nothing waiting" : q(`[data-card="no-record"]`) ? "the people" : "nothing",
+    ];
+    /** The hooks of the account with proposal 7 open (the People tab is drawn for an account the service has no record of). */
+    const open = () => hooksOf([proposal()], { record: async () => null });
+    /** The address as a browser leaves it at Back, Forward or a typed one, BEFORE it says so: put there with no word to the page. */
+    const browserPuts = (hash: string) => (Object.getPrototypeOf(history).replaceState as History["replaceState"]).call(history, null, "", hash);
+    const told = async (word: "popstate" | "hashchange") => {
+        window.dispatchEvent(new Event(word));
+        await settle();
+    };
+
+    beforeEach(() => {
+        deaf = true;
+        [push, replace] = [vi.spyOn(history, "pushState"), vi.spyOn(history, "replaceState")];
+    });
+    afterEach(() => {
+        deaf = false;
+        push.mockRestore();
+        replace.mockRestore();
+    });
+
+    for (const [row, where] of [[".ptabs", "at the top"], [".sa-tabs", "at the foot"]] as const)
+        it(`a tab of the row ${where}: its address, its tab drawn, one entry more`, async () => {
+            await show(open());
+            expect([location.hash, drawn(), entries()]).toEqual([WAITING, ["waiting", "waiting", "the list"], { added: [], inPlace: [] }]);
+            await press(`${row} [data-tab="people"]`);
+            expect([location.hash, drawn(), entries()]).toEqual([PEOPLE, ["people", "people", "the people"], { added: [PEOPLE], inPlace: [] }]);
+            await press(`${row} [data-tab="waiting"]`);
+            expect([location.hash, drawn(), entries()]).toEqual([WAITING, ["waiting", "waiting", "the list"], { added: [PEOPLE, WAITING], inPlace: [] }]);
+        });
+
+    it("the tab that is on, pressed: no entry, and nothing is drawn anew", async () => {
+        await show(open());
+        const there = q("#tab");
+        await press(`.ptabs [data-tab="waiting"]`);
+        await press(`.sa-tabs [data-tab="waiting"]`);
+        expect([location.hash, entries(), q("#tab") === there]).toEqual([WAITING, { added: [], inPlace: [] }, true]);
+    });
+
+    it("\"Review\" on a card: the proposal's own address and page, one entry more; \"‹ Waiting\" there: the list's, one entry more", async () => {
+        await show(open());
+        await press(`[data-proposal="7"] [data-do="open"]`);
+        expect([location.hash, drawn(), entries()]).toEqual([ONE, ["waiting", "waiting", "the proposal"], { added: [ONE], inPlace: [] }]);
+        expect(q("button.back")!.textContent).toBe("‹ Waiting");
+        await press("button.back");
+        expect([location.hash, drawn(), entries()]).toEqual([WAITING, ["waiting", "waiting", "the list"], { added: [ONE, WAITING], inPlace: [] }]);
+    });
+
+    it("\"Reject\" on the proposal's own page: back on the list, which is drawn and says \"Rejected.\", one entry more", async () => {
+        const waiting = [proposal()];
+        await show(hooksOf(waiting, { reject: vi.fn(async () => void waiting.splice(0)) }), ONE);
+        expect(drawn()).toEqual(["waiting", "waiting", "the proposal"]);
+        await press(`.decide [data-do="reject"]`);
+        expect([location.hash, drawn(), said()?.textContent, entries()]).toEqual([WAITING, ["waiting", "waiting", "nothing waiting"], "Rejected.", { added: [WAITING], inPlace: [] }]);
+    });
+
+    it("Back and Forward: told that the tab moved (popstate), the page draws what the address it is at now asks for", async () => {
+        await show(open());
+        await press(`[data-proposal="7"] [data-do="open"]`);
+        // BACK: the address is the entry's before; then the browser's word. Until that word, what was drawn stays.
+        browserPuts(WAITING);
+        await settle();
+        expect(drawn()).toEqual(["waiting", "waiting", "the proposal"]);
+        await told("popstate");
+        expect([location.hash, drawn()]).toEqual([WAITING, ["waiting", "waiting", "the list"]]);
+        // FORWARD.
+        browserPuts(ONE);
+        await told("popstate");
+        expect([location.hash, drawn()]).toEqual([ONE, ["waiting", "waiting", "the proposal"]]);
+        // (Neither added an entry of the page's own.)
+        expect(entries()).toEqual({ added: [ONE], inPlace: [] });
+    });
+
+    it("a browser tells of one Back by two words (popstate, then hashchange): the page is drawn for it once", async () => {
+        const hooks = await show(open());
+        await press(`[data-proposal="7"] [data-do="open"]`);
+        browserPuts(WAITING);
+        await settle();
+        const asked = hooks.describe.mock.calls.length;
+        deaf = false;
+        window.dispatchEvent(new Event("popstate"));
+        window.dispatchEvent(new Event("hashchange"));
+        await settle();
+        // (The list asks what its one proposal would do once each time it is drawn.)
+        expect([drawn(), hooks.describe.mock.calls.length - asked]).toEqual([["waiting", "waiting", "the list"], 1]);
+    });
+
+    it("an address the browser itself changes (one typed over this one) is drawn as before: told by hashchange alone", async () => {
+        await show(open());
+        browserPuts(PEOPLE);
+        await settle();
+        expect(drawn()).toEqual(["waiting", "waiting", "the list"]);
+        deaf = false;
+        await told("hashchange");
+        expect([location.hash, drawn(), entries()]).toEqual([PEOPLE, ["people", "people", "the people"], { added: [], inPlace: [] }]);
     });
 });

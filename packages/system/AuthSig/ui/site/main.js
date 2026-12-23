@@ -110,6 +110,31 @@ const personNow = async () => {
 };
 /** The address of a tab (and a proposal) of the account the page is about. */
 const at = (tab, id) => `#/${config.shared ? `${tabNow().role}/` : ""}${tab}${id === undefined ? "" : `/${id}`}`;
+/** The fragment the page was last drawn for (`draw`); undefined: nothing is drawn yet. */
+let drawnAt;
+/**
+ * THE PAGE'S OWN MOVES, EVERY ONE OF THEM: to a tab, to a proposal's own page, back to the list. The address is added
+ * to the tab's history (`history.pushState`) and the page is drawn here: NOTHING NAVIGATES, and the addresses are
+ * what they always were. `inPlace`: the address takes the place of the one the page is at (`history.replaceState`),
+ * which was never a place to come back to. A move to the address the page is at is none: no entry of history, and
+ * nothing is drawn anew.
+ *
+ * WHY THE FRAGMENT IS NOT ASSIGNED (`location.hash`, `location.replace`): a browser that is assigned a fragment
+ * navigates within the document, and some browsers report that to the page that frames this one as a load of the
+ * frame (WebKit: the frame element's `load`), which the dock takes for the page having left for another.
+ * `pushState` and `replaceState` navigate nowhere and report nothing. Where the page is in the dock, the dock's
+ * library hears each of the two and tells the dock the place (common-lib dock.ts): nothing is said from here.
+ *
+ * (What moves is a button each time, not a link: its `click` comes of the main button alone, and a browser has
+ * nothing of its own to do with a press of a button that is held with a key. Back and Forward, and an address the
+ * browser itself changes, are heard at the foot of this file: `moved`.)
+ */
+const move = (to, inPlace = false) => {
+    if (new URL(to, location.href).href === location.href) return;
+    if (inPlace) history.replaceState(null, "", to);
+    else history.pushState(null, "", to);
+    void draw();
+};
 
 const shell = (body, sample) => {
     const { tab } = tabNow();
@@ -117,8 +142,8 @@ const shell = (body, sample) => {
     // drew over it goes too. The library's `leaveField`.)
     leaveField();
     const badge = () => waitingCount > 0 && h("span", { class: "n", text: String(waitingCount) });
-    const top = h("div", { class: "ptabs", role: "tablist" }, TABS.map(([k, label]) => h("button", { class: `tab${k === tab ? " on" : ""}`, type: "button", role: "tab", "aria-selected": String(k === tab), data: { tab: k }, onclick: () => (location.hash = at(k)) }, label, k === "waiting" && badge())));
-    const bottom = h("nav", { class: "sa-tabs three" }, TABS.map(([k, , short, ico]) => h("button", { class: `sa-tab${k === tab ? " on" : ""}`, type: "button", data: { tab: k }, onclick: () => (location.hash = at(k)) }, h("span", { class: "ico", text: ico }), short, k === "waiting" && badge())));
+    const top = h("div", { class: "ptabs", role: "tablist" }, TABS.map(([k, label]) => h("button", { class: `tab${k === tab ? " on" : ""}`, type: "button", role: "tab", "aria-selected": String(k === tab), data: { tab: k }, onclick: () => move(at(k)) }, label, k === "waiting" && badge())));
+    const bottom = h("nav", { class: "sa-tabs three" }, TABS.map(([k, , short, ico]) => h("button", { class: `sa-tab${k === tab ? " on" : ""}`, type: "button", data: { tab: k }, onclick: () => move(at(k)) }, h("span", { class: "ico", text: ico }), short, k === "waiting" && badge())));
     page.replaceChildren(h("div", { class: "acct-top" }, face(subject(), config.shared ? "lg sq" : "lg"), h("div", {}, h("h1", { text: subject(), data: { account: subject() } }), h("p", { class: "dim", text: config.shared ? "Shared account" : "Your account" }))), top, h("div", { id: "tab", data: { tab } }, body, dataNote(sample)), bottom);
 };
 
@@ -560,7 +585,7 @@ const drawWaiting = async () => {
             h("div", { class: "prog" }, h("span", { class: "faces" }, yes.map((m) => face(m, "", h("span", { class: "tick", text: "✓" }))), p.canStillApprove.map((m) => face(m, "wait"))), h("div", { class: "meter" }, h("div", { class: "bar" }, Array.from({ length: p.approvalsNeeded }, (_, i) => h("i", { class: i < p.approvals ? "y" : "" }))), h("small", {}, h("b", { text: `${p.approvals} of ${p.approvalsNeeded}` }), p.complete ? " approved · ready to send" : ` approved · ${orList(p.canStillApprove.map((m) => (m === who ? "you" : m)))} can approve`))),
             // ONE CONTROL. A card takes no approval, no rejection and no send: what is approved is read first, in
             // full, on the proposal's own page, which this opens.
-            h("div", { class: "acts one" }, go("Review", "", { data: { do: "open" }, onclick: () => (location.hash = at("waiting", p.id)) })),
+            h("div", { class: "acts one" }, go("Review", "", { data: { do: "open" }, onclick: () => move(at("waiting", p.id)) })),
         );
     };
     const ENDED = { executed: "Sent", rejected: "Rejected", expired: "Expired", withdrawn: "Withdrawn" };
@@ -594,7 +619,7 @@ const answer = async (p, what) => {
     }
     const words = SAMPLE ? NOTHING_SENT : what === "reject" ? "Rejected." : "Withdrawn.";
     // (From the proposal's own page it is back to the list, which is drawn anew: said once that is drawn.)
-    if (tabNow().id !== undefined) return (sayNext = words), void (location.hash = at("waiting"));
+    if (tabNow().id !== undefined) return (sayNext = words), move(at("waiting"));
     await drawWaiting();
     say(words);
 };
@@ -736,7 +761,7 @@ const openProposal = (p, told, who, maySend) => {
     // THE LADDER: one step per account that must agree on the way, then the send.
     const ladder = h("div", { class: "chain" }, p.steps.flatMap((st, i) => [h("div", { class: `st${st.have < st.needed ? " now" : ""}` }, face(st.account, "sq sm"), h("div", {}, h("b", { text: hooks.nameOf(st.account) }), h("small", { text: `${st.have + (done && i === 0 ? 1 : 0)} of ${st.needed} approved` }))), h("span", { class: "arrow", text: "→" })]), h("div", { class: "st" }, h("div", {}, h("b", { text: done ? "Sent" : "Send" }), h("small", { text: `as ${hooks.nameOf(p.sentAs)}` }))));
     return [
-        h("button", { class: "back plain", type: "button", text: "‹ Waiting", onclick: () => (location.hash = at("waiting")) }),
+        h("button", { class: "back plain", type: "button", text: "‹ Waiting", onclick: () => move(at("waiting")) }),
         h("div", { class: "acct-head" }, face(p.account, "sq"), h("div", { class: "grow2" }, h("b", { text: forWhom(p) }), h("div", { class: "sub2", text: `${p.approvalsNeeded} must approve` })), h("span", { class: "left", text: `◷ ${left(p.expires)}` })),
         // WHAT IS APPROVED: every action, in full, in the page's own words.
         h("div", { class: "told", data: { told: "" } }, told.map((t, i) => described(t, p.actions[i], i, told.length))),
@@ -763,6 +788,7 @@ const openProposal = (p, told, who, maySend) => {
 // --------------------------------------------------------------------- start
 
 const draw = async () => {
+    drawnAt = location.hash;
     // (Another tab, another account or another person: the field the person was in is left.)
     leaveField();
     said = undefined;
@@ -778,7 +804,7 @@ const draw = async () => {
         // that is the one.
         const told = me;
         if (await hooks.record(told).then((r) => r && r.status === "ok", () => false)) {
-            if (told === me && !subject()) location.replace(`#/${told}/${tab}`);
+            if (told === me && !subject()) move(`#/${told}/${tab}`, true);
             return;
         }
         const which = () => {
@@ -804,7 +830,12 @@ const draw = async () => {
 const width = () => (document.body.dataset.width = window.innerWidth <= 700 ? "narrow" : "wide");
 width();
 window.addEventListener("resize", width);
-window.addEventListener("hashchange", () => void draw());
+// BACK AND FORWARD (`popstate`), AND AN ADDRESS THE BROWSER ITSELF CHANGES (`hashchange`: one typed over this one):
+// the page is drawn for the address the tab is at now. A browser tells of Back and Forward by both: drawn once.
+// (What a browser reports of Back and Forward to the page that frames this one is not this page's to change.)
+const moved = () => void (location.hash !== drawnAt && draw());
+window.addEventListener("hashchange", moved);
+window.addEventListener("popstate", moved);
 // At its own address the page draws its own top; in the dock the dock's one bar is the only one, and this page has none anyway.
 document.documentElement.toggleAttribute("data-own-tab", ownsTab());
 

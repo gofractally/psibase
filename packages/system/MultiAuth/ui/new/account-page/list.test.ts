@@ -10,6 +10,10 @@
 //   - in a tab of its own the address is replaced (`location.replace`), never assigned.
 // Held too: an address that NAMES something which is no account is asked "Which account?" as before; the page that is
 // told a shared account is that account's as before; and where the dock refuses, the page is not left blank.
+//
+// THE PAGE THAT IS TOLD A SHARED ACCOUNT BECOMES THAT ACCOUNT'S IN PLACE, BY ITSELF: the account's address takes the
+// place of the one that named none, no entry is added, and the page is drawn for it while it is told of no change of
+// the fragment (`deaf`).
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -25,6 +29,13 @@ const settle = async () => {
 };
 const page = () => document.getElementById("page")!;
 const q = (selector: string) => page().querySelector<HTMLElement>(selector);
+
+/**
+ * While true the page is told of no change of the fragment: `hashchange` is stopped here, ahead of the page's own
+ * listener (the page is loaded after). (This DOM says `hashchange` at `replaceState` too, which no browser does.)
+ */
+let deaf = false;
+window.addEventListener("hashchange", (event) => void (deaf && event.stopImmediatePropagation()));
 
 /** Each time the dock was asked to go on, and each time the tab's address was replaced or assigned. */
 let asked: string[] = [];
@@ -72,6 +83,7 @@ beforeEach(() => {
 afterEach(() => {
     vi.restoreAllMocks();
     world.ownsTab = true;
+    deaf = false;
 });
 
 describe("the service's site with nothing in its address", () => {
@@ -115,6 +127,15 @@ describe("what is as it was", () => {
     it("the page that is told a shared account is that account's own, and nobody is taken to the list", async () => {
         await open("", SHARED, false);
         expect(location.hash).toBe(`#/${SHARED}/people`);
+        expect([asked, replaced, assigned]).toEqual([[], [], []]);
+    });
+
+    it("the page that is told a shared account becomes that account's IN PLACE and by itself: its address in the place of the one that named none, no entry added, the account drawn, with no change of the fragment said to it", async () => {
+        deaf = true;
+        const [push, inPlace] = [vi.spyOn(history, "pushState"), vi.spyOn(history, "replaceState")];
+        await open("", SHARED, false);
+        expect([location.hash, q("h1[data-account]")?.dataset.account, q("#tab")?.dataset.tab]).toEqual([`#/${SHARED}/people`, SHARED, "people"]);
+        expect([push.mock.calls.length, inPlace.mock.calls.map((call) => new URL(String(call[2]), location.href).hash)]).toEqual([0, [`#/${SHARED}/people`]]);
         expect([asked, replaced, assigned]).toEqual([[], [], []]);
     });
 
