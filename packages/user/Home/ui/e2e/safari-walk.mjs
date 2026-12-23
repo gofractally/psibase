@@ -40,9 +40,10 @@
 //
 // WHAT IT HOLDS (each is a line "ok"/"FAIL"; the first failure ends the view):
 //   1. sign-up from Home's own button ends IN HOME AS THE PERSON, and the walk pressed nothing that a person who
-//      had just signed up should not have to: no "Continue as", no "Sign in here as", no name typed twice.
-//   2. the node refused nothing on the way (no 4xx to the two posts a sign-in ends with), and Home does not say
-//      that this browser cannot act as them.
+//      had just signed up should not have to: no "Continue as", no press at a note of Home's, no name typed twice.
+//   2. the node refused nothing on the way (no 4xx to the two posts a sign-in ends with), and Home does not hold
+//      up its note for an account this browser cannot act as. THAT NOTE IS KNOWN BY ITS OWN ELEMENT (`noteUp`: the
+//      dock's note with a press that carries `data-continue`), never by its words, which are Home's to change.
 //   3. going to the wallet, which a new account does not have yet: the App Store's page for it, in Home's dock,
 //      adds it as them (their first transaction), and the wallet opens with their balance (a read the network
 //      answers only to them).
@@ -279,6 +280,13 @@ const walk = async (view) => {
     const account = (p) => p.evaluate(() => window.__home?.account).catch(() => undefined);
     const atHomeAs = async (p, who) => hostOf(p) === `home.${root}` && !new URL(p.url()).pathname.startsWith("/common/enter") && (await account(p)) === who;
     const text = async (p) => (await p.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ");
+    /**
+     * Home's note for an account this browser cannot act as, where it is up: what it reads ("": it is not up). Known
+     * by its element, the dock's note holding a press that carries `data-continue`. (Each of the two checks on it was
+     * held against a Home built to take this device to hold nobody at that moment: the check fails and says what the
+     * note reads.)
+     */
+    const noteUp = async (p) => ((await visible(p, "#note:not([hidden]) [data-continue]")) ? (await p.locator("#note").innerText().catch(() => "")).replace(/\s+/g, " ").trim() || "(a note with no words)" : "");
 
     /** Home's welcome, as its dock says it (`window.__home.welcome`), waited for `ms`; undefined when there is none. */
     const welcomeOf = async (p, ms = 20000) => {
@@ -435,13 +443,12 @@ const walk = async (view) => {
             return `${kindOf(A)}: ${did.join("; ")}; in Home ${(came.took / 1000).toFixed(1)} s after their last press`;
         });
 
-        await step(`the node refused nothing of the sign-in, and Home does not say this browser cannot act as them`, async () => {
+        await step(`the node refused nothing of the sign-in, and Home holds up no note that this browser cannot act as them`, async () => {
             // (Home settles: its host answers who the app is entered as a moment after the page is up.)
             await page.waitForTimeout(4000);
             check(refused.length === 0, `the node refused: ${refused.join("; ")}`);
-            const says = await text(page);
-            check(!/cannot act as/i.test(says), `Home says: "${says.match(/[^.]*cannot act as[^.]*\./i)?.[0] ?? says.slice(0, 200)}"`);
-            check(!(await visible(page, `button:has-text("Sign in here as")`)), `Home offers "Sign in here as ${A}": the person has one more press to make`);
+            const note = await noteUp(page);
+            check(!note, `Home holds up its note, and the person has one more press to make: "${note.slice(0, 200)}"`);
             check((await account(page)) === A, `Home is ${await account(page)}'s`);
             return `Home is ${A}'s`;
         });
@@ -649,7 +656,8 @@ const walk = async (view) => {
             check(asks.every((a) => new URL(a.top).host === `vault.${root}` && new URL(a.origin).host === `vault.${root}`), `the passkey was asked for at ${asks.map((a) => `${a.origin} under ${a.top}`).join(", ")}`);
             check(refused.length === 0, `the node refused: ${refused.join("; ")}`);
             await page.waitForTimeout(3000);
-            check(!/cannot act as/i.test(await text(page)), "Home says this browser cannot act as them");
+            const note = await noteUp(page);
+            check(!note, `Home holds up its note that this browser cannot act as them: "${note.slice(0, 200)}"`);
             return `${keptSaid}; ${did.join(", ")}; the passkey was presented at the vault's page`;
         });
 

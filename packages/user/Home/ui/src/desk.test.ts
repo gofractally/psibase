@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { comesBack, HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain } from "./desk";
+import { comesBack, HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, noteLines, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -141,17 +141,25 @@ describe("THE DOCK'S ACCOUNT BY ITS TWO KEEPERS: the node's session and this dev
     it("this device's supervisor is entered as somebody else", () => {
         expect(parted("alice", "bob")).toBe("another");
     });
-    it("the note names the account and offers the one press; for two accounts, both", () => {
+    it("nobody on this device: the note greets, offers the one press as the account and explains nothing; for two accounts it names both and offers both", () => {
         const nobody = partedNote("alice", "");
-        expect(nobody.said).toContain("alice");
-        expect(nobody.presses).toEqual([{ account: "alice", label: "Sign in here as alice" }]);
-        // (It says what the round will ask: the sign-in page takes no name from an address.)
-        expect(nobody.hint).toContain("type alice");
+        expect(nobody.said).toBe("Welcome back");
+        expect(nobody.hint).toBe("");
+        expect(nobody.presses).toEqual([{ account: "alice", label: "Sign in as alice" }]);
         const another = partedNote("alice", "bob");
         expect(another.said).toContain("alice");
         expect(another.said).toContain("bob");
         expect(another.presses.map((p) => p.account)).toEqual(["alice", "bob"]);
         expect(another.presses.map((p) => p.label)).toEqual(["Continue as alice", "Continue as bob"]);
+    });
+    it("no paragraph is drawn for a hint that is not there, and one is for a hint that is", () => {
+        expect(noteLines(partedNote("alice", ""))).toEqual([{ text: "Welcome back", hint: false }]);
+        const another = partedNote("alice", "bob");
+        expect(another.hint).not.toBe("");
+        expect(noteLines(another)).toEqual([
+            { text: another.said, hint: false },
+            { text: another.hint, hint: true },
+        ]);
     });
 });
 

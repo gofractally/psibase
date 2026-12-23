@@ -131,6 +131,8 @@
 //   note holds a second round back while this device says nobody, and is let go once the frame says the account).
 //   WHERE HOME DOES NOT COME BACK BY ITSELF the walk goes on as a person would (the dock's note and its press, the
 //   sign-in page, the passkey), so that the line says all it took, and the lines after it are walked.
+//   AND WHERE HOME RESTS AT ITS NOTE (7.6, 7.9, 9.2, 9.5) the note is known by its own element and its press, never
+//   by its words, and it draws no paragraph with no words in it: a line that is not said leaves no empty box.
 //   5    every press was made where the thing is drawn, in the window, with nothing over it; no request left for a
 //        name that is not the chain's.
 // Each line says what it cost: the presses, what was asked of the passkey, the transactions pushed, and what the
@@ -258,6 +260,9 @@
 //     and nothing else: ten such questions, one of them answered with a note that a press had left.
 // 9.2 HAS NO FAULT BUILT AGAINST IT: what holds it is Home's rule for a round made by itself (Home ui/src/desk.ts
 // `comesBack`) and the tab's note of the round it made (common-lib account.ts), each with unit tests of its own.
+// AND THE NOTE'S OWN PARAGRAPHS (planted in Home ui/src/desk.ts `noteLines`, built and installed in place of the
+// tree's): a hint that is not there drawn all the same. 7.6, 7.9, 9.2 and 9.5 fail, wherever Home rests at its note:
+// one of its two paragraphs has no words in it (and 7.11 after 7.9, which kept no address for it).
 //
 //   VAULT_PARTITIONED=1 FRAMES_PARTITIONED=1 VAULT_APPROVE=1 [HASHED_USER=1]
 //       node --import <a folder that holds partitioned.mjs beside playwright-core>/partitioned.mjs sign-out-kept-apart.mjs
@@ -1175,7 +1180,8 @@ try {
     const markOf = (tab) => tab.evaluate(() => window.sessionStorage.getItem("psibase.account.returned-quietly.v1")).catch(() => null);
     /**
      * HOME, LOADED in `tab` WITH NOTHING PRESSED, AT REST AT ITS NOTE FOR `who`: the node names `who`, this device's
-     * supervisor says nobody, and the dock says so with its one press for the account, at rest. `rounds`: how often
+     * supervisor says nobody, and the dock says so with its one press for the account, at rest; and the note draws
+     * no paragraph that has no words in it (Home desk.ts `noteLines`). `rounds`: how often
      * the tab set out FROM HOME for the sign-in page by itself on the way (the address a round nobody pressed for
      * begins with; a round that passes the vault's own page comes to the sign-in page a second time on its way back,
      * which is not a second round). `way`: the hosts the tab went by, in order.
@@ -1213,6 +1219,9 @@ try {
                 },
                 90000,
             );
+            // (THE NOTE'S PARAGRAPHS AS THEY ARE DRAWN: one with no words in it is an empty box where a line was.)
+            const lines = await tab.locator("#note p").evaluateAll((all) => all.map((one) => (one.innerText ?? "").trim()));
+            check(lines.length > 0 && lines.every(Boolean), `HOME'S NOTE DRAWS A PARAGRAPH WITH NO WORDS IN IT (${lines.filter((one) => !one).length} of ${lines.length}): an empty box stands where a line was. The note reads "${says}"`);
             return { says, rounds, way: way.join(" > "), mark: await markOf(tab) };
         } finally {
             tab.off("framenavigated", counting);

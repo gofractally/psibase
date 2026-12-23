@@ -410,16 +410,19 @@ export const comesBack = (how: Parted, confirmed: boolean, mark: string | null, 
 
 /**
  * The dock's words for an account whose two keepers differ, and the presses it offers: each a round as that account
- * at the network's sign-in page, at the top, which comes back to the dock's address as it is. Where this device's
- * supervisor holds nobody, that page knows no account here and asks for the name and then the account's own
- * confirmation (its passkey): it takes no account's name from an address, and the dock does not pretend otherwise.
+ * at the network's sign-in page, at the top, which comes back to the dock's address as it is.
+ *
+ * - NOBODY ON THIS DEVICE (and the dock did not come back by itself, `comesBack`): a greeting and the one press.
+ *   NO LINE EXPLAINS: `hint` is empty, and no paragraph is drawn in its place (`noteLines`). What the round asks
+ *   for is the sign-in page's to say, where it asks for it.
+ * - ANOTHER ACCOUNT ON THIS DEVICE: who to continue as is the person's to say, and both are offered.
  */
 export const partedNote = (who: string, device: string): { said: string; hint: string; presses: { account: string; label: string }[] } =>
     device === ""
         ? {
-              said: `This browser cannot act as ${who} here yet.`,
-              hint: `You are signed in as ${who} on this network, but this browser has not signed in at this address (a sign-in is kept for each address, port included). Sign in here once: type ${who}, then confirm with your passkey. You come straight back.`,
-              presses: [{ account: who, label: `Sign in here as ${who}` }],
+              said: "Welcome back",
+              hint: "",
+              presses: [{ account: who, label: `Sign in as ${who}` }],
           }
         : {
               said: `This browser is signed in as ${device}, and this page as ${who}.`,
@@ -429,6 +432,9 @@ export const partedNote = (who: string, device: string): { said: string; hint: s
                   { account: device, label: `Continue as ${device}` },
               ],
           };
+
+/** THE NOTE'S PARAGRAPHS, in order: what is said, and the hint ONLY WHERE THERE IS ONE (an empty hint is not drawn, and no box holds its place). */
+export const noteLines = (words: { said: string; hint: string }): { text: string; hint: boolean }[] => [{ text: words.said, hint: false }, ...(words.hint ? [{ text: words.hint, hint: true }] : [])];
 
 /**
  * WHAT THE DOCK KEEPS AS THE ACCOUNT'S SETTINGS (common-lib `settings.ts`: a sealed file of the user's own, with a
