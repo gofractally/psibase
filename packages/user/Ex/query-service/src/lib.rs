@@ -492,10 +492,22 @@ mod service {
 
     #[ComplexObject]
     impl Market {
-        /// The market's no-chase rows. PART 3: a forced cover writes one;
-        /// until it is built there is none, and nothing is read.
+        /// The market's no-chase rows, the base token's first: two rows
+        /// of `ex` read by their keys (market, token), and only where this
+        /// field is asked. A row whose window has ended is answered like
+        /// any other (the reader tests `since + chaseWindow`).
         async fn chase(&self) -> Vec<Chase> {
-            Vec::new()
+            let rows = ChaseTable::with_service(EX);
+            [self.base, self.quote]
+                .iter()
+                .filter_map(|token| rows.get_index_pk().get(&(self.id, *token)))
+                .map(|c| Chase {
+                    token: c.token,
+                    top: c.top.to_string(),
+                    low: c.low.to_string(),
+                    since: c.since,
+                })
+                .collect()
         }
 
         /// The market's debt rows, the base token's first: one for each
@@ -646,6 +658,9 @@ mod service {
         acc0: String,
         remaining: u64,
         claimable: u64,
+        /// What a claim left unpaid on the order (covered borrowers being
+        /// behind): the next claim pays it first.
+        unpaid: u64,
         open: bool,
     }
 
@@ -932,6 +947,7 @@ mod service {
             acc0: o.acc0.to_string(),
             remaining,
             claimable,
+            unpaid: o.unpaid,
             open: g.open,
         })
     }

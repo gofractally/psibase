@@ -1659,6 +1659,19 @@ fn a_trial_copy_reads_an_index_from_both_and_asks_the_world_once_a_stretch() {
         locked: 0,
         members: 1,
         ratio: [0; 4],
+        round: 0,
+        kept: [0; 8],
+        held: 0,
+        spare: 0,
+        slack: 0,
+        behind: 0,
+        covers: 0,
+        seq: 0,
+        time: 0,
+        bought: [0; 8],
+        charged: [0; 8],
+        extra: 0,
+        allow: 0,
     };
     for s in [step(5, 5, 50), step(5, 9, 90), step(6, 2, 20)] {
         world.steps.insert((s.market, s.token, s.rung), s);
@@ -1673,6 +1686,7 @@ fn a_trial_copy_reads_an_index_from_both_and_asks_the_world_once_a_stretch() {
         g: 0,
         s: id as u128,
         acc0: 0,
+        unpaid: 0,
     };
     let (who, other) = (acct(WHO), EX);
     for o in [

@@ -601,6 +601,8 @@ pub struct TakeOut {
     /// Margin: what the take borrowed and what it paid back.
     pub borrowed: u64,
     pub repaid: u64,
+    /// Margin, part 3: the forced covers made before the take's own effect.
+    pub covers: u32,
 }
 
 /// PART 1'S PROTECTIONS as they stand for an action's pool legs: the slow
@@ -643,6 +645,8 @@ pub struct PlaceOut {
     /// Margin: what the order borrowed and what it paid back.
     pub borrowed: u64,
     pub repaid: u64,
+    /// Margin, part 3: the forced covers made before the order's own effect.
+    pub covers: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -1696,6 +1700,7 @@ impl<'a, W: World> Act<'a, W> {
             levels: l.levels,
             stopped: l.stopped,
             surcharge: l.surcharge,
+            covers: 0,
         })
     }
 
@@ -1795,6 +1800,7 @@ impl<'a, W: World> Act<'a, W> {
             g: g.g,
             s: r.shares,
             acc0: g.acc,
+            unpaid: 0,
         };
         g.r += r.offered;
         g.s += r.shares;

@@ -726,7 +726,7 @@ impl Bench {
         let r = self.ex(sender).placeLimit(order);
         let result = r
             .get()
-            .map(|p: PlaceResult| json!({ "order": p.order, "base": p.base, "quote": p.quote, "fee": p.fee, "restsAt": p.restsAt.map(|g| json!({ "m": g.m, "x": g.x })), "rested": p.rested, "returned": p.returned, "borrowed": p.borrowed, "repaid": p.repaid }))
+            .map(|p: PlaceResult| json!({ "order": p.order, "base": p.base, "quote": p.quote, "fee": p.fee, "restsAt": p.restsAt.map(|g| json!({ "m": g.m, "x": g.x })), "rested": p.rested, "returned": p.returned, "borrowed": p.borrowed, "repaid": p.repaid, "covers": p.covers }))
             .unwrap_or(Value::Null);
         self.done(r.trace, result)
     }
@@ -797,6 +797,7 @@ impl Bench {
                     "surcharge": t.surcharge,
                     "borrowed": t.borrowed,
                     "repaid": t.repaid,
+                    "covers": t.covers,
                 })
             })
             .unwrap_or(Value::Null);

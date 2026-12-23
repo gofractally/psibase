@@ -103,6 +103,33 @@ pub fn step_of(s: &StepRow) -> i32 {
     s.rung as i32 - model::LADDER_SPAN
 }
 
+/// A group as a filing makes it (the model's `Step::made`): nobody in it
+/// yet, each unit still owed whole.
+fn step_made(market: u32, token: u32, step: i32, round: u32) -> StepRow {
+    StepRow {
+        market,
+        token,
+        rung: step_key(step),
+        units: 0,
+        locked: 0,
+        members: 0,
+        ratio: [0; 4],
+        round,
+        kept: model::kept_one().0,
+        held: 0,
+        spare: 0,
+        slack: 0,
+        behind: 0,
+        covers: 0,
+        seq: 0,
+        time: 0,
+        bought: [0; 8],
+        charged: [0; 8],
+        extra: 0,
+        allow: 0,
+    }
+}
+
 /// A step row's own ratio over 2^112; 0: the ladder's.
 fn ratio_of(s: &StepRow) -> Wide {
     let mut limbs = [0u64; 8];
@@ -391,6 +418,7 @@ impl<'a, W: World> Act<'a, W> {
             let locked = model::counted(p.units, r).ok_or(BOOKS)?;
             st.units = st.units.checked_sub(p.units).ok_or(BOOKS)?;
             st.locked = st.locked.checked_sub(locked).ok_or(BOOKS)?;
+            st.held = st.held.checked_sub(p.held).ok_or(BOOKS)?;
             st.members = st.members.checked_sub(1).ok_or(BOOKS)?;
             if st.members == 0 {
                 self.w.del_step(&st);
@@ -496,6 +524,14 @@ impl<'a, W: World> Act<'a, W> {
             units: 0,
             principal: 0,
             cost: 0,
+            round: 0,
+            kept: [0; 8],
+            held: 0,
+            seen: 0,
+            bought: [0; 8],
+            charged: [0; 8],
+            extra: 0,
+            allow: 0,
         });
         p.units = p.units.checked_add(n).ok_or(OVERFLOW)?;
         p.principal = p.principal.checked_add(b).ok_or(OVERFLOW)?;
@@ -574,22 +610,18 @@ impl<'a, W: World> Act<'a, W> {
             return Err(STEPS_MAX);
         }
         let locked = model::counted(p.units, ratio).ok_or(BOOKS)?;
-        let mut st = stored.unwrap_or(StepRow {
-            market: id,
-            token: d,
-            rung: step_key(step),
-            units: 0,
-            locked: 0,
-            members: 0,
-            ratio: [0; 4],
-        });
+        let mut st = stored.unwrap_or_else(|| step_made(id, d, step, 0));
         st.units = st.units.checked_add(p.units).ok_or(OVERFLOW)?;
         st.locked = st.locked.checked_add(locked).ok_or(OVERFLOW)?;
+        st.held = st.held.checked_add(locked).ok_or(OVERFLOW)?;
         st.members += 1;
         debt.steps += fresh as u32;
         let (shares, sd, step_units) = (debt.shares, debt.sd, st.units);
         self.w.put_step(&st);
+        // The position stands in the step's group as the group stands now.
         p.step = step;
+        (p.round, p.kept, p.held, p.seen) = (st.round, st.kept, locked, st.covers);
+        (p.bought, p.charged) = (st.bought, st.charged);
         self.mg.as_mut().unwrap().pos = Some(p);
         // 4. The tests, against the pool BEFORE the action's own trade.
         let (x0, y0, k0) = pool0;

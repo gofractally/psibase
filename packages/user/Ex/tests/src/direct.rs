@@ -1378,3 +1378,86 @@ fn a_persons_positions_are_read_a_page_at_a_time(chain: Chain) -> Result<(), Err
     assert_eq!(page(alice, "first: 100")["edges"], serde_json::json!([]));
     Ok(())
 }
+
+/// THE POSITIONS' SECOND KEY: (market, token owed, step, round, how many of
+/// its group's covers the row has seen, account). The collection reads a
+/// group's members by it, one row at a time. Three people owe the same
+/// token in one market, each with less collateral than the one before, and
+/// so each on a lower step; and they borrow in the order of their account
+/// numbers, lowest first, so that the order of the key is the REVERSE of
+/// the order of the accounts. Read by the second key, the market's rows
+/// are those three, once each, lowest step first; and another market's row
+/// is not among them. (The market read is one whose number is not the
+/// number of the token owed: a key without the market in it lists nothing
+/// under the market's number. Planted, each alone, in the positions'
+/// second key: the step is left out; the market is left out.)
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_positions_second_key_lists_a_market_by_group(chain: Chain) -> Result<(), Error> {
+    use crate::tables::{PositionRow, PositionTable};
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let carol = b.account("carol");
+    b.fund(carol, quote, 100_000_000_000);
+    let other = b.token(4, true);
+    b.fund(alice, other, 2_000_000_000);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
+    let second = b
+        .create_market(alice, other, quote, 1_000_000_000, 50_000_000_000, 1000)
+        .id() as u32;
+    assert!(market < second);
+    b.set_open(EX, 3).ok();
+    let borrow = |b: &mut Bench, who: AccountNumber, market: u32, collateral: u64| {
+        let moved = b.ex(who).toMargin(market, quote, collateral).trace;
+        assert_eq!(moved.error_text(), None);
+        let sold = b.take(who, market, 1, 1, 1_000_000, ratio(1, u64::MAX), 0);
+        assert_eq!(sold.refused, None);
+        assert!(sold.u64("borrowed") > 0);
+    };
+    // By account number, lowest first: the lowest puts in the most.
+    let mut people = [alice, bob, carol];
+    people.sort_by_key(|a| a.value);
+    for (who, collateral) in people.iter().zip([80_000_000u64, 55_000_000, 35_000_000]) {
+        borrow(&mut b, *who, second, collateral);
+    }
+    // The lowest account number owes in the first market too.
+    borrow(&mut b, people[0], market, 80_000_000);
+    b.chain.start_block();
+    let table = b.chain.open::<PositionRow, PositionTable>();
+    let own = |who: AccountNumber| {
+        table
+            .get_index_pk()
+            .get(&(who, second))
+            .expect("a position")
+    };
+    let steps: Vec<i32> = people.iter().map(|a| own(*a).step).collect();
+    assert!(
+        steps[0] > steps[1] && steps[1] > steps[2],
+        "three steps, each lower than the one before: {steps:?}"
+    );
+    let market = second;
+    assert_ne!(
+        own(people[0]).token,
+        market,
+        "the token owed and the market: two numbers"
+    );
+    type Key = (u32, u32, i32, u32, u32, AccountNumber);
+    let (least, most) = (AccountNumber::new(0), AccountNumber::new(u64::MAX));
+    let listed: Vec<(AccountNumber, u32, i32)> = table
+        .get_index::<Key>(1)
+        .range(
+            (market, 0, i32::MIN, 0, 0, least)
+                ..=(market, u32::MAX, i32::MAX, u32::MAX, u32::MAX, most),
+        )
+        .map(|p| (p.account, p.market, p.step))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (people[2], market, steps[2]),
+            (people[1], market, steps[1]),
+            (people[0], market, steps[0])
+        ]
+    );
+    Ok(())
+}

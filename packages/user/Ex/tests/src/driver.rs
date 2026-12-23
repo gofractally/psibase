@@ -554,6 +554,14 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
                     }
                 }
             }
+            // A vector states `covers` only where the action made some.
+            if want.is_object() && want.get("covers").is_none() {
+                if let Some(o) = done.result.as_object_mut() {
+                    if o.remove("covers").is_some_and(|s| num(&s) != 0) {
+                        return Err(at("`covers`, and the vector states none"));
+                    }
+                }
+            }
             if !same(want, &done.result) {
                 return Err(at(&format!("result {}, expected {want}", done.result)));
             }
