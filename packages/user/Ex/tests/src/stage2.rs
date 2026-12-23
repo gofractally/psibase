@@ -102,17 +102,17 @@ pub fn not_played(v: &Value) -> Option<String> {
                 "the action `{action}` is of a part this build does not have"
             ));
         }
-        // Margin, part 3: a forced cover is made in the vector.
-        let cover = step["expect"]["events"].as_array().and_then(|events| {
-            events
-                .iter()
-                .filter_map(|e| e["name"].as_str())
-                .find(|name| ["coverMade", "covered", "chaseChanged"].contains(name))
-        });
-        if let Some(name) = cover {
-            return Some(format!(
-                "it states the event `{name}`: forced covers (margin part 3) are not built"
-            ));
+        // Margin, part 3: this build covers a group WHOLE. A cover of a
+        // part of a group (`coverMade.partPpm` not 0) is not built.
+        let none = Vec::new();
+        let events = step["expect"]["events"].as_array().unwrap_or(&none);
+        let part = events
+            .iter()
+            .any(|e| e["name"] == "coverMade" && num(&e["fields"][10]) != 0);
+        if part {
+            return Some(
+                "it states a cover of a part of a group (`coverMade.partPpm` not 0): this build covers a group whole only".into(),
+            );
         }
     }
     None
@@ -163,19 +163,23 @@ fn config_params(p: &Value) -> R<crate::MarginParams> {
     })
 }
 
-/// A `seq` (block << 32 | the trade's number in it) of the chain's block
-/// `chain_block` as the vector writes it: with the block's place.
-fn seq_as_written(seq: u64, chain_block: u32, place: u32) -> Value {
-    if seq >> 32 == chain_block as u64 {
-        json!(((place as u64) << 32 | (seq & 0xffff_ffff)).to_string())
-    } else {
-        json!(seq.to_string())
+/// The chain's blocks the vector's steps were played in, each with its
+/// place among them (the vector's own number of the block).
+type Places = std::collections::BTreeMap<u32, u32>;
+
+/// A `seq` (block << 32 | the trade's number in it) as the vector writes
+/// it: with the place of its block among the vector's blocks. (A covered
+/// account's event says the number of a cover made in an earlier block.)
+fn seq_as_written(seq: u64, places: &Places) -> Value {
+    match places.get(&((seq >> 32) as u32)) {
+        Some(place) => json!(((*place as u64) << 32 | (seq & 0xffff_ffff)).to_string()),
+        None => json!(seq.to_string()),
     }
 }
 
 /// An event of the chain as the vector writes it: its times the vector's,
 /// its tokens by the vector's numbers, its `seq` by the block's place.
-fn as_written(run: &Run, e: &Value, day: u32, chain_block: u32, place: u32) -> Value {
+fn as_written(run: &Run, e: &Value, day: u32, places: &Places) -> Value {
     let mut e = e.clone();
     let back = |t: &mut Value| {
         let at = num(t);
@@ -193,8 +197,20 @@ fn as_written(run: &Run, e: &Value, day: u32, chain_block: u32, place: u32) -> V
         "traded" => {
             back(&mut e["fields"][8]);
             let seq = num(&e["fields"][9]);
-            e["fields"][9] = seq_as_written(seq, chain_block, place);
+            e["fields"][9] = seq_as_written(seq, places);
         }
+        // A cover's own time and its number on the tape.
+        "coverMade" => {
+            back(&mut e["fields"][3]);
+            let seq = num(&e["fields"][12]);
+            e["fields"][12] = seq_as_written(seq, places);
+        }
+        "covered" => {
+            back(&mut e["fields"][7]);
+            let seq = num(&e["fields"][8]);
+            e["fields"][8] = seq_as_written(seq, places);
+        }
+        "chaseChanged" => back(&mut e["fields"][4]),
         "poolChanged" => back(&mut e["fields"][6]),
         "clockChanged" => back(&mut e["fields"][2]),
         // The debt row's two times: `rateTime`, `time`.
@@ -234,10 +250,106 @@ fn quote_of_take(chain: &Chain, args: &Value) -> R<[u64; 4]> {
     Ok(["base", "quote", "fee", "surcharge"].map(|f| num(&q[f]) as u64))
 }
 
+/// THE MODEL'S PEOPLE UNDER CHAIN NAMES IN THE MODEL'S ORDER. Where two
+/// people are equal in everything else the model takes them by NAME (the
+/// collection hands over for "lender" before "taker"); a chain's table
+/// lists accounts by their NUMBER, which is not the alphabet. So the
+/// vector's people play under chain names whose account numbers stand in
+/// the order of the vector's names: computed here from the numbers
+/// themselves, never assumed. A vector whose own names are in that order
+/// already is played as it is written. Answered: the vector with every
+/// name of a person rewritten (the accounts, the funds, a step's sender,
+/// an event's field, an address of a transfer or a row, a name a query
+/// asks by), and who plays as whom.
+fn in_model_order(vector: &Value) -> R<(Value, Vec<(String, String)>)> {
+    let mut people: Vec<String> = vector["accounts"]
+        .as_array()
+        .map_or(&[][..], |a| a.as_slice())
+        .iter()
+        .filter_map(|a| a.as_str().map(str::to_string))
+        .collect();
+    people.sort();
+    let number = |name: &str| acct(name).value;
+    if people.windows(2).all(|w| number(&w[0]) < number(&w[1])) {
+        return Ok((vector.clone(), vec![]));
+    }
+    // A chain name of a person: his own with one or two letters before it.
+    // Of all of them the one with the least number above the last person's.
+    let letters: Vec<String> = (b'a'..=b'z').map(|c| (c as char).to_string()).collect();
+    let mut before = letters.clone();
+    for a in &letters {
+        before.extend(letters.iter().map(|b| format!("{a}{b}")));
+    }
+    let (mut last, mut names) = (0u64, Vec::new());
+    for name in &people {
+        let next = before
+            .iter()
+            .map(|p| format!("{p}{name}"))
+            // (A name the chain cannot write is not one; nor is another person's.)
+            .filter(|c| acct(c).to_string() == *c)
+            .filter(|c| !people.contains(c))
+            .map(|c| (number(&c), c))
+            .filter(|(n, _)| *n > last)
+            .min();
+        let (n, chain) = next.ok_or(format!(
+            "no chain name for `{name}` with an account number above the last person's"
+        ))?;
+        last = n;
+        names.push((name.clone(), chain));
+    }
+    fn renamed(v: &mut Value, names: &[(String, String)]) {
+        let of = |name: &str| names.iter().find(|n| n.0 == name).map(|n| n.1.clone());
+        match v {
+            Value::String(s) => {
+                if let Some(chain) = of(s) {
+                    *s = chain;
+                    return;
+                }
+                // An address: trustee.beneficiary.kind.tag.
+                let parts: Vec<&str> = s.split('.').collect();
+                let figure = |p: &&str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+                if parts.len() == 4 && parts[2..].iter().all(figure) {
+                    let parts: Vec<String> = parts
+                        .iter()
+                        .map(|p| of(p).unwrap_or(p.to_string()))
+                        .collect();
+                    *s = parts.join(".");
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(|x| renamed(x, names)),
+            Value::Object(o) => o.values_mut().for_each(|x| renamed(x, names)),
+            _ => {}
+        }
+    }
+    let mut vector = vector.clone();
+    for part in ["accounts", "funds", "steps", "final"] {
+        if let Some(v) = vector.get_mut(part) {
+            renamed(v, &names);
+        }
+    }
+    // A name a final query asks by: in quotes in the query's text.
+    let queries = vector.pointer_mut("/final/queries");
+    for q in queries.and_then(|q| q.as_array_mut()).into_iter().flatten() {
+        if let Some(text) = q["query"].as_str() {
+            let mut text = text.to_string();
+            for (name, chain) in &names {
+                text = text.replace(&format!("\"{name}\""), &format!("\"{chain}\""));
+            }
+            q["query"] = json!(text);
+        }
+    }
+    Ok((vector, names))
+}
+
 /// Plays one stage 2 vector on a fresh chain: the first difference, in words.
 pub fn run(chain: Chain, vector: &Value) -> R<()> {
     if let Some(why) = not_played(vector) {
         return Err(format!("not a vector this build plays: {why}"));
+    }
+    let (vector, names) = in_model_order(vector)?;
+    let vector = &vector;
+    if !names.is_empty() {
+        println!("stage 2 vector: the model takes equals by name, a chain by account number: its people play under chain names in the model's order: {names:?}");
     }
     let mut run = driver::setup(chain, vector)?;
     if let Some(p) = vector["config"].get("params") {
@@ -260,6 +372,7 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
     run.b.held = true;
     let all = steps(vector);
     let (mut i, mut place) = (0, 0u32);
+    let mut places = Places::new();
     while i < all.len() {
         // The block: every step of this time.
         let time = num(&all[i]["time"]) as u32;
@@ -275,6 +388,7 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
             .chain
             .start_block_at(BlockTime::from_ticks(day + time));
         let chain_block = run.b.block();
+        places.insert(chain_block, place);
         let mut expected: Vec<Value> = Vec::new();
         let first = i;
         for (i, step) in all.iter().enumerate().skip(i).take(count) {
@@ -385,7 +499,7 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
                 .map(|s| {
                     let mut data = s.data.clone();
                     if let Some(t) = data.get("t").map(num) {
-                        data["t"] = seq_as_written(t, chain_block, place);
+                        data["t"] = seq_as_written(t, &places);
                     }
                     json!({ "token": run.named(s.token), "from": address_text(&s.from), "to": address_text(&s.to), "amount": s.amount, "data": data, "memo": s.memo })
                 })
@@ -433,7 +547,7 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
         run.b.chain.finish_block();
         let said: Vec<Value> = events::taken(&run.b.chain)
             .iter()
-            .map(|e| as_written(&run, e, day, chain_block, place))
+            .map(|e| as_written(&run, e, day, &places))
             .collect();
         let last = i + count - 1;
         if said.len() != expected.len() {
@@ -501,12 +615,19 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
                 *said = json!(open);
             }
         }
-        // The clock's time is the chain's.
-        if let Some(t) = got.pointer_mut("/public/market/clock/time") {
+        // The clock's time is the chain's; so is the time of a no-chase row.
+        let back = |t: &mut Value| {
             let at = num(t);
             if at >= day as u64 {
                 *t = json!(at - day as u64);
             }
+        };
+        if let Some(t) = got.pointer_mut("/public/market/clock/time") {
+            back(t);
+        }
+        let rows = got.pointer_mut("/public/market/chase");
+        for row in rows.and_then(|c| c.as_array_mut()).into_iter().flatten() {
+            back(&mut row["since"]);
         }
         if !same(&want, &got) {
             return Err(format!(
@@ -529,7 +650,7 @@ fn file(name: &str) -> Value {
 
 /// THE VECTORS THIS BUILD PLAYS, by name: a file that is missing fails,
 /// and a file nobody listed must be one [`not_played`] refuses.
-const PLAYED: [&str; 39] = [
+const PLAYED: [&str; 42] = [
     "margin-buy-borrows",
     "margin-lent-out",
     "margin-order-fetches",
@@ -569,6 +690,9 @@ const PLAYED: [&str; 39] = [
     "surcharge-hand-over-bid",
     "surcharge-pot-shares",
     "surcharge-sell",
+    "cover-stream-crossing",
+    "cover-stream-groups",
+    "cover-stream-whole-ask",
 ];
 
 /// One file of the folder (the build lists them: `service/build.rs`).
@@ -582,6 +706,21 @@ fn play(name: &str) {
     }
     if let Err(why) = run(driver::fresh_chain(), &vector) {
         panic!("stage 2 vector {name}: {why}");
+    }
+}
+
+/// THE PACKAGE'S OWN STAGE 2 VECTORS (`tests/vectors-2`, one test each:
+/// `own2_<name>`), for what no shared vector reaches. Their INPUTS are the
+/// service's builder's; every `expect` and `final` in them is written by
+/// the model's own writer (`ex-vec write`), never by hand: the model is
+/// the reference of these as of the shared ones. Each is played whole: one
+/// this build cannot play fails.
+fn play_own(name: &str) {
+    let path = format!("{}/{name}.vec.json", driver::folder("tests/vectors-2"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let vector: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+    if let Err(why) = run(driver::fresh_chain(), &vector) {
+        panic!("own stage 2 vector {name}: {why}");
     }
 }
 
@@ -798,5 +937,6 @@ fn the_dearest_take_is_measured() {
     }
 }
 
-// One test per file of `vectors/stage2`: `stage2_<name>`.
+// One test per file of `vectors/stage2`: `stage2_<name>`; and one per file
+// of the package's own `tests/vectors-2`: `own2_<name>`.
 include!(concat!(env!("OUT_DIR"), "/stage2_tests.rs"));

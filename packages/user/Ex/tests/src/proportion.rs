@@ -104,6 +104,17 @@ impl World for Asked {
     fn put_step(&mut self, _: &StepRow) { self.say("WRITES step") }
     fn del_step(&mut self, _: &StepRow) { self.say("WRITES step") }
     fn step_from(&mut self, _: u32, _: u32, _: u32) -> Option<StepRow> { self.say("lowest step"); None }
+    fn closed(&mut self, _: u32, _: u32, _: u32, _: u32) -> Option<ClosedRow> { self.say("closed"); None }
+    fn put_closed(&mut self, _: &ClosedRow) { self.say("WRITES closed") }
+    fn del_closed(&mut self, _: &ClosedRow) { self.say("WRITES closed") }
+    fn closed_from(&mut self, _: u32, _: u32, _: u32, _: u32) -> Option<ClosedRow> { self.say("closed from"); None }
+    fn closed_back(&mut self, _: u32, _: u32, _: u32, _: u32) -> Option<ClosedRow> { self.say("closed back"); None }
+    fn chase(&mut self, _: u32, _: u32) -> Option<ChaseRow> { self.say("chase"); None }
+    fn put_chase(&mut self, _: &ChaseRow) { self.say("WRITES chase") }
+    fn owed(&mut self, _: u32, _: u32) -> Option<OwedRow> { self.say("owed"); None }
+    fn put_owed(&mut self, _: &OwedRow) { self.say("WRITES owed") }
+    fn del_owed(&mut self, _: &OwedRow) { self.say("WRITES owed") }
+    fn member_from(&mut self, _: (u32, u32, i32, u32), _: u32, _: AccountNumber) -> Option<PositionRow> { self.say("member"); None }
     fn debt(&mut self, market: u32, token: u32) -> Option<DebtRow> { self.say(&format!("debt {market} {token}")); None }
     fn put_debt(&mut self, _: &DebtRow) { self.say("WRITES debt") }
     fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { self.say("head"); None }
@@ -1034,6 +1045,17 @@ impl World for Mem {
         self.say(format!("step {market} {token} {rung}"));
         self.steps.range((market, token, rung)..=(market, token, u32::MAX)).next().map(|(_, s)| s.clone())
     }
+    fn closed(&mut self, _: u32, _: u32, _: u32, _: u32) -> Option<ClosedRow> { self.not("closed") }
+    fn put_closed(&mut self, _: &ClosedRow) { self.not("put_closed") }
+    fn del_closed(&mut self, _: &ClosedRow) { self.not("del_closed") }
+    fn closed_from(&mut self, _: u32, _: u32, _: u32, _: u32) -> Option<ClosedRow> { self.not("closed_from") }
+    fn closed_back(&mut self, _: u32, _: u32, _: u32, _: u32) -> Option<ClosedRow> { self.not("closed_back") }
+    fn chase(&mut self, _: u32, _: u32) -> Option<ChaseRow> { self.not("chase") }
+    fn put_chase(&mut self, _: &ChaseRow) { self.not("put_chase") }
+    fn owed(&mut self, _: u32, _: u32) -> Option<OwedRow> { self.not("owed") }
+    fn put_owed(&mut self, _: &OwedRow) { self.not("put_owed") }
+    fn del_owed(&mut self, _: &OwedRow) { self.not("del_owed") }
+    fn member_from(&mut self, _: (u32, u32, i32, u32), _: u32, _: AccountNumber) -> Option<PositionRow> { self.not("member_from") }
     fn debt(&mut self, _: u32, _: u32) -> Option<DebtRow> { self.not("debt") }
     fn put_debt(&mut self, _: &DebtRow) { self.not("put_debt") }
     fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { self.not("head") }

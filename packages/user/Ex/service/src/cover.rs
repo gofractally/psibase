@@ -1,0 +1,979 @@
+//! MARGIN, PART 3: FORCED COVERS. The service's side of the model's
+//! `cover.rs`, function for function; the reference is the model.
+//!
+//! WHAT A COVER IS. A group of borrowers (a step) whose collateral no
+//! longer stands above its line is paid back by force: the exchange buys
+//! the token they owe, from the pool and the resting orders at the better
+//! price first, and their collateral pays for it, with the market's fee
+//! and a charge. A cover is made BEFORE the action that would leave the
+//! group past its line, from the state as it stood ([`covered`]).
+//!
+//! A COVER WRITES NO PERSON'S ROW. It writes the group's one record (the
+//! step's row; for a group covered whole, one `ClosedRow`), whatever the
+//! number of members. Each member is brought to date at his own next act
+//! ([`Act::hand_over`]), or by anybody's action that names the market,
+//! for a few of them at a time (`sweep`: [`collect`]). So no action costs
+//! more for the number of people covered.
+//!
+//! THE ARITHMETIC IS THE MODEL'S, called: what a position truly is now
+//! (`Book::now`), the line test, the ladder, the fee on a purchase.
+
+use crate::margin::{self, margin_row, ratio_at, step_of, BOOKS};
+use crate::math::{self, ASK, BID};
+use crate::rules::{send, Act, Event, Leg, World, R};
+use crate::rules::{NO_MARKET, OVERFLOW, TERMS_PAID, TERMS_POOL};
+use crate::tables::{ChaseRow, ClosedRow, MarketRow, OwedRow, PositionRow, StepRow};
+use crate::trial::Trial;
+use crate::two;
+use ex_model::clock::lq;
+use ex_model::cover as model;
+use ex_model::cover::Sets;
+use ex_model::margin as part2;
+use ex_model::wide::{w as wide, W as Wide};
+use ex_model::Faults;
+use psibase::AccountNumber;
+
+/// No fault is planted in a service.
+const F: Faults = Faults::NONE;
+
+/// A cover's books do not add up: the action fails by this name.
+pub const ALARM: &str = "fault: cover books";
+
+/// WHAT AN ACTION NOTES OF ITS COVERS, kept by the copy the action is
+/// tried on (and copied with it).
+#[derive(Clone, Default, Debug)]
+pub struct Notes {
+    /// How many positions the action has handed over for, whoever they
+    /// belong to: all its covers and its own effect share the one count.
+    pub swept: u32,
+    /// How many covers (events 13) the action made.
+    pub covers: u32,
+    /// The accounts the action handed over for and said so (event 15), in
+    /// the order of each one's first.
+    pub covered: Vec<AccountNumber>,
+}
+
+fn cover_leg(market: u32) -> Leg {
+    Leg {
+        w: model::transfer::COVER.0,
+        mk: market,
+        ..Default::default()
+    }
+}
+
+/// An error of the model's one arithmetic, in the service's words.
+fn said(e: String) -> &'static str {
+    if e == "overflow" {
+        OVERFLOW
+    } else {
+        BOOKS
+    }
+}
+
+fn limbs4(r: &[u64; 4]) -> Wide {
+    let mut l = [0u64; 8];
+    l[..4].copy_from_slice(r);
+    Wide(l)
+}
+
+fn position_of(p: &PositionRow) -> part2::Position {
+    part2::Position {
+        token: p.token,
+        step: p.step,
+        units: p.units,
+        principal: p.principal,
+        cost: p.cost,
+        round: p.round,
+        kept: Wide(p.kept),
+        held: p.held,
+        seen: p.seen,
+        bought: Wide(p.bought),
+        charged: Wide(p.charged),
+        extra: p.extra,
+        allow: p.allow,
+    }
+}
+
+fn step_as(s: &StepRow) -> part2::Step {
+    part2::Step {
+        units: s.units,
+        locked: s.locked,
+        members: s.members,
+        ratio: limbs4(&s.ratio),
+        round: s.round,
+        kept: Wide(s.kept),
+        held: s.held,
+        spare: s.spare,
+        slack: s.slack,
+        behind: s.behind,
+        covers: s.covers,
+        seq: s.seq,
+        time: s.time,
+        bought: Wide(s.bought),
+        charged: Wide(s.charged),
+        extra: s.extra,
+        allow: s.allow,
+    }
+}
+
+fn closed_as(c: &ClosedRow) -> part2::Closed {
+    part2::Closed {
+        all: c.all,
+        units: c.units,
+        kept: Wide(c.kept),
+        surplus: c.surplus,
+        left: c.left,
+        members: c.members,
+        covers: c.covers,
+        seq: c.seq,
+        time: c.time,
+        bought: Wide(c.bought),
+        charged: Wide(c.charged),
+    }
+}
+
+/// The record of a position's group: the step's row while the group
+/// stands, else the record of the whole cover that closed it.
+pub enum Group {
+    Live(StepRow),
+    Closed(ClosedRow),
+}
+
+/// The group a position stands in. Two reads by their keys at most.
+pub fn group_of<W: World>(w: &mut W, p: &PositionRow) -> R<Group> {
+    if let Some(st) = w
+        .step(p.market, p.token, p.step)
+        .filter(|s| s.round == p.round)
+    {
+        return Ok(Group::Live(st));
+    }
+    let closed = w.closed(p.market, p.token, margin::step_key(p.step), p.round);
+    closed.map(Group::Closed).ok_or(BOOKS)
+}
+
+/// WHAT A POSITION TRULY IS NOW: its row brought to date against its
+/// group's record. The model's `Book::now`, called with the one record it
+/// reads. Nothing is written.
+pub fn now_of(p: &PositionRow, group: &Group) -> R<part2::Now> {
+    let mut book = part2::Book::default();
+    match group {
+        Group::Live(st) => {
+            book.steps.insert((p.market, p.token, p.step), step_as(st));
+        }
+        Group::Closed(c) => {
+            let key = (p.market, p.token, p.step, p.round);
+            book.closed.insert(key, closed_as(c));
+        }
+    }
+    book.now(p.market, &position_of(p), F).map_err(said)
+}
+
+/// What one unit of a group at `kept` 1 gains of `amount`:
+/// `ceil(amount * kept / units)` (the model's `a_unit`).
+fn a_unit(amount: u64, kept: Wide, units: u128) -> Wide {
+    wide(amount).mul(kept).div_ceil(wide(units.max(1)))
+}
+
+fn mul_div(a: u128, b: u128, d: u128) -> u128 {
+    wide(a)
+        .mul(wide(b))
+        .div_floor(wide(d))
+        .to_u128()
+        .unwrap_or(u128::MAX)
+}
+
+fn mul_div_ceil(a: u128, b: u128, d: u128) -> u128 {
+    wide(a)
+        .mul(wide(b))
+        .div_ceil(wide(d))
+        .to_u128()
+        .unwrap_or(u128::MAX)
+}
+
+/// What a purchase did (the model's `Bought`).
+#[derive(Default)]
+struct Bought {
+    paid: u64,
+    got: u64,
+    from_pool: u64,
+    /// From resting orders: each fill's price, what its level's row
+    /// delivers and what its makers are paid.
+    fills: Vec<(math::Price, u64, u64)>,
+}
+
+/// A step taken out for a whole cover: its row as the cover found it,
+/// and what the cover buys for it.
+struct Whole {
+    st: StepRow,
+    debt: u64,
+}
+
+/// The row of what the covered have not handed over, written: gone where
+/// both its figures are 0.
+fn write_owed<W: World>(w: &mut W, row: &OwedRow) {
+    if row.owed == 0 && row.paid_due == 0 {
+        w.del_owed(row);
+    } else {
+        w.put_owed(row);
+    }
+}
+
+fn owed_row<W: World>(w: &mut W, market: u32, token: u32) -> OwedRow {
+    w.owed(market, token).unwrap_or(OwedRow {
+        market,
+        token,
+        owed: 0,
+        paid_due: 0,
+    })
+}
+
+/// THE STEPS OF ONE TOKEN PAST THEIR LINE, ascending (the model's
+/// `failing_side`, with nothing added to what is owed). `d`: 0 the base
+/// owed, 1 the quote. A walk of the token's steps in their key's order: at
+/// most `stepsMax` rows.
+fn failing_side<W: World>(w: &mut W, m: &MarketRow, k: u128, slow: i64, d: usize) -> Vec<i32> {
+    let token = if d == 0 { m.base } else { m.quote };
+    let Some(db) = w.debt(m.id, token).filter(|x| x.shares > 0) else {
+        return vec![];
+    };
+    let pp = margin::params(w, m.id);
+    let ref_d = part2::ref_reserve(k, slow, d == 1);
+    let mut bad = vec![];
+    let mut from = Some(0u32);
+    while let Some(st) = from.and_then(|rung| w.step_from(m.id, token, rung)) {
+        let step = step_of(&st);
+        let ratio = ratio_at(Some(&st), step);
+        if !part2::line_ok(db.shares, db.sd, ratio, ref_d, k, m.fee_ppm, &pp) {
+            bad.push(step);
+        }
+        from = st.rung.checked_add(1);
+    }
+    bad
+}
+
+/// THE STEPS PAST THEIR LINE of a market: the quote owed first, then the
+/// base; each ascending (the model's `failing`). Read from the rows as
+/// they are written: between two acts.
+pub fn failing<W: World>(w: &mut W, market: u32) -> R<Vec<(usize, i32)>> {
+    let (Some(m), Some(p)) = (w.market(market), w.pool(market)) else {
+        return Ok(vec![]);
+    };
+    let Some(clock) = w.clock(market) else {
+        return Ok(vec![]);
+    };
+    let mut all = vec![];
+    for d in [1usize, 0] {
+        let side = failing_side(w, &m, p.k, clock.slow, d);
+        all.extend(side.into_iter().map(|s| (d, s)));
+    }
+    Ok(all)
+}
+
+/// THE POSITION THE COLLECTION HANDS OVER FOR NEXT in a market (the
+/// model's `Book::late`): one a cover has touched and nobody has brought
+/// to date. The groups covered whole first (the market's first
+/// `ClosedRow`: every member of it is behind), then the market's steps in
+/// their key's order (the lower token number first; at most `stepsMax`
+/// rows a token) for one with members behind; of the group, the first row
+/// of its stretch in the positions' second key, which is the member
+/// furthest behind. No scan: reads at or after a key, and the walk over
+/// the steps. None: nobody is behind.
+pub fn late<W: World>(w: &mut W, market: u32) -> Option<AccountNumber> {
+    let first = |w: &mut W, token: u32, step: i32, round: u32, under: u32| {
+        w.member_first(market, token, step, round)
+            .filter(|p| p.seen < under)
+            .map(|p| p.account)
+    };
+    let closed = w.closed_from(market, 0, 0, 0);
+    let closed = closed.and_then(|c| {
+        first(
+            w,
+            c.token,
+            c.rung as i32 - part2::LADDER_SPAN,
+            c.round,
+            c.covers,
+        )
+    });
+    if closed.is_some() {
+        return closed;
+    }
+    let m = w.market(market)?;
+    for token in [m.base.min(m.quote), m.base.max(m.quote)] {
+        let mut from = Some(0u32);
+        while let Some(st) = from.and_then(|rung| w.step_from(market, token, rung)) {
+            if st.behind > 0 {
+                let found = first(w, token, step_of(&st), st.round, st.covers);
+                if found.is_some() {
+                    return found;
+                }
+            }
+            from = st.rung.checked_add(1);
+        }
+    }
+    None
+}
+
+impl<'a, W: World> Act<'a, W> {
+    /// The token owed and the token of the collateral: `d` 0 the base
+    /// owed, 1 the quote.
+    fn pair(&self, d: usize) -> (u32, u32) {
+        if d == 0 {
+            (self.m.base, self.m.quote)
+        } else {
+            (self.m.quote, self.m.base)
+        }
+    }
+
+    /// What the pool's row is owed of `token` moves by `by`.
+    fn owe(&mut self, token: u32, by: i128) {
+        if by == 0 {
+            return;
+        }
+        let mut row = owed_row(self.w, self.m.id, token);
+        row.owed += by;
+        write_owed(self.w, &row);
+    }
+
+    /// What the pool's row owes the row the orders are paid from, of
+    /// `token`, is paid as far as the pool's row reaches.
+    fn pay_paid_due(&mut self, token: u32) -> R<()> {
+        let mut row = owed_row(self.w, self.m.id, token);
+        let pool = self.pool_at();
+        let pays = row.paid_due.min(self.w.look(token, &pool).amount);
+        if pays == 0 {
+            return Ok(());
+        }
+        let paid = self.paid_at();
+        let leg = cover_leg(self.m.id);
+        send(self.w, token, &pool, &paid, pays, TERMS_PAID, &leg)?;
+        row.paid_due -= pays;
+        write_owed(self.w, &row);
+        self.paid_touched = true;
+        Ok(())
+    }
+
+    /// THE HAND-OVER (the model's `hand_over`): `who`'s position in this
+    /// market is brought to date against its group's record and written;
+    /// what its margin row owes the pool's row for ALL the covers since
+    /// it was last brought to date goes in ONE transfer; and the account's
+    /// event 15 is sent, with the last of those covers' own time and
+    /// number. Ten covers cost what one costs. Answers whether anything
+    /// was written.
+    ///
+    /// WHO DOES IT: the account's own action, before anything else of it
+    /// reads the position or the margin row ([`Act::margin_enter`]); and
+    /// any action that names the market, for at most `sweep` positions
+    /// ([`collect`]). This is the one place a margin row is debited
+    /// outside its owner's own action: by what its group's record says a
+    /// cover cost it, and to the pool's row only.
+    pub(crate) fn hand_over(&mut self, who: AccountNumber) -> R<bool> {
+        let id = self.m.id;
+        let Some(p) = self.w.position(who, id) else {
+            return Ok(false);
+        };
+        let group = group_of(self.w, &p)?;
+        let now = now_of(&p, &group)?;
+        if now.same(&position_of(&p)) {
+            return Ok(false);
+        }
+        let d = (p.token != self.m.base) as usize;
+        let (td, tc) = self.pair(d);
+        // What the members' roundings left, for the pool; what the pool's
+        // row is owed less.
+        let mut dust = 0u64;
+        let mut owed = -(now.owes as i128);
+        match group {
+            Group::Live(mut st) => {
+                // A rounding of this row's units took one of the group's spare.
+                if p.kept != st.kept {
+                    st.spare = st.spare.saturating_sub(1);
+                }
+                st.held = st.held.checked_sub(now.owes).ok_or(ALARM)?;
+                if p.seen < st.covers {
+                    st.behind = st.behind.checked_sub(1).ok_or(ALARM)?;
+                }
+                if st.behind == 0 {
+                    // Everybody is up to date: the group's collateral is
+                    // the sum of its members', and what was kept for their
+                    // roundings is the pool's.
+                    dust = st.locked.checked_sub(st.held).ok_or(ALARM)?;
+                    owed += dust as i128;
+                    (st.locked, st.slack) = (st.held, 0);
+                }
+                let mut q = p.clone();
+                (q.units, q.principal, q.cost) = (now.units, now.principal, now.cost);
+                (q.held, q.kept) = (now.keeps, st.kept);
+                (q.bought, q.charged) = (st.bought, st.charged);
+                q.seen = st.covers;
+                self.w.put_step(&st);
+                self.w.put_position(&q);
+            }
+            Group::Closed(mut cl) => {
+                cl.units = cl.units.checked_sub(now.answers).ok_or(ALARM)?;
+                cl.left = cl.left.checked_sub(now.keeps).ok_or(ALARM)?;
+                cl.members = cl.members.checked_sub(1).ok_or(ALARM)?;
+                self.w.del_position(&p);
+                if cl.members == 0 {
+                    // The last of the group: the record goes, and what the
+                    // members' roundings left of the surplus is the pool's.
+                    dust = cl.left;
+                    owed += dust as i128;
+                    self.w.del_closed(&cl);
+                } else {
+                    self.w.put_closed(&cl);
+                }
+            }
+        }
+        self.owe(tc, owed);
+        if dust > 0 {
+            let dc = self.debts().of(tc);
+            dc.residual = dc.residual.checked_add(part2::fp(dust)).ok_or(OVERFLOW)?;
+        }
+        let (from, pool) = (margin_row(self.ex, who, id), self.pool_at());
+        let leg = cover_leg(id);
+        send(self.w, tc, &from, &pool, now.owes, TERMS_POOL, &leg)?;
+        // The orders are paid first out of every hand-over.
+        self.pay_paid_due(tc)?;
+        if now.covers > 0 {
+            if let Some(notes) = self.w.cover_notes() {
+                if !notes.covered.contains(&who) {
+                    notes.covered.push(who);
+                }
+            }
+            self.w.emit(Event::Covered {
+                account: who,
+                market: id,
+                token: td,
+                sold: now.owes,
+                repaid: now.repaid,
+                charge: now.charge,
+                covers: now.covers,
+                time: now.time,
+                seq: now.seq,
+            });
+        }
+        Ok(true)
+    }
+
+    /// The model's `buy_exact`: `want` atoms of the token owed from the
+    /// pool and the resting orders, the better price first, the pool down
+    /// to where the next order is the better. No limit of levels, no speed
+    /// limit, no surcharge. The pool's and the orders' books only: the
+    /// transfers are [`Act::pay_fills`].
+    fn buy_exact(&mut self, d: usize, want: u64) -> R<Bought> {
+        let side = if d == 0 { ASK } else { BID };
+        let mut b = Bought::default();
+        let mut dead = false;
+        while b.got < want {
+            let left = want - b.got;
+            let best = self.best(side)?;
+            let k = self.p.k;
+            let (u, v) = if d == 0 {
+                (self.p.y, self.p.x)
+            } else {
+                (self.p.x, self.p.y)
+            };
+            let stop = if dead {
+                v as u128
+            } else {
+                match &best {
+                    Some((p, _)) => {
+                        let lim = if d == 0 {
+                            math::base_limit(k, *p)
+                        } else {
+                            math::quote_limit(k, *p)
+                        };
+                        lim.unwrap_or(u128::MAX)
+                    }
+                    None => 1,
+                }
+            };
+            if v as u128 > stop {
+                let take = (left as u128).min(v as u128 - stop) as u64;
+                let nv = v - take;
+                let nu = k.div_ceil(nv as u128);
+                if nu > u64::MAX as u128 {
+                    dead = true;
+                    continue;
+                }
+                let nu = (nu as u64).max(u);
+                if d == 0 {
+                    (self.p.x, self.p.y) = (nv, nu);
+                } else {
+                    (self.p.x, self.p.y) = (nu, nv);
+                }
+                b.paid = b.paid.checked_add(nu - u).ok_or(OVERFLOW)?;
+                b.got += take;
+                b.from_pool += take;
+                continue;
+            }
+            let Some((p, g)) = best else { break };
+            let take = left.min(g.r);
+            // What the order is paid, rounded up.
+            let inp = if d == 0 {
+                math::quote_ceil(take, p)
+            } else {
+                math::all_base(take, p)
+            }
+            .ok_or(OVERFLOW)?;
+            self.fill(g, p, take, inp)?;
+            b.paid = b.paid.checked_add(inp).ok_or(OVERFLOW)?;
+            b.got += take;
+            b.fills.push((p, take, inp));
+        }
+        Ok(b)
+    }
+
+    /// The transfers of a purchase's fills: each level's row hands the
+    /// pool's row the token owed, and the pool's row pays the orders (the
+    /// row they are paid from).
+    fn pay_fills(&mut self, d: usize, fills: &[(math::Price, u64, u64)]) -> R<()> {
+        if fills.is_empty() {
+            return Ok(());
+        }
+        let (td, tc) = self.pair(d);
+        let side = if d == 0 { ASK } else { BID };
+        let (pool, paid) = (self.pool_at(), self.paid_at());
+        let leg = cover_leg(self.m.id);
+        let mut pays = 0u64;
+        for (p, take, inp) in fills {
+            let level = self.level(side, p.rank());
+            send(self.w, td, &level, &pool, *take, TERMS_POOL, &leg)?;
+            pays = pays.checked_add(*inp).ok_or(OVERFLOW)?;
+        }
+        // THE POOL'S ROW PAYS THE ORDERS BEFORE THE COVERED HAVE HANDED
+        // OVER, as far as it reaches. What it is short of it owes the row
+        // the orders are paid from (`OwedRow.paid_due`), and pays first
+        // out of every hand-over.
+        let reaches = pays.min(self.w.look(tc, &pool).amount);
+        send(self.w, tc, &pool, &paid, reaches, TERMS_PAID, &leg)?;
+        if pays > reaches {
+            let mut row = owed_row(self.w, self.m.id, tc);
+            row.paid_due = row.paid_due.checked_add(pays - reaches).ok_or(OVERFLOW)?;
+            write_owed(self.w, &row);
+        }
+        self.paid_touched = true;
+        Ok(())
+    }
+
+    /// The price (the pool's, as the logarithm the clock keeps) a trade
+    /// back that hands the pool the token a cover bought is held to now,
+    /// while a cover's row stands: from `top` at `since` in a straight
+    /// line to `low` at `since + chaseWindow`. None: no row, no window, or
+    /// the row is older. (The model's `chase_now`.)
+    pub(crate) fn chase_now(&mut self, d: usize) -> Option<i64> {
+        let (td, _) = self.pair(d);
+        let n = self.w.chase(self.m.id, td)?;
+        let window = two::params_of(self.w, self.m.id).model().cover.chase_window;
+        let age = self.now.saturating_sub(n.since);
+        if window == 0 || age >= window {
+            return None;
+        }
+        let fall = (n.top - n.low) as i128 * (window - age) as i128 / window as i128;
+        Some(n.low + fall as i64)
+    }
+
+    /// A cover of the token `d` has just bought from the pool; `l0` was
+    /// the pool's price before it and `l1` is its price now. The row is
+    /// written only where the price moved away (up for base bought, down
+    /// for quote bought); its top is the price before the cover, or the
+    /// price still standing from an earlier cover where that is further
+    /// from the pool's. Event 7. (The model's `chase_note`.)
+    fn chase_note(&mut self, d: usize, l0: i64, l1: i64) {
+        let window = two::params_of(self.w, self.m.id).model().cover.chase_window;
+        if window == 0 {
+            return;
+        }
+        if (d == 1 && l1 >= l0) || (d == 0 && l1 <= l0) {
+            return;
+        }
+        let top = match self.chase_now(d) {
+            Some(a) if d == 1 => a.max(l0),
+            Some(a) => a.min(l0),
+            None => l0,
+        };
+        let (td, _) = self.pair(d);
+        let row = ChaseRow {
+            market: self.m.id,
+            token: td,
+            top,
+            low: l1,
+            since: self.now,
+        };
+        self.w.put_chase(&row);
+        self.w.emit(Event::ChaseChanged(row));
+    }
+
+    /// A cover has bought from the pool: the slow average goes with the
+    /// pool's own move (event 8 says the clock's row again), and the
+    /// no-chase row is noted. `before`: the pool before the purchase.
+    fn cover_moved(&mut self, d: usize, before: (u64, u64)) -> R<()> {
+        let after = (self.p.x, self.p.y);
+        if after == before {
+            return Ok(());
+        }
+        let (l0, l1) = (lq(before.0, before.1), lq(after.0, after.1));
+        let mut c = self.w.clock(self.m.id).ok_or(two::NO_CLOCK)?;
+        c.slow += (l1 - l0) << 16;
+        self.w.put_clock(&c);
+        self.w.emit(Event::ClockChanged(c));
+        self.chase_note(d, l0, l1);
+        Ok(())
+    }
+
+    /// The books of the token a cover sold: the fee and the charge to its
+    /// fee pot; what rounding left to its debt row's `residual`, whole
+    /// atoms. (The model's `cover_books`.)
+    fn cover_books(
+        &mut self,
+        d: usize,
+        fee: u64,
+        charged: u64,
+        collected: u64,
+        sold: u64,
+        dust: u64,
+    ) -> R<()> {
+        let (_, tc) = self.pair(d);
+        let pot = self.pot(tc);
+        *pot = pot
+            .checked_add(fee)
+            .and_then(|p| p.checked_add(charged))
+            .ok_or(OVERFLOW)?;
+        let left = collected.checked_sub(sold).ok_or(ALARM)?;
+        let dc = self.debts().of(tc);
+        dc.residual = dc
+            .residual
+            .checked_add(part2::fp(left) + part2::fp(dust))
+            .ok_or(OVERFLOW)?;
+        Ok(())
+    }
+
+    /// THE NAMED STEPS COVERED WHOLE (the model's `cover_whole`): one
+    /// purchase a token; where both tokens are covered, the two covers pay
+    /// each other first at the pool's price before them. Each step's row
+    /// goes and ONE `ClosedRow` is written for its group; no member's row
+    /// is read or written. `Err`: an alarm.
+    pub(crate) fn cover_whole(&mut self, sets: &Sets, cause: u8, at: u32) -> R<()> {
+        if sets[0].is_empty() && sets[1].is_empty() {
+            return Ok(());
+        }
+        let id = self.m.id;
+        let fee_ppm = self.m.fee_ppm;
+        let pen_ppm = margin::params(self.w, id).penalty_ppm;
+        let mut sides: [Vec<Whole>; 2] = [vec![], vec![]];
+        let mut want = [0u64; 2];
+        for d in 0..2 {
+            let (td, _) = self.pair(d);
+            let (sd0, sh0) = {
+                let db = self.debts().of(td);
+                (db.sd, db.shares)
+            };
+            let mut steps = sets[d].clone();
+            steps.sort();
+            for step in steps {
+                let st = self.w.step(id, td, step).ok_or(BOOKS)?;
+                self.w.del_step(&st);
+                let db = self.debts().of(td);
+                let mut removed = mul_div_ceil(st.units, sd0, sh0).min(db.sd);
+                db.shares = db.shares.checked_sub(st.units).ok_or(BOOKS)?;
+                if db.shares == 0 {
+                    removed = db.sd;
+                }
+                db.sd -= removed;
+                db.steps = db.steps.checked_sub(1).ok_or(BOOKS)?;
+                let debt = part2::ceil_atoms(removed);
+                db.residual += part2::fp(debt) - removed;
+                want[d] = want[d].checked_add(debt).ok_or(OVERFLOW)?;
+                sides[d].push(Whole { st, debt });
+            }
+        }
+        // The two covers pay each other first, at the pool's price before them.
+        let spot = [self.p.x, self.p.y];
+        let mut cross = [0u64; 2];
+        if want[0] > 0 && want[1] > 0 {
+            let q_of_b = mul_div(want[0] as u128, spot[1] as u128, spot[0] as u128);
+            if want[1] as u128 <= q_of_b {
+                cross[1] = want[1];
+                cross[0] = mul_div(want[1] as u128, spot[0] as u128, spot[1] as u128) as u64;
+            } else {
+                cross[0] = want[0];
+                cross[1] = q_of_b as u64;
+            }
+        }
+        let mut sold = [0u64; 2];
+        let mut fees = [0u64; 2];
+        let mut bought: [Bought; 2] = Default::default();
+        for d in [1usize, 0] {
+            if want[d] == 0 {
+                continue;
+            }
+            let before = (self.p.x, self.p.y);
+            let b = self.buy_exact(d, want[d] - cross[d])?;
+            self.cover_moved(d, before)?;
+            fees[d] = model::fee_on(b.paid, fee_ppm);
+            let all = b.paid as u128 + cross[1 - d] as u128 + fees[d] as u128;
+            sold[d] = u64::try_from(all).map_err(|_| OVERFLOW)?;
+            if want[d] - cross[d] > b.got {
+                return Err(model::text::UNSUPPLIED);
+            }
+            bought[d] = b;
+        }
+        for d in 0..2 {
+            if sides[d].is_empty() {
+                continue;
+            }
+            let (td, tc) = self.pair(d);
+            let (mut collected, mut charged, mut dust, mut accounts) = (0u64, 0u64, 0u64, 0u32);
+            let mut owed = 0i128;
+            // The cover's number on the tape: the block's next, taken here.
+            let seq = self.w.next_seq();
+            for lv in &sides[d] {
+                let st = &lv.st;
+                // Its part of what the purchase cost: the one price.
+                let cost = mul_div_ceil(lv.debt as u128, sold[d] as u128, want[d] as u128);
+                let cost = u64::try_from(cost).map_err(|_| OVERFLOW)?;
+                // What the group's members hold for certain.
+                let base = st.locked.saturating_sub(st.slack);
+                let pay = cost.min(base);
+                let pen = (cost as u128 * pen_ppm as u128).div_ceil(math::PPM) as u64;
+                let pen = pen.min(base - pay);
+                if cost > pay {
+                    return Err(model::text::SHORT);
+                }
+                // THE GROUP IS CLOSED: one record, whatever its members.
+                // Each keeps his part of `surplus` when he hands over;
+                // what their roundings leave of it is the pool's when the
+                // last of them has.
+                let surplus = base - pay - pen;
+                dust += st.locked - base;
+                owed += st.locked as i128 - surplus as i128;
+                let kept = Wide(st.kept);
+                self.w.put_closed(&ClosedRow {
+                    market: id,
+                    token: td,
+                    rung: st.rung,
+                    round: st.round,
+                    all: st.units,
+                    units: st.units,
+                    kept: st.kept,
+                    surplus,
+                    left: surplus,
+                    members: st.members,
+                    covers: st.covers + 1,
+                    seq,
+                    time: at,
+                    bought: Wide(st.bought).add(a_unit(lv.debt, kept, st.units)).0,
+                    charged: Wide(st.charged).add(a_unit(pen, kept, st.units)).0,
+                });
+                accounts += st.members;
+                charged += pen;
+                collected = collected.checked_add(cost).ok_or(OVERFLOW)?;
+            }
+            self.owe(tc, owed);
+            self.cover_books(d, fees[d], charged, collected, sold[d], dust)?;
+            self.pay_fills(d, &bought[d].fills)?;
+            if let Some(notes) = self.w.cover_notes() {
+                notes.covers += 1;
+            }
+            self.w.emit(Event::CoverMade {
+                market: id,
+                token: td,
+                cause,
+                time: at,
+                bought: bought[d].got + cross[d],
+                sold: sold[d],
+                fee: fees[d],
+                charge: charged,
+                from_pool: bought[d].from_pool,
+                crossed: cross[d],
+                part_ppm: 0,
+                accounts,
+                seq,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// THE BOUNDED COLLECTION (the model's `collect`): every action that names
+/// a market hands over for at most `sweep` positions of it that a cover
+/// has touched and nobody has brought to date ([`late`]: the groups
+/// covered whole first), whoever they belong to, before its own effect.
+/// All the action's covers and its own effect share the one count.
+pub fn collect<U: World>(w: &mut Trial<U>, market: u32) -> R<()> {
+    let most = two::params_of(w, market).model().cover.sweep;
+    if w.notes().swept >= most || late(w, market).is_none() {
+        return Ok(());
+    }
+    let mut act = Act::new(w, market)?;
+    loop {
+        let swept = act.w.notes().swept;
+        if swept >= most {
+            break;
+        }
+        let Some(who) = late(act.w, market) else {
+            break;
+        };
+        act.w.notes().swept += 1;
+        if !act.hand_over(who)? {
+            break;
+        }
+    }
+    act.done()
+}
+
+/// THE COLLECTION, THEN THE EFFECT (the model's `collected`): the
+/// collection of every action first, then what the action does next.
+fn collected<U: World, T>(
+    w: &mut Trial<U>,
+    market: u32,
+    after: &dyn Fn(&mut Trial<U>) -> R<T>,
+) -> R<T> {
+    collect(w, market)?;
+    after(w)
+}
+
+/// The named steps covered whole, as one act of its own.
+fn cover_whole<U: World>(w: &mut Trial<U>, market: u32, sets: &Sets, cause: u8) -> R<()> {
+    let at = w.now();
+    let mut act = Act::new(w, market)?;
+    act.cover_whole(sets, cause, at)?;
+    act.done()
+}
+
+/// `after` RUNS WITH THE COVERS IT MAKES NECESSARY MADE FIRST, from the
+/// state as it stood (the model's `covers` and `covers_first`): `after`
+/// is tried on a copy; the steps it leaves past their line that stood
+/// before it are covered on the state without it; and it is tried again,
+/// until a try leaves nothing to cover. That try is the action. `Err`:
+/// `after` was refused, or it leaves a step of its own making past the
+/// line; or an alarm.
+fn covers<U: World, T>(
+    w: &mut Trial<U>,
+    market: u32,
+    cause: u8,
+    after: &dyn Fn(&mut Trial<U>) -> R<T>,
+) -> R<T> {
+    let m = w.market(market).ok_or(NO_MARKET)?;
+    let rounds = 2 * margin::params(w, market).steps_max + model::ROUNDS_MORE;
+    for _ in 0..rounds {
+        let mut trial = w.clone();
+        // (The collection, before the action's own effect: of what the
+        // covers made so far have left to hand over, too.)
+        let answer = collected(&mut trial, market, after)?;
+        let failing = failing(&mut trial, market)?;
+        let mut sets: Sets = Default::default();
+        for (d, step) in &failing {
+            let td = if *d == 0 { m.base } else { m.quote };
+            if w.step(market, td, *step).is_some() {
+                sets[*d].push(*step);
+            }
+        }
+        if sets[0].is_empty() && sets[1].is_empty() {
+            if !failing.is_empty() {
+                return Err(part2::text::PAST_LINE);
+            }
+            *w = trial;
+            return Ok(answer);
+        }
+        w.learn(trial);
+        cover_whole(w, market, &sets, cause)?;
+    }
+    collected(w, market, after)
+}
+
+/// THE MARKET'S CLOCK STEP WITH THE COVERS TIME HAS MADE DUE: where the
+/// clock moves (once a market and block time), interest and the rate, and
+/// then the steps past their line at the new average are covered.
+fn clock_covers<U: World>(w: &mut Trial<U>, market: u32) -> R<()> {
+    let mut act = Act::new(w, market)?;
+    let moved = act.clock_step()?;
+    act.done()?;
+    if moved {
+        covers(w, market, model::CLOCK, &|_| Ok(()))?;
+    }
+    Ok(())
+}
+
+/// Event 10 of an action, in ONE place (the model says a position by
+/// comparing what stood before the action with what stands after it): for
+/// each account the action handed over for and said so, in that order,
+/// then for the sender, where the account's position, one of its two
+/// margin rows of the market, or the figure a cover wrote on the group it
+/// stands in is not what it was BEFORE the action. What was before is
+/// what the chain has under the copy the action ran on: a few reads by
+/// their keys an account, most of them made by the action already; a
+/// margin row the action neither looked at nor moved is not asked for.
+fn positions_said<U: World>(w: &mut Trial<U>, market: u32) {
+    let Some(m) = w.market(market) else {
+        return;
+    };
+    let (ex, sender) = (w.ex(), w.sender());
+    let mut accounts = w.notes().covered.clone();
+    if !accounts.contains(&sender) {
+        accounts.push(sender);
+    }
+    for who in accounts {
+        let row = margin_row(ex, who, market);
+        let (p0, p1) = (w.position_before(who, market), w.position(who, market));
+        // The figure a cover wrote on the group the position stands in
+        // (0: none; a group covered whole has no figure).
+        let r0 = p0.as_ref().and_then(|p| {
+            let st = w.step_before(market, p.token, p.step);
+            st.filter(|s| s.round == p.round)
+        });
+        let r1 = p1.as_ref().and_then(|p| {
+            let st = w.step(market, p.token, p.step);
+            st.filter(|s| s.round == p.round)
+        });
+        let (r0, r1) = (
+            r0.map_or([0; 4], |s| s.ratio),
+            r1.map_or([0; 4], |s| s.ratio),
+        );
+        let moved = [m.base, m.quote].map(|token| w.held_moved(token, &row));
+        let rows_same = moved.iter().all(|h| h.is_none_or(|(was, is)| was == is));
+        if p0 == p1 && rows_same && r0 == r1 {
+            continue;
+        }
+        let held = [m.base, m.quote].map(|token| w.look(token, &row).amount);
+        w.emit(Event::PositionChanged {
+            account: who,
+            market,
+            held,
+            pos: p1,
+            ratio: r1,
+        });
+    }
+}
+
+/// AN ACTION THAT NAMES A MARKET, WITH ITS COVERS (the model's `act`):
+/// the market's clock step first, with the covers time has made due; then
+/// the covers the action's own effect would make due are made BEFORE that
+/// effect, from the state as it stood. `cancel`: an order's cancel makes
+/// no clock step and no cover (nothing but the sender's own position can
+/// be past its line after one); it collects as every action does.
+/// `after`: the action's own effect. Where margin is not open, or the
+/// market is not there, `after` alone.
+pub fn covered<U: World, T>(
+    w: &mut Trial<U>,
+    market: u32,
+    cancel: bool,
+    after: &dyn Fn(&mut Trial<U>) -> R<T>,
+) -> R<T> {
+    let there = w.market(market).is_some() && w.clock(market).is_some();
+    if !two::is_open(w, two::part::MARGIN) || !there {
+        return after(w);
+    }
+    let answer = if cancel {
+        let answer = collected(w, market, after)?;
+        if !failing(w, market)?.is_empty() {
+            return Err(part2::text::PAST_LINE);
+        }
+        answer
+    } else {
+        clock_covers(w, market)?;
+        covers(w, market, model::ACTION, after)?
+    };
+    positions_said(w, market);
+    Ok(answer)
+}

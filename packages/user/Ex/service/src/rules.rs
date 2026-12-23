@@ -125,6 +125,7 @@ impl Leg {
             "move" => "Margin transfer",
             "borrow" => "Margin borrow",
             "repay" => "Margin repayment",
+            "cover" => "Forced cover",
             _ => "",
         }
     }
@@ -163,13 +164,45 @@ pub enum Event {
     ParamsChanged(u32, crate::MarginParams),
     /// 17: the parts open, and the parts this build has.
     OpenChanged(u32, u32),
-    /// 10, to the account: its margin rows of a market (base, quote) and
-    /// its position (none: nothing is owed) after its action.
+    /// 10, to the account: its margin rows of a market (base, quote), its
+    /// position (none: nothing is owed) and the figure a cover wrote on
+    /// its group (0: none) after an action that changed any of them.
     PositionChanged {
         account: AccountNumber,
         market: u32,
         held: [u64; 2],
         pos: Option<PositionRow>,
+        ratio: [u64; 4],
+    },
+    /// 7: the no-chase row a cover wrote, whole.
+    ChaseChanged(ChaseRow),
+    /// 13: one purchase a cover made.
+    CoverMade {
+        market: u32,
+        token: u32,
+        cause: u8,
+        time: u32,
+        bought: u64,
+        sold: u64,
+        fee: u64,
+        charge: u64,
+        from_pool: u64,
+        crossed: u64,
+        part_ppm: u32,
+        accounts: u32,
+        seq: u64,
+    },
+    /// 15, to the account: what it handed over for its group's covers.
+    Covered {
+        account: AccountNumber,
+        market: u32,
+        token: u32,
+        sold: u64,
+        repaid: u64,
+        charge: u64,
+        covers: u32,
+        time: u32,
+        seq: u64,
     },
     /// 11: a token's debt in a market, the row whole.
     DebtChanged(DebtRow),
@@ -225,9 +258,48 @@ pub trait World {
     /// The first occupied step of a token owed in a market at or above a
     /// rung: the first row of the table's own key from (market, token, rung).
     fn step_from(&mut self, market: u32, token: u32, rung: u32) -> Option<StepRow>;
-    /// The lowest occupied step of a token owed in a market.
-    fn lowest_step(&mut self, market: u32, token: u32) -> Option<StepRow> {
-        self.step_from(market, token, 0)
+
+    // Margin, part 3 (`cover`).
+    /// A group covered whole, by its key (market, token owed, rung, round).
+    fn closed(&mut self, market: u32, token: u32, rung: u32, round: u32) -> Option<ClosedRow>;
+    fn put_closed(&mut self, c: &ClosedRow);
+    fn del_closed(&mut self, c: &ClosedRow);
+    /// The first group covered whole of a market at or after (token,
+    /// rung, round): the first row of the table's own key from there.
+    fn closed_from(&mut self, market: u32, token: u32, rung: u32, round: u32) -> Option<ClosedRow>;
+    /// The last group covered whole of one step at or under `round`.
+    fn closed_back(&mut self, market: u32, token: u32, rung: u32, round: u32) -> Option<ClosedRow>;
+    /// The no-chase row of the token a cover bought from the pool.
+    fn chase(&mut self, market: u32, token: u32) -> Option<ChaseRow>;
+    fn put_chase(&mut self, c: &ChaseRow);
+    /// What the covered have not handed over of a token, and what the
+    /// pool's row owes the row the orders are paid from.
+    fn owed(&mut self, market: u32, token: u32) -> Option<OwedRow>;
+    fn put_owed(&mut self, o: &OwedRow);
+    fn del_owed(&mut self, o: &OwedRow);
+    /// The first member of a group (market, token owed, step, round) at
+    /// or after (covers seen, account): the first row of the positions'
+    /// second key from there, within the group.
+    fn member_from(
+        &mut self,
+        group: (u32, u32, i32, u32),
+        seen: u32,
+        account: AccountNumber,
+    ) -> Option<PositionRow>;
+    /// The member of a group furthest behind.
+    fn member_first(
+        &mut self,
+        market: u32,
+        token: u32,
+        step: i32,
+        round: u32,
+    ) -> Option<PositionRow> {
+        self.member_from((market, token, step, round), 0, AccountNumber::new(0))
+    }
+    /// What the action notes of its covers: kept by the copy an action is
+    /// tried on; a world that is no such copy keeps none.
+    fn cover_notes(&mut self) -> Option<&mut crate::cover::Notes> {
+        None
     }
     fn debt(&mut self, market: u32, token: u32) -> Option<DebtRow>;
     fn put_debt(&mut self, d: &DebtRow);
@@ -751,7 +823,7 @@ pub struct Act<'a, W: World> {
     max_levels: u32,
     /// The configuration's least take, atoms ([`math::least_take`]).
     min_take: u64,
-    paid_touched: bool,
+    pub(crate) paid_touched: bool,
     /// `levelChanged`: one per generation, its final figures.
     levels: Vec<GenRow>,
     /// `orderChanged` of the sender's own orders, and the action's one
@@ -828,14 +900,16 @@ impl<'a, W: World> Act<'a, W> {
     }
 
     /// C1: the market's clock step, from the pool as the action found it.
-    /// The first thing of an action that names the market.
-    pub fn clock_step(&mut self) -> R<()> {
-        if crate::two::clock_step(self.w, &self.p, self.now)? {
+    /// The first thing of an action that names the market. Answers whether
+    /// the clock moved (once a market and block time).
+    pub fn clock_step(&mut self) -> R<bool> {
+        let moved = crate::two::clock_step(self.w, &self.p, self.now)?;
+        if moved {
             // Margin, part 2: interest and the rate's periods, from the
             // pool as the step found it.
             self.margin_clock()?;
         }
-        Ok(())
+        Ok(moved)
     }
 
     /// The row the sender's action pays from: its margin row of the
@@ -956,13 +1030,13 @@ impl<'a, W: World> Act<'a, W> {
     fn fee(&self, a: u64) -> u64 {
         math::fee(a, self.m.fee_ppm)
     }
-    fn level(&self, side: u8, rank: u32) -> Address {
+    pub(crate) fn level(&self, side: u8, rank: u32) -> Address {
         level_row(self.ex, self.id(), side, rank)
     }
-    fn pool_at(&self) -> Address {
+    pub(crate) fn pool_at(&self) -> Address {
         pool_row(self.ex, self.id())
     }
-    fn paid_at(&self) -> Address {
+    pub(crate) fn paid_at(&self) -> Address {
         paid_row(self.ex, self.id())
     }
 
@@ -984,7 +1058,7 @@ impl<'a, W: World> Act<'a, W> {
             &mut self.p.unclaimed_quote
         }
     }
-    fn pot(&mut self, token: u32) -> &mut u64 {
+    pub(crate) fn pot(&mut self, token: u32) -> &mut u64 {
         if token == self.m.base {
             &mut self.p.fx
         } else {
@@ -1247,17 +1321,23 @@ impl<'a, W: World> Act<'a, W> {
             self.position_done();
         }
         if self.paid_touched && !self.dry {
-            // E4: PAID holds exactly what is unclaimed, or the action is refused.
-            let at = self.paid_at();
-            if self.w.look(self.m.base, &at).amount != self.p.unclaimed_base
-                || self.w.look(self.m.quote, &at).amount != self.p.unclaimed_quote
+            // E4: PAID holds exactly what is unclaimed, or the action is
+            // refused. (Less what the pool's row still owes it for a
+            // cover's purchases: `OwedRow.paid_due`, 0 unless the pool's
+            // row was short of what the covered had not handed over.)
+            let (at, id, open) = (self.paid_at(), self.m.id, self.margin_open);
+            let row = |w: &mut W, token: u32| {
+                let due = match open {
+                    true => w.owed(id, token).map_or(0, |o| o.paid_due),
+                    false => 0,
+                };
+                w.look(token, &at).amount as u128 + due as u128
+            };
+            if row(self.w, self.m.base) != self.p.unclaimed_base as u128
+                || row(self.w, self.m.quote) != self.p.unclaimed_quote as u128
             {
                 return Err("fault: paid");
             }
-        }
-        // Margin, until part 3: a step past its line is a cover due.
-        if self.margin_open && !self.dry {
-            crate::margin::cover_check(self.w, self.m.id)?;
         }
         Ok(())
     }
@@ -1293,7 +1373,7 @@ impl<'a, W: World> Act<'a, W> {
     }
 
     /// The best level of a side, with its open generation.
-    fn best(&mut self, side: u8) -> R<Option<(Price, GenRow)>> {
+    pub(crate) fn best(&mut self, side: u8) -> R<Option<(Price, GenRow)>> {
         let Some(rank) = self.w.best(self.id(), side) else {
             return Ok(None);
         };
@@ -1327,7 +1407,7 @@ impl<'a, W: World> Act<'a, W> {
 
     /// A fill of a level: `out` of what it offers leaves it and it is
     /// paid `paid`. Closed when it can offer no more.
-    fn fill(&mut self, mut g: GenRow, p: Price, out: u64, paid: u64) -> R<()> {
+    pub(crate) fn fill(&mut self, mut g: GenRow, p: Price, out: u64, paid: u64) -> R<()> {
         g.r -= out;
         g.acc = g
             .acc
@@ -2875,6 +2955,17 @@ mod tests {
         fn put_step(&mut self, _: &StepRow) { unimplemented!() }
         fn del_step(&mut self, _: &StepRow) { unimplemented!() }
         fn step_from(&mut self, _: u32, _: u32, _: u32) -> Option<StepRow> { unimplemented!() }
+        fn closed(&mut self, _: u32, _: u32, _: u32, _: u32) -> Option<ClosedRow> { unimplemented!() }
+        fn put_closed(&mut self, _: &ClosedRow) { unimplemented!() }
+        fn del_closed(&mut self, _: &ClosedRow) { unimplemented!() }
+        fn closed_from(&mut self, _: u32, _: u32, _: u32, _: u32) -> Option<ClosedRow> { unimplemented!() }
+        fn closed_back(&mut self, _: u32, _: u32, _: u32, _: u32) -> Option<ClosedRow> { unimplemented!() }
+        fn chase(&mut self, _: u32, _: u32) -> Option<ChaseRow> { unimplemented!() }
+        fn put_chase(&mut self, _: &ChaseRow) { unimplemented!() }
+        fn owed(&mut self, _: u32, _: u32) -> Option<OwedRow> { unimplemented!() }
+        fn put_owed(&mut self, _: &OwedRow) { unimplemented!() }
+        fn del_owed(&mut self, _: &OwedRow) { unimplemented!() }
+        fn member_from(&mut self, _: (u32, u32, i32, u32), _: u32, _: AccountNumber) -> Option<PositionRow> { unimplemented!() }
         fn debt(&mut self, _: u32, _: u32) -> Option<DebtRow> { unimplemented!() }
         fn put_debt(&mut self, _: &DebtRow) { unimplemented!() }
         fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { unimplemented!() }

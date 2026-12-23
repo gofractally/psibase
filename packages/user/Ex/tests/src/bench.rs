@@ -863,6 +863,16 @@ impl Bench {
             .get(&(market, token))
     }
 
+    /// What the covered have not handed over of a token of a market, and
+    /// what the pool's row owes the row the orders are paid from: the row,
+    /// as it lies.
+    pub fn owed(&self, market: u32, token: u32) -> Option<OwedRow> {
+        self.chain
+            .open::<OwedRow, OwedTable>()
+            .get_index_pk()
+            .get(&(market, token))
+    }
+
     /// A market's figures: its row, as it lies.
     pub fn params(&self, market: u32) -> Option<crate::MarginParams> {
         self.chain
@@ -985,9 +995,17 @@ impl Bench {
                     out >> 32
                 })
             };
+            // Margin, part 3: less what the covered have not handed over
+            // (`OwedRow.owed`), and with what the row has yet to pass on to
+            // the row the orders are paid from (`OwedRow.paid_due`).
+            let waits = |token: u32| {
+                let row = self.owed(m.id, token);
+                row.map_or((0, 0), |o| (o.owed, o.paid_due))
+            };
+            let more = |token: u32| waits(token).1 as i128 - waits(token).0 - lent(token);
             let says = (
-                (p.x + p.fx + sx) as i128 - lent(m.base),
-                (p.y + p.fy + sy) as i128 - lent(m.quote),
+                (p.x + p.fx + sx) as i128 + more(m.base),
+                (p.y + p.fy + sy) as i128 + more(m.quote),
             );
             if (has_base as i128, has_quote as i128) != says {
                 faults.push(format!(
@@ -1000,6 +1018,8 @@ impl Bench {
                 self.at(m.base, paid_row(EX, m.id)),
                 self.at(m.quote, paid_row(EX, m.id)),
             );
+            // (With what the pool's row still owes it for a cover's purchases.)
+            let paid = (paid.0 + waits(m.base).1, paid.1 + waits(m.quote).1);
             let due = |side: u8| {
                 gens.iter()
                     .filter(|g| g.market == m.id && g.side == side)

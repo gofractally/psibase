@@ -139,7 +139,7 @@ fn ratio_of(s: &StepRow) -> Wide {
 }
 
 /// The ratio a step stands at: its row's where one is written, else the ladder's.
-fn ratio_at(row: Option<&StepRow>, step: i32) -> Wide {
+pub(crate) fn ratio_at(row: Option<&StepRow>, step: i32) -> Wide {
     match row.map(ratio_of) {
         Some(r) if !r.is_zero() => r,
         _ => model::rung(step, F),
@@ -252,41 +252,6 @@ pub fn clock_rows<W: World>(w: &mut W, p: &PoolRow, now: u32, moved: bool) -> R<
     Ok(Some(debts))
 }
 
-/// UNTIL PART 3. After an action that names a market: a step past its
-/// line would be covered now. The action is refused. The lowest occupied
-/// step of each token owed answers for all of them.
-pub fn cover_check<W: World>(w: &mut W, market: u32) -> R<()> {
-    if !two::is_open(w, two::part::MARGIN) {
-        return Ok(());
-    }
-    let (Some(m), Some(p)) = (w.market(market), w.pool(market)) else {
-        return Ok(());
-    };
-    let mut slow = None;
-    for (token, quote) in [(m.base, false), (m.quote, true)] {
-        let Some(d) = w.debt(market, token).filter(|d| d.shares > 0) else {
-            continue;
-        };
-        let lowest = w.lowest_step(market, token).ok_or(BOOKS)?;
-        let slow = match slow {
-            Some(s) => s,
-            None => *slow.insert(w.clock(market).ok_or(two::NO_CLOCK)?.slow),
-        };
-        let pp = params(w, market);
-        let ref_d = model::ref_reserve(p.k, slow, quote);
-        let ratio = ratio_at(Some(&lowest), step_of(&lowest));
-        if !model::line_ok(d.shares, d.sd, ratio, ref_d, p.k, m.fee_ppm, &pp) {
-            return Err(COVER_DUE);
-        }
-    }
-    Ok(())
-}
-
-/// UNTIL FORCED COVERS ARE BUILT (part 3): after the action a step is past
-/// its line and a cover would be made. The action is refused in the
-/// service's own words (the model makes the cover, and has no such text).
-pub const COVER_DUE: &str = "a cover is due and part 3 is not built";
-
 /// The three moves.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Move {
@@ -318,8 +283,6 @@ pub struct Notes {
     /// The sender's position as stored, and as the action leaves it.
     before: Option<PositionRow>,
     pos: Option<PositionRow>,
-    /// The sender's margin rows as the action found them: base, quote.
-    held: [u64; 2],
     /// The token of the action's first loan or payment.
     loan_token: Option<u32>,
     /// A move: where to (`index::TO_MARGIN`, ...); 0: no move.
@@ -368,7 +331,7 @@ impl<'a, W: World> Act<'a, W> {
         self.mg.as_ref().map_or((0, 0), |g| g.lent)
     }
 
-    fn debts(&mut self) -> &mut Debts {
+    pub(crate) fn debts(&mut self) -> &mut Debts {
         if self.debts.is_none() {
             self.debts = Some(Debts::load(self.w, &self.m, self.now));
         }
@@ -426,8 +389,12 @@ impl<'a, W: World> Act<'a, W> {
         }
         let id = self.m.id;
         self.debts();
+        // THE HAND-OVER: the sender's position is brought to date first,
+        // and what its margin row owes the pool's row for the covers of
+        // its group is handed over, before anything of this action reads
+        // the position or the row.
+        self.hand_over(self.sender)?;
         let before = self.w.position(self.sender, id);
-        let held = [self.held(self.m.base), self.held(self.m.quote)];
         let (mut off, mut stood) = (None, None);
         if let Some(p) = &before {
             // Its own group: the step of its round.
@@ -477,7 +444,6 @@ impl<'a, W: World> Act<'a, W> {
             stood,
             pos: before.clone(),
             before,
-            held,
             loan_token: None,
             to: 0,
         });
@@ -702,9 +668,16 @@ impl<'a, W: World> Act<'a, W> {
         let fell = off.is_some_and(|r| ratio < r);
         let stored = self.w.step(id, d, step);
         let fresh = stored.is_none();
-        // (A step made now is of round 0: no group is covered whole until
-        // forced covers are built.)
-        let mut st = stored.unwrap_or_else(|| step_made(id, d, step, 0));
+        // A step made now is of the round after the last group covered
+        // whole at this place whose record still stands (0: none does):
+        // one read from the end of that step's stretch of the records.
+        let mut st = match stored {
+            Some(st) => st,
+            None => {
+                let last = self.w.closed_back(id, d, step_key(step), u32::MAX);
+                step_made(id, d, step, last.map_or(0, |c| c.round + 1))
+            }
+        };
         // What of its own row is the group's: the collateral counted, and
         // the atoms no test counted.
         let locked = model::counted(answers, ratio)
@@ -959,27 +932,19 @@ impl<'a, W: World> Act<'a, W> {
         }
     }
 
-    /// Event 10's part: the sender's position is written where it
-    /// changed, and said where it or its margin rows changed.
+    /// The sender's position is written where the action changed it.
+    /// (Event 10 is said in one place for the whole action:
+    /// `cover::covered`.)
     pub(crate) fn position_done(&mut self) {
         let Some(g) = self.mg.take() else {
             return;
         };
-        let held = [self.held(self.m.base), self.held(self.m.quote)];
         if g.pos != g.before {
             match (&g.pos, &g.before) {
                 (Some(p), _) => self.w.put_position(p),
                 (None, Some(old)) => self.w.del_position(old),
                 (None, None) => {}
             }
-        }
-        if g.pos != g.before || held != g.held {
-            self.w.emit(Event::PositionChanged {
-                account: self.sender,
-                market: self.m.id,
-                held,
-                pos: g.pos.clone(),
-            });
         }
     }
 }

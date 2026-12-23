@@ -6,10 +6,13 @@
 //!   that token (event 11 carries the row whole).
 //! - `me.margin`: an account's row is the file's LAST `positionChanged` of
 //!   that account and market (event 10), and no row where its `units` is 0.
-//! - part 3's three shapes the plugin's reads already ask, with part 2's
-//!   truth: a position's `ratio` is the one of the file's last
-//!   `positionChanged` (0 in every file played), a market's `chase` is empty, and
-//!   the tape has one row for each `traded` of the file, each `cover` false.
+//! - part 3's three shapes the plugin's reads already ask: a position's
+//!   `ratio` is the one of the file's last `positionChanged` (0 in every
+//!   file played: this build covers a group whole, which writes none); a
+//!   market's `chase` rows are the file's LAST `chaseChanged` of each token
+//!   (event 7 carries the row whole); and the tape has one row for each
+//!   `traded` of the file, each `cover` false (a cover's own row on the
+//!   tape is not built: where the file states covers the test says so).
 //!   The three reads are asked in the plugin's own words.
 //! - an order's `mode` and `kind`: those of the `placeLimit` step whose
 //!   answer named the order.
@@ -194,15 +197,53 @@ pub(super) fn check(run: &Run, vector: &Value, day: u32) -> R<()> {
         let query = format!("{{ public {{ market(id: {market}) {{ surchargePot {{ base quote }} clock {{ slow time variance sample sum }} params {{ coverMin chaseWindow }} debts {{ token sd shares rate rateTime time earned residual steps }} chase {{ token top low since }} }} trades(market: {market}, last: 100) {{ seq side base quote px {{ m x }} time cover }} }} }}");
         let whole = ask(&run.b.chain, None, &query)
             .map_err(|e| format!("margin reads: market {market}: {e}"))?;
-        if whole["public"]["market"]["chase"] != json!([]) {
+        // The no-chase rows: the file's last `chaseChanged` of each token.
+        let mut stated: BTreeMap<u64, Value> = BTreeMap::new();
+        for e in events().filter(|e| e["name"] == "chaseChanged") {
+            let f = &e["fields"];
+            if num(&f[0]) == *market {
+                let row = json!({ "token": f[1], "top": f[2], "low": f[3], "since": f[4] });
+                stated.insert(num(&f[1]), row);
+            }
+        }
+        let mut chase: BTreeMap<u64, Value> = BTreeMap::new();
+        for row in whole["public"]["market"]["chase"]
+            .as_array()
+            .ok_or("margin reads: no `chase`")?
+        {
+            let mut row = row.clone();
+            let token = run.named(num(&row["token"]) as u32);
+            row["token"] = json!(token);
+            let at = num(&row["since"]);
+            if at >= day as u64 {
+                row["since"] = json!(at - day as u64);
+            }
+            if chase.insert(token, row).is_some() {
+                return Err(format!(
+                    "margin reads: market {market} has two no-chase rows of token {token}"
+                ));
+            }
+        }
+        if chase.len() != stated.len()
+            || chase
+                .iter()
+                .zip(&stated)
+                .any(|(g, w)| g.0 != w.0 || !same(w.1, g.1))
+        {
             return Err(format!(
-                "margin reads: market {market}'s chase is {}, and part 3 is not built",
+                "margin reads: market {market}'s chase is {}, the vector's last `chaseChanged` say {stated:?}",
                 whole["public"]["market"]["chase"]
             ));
         }
         let traded = events()
             .filter(|e| e["name"] == "traded" && num(&e["fields"][0]) == *market)
             .count();
+        let made = events()
+            .filter(|e| e["name"] == "coverMade" && num(&e["fields"][0]) == *market)
+            .count();
+        if made > 0 {
+            println!("stage 2 vector: HELD TO THIS BUILD: the tape of market {market} is held to its {traded} `traded` rows; the rows of the file's {made} covers are not built");
+        }
         let tape = whole["public"]["trades"]
             .as_array()
             .cloned()

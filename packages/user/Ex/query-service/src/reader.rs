@@ -123,6 +123,54 @@ impl World for Reader {
             .range((market, token, rung)..=(market, token, u32::MAX))
             .next()
     }
+    fn closed(&mut self, market: u32, token: u32, rung: u32, round: u32) -> Option<ClosedRow> {
+        ClosedTable::with_service(EX)
+            .get_index_pk()
+            .get(&(market, token, rung, round))
+    }
+    fn put_closed(&mut self, _: &ClosedRow) {}
+    fn del_closed(&mut self, _: &ClosedRow) {}
+    fn closed_from(&mut self, market: u32, token: u32, rung: u32, round: u32) -> Option<ClosedRow> {
+        ClosedTable::with_service(EX)
+            .get_index_pk()
+            .range((market, token, rung, round)..=(market, u32::MAX, u32::MAX, u32::MAX))
+            .next()
+    }
+    fn closed_back(&mut self, market: u32, token: u32, rung: u32, round: u32) -> Option<ClosedRow> {
+        ClosedTable::with_service(EX)
+            .get_index_pk()
+            .range((market, token, rung, 0)..=(market, token, rung, round))
+            .next_back()
+    }
+    fn chase(&mut self, market: u32, token: u32) -> Option<ChaseRow> {
+        ChaseTable::with_service(EX)
+            .get_index_pk()
+            .get(&(market, token))
+    }
+    fn put_chase(&mut self, _: &ChaseRow) {}
+    fn owed(&mut self, market: u32, token: u32) -> Option<OwedRow> {
+        OwedTable::with_service(EX)
+            .get_index_pk()
+            .get(&(market, token))
+    }
+    fn put_owed(&mut self, _: &OwedRow) {}
+    fn del_owed(&mut self, _: &OwedRow) {}
+    fn member_from(
+        &mut self,
+        group: (u32, u32, i32, u32),
+        seen: u32,
+        account: AccountNumber,
+    ) -> Option<PositionRow> {
+        let (market, token, step, round) = group;
+        let last = AccountNumber::new(u64::MAX);
+        PositionTable::with_service(EX)
+            .get_index::<(u32, u32, i32, u32, u32, AccountNumber)>(1)
+            .range(
+                (market, token, step, round, seen, account)
+                    ..=(market, token, step, round, u32::MAX, last),
+            )
+            .next()
+    }
     fn debt(&mut self, market: u32, token: u32) -> Option<DebtRow> {
         DebtTable::with_service(EX)
             .get_index_pk()

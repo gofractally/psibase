@@ -19,7 +19,8 @@
 //! counted here. (A row `ex` only pays INTO is never asked for: a
 //! person's own balance is not `ex`'s to read.) Transfers, events and
 //! records for the index are kept IN THE ORDER THEY WERE MADE and sent in
-//! that order.
+//! that order; the events are said in the fixed order of one action's
+//! events ([`in_order`]).
 //!
 //! WHAT IS READ THROUGH AN INDEX is answered from both: the chain's own
 //! first row that this layer knows nothing of, and the layer's
@@ -178,6 +179,11 @@ pub struct Layer {
     heads: Rows<(u32, u8, u32), LevelRow>,
     gens: Rows<(u32, u8, u32, u32), GenRow>,
     orders: Rows<u64, OrderRow>,
+    /// Margin, part 3: the groups covered whole, the no-chase rows, what
+    /// the covered have not handed over.
+    closed: Rows<(u32, u32, u32, u32), ClosedRow>,
+    chases: Rows<(u32, u32), ChaseRow>,
+    owed: Rows<(u32, u32), OwedRow>,
     /// A level put in the book (true) or taken out of it.
     book: BTreeMap<(u32, u8, u32), bool>,
     /// What the world under the layer answered when asked for its best
@@ -195,6 +201,70 @@ pub struct Layer {
     /// The token service's rows the action looked at or moved funds of.
     held: BTreeMap<Held, Purse>,
     out: Vec<Out>,
+    /// What the action notes of its covers (`cover::Notes`).
+    notes: crate::cover::Notes,
+}
+
+/// THE EVENTS OF ONE ACTION IN THEIR FIXED ORDER, in ONE place (the
+/// model's `event_place`: 0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 18, 3, 15,
+/// 10, 14, 5, 6, 17). An action with covers is several acts, and each says
+/// the rows it changed. A row that is said whole (a pool, a market's pots,
+/// its clock, a token's debt, a no-chase row, a generation of a level, a
+/// position) is said ONCE, as the action leaves it, where it was first
+/// said; a token's debt and a no-chase row in the order of their keys.
+/// Everything else is said each time, in the order made.
+fn in_order(said: Vec<Event>) -> Vec<Event> {
+    use crate::ui;
+    // An event's number, and the row it says whole (none: said each time).
+    fn what(e: &Event) -> (u8, Option<[u64; 4]>) {
+        let row = |a: u64, b: u64, c: u64, d: u64| Some([a, b, c, d]);
+        match e {
+            Event::MarketCreated(..) => (ui::MARKET_CREATED, None),
+            Event::PoolChanged(p, _) => (ui::POOL_CHANGED, row(p.id as u64, 0, 0, 0)),
+            Event::LevelChanged(g) => (
+                ui::LEVEL_CHANGED,
+                row(g.market as u64, g.side as u64, g.rank as u64, g.g as u64),
+            ),
+            Event::Traded { .. } => (ui::TRADED, None),
+            Event::OrderChanged(..) => (ui::ORDER_CHANGED, None),
+            Event::ConfigChanged(..) => (ui::CONFIG_CHANGED, None),
+            Event::ClockChanged(c) => (ui::CLOCK_CHANGED, row(c.market as u64, 0, 0, 0)),
+            Event::SurchargeChanged(s) => (ui::SURCHARGE_CHANGED, row(s.market as u64, 0, 0, 0)),
+            Event::ParamsChanged(..) => (ui::PARAMS_CHANGED, None),
+            Event::OpenChanged(..) => (ui::OPEN_CHANGED, None),
+            Event::PositionChanged {
+                account, market, ..
+            } => (
+                ui::POSITION_CHANGED,
+                row(account.value, *market as u64, 0, 0),
+            ),
+            Event::DebtChanged(d) => (ui::DEBT_CHANGED, row(d.market as u64, d.token as u64, 0, 0)),
+            Event::ChaseChanged(c) => (
+                ui::CHASE_CHANGED,
+                row(c.market as u64, c.token as u64, 0, 0),
+            ),
+            Event::CoverMade { .. } => (ui::COVER_MADE, None),
+            Event::Covered { .. } => (ui::COVERED, None),
+        }
+    }
+    let mut kept: Vec<(u8, Option<[u64; 4]>, Event)> = Vec::new();
+    for e in said {
+        let (number, row) = what(&e);
+        let first = match row {
+            Some(_) => kept.iter_mut().find(|k| k.0 == number && k.1 == row),
+            None => None,
+        };
+        match first {
+            Some(slot) => slot.2 = e,
+            None => kept.push((number, row, e)),
+        }
+    }
+    let by_key = |n: u8| n == ui::DEBT_CHANGED || n == ui::CHASE_CHANGED;
+    kept.sort_by_key(|(n, row, _)| {
+        let place = ex_model::stage2::event_place(*n);
+        (place, row.filter(|_| by_key(*n)))
+    });
+    kept.into_iter().map(|k| k.2).collect()
 }
 
 /// A world tried on: the layer, over the world it will be written to.
@@ -220,8 +290,9 @@ impl<'a, W: World> Trial<'a, W> {
         }
     }
 
-    /// THE ACTION IS DONE: its rows are written, then what it sent and
-    /// said goes out in the order it was made.
+    /// THE ACTION IS DONE: its rows are written, then what it sent goes
+    /// out in the order it was made, and what it said in the fixed order
+    /// of one action's events.
     pub fn commit(self) -> R<()> {
         let Trial { under, l } = self;
         let mut guard = under.borrow_mut();
@@ -292,6 +363,23 @@ impl<'a, W: World> Trial<'a, W> {
                 (None, None) => {}
             }
         }
+        for (base, now) in l.closed.changed() {
+            match (base, now) {
+                (_, Some(row)) => w.put_closed(row),
+                (Some(old), None) => w.del_closed(old),
+                (None, None) => {}
+            }
+        }
+        for (_, now) in l.chases.changed() {
+            w.put_chase(now.as_ref().ok_or(FAULT)?);
+        }
+        for (base, now) in l.owed.changed() {
+            match (base, now) {
+                (_, Some(row)) => w.put_owed(row),
+                (Some(old), None) => w.del_owed(old),
+                (None, None) => {}
+            }
+        }
         for (&(market, side, rank), on) in &l.book {
             if *on {
                 w.book_add(market, side, rank);
@@ -299,6 +387,7 @@ impl<'a, W: World> Trial<'a, W> {
                 w.book_del(market, side, rank);
             }
         }
+        let mut said = Vec::new();
         for out in l.out {
             match out {
                 Out::Transfer(token, from, to, amount, terms, leg) => {
@@ -307,11 +396,48 @@ impl<'a, W: World> Trial<'a, W> {
                 Out::Open(token, at, terms) => w.open_row(token, &at, terms),
                 Out::Mint(token, amount) => w.mint(token, amount),
                 Out::Burn(token, amount) => w.burn(token, amount),
-                Out::Said(e) => w.emit(e),
+                Out::Said(e) => said.push(e),
                 Out::Indexed(r) => w.index(r),
             }
         }
+        for e in in_order(said) {
+            w.emit(e);
+        }
         Ok(())
+    }
+
+    /// What the action notes of its covers.
+    pub fn notes(&mut self) -> &mut crate::cover::Notes {
+        &mut self.l.notes
+    }
+
+    /// A position as it was BEFORE the action (as the world under the
+    /// layer has it): one read, kept.
+    pub fn position_before(&mut self, account: AccountNumber, market: u32) -> Option<PositionRow> {
+        let under = self.under;
+        let key = (account.value, market);
+        let read = || under.borrow_mut().position(account, market);
+        self.l.positions.cell(&key, read).base.clone()
+    }
+
+    /// A step's row as it was before the action: one read, kept.
+    pub fn step_before(&mut self, market: u32, token: u32, step: i32) -> Option<StepRow> {
+        let under = self.under;
+        let key = (market, token, crate::margin::step_key(step));
+        let read = || under.borrow_mut().step(market, token, step);
+        self.l.steps.cell(&key, read).base.clone()
+    }
+
+    /// What a row of the token service held before the action, and what
+    /// it holds now. None: the action neither looked at it nor moved
+    /// anything of it (and the row is not asked for).
+    pub fn held_moved(&mut self, token: u32, at: &Address) -> Option<(u64, u64)> {
+        if !self.l.held.contains_key(&held(token, at)) {
+            return None;
+        }
+        let now = self.look(token, at).amount;
+        let before = self.purse(token, at).seen.map_or(0, |l| l.amount);
+        Some((before, now))
     }
 
     /// A row of the token service in the layer; not asked for.
@@ -393,6 +519,9 @@ impl<'a, W: World> Trial<'a, W> {
         mine.heads.learn(theirs.heads);
         mine.gens.learn(theirs.gens);
         mine.orders.learn(theirs.orders);
+        mine.closed.learn(theirs.closed);
+        mine.chases.learn(theirs.chases);
+        mine.owed.learn(theirs.owed);
         for (key, purse) in theirs.held {
             let known = mine.held.entry(key).or_default();
             known.seen = known.seen.or(purse.seen);
@@ -605,6 +734,156 @@ impl<W: World> World for Trial<'_, W> {
                 None => return self.own_step(market, token, rung),
             }
         }
+    }
+    fn closed(&mut self, market: u32, token: u32, rung: u32, round: u32) -> Option<ClosedRow> {
+        let under = self.under;
+        let key = (market, token, rung, round);
+        let read = || under.borrow_mut().closed(market, token, rung, round);
+        self.l.closed.get(&key, read)
+    }
+    fn put_closed(&mut self, c: &ClosedRow) {
+        let under = self.under;
+        let key = (c.market, c.token, c.rung, c.round);
+        let read = || under.borrow_mut().closed(key.0, key.1, key.2, key.3);
+        self.l.closed.set(&key, Some(c.clone()), read);
+    }
+    fn del_closed(&mut self, c: &ClosedRow) {
+        let under = self.under;
+        let key = (c.market, c.token, c.rung, c.round);
+        let read = || under.borrow_mut().closed(key.0, key.1, key.2, key.3);
+        self.l.closed.set(&key, None, read);
+    }
+    fn closed_from(&mut self, market: u32, token: u32, rung: u32, round: u32) -> Option<ClosedRow> {
+        // The rows of the world under the layer are read into the layer
+        // one after the other, until none lies before the layer's own
+        // first: that one is the answer.
+        let start = (market, token, rung, round);
+        let end = (market, u32::MAX, u32::MAX, u32::MAX);
+        let mut from = Some(start);
+        loop {
+            let mut rows = self.l.closed.0.range(start..=end);
+            let mine = rows.find_map(|(k, c)| c.now.clone().map(|row| (*k, row)));
+            let Some(at) = from else {
+                return mine.map(|m| m.1);
+            };
+            if mine.as_ref().is_some_and(|(k, _)| *k < at) {
+                return mine.map(|m| m.1);
+            }
+            let next = self.under.borrow_mut().closed_from(at.0, at.1, at.2, at.3);
+            let Some(row) = next else {
+                return mine.map(|m| m.1);
+            };
+            let key = (row.market, row.token, row.rung, row.round);
+            self.l.closed.cell(&key, || Some(row));
+            // The key after it, within the market.
+            from = match (
+                key.3.checked_add(1),
+                key.2.checked_add(1),
+                key.1.checked_add(1),
+            ) {
+                (Some(round), _, _) => Some((market, key.1, key.2, round)),
+                (None, Some(rung), _) => Some((market, key.1, rung, 0)),
+                (None, None, Some(token)) => Some((market, token, 0, 0)),
+                (None, None, None) => None,
+            };
+        }
+    }
+    fn closed_back(&mut self, market: u32, token: u32, rung: u32, round: u32) -> Option<ClosedRow> {
+        // The same from the end of the step's stretch, downward.
+        let start = (market, token, rung, 0);
+        let mut from = Some(round);
+        loop {
+            let rows = self.l.closed.0.range(start..=(market, token, rung, round));
+            let mine = rows
+                .rev()
+                .find_map(|(k, c)| c.now.clone().map(|row| (k.3, row)));
+            let Some(at) = from else {
+                return mine.map(|m| m.1);
+            };
+            if mine.as_ref().is_some_and(|(k, _)| *k > at) {
+                return mine.map(|m| m.1);
+            }
+            let next = self.under.borrow_mut().closed_back(market, token, rung, at);
+            let Some(row) = next else {
+                return mine.map(|m| m.1);
+            };
+            let key = (row.market, row.token, row.rung, row.round);
+            self.l.closed.cell(&key, || Some(row));
+            from = key.3.checked_sub(1);
+        }
+    }
+    fn chase(&mut self, market: u32, token: u32) -> Option<ChaseRow> {
+        let under = self.under;
+        let read = || under.borrow_mut().chase(market, token);
+        self.l.chases.get(&(market, token), read)
+    }
+    fn put_chase(&mut self, c: &ChaseRow) {
+        let under = self.under;
+        let read = || under.borrow_mut().chase(c.market, c.token);
+        self.l
+            .chases
+            .set(&(c.market, c.token), Some(c.clone()), read);
+    }
+    fn owed(&mut self, market: u32, token: u32) -> Option<OwedRow> {
+        let under = self.under;
+        let read = || under.borrow_mut().owed(market, token);
+        self.l.owed.get(&(market, token), read)
+    }
+    fn put_owed(&mut self, o: &OwedRow) {
+        let under = self.under;
+        let read = || under.borrow_mut().owed(o.market, o.token);
+        self.l.owed.set(&(o.market, o.token), Some(o.clone()), read);
+    }
+    fn del_owed(&mut self, o: &OwedRow) {
+        let under = self.under;
+        let read = || under.borrow_mut().owed(o.market, o.token);
+        self.l.owed.set(&(o.market, o.token), None, read);
+    }
+    fn member_from(
+        &mut self,
+        group: (u32, u32, i32, u32),
+        seen: u32,
+        account: AccountNumber,
+    ) -> Option<PositionRow> {
+        // The members the world under the layer lists are read into the
+        // layer one after the other (a position the layer has already is
+        // the layer's: it may stand elsewhere now, or be gone), until none
+        // lies before the layer's own first: that one is the answer.
+        let start = (seen, account.value);
+        let mut from = Some(start);
+        loop {
+            let live = self.l.positions.0.values().filter_map(|c| c.now.as_ref());
+            let mine = live
+                .filter(|p| (p.market, p.token, p.step, p.round) == group)
+                .filter(|p| (p.seen, p.account.value) >= start)
+                .min_by_key(|p| (p.seen, p.account.value))
+                .cloned();
+            let Some(at) = from else {
+                return mine;
+            };
+            if mine
+                .as_ref()
+                .is_some_and(|p| (p.seen, p.account.value) < at)
+            {
+                return mine;
+            }
+            let asked = AccountNumber::new(at.1);
+            let next = self.under.borrow_mut().member_from(group, at.0, asked);
+            let Some(row) = next else {
+                return mine;
+            };
+            let key = (row.seen, row.account.value);
+            self.l
+                .positions
+                .cell(&(row.account.value, row.market), || Some(row));
+            from = match key.1.checked_add(1) {
+                Some(account) => Some((key.0, account)),
+                None => key.0.checked_add(1).map(|seen| (seen, 0)),
+            };
+        }
+    }
+    fn cover_notes(&mut self) -> Option<&mut crate::cover::Notes> {
+        Some(&mut self.l.notes)
     }
     fn debt(&mut self, market: u32, token: u32) -> Option<DebtRow> {
         let under = self.under;

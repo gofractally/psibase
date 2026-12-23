@@ -190,6 +190,59 @@ impl World for OnChain {
             .range((market, token, rung)..=(market, token, u32::MAX))
             .next()
     }
+    fn closed(&mut self, market: u32, token: u32, rung: u32, round: u32) -> Option<ClosedRow> {
+        let key = (market, token, rung, round);
+        ClosedTable::new().get_index_pk().get(&key)
+    }
+    fn put_closed(&mut self, c: &ClosedRow) {
+        ClosedTable::new().put(c).unwrap();
+    }
+    fn del_closed(&mut self, c: &ClosedRow) {
+        ClosedTable::new().remove(c);
+    }
+    fn closed_from(&mut self, market: u32, token: u32, rung: u32, round: u32) -> Option<ClosedRow> {
+        ClosedTable::new()
+            .get_index_pk()
+            .range((market, token, rung, round)..=(market, u32::MAX, u32::MAX, u32::MAX))
+            .next()
+    }
+    fn closed_back(&mut self, market: u32, token: u32, rung: u32, round: u32) -> Option<ClosedRow> {
+        ClosedTable::new()
+            .get_index_pk()
+            .range((market, token, rung, 0)..=(market, token, rung, round))
+            .next_back()
+    }
+    fn chase(&mut self, market: u32, token: u32) -> Option<ChaseRow> {
+        ChaseTable::new().get_index_pk().get(&(market, token))
+    }
+    fn put_chase(&mut self, c: &ChaseRow) {
+        ChaseTable::new().put(c).unwrap();
+    }
+    fn owed(&mut self, market: u32, token: u32) -> Option<OwedRow> {
+        OwedTable::new().get_index_pk().get(&(market, token))
+    }
+    fn put_owed(&mut self, o: &OwedRow) {
+        OwedTable::new().put(o).unwrap();
+    }
+    fn del_owed(&mut self, o: &OwedRow) {
+        OwedTable::new().remove(o);
+    }
+    fn member_from(
+        &mut self,
+        group: (u32, u32, i32, u32),
+        seen: u32,
+        account: AccountNumber,
+    ) -> Option<PositionRow> {
+        let (market, token, step, round) = group;
+        let last = AccountNumber::new(u64::MAX);
+        PositionTable::new()
+            .get_index::<(u32, u32, i32, u32, u32, AccountNumber)>(1)
+            .range(
+                (market, token, step, round, seen, account)
+                    ..=(market, token, step, round, u32::MAX, last),
+            )
+            .next()
+    }
     fn debt(&mut self, market: u32, token: u32) -> Option<DebtRow> {
         DebtTable::new().get_index_pk().get(&(market, token))
     }
@@ -465,11 +518,82 @@ impl World for OnChain {
                 let e = ui::OpenChanged { open, built };
                 stream(&Audience::Public, ui::OPEN_CHANGED, &psio::to_pssz(&e));
             }
+            Event::ChaseChanged(c) => {
+                let e = ui::ChaseChanged {
+                    market: c.market,
+                    token: c.token,
+                    top: c.top,
+                    low: c.low,
+                    since: c.since,
+                };
+                stream(&Audience::Public, ui::CHASE_CHANGED, &psio::to_pssz(&e));
+            }
+            Event::CoverMade {
+                market,
+                token,
+                cause,
+                time,
+                bought,
+                sold,
+                fee,
+                charge,
+                from_pool,
+                crossed,
+                part_ppm,
+                accounts,
+                seq,
+            } => {
+                let e = ui::CoverMade {
+                    market,
+                    token,
+                    cause,
+                    time,
+                    bought,
+                    sold,
+                    fee,
+                    charge,
+                    fromPool: from_pool,
+                    crossed,
+                    partPpm: part_ppm,
+                    accounts,
+                    seq,
+                };
+                stream(&Audience::Public, ui::COVER_MADE, &psio::to_pssz(&e));
+            }
+            Event::Covered {
+                account,
+                market,
+                token,
+                sold,
+                repaid,
+                charge,
+                covers,
+                time,
+                seq,
+            } => {
+                let e = ui::Covered {
+                    account,
+                    market,
+                    token,
+                    sold,
+                    repaid,
+                    charge,
+                    covers,
+                    time,
+                    seq,
+                };
+                stream(
+                    &Audience::of(&[account.value]),
+                    ui::COVERED,
+                    &psio::to_pssz(&e),
+                );
+            }
             Event::PositionChanged {
                 account,
                 market,
                 held,
                 pos,
+                ratio,
             } => {
                 let e = ui::PositionChanged {
                     account,
@@ -481,7 +605,7 @@ impl World for OnChain {
                     step: pos.as_ref().map_or(0, |p| p.step),
                     principal: pos.as_ref().map_or(0, |p| p.principal),
                     cost: pos.as_ref().map_or(0, |p| p.cost),
-                    ratio: [0; 4],
+                    ratio,
                 };
                 stream(
                     &Audience::of(&[account.value]),

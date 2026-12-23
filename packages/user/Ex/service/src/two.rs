@@ -249,7 +249,7 @@ pub fn poke<W: World>(w: &mut W, market: u32) -> R<()> {
             debts.write(w);
         }
     }
-    crate::margin::cover_check(w, market)
+    Ok(())
 }
 
 /// Rule 20.
@@ -309,5 +309,5 @@ pub fn set_params<W: World>(w: &mut W, market: u32, params: MarginParams) -> R<(
     if let Some(mut debts) = debts {
         debts.write(w);
     }
-    crate::margin::cover_check(w, market)
+    Ok(())
 }
