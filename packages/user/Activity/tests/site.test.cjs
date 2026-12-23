@@ -111,10 +111,15 @@ test("nothing from the log is put on the page as markup, and nothing is read on 
         for (const way of ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "DOMParser", "createContextualFragment", "srcdoc", "eval(", "new Function", "setInterval"]) assert.ok(!source.includes(way), `${file}: ${way}`);
         // One file is loaded by script: the page's own reader of an action's arguments, by the data layer, by its name.
         assert.deepEqual(source.match(/\bimport\([^)]*\)/g) || [], file === "data.js" ? ['import("./arguments.js")'] : [], `${file}: import(`);
-        // No style is written by script (the policy would refuse it), and nothing is kept by this page.
+        // No style is written by script (the policy would refuse it), and nothing is sent or kept by this page but
+        // what is said next.
         assert.ok(!/\.style\b|\bstyle:/.test(source), `${file}: a style`);
-        assert.ok(!/localStorage|sessionStorage|indexedDB|document\.cookie|fetch\(|XMLHttpRequest|WebSocket|postMessage/.test(source), `${file}: keeps or sends`);
+        assert.ok(!/sessionStorage|indexedDB|document\.cookie|fetch\(|XMLHttpRequest|WebSocket|postMessage/.test(source), `${file}: keeps or sends`);
     }
+    // ONE THING IS KEPT BY THE PAGE ITSELF (issue 3176): the schema a service gave, by the data layer, under the
+    // service's name. It is written in one place and read in one; the page and its decisions keep nothing.
+    assert.deepEqual(read("site", "js", "data.js").match(/\blocalStorage\.[^\n]*/g), ["localStorage.getItem(`schema:${service}`));", "localStorage.setItem(`schema:${service}`, ways.schemaToKeep(text, Date.now()));"]);
+    for (const file of ["app.js", "ways.js"]) assert.ok(!/localStorage/.test(read("site", "js", file)), file);
     // ONE THING IS ASKED OF THE NETWORK BY THE PAGE ITSELF: the schema a service publishes, by the data layer, through
     // the network's library, at the page's own address. The page and its decisions ask for nothing.
     assert.deepEqual(read("site", "js", "data.js").match(/\bgetText\([^\n]*/g), ["getText(proxyUrl(\"packages\", `/schema?service=${encodeURIComponent(service)}`)).then("]);
@@ -149,7 +154,7 @@ test("the preview is the page itself, with made-up rows in place of the data lay
     assert.ok(!/\brm\b/.test(tool), "the tool deletes nothing");
     // The made-up layer answers the same calls as the real one.
     const calls = (source) => [...source.slice(source.indexOf("window.ActivityData = {")).matchAll(/^\s{4,8}([a-z]+)\b[:,(]/gm)].map((m) => m[1]);
-    const ALL = ["who", "rows", "row", "read", "space", "keep", "level", "improve"];
+    const ALL = ["who", "rows", "row", "read", "today", "space", "keep", "level", "improve"];
     assert.deepEqual(calls(read("data", "mock.js")), ALL);
     assert.deepEqual(calls(read("site", "js", "data.js")), ALL);
     // And the page asks for nothing else.

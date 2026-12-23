@@ -3,7 +3,7 @@
 // rows (default), empty, leave (no leave given), ask (Home's question is up, then answered yes), away (Home does
 // not pass the log yet), hostile (every word of a row is markup: the page must show it as the text it is),
 // installed (the installed app: everything is kept, no warning), nolevel (a dock that does not say how it runs),
-// nokeep (the person says no to Home's question about a lowered limit).
+// nokeep (the person says no to Home's question about a lowered limit), nonode (today's schema cannot be had).
 (function () {
     const ways = window.ActivityWays;
     const state = new URLSearchParams(location.search).get("state") || "rows";
@@ -74,8 +74,22 @@
         "vserver/refill": { read: false, why: 'The service\'s schema has no action "refill".' },
     };
     const NO_SCHEMA = { read: false, why: "The service publishes no schema, so its arguments cannot be read." };
+    // Two services' schemas were "kept in this browser", made up: read by the kept one until today's is asked for.
+    const keptSince = { tokens: now - 3 * 24 * 60 * min, ex: now - 40 * min };
+    const notAsked = {};
+    const kept = (service, said) => (said.read && keptSince[service] !== undefined ? Object.assign({}, said, { kept: keptSince[service] }, notAsked[service] ? { notAsked: notAsked[service] } : {}) : said);
     const read = (service, method) =>
-        new Promise((resolve) => setTimeout(() => resolve(state === "hostile" ? (service.length % 2 ? { read: true, json: JSON.stringify({ memo: MARKUP }) } : { read: false, why: MARKUP }) : READINGS[`${service}/${method}`] || NO_SCHEMA), 250));
+        new Promise((resolve) =>
+            setTimeout(() => resolve(state === "hostile" ? (service.length % 2 ? { read: true, json: JSON.stringify({ memo: MARKUP }), kept: now - min, notAsked: MARKUP } : { read: false, why: MARKUP }) : kept(service, READINGS[`${service}/${method}`] || NO_SCHEMA)), 250),
+        );
+    const today = (service) =>
+        new Promise((resolve) =>
+            setTimeout(() => {
+                if (state === "nonode") notAsked[service] = "the node did not answer";
+                else delete keptSince[service];
+                resolve();
+            }, 400),
+        );
     // What this device holds and the two settings, made up. A change that lowers a limit waits on "Home".
     const day = 24 * 60 * min;
     let held = { bytes: 13002547, rowBytes: 12776659, whole: 1180, pruned: 3, remembered: 9412, lines: 10595, oldest: now - 61 * day, keepDays: 0, quota: 256 * 1024 * 1024, ceiling: 1024 * 1024 * 1024, kept: false };
@@ -118,6 +132,7 @@
         rows,
         row: (at, name) => Promise.resolve(one(all.concat(hostile).find((r) => r.at === at && r.name === name))),
         read,
+        today,
         space,
         keep,
         level,

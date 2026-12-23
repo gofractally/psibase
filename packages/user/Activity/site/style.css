@@ -360,6 +360,10 @@ a.li:hover {
 .args .s .hasi {
     margin-left: 6px;
 }
+/* "Ask for today's", under a reading by a kept schema: at the line's start, not the width of the card. */
+.args .btn {
+    align-self: flex-start;
+}
 .st {
     display: inline-flex;
     align-items: center;

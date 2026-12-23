@@ -201,21 +201,50 @@
     /**
      * WHAT THE PAGE SHOWS OF ONE ACTION'S ARGUMENTS (issue 3064). On the one row asked for, an action comes with its
      * arguments as hex (`data`) where they are small and this device has them; a large part comes as its hash, and
-     * `largeOf` says that. `reading`: what the reader said of the bytes against the schema the service publishes NOW
-     * (js/data.js `read`):
-     *   { read: true, json }    the arguments as one JSON object, as text
-     *   { read: false, why }    not read, and why (no schema published, no such action in it, the bytes do not fit)
-     *   undefined               not asked yet
-     * Answers `{ json, note }`, or `{ hex, why }` (the bytes as they are, with the reason), or `{ why }` (no bytes
-     * here), or null (a large part: nothing more to say). Never a JSON that was not read from the bytes.
+     * `largeOf` says that. `reading`: what the reader said of the bytes against the service's schema (js/data.js
+     * `read`):
+     *   { read: true, json }                    the arguments as one JSON object, as text, by the schema the
+     *                                           network gave while this page is open
+     *   { read: true, json, kept }              by the schema this browser kept; `kept` (ms): when it was given
+     *   { read: true, json, kept, notAsked }    and the person asked for today's, which could not be had: why
+     *   { read: false, why }                    not read, and why (no schema published, no such action in it, the
+     *                                           bytes do not fit)
+     *   undefined                               not asked yet
+     * Answers `{ json, note }` (with `kept: true` where the schema was a kept one, and `notAsked`: a sentence), or
+     * `{ hex, why }` (the bytes as they are, with the reason), or `{ why }` (no bytes here), or null (a large part:
+     * nothing more to say). Never a JSON that was not read from the bytes. `now` (ms): for how a kept schema's time
+     * is written.
      */
-    const argumentsOf = (row, action, reading) => {
+    const argumentsOf = (row, action, reading, now) => {
         if (largeOf(row, action)) return null;
         const data = action.data;
         if (typeof data !== "string") return { why: row.unread ? "Not shown: the bytes could not be read." : "Not shown: not kept on this device." };
         if (!reading) return { hex: data, why: "The service's schema is being read." };
         if (reading.read !== true) return { hex: data, why: String(reading.why || "The arguments were not read.") };
-        return { json: setOut(reading.json), note: "as the service's schema reads them today" };
+        if (typeof reading.kept !== "number") return { json: setOut(reading.json), note: "as the service's schema reads them today" };
+        return {
+            json: setOut(reading.json),
+            note: `as the schema kept in this browser reads them · kept ${timeOf(reading.kept, now)}`,
+            kept: true,
+            ...(reading.notAsked === undefined ? {} : { notAsked: `Today's schema could not be asked for: ${reading.notAsked}` }),
+        };
+    };
+
+    /**
+     * A SERVICE'S SCHEMA AS THIS BROWSER KEEPS IT (issue 3176): the text the network gave, and when (ms, by this
+     * device's clock: a label for the person, nothing is decided by it). `schemaToKeep` is what is stored;
+     * `keptSchema` reads what was stored, and gives null for anything that is not that (nothing stored, or something
+     * else under the name): it is then as if none were kept.
+     */
+    const schemaToKeep = (text, now) => JSON.stringify({ text, read: now });
+    const keptSchema = (stored) => {
+        let kept;
+        try {
+            kept = JSON.parse(stored);
+        } catch {
+            return null;
+        }
+        return kept !== null && typeof kept.text === "string" && Number.isFinite(kept.read) ? { text: kept.text, read: kept.read } : null;
     };
 
     /** Digits (a whole number, "-" before one below nought) as a BigInt; undefined: not that. The figures of a bill are 64-bit numbers, handed as digits. */
@@ -353,6 +382,7 @@
         list: { text: "This browser only. Another browser or phone keeps a list of its own.", to: "how-device" },
         space: { text: "What is removed for age or space leaves half of its id and its date.", to: "how-space" },
         read: { text: "Read with the schema the service publishes today. It may have published another since this was sent.", to: "how-read" },
+        kept: { text: "Read with the schema this browser kept. The service may have published another since.", to: "how-read" },
         bill: { text: "Told once to the account that pays, as the block is made. A browser not listening has no bill.", to: "how-bill" },
     };
 
@@ -376,7 +406,7 @@
 
     const ways = {
         where, refusal, count, stateOf, titleOf, underOf, backgroundOf, pageOf, timeOf, tally, earlier, signedWith, clip,
-        keptOf, largeOf, setOut, argumentsOf, billOf, sizeOf, keepChoices, quotaChoices, levelOf, warningOf, spaceOf, changeOf, keepRefusal, placeOf,
+        keptOf, largeOf, setOut, argumentsOf, schemaToKeep, keptSchema, billOf, sizeOf, keepChoices, quotaChoices, levelOf, warningOf, spaceOf, changeOf, keepRefusal, placeOf,
         TIPS, ASKING, WAITED_MS, KEEP_CHOICES, QUOTA_CHOICES,
     };
     if (typeof module === "object" && module.exports) module.exports = ways;
