@@ -18,7 +18,7 @@ const passwordFieldsAt = async (page) =>
     page.evaluate(() => (document.querySelector('input[type="password"]') ? location.host : ""));
 // OPEN IN THE SAFARI STORAGE MODE (open-lines.mjs; gofractally/psibase#3252): there the first entry into the app
 // after the sign-up asks for the password that was shown once a moment before, although the vault's own pages
-// hold the account's key. And (gofractally/psibase#3190, TO BE CONFIRMED ON THE PACKS OF #3198, its mend, which
+// hold the account's key. And (gofractally/psibase#3190; the check holds on the packs of #3198, its mend, which
 // head does not have): the sign-in page's "Sign out" takes the account's key from the place under the sign-in pages
 // and leaves the one in the vault's own pages' place. As any browser nothing is open.
 import { held, openOn } from "./signin-lib.mjs";
@@ -26,7 +26,7 @@ openOn(
     process.env.VAULT_PARTITIONED === "1" && process.env.FRAMES_PARTITIONED === "1"
         ? {
               "no-password-at-the-first-entry": { issue: "3252", says: [/^the visitor had to: how, (provider-page, )?name, keep-password, to-app, continue, enter-password$/] },
-              "signed-out-the-vault-keeps-nothing": { issue: "3190", note: "to be confirmed on the packs of #3198", says: [/^the vault keeps \[\{"place":"psibase-vault","id":"k1:[0-9a-f]{66}","account":"[^"]+"\}\]$/] },
+              "signed-out-the-vault-keeps-nothing": { issue: "3190", note: "holds on the packs of #3198", says: [/^the vault keeps \[\{"place":"psibase-vault","id":"k1:[0-9a-f]{66}","account":"[^"]+"\}\]$/] },
           }
         : {},
 );
