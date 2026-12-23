@@ -570,7 +570,7 @@ fn every_query_file_of_the_page_is_in_the_joins_list() {
     );
 }
 
-const PAGE: [(&str, &str, &str, &str); 28] = [
+const PAGE: [(&str, &str, &str, &str); 29] = [
     page!("auto-permission", "auto-permission", "{}"),
     page!("balances", "balances", "{}"),
     page!("balances of two", "balances", r#"{"tokens":[1,3]}"#),
