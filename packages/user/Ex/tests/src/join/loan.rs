@@ -622,6 +622,177 @@ fn same_trade_by_both_quotes(chain: Chain, who: &str, mode: Option<&str>) {
     );
 }
 
+/// One order as both are asked it: the real query service's quote (at the
+/// time of the block the query answers at) and the plugin's preview, of
+/// whoever is signed in. (side, amount, limit quote/base, at least: a
+/// market order has one.)
+type Order = (&'static str, u64, u64, u64, Option<u64>);
+
+/// (the service's quote, the plugin's): each the whole answer of `quote`.
+fn both_quotes(rig: &mut Rig, order: Order) -> (Value, Value) {
+    let (side, amount, quote, base, at_least) = order;
+    let least = at_least
+        .map(|n| format!(", atLeast: {n}"))
+        .unwrap_or_default();
+    let asked = format!("query {{ public {{ quote(order: {{ market: 1, side: {side}, amount: {amount}, limit: {{ quote: {quote}, base: {base} }}, kind: STANDARD }}{least}) {{ base quote fee surcharge refused }} }} }}");
+    let service: Value = serde_json::from_str(&rig.ask(None, &asked)).unwrap();
+    assert!(service.get("errors").is_none(), "{asked}: {service}");
+    let plugin = rig.now(QUOTE, &quote_variables(order));
+    assert!(plugin.get("errors").is_none(), "{order:?}: {plugin}");
+    (
+        service["data"]["public"]["quote"].clone(),
+        plugin["data"]["quote"].clone(),
+    )
+}
+
+fn quote_variables(order: Order) -> String {
+    let (side, amount, quote, base, at_least) = order;
+    let least = at_least
+        .map(|n| format!(r#","atLeast":"{n}""#))
+        .unwrap_or_default();
+    format!(
+        r#"{{"market":1,"side":"{side}","amount":"{amount}","limitQuote":"{quote}","limitBase":"{base}","kind":"STANDARD"{least}}}"#
+    )
+}
+
+/// The figures of a quote that both say: (base, quote, fee, surcharge).
+fn figures(v: &Value) -> [u64; 4] {
+    ["base", "quote", "fee", "surcharge"].map(|f| number(&v[f]))
+}
+
+/// STRAIGHT AFTER A LARGE SALE (issue 3008). Bob has just sold 400,000
+/// base into a pool of 10,000,000: the price has moved and the market's
+/// slow average has not followed yet, so the band's place and the
+/// surcharge move with every second of the market's clock. The plugin
+/// makes its preview as of the earliest time the next block can have, with
+/// the clock stepped to it, as the service's quote does: for a SELL and for
+/// a BUY on the other side of the band the plugin's `refused` is the
+/// service's, word for word, and where neither refuses the figures are the
+/// same. No day is waited for the average to come to rest.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn straight_after_a_large_sale_the_plugins_quote_is_the_services(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut w = with_a_short(chain);
+    let rig = &mut w.rig;
+    rig.sign_in(ALICE);
+    let orders: [Order; 6] = [
+        ("SELL", 300_000, 1, 1_000, Some(0)),
+        ("SELL", 20_000, 1, 1_000, Some(0)),
+        ("SELL", 250_000, 150, 100, None),
+        ("BUY", 300_000, 1_000, 1, Some(0)),
+        ("BUY", 20_000, 1_000, 1, Some(0)),
+        ("BUY", 250_000, 250, 100, None),
+    ];
+    let (mut refused, mut done, mut surcharged) = (0, 0, 0);
+    for order in orders {
+        let (service, plugin) = both_quotes(rig, order);
+        assert_eq!(
+            service["refused"], plugin["refused"],
+            "{order:?}: the service's refusal and the plugin's: {service} {plugin}"
+        );
+        assert_eq!(
+            figures(&service),
+            figures(&plugin),
+            "{order:?}: the service's quote and the plugin's (base, quote, fee, surcharge)"
+        );
+        match service["refused"].is_null() {
+            true => done += 1,
+            false => refused += 1,
+        }
+        if number(&service["surcharge"]) > 0 {
+            surcharged += 1;
+        }
+    }
+    // (What the world is for: the service refuses something here and takes something, and a surcharge is
+    // charged while the average is behind.)
+    assert!(
+        refused > 0 && done > 0 && surcharged > 0,
+        "an order refused, an order done and a surcharge above 0: {refused}, {done}, {surcharged}"
+    );
+    Ok(())
+}
+
+/// A QUIET MARKET (issue 3008). After the large sale five blocks go by
+/// with nothing in them. No event of the market comes, so the plugin's
+/// picture stays as it was; the market's clock, which the chain steps when
+/// an action next names the market, has more to make up with each block.
+/// At each block the plugin's quote of one buy is the service's, and over
+/// the five blocks the service's own figures move (a plugin that stood at
+/// the time its picture is of would fall behind by the whole quiet time).
+/// The device's clock is an hour off all the while: no preview goes by it.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn on_a_quiet_market_the_plugins_quote_stays_the_services(chain: Chain) -> Result<(), Error> {
+    let mut w = with_a_short(chain);
+    let rig = &mut w.rig;
+    rig.sign_in(ALICE);
+    let buy: Order = ("BUY", 300_000, 1_000, 1, Some(0));
+    let mut said: Vec<[u64; 4]> = Vec::new();
+    for block in 0..=5 {
+        if block > 0 {
+            rig.roll();
+        }
+        rig.device_clock(rig.mock.time + 3_600);
+        let (service, plugin) = both_quotes(rig, buy);
+        assert!(
+            service["refused"].is_null() && plugin["refused"].is_null(),
+            "quiet block {block}: {service} {plugin}"
+        );
+        assert_eq!(
+            figures(&service),
+            figures(&plugin),
+            "quiet block {block}: the service's quote and the plugin's (base, quote, fee, surcharge)"
+        );
+        said.push(figures(&service));
+    }
+    assert!(
+        said.first() != said.last(),
+        "the service's own quote moves over five quiet blocks: {said:?}"
+    );
+    Ok(())
+}
+
+/// THE TIME IS NOT KNOWN (the first answer after a connect usually says
+/// no time of its block): a preview is not answered "as of now", and not
+/// as a refusal. The query that asks one is not answered at all; the next
+/// block's update says its time, and then it is answered, with the
+/// service's figures.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn no_preview_is_answered_while_the_blocks_time_is_not_known(chain: Chain) -> Result<(), Error> {
+    let mut w = with_a_short(chain);
+    let rig = &mut w.rig;
+    rig.says_time = false;
+    rig.sign_in(ALICE);
+    let buy: Order = ("BUY", 300_000, 1_000, 1, Some(0));
+    let query = rig.open(QUOTE, &quote_variables(buy));
+    assert_eq!(
+        rig.newest(&query),
+        Value::Null,
+        "a quote asked while the host has said no block's time is not answered"
+    );
+    // (A reading is answered all the same: only previews wait.)
+    let market = rig.now(MARGIN_MARKET, r#"{"market":1}"#);
+    assert!(
+        market.get("errors").is_none() && !market["data"].is_null(),
+        "what the picture says the state is: {market}"
+    );
+    assert_eq!(rig.newest(&query), Value::Null, "still no quote");
+    // The next block's update says its time.
+    rig.says_time = true;
+    rig.roll();
+    let answer = rig.newest(&query);
+    let plugin = &answer["data"]["quote"];
+    assert!(
+        answer.get("errors").is_none() && plugin["refused"].is_null(),
+        "the quote, once the time is known: {answer}"
+    );
+    rig.unwatch(query.request);
+    let (service, again) = both_quotes(rig, buy);
+    assert_eq!(figures(&service), figures(plugin), "the service's figures");
+    assert_eq!(figures(&again), figures(plugin), "asked anew: the same");
+    Ok(())
+}
+
 /// What the wallet says in this world where it cannot say a person's rows.
 const ROWS_NOT_READ: &str = "the node could not be asked for what ex holds";
 
