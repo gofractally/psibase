@@ -661,7 +661,7 @@ pub struct RoomLineSigned {
     /// The newest messages of the room that the writer's device held when
     /// it wrote this one, at most `MAX_ROOM_AFTER`; none: it held none. A
     /// device that holds this line and not a message it names knows that
-    /// one is missing.
+    /// one is missing (`crate::room::missing`).
     #[psio(max = 3)]
     pub after: Vec<Id>,
 }

@@ -14,6 +14,9 @@
 //!   is dropped is not shown and NOT PASSED ON ([`Judged::passed_on`]), so
 //!   what a removed writer sends ends at the first honest device.
 //! - [`Pinned`]: of the pin notes a device believed, which one holds.
+//! - [`missing`] and [`earlier`]: the messages that held lines name and the
+//!   device does not hold, and what the page draws before the oldest
+//!   message it shows.
 //!
 //! LIVE AND HISTORY. A line that arrives as it is written ([`Arrival::Live`])
 //! is held to the receiver's clock (`ROOM_LIVE_WINDOW_MS` either way) and to
@@ -35,6 +38,7 @@ use crate::wire::{
     ROOM_RATE_BURST, ROOM_RATE_EVERY_MS,
 };
 use crate::Id;
+use std::collections::BTreeSet;
 
 /// The right to take back anybody's message (a bit of [`Standing::rights`],
 /// as the chain keeps an administrator's rights).
@@ -300,4 +304,115 @@ impl Pinned {
         };
         true
     }
+}
+
+// ------------------------------------------------------- earlier messages
+
+/// The messages that held lines NAME and this device does not hold: each
+/// once, in the order of their ids. `held`: every line the device holds, as
+/// its id and the ids it names (`RoomLineSigned::after`); a message the
+/// device knows was taken back is handed in too, naming nothing.
+pub fn missing<'a>(held: impl IntoIterator<Item = (&'a Id, &'a [Id])>) -> Vec<Id> {
+    let mut have = BTreeSet::new();
+    let mut named = BTreeSet::new();
+    for (id, after) in held {
+        have.insert(*id);
+        named.extend(after.iter().copied());
+    }
+    named.difference(&have).copied().collect()
+}
+
+/// A request for the messages before the oldest held, and what came of it
+/// so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asked {
+    /// When it was made, by the clock `earlier` is asked with.
+    pub at_ms: u64,
+    /// How many peers were asked.
+    pub peers: u32,
+    /// Of them: how many gave messages,
+    pub gave: u32,
+    /// how many answered that they have none to give,
+    pub empty: u32,
+    /// and how many answered that nothing is earlier: the oldest message
+    /// this device holds is the room's first.
+    pub start: u32,
+}
+
+/// What a device knows of what lies before the oldest message it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Before {
+    /// A held line names a message that is not held ([`missing`] is not
+    /// empty).
+    pub missing: bool,
+    /// This device made the room.
+    pub made_here: bool,
+    /// The peers there are to ask.
+    pub peers: u32,
+    /// The last request, unless the caller forgot it: it does when what the
+    /// device holds changes, or a peer comes that was not asked.
+    pub asked: Option<Asked>,
+}
+
+/// What the page draws before the oldest message it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Earlier {
+    /// There is more to ask for, or there may be: nothing was asked yet, or
+    /// what was asked brought messages.
+    More,
+    /// A request is open.
+    Arriving,
+    /// None is to be had now: no peer asked gave any (each had none, or the
+    /// wait ran out), or there is no peer to ask.
+    None,
+    /// The room starts here: a peer asked says nothing is earlier, or this
+    /// device made the room. Never while a named message is missing.
+    Start,
+}
+
+/// The state of what lies before the oldest held message. `now_ms` and
+/// `wait_ms`: the caller's clock, and how long a request stays open with no
+/// answer.
+///
+/// In this order. The device made the room and misses nothing a line
+/// names: START. Nothing was asked (a request to no peer is none): NONE
+/// where there is no peer, else MORE. A request is open until every peer
+/// asked answered or the wait passed since it was made: ARRIVING. It is
+/// over: a peer gave messages, MORE (more may lie behind them); else a
+/// peer said nothing is earlier and nothing named is missing, START; else
+/// NONE.
+///
+/// A NAMED MESSAGE THAT IS MISSING never lets START be said, whoever says
+/// that nothing is earlier: the line that names it is signed. Whether it
+/// can be had is found by asking, so by itself it is MORE and after a
+/// request that brought nothing NONE, as for any other.
+///
+/// NONE is not for ever: the caller forgets the request when what the
+/// device holds changes or a peer comes that was not asked, and the state
+/// is MORE again.
+pub fn earlier(known: &Before, now_ms: u64, wait_ms: u64) -> Earlier {
+    if known.made_here && !known.missing {
+        return Earlier::Start;
+    }
+    let Some(asked) = known.asked.filter(|asked| asked.peers > 0) else {
+        return if known.peers == 0 {
+            Earlier::None
+        } else {
+            Earlier::More
+        };
+    };
+    let answered = asked
+        .gave
+        .saturating_add(asked.empty)
+        .saturating_add(asked.start);
+    if answered < asked.peers && now_ms.saturating_sub(asked.at_ms) < wait_ms {
+        return Earlier::Arriving;
+    }
+    if asked.gave > 0 {
+        return Earlier::More;
+    }
+    if asked.start > 0 && !known.missing {
+        return Earlier::Start;
+    }
+    Earlier::None
 }

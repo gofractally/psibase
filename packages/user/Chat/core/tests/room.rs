@@ -1,13 +1,14 @@
 //! A public room beyond its lines: the signed note that a message is taken
-//! back or is the pinned one (`chat_core::clear`), and what a device that
-//! receives a line or a note believes of it (`chat_core::room`).
+//! back or is the pinned one (`chat_core::clear`), what a device that
+//! receives a line or a note believes of it, and what it knows of the
+//! messages before the oldest it holds (`chat_core::room`).
 
 mod common;
 use chat_core::clear::{make_room_line, make_room_note, verify_room_note, ClearError};
 use chat_core::keys::{digest, verify_digest, PinnedKey};
 use chat_core::room::{
-    judge_line, judge_note, Arrival, Dropped, Judged, Pinned, Rate, Reception, Room, Standing,
-    RIGHT_DELETE, RIGHT_PIN,
+    earlier, judge_line, judge_note, missing, Arrival, Asked, Before, Dropped, Earlier, Judged,
+    Pinned, Rate, Reception, Room, Standing, RIGHT_DELETE, RIGHT_PIN,
 };
 use chat_core::schema::{self, Carrier, ChatWire};
 use chat_core::wire::*;
@@ -824,5 +825,206 @@ fn the_newest_believed_pin_holds_in_whatever_order_they_come() {
             pin.take(notes[n]);
         }
         assert_eq!(pin, held(&twin, Some(c)), "{order:?}");
+    }
+}
+
+// ------------------------------------------------------- earlier messages
+
+#[test]
+fn the_messages_held_lines_name_and_the_device_does_not_hold_are_missing() {
+    type Id = [u8; 16];
+    let [a, b, c, d, e, f, g, h]: [Id; 8] = [1, 2, 3, 4, 5, 6, 7, 8].map(|n| [n; 16]);
+    let said =
+        |held: &[(Id, Vec<Id>)]| missing(held.iter().map(|(id, after)| (id, after.as_slice())));
+    // Nothing held; and one line that names nothing.
+    assert_eq!(
+        [said(&[]), said(&[(a, vec![])])],
+        [Vec::<Id>::new(), vec![]]
+    );
+    // F names E, B and A; G names B, D and F; H names G, F and C. A, F and G are held: E, D and C, each named
+    // at another place of a line, are missing, and B, which two lines name, once. In the order of their ids.
+    let mut held = [
+        (a, vec![]),
+        (f, vec![e, b, a]),
+        (g, vec![b, d, f]),
+        (h, vec![g, f, c]),
+    ];
+    assert_eq!(said(&held), [b, c, d, e]);
+    // In whatever order the lines are handed: a line named before it is met is held all the same.
+    held.reverse();
+    assert_eq!(said(&held), [b, c, d, e]);
+}
+
+#[test]
+fn what_lies_before_the_oldest_held_message_is_one_of_four_states() {
+    let wait = 15_000;
+    let known = Before {
+        missing: false,
+        made_here: false,
+        peers: 3,
+        asked: None,
+    };
+    let lacking = Before {
+        missing: true,
+        ..known
+    };
+    // A request to three peers, made now: how many gave messages, had none to give, said nothing is earlier.
+    let asked = |known: Before, gave: u32, empty: u32, start: u32| Before {
+        asked: Some(Asked {
+            at_ms: NOW,
+            peers: 3,
+            gave,
+            empty,
+            start,
+        }),
+        ..known
+    };
+    let nobody = Before { peers: 0, ..known };
+    let maker = Before {
+        made_here: true,
+        ..known
+    };
+    for (what, known, now_ms, state) in [
+        // Nothing asked yet.
+        ("peers there are", known, NOW, Earlier::More),
+        ("no peer", nobody, NOW, Earlier::None),
+        (
+            "no peer, and a named message is missing",
+            Before {
+                peers: 0,
+                ..lacking
+            },
+            NOW,
+            Earlier::None,
+        ),
+        ("this device made the room", maker, NOW, Earlier::Start),
+        (
+            "it made the room and there is no peer",
+            Before { peers: 0, ..maker },
+            NOW,
+            Earlier::Start,
+        ),
+        (
+            "it made the room, but a named message is missing",
+            Before {
+                missing: true,
+                ..maker
+            },
+            NOW,
+            Earlier::More,
+        ),
+        (
+            "a request to nobody is no request",
+            Before {
+                asked: Some(Asked {
+                    at_ms: NOW,
+                    peers: 0,
+                    gave: 0,
+                    empty: 0,
+                    start: 0,
+                }),
+                ..known
+            },
+            NOW,
+            Earlier::More,
+        ),
+        // A request is open: until every peer asked answered, or the wait ran out.
+        (
+            "nobody answered yet",
+            asked(known, 0, 0, 0),
+            NOW,
+            Earlier::Arriving,
+        ),
+        (
+            "two of three answered, a millisecond before the wait's end",
+            asked(known, 0, 1, 1),
+            NOW + wait - 1,
+            Earlier::Arriving,
+        ),
+        (
+            "one gave messages, the others have not answered",
+            asked(known, 1, 0, 0),
+            NOW + 1,
+            Earlier::Arriving,
+        ),
+        (
+            "the clock went back since it was made",
+            asked(known, 0, 0, 0),
+            NOW - 2 * wait,
+            Earlier::Arriving,
+        ),
+        // It is over.
+        (
+            "the wait ran out with no answer",
+            asked(known, 0, 0, 0),
+            NOW + wait,
+            Earlier::None,
+        ),
+        (
+            "every peer asked had none to give",
+            asked(known, 0, 3, 0),
+            NOW + 1,
+            Earlier::None,
+        ),
+        (
+            "more answers than peers were asked",
+            asked(known, 0, 4, 0),
+            NOW + 1,
+            Earlier::None,
+        ),
+        (
+            "all answered, and one gave messages",
+            asked(known, 1, 2, 0),
+            NOW + 1,
+            Earlier::More,
+        ),
+        (
+            "one gave messages, and the wait ran out",
+            asked(lacking, 1, 0, 0),
+            NOW + wait,
+            Earlier::More,
+        ),
+        (
+            "one gave messages and one says nothing is earlier",
+            asked(known, 1, 1, 1),
+            NOW + 1,
+            Earlier::More,
+        ),
+        (
+            "one says nothing is earlier, the others had none",
+            asked(known, 0, 2, 1),
+            NOW + 1,
+            Earlier::Start,
+        ),
+        (
+            "one says so, and the wait ran out on the others",
+            asked(known, 0, 0, 1),
+            NOW + wait,
+            Earlier::Start,
+        ),
+        (
+            "the peers asked are gone, their answers stand",
+            Before {
+                peers: 0,
+                ..asked(known, 0, 2, 1)
+            },
+            NOW + 1,
+            Earlier::Start,
+        ),
+        // START IS NEVER SAID WHILE A NAMED MESSAGE IS MISSING.
+        (
+            "one says nothing is earlier, but a named message is missing",
+            asked(lacking, 0, 2, 1),
+            NOW + 1,
+            Earlier::None,
+        ),
+        (
+            "every one says so, but a named message is missing",
+            asked(lacking, 0, 0, 3),
+            NOW + 1,
+            Earlier::None,
+        ),
+    ] {
+        assert_eq!(earlier(&known, now_ms, wait), state, "{what}");
     }
 }
