@@ -129,7 +129,6 @@ fn differences(
 fn the_schema_text_a_reader_is_handed_has_the_same_fields(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    use psibase::ServiceWrapper;
     let reply = chain.get(crate::Wrapper::SERVICE, "/graphql")?;
     assert_eq!(
         (reply.status, reply.contentType.as_str()),
