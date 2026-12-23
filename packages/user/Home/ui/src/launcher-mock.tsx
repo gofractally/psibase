@@ -51,6 +51,8 @@
 //   #settings/apps/activity-other    Settings: the OTHER switch of an app that has both cannot be kept
 //   #settings/apps/activity-absent   Settings under a supervisor that has no leave to give (its frame names no such
 //                          call): no switch "Can see your activity", and no group of them
+//   #account-menu, #account-menu-long: what the bar's account button opens on Home's page, up: a picture that
+//                          scrolls and takes one press (account-menu-mock.ts)
 //   #signed-ask            an app's page reads the record of what this browser sent: Home asks
 //   #signed-ask-long       an app with the longest account there is, and a long name, does
 //   #signed-ask-after      an app asks to act in the background, then another's page reads the record: one sheet
@@ -68,9 +70,6 @@
 //   #signed-missed-asked   one was, and an app's page reads the record: Home's question stands over the notice
 //   #host-ask, #role-approve, #role-layer, #role-refused (each also with -long): what the dock itself asks a person
 //                          to approve, as pictures (approvals-mock.ts)
-//   #account-menu, #account-menu-long: what the bar's account button opens on Home's page, up: a picture that
-//                          scrolls and takes one press (account-menu-mock.ts)
-import { accountMenuState } from "./account-menu-mock";
 import { approvalsState } from "./approvals-mock";
 import { namedApp } from "./arrive";
 import { mountBackground } from "./background";
@@ -83,6 +82,7 @@ import { dummy } from "./hooks-dummy";
 import * as L from "./launcher-layout";
 import "./launcher-mock.css";
 import { type LauncherApp, mountLauncher } from "./launcher-mount";
+import { accountMenuState } from "./account-menu-mock";
 import { NET_CLOSE, netPanel } from "./net-panel";
 import { type Books, openApps } from "./open-apps";
 import { pressHold } from "./press-hold";
