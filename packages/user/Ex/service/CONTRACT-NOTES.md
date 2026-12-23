@@ -1419,6 +1419,40 @@ reads another's position.
   million a year and a second moves no line: for a take, a resting order, a move and a cancel
   the chain's two answers (this read before the action, `coverLine` after its block) are the
   same figures, with no model between.
+- PLANTED for `coverLineAfter` (in `service/src/cover.rs` and the query service), each run
+  alone and put back, each red unless said:
+  - the read says the line as it stands and does not run the action: one fault for a take,
+    one for a resting order, one for a move, one for a cancel. Each is red AT THE DIRECT LINE
+    of `line-after-each-action`: what the chain said before the action is not what it has
+    after it (for the take, "told null before the action and has" a line).
+  - a take is always tried as a spot trade; a take's side is turned; a resting order is
+    always tried as a spot one: red at the same direct line.
+  - a take is tried without the forced covers its action makes first
+    (`cover-filing-written-ratio`: another line than the model's).
+  - a refusal is not said (`margin-lent-out`: no refusal and no line where the model says
+    `pool is lent out`).
+  - the action is tried as nobody and not as the account that asks; the trial reads no
+    funds; the trial is made at time 0 (`gap-cancel-own-margin-order`, the cancel of the
+    lender's own margin order: `not owner`; `under the maintenance margin`; another line).
+  - the cancel of the sender's own margin order is tried as any other cancel (the same step:
+    `under the maintenance margin`).
+  - the plain read `coverLine` answers for another market (the same play: no line where the
+    model has one).
+  - a take's least amount is not passed on; a resting order is always tried as a standard
+    one. NO PLAY CAUGHT THESE TWO at first. `line-refused-as-the-action` (`tests/vectors-2`,
+    written by the model) does: a margin sale that names a least amount it cannot get is
+    refused `filled too little`, a margin ask under the market placed to rest only is
+    refused `would cross`, and the read must say the refusal where a read that dropped the
+    word says a line (the same sale and the same ask without the word are done a second
+    later).
+  - each of the four actions, which the service now runs by the function the read runs,
+    without its covers (`cover-collect-for-payment`, `cover-payment-after-covers`: events
+    of the covers missing).
+  - NOT CAUGHT, AND NOT TO BE CAUGHT THROUGH THIS READ: a move back to the spot row tried as
+    a withdrawal to the wallet, and the other way. After either the same funds have left the
+    margin row, so the line is the same, and the two are refused for the same reasons: no
+    answer of the read can differ. (`TO_SPOT` and `WITHDRAW_MARGIN` are both kept: a page
+    passes the kind of the action it shows.)
 - NOT CHANGED: `public.entry` runs `enterPool`'s rules with no cover made first. No vector
   has an entry that makes a cover first.
 
