@@ -9,6 +9,10 @@
 // ONE PERSON, a new account from the front page, moves 100 argent from the wallet to the Margin account of that
 // market with the Transfer dialog, and buys at the market on margin, each order on a loan and each sent by a press
 // on the form's button.
+// EX_FORM=spot: THE SAME WALK AT THE SPOT FORM. The person pays the 100 argent in from the wallet (Balances, Deposit:
+// the Transfer dialog, Wallet to Spot) and buys at the market from that balance, 8 aurum an order: nothing is
+// borrowed. What is read and held is the same; the list is the spot form's (what is available, the average price,
+// how far one order reaches or the room of that line, what is paid, the fee).
 //
 // THE ANSWERS COME LATE: every message of the client plugin to the exchange's page is handed to the page EX_LATE
 // (300) ms after it arrived. (The walk's own doing, in the page's window: nothing of the page or of the plugin is
@@ -29,7 +33,7 @@
 // EX_BEFORE=1: A PAGE BEFORE THE MEND IS LOOKED AT, NOT HELD: the same walk, and what was seen is said (in how many
 // frames the list was not as it stood, where the button stood, what each press reached and whether it sent).
 //
-//   ENGINE=chromium|webkit  [EX_LATE=<ms>]  [EX_BEFORE=1]  node ex-walk-moving.mjs
+//   ENGINE=chromium|webkit  [EX_FORM=spot]  [EX_LATE=<ms>]  [EX_BEFORE=1]  node ex-walk-moving.mjs
 import fs from "node:fs";
 import path from "node:path";
 import { OUT, handOff, keeper, pushAsProducer } from "./chain-lib.mjs";
@@ -39,11 +43,13 @@ import { notAsItStood, reader, said, taken } from "./frames.mjs";
 
 handOff();
 fs.mkdirSync(path.join(OUT, "walk"), { recursive: true });
-const LATE = Number(process.env.EX_LATE ?? 300), BEFORE = !!process.env.EX_BEFORE; // prettier-ignore
+const LATE = Number(process.env.EX_LATE ?? 300), BEFORE = !!process.env.EX_BEFORE, SPOT = process.env.EX_FORM === "spot"; // prettier-ignore
+/** The line of the list that says the order's own figure in the form walked: what the order borrows (Margin), what it pays (Spot). */
+const FIGURE = SPOT ? "r-est" : "r-borrow";
 /** How long after the page shows a move each press is aimed, ms. */
 const PRESSES = [0, Math.round(LATE / 2), Math.round(LATE * 1.2), Math.round(LATE * 1.7), 2 * LATE + 200];
-/** The aurum an order buys: the first that is sent uses up the 100 argent and borrows; each later one is all on the loan. (An order that was not sent bought nothing: the next is the first again.) */
-const AMOUNT = (bought) => (bought === 0 ? "60" : "30");
+/** The aurum an order buys. Margin: the first that is sent uses up the 100 argent and borrows; each later one is all on the loan. (An order that was not sent bought nothing: the next is the first again.) Spot: five such orders are paid from the 100 argent. */
+const AMOUNT = (bought) => (SPOT ? "8" : bought === 0 ? "60" : "30");
 const PACE = 1000;
 
 // ------------------------------------------------------------------ the chain, asked as the admin
@@ -121,7 +127,7 @@ try {
     kept.runs += 1;
     fs.writeFileSync(SETUP, JSON.stringify(kept));
     const FEE = 2000 + 100 * kept.runs; // (the run's own market: a fee no other market of the pair has)
-    console.log(`the moving-market walk: ${ENGINE}; tokens ${GOLD} (aurum) and ${SILVER} (argent); run ${kept.runs} on this chain, its market at ${(FEE / 1e4).toFixed(2)}%; every answer to the page ${LATE} ms late; ${BEFORE ? "A PAGE BEFORE THE MEND: looked at, not held" : "held"}`);
+    console.log(`the moving-market walk: ${ENGINE}; the ${SPOT ? "SPOT" : "margin"} form; tokens ${GOLD} (aurum) and ${SILVER} (argent); run ${kept.runs} on this chain, its market at ${(FEE / 1e4).toFixed(2)}%; every answer to the page ${LATE} ms late; ${BEFORE ? "A PAGE BEFORE THE MEND: looked at, not held" : "held"}`);
     const p = await person("buyer", { width: 1280, height: 800, scheme: "light" });
     people.push(p);
     await p.context.addInitScript(late);
@@ -191,19 +197,29 @@ try {
         await takeToken(p, SILVER);
     });
     let x;
-    await step(p, "set-up: the person adds the exchange in Home's store, opens the run's market under the dock and goes to Margin", async () => {
+    await step(p, `set-up: the person adds the exchange in Home's store, opens the run's market under the dock${SPOT ? "" : " and goes to Margin"}`, async () => {
         x = ex(p, p.page, await addFromStore(p));
         await x.market(M);
         await x.section("order");
-        await x.press("#form #modes button:nth-child(2)", "the form: Margin");
-        await until("the margin form", async () => (await x.scope.locator("#form").getAttribute("data-mode")) === "margin");
+        if (!SPOT) {
+            await x.press("#form #modes button:nth-child(2)", "the form: Margin");
+            await until("the margin form", async () => (await x.scope.locator("#form").getAttribute("data-mode")) === "margin");
+        }
+        check(SPOT === ((await x.scope.locator("#form").getAttribute("data-mode")) !== "margin"), `the form shown is not the ${SPOT ? "spot" : "margin"} form`);
         await until("the form knows the person", async () => !["", "Sign in"].includes(await x.text("#go")), 30000);
         return `market ${M}; the button says "${await x.text("#go")}"`;
     });
-    await step(p, "set-up: the person moves 100 argent from the wallet to Margin with the Transfer dialog", async () => {
-        await x.press("#form #mmove", "the form: Transfer");
+    await step(p, `set-up: the person moves 100 argent from the wallet to ${SPOT ? "the exchange (Balances, Deposit)" : "Margin"} with the Transfer dialog`, async () => {
+        if (SPOT) {
+            await x.atab("balances");
+            await until("the balances", async () => (await x.count("#firstdeposit")) + (await x.count("#acct tr[data-token]")) > 0);
+            if (await x.count(`#acct tr[data-token="${SILVER}"] [data-fund="deposit"]`)) await x.press(`#acct tr[data-token="${SILVER}"] [data-fund="deposit"]`, "Balances: Deposit on argent");
+            else await x.press("#firstdeposit", "Balances: Deposit");
+        } else await x.press("#form #mmove", "the form: Transfer");
         await x.scope.locator("#dlg").waitFor({ timeout: T });
         await until("the dialog's places", async () => !!(await x.scope.locator("#dlg #mv").getAttribute("data-from")));
+        const places = [await x.scope.locator("#dlg #mv").getAttribute("data-from"), await x.scope.locator("#dlg #mv").getAttribute("data-to")].join(" to ");
+        check(places === (SPOT ? "WALLET to SPOT" : "WALLET to MARGIN"), `the dialog is from ${places}`);
         if ((await x.scope.locator('#mv-token button[aria-pressed="true"]').getAttribute("data-v")) !== String(SILVER)) await x.press(`#mv-token [data-v="${SILVER}"]`, "the dialog: argent");
         await until("the dialog's line of the wallet", async () => (await x.count("#mv-read")) + (await x.count("#mv-avail")) > 0);
         if (await x.count("#mv-read")) {
@@ -216,13 +232,17 @@ try {
         await x.send("#dlg #ok", "the dialog: Transfer");
         const asked = await sends(p, x, "Transferred");
         await until("the dialog has gone", async () => (await x.count("#dlg")) === 0, 15000);
+        if (SPOT) {
+            await until("100 argent available at the exchange", async () => (await x.available(SILVER)) === silver("100"), 30000);
+            return `the wallet asked ${asked.length} time${asked.length === 1 ? "" : "s"}; Balances: 100 argent available`;
+        }
         await until("the form's head has the 100 argent", async () => /(^|\D)100(\D|$)/.test(await x.text("#mcoll")), 30000);
         return `the wallet asked ${asked.length} time${asked.length === 1 ? "" : "s"}; the head: "${await x.text("#mcoll")}"`;
     });
 
     // ---------------------------------------------------------------- the presses
     const rounds = [];
-    await step(p, `the person buys at the market on margin, ${PRESSES.length} orders, while the best asking price moves once a second and every answer to the page comes ${LATE} ms late`, async () => {
+    await step(p, `the person buys at the market ${SPOT ? "at the spot form" : "on margin"}, ${PRESSES.length} orders, while the best asking price moves once a second and every answer to the page comes ${LATE} ms late`, async () => {
         await x.section("order");
         if ((await x.scope.locator(".types button:nth-child(2)").getAttribute("aria-pressed")) !== "true") await x.press(".types button:nth-child(2)", "the form: Market");
         await x.advanced();
@@ -239,11 +259,13 @@ try {
             const amount = AMOUNT(bought);
             await until("the page's last word has gone", async () => (await x.count("#toast")) === 0, 15000);
             if ((await x.value("#amount")) !== amount) await x.type("#amount", amount, "the form: the amount");
-            // THE BUTTON ON, UNDER THE ORDER'S FIGURES (the loan it takes among them): where it stands then is where the press goes.
-            await x.scope.waitForFunction(() => { const go = document.querySelector("#go"), loan = document.querySelector("#r-borrow"); return !!go && !go.disabled && /^Buy /.test(go.textContent) && !!loan && !/—\s*$/.test(loan.textContent); }, null, { polling: "raf", timeout: 30000 }); // prettier-ignore
+            // THE BUTTON ON, UNDER THE ORDER'S FIGURES (the loan it takes among them; at the spot form what it pays): where it stands then is where the press goes.
+            await x.scope.waitForFunction(([figure]) => { const go = document.querySelector("#go"), line = document.getElementById(figure); return !!go && !go.disabled && /^Buy /.test(go.textContent) && !!line && !/—\s*$/.test(line.textContent); }, [FIGURE], { polling: "raf", timeout: 30000 }); // prettier-ignore
+            // (the button's word may have been read between two frames, and the reader reads at a frame: two frames are let go by before it is asked)
+            await x.scope.evaluate(() => new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(next))));
             const typing = (await taken(x.scope)).frames;
             drawn.push(...typing.map((f) => [f.t, f.ask]));
-            const rest = typing.filter((f) => !f.off && /^Buy /.test(f.says ?? "") && f.lines.some(([id, text]) => id === "r-borrow" && !/—$/.test(text))).at(-1);
+            const rest = typing.filter((f) => !f.off && /^Buy /.test(f.says ?? "") && f.lines.some(([id, text]) => id === FIGURE && !/—$/.test(text))).at(-1);
             check(rest, "no frame was read with the button on under the order's figures");
             const places = rest.lines.map(([id]) => id), figured = rest.lines.filter(([, text]) => !/—$/.test(text)).map(([id]) => id); // prettier-ignore
             const under = await (await x.scope.frameElement()).boundingBox();
@@ -319,6 +341,6 @@ try {
     if (offers.length) console.log(`note Home offered to block the exchange for asking again at once, ${offers.length} time${offers.length > 1 ? "s" : ""}, answered Not now: ${offers.join("; ")}`);
     if (scrolled.size) console.log(`note reached by scrolling the page, as a long page is: ${[...scrolled].join("; ")}`);
     for (const r of reds) console.log(`red  ${r}`);
-    console.log(`ex margin moving walk ${ENGINE}${BEFORE ? " (a page before the mend: looked at, not held)" : ""}: ${counts.ok} passed, ${counts.fail + (reds.length ? 1 : 0)} failed (${reds.length} red), ${((Date.now() - from) / 1000).toFixed(0)} s`);
+    console.log(`ex ${SPOT ? "spot" : "margin"} moving walk ${ENGINE}${BEFORE ? " (a page before the mend: looked at, not held)" : ""}: ${counts.ok} passed, ${counts.fail + (reds.length ? 1 : 0)} failed (${reds.length} red), ${((Date.now() - from) / 1000).toFixed(0)} s`);
     process.exitCode = counts.fail || reds.length ? 1 : 0;
 }

@@ -891,28 +891,35 @@ try {
         return `the sheet said "${out}"; what came back: ${came[0]} atoms of aurum and ${came[1]} of argent, the model's; the model: ${said}; ${tally(two, pushes)}`;
     });
 
-    // ---------------------------------------------------------------- B4: a press that is made at once is taken
-    await step(two, "B4 TWO types a bid of 10 aurum at 1.4 and presses the button at once, with no wait for the form to say where it rests: the press is taken, the order typed is the one placed, and Available moves with no other press", async () => {
+    // ---------------------------------------------------------------- B4: an order pressed as soon as the button is on
+    await step(two, "B4 TWO types a bid of 10 aurum at 1.4: the button is not on before the form says where the bid rests (it is off meanwhile, saying the page is checking the order); pressed as soon as it is on, the order typed is the one placed, and Available moves with no other press", async () => {
         two.markPrompts();
         const pushes = two.pushes.length;
         await exTwo.market(M2);
         const before = await exTwo.available(SILVER);
         await until("the page's last word has gone", async () => (await exTwo.count("#toast")) === 0, 15000);
         await exTwo.order({ side: "BUY", kind: "limit", price: "1.4", amount: "10" });
-        // (NO WAIT, for "Rests at" or for anything else: the key that ends the amount, then the press.)
-        const rested = await exTwo.count("#rests");
-        const label = await exTwo.press("#go", "the form's button, at once");
+        // (ONE LOOK, right after the key that ends the amount: the button, and what the form says of where the bid rests.)
+        const look = () => exTwo.scope.locator("#form").evaluate((form) => ({ off: form.querySelector("#go").disabled, says: form.querySelector("#go").textContent.replace(/\s+/g, " ").trim(), rests: form.querySelector("#rests")?.textContent.trim() ?? "" }));
+        const atOnce = await look();
+        // (off, it says the page is checking the order, or what the reading of the keys before left as its reason; on, the form says where the bid rests)
+        check(atOnce.off || /\d/.test(atOnce.rests), `RIGHT AFTER THE LAST KEY THE BUTTON WAS ON, saying "${atOnce.says}", OVER A FORM THAT DOES NOT SAY WHERE THE BID RESTS: "${atOnce.rests}"`);
+        // (the press: as soon as the button is on, and nothing else is waited for)
+        await until("the form's button is on", async () => !(await look()).off, 20000);
+        const ready = await look();
+        check(!ready.off && /\d/.test(ready.rests), `THE BUTTON CAME ON ("${ready.says}") OVER A FORM THAT DOES NOT SAY WHERE THE BID RESTS: "${ready.rests}"`);
+        const label = await exTwo.press("#go", "the form's button, as soon as it is on");
         await until('the page says "Order placed", or the form says why not', async () => (await exTwo.text("#toast")).includes("Order placed") || (await exTwo.text("#msg")) !== "");
         const word = `${await exTwo.text("#toast")}${await exTwo.text("#msg")}`;
-        check(word.includes("Order placed"), `THE PRESS AT ONCE WAS NOT TAKEN AS THE ORDER TYPED: the button said "${label}", the page says "${word}"`);
+        check(word.includes("Order placed"), `THE PRESS WAS NOT TAKEN AS THE ORDER TYPED: the button said "${label}", the page says "${word}"`);
         did("two", "placeLimit", { order: { market: MM, mode: 0, side: 0, amount: String(gold("10")), limit: { quote: "14000", base: "1" }, kind: 0 } });
-        const { vector, said } = await figures([["two", exTwo]], "after the bid pressed at once");
+        const { vector, said } = await figures([["two", exTwo]], "after the bid pressed as soon as the button was on");
         const answer = vector.steps[steps.length - 1].expect;
         const after = await exTwo.available(SILVER);
         check(answer.refused === null && two.pushes.length - pushes === 1 && after < before, `the model: ${JSON.stringify(answer.result ?? answer.refused)}; ${two.pushes.length - pushes} transactions; Available ${before} then ${after}`);
         await exTwo.atab("orders");
         await until("the bid's row", async () => (await exTwo.count("#acct tr[data-mark]")) >= 1);
-        return `"Rests at" was ${rested ? "on the form already" : "not on the form yet"} when the button ("${label}") was pressed; Available ${before} then ${after} atoms of argent; the model: ${said}; "${await exTwo.text("#acct tr[data-mark]")}"; ${tally(two, pushes)}`;
+        return `right after the last key the button was ${atOnce.off ? `off ("${atOnce.says}")` : `on, over "Rests at ${atOnce.rests}"`}; pressed ("${label}") over "Rests at ${ready.rests}"; Available ${before} then ${after} atoms of argent; the model: ${said}; "${await exTwo.text("#acct tr[data-mark]")}"; ${tally(two, pushes)}`;
     });
     // ---------------------------------------------------------------- B7: the history, which the token service does not let be read
     for (const [p, x] of [[one, exOne], [two, exTwo]]) {

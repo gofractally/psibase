@@ -173,7 +173,8 @@ function walker(page, narrow) {
             const r = await page.evaluate(() => {
                 const inside = (e) => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0 && b.left >= -0.5 && b.top >= -0.5 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5; }; // prettier-ignore
                 const go = document.querySelector("#go"), words = document.createRange(), box = go.getBoundingClientRect(); // prettier-ignore
-                words.selectNodeContents(go);
+                // (the words themselves: where the button holds them in a box of their own, `.says`, what is in that box)
+                words.selectNodeContents(go.querySelector(".says") ?? go);
                 const lines = new Set([...words.getClientRects()].map((q) => Math.round(q.top))).size, text = words.getBoundingClientRect(); // prettier-ignore
                 const off = getComputedStyle(go).backgroundColor, cursor = getComputedStyle(go).cursor; // prettier-ignore
                 // (the colour the same button has when it can be pressed: read, and nothing is drawn in between)
@@ -212,7 +213,7 @@ function walker(page, narrow) {
                     tag: line.tagName, controls: line.getAttribute("aria-controls"), boxHidden: box.hidden, boxShown: shown(box), // prettier-ignore
                     w: b.width, h: b.height, field: field.width, cut: text.left < b.left - 0.5 || text.right > b.right + 0.5 || text.top < b.top - 0.5 || text.bottom > b.bottom + 0.5, // prettier-ignore
                     under: b.top >= document.querySelector("#amount").getBoundingClientRect().bottom - 0.5 && b.top >= document.querySelector(".pct").getBoundingClientRect().bottom - 0.5, // prettier-ignore
-                    over: b.bottom <= document.querySelector("#avail").getBoundingClientRect().top + 0.5 && b.bottom <= document.querySelector("#go").getBoundingClientRect().top + 0.5, // prettier-ignore
+                    over: b.bottom <= document.querySelector("#r-avail").getBoundingClientRect().top + 0.5 && b.bottom <= document.querySelector("#go").getBoundingClientRect().top + 0.5, // prettier-ignore
                     there: ["#kind", "#kindinfo", "#expires", "#worst", "#whole"].filter((s) => document.querySelector(s)).join(" "),
                     inside: (market ? ["#worst", "#whole"] : ["#kind", "#kindinfo", "#expires"]).filter((s) => { const e = document.querySelector(s); return e && shown(e) && box.contains(e); }).join(" "),
                     want: market ? "#worst #whole" : "#kind #kindinfo #expires",

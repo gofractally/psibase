@@ -167,6 +167,25 @@ tr[data-mark]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 #go.s{background:var(--down)} #go.n{background:var(--accent);color:var(--accent-ink)}
 /* off: not its side's colour, and its words are the reason, to be read */
 #go:disabled{background:var(--chip);color:var(--ink2);cursor:not-allowed}
+/* THE BUTTON IS OF ONE HEIGHT, WHATEVER IT SAYS. The reason it is off is words, not a short label, and may take two
+   lines: two lines stand within the button's least height, and words that would take more end with "…" on the second
+   (all of them are the button's tip). So the market, which can turn an order that would go into one the exchange
+   would refuse, changes neither where the button stands nor how high it is. (The margin form's button has its own
+   letters for a reason, and the same rule: margin.css `#go.why`.) */
+#form:not([data-mode=margin]) #go .says{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+/* THE LINES UNDER THE FIELDS HAVE THEIR PLACES (form.tsx `#lines`), AND EACH IS ONE LINE OF TEXT OF ONE HEIGHT
+   whatever it says: a dash, a figure, a figure with its token. So the room of the lines is that of the kind of order
+   and not of its figures, and nothing under them moves when figures come, change or go. A line too long for its place
+   takes no second one: the token's name gives way, cut with "…", then the line's own name; the figure never. A place
+   whose line is not said keeps its room, empty (`.blank`). (The margin form's lines are set the same way, closer:
+   margin.css `#mlines`.) */
+#form #lines{--sline:18px;grid-template-columns:minmax(0,1fr)}
+#form #lines>div:not(.note){align-items:center;height:var(--sline);min-width:0;gap:0;white-space:nowrap}
+#form #lines>div:not(.note)>span:first-child{flex:0 1 auto;min-width:0;margin-right:auto;padding-right:10px;overflow:hidden;text-overflow:ellipsis}
+#form #lines>div:not(.note)>b{display:contents}
+#form #lines :is(.tok,.tn){flex:0 1000000 auto;min-width:calc(1.25em + .3em + 3ch);margin-left:.28em}
+#form #lines .tn{min-width:3ch;overflow:hidden;text-overflow:ellipsis}
+#form #lines .tok:has(>.nm.short){flex:none;min-width:0}
 #msg{margin:8px 12px 0;font-size:13px;color:var(--down-ink);min-height:18px}
 /* THE ORDER BUTTON IS ALWAYS IN VIEW. Where the form is taller than what is left of the window, the button (with
    what it offers in place and the line under it) stays at the window's bottom edge and the form scrolls under it;

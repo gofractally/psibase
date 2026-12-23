@@ -1942,32 +1942,35 @@ describe("the lines of the margin form's head", () => {
  * offer: at every move of it the page asks the plugin anew for that price and for what the order does. Here the test
  * hands out the plugin's answers itself, so the time between asking and the answer is as long as the test makes it.
  */
+/** The price as the stand-in plugin reads a text (one that is no price: none). */
+const limitOf = (typed: string) => ({ quote: BigInt(Math.round(Number(typed.replace(/,/g, "")) * 1000)), base: 100_000n });
+/** Hooks whose answers of a price and of a quote wait until the test hands them out (`held` on); `waiting`: what was asked and has no answer yet. `quote`: what the plugin says an order does. */
+const handingOut = (quote: (order: OrderInput) => Quote | null) => {
+    const waiting: { what: "price" | "quote"; answer: () => void }[] = [];
+    const state = { held: false };
+    const ask = (what: "price" | "quote", answer: () => void) => void (state.held ? waiting.push({ what, answer }) : answer());
+    const hooks = {
+        parse_price: (_m: number, _s: string, typed: string) => (h: (v: unknown) => void) => (ask("price", () => h(Number(typed) > 0 ? { limit: limitOf(typed), rests_at: { m: 576, x: -8 }, shown: typed } : null)), () => undefined),
+        quote: (order: OrderInput) => (h: (v: Quote) => void) => (ask("quote", () => { const q = quote(order); if (q) h(q); }), () => undefined),
+    } as unknown as Partial<ExHooks>; // prettier-ignore
+    /** The answers that wait are handed out (of one kind, or all), and the page draws. */
+    const hand = async (what?: "price" | "quote") => {
+        const now = waiting.filter((w) => !what || w.what === what);
+        for (const w of now) waiting.splice(waiting.indexOf(w), 1);
+        await act(async () => now.forEach((w) => w.answer()));
+        await settle();
+    };
+    return { hooks, waiting, state, hand, asked: () => waiting.map((w) => w.what) };
+};
+
 describe("the margin form between asking the plugin and its answer", () => {
     const plain = said<Quote>("quote-cover-price", "quote");
     const account: Position = { ...bought, owes: null };
     const offer = (m: number) => [{ side: "SELL" as const, price: { m, x: -7 }, remaining: 5_000_000_000n }];
     const formAt = (book: ReturnType<typeof offer>, waiting: Order[] = []) => (m: typeof import("./components/margin")) => <m.MarginForm market={coverMarket} book={book} position={account} margin={coverSide} orders={waiting} setMode={() => undefined} picked={null} onPending={() => undefined} onPlaced={() => undefined} open={() => undefined} />; // prettier-ignore
-    /** The price as the stand-in plugin reads a text (one that is no price: none), and the order's quote: the play's, with what is paid told apart by the worst price and the amount it is of. */
-    const limitOf = (typed: string) => ({ quote: BigInt(Math.round(Number(typed.replace(/,/g, "")) * 1000)), base: 100_000n });
+    /** The order's quote: the play's, with what is paid told apart by the worst price and the amount it is of. */
     const quoteOf = (order: OrderInput): Quote => ({ ...plain, base: order.amount, at_most: plain.at_most + order.limit.quote + order.amount });
-    /** Hooks whose answers of a price and of a quote wait until the test hands them out (`held` on); `waiting`: what was asked and has no answer yet. */
-    const handing = (quote: (order: OrderInput) => Quote | null = quoteOf) => {
-        const waiting: { what: "price" | "quote"; answer: () => void }[] = [];
-        const state = { held: false };
-        const ask = (what: "price" | "quote", answer: () => void) => void (state.held ? waiting.push({ what, answer }) : answer());
-        const hooks = {
-            parse_price: (_m: number, _s: string, typed: string) => (h: (v: unknown) => void) => (ask("price", () => h(Number(typed) > 0 ? { limit: limitOf(typed), rests_at: { m: 576, x: -8 }, shown: typed } : null)), () => undefined),
-            quote: (order: OrderInput) => (h: (v: Quote) => void) => (ask("quote", () => { const q = quote(order); if (q) h(q); }), () => undefined),
-        } as unknown as Partial<ExHooks>; // prettier-ignore
-        /** The answers that wait are handed out (of one kind, or all), and the page draws. */
-        const hand = async (what?: "price" | "quote") => {
-            const now = waiting.filter((w) => !what || w.what === what);
-            for (const w of now) waiting.splice(waiting.indexOf(w), 1);
-            await act(async () => now.forEach((w) => w.answer()));
-            await settle();
-        };
-        return { hooks, waiting, state, hand, asked: () => waiting.map((w) => w.what) };
-    };
+    const handing = (quote: (order: OrderInput) => Quote | null = quoteOf) => handingOut(quote);
     const go = () => document.querySelector("#go") as HTMLButtonElement;
     /** The lines of what the order does: each one's place and what it says. */
     const lines = () => [...document.querySelectorAll("#mlines > div")].map((line) => [line.id, line.textContent!.replace(/\s+/g, " ").trim()]);
@@ -2138,6 +2141,240 @@ describe("the margin form between asking the plugin and its answer", () => {
         expect(seen).toEqual([
             ["no amount", true, true, "Enter an amount"], ["being checked", true, true, "Checking the order"], ["would go", false, false, "Buy issuer.#1"],
             ["a worst price that is none", true, true], ["refused", true, true], ["order limit", true, true, "Order limit reached"],
+        ]); // prettier-ignore
+    });
+});
+
+describe("the spot form between asking the plugin and its answer", () => {
+    const plain: Quote = { ...said<Quote>("quote-cover-price", "quote"), margin: null };
+    const has: Balance[] = [coverMarket.base, coverMarket.quote].map((token) => ({ token, wallet: 0n, spot: 1_000_000_000_000n, in_orders: 0n, claimable: 0n }));
+    const offer = (m: number) => [{ side: "SELL" as const, price: { m, x: -7 }, remaining: 5_000_000_000n }];
+    const formAt = (book: ReturnType<typeof offer>, count = 0, balances = has) => (_m: typeof import("./components/margin"), f: typeof import("./components/form")) => <f.OrderForm market={coverMarket} book={book} balances={balances} orderCount={count} setMode={() => undefined} picked={null} onPending={() => undefined} onLendPreview={() => undefined} onPlaced={() => undefined} />; // prettier-ignore
+    /** The order's quote: the play's, with what is paid told apart by the worst price and the amount it is of. */
+    const quoteOf = (order: OrderInput): Quote => ({ ...plain, base: order.amount, at_most: plain.at_most + order.limit.quote + order.amount });
+    const handing = (quote: (order: OrderInput) => Quote | null = quoteOf) => handingOut(quote);
+    const go = () => document.querySelector("#go") as HTMLButtonElement;
+    /** The lines under the fields: each one's place (the room of a line that is not said has no name: its class) and what it says. */
+    const lines = () => [...document.querySelectorAll("#lines > div:not(.note)")].map((line) => [line.id || line.className, line.textContent!.replace(/\s+/g, " ").trim()]);
+    const places = () => lines().map(([id]) => id);
+    const extras = () => [...document.querySelectorAll("#lines > div[data-extra]")].map((line) => line.id);
+    const worst = () => (document.querySelector("#worst") as HTMLInputElement).value;
+    const MARKET = ["r-avail", "r-avg", "r-est", "r-fee", "blank"], LIMIT = (goes: string) => ["r-avail", goes, "r-est", "r-fee"]; // prettier-ignore
+    const market = () => press(".types button:nth-child(2)");
+    /** The form of a market purchase of 0.1, its fold open, every answer in: what it says. */
+    const standing = async (h: ReturnType<typeof handing>) => {
+        const screen = await mount("", LIVE, h.hooks, formAt(offer(691)), [coverMarket]);
+        await market();
+        await type("#amount", "0.1");
+        await settle();
+        await press("#adv");
+        return { screen, lines: lines(), worst: worst(), button: [go().disabled, text("#go")] };
+    };
+    const pays = (amount10: bigint, worstText: string) => `You pay≈ ${amount(quoteOf({ amount: amount10, limit: limitOf(worstText) } as OrderInput).at_most, 4, 4)} issuer.#2`;
+
+    it("the best offer moves: until the plugin has answered for the new worst price, every line says what it said, the worst price shown is the one those lines are of, and the button is on as it was; then all of them are of the new price", async () => {
+        const h = handing(), was = await standing(h); // prettier-ignore
+        // (the premise: a purchase, each line of the order with its figure)
+        expect([places(), was.button, was.lines.filter(([id, says]) => id !== "blank" && says.endsWith("—"))]).toEqual([MARKET, [false, "Buy issuer.#1"], []]);
+        expect(was.lines.find(([id]) => id === "r-est")![1]).toBe(pays(10_000_000n, was.worst));
+        h.state.held = true;
+        await was.screen.again(formAt(offer(704)));
+        // (asked for the new price, and nothing answered)
+        expect(h.asked()).toEqual(["price"]);
+        expect([lines(), worst(), [go().disabled, text("#go")]]).toEqual([was.lines, was.worst, was.button]);
+        // (the price answered, what the order does asked for and not answered)
+        await h.hand("price");
+        expect(h.asked()).toEqual(["quote"]);
+        expect([lines(), worst(), [go().disabled, text("#go")]]).toEqual([was.lines, was.worst, was.button]);
+        await h.hand("quote");
+        // (all of it is of the new worst price: the price in the fold, and what is paid at it; the places are the same)
+        expect([worst() === was.worst, limitOf(worst()).quote > limitOf(was.worst).quote, places(), [go().disabled, text("#go")]]).toEqual([false, true, MARKET, was.button]);
+        expect(lines().find(([id]) => id === "r-est")![1]).toBe(pays(10_000_000n, worst()));
+    });
+
+    for (const [when, answered] of [["before the plugin has read the new worst price", []], ["after it has read the new worst price and before it has said what the order does", ["price"]]] as [string, ("price" | "quote")[]][]) {
+        it(`a press on the button ${when}: the order is sent, with the worst price the fold shows, no answer is waited for first, and the page says Bought`, async () => {
+            const h = handing(), was = await standing(h); // prettier-ignore
+            h.state.held = true;
+            await was.screen.again(formAt(offer(704)));
+            for (const what of answered) await h.hand(what);
+            const asked = h.asked();
+            expect([worst(), go().disabled]).toEqual([was.worst, false]);
+            await press("#go");
+            await settle();
+            expect(was.screen.filter(([name]) => name === "take")).toEqual([["take", coverMarket.id, "BUY", 10_000_000n, limitOf(was.worst), 0n]]);
+            // (every answer that waited still waits: none was handed out for the order to leave. The form, emptied by the order, asks anew of its own.)
+            expect([was.screen.words, h.asked().slice(0, asked.length)]).toEqual([["Bought 0.1 issuer.#1"], asked]);
+        });
+    }
+
+    it("another amount typed over one whose figures stand: until the plugin has answered, the lines say the figures they said, the button is off and says the page is checking the order, and a press sends nothing; then the lines are of the amount typed and the button is on", async () => {
+        const h = handing(), was = await standing(h); // prettier-ignore
+        h.state.held = true;
+        await type("#amount", "0.2");
+        expect(h.asked()).toEqual(["quote"]);
+        expect([lines(), [go().disabled, text("#go")]]).toEqual([was.lines, [true, "Checking the order"]]);
+        await press("#go");
+        await settle();
+        expect([was.screen.filter(([name]) => name === "take"), was.screen.words]).toEqual([[], []]);
+        await h.hand();
+        expect([places(), [go().disabled, text("#go")]]).toEqual([MARKET, [false, "Buy issuer.#1"]]);
+        expect(lines().find(([id]) => id === "r-est")![1]).toBe(pays(20_000_000n, was.worst));
+    });
+
+    it("Sell pressed over a purchase whose figures stand: no line says a figure of the purchase, every place of the order says a dash, and the button is off and says the page is checking the order, until the plugin has said what the sale does", async () => {
+        const h = handing();
+        // (a book with a bid: a sale at the market has a worst price of its own to be read)
+        const book = [...offer(691), { ...offer(680)[0], side: "BUY" }] as unknown as ReturnType<typeof offer>;
+        await mount("", LIVE, h.hooks, formAt(book), [coverMarket]);
+        await market();
+        await type("#amount", "0.1");
+        await settle();
+        // (the premise: the purchase's figures stand, each place of the order with its own)
+        const order = () => lines().filter(([id]) => ["r-avg", "r-est", "r-fee"].includes(id)).map(([, says]) => says);
+        expect([places(), order().filter((says) => says.endsWith("—")), [go().disabled, text("#go")]]).toEqual([MARKET, [], [false, "Buy issuer.#1"]]);
+        h.state.held = true;
+        await press(".sides .s");
+        expect(h.asked()).toEqual(["price"]);
+        expect([places(), order(), [go().disabled, text("#go")]]).toEqual([MARKET, ["Avg. price—", "You get—", "Fee 0.10%—"], [true, "Checking the order"]]);
+        await h.hand("price");
+        expect([order(), [go().disabled, text("#go")]]).toEqual([["Avg. price—", "You get—", "Fee 0.10%—"], [true, "Checking the order"]]);
+        await h.hand();
+        expect([places(), order().filter((says) => says.endsWith("—")), [go().disabled, text("#go")]]).toEqual([MARKET, [], [false, "Sell issuer.#1"]]);
+    });
+
+    it("another amount typed over one the plugin refuses: until the plugin has answered, the button's grey words stand as that reading left them, with no other words in between", async () => {
+        const refused: Quote = { ...plain, base: 0n, quote: 0n, fee: 0n, refused: "insufficient funds" };
+        const h = handing(() => refused);
+        await mount("", LIVE, h.hooks, formAt(offer(691)), [coverMarket]);
+        await market();
+        await type("#amount", "0.1");
+        await settle();
+        expect([go().disabled, text("#go")]).toEqual([true, "Not enough issuer.#2"]);
+        h.state.held = true;
+        await type("#amount", "0.2");
+        expect([h.asked(), go().disabled, text("#go")]).toEqual([["quote"], true, "Not enough issuer.#2"]);
+        await h.hand();
+        expect([go().disabled, text("#go")]).toEqual([true, "Not enough issuer.#2"]);
+    });
+
+    it("the first amount typed into an empty form: every line has its place, those of the order say a dash, and the button is off and says the page is checking the order, until the plugin has said what the order does", async () => {
+        const h = handing();
+        await mount("", LIVE, h.hooks, formAt(offer(691)), [coverMarket]);
+        await market();
+        await settle();
+        const empty = [["r-avg", "Avg. price—"], ["r-est", "You pay—"], ["r-fee", "Fee 0.10%—"], ["blank", ""]]; // prettier-ignore
+        expect([places(), lines().slice(1), [go().disabled, text("#go")]]).toEqual([MARKET, empty, [true, "Enter an amount"]]);
+        h.state.held = true;
+        await type("#amount", "0.1");
+        expect([lines().slice(1), [go().disabled, text("#go")]]).toEqual([empty, [true, "Checking the order"]]);
+        await h.hand();
+        expect([places(), lines().filter(([id, says]) => id !== "blank" && says.endsWith("—")), [go().disabled, text("#go")]]).toEqual([MARKET, [], [false, "Buy issuer.#1"]]);
+    });
+
+    it("how far one order reaches is of the book: said with nothing typed, it stays said, as it was, while the first amount typed is being checked, and the lines under it stand where they stood", async () => {
+        const h = handing((order) => ({ ...quoteOf(order), reach: { m: 720, x: -7 } }));
+        await mount("", LIVE, h.hooks, formAt(offer(691)), [coverMarket]);
+        await market();
+        await settle();
+        const REACH = ["r-avail", "r-avg", "r-reach", "r-est", "r-fee"], said = text("#r-reach");
+        expect([places(), said?.startsWith("One order reaches to"), said?.endsWith("—")]).toEqual([REACH, true, false]);
+        h.state.held = true;
+        await type("#amount", "0.1");
+        expect([places(), text("#r-reach"), text("#r-est"), [go().disabled, text("#go")]]).toEqual([REACH, said, "You pay—", [true, "Checking the order"]]);
+        await h.hand();
+        expect([places(), text("#r-reach"), text("#r-est")?.endsWith("—"), [go().disabled, text("#go")]]).toEqual([REACH, said, false, [false, "Buy issuer.#1"]]);
+    });
+
+    it("the lines' places are those of the kind of order, whatever figures there are: of a market order and of a limit order, with nothing typed, with an order that would go and with one the plugin refuses; a limit order's place of where it goes says where it fills to or where it rests; how far one order reaches has its line where the plugin says it and its room, empty, at the foot where it does not", async () => {
+        const refused: Quote = { ...plain, base: 0n, quote: 0n, fee: 0n, rests: 0n, refused: "insufficient funds" };
+        // (a limit order that trades whole at once, and one that waits whole)
+        const trades: Quote = { ...plain, rests: 0n, rests_at: null }, waits: Quote = { ...plain, base: 0n, quote: 0n, fee: 0n, rests: 1_000_000n, rests_at: { m: 576, x: -8 } }; // prettier-ignore
+        const reaches: Quote = { ...plain, reach: { m: 720, x: -7 } };
+        const REACH = ["r-avail", "r-avg", "r-reach", "r-est", "r-fee"];
+        const seen: [string, string[], string[]][] = [];
+        const CASES: [string, boolean, [string, string, Quote, string[]][]][] = [
+            ["market", true, [["nothing typed", "", plain, MARKET], ["would go", "0.1", plain, MARKET], ["refused", "0.1", refused, MARKET], ["nothing typed, a book with an end for one order", "", reaches, REACH], ["would go, a book with an end for one order", "0.1", reaches, REACH]]],
+            ["limit", false, [["nothing typed", "", trades, LIMIT("r-rests")], ["trades whole", "0.1", trades, LIMIT("r-fills")], ["waits whole", "0.1", waits, LIMIT("r-rests")], ["refused", "0.1", refused, LIMIT("r-rests")]]],
+        ]; // prettier-ignore
+        const shown = async (taking: boolean, typed: string, q: Quote) => {
+            await mount("", LIVE, answering(q), formAt(offer(691)), [coverMarket]);
+            if (taking) await market();
+            if (typed) await type("#amount", typed);
+            await settle();
+        };
+        for (const [kind, taking, cases] of CASES) {
+            for (const [what, typed, q] of cases) {
+                await shown(taking, typed, q);
+                seen.push([`${kind}, ${what}`, places(), extras()]);
+                await act(async () => root?.unmount());
+                root = null;
+            }
+        }
+        expect(seen).toEqual(CASES.flatMap(([kind, , cases]) => cases.map(([what, , , want]) => [`${kind}, ${what}`, want, []])));
+        // (as many places with the line of how far one order reaches as with its room alone)
+        expect(REACH.length).toBe(MARKET.length);
+        // (the fee's place says a dash where nothing is charged, and where an order waits)
+        await shown(false, "0.1", waits);
+        expect([text("#r-fee"), text("#r-rests")?.startsWith("Rests at"), document.querySelector("#rests")?.className]).toEqual(["Fee 0.10%—", true, "rest"]);
+        await act(async () => root?.unmount());
+        root = null;
+        // (a limit order that trades in part and waits with the rest: where it rests is a line MORE, marked as one)
+        await shown(false, "0.1", { ...plain, rests: 4_000_000n, rests_at: { m: 576, x: -8 } });
+        expect([places(), extras(), text("#r-fills")?.startsWith("Fills to"), text("#r-rests")?.startsWith("Rests at")]).toEqual([["r-avail", "r-fills", "r-rests", "r-est", "r-fee"], ["r-rests"], true, true]);
+        await act(async () => root?.unmount());
+        root = null;
+        // (what is seldom there is a line MORE, marked as one: what an order hands back, and a surcharge within the fee.
+        // Where the room of how far one order reaches is empty, the first of them stands in that room and is no line
+        // more; the room is then not kept a second time)
+        const back = { base: 6_000_000n, returned: 4_000_000n }, charge = { fee: 500n, surcharge: 200n }; // prettier-ignore
+        const SELDOM: [string, Quote, string[], string[]][] = [
+            ["handed back, a book with an end for one order", { ...reaches, ...back }, [...REACH, "r-returned"], ["r-returned"]],
+            ["a surcharge, a book with an end for one order", { ...reaches, ...charge }, [...REACH, "r-surcharge"], ["r-surcharge"]],
+            ["handed back, no such end", { ...plain, ...back }, ["r-avail", "r-avg", "r-est", "r-fee", "r-returned"], []],
+            ["a surcharge, no such end", { ...plain, ...charge }, ["r-avail", "r-avg", "r-est", "r-fee", "r-surcharge"], []],
+            ["a surcharge and handed back, no such end", { ...plain, ...charge, ...back }, ["r-avail", "r-avg", "r-est", "r-fee", "r-surcharge", "r-returned"], ["r-returned"]],
+        ];
+        const more: [string, string[], string[]][] = [];
+        for (const [what, q] of SELDOM) {
+            await shown(true, "0.1", q);
+            more.push([what, places(), extras()]);
+            await act(async () => root?.unmount());
+            root = null;
+        }
+        expect(more).toEqual(SELDOM.map(([what, , want, marked]) => [what, want, marked]));
+    });
+
+    it("a button that is on has no reason, and a button with a reason is off and the reason is its tip: no amount, the order being checked, an order the plugin refuses, a worst price that is none, the order limit reached; and the order that would go", async () => {
+        const refused: Quote = { ...plain, base: 0n, quote: 0n, fee: 0n, refused: "insufficient funds" };
+        const button = () => [go().disabled, go().title, text("#go")];
+        const seen: unknown[][] = [];
+        const h = handing();
+        await mount("", LIVE, h.hooks, formAt(offer(691)), [coverMarket]);
+        await market();
+        await settle();
+        seen.push(["no amount", ...button()]);
+        h.state.held = true;
+        await type("#amount", "0.1");
+        seen.push(["being checked", ...button()]);
+        await h.hand();
+        seen.push(["would go", ...button()]);
+        await press("#adv");
+        await type("#worst", "0");
+        await h.hand();
+        seen.push(["a worst price that is none", ...button()]);
+        await mount("", LIVE, answering(refused), formAt(offer(691)), [coverMarket]);
+        await market();
+        await type("#amount", "0.1");
+        await settle();
+        seen.push(["refused", ...button()]);
+        await mount("", LIVE, answering(plain), formAt(offer(691), 256), [coverMarket]);
+        await type("#amount", "0.1");
+        await settle();
+        seen.push(["order limit", ...button()]);
+        expect(seen).toEqual([
+            ["no amount", true, "Enter an amount", "Enter an amount"], ["being checked", true, "Checking the order", "Checking the order"], ["would go", false, "", "Buy issuer.#1"],
+            ["a worst price that is none", true, "Enter a worst price", "Enter a worst price"], ["refused", true, "Not enough issuer.#2", "Not enough issuer.#2"], ["order limit", true, "Order limit reached", "Order limit reached"],
         ]); // prettier-ignore
     });
 });

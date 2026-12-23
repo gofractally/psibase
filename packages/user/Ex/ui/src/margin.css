@@ -133,12 +133,12 @@
    scrolled to that edge). Nothing of this where the form fits.
    THE SHADE DARKENS TOWARD THE EDGE IN BOTH SCHEMES: a shadow on the panel, never lighter than the panel (on the dark
    scheme a shade of the ink's colour is a light band, and reads as a fault). */
-#mlines[data-held]{--shade:rgb(20 24 31/.24);--shade-dark:rgb(0 0 0/.6);overflow:hidden auto;overscroll-behavior:contain;align-content:start;
+:is(#mlines,#lines)[data-held]{--shade:rgb(20 24 31/.24);--shade-dark:rgb(0 0 0/.6);overflow:hidden auto;overscroll-behavior:contain;align-content:start;
   background:linear-gradient(var(--panel),var(--panel)) top/100% 9px no-repeat local,linear-gradient(var(--panel),var(--panel)) bottom/100% 9px no-repeat local,
     linear-gradient(var(--shade),transparent) top/100% 7px no-repeat scroll,linear-gradient(transparent,var(--shade)) bottom/100% 7px no-repeat scroll}
-@media (prefers-color-scheme:dark){:root:not([data-scheme=light]) #mlines[data-held]{--shade:var(--shade-dark)}}
-:root[data-scheme=dark] #mlines[data-held]{--shade:var(--shade-dark)}
-#mlines[data-held]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+@media (prefers-color-scheme:dark){:root:not([data-scheme=light]) :is(#mlines,#lines)[data-held]{--shade:var(--shade-dark)}}
+:root[data-scheme=dark] :is(#mlines,#lines)[data-held]{--shade:var(--shade-dark)}
+:is(#mlines,#lines)[data-held]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 #form[data-mode=margin] .sides{padding-top:8px}
 #form[data-mode=margin] #go{margin-top:9px}
 /* THE BUTTON IS OF ONE HEIGHT, WHATEVER IT SAYS. The reason it is off is words, not a short label, and may take two

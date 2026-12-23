@@ -235,10 +235,15 @@ export const ex = (p, page, scope) => {
             await x.scope.locator(selector).first().selectOption(value);
         },
         toast: (text, ms = T) => until(`the page says "${text}"`, async () => (await x.text("#toast")).includes(text), ms),
-        /** A press that sends. (What the page said of the press before it has gone first: its words are not this one's.) */
+        /**
+         * A press that sends. (What the page said of the press before it has gone first: its words are not this one's.)
+         * THE CONTROL IS ON FIRST, as for a person: one that is off takes no press, and the form's button is off, saying
+         * so, while the page is asking what the order typed does.
+         */
         send: async (selector, what) => {
             await until("the page's last word has gone", async () => (await x.count("#toast")) === 0, 15000);
-            await x.press(selector, what);
+            await until(`${what} is on`, async () => !(await x.scope.locator(selector).first().isDisabled()), 20000);
+            return x.press(selector, what);
         },
         /** The market shown is `id` (the picker, where it is another). */
         shown: async () => Number(((await x.scope.locator("#detailtext").textContent().catch(() => "")) ?? "").match(/^market (\d+) /)?.[1] ?? 0),

@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit,held,figure,transfer,rows,level,heads,way,stays,moves (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit,held,figure,transfer,rows,level,heads,way,stays,moves,spot (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -101,6 +101,15 @@
 //     list's own room; an order at the edge of what the account carries, which the market turns into a refused one
 //     and back, moves neither the button nor the press of what the refusal offers, which stands in the room under
 //     the button; and the page's words of the last press keep their room there while an offer is shown in it.
+//   - "spot": THE SPOT FORM, BUILT THE SAME WAY, under the same reading at every frame: a market order's five places
+//     and a limit order's four (where it rests or where it fills to is one place; the fee says a dash where nothing
+//     is charged), whatever figures there are; the list keeps its figures until the new ones are there; the button
+//     stands at one place, is on only over a list that says what the order does, and is off, saying the page is
+//     checking the order, from a key until the answer; a press sends the order with the worst price the fold showed;
+//     what an order hands back is a line more inside the list's own room, and stands in the room of how far one
+//     order reaches where that is not said (a market just made), which is otherwise kept empty at the list's foot;
+//     with names longer than their place every line is one line of text: the token's name gives way, the line's own
+//     name and the figure stand whole.
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -196,15 +205,15 @@ for (const engine of ENGINES) {
             ok(it.there && it.under <= 0 && it.top >= 0 && it.onTop, `${selector} is pressed but is not in view`, it);
             if (it.there) await page.locator(selector).first().click();
         };
-        /** A page of the mock at an address, as soon as its form is there (no wait of a fixed time). `high`: in a window of that height. */
-        const fresh = async (query, { tab = "order", high = height, device = null } = {}) => {
+        /** A page of the mock at an address, as soon as its form is there (no wait of a fixed time; `there`: what is waited for instead, on a network with no market, which has no form). `high`: in a window of that height. */
+        const fresh = async (query, { tab = "order", high = height, device = null, there = "#form #go" } = {}) => {
             const page = await context.newPage();
             page.on("pageerror", (e) => ok(false, `a page error at ${query}`, e.message));
             if (high !== height) await page.setViewportSize({ width, height: high });
             // (the device's own scheme, where a walk says one: the page honours it while the person has set none)
             if (device) await page.emulateMedia({ colorScheme: device });
             await page.goto(`file://${FILE}?tick=off&${query}${narrow ? `&tab=${tab}` : ""}`);
-            await page.waitForSelector("#form #go", { state: "attached" });
+            await page.waitForSelector(there, { state: "attached" });
             return page;
         };
         /** How well an element's ink stands out from what is behind it (the contrast of the two colours; null: one could not be read). */
@@ -663,7 +672,7 @@ for (const engine of ENGINES) {
         if (part("max") && !keptOnly) {
             const page = await fresh("margin=covered");
             await tap(page, "#modes button:not([aria-pressed=true])");
-            await page.waitForSelector("#form #avail");
+            await page.waitForSelector("#form #r-avail");
             await tap(page, "#form .types button:nth-child(2)");
             await tap(page, "#form .pct button:last-child");
             const taken = await page.waitForFunction(() => { const go = document.querySelector("#go"); return !!go && !go.disabled && /\d/.test(document.querySelector("#est")?.textContent ?? ""); }, null, { timeout: 5000 }).then(() => true, () => false); // prettier-ignore
@@ -2518,6 +2527,276 @@ for (const engine of ENGINES) {
                 ok(down !== null && !down.off && !then.most, "the walk's premise: after somebody's sales the order would go again", { down, then });
                 ok(then.shown === "visible" && then.says === said.says && then.button === said.button && then.box === said.box && then.room === said.room, "the offer went: the page's words of the last press are not there as they were, or something moved", { said, then });
                 await page.close();
+            }
+        }
+
+        // ---- "spot": THE SPOT FORM WHILE THE MARKET MOVES AND WHILE THE PLUGIN HAS NOT ANSWERED: what part "moves" holds
+        // of the margin form, held of the spot form, which is built the same way. A market order's worst price follows
+        // the best asking price; each answer comes 400 ms late (`?slow`), and the walk moves the market at an instant
+        // of its choosing. READ AT EVERY FRAME THE BROWSER DRAWS (frames.mjs), from the form at rest to the last frame:
+        //  - the lines under the fields have their places, those of the kind of order: of a market order what is
+        //    available, the average price, how far one order reaches (the sample book has such an end), what is paid,
+        //    the fee. A place with nothing to say says a dash;
+        //  - the button is on only over a list that says what the order does;
+        //  - while an order stands typed and the market moves, the list is as it stood until the new figures are there,
+        //    and the button is not put off and on;
+        //  - the button stands at one place in every frame;
+        //  - a press at the button's place, made while the price is asked for, while the order is asked for, and at
+        //    rest: each sends ONE order, of the amount typed and with THE WORST PRICE THE FOLD SHOWED AT THE PRESS, and
+        //    the page says "Bought";
+        //  - an amount typed over another: the figures stand, the button is off and says the page is checking the
+        //    order, a press then sends nothing, and the button comes on with the new figures.
+        // Then, with the answers at once: a line that is seldom there (what an order hands back that the book cannot
+        // fill) is a line more inside the list's own room; where how far one order reaches is not said its room stays,
+        // empty, at the foot of the list, and such a line stands in it; a limit order has its four places whether it
+        // waits or trades at once, and the button one place; and with names longer than their place every line is one
+        // line of text: the token's name gives way, and the line's own name and the figure stand whole.
+        if (part("spot") && !keptOnly) {
+            const SLOW = 400, PLACES = ["r-avail", "r-avg", "r-reach", "r-est", "r-fee"], ORDER = ["r-avg", "r-est", "r-fee"]; // prettier-ignore
+            /** The list and the button as they stand now: the lines' places (a line's id; of a line with none, its figure's, as frames.mjs reads it), each line's height, the list's box (how high; how much of it is under its last line; how far a line is from the next), and the button's top edge. */
+            const list = (page) =>
+                page.evaluate(() => {
+                    const lines = document.querySelector("#form > .sum"), tenth = (v) => Math.round(v * 10) / 10, rows = [...lines.querySelectorAll(":scope > div:not(.note):not(.blank)")]; // prettier-ignore
+                    const placeOf = (line) => line.id || (line.querySelector(":scope > b[id]") ? `r-${line.querySelector(":scope > b[id]").id}` : "");
+                    const boxes = rows.map((line) => line.getBoundingClientRect());
+                    return {
+                        under: tenth(lines.getBoundingClientRect().bottom - boxes.at(-1).bottom), pitch: boxes.length > 1 ? tenth(boxes.at(-1).top - boxes.at(-2).top) : null,
+                        go: tenth(document.querySelector("#go").getBoundingClientRect().top), high: tenth(lines.getBoundingClientRect().height), held: lines.hasAttribute("data-held"), holds: lines.scrollHeight, shows: lines.clientHeight,
+                        places: rows.map(placeOf), more: rows.filter((line) => line.hasAttribute("data-extra")).map(placeOf), highs: rows.map((line) => tenth(line.getBoundingClientRect().height)),
+                        says: Object.fromEntries(rows.map((line) => [placeOf(line), line.textContent.replace(/\s+/g, " ").trim()])), scrolled: Math.round(window.scrollY), button: document.querySelector("#go").textContent, off: document.querySelector("#go").disabled,
+                    }; // prettier-ignore
+                });
+            /** A wait that a page with a fault may never see the end of: it ends then (10 s), and the checks after it say what is wrong. */
+            const soon = (page, test, given = null) => page.waitForFunction(test, given, { polling: "raf", timeout: 10000 }).catch(() => null);
+            for (const [flags, query] of [["a network's flags", "flags=network&form=spot&"], ["the mock-up's flags", "form=spot&"]]) {
+                const page = await fresh(`${query}slow=${SLOW}`);
+                await page.waitForSelector("#form #avail", { state: "attached" });
+                ok((await page.getAttribute("#form", "data-mode")) !== "margin", `${flags}: the walk's premise: the form shown is the spot form`);
+                await tap(page, "#form .types button:nth-child(2)");
+                await page.evaluate(reader);
+                const all = [];
+                /** The frames read since the last asking (kept for the part's own account of every frame), and the presses. */
+                const read = async () => {
+                    const now = await taken(page);
+                    all.push(...now.frames);
+                    return now;
+                };
+                // (what the page sends: each `take`, as it was called; a spot order names no account to trade for)
+                await page.evaluate(() => {
+                    const mock = window.exMock, take = mock.take; // prettier-ignore
+                    window.__sent = [];
+                    mock.take = (market, side, amount, worst, atLeast, mode) => (window.__sent.push({ side, amount: String(amount), worst: `${worst.quote}/${worst.base}`, mode: mode ?? null }), take(market, side, amount, worst, atLeast, mode));
+                });
+                const sent = () => page.evaluate(() => window.__sent.splice(0));
+                /** How the plugin reads a price as the fold shows it: the price a press with that worst price sends. */
+                const reads = (text) => page.evaluate(([text]) => new Promise((done) => window.exMock.parse_price(Number(/^market (\d+) /.exec(document.querySelector("#detailtext").textContent)[1]), "BUY", text.replaceAll(",", ""))((v) => done(v ? `${v.limit.quote}/${v.limit.base}` : null))), [text]);
+                /** Somebody else trades until the best asking price of the market shown is another. */
+                const move = () =>
+                    page.evaluate(() => {
+                        const id = Number(/^market (\d+) /.exec(document.querySelector("#detailtext").textContent)[1]);
+                        const ask = () => { let best = null; window.exMock.book(id)((levels) => { best = JSON.stringify(levels.find((l) => l.side === "SELL")?.price ?? null); })(); return best; }; // prettier-ignore
+                        const was = ask();
+                        let trades = 0;
+                        while (ask() === was && trades < 5000) { window.exMock.tick_once(); trades += 1; } // prettier-ignore
+                        return { moved: ask() !== was, trades };
+                    });
+                const answered = () => ["price", "quote", "most"].every((k) => window.exMock.late.given[k] === window.exMock.late.said[k]);
+                const waits = [["while the worst price is asked for", (l) => l.given.price > l.said.price, "0.03"], ["while the order is asked for", (l) => l.given.price === l.said.price && l.given.quote > l.said.quote, "0.002"], ["at rest", null, "0.002"]];
+                const on = () => soon(page, () => { const go = document.querySelector("#go"); return !go.disabled && /^Buy /.test(go.textContent) && ["price", "quote", "most"].every((k) => window.exMock.late.given[k] === window.exMock.late.said[k]); }); // prettier-ignore
+                const typeAmount = async (text) => {
+                    await tap(page, "#amount");
+                    await page.keyboard.type(text, { delay: 10 });
+                };
+                await tap(page, "#adv");
+                await page.waitForSelector("#worst");
+                // (at rest: every answer of the form with nothing typed is in, the book's own line among them)
+                await page.waitForFunction(`!!document.querySelector("#r-reach") && (${answered})()`, null, { polling: "raf" });
+                await tap(page, "#amount");
+                // (the frames are counted from here: the fold is open and the amount has the keys; nothing the walk does from here on scrolls the page)
+                await taken(page);
+                await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+                // -- the first amount into the empty form
+                const empty = (await read()).frames.at(-1);
+                ok(empty.off && empty.says === "Enter an amount" && empty.lines.map(([id]) => id).join() === PLACES.join() && empty.lines.every(([id, text]) => ORDER.includes(id) === /—$/.test(text)), `${flags}: nothing typed: the list has not its places, those of the order each with a dash, or the button does not ask for an amount`, { says: empty.says, lines: said(empty) });
+                await typeAmount("0.03");
+                await on();
+                const first = await read();
+                const checking = first.frames.filter((f) => f.says === "Checking the order");
+                // (the premise: with the answers late the page is seen asking, for many frames)
+                ok(checking.reduce((n, f) => n + f.n, 0) >= 5 && checking.every((f) => f.off) && checking.some((f) => f.late > 0), `${flags}: the walk's premise: the answers come late, and the button is off and says the page is checking the order meanwhile`, checking.map((f) => [f.n, f.off, f.late]));
+                ok(checking.every((f) => f.lines.map(([id]) => id).join() === PLACES.join() && JSON.stringify(f.lines.filter(([id]) => !ORDER.includes(id))) === JSON.stringify(empty.lines.filter(([id]) => !ORDER.includes(id)))), `${flags}: the first amount typed: while the page checked it the list had not its places, or the lines that are not of the order did not say what they said`, [...new Set(checking.map(said))].slice(0, 3));
+                const rest = first.frames.at(-1), figured = rest.lines.filter(([, text]) => !/—$/.test(text)).map(([id]) => id); // prettier-ignore
+                ok(PLACES.every((id) => figured.includes(id)), `${flags}: the walk's premise: the order typed would go, and the list says its figures`, said(rest));
+                const place = await seen(page, "#go"), box = await page.locator("#go").boundingBox(); // prettier-ignore
+                ok(place.there && place.under <= 0 && place.top >= 0 && place.onTop, `${flags}: the button is not in view with the order typed`, place);
+                const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+                // -- a press at each instant of a move
+                for (const [when, waited, amount] of waits) {
+                    // (what the page said of the order before has gone first: its words are not this one's)
+                    await soon(page, () => !document.querySelector("#toast"));
+                    if ((await page.inputValue("#amount")) === "") {
+                        await typeAmount(amount);
+                        await on();
+                    }
+                    const before = (await read()).frames.at(-1) ?? rest;
+                    const moved = await move();
+                    ok(moved.moved, `${flags}, ${when}: the walk's premise: the best asking price moved`, moved);
+                    // (at rest: once every answer of the move has come: the fold shows the worst price of the new best asking price)
+                    if (when === "at rest") await soon(page, ([worst]) => document.querySelector("#worst").value !== worst && ["price", "quote", "most"].every((k) => window.exMock.late.given[k] === window.exMock.late.said[k]), [before.worst]);
+                    else await soon(page, `(${waited})(window.exMock.late)`);
+                    await page.mouse.click(at.x, at.y);
+                    await page.waitForFunction(() => /^Bought /.test(document.querySelector("#toast")?.textContent ?? ""), null, { timeout: 5000 }).catch(() => null);
+                    const now = await read(), press = now.presses[0], orders = await sent(); // prettier-ignore
+                    ok(now.presses.length === 1 && press.onButton && !press.off, `${flags}, ${when}: the press at the button's place did not reach the button, on`, now.presses.map((p) => ({ reached: p.reached, off: p.off, says: p.says, top: p.top, lines: said(p) })));
+                    if (!press) continue;
+                    // (the premise: the press fell in the time it was meant for)
+                    const late = await page.evaluate(() => window.exMock.late);
+                    ok(when === "at rest" ? press.late === 0 : press.late > 0, `${flags}, ${when}: the walk's premise: the press fell ${when}`, { waiting: press.late, late });
+                    // (while the order stands typed the list is as it stood; until the press the button is on)
+                    const until = now.frames.filter((f) => f.t <= press.t), gone = notAsItStood(now.frames.filter((f) => f.amount === amount), PLACES, figured), offs = until.filter((f) => f.off); // prettier-ignore
+                    ok(gone.length === 0, `${flags}, ${when}: from the market's move until the order was sent the list was not as it stood, in ${gone.reduce((n, f) => n + f.n, 0)} frames`, gone.slice(0, 2).map(said));
+                    ok(offs.length === 0, `${flags}, ${when}: between the market's move and the press the button went off, in ${offs.reduce((n, f) => n + f.n, 0)} frames`, offs.slice(0, 2).map((f) => f.says));
+                    // (while the answers are on their way the fold shows the worst price of the figures in the list: the one before the move)
+                    if (when !== "at rest") ok(press.worst === before.worst && press.ask !== before.ask, `${flags}, ${when}: at the press the book shows the new best asking price, and the fold the worst price of the list's figures`, { before: [before.ask, before.worst], press: [press.ask, press.worst] });
+                    else ok(press.worst !== before.worst, `${flags}, ${when}: after the answers the worst price in the fold is the one of the new best asking price`, { before: before.worst, press: press.worst });
+                    const shown = await reads(press.worst);
+                    ok(orders.length === 1 && orders[0].side === "BUY" && orders[0].mode === null && orders[0].worst === shown, `${flags}, ${when}: the press did not send one spot order with the worst price the fold showed (${press.worst}: ${shown})`, orders);
+                    const toast = now.frames.filter((f) => f.t > press.t).map((f) => f.toast).filter(Boolean).at(-1) ?? null;
+                    ok((toast ?? "").startsWith(`Bought ${amount} `), `${flags}, ${when}: the page did not say Bought ${amount}`, { toast, msg: await page.textContent("#msg") });
+                    await soon(page, () => document.querySelector("#amount").value === "");
+                }
+                // -- an amount typed over another, and a press while the page is checking
+                await soon(page, () => !document.querySelector("#toast"));
+                await typeAmount("0.002");
+                await on();
+                const was = (await read()).frames.at(-1);
+                await page.keyboard.type("1");
+                await soon(page, () => document.querySelector("#go").textContent === "Checking the order");
+                // (a button that is off takes no press, and an engine may say nothing of one: when the press was is read
+                // from the page's own clock, a frame after the button's words were drawn and again after the press, and
+                // held against the frames: those from the last one drawn before the press to the last one drawn before its end)
+                const clock = () => page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => drawn(performance.timeOrigin + performance.now()))));
+                const from = await clock();
+                await page.mouse.click(at.x, at.y);
+                const to = await clock();
+                await on();
+                const over = await read(), nothing = await sent(); // prettier-ignore
+                const during = over.frames.slice(Math.max(0, over.frames.findLastIndex((f) => f.t <= from)), Math.max(0, over.frames.findLastIndex((f) => f.t <= to)) + 1);
+                const asked = over.frames.filter((f) => f.amount === "0.0021" && f.says === "Checking the order"), lost = notAsItStood(over.frames, PLACES, figured); // prettier-ignore
+                ok(asked.reduce((n, f) => n + f.n, 0) >= 5 && asked.every((f) => f.off), `${flags}: an amount typed over another: the button is not off, saying the page is checking the order, until the answer has come`, over.frames.map((f) => [f.amount, f.says, f.off, f.n]));
+                ok(lost.length === 0 && asked.every((f) => JSON.stringify(f.lines) === JSON.stringify(was.lines)), `${flags}: an amount typed over another: the list did not keep its figures until the new ones came`, { was: said(was), then: [...new Set(over.frames.map(said))].slice(0, 3) });
+                ok(during.length > 0 && during.every((f) => f.amount === "0.0021" && f.says === "Checking the order"), `${flags}: the walk's premise: the press fell while the page was checking the order`, { from, to, frames: over.frames.map((f) => [f.t, f.to, f.amount, f.says]) });
+                ok(during.every((f) => f.off) && nothing.length === 0 && over.frames.every((f) => !f.toast && !f.msg), `${flags}: a press while the page is checking the order: something was sent or said, or the button was not off with that as its words`, { during: during.map((f) => [f.off, f.says]), sent: nothing, said: over.frames.map((f) => [f.toast, f.msg]).filter(([a, b]) => a || b) });
+                const then = over.frames.at(-1);
+                ok(!then.off && then.amount === "0.0021" && JSON.stringify(then.lines) !== JSON.stringify(was.lines), `${flags}: an amount typed over another: the button is not on again with the figures of the amount typed`, { says: then.says, lines: said(then) });
+                // -- over every frame of the page's life here
+                await read();
+                const onWithout = all.filter((f) => !f.off && /^Buy /.test(f.says ?? "") && notAsItStood([f], PLACES, figured).length > 0), places = all.filter((f) => f.lines.map(([id]) => id).join() !== PLACES.join()), tops = stood(all); // prettier-ignore
+                ok(onWithout.length === 0, `${flags}: the button was on over a list that does not say what the order does, in ${onWithout.reduce((n, f) => n + f.n, 0)} frames`, onWithout.slice(0, 2).map(said));
+                ok(places.length === 0, `${flags}: the list had not its places in ${places.reduce((n, f) => n + f.n, 0)} frames`, places.slice(0, 2).map(said));
+                ok(tops.length === 1, `${flags}: the button did not stand at one place in every frame (${all.reduce((n, f) => n + f.n, 0)} frames read)`, tops);
+                await page.close();
+            }
+            // -- A LINE THAT IS SELDOM THERE IS A LINE MORE INSIDE THE SAME ROOM (here: what an order hands back that
+            // the book cannot fill, of an amount larger than the book): with it the list is as high as without it
+            // and scrolls inside that height, and the button stands where it stood with nothing typed.
+            let deep = null;
+            {
+                const page = await fresh("flags=network&form=spot");
+                await page.waitForSelector("#form #avail", { state: "attached" });
+                await tap(page, "#form .types button:nth-child(2)");
+                await page.waitForSelector("#r-reach");
+                await tap(page, "#amount");
+                const without = (deep = await list(page));
+                await page.keyboard.type("50", { delay: 10 });
+                await page.waitForSelector("#r-returned");
+                const withIt = await list(page);
+                ok(without.more.length === 0 && withIt.more.join() === "r-returned", "spot: the walk's premise: an order larger than the book says what it hands back, a line more than the list's places", { without, withIt });
+                ok(withIt.go === without.go && withIt.high === without.high && withIt.scrolled === without.scrolled, "spot: a line that is seldom there made the list higher, or moved the button", { without, withIt });
+                ok(withIt.held && withIt.holds > withIt.shows, "spot: with a line more than its places the list does not scroll inside its own height", withIt);
+                await page.close();
+            }
+            // -- WHERE HOW FAR ONE ORDER REACHES IS NOT SAID, ITS ROOM STAYS, EMPTY, AT THE FOOT OF THE LIST (a book with
+            // fewer levels than one order takes: here a market the person has just made, whose book is empty): a market
+            // order's list is as high as where the line is said, the room of one line under its last one. AND THE FIRST
+            // LINE THAT IS SELDOM THERE STANDS IN THAT ROOM (an order of more than the new market's pool sells: what is
+            // handed back): the list is as high, nothing of it scrolls, and the button stands where it stood.
+            {
+                const page = await fresh("flags=network&form=spot&markets=none", { there: "#firstmarket" });
+                // (the market is made as the big walk makes it, ex-mock.mjs: these presses are the way here, not what is looked at; there is no form yet to hold them against)
+                await page.locator("#firstmarket").click();
+                await page.waitForFunction(() => document.querySelector("#ok")?.textContent === "Create");
+                await page.fill("#m-b", "1000");
+                await page.fill("#m-q", "250");
+                await page.locator("#ok").click();
+                await page.waitForSelector("#form #avail", { state: "attached" });
+                await tap(page, "#form .types button:nth-child(2)");
+                await page.waitForSelector("#r-avg");
+                const empty = await list(page);
+                ok(empty.places.join() === "r-avail,r-avg,r-est,r-fee" && deep.places.join() === PLACES.join(), "spot: the walk's premise: at a market just made a market order's list does not say how far one order reaches, and at the sample's first market it does", { made: empty.places, first: deep.places });
+                ok(empty.high === deep.high && empty.pitch !== null && Math.abs(empty.under - deep.under - empty.pitch) <= 0.5 && !empty.held, "spot: where how far one order reaches is not said, the list is not as high as where it is, with the room of that one line empty under its last line", { made: [empty.high, empty.under, empty.pitch, empty.held], first: [deep.high, deep.under, deep.pitch] });
+                await tap(page, "#amount");
+                await page.keyboard.type("5", { delay: 10 });
+                await page.waitForSelector("#r-returned");
+                const back = await list(page);
+                ok(back.places.join() === "r-avail,r-avg,r-est,r-fee,r-returned" && back.more.length === 0, "spot: the walk's premise: at the market just made an order of 5 is handed back in part, and that line is no line more than the list's rooms", { places: back.places, more: back.more });
+                // (not held: the list does not scroll. What it "holds" is not asked: on a phone a token's room for a finger, which is not drawn, reaches under the list's last line.)
+                ok(back.high === empty.high && back.go === empty.go && back.scrolled === empty.scrolled && !back.held && Math.abs(back.under - deep.under) <= 0.5, "spot: what an order hands back, where the room of how far one order reaches is empty: the list is not as high, or is held to scroll, or the button moved, or the line does not stand in that room", { empty: [empty.high, empty.go, empty.under], back: [back.high, back.go, back.under, back.held] });
+                await page.close();
+            }
+            // -- A LIMIT ORDER HAS ITS FOUR PLACES WHETHER IT WAITS OR TRADES AT ONCE: what is available; where it rests,
+            // or where it fills to; what is paid; the fee, which says a dash where nothing is charged (an order that
+            // only waits). The list is as high and the button stands at one place with nothing typed, with an order
+            // that waits and with one that trades.
+            {
+                const page = await fresh("flags=network&form=spot");
+                await page.waitForSelector("#form #avail", { state: "attached" });
+                const empty = await list(page);
+                const typed = async (price, goes) => {
+                    await page.fill("#price", price);
+                    await page.fill("#amount", "0.03");
+                    await page.waitForFunction(([goes]) => { const go = document.querySelector("#go"); return !go.disabled && /^Buy /.test(go.textContent) && !!document.getElementById(goes); }, [goes], { polling: "raf" });
+                    return list(page);
+                };
+                const waits = await typed("60000", "r-rests"), trades = await typed("70000", "r-fills"); // prettier-ignore
+                ok(empty.places.join() === "r-avail,r-rests,r-est,r-fee" && waits.places.join() === "r-avail,r-rests,r-est,r-fee" && trades.places.join() === "r-avail,r-fills,r-est,r-fee" && [empty, waits, trades].every((s) => s.more.length === 0), "spot, a limit order: the list has not its four places with nothing typed, with an order that waits and with one that trades at once", { empty: empty.places, waits: waits.places, trades: trades.places });
+                ok(/—$/.test(empty.says["r-est"]) && /—$/.test(empty.says["r-fee"]) && !/—$/.test(waits.says["r-est"]) && /—$/.test(waits.says["r-fee"]) && !/—$/.test(waits.says["r-rests"]) && [trades.says["r-fills"], trades.says["r-est"], trades.says["r-fee"]].every((line) => !/—$/.test(line)), "spot, a limit order: a place does not say its figure where there is one, or a dash where there is none (the fee of an order that only waits is none)", { empty: empty.says, waits: waits.says, trades: trades.says });
+                ok(new Set([empty.go, waits.go, trades.go]).size === 1 && new Set([empty.high, waits.high, trades.high]).size === 1 && [empty, waits, trades].every((s) => !s.held), "spot, a limit order: the list is not as high, or the button does not stand at one place, with nothing typed, with an order that waits and with one that trades", { empty: [empty.go, empty.high], waits: [waits.go, waits.high], trades: [trades.go, trades.high] });
+                await page.close();
+            }
+            // -- NAMES LONGER THAN THEIR PLACE: every line is one line of text, as high as with short names; nothing of a
+            // line is outside it; the token's name gives way (cut with "…"), first and here alone: the line's own name
+            // and the figure stand whole.
+            {
+                const measure = async (query) => {
+                    const page = await fresh(query);
+                    await page.waitForSelector("#form #avail", { state: "attached" });
+                    await tap(page, "#form .types button:nth-child(2)");
+                    await tap(page, "#amount");
+                    await page.keyboard.type("0.03", { delay: 10 });
+                    await page.waitForFunction(() => { const go = document.querySelector("#go"); return !go.disabled && /^Buy /.test(go.textContent) && !/—\s*$/.test(document.querySelector("#r-fee")?.textContent ?? "—"); }, null, { polling: "raf" });
+                    const lines = await page.evaluate(() =>
+                        [...document.querySelectorAll("#lines > div:not(.note):not(.blank)")].map((line) => {
+                            const box = line.getBoundingClientRect(), name = line.querySelector(".tok .nm, .tn"), label = line.children[0].getBoundingClientRect(); // prettier-ignore
+                            // (the figure's own text: what stands in the line's second part before its token)
+                            const digits = document.createRange(), figure = line.children[1]; // prettier-ignore
+                            digits.selectNodeContents(figure);
+                            if (name) digits.setEndBefore(figure.querySelector(".tok, .tn"));
+                            const drawn = [...digits.getClientRects()].filter((r) => r.width > 0), left = Math.min(...drawn.map((r) => r.left)), right = Math.max(...drawn.map((r) => r.right)); // prettier-ignore
+                            // (what is DRAWN of the line: its label, the figure's text, the token's coin and name, each as far as it is
+                            // shown. Not the room a token keeps for a finger in a narrow window, which is not drawn, ex.css `.tok::before`.)
+                            const shown = [label, ...drawn, ...[...line.querySelectorAll(".tok, .coin, .nm, .tn")].map((part) => part.getBoundingClientRect())];
+                            return { id: line.id, named: line.children[0].scrollWidth <= line.children[0].clientWidth, high: Math.round(box.height * 10) / 10, inside: shown.every((r) => r.left >= box.left - 0.5 && r.right <= box.right + 0.5 && r.top >= box.top - 0.5 && r.bottom <= box.bottom + 0.5), figure: drawn.length > 0 && left >= label.right - 0.5 && right <= box.right + 0.5 && new Set(drawn.map((r) => Math.round(r.top))).size === 1, cut: name ? name.scrollWidth > name.clientWidth : null, dots: name ? getComputedStyle(name).textOverflow === "ellipsis" : null };
+                        }),
+                    );
+                    const now = await list(page);
+                    await page.close();
+                    return { lines, high: now.high };
+                };
+                const short = await measure("flags=network&form=spot"), long = await measure("flags=network&form=spot&tokens=longest"); // prettier-ignore
+                ok(long.lines.length === PLACES.length && long.lines.some((line) => line.cut), "spot: the walk's premise: with labels of the person's own a market order's list has its places and a name longer than its place", long.lines);
+                ok(new Set([...short.lines, ...long.lines].map((line) => line.high)).size === 1 && long.high === short.high, "spot, names longer than their place: a line is not one line of text, as high as with short names, or the list is higher", { short: short.lines.map((line) => line.high), long: long.lines.map((line) => line.high), lists: [short.high, long.high] });
+                ok(long.lines.every((line) => line.inside && line.named && line.figure && (line.cut === null || !line.cut || line.dots)), "spot, names longer than their place: something of a line is outside it, the line's own name or a figure is cut or wrapped, or a token's name is cut without its dots", long.lines);
             }
         }
 

@@ -540,7 +540,7 @@ describe("the page", () => {
             },
         };
     };
-    it("a press of Buy never does nothing: pressed before the plugin has read what is typed, the order typed is the one that leaves, or the form says why not: under the button what the press was answered, until the button says it itself", async () => {
+    it("a press of Buy sends what the form says: until the plugin has read what is typed the button is off and says the page is checking the order; when the reading has come the order typed is the one that leaves, or the button says why not; what only the exchange knows stands under the button after the press", async () => {
         const doc = await page("");
         const { parsePrice } = await import("./lib/price");
         const { first } = await import("./lib/history");
@@ -567,47 +567,50 @@ describe("the page", () => {
         const rows = () => doc.querySelectorAll("#acct tr[data-mark]").length;
         const before = rows();
 
-        // Typed and pressed in one go: the form has no "Rests at" yet, and nothing against the order: the button is to press.
+        // Typed in one go: no reading has come. "Rests at" has its place and says a dash, and the button is off and says
+        // that the page is checking the order: a press then sends nothing, and nothing waits for a reading to send later.
         await type(field("price"), "60000.5");
         await type(field("amount"), "0.01");
-        expect([doc.querySelector("#rests"), ...says()]).toEqual([null, "Buy BTC", "", false]);
+        expect([doc.querySelector("#rests")?.textContent, ...says()]).toEqual(["—", "Checking the order", "", true]);
         await act(async () => go.click());
-        // (while the press waits for the reading the button is off, and says what it does)
-        expect([placed.length, readings.waiting > 0, ...says()]).toEqual([0, true, "Buy BTC", "", true]);
+        expect([placed.length, readings.waiting > 0, ...says()]).toEqual([0, true, "Checking the order", "", true]);
         await come();
+        // (the reading has come: the list says where the order rests, the button is the side's, and still nothing has left)
+        expect([doc.querySelector("#rests")?.textContent === "—", ...says(), placed.length]).toEqual([false, "Buy BTC", "", false, 0]);
+        await act(async () => go.click());
         await gone();
         expect(says()).toEqual(["Enter an amount", "", true]);
         expect(placed.map((o) => [o.market, o.side, o.amount, o.kind])).toEqual([[1, "BUY", 10n ** BigInt(b.precision - 2), "STANDARD"]]);
         expect(placed[0].limit).toEqual(parsePrice("60000.5", b.precision, q.precision, "BUY"));
         expect(rows() - before).toBe(1);
 
-        // What the plugin answers to the order is looked at, though it came after the press: more than she has is said, and
-        // nothing leaves. (Nothing was said against it when it was pressed: no reading had come.)
+        // More than she has: until the reading has come the button says the page is checking, and a press sends nothing.
         await type(field("price"), "60000.5");
         await type(field("amount"), "900000");
-        expect(says()).toEqual(["Buy BTC", "", false]);
+        expect(says()).toEqual(["Checking the order", "", true]);
         await act(async () => go.click());
         await come();
         // (The reading is there now: the button says it itself and is off. It is said in that one place.)
         expect([...says(), placed.length]).toEqual(["Not enough USD", "", true, 1]);
 
-        // A price that is none, the plugin says, pressed before it has said so: the form says so. Nothing leaves.
+        // A price that is none, the plugin says: until it has said so the page is checking; then the button says so. Nothing leaves.
         await type(field("amount"), "");
         await type(field("price"), "0");
         await type(field("amount"), "0.01");
-        expect(says()).toEqual(["Buy BTC", "", false]);
+        expect(says()).toEqual(["Checking the order", "", true]);
         await act(async () => go.click());
         await come();
         expect([...says(), placed.length]).toEqual(["Enter a price", "", true, 1]);
 
-        // A market order the same: pressed at once, it is sent at the worst price shown.
+        // A market order the same: off until its reading has come; pressed then, it is sent at the worst price shown.
         await act(async () => (doc.querySelectorAll(".types button")[1] as HTMLButtonElement).click());
         await type(field("amount"), "0.01");
         await fold(doc);
+        expect([...says(), taken.length]).toEqual(["Checking the order", "", true, 0]);
+        await come();
         const worst = field("worst").value;
         expect(says()).toEqual(["Buy BTC", "", false]);
         await act(async () => go.click());
-        await come();
         await gone();
         expect(says()).toEqual(["Enter an amount", "", true]);
         expect(taken.map((a) => [a[0], a[1], a[2], a[3], a[4]])).toEqual([[1, "BUY", 10n ** BigInt(b.precision - 2), parsePrice(worst, b.precision, q.precision, "BUY"), 0n]]);
@@ -737,9 +740,9 @@ describe("the page", () => {
         const come = readings.come;
         await type(field("price"), "60000.5");
         await come();
-        // THE FIRST DIGIT: no reading has come and none was before it. The button is to press (a press would wait for the reading).
+        // THE FIRST DIGIT: no reading has come and none was before it. The button is off and says the page is checking the order.
         await type(field("amount"), "9");
-        expect([readings.waiting > 0, ...says()]).toEqual([true, "Buy BTC", "", false]);
+        expect([readings.waiting > 0, ...says()]).toEqual([true, "Checking the order", "", true]);
         await come();
         expect(says()).toEqual(["Not enough USD", "", true]);
         // EACH DIGIT AFTER IT asks anew, and for a moment there is no reading: the button stays off, with the same words.
@@ -749,9 +752,9 @@ describe("the page", () => {
             await come();
             expect([typed, ...says()]).toEqual([typed, "Not enough USD", "", true]);
         }
-        // THE OTHER SIDE: what was said of the purchase is not said of the sale. Until its own reading has come, nothing is.
+        // THE OTHER SIDE: what was said of the purchase is not said of the sale. Until its own reading has come, the page is checking.
         await press(".sides .s");
-        expect([readings.waiting > 0, ...says()]).toEqual([true, "Sell BTC", "", false]);
+        expect([readings.waiting > 0, ...says()]).toEqual([true, "Checking the order", "", true]);
         await come();
         expect(says()).toEqual(["Not enough BTC", "", true]);
         // THE AMOUNT EMPTIED: the button asks for one, and nothing is kept for the amount typed next.
@@ -761,7 +764,12 @@ describe("the page", () => {
         await type(field("amount"), "0.0");
         expect([readings.waiting > 0, ...says()]).toEqual([true, "Enter an amount", "", true]);
         await type(field("amount"), "0.01");
-        expect([readings.waiting > 0, ...says()]).toEqual([true, "Sell BTC", "", false]);
+        expect([readings.waiting > 0, ...says()]).toEqual([true, "Checking the order", "", true]);
+        await come();
+        expect(says()).toEqual(["Sell BTC", "", false]);
+        // AN AMOUNT SHE HAS TYPED OVER ONE SHE HAS: the page checks that one too, and the button is off meanwhile.
+        await type(field("amount"), "0.012");
+        expect([readings.waiting > 0, ...says()]).toEqual([true, "Checking the order", "", true]);
         await come();
         expect(says()).toEqual(["Sell BTC", "", false]);
         // AN AMOUNT OVER, THEN ONE SHE HAS: the words go when the reading of that one has come, and the button is to press.

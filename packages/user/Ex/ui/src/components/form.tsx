@@ -8,11 +8,12 @@ import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, 
 
 import type { Balance, Level, Market, Mode, OrderInput, OrderKind, Ppm, Price, Quantity, Quote, Ratio, Side } from "../hooks";
 import { clean, fieldText, parseAmount, pct, shortStamp, stamp, typedStamp, typedTime, units } from "../lib/num";
+import { heldHeight } from "../lib/held";
 import { quoteFloor, withinReach } from "../lib/price";
 import { first } from "../lib/history";
 import { unreadSaid } from "../lib/failure";
 import { useKept, useLive } from "../lib/use";
-import { type Pending, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, noBalances, prices, stopWords, tokenLabel, usePage, words } from "../view";
+import { CHECKING, type Pending, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, noBalances, prices, stopWords, tokenLabel, usePage, words } from "../view";
 import { Answer, type Answered, calmly, useUnread } from "./answer";
 import { Figure } from "./figure";
 import { Tok } from "./token";
@@ -45,13 +46,13 @@ export const expiryTime = (choice: string, typed: string, now: number): number |
  * nothing is drawn (`dash`: the line with a dash, where the lines of a sheet stand before their figures come; `none`:
  * the dash as the place writes it). The surcharge's line is one more than the lines that always stand (`data-extra`).
  */
-export function FeeLines({ q, rate, write, at = "", dash = false, none = "—" }: { q: Pick<Quote, "fee" | "surcharge"> | null | undefined; rate: Ppm; write: (atoms: Quantity) => ReactNode; at?: string; dash?: boolean; none?: ReactNode }) {
+export function FeeLines({ q, rate, write, at = "", dash = false, none = "—", room = false }: { q: Pick<Quote, "fee" | "surcharge"> | null | undefined; rate: Ppm; write: (atoms: Quantity) => ReactNode; at?: string; dash?: boolean; none?: ReactNode; room?: boolean }) {
     const fee = q && q.fee > 0n ? q.fee : null, over = fee !== null && !!q && q.surcharge > 0n; // prettier-ignore
     if (fee === null && !dash) return null;
     return (
         <>
             <div id={at + "r-fee"}><span id={at + "l-fee"}>{over ? "Fee" : `Fee ${pct(rate)}`}</span><b id={at + "fee"}>{fee !== null ? write(fee) : none}</b></div>
-            {over && <div id={at + "r-surcharge"} className="of" data-extra=""><span id={at + "l-surcharge"}>of which surcharge</span><b id={at + "surcharge"}>{write(q.surcharge)}</b></div>}
+            {over && <div id={at + "r-surcharge"} className="of" data-extra={room ? undefined : ""}><span id={at + "l-surcharge"}>of which surcharge</span><b id={at + "surcharge"}>{write(q.surcharge)}</b></div>}
         </>
     ); // prettier-ignore
 }
@@ -138,6 +139,66 @@ export function useKeptBox() {
     return box;
 }
 /**
+ * THE LINES BETWEEN THE FIELDS AND THE BUTTON ARE HELD TO THEIR ROOM AND SCROLL INSIDE IT (the margin form's `#mlines`,
+ * this form's `#lines`; margin.css `[data-held]`; the box can take the focus then, so that keys scroll it).
+ * THE LINES GIVE WAY BEFORE THE FORM LEAVES THE WINDOW (`toWindow`, the margin form's: a layout choice of the page's,
+ * changeable; lib/held.ts). Where the form, with the page not scrolled, would end under the window's bottom edge, the
+ * lines are held to the room there is: the fields, Advanced and the button stay in view, none of them under
+ * the button's box. TO WHOLE LINES: the box ends at the foot of a line, never across one, so that no line is cut by
+ * its edge. WITH ROOM FOR NOT ONE WHOLE LINE nothing is held and the form is as it was, the button kept at the
+ * window's edge and the page scrolling under it. WHERE THE FORM FITS nothing is held and nothing scrolls.
+ * MEASURED BY THE FORM ITSELF with nothing held (the hold is taken off for the measure and put back before anything
+ * is painted, and the lines stay scrolled to where they were): after every drawing of the form, when the window
+ * changes its size, and when the strip over the form does. Where the lines are held and nothing has changed, the
+ * box is left alone. No timer.
+ * `toWindow` false (this form's): the window holds nothing, and the form scrolls under its button as it did; only a
+ * line more than the places have room for is scrolled to (below: the room is never more than the places').
+ */
+export function useHeldLines(toWindow = true) {
+    const lines = useRef<HTMLDivElement>(null);
+    // (what the lines are held to now, and what they hold then: null where nothing is held)
+    const now = useRef<{ room: number; holds: number } | null>(null);
+    const measure = useRef(() => {
+        const el = lines.current, form = el?.parentElement; // prettier-ignore
+        if (!el || !form) return;
+        /** The room: the window's height under the form's top, the page not scrolled, less all of the form that is not the lines. */
+        const room = () => { if (!toWindow) return Infinity; const all = form.getBoundingClientRect(); return window.innerHeight - (all.top + window.scrollY) - (all.height - el.getBoundingClientRect().height); }; // prettier-ignore
+        // HELD, AND NOTHING HAS CHANGED (the same room, the lines holding what they held): the box is not touched. A
+        // drawing of the form that changes nothing (a price that moved) then breaks off no scroll that is under way.
+        if (now.current && Math.floor(room()) === now.current.room && el.scrollHeight === now.current.holds) return;
+        const at = el.scrollTop;
+        el.style.maxHeight = "";
+        // (where each line ends, from the box's top, with nothing held: the box ends at the foot of one of them, never across one)
+        const box = el.getBoundingClientRect(), style = getComputedStyle(el), under = (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0); // prettier-ignore
+        const drawn = [...el.children].map((line) => ({ box: line.getBoundingClientRect(), extra: line.hasAttribute("data-extra") })).filter((line) => line.box.height > 0);
+        const ends = drawn.map((line) => line.box.bottom - box.top + under);
+        // THE ROOM IS NEVER MORE THAN THE PLACES': a line that is seldom there (`data-extra`) is a line more inside the
+        // room of the lines that always stand, and takes none of its own. (Each such line with the gap to the next.)
+        const gap = parseFloat(style.rowGap) || 0, more = drawn.filter((line) => line.extra).reduce((sum, line) => sum + line.box.height + gap, 0); // prettier-ignore
+        const space = Math.min(room(), box.height - more), high = heldHeight(ends, space); // prettier-ignore
+        el.toggleAttribute("data-held", high !== null);
+        if (high === null) return void (el.removeAttribute("tabindex"), (now.current = null));
+        el.style.maxHeight = `${Math.round(high * 100) / 100}px`;
+        el.tabIndex = 0;
+        el.scrollTop = at;
+        now.current = { room: Math.floor(room()), holds: el.scrollHeight };
+    }).current;
+    useLayoutEffect(measure);
+    useLayoutEffect(() => {
+        // (what stands over the form and moves its top: the strip. Nothing whose size the lines' own height changes is
+        // watched: the measure would then answer itself)
+        const over = document.getElementById("strip");
+        const sized = typeof ResizeObserver === "undefined" || !over ? null : new ResizeObserver(measure);
+        if (over) sized?.observe(over);
+        window.addEventListener("resize", measure);
+        return () => {
+            sized?.disconnect();
+            window.removeEventListener("resize", measure);
+        };
+    }, [measure]);
+    return lines;
+}
+/**
  * WHAT A PRESS OR A CHOICE HAS JUST OPENED IS BROUGHT INTO VIEW (the fields of Advanced, the date of "A date", the
  * fields an order type adds): no further than it needs, and wholly above the kept box (the window's scroll padding).
  * `shows`: what is open at that place now, "" for nothing. The place is scrolled to when that changes to something;
@@ -190,7 +251,7 @@ export function OrderForm(props: {
     const [msg, setMsg] = useState<Answered>("");
     const [busy, setBusy] = useState(false);
     const nextKey = useRef(1);
-    const kept = useKeptBox();
+    const kept = useKeptBox(), lines = useHeldLines(false); // prettier-ignore
     useShown("adv", type === "stop" ? "" : "fold");
     useShown("advbox", adv && type !== "stop" ? type : "");
     useShown("f-expat", adv && type === "limit" && expires === "custom" ? "date" : "");
@@ -242,30 +303,67 @@ export function OrderForm(props: {
     // ---- what was typed, as the plugin reads it
     const amount = parseAmount(amountText, px.bp);
     // (A reading of a price: undefined while the plugin has not answered; null: it answered that this is no price.)
-    const parsed = useLive(`pp:${market.id}:${side}:${price}`, type !== "market" && price ? () => hooks.parse_price(market.id, side, price) : null);
+    const parsedAsked = useLive(`pp:${market.id}:${side}:${price}`, type !== "market" && price ? () => hooks.parse_price(market.id, side, price) : null);
     // a market order's worst price: from what is offered now, unless the person typed one
     const autoWorst = useMemo(() => {
         const ref = bestNumber(buy ? "SELL" : "BUY") || px.last;
         return priceField(ref * (buy ? 1 + settings.tolerance / 1e6 : 1 - settings.tolerance / 1e6));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [book, buy, px.last, settings.tolerance]);
-    // (a field the person has emptied stays empty for them to type in; until they have, the order goes by the price worked out)
-    const worstShown = worstTyped ? worst : autoWorst, worstText = worstShown || autoWorst; // prettier-ignore
-    const worstParsed = useLive(`pw:${market.id}:${side}:${worstText}`, type === "market" && worstText ? () => hooks.parse_price(market.id, side, worstText) : null);
+    // WHAT IS ASKED NOW: the worst price follows the market at once (unless the person typed one; a field they have
+    // emptied stays empty for them to type in, and until they have, the order goes by the price worked out), and with
+    // it the order whose reading is asked for. What is SHOWN, and sent, is the reading in hand (`reading`, below).
+    const worstText = (worstTyped ? worst : "") || autoWorst;
+    const worstParsedAsked = useLive(`pw:${market.id}:${side}:${worstText}`, type === "market" && worstText ? () => hooks.parse_price(market.id, side, worstText) : null);
 
-    const limit: Ratio | null = type === "market" ? (worstParsed?.limit ?? null) : (parsed?.limit ?? null);
+    const limitAsked: Ratio | null = type === "market" ? (worstParsedAsked?.limit ?? null) : (parsedAsked?.limit ?? null);
     const expiry = () => expiryTime(expires, expAt, hooks.now());
-    const order: OrderInput | null = limit && type !== "stop" ? { market: market.id, mode: "SPOT", side, amount, limit, kind: type === "market" ? "STANDARD" : kind, expires: null, auto: true } : null;
+    const orderAsked: OrderInput | null = limitAsked && type !== "stop" ? { market: market.id, mode: "SPOT", side, amount, limit: limitAsked, kind: type === "market" ? "STANDARD" : kind, expires: null, auto: true } : null;
     const atLeast = type === "market" ? (whole ? amount : 0n) : null;
-    const q = useLive(`q:${key(order)}:${atLeast}`, order ? () => hooks.quote(order, atLeast) : null);
+    const quoteAsked = useLive(`q:${key(orderAsked)}:${atLeast}`, orderAsked ? () => hooks.quote(orderAsked, atLeast) : null);
     // (A reading that refuses says why, and not what the order would have done. How much there is inside the worst price,
     // where the whole of the order is not there, is the reading of the same order filled as far as it goes.)
-    const part = useLive(`qp:${key(order)}`, order && q?.refused === "filled too little" ? () => hooks.quote(order, 0n) : null);
+    const partWanted = !!orderAsked && quoteAsked?.refused === "filled too little";
+    const partAsked = useLive(`qp:${key(orderAsked)}`, orderAsked && partWanted ? () => hooks.quote(orderAsked, 0n) : null);
     // (a Lend order: whether it would earn where it rests)
-    const lq = useLive(`lq:${key(order)}`, order && features.stage2 && type === "limit" && kind === "LEND" ? () => hooks.lend_quote(order) : null);
+    const lendWanted = !!orderAsked && features.stage2 && type === "limit" && kind === "LEND";
+    const lendAsked = useLive(`lq:${key(orderAsked)}`, orderAsked && lendWanted ? () => hooks.lend_quote(orderAsked) : null);
+    /**
+     * THE READING IN HAND (as the margin form has it, components/margin.tsx): the newest order of which the plugin
+     * has said everything (the price as it reads it; and of a price that is one, what the order would do, with what
+     * is asked beside that: the same order filled as far as it goes, a Lend order's earning). EVERYTHING THE FORM
+     * SAYS OF THE ORDER IS OF THIS ONE READING, AND A PRESS SENDS ITS ORDER: the lines, the button and its reason,
+     * the worst price in the fold. The market moves, and a market order's worst price with it: the reading of the new
+     * price is asked for, and UNTIL IT HAS COME THE ONE IN HAND STANDS (its figures, its worst price, the button as
+     * it was). No line goes empty in between, and nothing is asked between a press and the sending.
+     * `typed`: what the person gave (the side, the kind of order, the amount, the price or a worst price of their
+     * own). A reading of what they gave BEFORE is not of the order as typed: its figures stand until the new ones
+     * come (no line goes empty), and the button is off and says the page is asking (`CHECKING`). It is dropped where
+     * the kind of order is another (the market, the side, Limit / Market / Stop, an amount or none).
+     */
+    const typedNow = `${page.user}:${market.id}:${side}:${type}:${kind}:${amount}:${whole}:${type !== "market" ? price : worstTyped ? `=${worst}` : "auto"}`;
+    const priceCame = type === "market" ? worstParsedAsked : parsedAsked;
+    const complete = (!(type === "market" ? worstText : price) || priceCame !== undefined) && (!priceCame || type === "stop" || (quoteAsked !== undefined && (!partWanted || partAsked !== undefined) && (!lendWanted || lendAsked !== undefined)));
+    const readingAsked = useMemo(
+        () => (complete ? { typed: typedNow, worst: worstText, parsed: parsedAsked, worstParsed: worstParsedAsked, order: orderAsked, atLeast, q: quoteAsked, part: partAsked, lq: lendAsked } : undefined),
+        // (the order and its least are of what was typed and of the price as read: named by those)
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [complete, typedNow, worstText, parsedAsked, worstParsedAsked, quoteAsked, partAsked, lendAsked],
+    );
+    const reading = useKept(`${page.user}:${market.id}:${side}:${type}:${amount === 0n}`, readingAsked);
+    /** The page knows what the order AS TYPED does (of a worst price that may be a moment old). */
+    const settled = reading !== undefined && reading.typed === typedNow;
+    const parsed = reading?.parsed, worstParsed = reading?.worstParsed, q = reading?.q, part = reading?.part, lq = reading?.lq; // prettier-ignore
+    // (the worst price shown is the one of the reading in hand: the one a press sends)
+    const worstShown = worstTyped ? worst : (reading?.worst ?? autoWorst);
+    const limit: Ratio | null = type === "market" ? (worstParsed?.limit ?? null) : (parsed?.limit ?? null);
 
     // A worst price typed past what one order reaches is set back to it.
-    const reachText = q?.reach ? px.grid(q.reach) : null;
+    // HOW FAR ONE ORDER REACHES is of the book, not of the order typed: what the plugin said of it last stands while no
+    // reading is in hand (the first amount typed into an empty form among those moments), so that its line does not go
+    // and come and the lines under it stand where they stood. (Null: the plugin said that the book has no such end.)
+    const reach = useKept(`${page.user}:${market.id}:${side}:${type}`, q ? (q.reach ?? null) : undefined);
+    const reachText = reach ? px.grid(reach) : null;
     useEffect(() => {
         if (type !== "market" || !q?.reach || !worstParsed) return;
         if (withinReach(worstParsed.limit, q.reach, side).setBack) {
@@ -362,7 +460,9 @@ export function OrderForm(props: {
 
     // ---- the preview
     // (what the trade is charged, in the token handed over: a purchase the quote token, a sale the base)
-    const charged = (atoms: Quantity) => (buy ? px.quote(atoms, px.qp) + " " + quote : px.base(atoms, px.bp) + " " + base);
+    const charged = (atoms: Quantity) => (buy ? <>{px.quote(atoms, px.qp)} <span className="tn">{quote}</span></> : <>{px.base(atoms, px.bp)} <span className="tn">{base}</span></>); // prettier-ignore
+    // (a limit order: something of it trades now; something of it waits, or it is not known yet that nothing does)
+    const fills = type === "limit" && amount > 0n && !!q && q.base > 0n, rests = type === "limit" && !!parsed && (!q || q.rests > 0n || amount === 0n); // prettier-ignore
     // YOU PAY IS THE QUOTE'S: what the order takes, as the plugin says it (the trade, the fee and what is charged over
     // it, what waits): no sum of the page's. YOU GET, of a sale, is in the other token, which the quote says no one
     // figure of: what it trades for, and what the part that waits would bring at its price.
@@ -373,6 +473,11 @@ export function OrderForm(props: {
     const taking = type === "market";
     const underMinimum = (does: Quote) => !taking && amount > 0n && does.minimum > 0n && amount < does.minimum;
     const under = !!q && underMinimum(q);
+    // THE ROOM OF A LINE THAT IS NOT SAID (how far one order reaches, at a book with no such end for one order) IS TAKEN
+    // BY THE FIRST LINE THAT IS SELDOM THERE: a surcharge within the fee, else what the order hands back.
+    const spare = type === "market" && !reachText;
+    const surcharged = amount > 0n && !!q && q.fee > 0n && q.surcharge > 0n;
+    const handsBack = type !== "stop" && !!q && q.returned > 0n && amount > 0n && !under;
     const tooSmall = (does: Quote): string | null => {
         if (underMinimum(does)) return `Minimum ${px.base(does.minimum)} ${base}`;
         if (taking && amount > 0n && does.refused === "order too small") return `Minimum ${buy ? px.quote(does.least_take) + " " + quote : px.base(does.least_take) + " " + base}`;
@@ -413,17 +518,22 @@ export function OrderForm(props: {
      * No price, or one that is none: "Enter a price". Otherwise what the plugin's reading of the order says (`whyNot`).
      * It has its side's colour only while it can be pressed. Under it (`#msg`) stands only what a press was answered with.
      *
-     * NO FLASH BETWEEN TWO KEYS. Each key typed asks a new reading, and for a moment there is none: through that moment
-     * what the reading before it left stands, the grey and its words. It is dropped with the market, the side, the
-     * order's type and kind, the account and the person, and when the amount is emptied. Where nothing is kept and no
-     * reading has come the button can be pressed, and the press waits for the reading (`place`).
+     * AND IT IS ON ONLY WHERE THE PAGE KNOWS WHAT THE ORDER AS TYPED DOES: over lines that say what a press sends
+     * (`reading`). The market moves and the reading in hand stands, the button with it: it is not put off and on.
+     *
+     * NO FLASH BETWEEN TWO KEYS. Each key typed asks a new reading, and for a moment the one in hand is of what was
+     * typed before: through that moment the grey and its words stand, where that reading left a reason. Where it left
+     * none (the order would have gone), or nothing is kept, the button is off and says the page is asking
+     * (`CHECKING`): nothing waits for a press, and no press is made over figures of another order. What is kept is
+     * dropped with the market, the side, the order's type and kind, the account and the person, and when the amount
+     * is emptied.
      */
     const priceText = type === "market" ? worstText : price, noPrice = type === "market" ? "Enter a worst price" : "Enter a price"; // prettier-ignore
     const read = type === "market" ? worstParsed : parsed;
-    // (undefined: a reading has not come. A stop has a price to be read and no reading of what it would do.)
+    // (undefined: the page does not know what the order as typed does: no reading of it has come. A stop has a price to be read and no reading of what it would do.)
     // (With the words: whether their cause is inside the fold. A market order's price is its worst price, which is.)
     const priceAsked: [string, boolean] = [noPrice, type === "market"];
-    const says: [string | null, boolean] | undefined = read === undefined ? undefined : read === null ? priceAsked : type === "stop" ? [null, false] : !q || (q.refused === "filled too little" && !part) ? undefined : [whyNot(q, part ?? null), causeFolded(q)];
+    const says: [string | null, boolean] | undefined = !settled || read === undefined ? undefined : read === null ? priceAsked : type === "stop" ? [null, false] : !q || (q.refused === "filled too little" && !part) ? undefined : [whyNot(q, part ?? null), causeFolded(q)];
     const scope = `${page.user}:${market.id}:${side}:${type}:${kind}:${amount === 0n}`;
     const verdict = useKept(scope, says?.[0]), verdictFolded = useKept(scope, says?.[1]); // prettier-ignore
     // A READING THAT COULD NOT BE HAD: the button says so in the page's words for that kind of failure (`whyNot`), and
@@ -432,7 +542,8 @@ export function OrderForm(props: {
     const unread = useUnread(scope, q);
     const unreadDetails = useMemo(() => (unread?.raw ? { ...unread, text: "" } : null), [unread]);
     const trade = action === "trade";
-    const [off, offFolded]: [string | null, boolean] = !trade ? [null, false] : full ? ["Order limit reached", false] : amount === 0n ? ["Enter an amount", false] : !priceText ? priceAsked : [verdict ?? null, !!verdict && !!verdictFolded];
+    const [off, offFolded]: [string | null, boolean] =
+        !trade ? [null, false] : full ? ["Order limit reached", false] : amount === 0n ? ["Enter an amount", false] : !priceText ? priceAsked : says ? [says[0], !!says[0] && says[1]] : [verdict || CHECKING, !!verdict && !!verdictFolded]; // prettier-ignore
 
     /**
      * THE ADVANCED FOLD holds what an order seldom needs: a limit order's kind and its time, a market order's worst
@@ -455,14 +566,15 @@ export function OrderForm(props: {
     }, [offFolded]);
 
     /**
-     * THE PRESS GOES BY WHAT IS TYPED. What the form shows of it is the plugin's reading (the price as the fraction it
-     * is; what the order would do now). Where a reading has not arrived when the button is pressed, the press asks
-     * for it and waits for the answer: an order leaves, or the word under the button says why not (`whyNot`: the words
-     * the button says by itself once that reading is there). Never nothing. Resolves to the words of why not (the
-     * form's own, or the page's for a failure of the sending), or null.
+     * WHAT A PRESS SENDS IS WHAT THE FORM SAYS AT THE PRESS: the order of the reading in hand, whose figures the lines
+     * show and whose worst price the fold shows. Nothing is asked anew between the press and the sending. (The button
+     * is on only where there is such a reading, of the order as typed, that would go: the lines before the sending
+     * say why not where a press comes without one, and send nothing.) Resolves to the words of why not (the form's
+     * own, or the page's for a failure of the sending), or null.
      */
-    const place = async (text: string): Promise<Answered | null> => {
-        const priced = read ?? (await first(hooks.parse_price(market.id, side, text)));
+    const place = async (): Promise<Answered | null> => {
+        if (!reading || !settled) return CHECKING;
+        const priced = read;
         if (!priced) return noPrice;
         const limit = priced.limit;
         if (type === "stop") {
@@ -473,17 +585,16 @@ export function OrderForm(props: {
             setAmount(""); setTotal(""); props.onPlaced(true); // prettier-ignore
             return null;
         }
-        // (the order shown is this same one whenever its price had been read: then what it would do is on the form already)
-        const sent: OrderInput = order ?? { market: market.id, mode: "SPOT", side, amount, limit, kind: type === "market" ? "STANDARD" : kind, expires: null, auto: true };
-        const does = (order && q) || (await first(hooks.quote(sent, atLeast)));
-        const fits = does.refused === "filled too little" ? (order && part) || (await first(hooks.quote(sent, 0n))) : null;
-        const no = whyNot(does, fits);
+        // (the order sent is the one whose figures the lines show)
+        const sent = reading.order, does = reading.q; // prettier-ignore
+        if (!sent || !does) return CHECKING;
+        const no = whyNot(does, does.refused === "filled too little" ? (reading.part ?? null) : null);
         if (no) return no;
         const rests = does.rests > 0n && does.rests_at ? { price: does.rests_at, base: does.rests } : null;
         const pendingKey = nextKey.current++;
         if (rests) props.onPending({ key: pendingKey, market: market.id, side, ...rests }, pendingKey);
         const done = does.base > 0n ? `${buy ? "Bought" : "Sold"} ${px.base(does.base)} ${base}` : "Order placed";
-        const refused = await page.act(type === "market" ? hooks.take(market.id, side, amount, limit, atLeast ?? 0n) : hooks.place_limit({ ...sent, expires: type === "limit" ? expiry() : null }), done);
+        const refused = await page.act(type === "market" ? hooks.take(market.id, side, sent.amount, sent.limit, reading.atLeast ?? 0n) : hooks.place_limit({ ...sent, expires: type === "limit" ? expiry() : null }), done);
         if (rests) props.onPending(null, pendingKey);
         if (refused) return refused;
         setAmount(""); setTotal(""); setWorstTyped(false); // prettier-ignore
@@ -493,11 +604,11 @@ export function OrderForm(props: {
     const submit = async () => {
         if (action === "signin") return hooks.sign_in();
         if (action === "deposit") return page.open({ kind: "fund", what: "deposit", token: market.quote.id, within: market.id });
-        // (The button is off while it has a reason: no press comes here with one.)
+        // (The button is off while it has a reason, and the reason is its words: no press comes here with one.)
         if (off !== null) return;
         setMsg("");
         setBusy(true);
-        const refused = await place(priceText);
+        const refused = await place();
         setBusy(false);
         if (refused) setMsg(refused);
     };
@@ -595,29 +706,42 @@ export function OrderForm(props: {
                     </div>
                 </>
             )}
-            {lq && lq.earning !== null && kind === "LEND" && type === "limit" && (
-                <div id="lendchip">{lq.earning ? <span className="tag b" data-earning="true">● Earning</span> : <span className="tag warn" data-earning="false">▲ Not earning at this price</span>}</div>
+            {/* (a Lend order's chip has its room from the choice of Lend on, ex.css `#lendchip`: what the plugin then says of the order fills it, and moves nothing) */}
+            {features.stage2 && kind === "LEND" && type === "limit" && (
+                <div id="lendchip">{lq && lq.earning !== null && (lq.earning ? <span className="tag b" data-earning="true">● Earning</span> : <span className="tag warn" data-earning="false">▲ Not earning at this price</span>)}</div>
             )}
-            <div className="sum">
+            {/* THE LINES HAVE THEIR PLACES, AND THE PLACES ARE THOSE OF THE KIND OF ORDER (Limit, Market or Stop), NOT OF ITS
+                FIGURES (as the margin form's, components/margin.tsx). A limit order: what is available, where it fills to
+                or where it rests (the one place of the two), what is paid or got, the fee. A market order: what is
+                available, its average price, how far one order reaches, what is paid or got, the fee. A place with nothing
+                to say says a dash; how far one order reaches, said only of a book deep enough to have an end for one order,
+                keeps its room EMPTY AT THE FOOT of the lines where it is not said (`.blank`). Each is one line of text of
+                one height (ex.css `#lines`). So figures that come, change or go move nothing under the lines: the button
+                stands where it stood. WHAT IS SELDOM THERE has no place (`data-extra`: a limit order that fills in part and
+                rests; a surcharge within the fee; what an order hands back): it is a line more INSIDE the same room, which
+                then scrolls (`useHeldLines`). Where the room of how far one order reaches is empty, the first such line
+                stands in it and is no line more (`spare`): nothing scrolls while every line has a room. */}
+            <div className="sum" id="lines" ref={lines}>
                 {/* what the app does later with no press: the person's permission is this choice in this form */}
                 {type === "limit" && expires !== "none" && expiry() !== null && <div className="note" id="exp-does">{expiryWords("ARMED", stamp(expiry() ?? 0)).says} {WHILE_ANY_DEVICE}</div>}
                 {type === "stop" && limit && <div className="note" id="stop-does">{stopWords(!buy, "ARMED", true, px.text(px.ratio(limit)))?.says} {WHILE_THIS_DEVICE}</div>}
-                <div><span>Available</span><b id="avail">{page.user && !lost ? <>{buy ? px.quote(have, px.qp) : px.base(have, px.bp)} <Tok t={buy ? market.quote : market.base} m={market} /></> : "—"}</b></div>
-                {type === "limit" && q && q.base > 0n && <div id="r-fills"><span>Fills to</span><b id="fills">{px.text(Number(price) || 0)}</b></div>}
-                {type === "limit" && parsed && (!q || q.rests > 0n || amount === 0n) && (
-                    <div id="r-rests"><span>Rests at</span><b id="rests" className="rest">{px.rests(parsed.shown)}</b></div>
-                )}
+                <div id="r-avail"><span>Available</span><b id="avail">{page.user && !lost ? <>{buy ? px.quote(have, px.qp) : px.base(have, px.bp)} <Tok t={buy ? market.quote : market.base} m={market} /></> : "—"}</b></div>
+                {fills && <div id="r-fills"><span>Fills to</span><b id="fills">{px.text(Number(price) || 0)}</b></div>}
+                {type === "limit" && (!fills || rests) && <div id="r-rests" data-extra={fills ? "" : undefined}><span>Rests at</span><b id="rests" className={parsed && rests ? "rest" : undefined}>{parsed && rests ? px.rests(parsed.shown) : "—"}</b></div>}
                 {type === "market" && <div id="r-avg"><span>Avg. price</span><b id="avg">{q && q.base > 0n ? px.text(px.ratio(q)) : "—"}</b></div>}
                 {type === "market" && reachText && <div id="r-reach"><span>One order reaches to</span><b id="reach">{reachText} now</b></div>}
                 {type !== "stop" && (
-                    <div id="r-est"><span id="l-est">{buy ? "You pay" : "You get"}</span><b id="est">{amount && q && sum > 0n ? (type === "market" ? "≈ " : "") + px.quote(sum, px.qp) + " " + quote : "—"}</b></div>
+                    <div id="r-est"><span id="l-est">{buy ? "You pay" : "You get"}</span><b id="est">{amount && q && sum > 0n ? <>{(type === "market" ? "≈ " : "") + px.quote(sum, px.qp)} <span className="tn">{quote}</span></> : "—"}</b></div>
                 )}
-                {type !== "stop" && <FeeLines q={q} rate={market.fee_ppm} write={charged} />}
-                {type !== "stop" && q && q.returned > 0n && amount > 0n && !under && <div id="r-returned"><span>Returned</span><b id="returned">{px.base(q.returned)} <Tok t={market.base} m={market} /></b></div>}
+                {type !== "stop" && <FeeLines q={amount ? q : null} rate={market.fee_ppm} write={charged} dash room={spare} />}
+                {handsBack && <div id="r-returned" data-extra={spare && !surcharged ? undefined : ""}><span>Returned</span><b id="returned">{px.base(q.returned)} <Tok t={market.base} m={market} /></b></div>}
+                {spare && !surcharged && !handsBack && <div className="blank" aria-hidden="true" />}
             </div>
             {/* (the button and its line: always in view, ex.css `.gobox`; what is in view ends at it, `useKeptBox`) */}
             <div className="gobox" id="gobox" ref={kept}>
-            <button id="go" className={goClass} disabled={busy || off !== null || action === "none"} onClick={() => void submit()}>{off ?? (action === "trade" ? <>{buy ? "Buy " : "Sell "}<Tok t={market.base} m={market} /></> : goText)}</button>
+            {/* (the button is of one height whatever it says: words that are no short label, as the reason it is off,
+                take two lines at the most, ex.css `#go .says`; all of them are its tip) */}
+            <button id="go" className={goClass} disabled={busy || off !== null || action === "none"} title={off ?? undefined} onClick={() => void submit()}>{off !== null ? <span className="says">{off}</span> : action === "trade" ? <>{buy ? "Buy " : "Sell "}<Tok t={market.base} m={market} /></> : goText}</button>
             {/* (What a press was answered with; not what the button says itself by now. To somebody the button does not trade for, signed out or with nothing held, the minimums are said here and nothing of what they have.) */}
             <div id="msg" role="status" className={calmly(answered) ? "calm" : undefined}><Answer answer={answered} /></div>
             </div>

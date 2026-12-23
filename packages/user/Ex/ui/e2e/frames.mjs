@@ -1,5 +1,7 @@
-// THE MARGIN FORM, READ AT EVERY FRAME THE BROWSER DRAWS (ex-margin.mjs, ex-walk-moving.mjs): what the button says,
-// whether it is on, and where it stands; every line of what the order does; the best asking price in the book and the
+// THE ORDER FORM (Margin's, or Spot's), READ AT EVERY FRAME THE BROWSER DRAWS (ex-margin.mjs, ex-walk-moving.mjs): what
+// the button says, whether it is on, and where it stands; every line of what the order does (the form's own list, the
+// margin form's `#mlines` and the spot form's `#lines`: a line's place by its id; the empty room of a line that is not
+// said is no line); the best asking price in the book and the
 // worst price in the fold; where the press of what a refusal offers stands, and the box of the button and the room
 // under it; and, of every press of the pointer, what it reached and how the form stood at that instant. Nothing of the page is changed: it is only looked at. A walk that says "in no frame" has read every frame
 // of the stretch it speaks of, not a sample of them: `reader` runs in the page, once a frame, for as long as the
@@ -21,6 +23,8 @@ export const reader = () => {
         const l = window.exMock?.late;
         return l ? Object.keys(l.given).reduce((n, k) => n + l.given[k] - l.said[k], 0) : null;
     };
+    /** A line's place: its id; of a line that has none (a page before the lines had their places), the id of its figure, as a place's. */
+    const placeOf = (line) => line.id || (line.querySelector(":scope > b[id]") ? `r-${line.querySelector(":scope > b[id]").id}` : "");
     /** An element's box: its top edge, its left edge, how wide and how high (null: it is not there). */
     const boxOf = (e) => (e ? [e.getBoundingClientRect()].map((b) => [b.top, b.left, b.width, b.height].map((v) => Math.round(v * 10) / 10))[0] : null);
     const form = () => {
@@ -29,7 +33,7 @@ export const reader = () => {
             most: boxOf(document.querySelector("#o-most")), foot: boxOf(document.querySelector("#gobox")),
             off: go ? go.disabled : null, says: words(go), top: box ? Math.round(box.top * 10) / 10 : null, high: box ? Math.round(box.height * 10) / 10 : null,
             left: box ? Math.round(box.left * 10) / 10 : null, wide: box ? Math.round(box.width * 10) / 10 : null,
-            lines: [...document.querySelectorAll("#mlines > div:not(.note)")].map((line) => [line.id, words(line)]),
+            lines: [...document.querySelectorAll("#form > .sum > div:not(.note):not(.blank)")].map((line) => [placeOf(line), words(line)]),
             ask: words(document.querySelector("#asks > :last-child")), worst: document.querySelector("#worst")?.value ?? null, amount: document.querySelector("#amount")?.value ?? null,
             offers: words(document.querySelector("#offers")), msg: words(document.querySelector("#msg")) || null, toast: words(document.querySelector("#toast")), late: late(), scrolled: Math.round(window.scrollY),
         }; // prettier-ignore

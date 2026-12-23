@@ -35,11 +35,10 @@
 //
 // WHAT THE PLUGIN HAS NO ANSWER FOR is drawn only where its flag is on (hooks.ts `Features`; the mock-up): the margin
 // level as a figure, profit and loss, Max, the Stop tab and stops of a position, "Borrowed for this order".
-import { Fragment, type ReactNode, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, type ReactNode, createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type { Balance, Level, MarginMarket, Market, MarketId, Mode, MoveTo, Order, OrderExtra, OrderInput, OrderKind, Owes, Pair as Two, Position, Price, Quantity, Ratio, Receipt, Side, Stop, StopKind, Time, TokenId, TokenInfo } from "../hooks";
 import { unreadSaid } from "../lib/failure";
-import { heldHeight } from "../lib/held";
 import { about, amount as exact, atMost, clean, fieldText, parseAmount, pct, shortStamp, stamp, typedStamp, units } from "../lib/num";
 import { baseFloor, quoteFloor } from "../lib/price";
 import { readRows, unreadOf } from "../lib/rows";
@@ -47,7 +46,7 @@ import { useKept, useLive } from "../lib/use";
 import { CHECKING, NOT_AVAILABLE, type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, namedIn, noBalances, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
 import { Answer, type Answered, Mark, calmly, useUnread } from "./answer";
 import { Figure } from "./figure";
-import { EXPIRIES, FeeLines, dateTyped, expiryTime, useKeptBox, useMarketTotal, useShown } from "./form";
+import { EXPIRIES, FeeLines, dateTyped, expiryTime, useHeldLines, useKeptBox, useMarketTotal, useShown } from "./form";
 import { Of, Pair, Tok } from "./token";
 
 import "../margin.css";
@@ -808,64 +807,6 @@ export function MarginForm(props: {
             </div>
         </section>
     ); // prettier-ignore
-}
-
-/**
- * THE LINES GIVE WAY BEFORE THE FORM LEAVES THE WINDOW (a layout choice of the page's, changeable; lib/held.ts).
- * Where the form, with the page not scrolled, would end under the window's bottom edge, the lines between the fields
- * and the button are held to the room there is and scroll inside it (margin.css `#mlines[data-held]`; the box can
- * take the focus then, so that keys scroll it): the fields, Advanced and the button stay in view, none of them under
- * the button's box. TO WHOLE LINES: the box ends at the foot of a line, never across one, so that no line is cut by
- * its edge. WITH ROOM FOR NOT ONE WHOLE LINE nothing is held and the form is as it was, the button kept at the
- * window's edge and the page scrolling under it. WHERE THE FORM FITS nothing is held and nothing scrolls.
- * MEASURED BY THE FORM ITSELF with nothing held (the hold is taken off for the measure and put back before anything
- * is painted, and the lines stay scrolled to where they were): after every drawing of the form, when the window
- * changes its size, and when the strip over the form does. Where the lines are held and nothing has changed, the
- * box is left alone. No timer.
- */
-function useHeldLines() {
-    const lines = useRef<HTMLDivElement>(null);
-    // (what the lines are held to now, and what they hold then: null where nothing is held)
-    const now = useRef<{ room: number; holds: number } | null>(null);
-    const measure = useRef(() => {
-        const el = lines.current, form = el?.parentElement; // prettier-ignore
-        if (!el || !form) return;
-        /** The room: the window's height under the form's top, the page not scrolled, less all of the form that is not the lines. */
-        const room = () => { const all = form.getBoundingClientRect(); return window.innerHeight - (all.top + window.scrollY) - (all.height - el.getBoundingClientRect().height); }; // prettier-ignore
-        // HELD, AND NOTHING HAS CHANGED (the same room, the lines holding what they held): the box is not touched. A
-        // drawing of the form that changes nothing (a price that moved) then breaks off no scroll that is under way.
-        if (now.current && Math.floor(room()) === now.current.room && el.scrollHeight === now.current.holds) return;
-        const at = el.scrollTop;
-        el.style.maxHeight = "";
-        // (where each line ends, from the box's top, with nothing held: the box ends at the foot of one of them, never across one)
-        const box = el.getBoundingClientRect(), style = getComputedStyle(el), under = (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0); // prettier-ignore
-        const drawn = [...el.children].map((line) => ({ box: line.getBoundingClientRect(), extra: line.hasAttribute("data-extra") })).filter((line) => line.box.height > 0);
-        const ends = drawn.map((line) => line.box.bottom - box.top + under);
-        // THE ROOM IS NEVER MORE THAN THE PLACES': a line that is seldom there (`data-extra`) is a line more inside the
-        // room of the lines that always stand, and takes none of its own. (Each such line with the gap to the next.)
-        const gap = parseFloat(style.rowGap) || 0, more = drawn.filter((line) => line.extra).reduce((sum, line) => sum + line.box.height + gap, 0); // prettier-ignore
-        const space = Math.min(room(), box.height - more), high = heldHeight(ends, space); // prettier-ignore
-        el.toggleAttribute("data-held", high !== null);
-        if (high === null) return void (el.removeAttribute("tabindex"), (now.current = null));
-        el.style.maxHeight = `${Math.round(high * 100) / 100}px`;
-        el.tabIndex = 0;
-        el.scrollTop = at;
-        now.current = { room: Math.floor(room()), holds: el.scrollHeight };
-    }).current;
-    useLayoutEffect(measure);
-    useLayoutEffect(() => {
-        // (what stands over the form and moves its top: the strip. Nothing whose size the lines' own height changes is
-        // watched: the measure would then answer itself)
-        const over = document.getElementById("strip");
-        const sized = typeof ResizeObserver === "undefined" || !over ? null : new ResizeObserver(measure);
-        if (over) sized?.observe(over);
-        window.addEventListener("resize", measure);
-        return () => {
-            sized?.disconnect();
-            window.removeEventListener("resize", measure);
-        };
-    }, [measure]);
-    return lines;
 }
 
 // ------------------------------------------------------------- positions
