@@ -62,6 +62,17 @@ export const percentText = (hundredths: number): string => {
     return `${fraction ? `${whole}.${fraction}` : whole}%`;
 };
 
+/** What moving in costs, as the bridge's terms say it: the share kept, and the part of it that is the prover's. */
+export const feeText = (feeBps: number, publisherBps: number): string => `${percentText(feeBps)} of the amount; ${percentText(publisherBps)} of that goes to whoever publishes the proof`;
+
+/**
+ * Another fee the bridge has announced, for the Move in sheet: said only
+ * where the share kept will differ. A deposit is charged the fee of the
+ * moment it is brought over, which is some time after it is sent.
+ */
+export const feeAhead = (bridge: { feeBps: number; nextFeeBps: number; nextFeeAt: bigint }, format?: Intl.DateTimeFormat): string =>
+    bridge.nextFeeAt > 0n && bridge.nextFeeBps !== bridge.feeBps ? `From ${timeText(bridge.nextFeeAt, format)} the bridge keeps ${percentText(bridge.nextFeeBps)} of what is brought over from then on.` : "";
+
 /** A count as a person reads it: 26673412 is "26,673,412". */
 export const countText = (count: bigint | number): string => count.toLocaleString("en-US");
 

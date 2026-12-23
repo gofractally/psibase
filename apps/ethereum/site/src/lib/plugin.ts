@@ -84,6 +84,9 @@ export type MoveInReview = {
     bridge_fee: number | string;
     publisher_part: number | string;
     credited: number | string;
+    /** Another fee is announced: from when it applies (seconds since 1970; 0: none is), and what is credited if the deposit is brought over from then on. */
+    next_fee_at: number | string;
+    next_credited: number | string;
     /** The Ethereum node that said it. */
     server: string;
 };

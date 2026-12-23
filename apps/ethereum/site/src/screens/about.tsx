@@ -5,7 +5,7 @@ import { publicQuery } from "@/generated/public.pql";
 import { useLiveQuery } from "@/hooks/use-live-query";
 import { useSession } from "@/hooks/use-session";
 import { amountText } from "@/lib/amount";
-import { APP, TOKEN, percentText } from "@/lib/words";
+import { APP, TOKEN, feeText, timeText } from "@/lib/words";
 
 import { Account, Address, Failed } from "@/components/ui";
 
@@ -53,9 +53,13 @@ export const AboutScreen = () => {
             {bridge && (
                 <dl className="terms" data-testid="terms">
                     <dt>Moving in costs</dt>
-                    <dd data-testid="term-in">
-                        {percentText(bridge.feeBps)} of the amount; {percentText(bridge.publisherBps)} of that goes to whoever publishes the proof
-                    </dd>
+                    <dd data-testid="term-in">{feeText(bridge.feeBps, bridge.publisherBps)}</dd>
+                    {bridge.nextFeeAt > 0n && (
+                        <>
+                            <dt data-testid="term-in-from">Brought over from {timeText(bridge.nextFeeAt)} on, it costs</dt>
+                            <dd data-testid="term-in-next">{feeText(bridge.nextFeeBps, bridge.nextPublisherBps)}</dd>
+                        </>
+                    )}
                     <dt>Moving out costs</dt>
                     <dd data-testid="term-out">
                         {amountText(bridge.withdrawalFee)} {TOKEN}

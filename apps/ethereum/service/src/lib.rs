@@ -70,6 +70,18 @@ pub const HELD_SETTINGS: tokens::Terms =
 /// the token is called `eth` (a name that is its issuer's account name is
 /// shown alone).
 pub const TOKEN_NAME: &str = "eth";
+/// The bridge's fee on a deposit from the first day, in hundredths of a
+/// percent: 1%, as the Bitcoin bridge's. For what the deposits do not pay
+/// for themselves: the signers, and moving the vault to new keys.
+/// `setDepFees` announces another, never above this (`bridge::split`
+/// refuses a larger one).
+pub const DEPOSIT_FEE_BPS: u16 = 100;
+/// The share of that fee that goes to whoever proved the deposit, from the
+/// first day, in hundredths of a percent: half. The rest is the treasury's.
+pub const PROVER_SHARE_BPS: u16 = 5000;
+/// How far ahead a change of the fee is announced: a day, so that a deposit
+/// already on its way on Ethereum is credited on the terms its sender read.
+pub const FEE_NOTICE_SECONDS: u64 = 86_400;
 /// What the bridge gives up for every token it creates: all three of an
 /// issuer's rights over what others hold. It can neither take a token
 /// back, freeze it nor cancel it, as psi's issuer cannot; an exchange lists
@@ -150,7 +162,7 @@ pub mod ui {
     /// The most bytes of each event's data: every list at its bound, every
     /// optional member present. (A test packs each; an event's data may be
     /// 2,048 bytes.)
-    pub const MAX_TERMS_DATA: usize = 138;
+    pub const MAX_TERMS_DATA: usize = 150;
     pub const MAX_COIN_DATA: usize = 43;
     pub const MAX_CREDITED_DATA: usize = 101;
     pub const MAX_REQUEST_DATA: usize = 83;
@@ -202,13 +214,19 @@ pub mod ui {
     #[psibase::ui_events]
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum BridgeUi {
-        /// THE BRIDGE'S TERMS ARE THESE: it was set up and bound to its
-        /// vault (`init`; no action changes them afterwards today). To
+        /// THE BRIDGE'S TERMS ARE NOW THESE: it was set up and bound to
+        /// its vault (`init`), another fee was announced (`setDepFees`),
+        /// or an announced fee began to apply (said by the first deposit
+        /// from that time on, or by `setDepFees`). To
         /// everybody. `chain_id` and `vault`: the Ethereum network and the
         /// vault's address there. `fee_bps`: the share of a deposit kept
         /// as its fee, in hundredths of a percent, of which
         /// `publisher_bps` hundredths of a percent go to whoever published
-        /// the deposit's proof and the rest to `treasury`.
+        /// the deposit's proof and the rest to `treasury`. A fee that was
+        /// announced: `next_fee_bps` and `next_publisher_bps`, for every
+        /// deposit proven from `next_fee_at` on (this chain's time,
+        /// seconds since 1970); none announced: the same two shares, and
+        /// `next_fee_at` is 0.
         /// `withdrawal_fee`: what a withdrawal of ETH costs, in units of
         /// ETH (a withdrawal of another coin costs nothing here).
         /// `batch_size`: how many queued withdrawals make a batch at once.
@@ -222,6 +240,9 @@ pub mod ui {
             paused: bool,
             fee_bps: u16,
             publisher_bps: u16,
+            next_fee_bps: u16,
+            next_publisher_bps: u16,
+            next_fee_at: u64,
             withdrawal_fee: u64,
             batch_size: u32,
             treasury: AccountNumber,
@@ -347,8 +368,19 @@ pub mod tables {
         pub vault: EthAddress,
         pub code_hash: Hash,
         pub treasury: AccountNumber,
+        /// The share of a deposit kept as its fee, and the share of that
+        /// fee paid to whoever proved the deposit, in hundredths of a
+        /// percent.
         pub fee_bps: u16,
         pub publisher_bps: u16,
+        /// A FEE THAT WAS ANNOUNCED (`setDepFees`): these two shares, for
+        /// every deposit proven from `next_fee_at` on. None announced:
+        /// the two shares above, and 0. An announced fee whose time has
+        /// come is made the fee, and said, by the first deposit from then
+        /// on: no row changes because time passed.
+        pub next_fee_bps: u16,
+        pub next_publisher_bps: u16,
+        pub next_fee_at: u64,
         /// What a withdrawal of ETH costs, in units of ETH. A withdrawal
         /// of another coin costs nothing, and no action sets a fee for one.
         pub withdrawal_fee: u64,
@@ -643,6 +675,9 @@ fn say_terms(c: &Config) {
         paused: c.paused,
         fee_bps: c.fee_bps,
         publisher_bps: c.publisher_bps,
+        next_fee_bps: c.next_fee_bps,
+        next_publisher_bps: c.next_publisher_bps,
+        next_fee_at: c.next_fee_at,
         withdrawal_fee: c.withdrawal_fee,
         batch_size: c.batch_size,
         treasury: c.treasury,
@@ -798,6 +833,19 @@ fn say_batch(b: &Batch) {
         signatures: psio::pssz::BoundedList(call_signatures(b, &signers())),
     }
     .emit_public();
+}
+/// AN ANNOUNCED FEE WHOSE TIME HAS COME IS MADE THE FEE, in `c`; says
+/// whether it changed `c` (its caller keeps and says the terms). Asked by
+/// `deposit`, which is where a fee is taken, and by `setDepFees` before it
+/// announces another.
+fn fee_due(c: &mut Config) -> bool {
+    let due = c.next_fee_at != 0 && c.next_fee_at <= now();
+    if due {
+        c.fee_bps = c.next_fee_bps;
+        c.publisher_bps = c.next_publisher_bps;
+        c.next_fee_at = 0;
+    }
+    due
 }
 /// The bridge's terms, for an action that needs Ethereum: not paused, and
 /// the relay is live.
@@ -1040,8 +1088,11 @@ pub mod service {
             vault,
             code_hash: must(eth::bytes::<32>(&a.code_hash)),
             treasury,
-            fee_bps: 10,
-            publisher_bps: 5000,
+            fee_bps: DEPOSIT_FEE_BPS,
+            publisher_bps: PROVER_SHARE_BPS,
+            next_fee_bps: DEPOSIT_FEE_BPS,
+            next_publisher_bps: PROVER_SHARE_BPS,
+            next_fee_at: 0,
             withdrawal_fee,
             batch_size,
             next_request: 1,
@@ -1063,6 +1114,24 @@ pub mod service {
         CoinTable::read_write().put(&coin).unwrap();
         say_terms(&c);
         say_coin(&coin);
+    }
+    /// THE BRIDGE'S OWN ACCOUNT ANNOUNCES ANOTHER FEE ON DEPOSITS: of every
+    /// deposit proven from a day from now on, `fee_bps` hundredths of a
+    /// percent are kept (1% at most), of which `publisher_bps` hundredths
+    /// of a percent go to whoever proved it. Until then the fee is as it
+    /// was. A fee announced before and not yet applying is replaced, and
+    /// the day begins again.
+    #[action]
+    fn setDepFees(fee_bps: u16, publisher_bps: u16) {
+        assert_eq!(get_sender(), Wrapper::SERVICE, "ETH deposit fee authority");
+        must(bridge::split(0, fee_bps, publisher_bps));
+        let mut c = config();
+        fee_due(&mut c);
+        c.next_fee_bps = fee_bps;
+        c.next_publisher_bps = publisher_bps;
+        c.next_fee_at = plus(now(), FEE_NOTICE_SECONDS);
+        ConfigTable::read_write().put(&c).unwrap();
+        say_terms(&c);
     }
     /// A COIN THE VAULT REGISTERED BECOMES A COIN OF THE BRIDGE: anyone
     /// proves the vault's `Registered` event (in the Ethereum block
@@ -1118,7 +1187,7 @@ pub mod service {
     /// deposit names, and the fee is the treasury's and the publisher's.
     #[action]
     fn deposit(block: String, fact_json: String) {
-        let c = config();
+        let mut c = config();
         assert!(!c.paused, "ETH bridge paused");
         // (Asked before the relay is: a deposit that was credited is
         // refused in these words whatever else is the matter.)
@@ -1133,6 +1202,12 @@ pub mod service {
             .token;
         let coin = coins.of(token);
         let owner = AccountNumber::new(d.owner);
+        // (An announced fee whose time has come is the fee from here on:
+        // kept and said once, by the first deposit that finds it so.)
+        if fee_due(&mut c) {
+            ConfigTable::read_write().put(&c).unwrap();
+            say_terms(&c);
+        }
         let (net, treasury, bounty) = must(bridge::split(d.units, c.fee_bps, c.publisher_bps));
         coin.reserve = plus(coin.reserve, d.units);
         coin.liability = plus(coin.liability, d.units);

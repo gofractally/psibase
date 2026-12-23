@@ -24,6 +24,8 @@
 #                               lists as JSON, the newest first, and the three the publisher proved), her N
 #                               withdrawals, what is held
 #   side.sh too-much            CHECK: an account cannot withdraw more than the bridge holds for it after the fee
+#   side.sh announce FEE PART   CHECK: nobody but the bridge's own account announces another deposit fee; then that
+#                               account does (setDepFees: FEE hundredths of a percent, PART of it the prover's)
 #   side.sh batch-early         CHECK: a batch of fewer than three requests is not made before the oldest waited five minutes
 #   side.sh batch N             anyone makes the batch due: it is batch N
 #   side.sh gather N            the providers' daemons sign batch N's digest; two signatures are gathered
@@ -92,6 +94,8 @@ held)
         held deposit >&2 <<'PY' || exit 1
 assert (hx(bridge["vault"]), int(bridge["chainId"]), bridge["batch"]) == (f["evm"]["vault"], 1337, None), bridge
 assert (int(bridge["withdrawalFee"]), bridge["batchSize"], bridge["treasury"], bridge["paused"]) == (1000, 3, "treasury", False), bridge
+# The fee on a deposit, as the chain has it from the first day: 1%, half of it for whoever brings the deposit over; and no other is announced.
+assert (bridge["feeBps"], bridge["publisherBps"], bridge["nextFeeBps"], bridge["nextPublisherBps"], int(bridge["nextFeeAt"])) == (100, 5000, 100, 5000, 0), bridge
 assert [(s["index"], s["provider"], hx(s["address"])) for s in bridge["signers"]] == list(zip((0, 1, 2), ("sigone", "sigtwo", "sigtri"), f["evm"]["signer_addresses"])), bridge
 # The coins: ETH, of 18 decimals on Ethereum and 8 places here, and no other.
 assert coins == [eth] and (eth["decimals"], eth["places"], int(eth["reserve"]), int(eth["locked"])) == (18, 8, 1000000, 0), coins
@@ -162,19 +166,19 @@ assert not read.get("errors"), read
 def hx(v):
     return v.lower() if isinstance(v, str) else bytes(v).hex()
 own = read["data"]["mine"]
-# What is held of ETH: 999000 credited, less 800000, 100000 and 50000 paid out with a fee of 1000 each; and of each
+# What is held of ETH: 990000 credited, less 800000, 100000 and 50000 paid out with a fee of 1000 each; and of each
 # deposit of ETH she brought over herself, what it credited and the publisher's part of its fee.
-assert int(own["held"]) == 46000 + sum(b["credited"] + b["bounty"] for b in brought if b["coin"] == "eth"), own
+assert int(own["held"]) == 37000 + sum(b["credited"] + b["bounty"] for b in brought if b["coin"] == "eth"), own
 # Her deposits, the newest first: the ones she brought over herself; then the three the publisher proved: 250 of the
-# Tether-like coin, 5 of the standard one, 0.01 ETH; each credited less 0.1%.
+# Tether-like coin, 5 of the standard one, 0.01 ETH; each credited less 1%.
 assert len(own["deposits"]) == len(brought) + 3, own
 *hers, t, c, d = own["deposits"]
-assert (int(d["id"]), int(d["amount"]), int(d["credited"]), int(d["fee"]), int(d["bounty"]), d["publisher"], hx(d["block"])) == (1, 1000000, 999000, 1000, 500, "publisher", f["evm"]["deposit"]["block"]["hash"]), d
-assert (int(c["amount"]), int(c["credited"]), int(t["amount"]), int(t["credited"])) == (500000000, 499500000, 250000000, 249750000), (c, t)
+assert (int(d["id"]), int(d["amount"]), int(d["credited"]), int(d["fee"]), int(d["bounty"]), d["publisher"], hx(d["block"])) == (1, 1000000, 990000, 10000, 5000, "publisher", f["evm"]["deposit"]["block"]["hash"]), d
+assert (int(c["amount"]), int(c["credited"]), int(t["amount"]), int(t["credited"])) == (500000000, 495000000, 250000000, 247500000), (c, t)
 E, C, T = d["token"], c["token"], t["token"]
 assert len({E, C, T}) == 3, own
 # FAULT CAUGHT: a deposit credited twice (one row more), or to another account; the publisher's part paid to anybody
-# but the account that published the proof; a fee other than 0.1%, of which half is the publisher's.
+# but the account that published the proof; a fee other than 1%, of which half is the publisher's.
 for got, want in zip(hers, brought):
     assert (got["token"], int(got["amount"]), int(got["credited"]), int(got["fee"]), int(got["bounty"]), got["publisher"]) == ({"eth": E, "tether": T}[want["coin"]], want["amount"], want["credited"], want["fee"], want["bounty"], name), (got, want)
     assert int(got["credited"]) + int(got["fee"]) == int(got["amount"]) and set(hx(got["block"])) != {"0"}, got
@@ -196,13 +200,18 @@ too-much)
     # page the app's plugin never sends such a withdrawal: it asks the wallet
     # for what is missing first, which this walk does not walk). So it is
     # asked as `publisher`, for whom the bridge holds the bounty of the
-    # deposit's proof (500 units): 500 and the fee of 1000 are more.
+    # deposit's proof (5000 units): 5000 and the fee of 1000 are more.
     eth_coin > "$W/state-too-much.json" && [ "$(field liability < "$W/state-too-much.json")" = 1000000 ] || exit 1
-    ! push "[{\"sender\":\"publisher\",\"service\":\"eth\",\"method\":\"withdraw\",\"data\":{\"token\":$(field token < "$W/state-too-much.json"),\"receiver\":\"$TO\",\"amount\":500}}]" >&2 || exit 1
+    ! push "[{\"sender\":\"publisher\",\"service\":\"eth\",\"method\":\"withdraw\",\"data\":{\"token\":$(field token < "$W/state-too-much.json"),\"receiver\":\"$TO\",\"amount\":5000}}]" >&2 || exit 1
     # (And it is the amount that is refused, by the token service, in its
     # words: nothing was locked.)
     grep -q "insufficient balance" "$LOGS/walk-steps.log" || exit 1
     [ "$(eth_coin | field locked)" = 0 ] || exit 1
+    ok
+    ;;
+announce)
+    ! push "[{\"sender\":\"publisher\",\"service\":\"eth\",\"method\":\"setDepFees\",\"data\":{\"fee_bps\":${2:?},\"publisher_bps\":${3:?}}}]" >&2 || exit 1
+    push "[{\"sender\":\"eth\",\"service\":\"eth\",\"method\":\"setDepFees\",\"data\":{\"fee_bps\":$2,\"publisher_bps\":$3}}]" >&2 || exit 1
     ok
     ;;
 batch-early)

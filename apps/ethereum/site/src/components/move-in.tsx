@@ -3,7 +3,7 @@ import { type FormEvent, useId, useRef, useState } from "react";
 import { useSession } from "@/hooks/use-session";
 import { bridgeUnits } from "@/lib/coin-amount";
 import { type EthCall, approveCall, depositAdd, depositCall, refusalOf } from "@/lib/plugin";
-import { percentText } from "@/lib/words";
+import { feeAhead, percentText } from "@/lib/words";
 
 import { type BridgeCoin, CallToSend } from "./ui";
 
@@ -20,7 +20,18 @@ import { type BridgeCoin, CallToSend } from "./ui";
  * the deposits on their way, to be brought over when Ethereum has made it
  * final.
  */
-export const MoveIn = ({ account, feeBps, coins, onClose }: { account: string; feeBps: number; coins: readonly BridgeCoin[]; onClose: () => void }) => {
+export const MoveIn = ({
+    account,
+    fees,
+    coins,
+    onClose,
+}: {
+    account: string;
+    /** The share the bridge keeps, and one it has announced with when it begins (0: none). */
+    fees: { feeBps: number; nextFeeBps: number; nextFeeAt: bigint };
+    coins: readonly BridgeCoin[];
+    onClose: () => void;
+}) => {
     const { plugin } = useSession();
     const id = useId();
     const [token, setToken] = useState(coins[0]?.token);
@@ -107,9 +118,14 @@ export const MoveIn = ({ account, feeBps, coins, onClose }: { account: string; f
             <div className="kv">
                 <span>You get</span>
                 <b data-testid="in-get">
-                    {coin?.label}, one for one, less {percentText(feeBps)}
+                    {coin?.label}, one for one, less {percentText(fees.feeBps)}
                 </b>
             </div>
+            {feeAhead(fees) && (
+                <p className="note" data-testid="in-fee-ahead">
+                    {feeAhead(fees)}
+                </p>
+            )}
             {said.refusal && (
                 <p className="note bad" role="alert" data-testid="in-refused">
                     {said.refusal}

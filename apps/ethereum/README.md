@@ -115,7 +115,7 @@ table row.
 
 | Event | To | Said by | Says |
 |---|---|---|---|
-| `Terms` | everybody | `init` | the Ethereum chain and vault, paused, the fees, the batch size, the treasury, the three providers and their signer addresses |
+| `Terms` | everybody | `init`; `setDepFees`; the first `deposit` at or after an announced fee's time | the Ethereum chain and vault, paused, the fees (the deposit fee and the prover's share of it; one that was announced, with when it begins), the batch size, the treasury, the three providers and their signer addresses |
 | `Coin` | everybody | `init` (ETH), `register` (another coin); `deposit`, `withdraw`, `cancel`, `complete` for each coin whose counts moved | the coin as it is now: its token, its contract (all zeros: ETH), the contract's decimals, the token's places, what is in the vault of it and what of that is locked. Never by `makeBatch` or `gather` |
 | `Credited` | the owner | `deposit` | the deposit: the vault's id, the coin's token, the amount, what was credited, the fee, the publisher's bounty and who published, the Ethereum block, when |
 | `Request` | the owner | `withdraw`, `cancel`, `makeBatch` and `complete` (each request) | the withdrawal as it is now: id, the coin's token, the receiver, amount, fee, when asked and when finished, status (0 queued, 1 in a batch, 2 paid, 3 cancelled), its batch |
@@ -123,7 +123,7 @@ table row.
 
 An action that is refused says nothing. An address is 20 bytes and a hash
 32, not text, and a batch has at most 32 payments and two signatures, so
-each event's data is bounded: `Terms` 138 bytes, `Coin` 43, `Credited`
+each event's data is bounded: `Terms` 150 bytes, `Coin` 43, `Credited`
 101, `Request` 83, and the largest, a `Batch` of 32 payments with both
 signatures, 1,346 of the 2,048 an event may be (`ui::MAX_*_DATA`, held by
 a test; a payment is 35 bytes of it, a signature 65). Each is sent to one
@@ -922,9 +922,25 @@ Deposit ETH via `vault.deposit(uint64 recipient)` with an integral number of 10-
 and a coin via `vault.depositToken(coin, amount, recipient)` after approving the vault.
 The recipient is the exact Psibase account number, not the proof publisher or an
 Ethereum address. Plain ETH sends are rejected. A finalized successful deposit
-receipt mints once, of the coin's own token, with the default 0.10% deposit fee
-(in that coin) split equally between the treasury and first valid proof
-publisher. All units and fees are integers. A deposit of a coin whose
+receipt mints once, of the coin's own token, less the deposit fee (in that coin):
+1% from the first day, split equally between the treasury and first valid proof
+publisher. All units and fees are integers.
+
+**The deposit fee can be changed, with a day's notice.** The bridge's own account
+announces another fee and prover's share (`setDepFees(fee_bps, publisher_bps)`,
+hundredths of a percent; the fee is 1% at most). It is the fee of every deposit
+PROVEN a day later or after, and of none before: a deposit is charged the fee
+of the moment its proof is brought over, not of the moment it was sent, so
+whoever read the terms has a day to bring theirs over. Announced again before
+its time, the day begins again. Nothing changes because time passed: the terms
+(the `Terms` event, and `bridge { feeBps publisherBps nextFeeBps
+nextPublisherBps nextFeeAt }`) say the fee and the announced one with its time
+as the row has them, and the first deposit proven at that time or after makes
+the announced fee the fee and says the terms again; so does another
+announcement made after that time. An announcement is taken back by announcing
+the fee as it is. The page's About and Move in, the review of a move in from
+the Wallet (where the account would be credited another amount), and the
+terminal's Bridge screen say an announced fee with when it begins. A deposit of a coin whose
 registration the bridge has not been shown is refused, in words that say to
 prove its registration first; nothing is lost: it is credited when it is
 proven again after that.

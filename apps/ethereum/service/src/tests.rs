@@ -731,7 +731,7 @@ fn scenario(chain: &Chain, f: &Value, after: &mut dyn FnMut(Step)) -> Result<Sce
 
     // The deposits (the vault's block 2): 1,000,000 units of ETH, 5
     // TestCoin and 250 TetherLike, each for alicesmith, each proven by the
-    // publisher. A tenth of a percent is kept, half of it the publisher's.
+    // publisher. One percent is kept, half of it the publisher's.
     at(chain, 9014);
     update(chain, f, "deposit_update");
     let deposits = [
@@ -742,7 +742,7 @@ fn scenario(chain: &Chain, f: &Value, after: &mut dyn FnMut(Step)) -> Result<Sce
     for (name, id, token, amount) in deposits {
         deposit(chain, f, publisher, name).ok()?;
         after(Step::Deposited(id));
-        let (fee, bounty) = (amount / 1000, amount / 2000);
+        let (fee, bounty) = (amount / 100, amount / 200);
         let row = deposit_row(chain, id).expect("the deposit");
         assert_eq!(
             (
@@ -792,12 +792,12 @@ fn scenario(chain: &Chain, f: &Value, after: &mut dyn FnMut(Step)) -> Result<Sce
     Wrapper::push_from(chain, alice).cancel(1).get()?;
     after(Step::Cancelled(1));
     assert_eq!(coin_row(chain, eth).locked, 0);
-    assert_eq!(held(chain, eth, alice), 999_000);
+    assert_eq!(held(chain, eth, alice), 990_000);
     assert_eq!(withdraw(eth, to, 800_000)?, 2);
     after(Step::Asked(2));
     assert_eq!(coin_row(chain, eth).locked, 801_000);
     assert_eq!(own(chain, eth, SERVICE), 801_000);
-    assert_eq!(held(chain, eth, alice), 198_000);
+    assert_eq!(held(chain, eth, alice), 189_000);
 
     // Batch 0: one request is fewer than three, so it waits five minutes.
     refused_with(
@@ -858,7 +858,7 @@ fn scenario(chain: &Chain, f: &Value, after: &mut dyn FnMut(Step)) -> Result<Sce
         (200_000, 200_000, 0)
     );
     assert_eq!(supply(chain, eth), 200_000);
-    assert_eq!(held(chain, eth, treasury), 500 + 1000);
+    assert_eq!(held(chain, eth, treasury), 5000 + 1000);
     let paid = request_row(chain, 2);
     assert_eq!(
         (paid.status, paid.batch, paid.fee),
@@ -938,9 +938,9 @@ fn scenario(chain: &Chain, f: &Value, after: &mut dyn FnMut(Step)) -> Result<Sce
     // The treasury has the fee of the second withdrawal of ETH too, and of
     // the coins what their deposits' fees were: a withdrawal of a coin
     // cost nothing.
-    assert_eq!(held(chain, eth, treasury), 500 + 1000 + 1000);
-    assert_eq!(held(chain, coin, treasury), 250_000);
-    assert_eq!(held(chain, tether, treasury), 125_000);
+    assert_eq!(held(chain, eth, treasury), 5000 + 1000 + 1000);
+    assert_eq!(held(chain, coin, treasury), 2_500_000);
+    assert_eq!(held(chain, tether, treasury), 1_250_000);
 
     // Batch 2: its first payment (ETH, to a contract that refuses it) is
     // one the vault KEPT for its receiver. Here it is paid all the same:
@@ -984,10 +984,10 @@ fn scenario(chain: &Chain, f: &Value, after: &mut dyn FnMut(Step)) -> Result<Sce
     // she did not withdraw, and the fees.
     assert_eq!(
         held(chain, eth, alice),
-        999_000 - 801_000 - 101_000 - 51_000
+        990_000 - 801_000 - 101_000 - 51_000
     );
-    assert_eq!(held(chain, coin, alice), 499_500_000 - 400_000_000);
-    assert_eq!(held(chain, tether, alice), 249_750_000 - 200_000_000);
+    assert_eq!(held(chain, coin, alice), 495_000_000 - 400_000_000);
+    assert_eq!(held(chain, tether, alice), 247_500_000 - 200_000_000);
     Ok(Scene { eth, coin, tether })
 }
 fn signing_providers() -> Vec<AccountNumber> {
@@ -1016,6 +1016,9 @@ fn terms_said(chain: &Chain) -> Said {
             paused: c.paused,
             fee_bps: c.fee_bps,
             publisher_bps: c.publisher_bps,
+            next_fee_bps: c.next_fee_bps,
+            next_publisher_bps: c.next_publisher_bps,
+            next_fee_at: c.next_fee_at,
             withdrawal_fee: c.withdrawal_fee,
             batch_size: c.batch_size,
             treasury: c.treasury,
@@ -1229,8 +1232,11 @@ fn every_change_is_said_once_to_whom_it_concerns(chain: Chain) -> Result<(), Err
                             chain_id: 1337,
                             vault: bytes20(&f["evm"]["vault"]),
                             paused: false,
-                            fee_bps: 10,
+                            fee_bps: 100,
                             publisher_bps: 5000,
+                            next_fee_bps: 100,
+                            next_publisher_bps: 5000,
+                            next_fee_at: 0,
                             withdrawal_fee: 1000,
                             batch_size: 3,
                             treasury,
@@ -1262,9 +1268,9 @@ fn every_change_is_said_once_to_whom_it_concerns(chain: Chain) -> Result<(), Err
                             id: 2,
                             token: row.token,
                             amount: 500_000_000,
-                            credited: 499_500_000,
-                            fee: 500_000,
-                            bounty: 250_000,
+                            credited: 495_000_000,
+                            fee: 5_000_000,
+                            bounty: 2_500_000,
                             publisher,
                             block: bytes32(&f["evm"]["deposit_coin"]["block"]["hash"]),
                             time: row.time,
@@ -1592,9 +1598,9 @@ fn a_client_that_folds_the_events_it_is_sent_holds_what_a_new_client_reads(
             .map(|d| (d.id, d.token, d.credited))
             .collect::<Vec<_>>(),
         vec![
-            (3, scene.tether, 249_750_000),
-            (2, scene.coin, 499_500_000),
-            (1, scene.eth, 999_000)
+            (3, scene.tether, 247_500_000),
+            (2, scene.coin, 495_000_000),
+            (1, scene.eth, 990_000)
         ]
     );
     assert_eq!(
@@ -1686,6 +1692,9 @@ fn the_largest_event_is_as_large_as_its_declaration_says() {
         paused: true,
         fee_bps: u16::MAX,
         publisher_bps: u16::MAX,
+        next_fee_bps: u16::MAX,
+        next_publisher_bps: u16::MAX,
+        next_fee_at: u64::MAX,
         withdrawal_fee: u64::MAX,
         batch_size: u32::MAX,
         treasury: account,
@@ -1825,7 +1834,7 @@ fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
     let reply = ask(chain, SERVICE, Some(&hers), &of_alicesmith);
     assert!(!refused(&reply), "{reply}");
     let own = &reply["data"]["mine"];
-    assert_eq!(number(&own["held"]), 198000, "{own}");
+    assert_eq!(number(&own["held"]), 189000, "{own}");
     let deposits = own["deposits"].as_array().unwrap();
     assert_eq!(
         deposits
@@ -1842,9 +1851,9 @@ fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
             ))
             .collect::<Vec<_>>(),
         [
-            (3, tether, 250_000_000, 249_750_000, 250_000, 125_000),
-            (2, coin, 500_000_000, 499_500_000, 500_000, 250_000),
-            (1, eth, 1_000_000, 999_000, 1000, 500),
+            (3, tether, 250_000_000, 247_500_000, 2_500_000, 1_250_000),
+            (2, coin, 500_000_000, 495_000_000, 5_000_000, 2_500_000),
+            (1, eth, 1_000_000, 990_000, 10_000, 5000),
         ]
         .map(|(id, token, amount, credited, fee, bounty)| (
             id,
@@ -1910,7 +1919,7 @@ fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
             .iter()
             .map(number)
             .collect::<Vec<_>>(),
-        [249_750_000, 198_000, 499_500_000],
+        [247_500_000, 189_000, 495_000_000],
         "{reply}"
     );
     // (Of a token that is no coin of the bridge's: refused, in words. Of
@@ -1947,9 +1956,9 @@ fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
             !data.contains(address)
                 && !data.contains(&as_numbers)
                 && !data.contains("800000")
-                && !data.contains("999000")
-                && !data.contains("198000")
-                && !data.contains("499500000"),
+                && !data.contains("990000")
+                && !data.contains("189000")
+                && !data.contains("495000000"),
             "{who}: {data}"
         );
         reply["errors"][0]["message"]
@@ -1980,7 +1989,7 @@ fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
             &reply["data"]["mine"]["deposits"],
             &reply["data"]["mine"]["withdrawals"]
         ),
-        (500, &json!([]), &json!([]))
+        (5000, &json!([]), &json!([]))
     );
     let reply = ask(
         chain,
@@ -1995,7 +2004,7 @@ fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
             .iter()
             .map(number)
             .collect::<Vec<_>>(),
-        [500, 250_000, 125_000]
+        [5000, 2_500_000, 1_250_000]
     );
     // ... and is not hers to read.
     assert!(refused(&ask(
@@ -2301,7 +2310,7 @@ fn an_accounts_rows_are_answered_to_that_account_and_nobody_else(
 /// three coins, a batch with a payment the vault kept; who is answered
 /// what; and what an account does with what is held for it.
 ///
-/// THE FEES: a tenth of a percent of a deposit is kept, IN THE COIN
+/// THE FEES: one percent of a deposit is kept, IN THE COIN
 /// deposited, half of it the publisher's; a withdrawal of ETH costs the
 /// flat fee, in ETH, which is the treasury's once it is paid and its
 /// owner's again if it is cancelled; a withdrawal of another coin costs
@@ -2342,7 +2351,7 @@ fn eth_and_each_coin_are_credited_withdrawn_and_settled_each_by_its_own_count(
             tokens::Terms::NONE,
         )
     };
-    for (token, has) in [(eth, 46_000), (coin, 99_500_000), (tether, 49_750_000)] {
+    for (token, has) in [(eth, 37_000), (coin, 95_000_000), (tether, 47_500_000)] {
         assert_eq!(held(&chain, token, alice), has);
         Tokens::push_from(&chain, alice).accept(token).get()?;
         transfer(token, held_for(alice), Address::own(alice), 1000).get()?;
@@ -2363,14 +2372,14 @@ fn eth_and_each_coin_are_credited_withdrawn_and_settled_each_by_its_own_count(
     }
 
     // MORE THAN IS HELD: refused, and nothing is locked. Of ETH the fee
-    // counts (46,000 are held: 45,001 and the fee of 1,000 are more); of a
+    // counts (37,000 are held: 36,001 and the fee of 1,000 are more); of a
     // coin nothing is added, so all that is held can be asked for.
     let counts = |token: u32| {
         let row = coin_row(&chain, token);
         (row.reserve, row.liability, row.locked)
     };
     let before = [eth, coin, tether].map(counts);
-    for (token, amount) in [(eth, 45_001), (coin, 99_500_001), (tether, 49_750_001)] {
+    for (token, amount) in [(eth, 36_001), (coin, 95_000_001), (tether, 47_500_001)] {
         let refusal = Wrapper::push_from(&chain, alice)
             .withdraw(token, to, amount)
             .trace;
@@ -2378,7 +2387,7 @@ fn eth_and_each_coin_are_credited_withdrawn_and_settled_each_by_its_own_count(
         refused_with(&refusal, MORE_THAN_HELD);
     }
     assert_eq!([eth, coin, tether].map(counts), before);
-    let asked: Vec<u64> = [(eth, 45_000), (coin, 99_500_000), (tether, 49_750_000)]
+    let asked: Vec<u64> = [(eth, 36_000), (coin, 95_000_000), (tether, 47_500_000)]
         .into_iter()
         .map(|(token, amount)| {
             Wrapper::push_from(&chain, alice)
@@ -2392,7 +2401,7 @@ fn eth_and_each_coin_are_credited_withdrawn_and_settled_each_by_its_own_count(
     }
     assert_eq!(
         [eth, coin, tether].map(|token| coin_row(&chain, token).locked),
-        [46_000, 99_500_000, 49_750_000]
+        [37_000, 95_000_000, 47_500_000]
     );
     // Cancelled, each is hers again, whole: the fee of the withdrawal of
     // ETH with it.
@@ -2402,7 +2411,7 @@ fn eth_and_each_coin_are_credited_withdrawn_and_settled_each_by_its_own_count(
     assert_eq!([eth, coin, tether].map(counts), before);
     assert_eq!(
         [eth, coin, tether].map(|token| held(&chain, token, alice)),
-        [46_000, 99_500_000, 49_750_000]
+        [37_000, 95_000_000, 47_500_000]
     );
     // Each coin's token is all held for somebody, or locked: nothing else
     // of it exists.
@@ -2600,7 +2609,7 @@ fn each_refusal_is_said_in_words_and_changes_nothing(chain: Chain) -> Result<(),
     assert_eq!(credited("1, 2, 3"), json!([true, true, false]));
     assert_eq!(
         (held(&chain, eth, alice), held(&chain, coin, alice)),
-        (999_000, 499_500_000),
+        (990_000, 495_000_000),
         "credited once"
     );
     assert_eq!(
@@ -2627,8 +2636,8 @@ fn each_refusal_is_said_in_words_and_changes_nothing(chain: Chain) -> Result<(),
         (coin, vault, 1, "Use an external ETH recipient"),
         (eth, to, 0, "Empty ETH withdrawal"),
         (coin, to, 0, "Empty ETH withdrawal"),
-        (eth, to, 998_001, MORE_THAN_HELD),
-        (coin, to, 499_500_001, MORE_THAN_HELD),
+        (eth, to, 989_001, MORE_THAN_HELD),
+        (coin, to, 495_000_001, MORE_THAN_HELD),
     ] {
         refused_with(&withdraw(token, receiver, amount), said);
     }
@@ -3253,7 +3262,7 @@ fn past_548_days_history_is_removed_and_what_is_open_and_the_guard_stay(
         .to_string(),
     )
     .unwrap();
-    assert_eq!(mine.held, 999_000 - 801_000 - 2000);
+    assert_eq!(mine.held, 990_000 - 801_000 - 2000);
     assert!(mine.deposits.is_empty());
     assert_eq!(
         mine.withdrawals.iter().map(|w| w.id).collect::<Vec<_>>(),
@@ -3262,5 +3271,187 @@ fn past_548_days_history_is_removed_and_what_is_open_and_the_guard_stay(
     // And the request that waited all that time is still hers to cancel.
     Wrapper::push_from(&chain, alice).cancel(73).get()?;
     assert_eq!(coin_row(&chain, eth).locked, 0);
+    Ok(())
+}
+
+/// THE DEPOSIT FEE, AND HOW IT CHANGES. From the first day 1% of a deposit
+/// is kept, half of it the prover's. The bridge's own account announces
+/// another (`setDepFees`: 1% at most), which is the fee of a deposit
+/// proven a day later and of none before; announced again before its time,
+/// the day begins again. The terms say both fees and the time, as the row
+/// has them: nothing changes because time passed. The first deposit proven
+/// at the time or after makes the announced fee the fee and says so, once;
+/// so does another announcement. A client that read the terms once and
+/// from then on applied the events it was sent, with the plugin's own
+/// fold, holds after each step what a new client reads.
+///
+/// The faults this catches: a fee anybody sets, or above 1%; one that
+/// applies at once or never; a replaced announcement that applies after
+/// all; a second announcement that forgets the fee whose time had come; a
+/// change that is not said, or said twice; and terms answered by the
+/// clock.
+#[psibase::test_case(packages("EthBridge", "EthRelay", "Signing"))]
+fn the_deposit_fee_is_one_percent_and_another_is_announced_a_day_ahead(
+    chain: Chain,
+) -> Result<(), Error> {
+    let f = fixture();
+    let (alice, treasury, publisher) = (
+        account!("alicesmith"),
+        account!("treasury"),
+        account!("publisher"),
+    );
+    let [eth, coin, tether] = opened(&chain, &f, 3)?;
+    ui_events(&chain);
+    let seconds = |slot: u64| 1_700_000_000 + slot * 12;
+    // The fee and the announced one: as the row has them, and as anybody
+    // is answered.
+    let row = || {
+        let c = config_row(&chain);
+        [
+            u64::from(c.fee_bps),
+            u64::from(c.publisher_bps),
+            u64::from(c.next_fee_bps),
+            u64::from(c.next_publisher_bps),
+            c.next_fee_at,
+        ]
+    };
+    let answered = || {
+        let reply = ask(
+            &chain,
+            SERVICE,
+            None,
+            "{ bridge { feeBps publisherBps nextFeeBps nextPublisherBps nextFeeAt } }",
+        );
+        [
+            "feeBps",
+            "publisherBps",
+            "nextFeeBps",
+            "nextPublisherBps",
+            "nextFeeAt",
+        ]
+        .map(|name| number(&reply["data"]["bridge"][name]))
+    };
+    let announce = |who: AccountNumber, fee: u16, publisher: u16| {
+        Wrapper::push_from(&chain, who)
+            .setDepFees(fee, publisher)
+            .trace
+    };
+    // What a deposit was split into: credited, kept, and the prover's part.
+    let split = |id: u64| {
+        let d = deposit_row(&chain, id).expect("the deposit");
+        (d.credited, d.fee, d.bounty)
+    };
+    // A client that read once, now, and is sent the events from here on:
+    // what was said since is what `said` expects, and with it folded the
+    // client holds what a new one reads.
+    let mut client = read_as(&chain, alice).0;
+    let mut said = |expected: Vec<Said>| {
+        let events = ui_events(&chain);
+        assert_eq!(events, expected);
+        for (_, event) in &events {
+            client.take(event);
+        }
+        assert_eq!(client, read_as(&chain, alice).0);
+    };
+
+    // FROM THE FIRST DAY: 1%, half of it the prover's, and none announced.
+    assert_eq!(row(), [100, 5000, 100, 5000, 0]);
+    assert_eq!(answered(), [100, 5000, 100, 5000, 0]);
+
+    // NOBODY BUT THE BRIDGE'S OWN ACCOUNT, and never above 1% (nor a share
+    // of the fee above the whole of it): refused, nothing changed or said.
+    refused_with(&announce(alice, 50, 0), "ETH deposit fee authority");
+    refused_with(&announce(treasury, 50, 0), "ETH deposit fee authority");
+    refused_with(&announce(SERVICE, 101, 5000), "ETH deposit fee policy");
+    refused_with(&announce(SERVICE, 100, 10001), "ETH deposit fee policy");
+    assert_eq!(row(), [100, 5000, 100, 5000, 0]);
+    said(vec![]);
+
+    // ANNOUNCED: 0.1%. The fee stays 1%; the announced one and its time, a
+    // day on, are in the terms, said once to everybody.
+    at(&chain, 9020);
+    announce(SERVICE, 10, 5000).ok()?;
+    assert_eq!(row(), [100, 5000, 10, 5000, seconds(9020) + 86_400]);
+    said(vec![terms_said(&chain)]);
+    assert_eq!(answered(), row());
+
+    // ANNOUNCED AGAIN later the same hour, 0.25% and all of it the
+    // treasury's: the first announcement is gone, and the day begins again.
+    at(&chain, 9200);
+    announce(SERVICE, 25, 0).ok()?;
+    let second = seconds(9200) + 86_400;
+    assert_eq!(row(), [100, 5000, 25, 0, second]);
+    said(vec![terms_said(&chain)]);
+
+    // (Nearly a day on. The relay hears of Ethereum again: a deposit is
+    // taken only while what the relay holds is recent.)
+    at(&chain, 16394);
+    update(&chain, &f, "rotation");
+
+    // A DEPOSIT PROVEN A MINUTE BEFORE THAT TIME (and long after the first
+    // announcement's): 1% is kept, half of it the prover's. Nothing is
+    // said of the terms: they did not change.
+    at(&chain, 16395);
+    deposit(&chain, &f, publisher, "deposit").ok()?;
+    assert_eq!(split(1), (990_000, 10_000, 5000));
+    assert_eq!(row(), [100, 5000, 25, 0, second]);
+    said(vec![credited_said(&chain, 1), coin_said(&chain, eth)]);
+
+    // A DEPOSIT PROVEN AT THE VERY SECOND THE ANNOUNCED FEE BEGINS: 0.25%
+    // is kept, none of it the prover's. That deposit made it the fee, and
+    // the terms are said before the deposit is.
+    at(&chain, 16400);
+    deposit(&chain, &f, publisher, "deposit_coin").ok()?;
+    assert_eq!(second, seconds(16400));
+    assert_eq!(split(2), (498_750_000, 1_250_000, 0));
+    assert_eq!(row(), [25, 0, 25, 0, 0]);
+    said(vec![
+        terms_said(&chain),
+        credited_said(&chain, 2),
+        coin_said(&chain, coin),
+    ]);
+    assert_eq!(answered(), [25, 0, 25, 0, 0]);
+    // The next deposit is charged the same, and the terms are not said
+    // again: they were said once, when they changed.
+    deposit(&chain, &f, publisher, "deposit_tether").ok()?;
+    assert_eq!(split(3), (249_375_000, 625_000, 0));
+    assert_eq!(row(), [25, 0, 25, 0, 0]);
+    said(vec![credited_said(&chain, 3), coin_said(&chain, tether)]);
+
+    // ANOTHER IS ANNOUNCED, 0.5% and all of it the prover's.
+    at(&chain, 16410);
+    announce(SERVICE, 50, 10000).ok()?;
+    let third = seconds(16410) + 86_400;
+    assert_eq!(row(), [25, 0, 50, 10000, third]);
+    said(vec![terms_said(&chain)]);
+
+    // ITS TIME COMES, and nothing changes because it did: the terms are
+    // answered as the row has them, and nothing is said.
+    at(&chain, 16410 + 7205);
+    assert_eq!(answered(), [25, 0, 50, 10000, third]);
+    assert_eq!(row(), [25, 0, 50, 10000, third]);
+    said(vec![]);
+
+    // ONE MORE IS ANNOUNCED AFTER THAT TIME, 0.75% and a quarter of it the
+    // prover's: the fee whose time had come is the fee now (0.5%), the new
+    // one is a day on, and the terms are said once.
+    at(&chain, 16410 + 7210);
+    announce(SERVICE, 75, 2500).ok()?;
+    let fourth = seconds(16410 + 7210) + 86_400;
+    assert_eq!(row(), [50, 10000, 75, 2500, fourth]);
+    said(vec![terms_said(&chain)]);
+    assert_eq!(answered(), row());
+
+    // Each was paid what its deposit's fee said, in the coin deposited.
+    for (token, hers, kept, provers) in [
+        (eth, 990_000, 5000, 5000),
+        (coin, 498_750_000, 1_250_000, 0),
+        (tether, 249_375_000, 625_000, 0),
+    ] {
+        assert_eq!(
+            [alice, treasury, publisher].map(|who| held(&chain, token, who)),
+            [hers, kept, provers]
+        );
+    }
     Ok(())
 }

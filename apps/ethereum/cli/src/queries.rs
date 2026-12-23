@@ -12,7 +12,7 @@
 psio_pql_macros::pql_query! {
     pub mod public,
     schema = "../client-plugin/api/schema.bin",
-    query = "{ bridge { token chainId vault paused feeBps publisherBps withdrawalFee batchSize signers { index provider address } reserve locked batch } coins { token name label contract places reserve locked said } batches { nonce status gathered ready count sums { coin { token label places } count total } block } }",
+    query = "{ bridge { token chainId vault paused feeBps publisherBps nextFeeBps nextPublisherBps nextFeeAt withdrawalFee batchSize signers { index provider address } reserve locked batch } coins { token name label contract places reserve locked said } batches { nonce status gathered ready count sums { coin { token label places } count total } block } }",
 }
 
 // The signed-in account's own: who it is, what the bridge holds for it of

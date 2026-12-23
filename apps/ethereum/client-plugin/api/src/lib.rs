@@ -321,6 +321,17 @@ pub struct Bridge {
     /// The share of that fee paid to whoever published the deposit's
     /// proof, in hundredths of a percent; the rest is the treasury's.
     pub publisher_bps: u32,
+    /// A FEE THAT WAS ANNOUNCED: the share of a deposit kept as its fee
+    /// when the deposit is proven at `next_fee_at` or later. None
+    /// announced: the share above.
+    pub next_fee_bps: u32,
+    /// The share of the announced fee paid to whoever published the
+    /// deposit's proof. None announced: the share above.
+    pub next_publisher_bps: u32,
+    /// From when the announced fee applies, by this chain's time (seconds
+    /// since 1970); 0: no fee is announced. It stays as it is until the
+    /// first deposit proven from that time on, which makes it the fee.
+    pub next_fee_at: u64,
     /// What a withdrawal of ETH costs, in units of ETH. A withdrawal of
     /// another coin costs nothing here.
     pub withdrawal_fee: u64,
@@ -1090,13 +1101,25 @@ pub struct MoveIn {
     pub fee_most: Vec<u8>,
     /// The most each pays a gas, in wei.
     pub max_fee: u64,
-    /// The bridge's fee when the deposit is credited, in the coin's units.
+    /// The bridge's fee when the deposit is credited, in the coin's units,
+    /// at the fee as it is now.
     pub bridge_fee: u64,
     /// Of that fee, what is paid to whoever brings the deposit over: the
     /// person themselves, if they do.
     pub publisher_part: u64,
-    /// What the account is credited, in the coin's units.
+    /// What the account is credited, in the coin's units, at the fee as
+    /// it is now.
     pub credited: u64,
+    /// ANOTHER FEE IS ANNOUNCED, AND THIS DEPOSIT WOULD BE CREDITED
+    /// ANOTHER AMOUNT UNDER IT: from when it applies, by this chain's time
+    /// (seconds since 1970). A deposit is credited at the fee of the
+    /// moment its proof is brought over, which is some time after it is
+    /// sent. 0: no fee is announced, or what is credited is the same.
+    pub next_fee_at: u64,
+    /// What the account is credited if the deposit is brought over at
+    /// that time or later, in the coin's units. Where `next_fee_at` is 0:
+    /// as `credited`.
+    pub next_credited: u64,
     /// The Ethereum node that said it, as `servers` lists it.
     pub server: String,
 }

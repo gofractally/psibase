@@ -391,6 +391,33 @@ fn gathered(mask: u64, i: usize) -> bool {
 
 /// What a batch waits for, in words. `published`: the signers' published
 /// signatures, where the batch's detail is known.
+/// A time of this chain (seconds since 1970) as a date and a time of day,
+/// in UTC: a terminal's own clock and zone are not asked.
+pub fn utc(seconds: u64) -> String {
+    let (days, rest) = ((seconds / 86_400) as i64, seconds % 86_400);
+    // (Days since 1970 as a date of the calendar: the count of days is
+    // shifted to begin on 1 March 0000, so a leap day ends its year.)
+    let shifted = days + 719_468;
+    let (era, day_of_era) = (shifted.div_euclid(146_097), shifted.rem_euclid(146_097));
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let march_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * march_month + 2) / 5 + 1;
+    let month = if march_month < 10 {
+        march_month + 3
+    } else {
+        march_month - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
 pub fn stage(settled: bool, ready: bool, mask: u64, published: Option<&[bool]>) -> String {
     if settled {
         return "settled: its execution on Ethereum was proved here".to_string();
@@ -1634,6 +1661,26 @@ pub fn lines(m: &Model) -> (Vec<Row>, Option<(u16, u16)>) {
                                 b.publisher_bps as f64 / 100.0
                             ),
                         ));
+                        // (Another fee the bridge has announced, and from
+                        // when: a deposit is charged the fee of the moment
+                        // it is proven.)
+                        if b.next_fee_at > 0 {
+                            out.push(row(
+                                Kind::Plain,
+                                format!(
+                                    "  Announced fee     {}%   ({}% of it to whoever publishes the proof first)",
+                                    b.next_fee_bps as f64 / 100.0,
+                                    b.next_publisher_bps as f64 / 100.0
+                                ),
+                            ));
+                            out.push(row(
+                                Kind::Plain,
+                                format!(
+                                    "                    for deposits proven from {} on",
+                                    utc(b.next_fee_at)
+                                ),
+                            ));
+                        }
                         out.push(row(
                             Kind::Plain,
                             format!("  Withdrawal fee    {}", eth(b.withdrawal_fee)),
