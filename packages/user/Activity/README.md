@@ -52,7 +52,10 @@ settings with `signedKeep(account, keep)`.
 - A transaction's screen says **what each action's arguments say**: one
   JSON object, read from the bytes that were sent with the schema the
   action's service publishes (`packages`: `/schema?service=`). That is
-  the schema of TODAY, and the screen says so. Where the service
+  the schema the network gave TODAY, or the one this browser KEPT from
+  an earlier day, and the screen says which, and since when for a kept
+  one (see "What the page keeps"). Neither is the schema of the day the
+  transaction was sent. Where the service
   publishes none, has no such action, or the bytes do not fit, the bytes
   are shown as they are, with the reason. A large part is not read. A
   byte string among the arguments is its length and its first 16 bytes,
@@ -103,18 +106,56 @@ are not this page's words. `tests/site.test.cjs` holds that.
 ## What the page asks of the network
 
 One thing, and only once a transaction's own screen is open: the schema
-of each service that transaction calls, from the page's own address
-(`/proxy/packages/schema?service=<name>`), once for a service while the
-page is open. **The node is thereby told which services' schemas this
-browser asked for, and when.** Nothing of the log goes with it. The
-reader itself is a file of the page's own site. `tests/site.test.cjs`
-holds that the page's scripts ask for nothing else.
+of a service that transaction calls, from the page's own address
+(`/proxy/packages/schema?service=<name>`), at most once for a service
+while the page is open, and not at all where this browser kept one that
+reads the action (next section). **The node is thereby told which
+services' schemas this browser asked for, and when.** Nothing of the
+log goes with it. The reader itself is a file of the page's own site.
+`tests/site.test.cjs` holds that the page's scripts ask for nothing
+else.
+
+## What the page keeps
+
+One thing (gofractally/psibase#3176): **each schema the network gave,
+with when it was given**, in the page's own storage at its own address
+(`localStorage`, the name `schema:<service>`). So it is kept for this
+network alone, in this browser, for whoever uses it; a schema is public
+and says nothing of the person. Nothing of the log is kept by the page:
+the log is the supervisor's.
+
+A schema rarely changes, so the kept one is read by first:
+
+- **It reads the action:** the arguments are shown by it, the line under
+  them says "as the schema kept in this browser reads them" and when it
+  was kept, and the network is not asked.
+- **It does not** (no such action in it, the bytes do not fit, or what is
+  under the name is not a kept schema): the network is asked, what it
+  gives is kept in its place, and every action of that service is read
+  by that one while the page is open.
+- **"Ask for today's"**, beside a reading by a kept schema, asks the
+  network on the person's own press, keeps what it gives in place of the
+  other, and draws the transaction again. Where the network cannot be
+  asked, the kept reading stays and the reason is said under it.
+
+What is NOT kept: the answer that a service publishes no schema (it is
+asked again when the page is next opened), and a schema that could not
+be asked for. A kept schema is not removed when its service later
+publishes none: "Ask for today's" then says so for as long as the page
+is open, and a page opened later reads by the kept one again. Where the
+browser gives the page no storage, or has no room, nothing is kept and
+every schema is asked for as before; nothing fails. The time is this
+device's clock and is only a label: nothing is decided by it, and no
+kept schema runs out by age. Nothing tells the page that a service
+published a new schema (the network sends no event for it): until the
+kept one fails to read an action, or the person asks, the names shown
+are the kept one's.
 
 ## Looking at it with no network
 
     tools/preview.sh <folder>      # writes the page with made-up rows
     # serve <folder>; add ?state=empty | leave | ask | away | hostile
-    #                              | installed | nolevel | nokeep
+    #                              | installed | nolevel | nokeep | nonode
 
 `ask` shows what the page says while Home has its question up. `hostile`
 shows one row whose every word is markup: it must read as the text it is.
@@ -122,7 +163,10 @@ With no state the preview is a browser tab: the warning is shown, and a
 lowered limit is answered "yes" after a moment. `installed` is the
 installed app (everything is kept, no warning, no limit on space),
 `nolevel` a Home that does not say how it runs (nothing is said of it),
-and `nokeep` a person who answers "no" to a lowered limit.
+and `nokeep` a person who answers "no" to a lowered limit. In every
+state two services' schemas are "kept in this browser" (`tokens`, `ex`):
+their readings say so and offer "Ask for today's"; with `nonode` the
+network cannot be asked.
 
 ## Tests
 
@@ -131,8 +175,9 @@ and `nokeep` a person who answers "no" to a lowered limit.
 The first holds the package together: the listing against both scripts,
 the policy, the document against the files, the build's list of the
 site's files and its one built file (`CMakeLists.txt`, "Activity";
-`web-apps.cmake`), and that no script writes markup, keeps anything,
-reads on a timer, or asks the network for more than a schema. The second
+`web-apps.cmake`), and that no script writes markup, reads on a timer,
+asks the network for more than a schema, or keeps anything but the
+schemas (in one place, by the data layer). The second
 holds the sentences and the data layer, run against a library that
 records what was asked of it and a stand-in for the built reader. The
 reader's own tests are in Config's page

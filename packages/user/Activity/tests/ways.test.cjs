@@ -302,6 +302,30 @@ test("an action's arguments: JSON only as the reader read it, else the bytes wit
     for (const holds of ["whole", "pruned"]) for (const reading of [undefined, { read: true, json: "{}" }]) assert.equal(ways.argumentsOf(row({ holds }), large, reading), null);
 });
 
+test("arguments read by a schema this browser kept say so, and since when; that today's could not be had is one more sentence", () => {
+    const sent = row({ holds: "whole" });
+    const small = { service: "tokens", method: "credit", size: 2, data: "0a00" };
+    const json = '{\n  "to": "bob"\n}';
+    // Kept earlier today, earlier this year, in another year: the time as a row's time is written.
+    assert.deepEqual(ways.argumentsOf(sent, small, { read: true, json: '{"to":"bob"}', kept: new Date(2026, 11, 19, 9, 5).getTime() }, NOW), { json, note: "as the schema kept in this browser reads them · kept 09:05", kept: true });
+    assert.equal(ways.argumentsOf(sent, small, { read: true, json: "{}", kept: new Date(2026, 11, 3, 14, 2).getTime() }, NOW).note, "as the schema kept in this browser reads them · kept 3 Dec 14:02");
+    assert.equal(ways.argumentsOf(sent, small, { read: true, json: "{}", kept: new Date(2025, 0, 31, 23, 59).getTime() }, NOW).note, "as the schema kept in this browser reads them · kept 31 Jan 2025");
+    // Today's was asked for and could not be had: the kept reading stays, with why.
+    assert.deepEqual(ways.argumentsOf(sent, small, { read: true, json: '{"to":"bob"}', kept: new Date(2026, 11, 19, 9, 5).getTime(), notAsked: "the node did not answer" }, NOW), {
+        json,
+        note: "as the schema kept in this browser reads them · kept 09:05",
+        kept: true,
+        notAsked: "Today's schema could not be asked for: the node did not answer",
+    });
+    // Without a time it is no kept reading: it is today's, and nothing is said of asking.
+    for (const kept of [undefined, null, "1000", true]) assert.deepEqual(ways.argumentsOf(sent, small, { read: true, json: '{"to":"bob"}', kept, notAsked: "x" }, NOW), { json, note: "as the service's schema reads them today" });
+    // What was not read is not read, kept or not.
+    assert.deepEqual(ways.argumentsOf(sent, small, { read: false, why: "The bytes do not fit.", kept: 1000 }, NOW), { hex: "0a00", why: "The bytes do not fit." });
+    // The two "i"s: one for each schema a reading can be by.
+    assert.equal(ways.TIPS.read.text, "Read with the schema the service publishes today. It may have published another since this was sent.");
+    assert.equal(ways.TIPS.kept.text, "Read with the schema this browser kept. The service may have published another since.");
+});
+
 test("a size is cut, never rounded up into the next unit", () => {
     const cases = [[0, "0 bytes"], [1, "1 byte"], [812, "812 bytes"], [1023, "1023 bytes"], [1024, "1.0 KiB"], [1536, "1.5 KiB"], [MIB - 1, "1023.9 KiB"], [MIB, "1.0 MiB"], [13002547, "12.4 MiB"], [1024 * MIB - 1, "1023.9 MiB"], [1024 * MIB, "1.00 GiB"], [1536 * MIB, "1.50 GiB"]];
     for (const [bytes, said] of cases) assert.equal(ways.sizeOf(bytes), said, String(bytes));
@@ -415,7 +439,7 @@ class RPCError extends Error {
         this.status = status;
     }
 }
-const run = async ({ top = false, hello = { account: "alice", supervisor: true }, answer, space, keep, improve, schema, reader } = {}) => {
+const run = async ({ top = false, hello = { account: "alice", supervisor: true }, answer, space, keep, improve, schema, reader, store, clock = 0 } = {}) => {
     const asked = [];
     const fetched = [];
     const loaded = [];
@@ -460,7 +484,8 @@ const run = async ({ top = false, hello = { account: "alice", supervisor: true }
         loaded.push(1);
         return reader ? reader() : Promise.resolve({ readArgumentsJson: (schema, method, data) => ({ shown: true, json: JSON.stringify({ schema, method, data }) }) });
     };
-    const context = vm.createContext({ window, __library: library, __reader, Event: class { constructor(type) { this.type = type; } }, Promise, Object, Error });
+    // (`store`: this page's own storage, played. Without one the page has none, as where a browser closes it to a page.)
+    const context = vm.createContext({ window, __library: library, __reader, Event: class { constructor(type) { this.type = type; } }, Promise, Object, Error, Date: { now: () => clock }, ...(store ? { localStorage: store } : {}) });
     const named = layer.replace(/^import (\{[^}]+\}) from "\/common\/common-lib\.js";$/m, "const $1 = __library;");
     assert.notEqual(named, layer, "the layer imports the network's library, and nothing else");
     const source = named.replace('import("./arguments.js")', "__reader()");
@@ -629,6 +654,141 @@ test("a service that publishes no schema is an answer and is not asked again; a 
     assert.equal(fetched.length, 5);
 });
 
+// THE KEPT SCHEMAS (gofractally/psibase#3176): the page's own storage, played as a list of names and texts.
+const storage = (held = [], refuses = {}) => {
+    const kept = new Map(held);
+    return {
+        kept,
+        getItem: (name) => {
+            if (refuses.reading) throw new Error("the storage is closed to this page");
+            return kept.has(name) ? kept.get(name) : null;
+        },
+        setItem: (name, text) => {
+            if (refuses.writing) throw new Error("no room");
+            kept.set(name, text);
+        },
+    };
+};
+const TOKENS = "proxy:packages/schema?service=tokens";
+
+test("the schema the network gave is kept under the service's name, with when; a page opened later reads by it and asks the network nothing", async () => {
+    const store = storage();
+    const first = await run({ store, clock: 1000, schema: () => Promise.resolve('{"v":1}') });
+    // (Asked of the network: the reading is today's, and says nothing of a kept one.)
+    assert.deepEqual(plain(await first.data.read("tokens", "credit", "0a")), { read: true, json: JSON.stringify({ schema: { state: "published", text: '{"v":1}' }, method: "credit", data: "0a" }) });
+    assert.deepEqual(first.fetched, [TOKENS]);
+    // What is kept: the text and the time. Nothing of the action that was looked at.
+    assert.deepEqual([...store.kept], [["schema:tokens", '{"text":"{\\"v\\":1}","read":1000}']]);
+    // The page opened again, later: another action of that service.
+    const later = await run({ store, clock: 5000, schema: () => Promise.resolve('{"v":2}') });
+    assert.deepEqual(plain(await later.data.read("tokens", "debit", "0b")), { read: true, json: JSON.stringify({ schema: { state: "published", text: '{"v":1}' }, method: "debit", data: "0b" }), kept: 1000 });
+    assert.deepEqual(plain(await later.data.read("tokens", "credit", "0a")).kept, 1000);
+    assert.deepEqual(later.fetched, []);
+    assert.deepEqual([...store.kept], [["schema:tokens", '{"text":"{\\"v\\":1}","read":1000}']]);
+    // Another service is asked for, and kept under its own name, whatever is in the name.
+    await later.data.read("a b&c=d/e", "x", "00");
+    assert.deepEqual(later.fetched, ["proxy:packages/schema?service=a%20b%26c%3Dd%2Fe"]);
+    assert.deepEqual([...store.kept.keys()], ["schema:tokens", "schema:a b&c=d/e"]);
+    assert.equal(store.kept.get("schema:a b&c=d/e"), '{"text":"{\\"v\\":2}","read":5000}');
+});
+
+test("a kept schema that does not read an action: the network is asked once, what it gives is kept in its place, and that service is read by it from then on", async () => {
+    const store = storage([["schema:tokens", ways.schemaToKeep('{"v":1}', 1000)]]);
+    // (A reader for which the first schema has the action "credit" and no other; the second has them all.)
+    const reader = () => Promise.resolve({ readArgumentsJson: (schema, method) => (schema.text === '{"v":1}' && method !== "credit" ? { shown: false, why: `The service's schema has no action "${method}".` } : { shown: true, json: `${method} by ${schema.text}` }) });
+    const { data, fetched } = await run({ store, clock: 7000, reader, schema: () => Promise.resolve('{"v":2}') });
+    assert.deepEqual(plain(await data.read("tokens", "credit", "0a")), { read: true, json: 'credit by {"v":1}', kept: 1000 });
+    assert.deepEqual(fetched, []);
+    assert.deepEqual(plain(await data.read("tokens", "mint", "0b")), { read: true, json: 'mint by {"v":2}' });
+    assert.deepEqual(fetched, [TOKENS]);
+    assert.deepEqual([...store.kept], [["schema:tokens", ways.schemaToKeep('{"v":2}', 7000)]]);
+    // What the kept one did read is read by today's too, now that the network gave it: one schema for a service on a screen.
+    assert.deepEqual(plain(await data.read("tokens", "credit", "0a")), { read: true, json: 'credit by {"v":2}' });
+    assert.deepEqual(plain(await data.read("tokens", "burn", "0c")), { read: true, json: 'burn by {"v":2}' });
+    assert.deepEqual(fetched, [TOKENS]);
+});
+
+test("TODAY'S SCHEMA IS ASKED FOR BY THE PERSON'S PRESS: once, and kept in place of the other; where it cannot be had the kept one still reads, and says so", async () => {
+    const store = storage([["schema:tokens", ways.schemaToKeep('{"v":1}', 1000)], ["schema:ex", ways.schemaToKeep('{"x":1}', 2000)]]);
+    const answers = [() => Promise.reject(new Error("the node did not answer")), () => Promise.resolve('{"v":2}')];
+    const { data, fetched } = await run({ store, clock: 9000, schema: () => answers.shift()() });
+    const by = async (service) => {
+        const said = await data.read(service, "m", "00");
+        return [JSON.parse(said.json).schema.text, said.kept, said.notAsked];
+    };
+    assert.deepEqual(await by("tokens"), ['{"v":1}', 1000, undefined]);
+    assert.deepEqual(fetched, []);
+    // The press, with the node away: nothing is thrown, and nothing is said back; the reading says it.
+    assert.equal(await data.today("tokens"), undefined);
+    assert.deepEqual(await by("tokens"), ['{"v":1}', 1000, "the node did not answer"]);
+    assert.deepEqual(await by("ex"), ['{"x":1}', 2000, undefined]);
+    assert.equal(store.kept.get("schema:tokens"), ways.schemaToKeep('{"v":1}', 1000));
+    // Pressed again: asked again, and had.
+    await data.today("tokens");
+    assert.deepEqual(await by("tokens"), ['{"v":2}', undefined, undefined]);
+    assert.equal(store.kept.get("schema:tokens"), ways.schemaToKeep('{"v":2}', 9000));
+    // (What the network gave while the page is open is today's: another press asks nothing.)
+    await data.today("tokens");
+    assert.deepEqual(fetched, [TOKENS, TOKENS]);
+    // The other service's kept schema is as it was, and it was never asked for.
+    assert.equal(store.kept.get("schema:ex"), ways.schemaToKeep('{"x":1}', 2000));
+    assert.deepEqual(await by("ex"), ['{"x":1}', 2000, undefined]);
+});
+
+test("only what the network gave is kept: not a schema that could not be asked for, and not the answer that a service publishes none", async () => {
+    const store = storage([["schema:gone", ways.schemaToKeep('{"v":1}', 1000)]]);
+    const answers = [() => Promise.reject(new RPCError(500)), () => Promise.reject(new RPCError(404)), () => Promise.reject(new RPCError(404))];
+    const { data, fetched } = await run({ store, clock: 3000, schema: () => answers.shift()() });
+    const schemaOf = async (service) => JSON.parse((await data.read(service, "m", "00")).json).schema;
+    assert.deepEqual(await schemaOf("down"), { state: "failed", why: "status 500" });
+    assert.deepEqual(await schemaOf("none"), { state: "none" });
+    assert.deepEqual([...store.kept.keys()], ["schema:gone"]);
+    // A service that published one once and publishes none today: said when today's is asked for, and what this
+    // browser kept stays kept (a page opened later reads by it again).
+    assert.equal((await data.read("gone", "m", "00")).kept, 1000);
+    await data.today("gone");
+    assert.deepEqual(await schemaOf("gone"), { state: "none" });
+    assert.deepEqual([...store.kept], [["schema:gone", ways.schemaToKeep('{"v":1}', 1000)]]);
+    assert.equal(fetched.length, 3);
+});
+
+test("what is under a service's name and is not a kept schema is as if none were kept: the network is asked, and what it gives is kept over it", async () => {
+    for (const not of ["", "not json", "null", '"text"', "[]", '{"text":5,"read":1000}', '{"text":"{}"}', '{"text":"{}","read":"1000"}', '{"text":"{}","read":null}']) {
+        assert.equal(ways.keptSchema(not), null, not);
+        const store = storage([["schema:tokens", not]]);
+        const { data, fetched } = await run({ store, clock: 4000, schema: () => Promise.resolve('{"v":2}') });
+        assert.deepEqual(plain(await data.read("tokens", "credit", "0a")), { read: true, json: JSON.stringify({ schema: { state: "published", text: '{"v":2}' }, method: "credit", data: "0a" }) }, not);
+        assert.deepEqual(fetched, [TOKENS], not);
+        assert.equal(store.kept.get("schema:tokens"), ways.schemaToKeep('{"v":2}', 4000), not);
+    }
+    for (const not of [undefined, null, 5, {}]) assert.equal(ways.keptSchema(not), null);
+    // What is kept is the text as it was given, whatever it is, and the time; read back as those two and nothing more.
+    assert.deepEqual(ways.keptSchema(ways.schemaToKeep('{"a":"\u2028 \\" <b>"}', 1797897005123)), { text: '{"a":"\u2028 \\" <b>"}', read: 1797897005123 });
+    assert.deepEqual(ways.keptSchema('{"text":"{}","read":7,"more":true}'), { text: "{}", read: 7 });
+});
+
+test("a browser that gives this page no storage, or has no room: every reading is as before, by what the network gives, and nothing is thrown", async () => {
+    const TODAY = { read: true, json: JSON.stringify({ schema: { state: "published", text: '{"v":2}' }, method: "credit", data: "0a" }) };
+    // Closed to reading and to writing.
+    const closed = storage([["schema:tokens", ways.schemaToKeep('{"v":1}', 1000)]], { reading: true, writing: true });
+    const one = await run({ store: closed, schema: () => Promise.resolve('{"v":2}') });
+    assert.deepEqual(plain(await one.data.read("tokens", "credit", "0a")), TODAY);
+    assert.deepEqual(plain(await one.data.read("tokens", "credit", "0a")), TODAY);
+    assert.deepEqual(one.fetched, [TOKENS]);
+    // No room for what the network gave: read by it all the same; what was kept before stays, for the next time.
+    const full = storage([["schema:ex", ways.schemaToKeep('{"x":1}', 2000)]], { writing: true });
+    const two = await run({ store: full, schema: () => Promise.resolve('{"v":2}') });
+    assert.deepEqual(plain(await two.data.read("tokens", "credit", "0a")), TODAY);
+    assert.equal((await two.data.read("ex", "order", "0c")).kept, 2000);
+    assert.equal(await two.data.today("tokens"), undefined);
+    assert.deepEqual([...full.kept.keys()], ["schema:ex"]);
+    // No storage at all (the name is not there): as before.
+    const none = await run({ schema: () => Promise.resolve('{"v":2}') });
+    assert.deepEqual(plain(await none.data.read("tokens", "credit", "0a")), TODAY);
+    assert.equal(await none.data.today("tokens"), undefined);
+    assert.deepEqual(none.fetched, [TOKENS]);
+});
+
 test("the page's reader could not be loaded: that is said, nothing is thrown, and it is loaded again next time", async () => {
     const tries = [() => Promise.reject(new Error("js/arguments.js was not found")), () => Promise.reject(undefined), () => Promise.resolve({ readArgumentsJson: () => ({ shown: true, json: "{}" }) })];
     const { data, loaded } = await run({ reader: () => tries.shift()() });
@@ -643,7 +803,17 @@ test("NOTHING IS SAID OF AN ACTION'S ARGUMENTS BEFORE THE ONE ROW WAS READ, and 
     const page = readFileSync(join(__dirname, "../site/js/app.js"), "utf8");
     assert.equal((page.match(/data\.read\(/g) || []).length, 1);
     assert.match(page, /if \(typeof action\.data === "string"\) data\.read\(action\.service, action\.method, action\.data\)\.then\(show\);/);
-    assert.match(page, /loaded \? argumentsView\(row, a\) : null,/);
+    assert.match(page, /loaded \? argumentsView\(row, a, again\) : null,/);
+    // TODAY'S SCHEMA IS ASKED FOR ONLY BY THE PERSON'S PRESS on the button beside a reading by a kept one; the
+    // transaction is then drawn again, so that every action of that service is read by what the network gave.
+    assert.equal((page.match(/data\.today\(/g) || []).length, 1);
+    assert.match(page, /const today = \(event\) => \{\s+event\.target\.disabled = true;\s+data\.today\(action\.service\)\.then\(again\);\s+\};/);
+    assert.match(page, /shown\.kept \? el\("button", \{ class: "btn", type: "button", text: "Ask for today's", onclick: today \}\) : null,/);
+    assert.match(page, /row\.actions\.map\(\(a, i\) => actionLine\(row, a, i, loaded, \(\) => draw\(row, bytes, loaded\)\)\)/);
+    assert.match(page, /shown\.note \? el\("span", \{ class: "s" \}, \[el\("span", \{ text: shown\.note \}\), tip\(shown\.kept \? "kept" : "read"\)\]\) : null,/);
+    assert.match(page, /shown\.notAsked \? el\("span", \{ class: "s", text: shown\.notAsked \}\) : null,/);
+    // The write-up says what is kept and names the button by the words on it.
+    assert.ok(page.includes('the first time you open a transaction of that service, and keeps it in this browser.", "After that it reads with the schema it kept, and says since when. It asks the network again when the kept one does not read an action, or when you press \\"Ask for today\'s\\"."'));
     // (The list's own row is drawn first, without its bytes: `loaded` is false for it, and true only for a row the reading handed.)
     assert.match(page, /draw\(found, null, false\);/);
     assert.match(page, /data\.row\(at, name\)\.then\(\(row\) => draw\(row \|\| found, row && row\.bytes, Boolean\(row\)\), \(\) => undefined\);/);

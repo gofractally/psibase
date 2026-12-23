@@ -209,17 +209,25 @@
     /**
      * ONE ACTION'S ARGUMENTS: the bytes the supervisor handed on the one row asked for (`action.data`), and what the
      * reader says of them once the service's schema is read (js/data.js `read`). Drawn at once with the bytes, then
-     * again with the reading. Text, all of it. null: a large part, which `ways.largeOf` speaks of.
+     * again with the reading. Text, all of it. null: a large part, which `ways.largeOf` speaks of. Where the reading
+     * was by a schema this browser kept, a button asks the network for today's and has the transaction drawn again
+     * (`again`): every action of that service is then read by it.
      */
-    const argumentsView = (row, action) => {
+    const argumentsView = (row, action, again) => {
         if (!ways.argumentsOf(row, action, undefined)) return null;
         const holder = el("span", { class: "args" });
+        const today = (event) => {
+            event.target.disabled = true;
+            data.today(action.service).then(again);
+        };
         const show = (reading) => {
-            const shown = ways.argumentsOf(row, action, reading);
+            const shown = ways.argumentsOf(row, action, reading, Date.now());
             holder.replaceChildren(
                 ...[
                     shown.json !== undefined ? el("span", { class: "mono json", text: shown.json }) : null,
-                    shown.note ? el("span", { class: "s" }, [el("span", { text: shown.note }), tip("read")]) : null,
+                    shown.note ? el("span", { class: "s" }, [el("span", { text: shown.note }), tip(shown.kept ? "kept" : "read")]) : null,
+                    shown.kept ? el("button", { class: "btn", type: "button", text: "Ask for today's", onclick: today }) : null,
+                    shown.notAsked ? el("span", { class: "s", text: shown.notAsked }) : null,
                     shown.hex ? el("span", { class: "mono wrap", text: shown.hex }) : null,
                     shown.why ? el("span", { class: "s", text: shown.why }) : null,
                 ].filter(Boolean),
@@ -234,7 +242,7 @@
      * One action of a row: what it calls, who sent it, its large part where it has one (`ways.largeOf`), and, once
      * the one row was read with its bytes (`loaded`), what its arguments say. Before that reading nothing is said of them.
      */
-    const actionLine = (row, a, i, loaded) => {
+    const actionLine = (row, a, i, loaded, again) => {
         const large = ways.largeOf(row, a);
         return el("div", { class: "li flat" }, [
             el("span", { class: "t", text: String(i + 1) }),
@@ -242,7 +250,7 @@
                 el("span", { class: "w", text: `${a.service} · ${a.method}` }),
                 el("span", { class: "s", text: `sent as ${a.sender} · ${ways.count(a.size)} bytes of arguments` }),
                 large ? el("span", { class: "s large" }, [el("span", { text: `${large.words} ` }), el("span", { class: "mono wrap", text: large.hash })]) : null,
-                loaded ? argumentsView(row, a) : null,
+                loaded ? argumentsView(row, a, again) : null,
             ]),
             el("span", {}),
         ]);
@@ -276,7 +284,7 @@
                     pair("Kept here", ways.keptOf(row)),
                 ].concat(ways.signedWith(row).map(([label, value]) => pair(label, value, true)))),
                 el("h2", { text: row.actionCount === 1 ? "The action" : `The ${ways.count(row.actionCount)} actions` }),
-                el("div", { class: "list" }, row.actions.map((a, i) => actionLine(row, a, i, loaded))),
+                el("div", { class: "list" }, row.actions.map((a, i) => actionLine(row, a, i, loaded, () => draw(row, bytes, loaded)))),
                 row.actionCount > row.actions.length ? el("p", { class: "s", text: `and ${ways.count(row.actionCount - row.actions.length)} more, not listed.` }) : null,
                 el("h2", { text: "What the network answered" }),
                 row.answer && row.answer.status
@@ -309,7 +317,7 @@
         ["how-word", "The network's word", ["When the network answers, the answer is added to the row: in a block and which one, refused and why, or expired.", "That answer is the network's word. Nothing on this page is proven yet. A proof that the block holds your transaction, checked in this browser, is being built; this page will show it beside the answer."]],
         ["how-open", "Open rows", ["A row is open while no block was named for it: the answer has not come, none was recorded because the page was closed first, or the network said it stopped waiting.", "An open transaction may still be applied. Its id is on its row, so it can be looked for later."]],
         ["how-device", "This browser only", ["The log is kept in this browser, by the network's supervisor, under your account. Another browser, or a phone, keeps its own.", "Signing out keeps it. \"Erase what this browser kept\" on the sign-in page removes it. A transaction of up to 1 MiB is kept whole. Of a larger one the large parts are kept as their size and hash."]],
-        ["how-read", "What an action says", ["Each action's arguments are read from the bytes that were sent, with the schema its service publishes on this network. This page asks the network for that schema when you open a transaction.", "That is the schema published today. A service may have published another since the transaction was sent, and the names shown are then today's.", "Where a service publishes none, or the bytes do not fit it, the bytes are shown as they are. A large part is not read: it is shown as its size and hash."]],
+        ["how-read", "What an action says", ["Each action's arguments are read from the bytes that were sent, with the schema its service publishes on this network. This page asks the network for that schema the first time you open a transaction of that service, and keeps it in this browser.", "After that it reads with the schema it kept, and says since when. It asks the network again when the kept one does not read an action, or when you press \"Ask for today's\".", "Either way it is not the schema of the day the transaction was sent. A service may have published another since, and the names shown are then the later ones.", "Where a service publishes none, or the bytes do not fit it, the bytes are shown as they are. A large part is not read: it is shown as its size and hash."]],
         ["how-bill", "What it was billed", ["The network tells the account that pays for a transaction what it used, once, as the block is made: how long it ran, the bytes it added to the network's records and the bytes it removed, its size, and what that cost in fuel, counted in the fuel token's smallest unit.", "That bill names no transaction. This browser puts it on a row only when it is certain whose it is: one bill was heard for your account in the block, and one transaction sent from here is in it. With more of either, each row says they were not told apart; nothing is guessed.", "A browser that was not listening when the block was made has no bill, and the network keeps none unless the account asked it to. A transaction that another account pays for has no bill here."]],
         ["how-space", "What is kept, and for how long", ["You choose how long a transaction is kept and how much space the records may use. Both are settings of this browser, for your account.", "When the space is used up, the oldest whole transactions are pruned first: each large part is kept as its size and hash. Then the oldest are removed.", "Whatever is removed leaves the first half of its id and its date. That is enough to tell a transaction you sent from one you did not, and it is never removed for age or space.", "Raising a limit is taken at once. Before a limit is lowered, Home asks you and shows what would be removed.", "In a browser tab the browser may clear all of it when it is short of space. The installed app and a full node keep it."]],
         ["how-leave", "Who can read it", ["No app can read the log until you say so, this one included, and an app does not see even the rows it sent itself.", "Home asks you once, the first time an app wants to read it. After that the switch is in Home, under Settings, Apps: for one app and your account on this device, and you take it back in the same place."]],
