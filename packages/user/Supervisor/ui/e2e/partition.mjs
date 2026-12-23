@@ -47,10 +47,6 @@ openOn({
     // OPEN (gofractally/psibase#2905, which decides who leads the visitor there): a press in the wallet that needs a
     // key its pages do not hold, or one that no longer stands, leads nowhere; the person is told and left on the page.
     "no-key-led-to-the-passkey-and-back": { issue: "2905", says: [/^pressed "Create token" with no key for \S+ under the wallet's pages: led nowhere, the page is still \/issuer$/] },
-    // OPEN (gofractally/psibase#3190, TO BE CONFIRMED ON THE PACKS OF #3198, its mend, which head does not have): the
-    // sign-in page's "Sign out" leaves the account's key in the vault's own pages' place, and the vault's own page,
-    // asked for an app's keys afterwards, asks its question without wanting the passkey first.
-    "signed-out-the-vault-wants-the-passkey-first": { issue: "3190", note: "to be confirmed on the packs of #3198", says: [/^signed out, the vault's own page was asked for the wallet's keys and did not want the passkey first: it asked; the passkey: \{"create":0,"get":0,"narrowed":0\}$/] },
     "vault-locked-led-to-the-passkey-and-back": { issue: "2905", says: [/^pressed "Create token" with \S+'s vault locked: led nowhere, the page is still \/issuer$/] },
 });
 
@@ -880,7 +876,7 @@ await step(a, `A COPY THAT NO LONGER STANDS IS NOT OFFERED: the account's epoch 
     return `epoch ${stale[0].epoch} behind ${epochNow}; by way of ${route(a)}`;
 });
 
-await step(a, `SIGNED OUT OF THIS BROWSER: the account's epoch is raised, so every copy placed before stops standing; the vault's own page, asked for the wallet's keys again, wants the passkey first; nothing that was in transit for the vault's host survives`, async (page) => {
+await step(a, `SIGNED OUT OF THIS BROWSER: the account's epoch is raised, so every copy placed before stops standing; the vault's own page, asked for the wallet's keys again, asks before anything else (nobody is sent to their passkey by that page's address alone): declined, nothing is handed over and no passkey is used; told yes, it wants the passkey, once, before it hands anything over; nothing that was in transit for the vault's host survives`, async (page) => {
     const epochBefore = Number((await a.context.cookies(VAULT)).find((c) => c.name === `__Host-VE-${A}`)?.value);
     // Something is in transit for the vault's host when the visitor signs out.
     check((await leaveChosen(a, { app: wallet, account: A })) === 204, "nothing could be left in transit");
@@ -896,14 +892,20 @@ await step(a, `SIGNED OUT OF THIS BROWSER: the account's epoch is raised, so eve
     check(stale.every((g) => g.epoch < epochNow), `under the wallet's pages: ${JSON.stringify(stale)}`);
     a.log.length = 0;
     a.visited.length = 0;
+    // THE QUESTION COMES BEFORE THE PASSKEY (Vault enter/page.ts `beforePasskey`): the page's address is anybody's to
+    // write, so where the account's key does not stand the page asks before it sends anyone to their passkey.
+    const toPasskey = (p) => p.visited.some((u) => new URL(u).pathname === "/passkey.html" && new URL(u).searchParams.get("do") === "get");
     const did = await openGrantPage(a, wallet, (await forgedRequest()).request, false);
-    held(
-        "signed-out-the-vault-wants-the-passkey-first",
-        a.visited.some((u) => new URL(u).pathname === "/passkey.html" && new URL(u).searchParams.get("do") === "get") && prompts(a).get === 1,
-        `signed out, the vault's own page was asked for the wallet's keys and did not want the passkey first: it ${did.showed.join() || "showed nothing"}; the passkey: ${JSON.stringify(prompts(a))}`,
-    );
-    check(did.showed.join() === "asked" && did.error === "declined", JSON.stringify(did));
-    return `epoch ${epochBefore} -> ${epochNow}; the passkey was asked for before anything was offered`;
+    check(did.showed.join() === "asked" && did.sealed === null && did.error === "declined", `declined: ${JSON.stringify({ ...did, sealed: did.sealed?.length ?? null })}`);
+    check(!toPasskey(a) && prompts(a).get === 0, `declined, and the passkey was used all the same: ${JSON.stringify(prompts(a))}; ${route(a)}`);
+    // Told yes: what the vault's own pages kept does not stand, so the passkey is what brings it back, before anything
+    // is handed over. (With a key that stood, the page would hand the keys over on the yes alone.)
+    a.log.length = 0;
+    const again = await openGrantPage(a, wallet, (await forgedRequest()).request, true);
+    check(toPasskey(a), `told yes, the vault's page did not ask for the passkey: ${route(a)}`);
+    check(prompts(a).get === 1 && prompts(a).create === 0, `told yes: the passkey: ${JSON.stringify(prompts(a))}`);
+    check(again.showed[0] === "asked" && !!again.sealed && !again.error, `told yes: ${JSON.stringify({ ...again, sealed: again.sealed?.length })}`);
+    return `epoch ${epochBefore} -> ${epochNow}; asked first; declined: nothing handed over, no passkey; told yes: the passkey once, then the keys`;
 });
 
 const b = await visitor("B");
