@@ -32,5 +32,16 @@ const made = (prefix, hashed, end) => {
 export const readableName = (prefix, end = "") => made(prefix, false, end);
 /** `prefix`, six random letters and `end`, whose number is a hash: on purpose. */
 export const hashedName = (prefix, end = "") => made(prefix, true, end);
+/**
+ * THE KIND A SCRIPT'S NAMES ARE DRAWN OF, AS ITS CALLER ASKS: `NAMES=hashed` in the environment draws every name
+ * with no short number, on purpose (what the sign-in does with such an account: gofractally/psibase#2718); nothing,
+ * or `NAMES=readable`, draws names their numbers spell. Anything else is refused: a switch misspelt is not the
+ * default. Returns the one of `readableName` and `hashedName` to draw with.
+ */
+export const drawnAs = (kind = process.env.NAMES) => {
+    if (kind === undefined || kind === "" || kind === "readable") return readableName;
+    if (kind === "hashed") return hashedName;
+    throw new Error(`NAMES=${kind}: "hashed" or "readable"`);
+};
 /** One line for a script's output: the name and what kind it is. */
 export const kindOf = (name) => (isHashed(name) ? `${name} is HASHED (its number reads ${numberText(name)})` : `${name} is readable`);

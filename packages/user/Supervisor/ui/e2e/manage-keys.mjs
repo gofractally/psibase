@@ -36,6 +36,7 @@ import {
     prompts,
     record,
     root,
+    sessionIs,
     sessionSub,
     signOutEverywhere,
     signUp,
@@ -50,7 +51,7 @@ import {
 const tokensE2e = process.env.TOKENS_E2E ?? new URL("./", import.meta.url).href;
 const { claimWelcome } = await import(new URL("welcome.mjs", tokensE2e).href);
 // (The kind of an account's name, by the tree's codec: of the Tokens suite too.)
-const { kindOf, readableName } = await import(new URL("names.mjs", tokensE2e).href);
+const { drawnAs, kindOf } = await import(new URL("names.mjs", tokensE2e).href);
 
 // THE WALK'S NAMES ARE OF A KIND THAT IS COMPUTED, NEVER LEFT TO THE DRAW (gofractally/psibase#2718). An account is a
 // number. Most names are spelled by their number; a name with NO SHORT NUMBER has a hash for one, and the text of
@@ -60,9 +61,12 @@ const { kindOf, readableName } = await import(new URL("names.mjs", tokensE2e).hr
 // About one in twelve of the first account's names ("ma", six drawn letters, "1") was of that kind, more than two in
 // five of the partners' ("mb", "mc"), and the walk was red or green by the draw.
 // So every name here is drawn again until its number spells it, and its kind is said in the walk's first lines.
-const A = readableName("ma", "1");
-const B = readableName("mb", "1");
-const C = readableName("mc", "1");
+// NAMES=hashed DRAWS THEM ALL WITH NO SHORT NUMBER, ON PURPOSE (names.mjs `drawnAs`): the walk is then about what the
+// sign-in does with a long-named account. The default stays a name its number spells.
+const drawn = drawnAs();
+const A = drawn("ma", "1");
+const B = drawn("mb", "1");
+const C = drawn("mc", "1");
 console.log(`the walk's names: ${[A, B, C].map(kindOf).join("; ")}`);
 const a = await newAccount("A", A);
 
@@ -144,7 +148,7 @@ await step(a, `sign out other devices: ${A}'s signing key is replaced after one 
     await page.goto(`${SIGN_IN}?step=account&app=ipfs&path=/`);
     await page.click(`#acct-list button:has-text("Continue as ${A}")`, { timeout: T });
     await carryOn(a, A, { host: `ipfs.${root}` });
-    check((await sessionSub(a, "ipfs")) === A, `ipfs's session is ${await sessionSub(a, "ipfs")}`);
+    check(await sessionIs(a, A, "ipfs"), `ipfs's session is ${await sessionSub(a, "ipfs")}`);
     return `"${said}"; signing key #${r.active.seq}`;
 });
 
@@ -288,7 +292,7 @@ await step(a, `pause, and the sign-up service, ${A}'s recovery partner, ends it 
     await act(page, "End the pause now");
     const did = await throughProvider(a, A, async () => (await state(a, A)) === "normal");
     await carryOn(a, A);
-    check((await sessionSub(a)) === A, `the app's session is ${await sessionSub(a)}`);
+    check(await sessionIs(a, A), `the app's session is ${await sessionSub(a)}`);
     return `did: ${did.join(", ")}`;
 });
 

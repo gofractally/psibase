@@ -14,8 +14,8 @@
 //
 // (with signin-lib.mjs beside it, and ../../../Tokens/ui/e2e/names.mjs: the kind
 // of each of the walk's names is computed).
-import { S, SIGN_IN, T, app, check, done, newAccount, notice, passkeys, prompts, record, root, sessionSub, signOutEverywhere, step, toFirstScreen, vaultKeys, visible } from "./signin-lib.mjs";
-import { kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
+import { S, SIGN_IN, T, app, check, done, newAccount, notice, passkeys, prompts, record, root, sessionIs, sessionSub, signOutEverywhere, step, toFirstScreen, vaultKeys, visible } from "./signin-lib.mjs";
+import { drawnAs, kindOf } from "../../../Tokens/ui/e2e/names.mjs";
 
 // THE WALK'S NAMES ARE OF A KIND THAT IS COMPUTED, NEVER LEFT TO THE DRAW (gofractally/psibase#2718). An account is a
 // number. Most names are spelled by their number; a name with NO SHORT NUMBER has a hash for one, and the text of
@@ -26,8 +26,11 @@ import { kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 // About a quarter of the first account's names ("pr", six drawn letters, "1") and five in six of the second's ("pq")
 // were of that kind, and the walk was red or green by the draw.
 // So every name here is drawn again until its number spells it, and its kind is said in the walk's first lines.
-const A = readableName("pr", "1");
-const B = readableName("pq", "1");
+// NAMES=hashed DRAWS THEM ALL WITH NO SHORT NUMBER, ON PURPOSE (names.mjs `drawnAs`): the walk is then about what the
+// sign-in does with a long-named account. The default stays a name its number spells.
+const drawn = drawnAs();
+const A = drawn("pr", "1");
+const B = drawn("pq", "1");
 console.log(`the walk's names: ${kindOf(A)}; ${kindOf(B)}`);
 
 const VAULT = `${S}://vault.${root}`;
@@ -98,7 +101,7 @@ await step(a, `${A} is frozen, its passkey is lost, and it is recovered with a n
     check(prompts(a).create === 1, `passkeys made: ${prompts(a).create}`);
     const r = await record(a, A);
     check(String(r.state).toLowerCase() === "normal" && String(r.owner.seq) === "1", `${A} is now ${JSON.stringify(r)}`);
-    check((await sessionSub(a)) === A, `the app's session is ${await sessionSub(a)}`);
+    check(await sessionIs(a, A), `the app's session is ${await sessionSub(a)}`);
     const kept = await vaultKeys(a);
     check(kept.length === 1 && kept[0].account === A, `the vault keeps ${JSON.stringify(kept)}`);
     return `did: ${did.join(", ")}; owner key number ${r.owner.seq}`;
@@ -127,7 +130,7 @@ await step(b, `${B} is recovered with a new passkey while its vault is locked: t
     await recover(b, B);
     const r = await record(b, B);
     check(String(r.state).toLowerCase() === "normal" && String(r.owner.seq) === "1", `${B} is now ${JSON.stringify(r)}`);
-    check((await sessionSub(b)) === B, `the app's session is ${await sessionSub(b)}`);
+    check(await sessionIs(b, B), `the app's session is ${await sessionSub(b)}`);
     return `owner key number ${r.owner.seq}`;
 });
 

@@ -18,13 +18,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { S, SIGN_IN, T, app, carryOn, check, done, notice, person, port, prompts, record, root, sessionSub, snap, step, toFirstScreen, vaultKeys } from "./signin-lib.mjs";
+import { S, SIGN_IN, T, app, carryOn, check, done, notice, person, port, prompts, record, root, sessionIs, sessionSub, snap, step, toFirstScreen, vaultKeys } from "./signin-lib.mjs";
 
 const chainCli = process.env.CHAIN_CLI ?? new URL("../../../Tokens/ui/e2e/chain-cli.mjs", import.meta.url).href;
 const { findCli } = await import(chainCli);
 // (The kind of an account's name, by the tree's codec: names.mjs, beside chain-cli.mjs, which loads it too. CHAIN_CLI
 // is an address or a path.)
-const { kindOf, readableName } = await import(/^[a-z]+:\/\//.test(chainCli) ? new URL("names.mjs", chainCli).href : path.join(path.dirname(chainCli), "names.mjs"));
+const { drawnAs, kindOf } = await import(/^[a-z]+:\/\//.test(chainCli) ? new URL("names.mjs", chainCli).href : path.join(path.dirname(chainCli), "names.mjs"));
 const cli = findCli(port);
 if (!cli) throw new Error("the command-line client or the chain's socket was not found: set PSIBASE and CHAIN_DIR");
 
@@ -76,7 +76,9 @@ const nowherePrivate = async (p) =>
 // About half of this walk's names ("ik", six drawn letters, "1") were of that kind, and the walk was red or green by
 // the draw.
 // So every name here is drawn again until its number spells it, and its kind is said in the walk's first lines.
-const K = readableName("ik", "1"); // held by a key file, imported on the sign-in page
+// NAMES=hashed DRAWS THEM ALL WITH NO SHORT NUMBER, ON PURPOSE (names.mjs `drawnAs`): the walk is then about what the
+// sign-in does with a long-named account. The default stays a name its number spells.
+const K = drawnAs()("ik", "1"); // held by a key file, imported on the sign-in page
 console.log(`the walk's name: ${kindOf(K)}`);
 const key = heldByKeyFile(K);
 const other = crypto.generateKeyPairSync("ec", { namedCurve: "secp256k1" }).privateKey.export({ format: "pem", type: "pkcs8" });
@@ -125,7 +127,7 @@ await step(a, `the account's key, pasted as text, signs the browser in as ${K}: 
     await snap(a, "import");
     await page.click("#import-go");
     await carryOn(a, K);
-    check((await sessionSub(a)) === K, `the app's session is ${await sessionSub(a)}`);
+    check(await sessionIs(a, K), `the app's session is ${await sessionSub(a)}`);
     const r = await record(a, K);
     check(String(r.active.seq) === "0" && String(r.owner.seq) === "0", `the account was changed: ${JSON.stringify(r)}`);
     const kept = await vaultKeys(a);
@@ -159,7 +161,7 @@ await step(a, `change it to your passkey: the key file signs once more, as owner
     await page.goto(`${SIGN_IN}?step=account&app=explorer&path=/`);
     await page.click(`#acct-list button:has-text("Continue as ${K}")`, { timeout: T });
     await carryOn(a, K, { host: `explorer.${root}` });
-    check((await sessionSub(a, "explorer")) === K, `explorer's session is ${await sessionSub(a, "explorer")}`);
+    check(await sessionIs(a, K, "explorer"), `explorer's session is ${await sessionSub(a, "explorer")}`);
     return `signing key number ${r.active.seq}; the passkey's key signs`;
 });
 
