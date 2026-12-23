@@ -34,7 +34,8 @@
 // "paid", in the dock and at the app's own host, and without a service
 // there the chain refuses the transaction ("unknown service account").
 //
-// Run from a directory that holds lib.mjs, chain-tool.mjs and node_modules/playwright-core.
+// Run IN THE TREE (the kinds of names are another package's, Tokens ui/e2e/names.mjs, taken from where it is), with
+// lib.mjs, chain-tool.mjs and held-steps.mjs beside it and `playwright-core` found by its name (lib.mjs asks for it).
 // As a browser that keeps a framed origin's storage apart for each top-level
 // page (Safari's rule), with Vault/e2e/partitioned.mjs beside it (NOT RUN
 // since the walk was moved to the one bar and the welcome, 2026-12-13):
@@ -52,9 +53,14 @@ import path from "node:path";
 import { chainTool } from "./chain-tool.mjs";
 import { frameIs, pageOn } from "./held-steps.mjs";
 import { leaveSettings, openSettingsAt } from "./settings-steps.mjs";
-import { HOME, SHIM, T, carryOn, check, done, dockState, frameOf, needsNewAccounts, originOf, person, pressSignInAtWww, rand, root, shots, step } from "./lib.mjs";
+import { HOME, SHIM, T, carryOn, check, done, dockState, frameOf, needsNewAccounts, originOf, person, pressSignInAtWww, root, shots, step } from "./lib.mjs";
+import { readableName } from "../../../Tokens/ui/e2e/names.mjs";
 
-const A = `dk${rand()}`;
+// EACH ACCOUNT'S NAME IS DRAWN READABLE (gofractally/psibase#3248; Tokens ui/e2e/names.mjs): two letters and six at
+// random, as before, but never one that is stored hashed. A hashed name reads back as `#` and thirteen letters where
+// the chain writes an account by its number, and a step that looks for the name there fails by the draw alone (of
+// these shapes, 2 to 17 names in 100 were hashed).
+const A = readableName("dk");
 // THE ASKING APP STANDS AT AN ACCOUNT OF ITS OWN, WHICH NO PACKAGE HAS (a name with a digit in it, as a free name
 // has): the walk makes the account, puts a service that takes any action there, stores its site in the account's
 // files as an app folder (a front page, the test plugin (clpsi's), and a listing), LISTS IT IN THE APP STORE as the
@@ -1997,7 +2003,7 @@ for (const each of LISTED)
 // SWITCHING ACCOUNTS. A second account of the same person in the SAME browser. When the dock's account changes,
 // every app's frame goes with it: none goes on showing or acting as the account that was left. THE SECOND ACCOUNT IS
 // NEW, so it arrives in a welcome of its own, and leaves it the other way: by going somewhere itself.
-const C = `dm${rand()}`;
+const C = readableName("dm");
 const toAccounts = () => page.goto(`${originOf("supervisor")}/sign-in.html?${new URLSearchParams({ step: "account", app: "home", path: "/", asked: "1" })}`);
 const noTrace = async (of, where) => {
     for (const f of page.frames().filter((x) => x.parentFrame() === page.mainFrame())) {
@@ -2109,7 +2115,7 @@ await step(p, `back to ${A}, who comes by the accounts page and NOT from an invi
 // after it; here the Terminal is the first app the account opens, and the Wallet the second. AND THE THIRD WAY OUT OF
 // A WELCOME: this account opens an app themselves while the welcome's first page is in front (`pressApp`: the bar's
 // Home, then the app's icon on the home screen; the network's panel lists only the apps that are open).
-const B = `dl${rand()}`;
+const B = readableName("dl");
 await step(p, `somebody else (${B}), in the welcome, opens the Terminal from the bar FIRST: the welcome is over and its page gone, the terminal is ${B}'s; the Wallet opens beside it second, and back at the terminal it is still ${B}'s`, async () => {
     const q = await person();
     hearProfilesAskingInvite(q.context);
@@ -2161,7 +2167,7 @@ await step(p, `somebody else (${B}), in the welcome, opens the Terminal from the
     return `${asked}; the terminal's first line: ${landing.split("\n")[0].trim().replace(/\s+/g, " ").slice(0, 60)}; ${wallet}`;
 }, false);
 
-const D = `dn${rand()}`;
+const D = readableName("dn");
 /** The invite D makes, for the step after: its link as the Invite app gave it. */
 let madeByD;
 await step(p, `${D} signs up at the host: its welcome is Profile's page alone; then AN INVITER'S OWN INVITES, in the Invite app under the dock: ${D} makes an invite, paying on the wallet's own page, and the app lists it as ${D}'s, open, with what it carries, when the dock is loaded anew; and the invite service refuses ${D} the list of ANOTHER inviter's invites (which account an invite made is its inviter's alone to read, gofractally/psibase#2532)`, async () => {
@@ -2232,7 +2238,7 @@ await step(p, `${D} signs up at the host: its welcome is Profile's page alone; t
 
 // A PERSON'S INVITE, TAKEN: the acceptance page names the person who invites and the favor that comes of it, and the
 // welcome it ends in has all three pages, Contacts and Favor about that person. (A host's sign-up has neither: above.)
-const E = `do${rand()}`;
+const E = readableName("do");
 await step(p, `A PERSON'S INVITE, TAKEN: a visitor opens the link ${D} made; the invite's page names @${D}, lists the fuel, the gift and "Favor from @${D}", and says nothing of the host; they take it as ${E} and ARRIVE IN THE WELCOME OF ALL THREE PAGES: Profile asks only who they are; Contacts and Favor name @${D}; and in Favor, which now has @${D} to show, the press for names brings Profile's own question up over it`, async () => {
     check(madeByD, `${D} made no invite in the step before`);
     const q = await person();

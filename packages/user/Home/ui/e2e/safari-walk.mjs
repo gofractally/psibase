@@ -713,7 +713,9 @@ const walk = async (view) => {
          * and the new account is not.
          */
         const takes = async (link, maker, stale) => {
-            const B = `t${rand()}${view === "phone" ? "ph" : "wd"}`;
+            // (THE SECOND PERSON'S NAME IS DRAWN READABLE TOO (gofractally/psibase#3248): of `t`, six letters and
+            // `ph` or `wd`, as it was drawn, 47 and 68 names in 100 were stored hashed.)
+            const B = readableName(view === "phone" ? "tp" : "tw");
             // (The second person's windows are the walk's from here on: a failure is reported with theirs.)
             const first = [context, page];
             context = await browser.newContext({ ...VIEWS[view], ignoreHTTPSErrors: engineName === "webkit" });

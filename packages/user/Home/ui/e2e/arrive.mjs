@@ -73,6 +73,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { chainTool } from "./chain-tool.mjs";
+import { readableName } from "../../../Tokens/ui/e2e/names.mjs";
 import { frameIs } from "./held-steps.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "agents/psibase-page-load/tools/page-load");
@@ -307,7 +308,10 @@ if (process.env.PSIBASE && process.env.CHAIN_DIR) {
 }
 
 try {
-    const name = `arr${rand()}`;
+    // (EACH ACCOUNT'S NAME IS DRAWN READABLE (gofractally/psibase#3248; Tokens ui/e2e/names.mjs): never one that is
+    // stored hashed, which reads back as `#` and thirteen letters where the chain writes an account by its number. Of
+    // `arr` and six letters at random, 22 names in 100 were hashed.)
+    const name = readableName("arr");
 
     // ---- signed out, at the app's address ----
     await fromOutside(`${HOME}/@${APP}${PLACE}`);
@@ -784,7 +788,7 @@ try {
         d = await dock();
         hold(d.carried === null && !(await visible(page.locator("#carried"))), "the place that was kept for the account that left is let go, and the line is gone", d);
         hold(framesOf(other).length === 0 && askedOf(other).length === before, `nothing of ${other} was loaded by it`);
-        const name2 = `arr${rand()}`;
+        const name2 = readableName("arr");
         await until(async () => (new URL(tab.url()).host === `home.${root}` && (await visible(tab.locator('#welcome button[data-do="sign-in"]'))) ? true : undefined), 30000);
         // (That sign-up ends in the vault's window; `tab` became the invite's page, which signUp closes.)
         await (await signUp(name2, tab)).tab.close();
@@ -817,7 +821,8 @@ try {
     hold(drawn.line === `You were sent a link to "${never}", which is not an app on this network.` && drawn.presses.length === 0 && (await hosted(never)) === 0, "the line says it is not an app on this network: no press, and no link to a host that is not there", drawn);
     hold(page.frames().every((f) => f === page.mainFrame() || !f.url().includes(never)), "no frame of it");
     // (A name an account could have, and none does: the accounts service says so.)
-    const nobody = `nsx${rand().slice(0, 4)}7`;
+    // (Drawn readable too, with a digit in it as before: the kind of name a walk would give an account.)
+    const nobody = readableName("ns7");
     stray = await strayAt(nobody);
     drawn = await lead();
     hold(!!stray && drawn.line === `You were sent a link to "${nobody}", which is not an app on this network.` && drawn.presses.length === 0 && (await hosted(nobody)) === 0, "a name no account has: the same plain line, no press, no link", drawn);

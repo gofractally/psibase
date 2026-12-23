@@ -30,6 +30,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
+import { readableName } from "../../../Tokens/ui/e2e/names.mjs";
 import { pageIsOn } from "./held-steps.mjs";
 
 const port = process.argv[2];
@@ -57,9 +58,11 @@ const shots = process.env.SHOTS;
 if (shots) fs.mkdirSync(shots, { recursive: true });
 const HOME = `https://home.${root}`;
 const words = (text) => (text ?? "").replace(/\s+/g, " ").trim();
-const letters = (n) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
-// (Free names: four characters or more, with a digit.)
-const NAME = `c${letters(5)}${Math.floor(Math.random() * 90) + 10}`;
+// (Free names: four characters or more, with a digit. DRAWN READABLE (gofractally/psibase#3248; Tokens ui/e2e/names.mjs):
+// `c`, a digit and six letters at random, eight characters as before, never a name that is stored hashed, which
+// reads back as `#` and thirteen letters where the chain writes an account by its number. Of the shape drawn
+// before, 5 names in 100 were hashed.)
+const NAME = readableName(`c${Math.floor(Math.random() * 10)}`);
 const tag = `[${ENGINE} ${VIEW}]`;
 
 let failed = 0, passed = 0;
