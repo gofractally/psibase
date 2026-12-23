@@ -670,12 +670,15 @@ describe("A PRESS OF THE PERSON IN THE DOCK'S OWN UI IS SAID TO THE SUPERVISOR (
     });
     it("`intent` posts the same call WITH the word (`intent: true`), on the same channel, opened once as that app's view; it is answered and refused as a question is", async () => {
         const { carry, posted } = made();
+        // (The channel is listened to, and its host has said which account it runs as: a press is not sent before. carry-session-rule.test.ts.)
+        carry.listen("appstore");
+        carry.back(back("dock/appstore", { kind: "state", state: { status: "live", reason: "", user: "alice", service: "appstore", session: 7 } }));
         const added = carry.intent("appstore", "add", { account: "chat" });
         const removed = carry.intent("appstore", "remove", { account: "chat" });
         void carry.ask("appstore", "badge").catch(() => undefined);
         expect(posted.filter((m) => m.action === "open")).toEqual([{ type: REQUEST, channel: "dock/appstore", action: "open", view: "appstore" }]);
         const calls = posted.filter((m) => m.action === "call");
-        expect(calls[0]).toEqual({ type: REQUEST, channel: "dock/appstore", action: "call", id: calls[0].id, method: "add", args: '{"account":"chat"}', intent: true });
+        expect(calls[0]).toEqual({ type: REQUEST, channel: "dock/appstore", action: "call", id: calls[0].id, method: "add", args: '{"account":"chat"}', intent: true, as: "alice" });
         expect(calls.map((m) => [m.method, m.intent])).toEqual([["add", true], ["remove", true], ["badge", undefined]]);
         expect(new Set(calls.map((m) => m.id)).size).toBe(3);
         carry.back(back("dock/appstore", { kind: "reply", id: calls[0].id, ok: true, json: "true" }));

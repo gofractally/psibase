@@ -4,8 +4,10 @@
 // Seen on a node (e2e/roles.mjs, step h, one run in twenty): Home loaded afresh three accounts deep, "Return to"
 // pressed at once, and the menu said "Shared accounts could not be read." No host had failed and no plugin had
 // answered an error. What had happened to the dock's channel to the registry is TWO MOVES OF HOST, one after the
-// other: the load's own confirming of the stack that was kept, and the press. Each move is told as states of
-// another session ("starting" on no host, then the next host's number), and each such state ends what was asked.
+// other: the load's own confirming of the stack that was kept, and the press. Each move is told as two states
+// ("starting" on no host, then the next host's number). The carrier then ended what was asked at both, so two moves
+// were four endings and a read that counted to three gave up. It ends what was asked at "starting" now, and not at
+// the next host's first number (carry.ts `sessionOver`): one ending for each move.
 //
 // A read is asked of whoever is there. A host that went before it answered has not answered it: the host that is
 // there afterwards is asked, however many hosts went in between. One asking for each state that ended the one
@@ -118,7 +120,24 @@ describe("the Roles section's read, with the host of the dock's channel moving u
         expect(h.unread).toEqual([]);
     });
 
-    it("ONE ASKING FOR EACH STATE THAT ENDED THE ONE BEFORE, AND NONE WITHOUT ONE: turns that pass, and a state of the same session, ask nothing", async () => {
+    it("MANY MOVES before any host answered (four, one after the other): the read is asked again after each, as often as that is, and the answer of the host that is there in the end is the section's", async () => {
+        const h = made();
+        void h.rows.read("team");
+        await h.state(41, "live");
+        for (const next of [42, 43, 44, 45]) {
+            await h.state(0);
+            await h.state(next);
+        }
+        // (Asked once, and once more for each move.)
+        expect(h.calls().length).toBe(5);
+        expect(h.unread).toEqual([]);
+        await h.state(45, "live");
+        await h.answered(TEAMS);
+        expect(h.rows.known("team")).toEqual({ answer: TEAMS });
+        expect(h.unread).toEqual([]);
+    });
+
+    it("ONE ASKING FOR EACH STATE THAT ENDED THE ONE BEFORE, AND NONE WITHOUT ONE: turns that pass, a state of the same session, and the next host's first number after \"starting\" ask nothing", async () => {
         const h = made();
         void h.rows.read("team");
         const asked = [h.calls().length];
@@ -131,9 +150,9 @@ describe("the Roles section's read, with the host of the dock's channel moving u
             asked.push(h.calls().length);
         }
         //            asked  turns  41  41  0  42  42  0  43  43
-        expect(asked).toEqual([1, 1, 1, 1, 2, 3, 3, 4, 5, 5]);
+        expect(asked).toEqual([1, 1, 1, 1, 2, 2, 2, 3, 3, 3]);
         // (Each call has its own number: none was posted twice.)
-        expect(new Set(h.calls()).size).toBe(5);
+        expect(new Set(h.calls()).size).toBe(3);
     });
 
     it("A FAILURE THAT A HOST ANSWERED is the section's at once, moves or none: nothing is asked again for it, and why is told", async () => {

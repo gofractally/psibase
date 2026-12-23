@@ -307,6 +307,12 @@ export const keptPath = (text: string | null): Entered[] => {
 /** Why the dock's ask of an app's plugin is failed when the host's session changed under it (carry.ts). */
 export const SESSION_ENDED = "the session ended";
 /**
+ * Why a call of the dock's WITH A PRESS BEHIND IT is not sent while its channel has not been told which account its
+ * host runs as (carry.ts `asked`): the call could not name the account, and the host the channel is put on first
+ * need not be the one of the account in use at the press.
+ */
+export const ACCOUNT_NOT_KNOWN = "the account in use is not known yet: nothing was done";
+/**
  * A READ OF THE DOCK'S THAT A MOVE OF HOST DOES NOT LOSE. When a role is entered or left, the dock's channel to an
  * app's plugin moves to the host of the account now told: what was asked of the host before is failed, with
  * `SESSION_ENDED`. A read made at that moment (the Roles of the account now in use, read the moment the role
@@ -314,10 +320,12 @@ export const SESSION_ENDED = "the session ended";
  *
  * THE HOST THAT WENT DID NOT ANSWER, AND NOBODY DID: the read is asked again, of the host that is there now, EVERY
  * TIME that happens, for as long as `still()` says the answer is wanted. IT IS NOT COUNTED. One move is told as two
- * states ("starting" on no host, then the next host's number) and each ends what was asked; two moves one after the
- * other (the page's own confirming of the stack it kept, then a press of "Return to") are four. A read that gave up
- * after a set number of them said "could not be read" though no host had failed and none had answered (seen: one
- * walk in twenty).
+ * states ("starting" on no host, then the next host's number); the first ends what was asked, and what is asked
+ * after it is the next host's (carry.ts `sessionOver`). So each move ends the read once, and moves follow one
+ * another as often as the person acts (the page's own confirming of the stack it kept, then a press of "Return
+ * to", then another). A read that gave up after a set number of endings said "could not be read" though no host
+ * had failed and none had answered (seen: one walk in twenty, while the carrier ended what was asked at both
+ * states of a move: two moves were four endings).
  *
  * NOTHING IS ASKED BY THE CLOCK, and nothing twice for one state: an asking again follows one state the supervisor
  * said, the only thing that fails an ask with these words (carry.ts). ANY ANSWER IS THE READ'S, AT ONCE: what was
