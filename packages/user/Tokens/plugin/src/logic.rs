@@ -2511,11 +2511,13 @@ struct TransferJson {
     flags: u8,
     memo: String,
     by: String,
-    /// The bytes the transfer carried, as an answer written as text has
-    /// them (the scalar `TransferData`: hex digits); empty for none, and
-    /// where the query did not ask for them.
+    /// The bytes the transfer carried, as the node's text door writes
+    /// them (the scalar `TransferData`): THE LIST OF THE BYTES' NUMBERS
+    /// (`[10, 31]`; `[]` for none). Empty where the query did not ask for
+    /// them. (Not hex digits: those are psio's interoperable JSON, which
+    /// no read of the wallet's is answered in.)
     #[serde(default)]
-    data: String,
+    data: Vec<u8>,
     waited: Option<WaitedJson>,
 }
 
@@ -2823,21 +2825,6 @@ pub struct AppTransferPage {
     pub block: u32,
 }
 
-/// The bytes of hex digits, as an answer written as text has a transfer's
-/// data.
-fn bytes_of_hex(text: &str) -> Result<Vec<u8>> {
-    let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
-    let digits = text.as_bytes();
-    if digits.len() % 2 != 0 {
-        return Err(query_error("a transfer's data is not whole bytes"));
-    }
-    digits
-        .chunks(2)
-        .map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?))
-        .collect::<Option<Vec<u8>>>()
-        .ok_or_else(|| query_error("a transfer's data is not hex digits"))
-}
-
 impl PlaceJson {
     /// Whether `account` (by its number) is one of the address's two
     /// accounts: its trustee or its beneficiary.
@@ -2936,7 +2923,7 @@ impl RawHistory {
                 flags: node.flags,
                 by: node.by,
                 memo: node.memo,
-                data: bytes_of_hex(&node.data)?,
+                data: node.data,
                 sent_memo,
             });
         }

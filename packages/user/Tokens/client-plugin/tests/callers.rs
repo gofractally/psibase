@@ -1000,11 +1000,14 @@ fn a_page_of_alices_history(more: bool) -> Vec<u8> {
                  flags: u8,
                  memo: &str,
                  by: &str,
-                 data: &str,
+                 data: &[u8],
                  waited: &str| {
         let seq = transfer_number(n);
+        // (The data as the node's text door writes it: the list of the
+        // bytes' numbers.)
+        let data = serde_json::json!(data);
         format!(
-            r#"{{"cursor":"{seq}","node":{{"seq":"{seq}","transfer":{{"time":"2026-12-11T00:00:00Z","tokenId":1,"from":{from},"to":{to},"amount":"{amount}","flags":{flags},"memo":"{memo}","by":"{by}","data":"{data}","waited":{waited}}}}}}}"#
+            r#"{{"cursor":"{seq}","node":{{"seq":"{seq}","transfer":{{"time":"2026-12-11T00:00:00Z","tokenId":1,"from":{from},"to":{to},"amount":"{amount}","flags":{flags},"memo":"{memo}","by":"{by}","data":{data},"waited":{waited}}}}}}}"#
         )
     };
     let no_transfer = format!(
@@ -1020,7 +1023,7 @@ fn a_page_of_alices_history(more: bool) -> Vec<u8> {
             1,
             "deposit",
             "alice",
-            "0a1f",
+            &[0x0a, 0x1f],
             "null",
         ),
         entry(
@@ -1031,7 +1034,7 @@ fn a_page_of_alices_history(more: bool) -> Vec<u8> {
             0,
             "take-out",
             "bank",
-            "",
+            &[],
             "null",
         ),
         entry(
@@ -1042,7 +1045,7 @@ fn a_page_of_alices_history(more: bool) -> Vec<u8> {
             0,
             "lunch",
             "alice",
-            "",
+            &[],
             "null",
         ),
         no_transfer,
@@ -1054,7 +1057,7 @@ fn a_page_of_alices_history(more: bool) -> Vec<u8> {
             0,
             "",
             "alice",
-            "",
+            &[],
             r#"{"memo":"for the cat"}"#,
         ),
         entry(
@@ -1065,7 +1068,7 @@ fn a_page_of_alices_history(more: bool) -> Vec<u8> {
             0,
             "",
             "alice",
-            "",
+            &[],
             r#"{"memo":"payout 7"}"#,
         ),
         entry(
@@ -1076,7 +1079,7 @@ fn a_page_of_alices_history(more: bool) -> Vec<u8> {
             2,
             "to the bank",
             "alice",
-            "ff",
+            &[0xff],
             "null",
         ),
     ];
@@ -1388,7 +1391,7 @@ fn the_places_of_a_token_the_wallet_does_not_hold_are_read_for_the_apps_own_tran
         let seq = transfer_number(2);
         psio::to_pssz(
             &format!(
-                r#"{{"data":{{"history":{{"edges":[{{"cursor":"{seq}","node":{{"seq":"{seq}","transfer":{{"time":"2026-12-11T00:00:00Z","tokenId":9,"from":{{"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0"}},"to":{{"trustee":"{trustee}","beneficiary":"alice","kind":16,"tag":"0"}},"amount":"2500","flags":0,"memo":"gold","by":"alice","data":"","waited":null}}}}}}],"pageInfo":{{"hasPreviousPage":false,"endCursor":"{seq}"}}}},"headBlock":77}}}}"#
+                r#"{{"data":{{"history":{{"edges":[{{"cursor":"{seq}","node":{{"seq":"{seq}","transfer":{{"time":"2026-12-11T00:00:00Z","tokenId":9,"from":{{"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0"}},"to":{{"trustee":"{trustee}","beneficiary":"alice","kind":16,"tag":"0"}},"amount":"2500","flags":0,"memo":"gold","by":"alice","data":[],"waited":null}}}}}}],"pageInfo":{{"hasPreviousPage":false,"endCursor":"{seq}"}}}},"headBlock":77}}}}"#
             )
             .into_bytes(),
         )

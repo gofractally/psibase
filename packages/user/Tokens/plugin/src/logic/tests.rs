@@ -2964,7 +2964,7 @@ fn app_edge(
     to: (&str, &str, u8, u64),
     amount: u64,
     memo: &str,
-    data: &str,
+    data: &[u8],
     waited: Option<&str>,
 ) -> serde_json::Value {
     let place = |a: (&str, &str, u8, u64)| serde_json::json!({ "trustee": a.0, "beneficiary": a.1, "kind": a.2, "tag": a.3.to_string() });
@@ -3006,8 +3006,8 @@ fn an_app_keeps_of_a_page_the_transfers_it_is_a_party_of() {
     let (alice, bob) = (("alice", "alice", 0, 0), ("bob", "bob", 0, 0));
     let at_exchange = ("exchange", "alice", 16, 0);
     let edges = [
-        app_edge(30, 1, alice, at_exchange, 500, "in", "0a1f", None),
-        app_edge(29, 2, alice, bob, 7, "lunch", "", None),
+        app_edge(30, 1, alice, at_exchange, 500, "in", &[0x0a, 0x1f], None),
+        app_edge(29, 2, alice, bob, 7, "lunch", &[], None),
         serde_json::json!({ "cursor": "28", "node": { "seq": "28", "transfer": null } }),
         // What carol sent alice had waited; alice took it INTO what the
         // exchange holds for her. Carol's words are not the exchange's.
@@ -3018,7 +3018,7 @@ fn an_app_keeps_of_a_page_the_transfers_it_is_a_party_of() {
             at_exchange,
             7,
             "",
-            "",
+            &[],
             Some("carol's words"),
         ),
         // A payout the exchange sent alice had waited: its own words.
@@ -3029,7 +3029,7 @@ fn an_app_keeps_of_a_page_the_transfers_it_is_a_party_of() {
             alice,
             250,
             "",
-            "",
+            &[],
             Some("payout"),
         ),
         // The billing service is the BENEFICIARY of where these went.
@@ -3040,11 +3040,11 @@ fn an_app_keeps_of_a_page_the_transfers_it_is_a_party_of() {
             ("alice", "vserver", kind::WAITING, 25),
             1,
             "to the service",
-            "ff",
+            &[0xff],
             None,
         ),
         // An address the answer writes with no account in it.
-        app_edge(24, 4, ("", "", 2, 0), alice, 9, "minted", "", None),
+        app_edge(24, 4, ("", "", 2, 0), alice, 9, "minted", &[], None),
     ];
     let page = |more: bool| history_from_json(&app_page_json(&edges, more, 24)).unwrap();
     let precisions = BTreeMap::from([(1, 2), (2, 0)]);
@@ -3131,14 +3131,19 @@ fn an_app_keeps_of_a_page_the_transfers_it_is_a_party_of() {
     assert_eq!(of("dave"), [0u64; 0]);
     assert_eq!(page(true).with_app("dave", &precisions).unwrap().next, "24");
 
-    // The data is hex digits in an answer written as text: anything else
-    // is not taken for bytes; and an entry with no number is no entry.
-    for bad in ["0a1", "zz", "0x"] {
-        let one = [app_edge(30, 1, alice, at_exchange, 500, "in", bad, None)];
-        let page = history_from_json(&app_page_json(&one, false, 30)).unwrap();
-        assert!(page.with_app("exchange", &precisions).is_err(), "{bad}");
+    // The data is the list of its bytes' numbers, as the node's text door
+    // writes it: anything else (hex digits, which another JSON of the
+    // same type has; a number that is no byte) is no page; and an entry
+    // with no number is no entry.
+    for bad in [serde_json::json!("0a1f"), serde_json::json!([10, 256])] {
+        let mut one = app_edge(30, 1, alice, at_exchange, 500, "in", &[], None);
+        one["node"]["transfer"]["data"] = bad.clone();
+        assert!(
+            history_from_json(&app_page_json(&[one], false, 30)).is_err(),
+            "{bad}"
+        );
     }
-    let mut unnumbered = app_edge(30, 1, alice, at_exchange, 500, "in", "", None);
+    let mut unnumbered = app_edge(30, 1, alice, at_exchange, 500, "in", &[], None);
     unnumbered["cursor"] = serde_json::json!("thirty");
     let page = history_from_json(&app_page_json(&[unnumbered], false, 30)).unwrap();
     assert!(page.with_app("exchange", &precisions).is_err());
