@@ -218,8 +218,9 @@ export interface Carrier {
     /** The network's name, as the supervisor says it (its own question of the network, on a channel of the dock's own); undefined: it has none, or could not say. */
     networkName(): Promise<string | undefined>;
     /**
-     * Asks the supervisor's frame who the dock is entered as on this device, now. The answer comes to `device`. A
-     * frame that cannot say, or says nothing while the dock's questions wait (`ASK_WAIT_MS`), is told as NOBODY ("").
+     * Asks the supervisor's frame who the dock is entered as on this device, now. The answer comes to `device`: the
+     * frame's own, or the state of its host. A frame that cannot say has said nothing yet. One that says nothing of
+     * who while the dock's questions wait (`ASK_WAIT_MS`) is told as NOBODY ("").
      */
     askDevice(): void;
     /**
@@ -541,8 +542,11 @@ export const carrier = (deps: {
     /**
      * THE WAIT FOR WHO THE DOCK IS ENTERED AS ON THIS DEVICE (`askDevice`), no longer than the dock's other questions
      * wait. A frame that says nothing in that time is taken to say NOBODY: a dock left without the word shows neither
-     * its apps nor the way to put it right. Whatever the frame says of it meanwhile ends the wait (`deviceSaid`), and
-     * what it says later is told as ever: an account named after the wait puts the dock right.
+     * its apps nor the way to put it right. Whatever the frame says of WHO meanwhile ends the wait (`deviceSaid`: an
+     * account, or nobody; its own answer, or its host's state), and what it says later is told as ever: an account
+     * named after the wait puts the dock right. "I CANNOT SAY" SAYS NOTHING OF WHO: it neither ends the wait nor
+     * starts it anew, so a frame that cannot say and whose host never says anything is nobody when the time that
+     * began with the question is over, and not before.
      */
     let deviceWait: ReturnType<typeof setTimeout> | undefined;
     const deviceSaid = (user: string) => {
@@ -1161,12 +1165,13 @@ export const carrier = (deps: {
                 }
                 // WHO THE DOCK IS ENTERED AS ON THIS DEVICE: the frame's own answer to `askDevice` (read from its
                 // records as it answers), and the state of the host the dock's own channel is attached to.
-                // `unavailable`: the frame cannot say, which is NOBODY to the dock as no answer in time is (`deviceWait`):
-                // this device has nothing the dock can act by, and the dock says so or puts it right. The host's
-                // state names the account a moment later where there is one, and that is told as ever.
+                // `unavailable`: THE FRAME CANNOT SAY, AND THAT IS NOTHING SAID YET. It is not "nobody": the frame
+                // could not read its record (WebKit, where the key of that record is not there yet: an account that
+                // has just arrived by an invite's link), and the host it starts all the same says who it runs as a
+                // moment later, an account or nobody. Taken for "nobody", the dock set out on a round through the
+                // sign-in page that nobody needed (gofractally/psibase#3208). The wait goes on as it was (`deviceWait`).
                 const answer = m.payload as { kind?: unknown; user?: unknown; unavailable?: unknown };
-                if (answer.kind === "session" && answer.unavailable === true) deviceSaid("");
-                else if (answer.kind === "session" && (typeof answer.user === "string" || answer.user === null)) deviceSaid(answer.user ?? "");
+                if (answer.kind === "session" && answer.unavailable !== true && (typeof answer.user === "string" || answer.user === null)) deviceSaid(answer.user ?? "");
                 const runsAs = userOfState(m.payload);
                 if (runsAs !== undefined) deviceSaid(runsAs);
                 const given = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; ticket?: unknown; socket?: unknown; message?: unknown };
