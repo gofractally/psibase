@@ -203,12 +203,16 @@ function walker(page, narrow) {
          * order does, and says all of `says`. ON A PHONE IT IS A PRESS AT THE RIGHT END OF THE ROW OF KINDS (Limit,
          * Market, ...): it says "Advanced" alone, on the kinds' own line and of their height, its right end the
          * fields' right end, and no kind of the row is cut or lies under it; what is set inside the closed fold is
-         * a line of text where the fold's line stood, whole, between the fields and what the order does.
+         * a line of text where the fold's line stood, whole, between the fields and what the order does. THAT LINE
+         * BEGINS WITH A CAPITAL: `says` is given as the fold's own line says it ("Advanced · all or nothing"), and
+         * on a phone the line of what is set is wanted as "All or nothing".
          */
         async fold(state, says) {
             const open = state === "open";
-            const said = () => page.evaluate(() => { const adv = document.querySelector("#adv"); return adv ? { open: adv.getAttribute("aria-expanded"), says: [adv.textContent, ...(adv.closest(".types") ? [document.querySelector("#advset")?.textContent ?? ""] : [])].filter((x) => x).join(" · ") } : null; }); // prettier-ignore
-            await w.until(`the Advanced fold ${state}, saying: ${says}`, async () => { const now = (await w.count("#adv")) === 1 ? await said() : null; return !!now && now.open === String(open) && now.says === says; }); // prettier-ignore
+            // (what is set inside, as a line of its own says it: its first letter a capital)
+            const inside = says.split(" · ").slice(1).join(" · "), own = inside.charAt(0).toUpperCase() + inside.slice(1); // prettier-ignore
+            const said = () => page.evaluate(() => { const adv = document.querySelector("#adv"); return adv ? { open: adv.getAttribute("aria-expanded"), row: !!adv.closest(".types"), press: adv.textContent, set: document.querySelector("#advset")?.textContent ?? "" } : null; }); // prettier-ignore
+            await w.until(`the Advanced fold ${state}, saying: ${says}${narrow && inside ? ` (on a phone "Advanced", and on a line of its own "${own}")` : ""}`, async () => { const now = (await w.count("#adv")) === 1 ? await said() : null; return !!now && now.open === String(open) && (now.row ? now.press === "Advanced" && now.set === own : now.press === says && now.set === ""); }); // prettier-ignore
             const r = await page.evaluate(() => {
                 const line = document.querySelector("#adv"), b = line.getBoundingClientRect(), box = document.querySelector("#advbox"), words = document.createRange(); // prettier-ignore
                 words.selectNodeContents(line);
@@ -236,9 +240,8 @@ function walker(page, narrow) {
             ok(!r.cut, `the fold's words are cut off: "${says}"`);
             ok(r.inRow === narrow, narrow ? "on a phone Advanced is not a press in the row of the kinds of order" : "in a wide window Advanced is not a line of its own");
             if (r.inRow) {
-                const inside = says.split(" · ").slice(1).join(" · ");
                 ok(r.says === "Advanced" && r.h >= 43.5 && r.w >= 43.5 && r.atEnd && r.kinds, `Advanced in the row of kinds: it does not say "Advanced" alone (${r.says}), is under 44 px (${Math.round(r.w)}x${Math.round(r.h)}), does not end where the fields end, or a kind of the row is cut, lies under it or is not on its line`);
-                ok(inside === "" ? r.set === null : !!r.set && r.set.says === inside && r.set.between && !r.set.cut && !r.set.press, `what is set inside the closed fold ("${inside}") is not said whole on a line of text between the form's fields and what the order does (or a line stands there with nothing set)`, r.set);
+                ok(inside === "" ? r.set === null : !!r.set && r.set.says === own && r.set.between && !r.set.cut && !r.set.press, `what is set inside the closed fold ("${own}") is not said whole, beginning with a capital, on a line of text between the form's fields and what the order does (or a line stands there with nothing set)`, r.set);
             } else {
                 ok(r.h >= 43.5 && Math.abs(r.w - r.field) <= 1, `the fold's line is ${Math.round(r.w)}x${Math.round(r.h)} px: not as wide as a field (${Math.round(r.field)}) or under 44 px high`);
                 ok(r.between, "the fold's line is not between the form's fields and what the order does");
@@ -506,8 +509,13 @@ async function stage1(context, narrow, scheme, tag) {
     // the whole line is the control (on a phone the whole press at the end of the row of kinds): pressed at its left
     // end it opens, at its right end it closes. (Each end is pressed where the line then stands, in view and on top
     // there: in a low window the form brings what the fold holds into view when it opens, and the line moves with it.)
+    // (ITS RIGHT END IS PRESSED AT THE CHEVRON DRAWN THERE, 12 px inside the end, not at the last points of the line:
+    // on a phone the press ends where the form's fields end, 12 px from the window's edge, and in Playwright's WebKit
+    // the window's own scroll bar, once the page has moved, takes a mouse's press in the window's last 17 px or so; the
+    // page then hears the button go down and up and no click. Measured, 23 Dec: so of Sell and of Max as of Advanced,
+    // and of none of them with the scroll bar taken away.)
     const lineEnd = async (end) => {
-        const line = await page.locator("#adv").boundingBox(), x = end === "left" ? line.x + 5 : line.x + line.width - 5, y = line.y + line.height / 2; // prettier-ignore
+        const line = await page.locator("#adv").boundingBox(), x = end === "left" ? line.x + 5 : line.x + line.width - 12, y = line.y + line.height / 2; // prettier-ignore
         ok(await page.evaluate(([x, y]) => y >= 0 && y <= innerHeight && !!document.elementFromPoint(x, y)?.closest("#adv"), [x, y]), `the Advanced line's ${end} end is not in view and on top, to be pressed there`);
         await page.mouse.click(x, y);
     };
@@ -1609,7 +1617,11 @@ async function address(context, narrow, tag) {
         form: document.querySelector("#form")?.getAttribute("data-mode") ?? "spot",
         ntab: document.querySelector("#app")?.getAttribute("data-ntab") ?? null,
     })); // prettier-ignore
-    const born = () => page.evaluate(() => performance.timeOrigin);
+    // (WHETHER THE PAGE WAS LOADED ANEW: a mark the walk puts on the document's window; a page loaded anew has none, and
+    // is given another. Not `performance.timeOrigin`: in Playwright's WebKit that figure of ONE document moves on by a
+    // millisecond now and then (measured, 23 Dec: three figures in 150 s, the document never loaded again), and this
+    // walk's last check was red once for it.)
+    const born = () => page.evaluate(() => (window.walkBorn ??= Math.random()));
     /** The address names what is shown: each key it has, and for each it has not, the usual (the form: whichever the page opens on). */
     const says = async (where) => {
         const q = new URLSearchParams(at()), v = await view(); // prettier-ignore

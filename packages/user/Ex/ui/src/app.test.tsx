@@ -936,6 +936,37 @@ describe("the page", () => {
         expect(await closedAfter(() => type(field("worst"), ""))).toEqual(["Advanced", "Advanced · all or nothing"]);
         expect(await closedAfter(() => press("#whole"))).toEqual(["Advanced", "Advanced"]);
     });
+    it("on a phone the fold's press stands in the row of the kinds of order and says Advanced alone: what is set inside the closed fold is a line of its own, and that line begins with a capital", async () => {
+        const happy = (window as unknown as { happyDOM: { setViewport(size: { width: number; height: number }): void } }).happyDOM;
+        happy.setViewport({ width: 390, height: 844 });
+        try {
+            const doc = await page("stage2=on");
+            const { field, press } = orderForm(doc);
+            /** The press's words, whether it stands in the row of kinds, and the line of what is set (null: no such line). */
+            const says = () => [doc.querySelector("#adv")?.textContent ?? null, !!doc.querySelector(".types > #adv"), doc.querySelector("#advset")?.textContent ?? null];
+            const closedAfter = async (set: () => Promise<void>) => {
+                await press("#adv");
+                await set();
+                const open = says();
+                await press("#adv");
+                return [open, says()];
+            };
+            expect(says()).toEqual(["Advanced", true, null]);
+            // A LIMIT ORDER.
+            expect(await closedAfter(() => choose(doc, "kind", "POST_ONLY"))).toEqual([["Advanced", true, null], ["Advanced", true, "Post only"]]);
+            expect(await closedAfter(() => choose(doc, "expires", "86400"))).toEqual([["Advanced", true, null], ["Advanced", true, "Post only · expires in 1 day"]]);
+            expect(await closedAfter(() => choose(doc, "kind", "STANDARD"))).toEqual([["Advanced", true, null], ["Advanced", true, "Expires in 1 day"]]);
+            // A MARKET ORDER.
+            await press(".types button:nth-child(2)");
+            expect(says()).toEqual(["Advanced", true, null]);
+            expect(await closedAfter(() => type(field("worst"), "64010"))).toEqual([["Advanced", true, null], ["Advanced", true, "Worst price 64,010.00"]]);
+            expect(await closedAfter(() => press("#whole"))).toEqual([["Advanced", true, null], ["Advanced", true, "Worst price 64,010.00 · all or nothing"]]);
+            expect(await closedAfter(() => type(field("worst"), ""))).toEqual([["Advanced", true, null], ["Advanced", true, "All or nothing"]]);
+            expect(await closedAfter(() => press("#whole"))).toEqual([["Advanced", true, null], ["Advanced", true, null]]);
+        } finally {
+            happy.setViewport({ width: 1024, height: 768 });
+        }
+    });
     it("a Lend order says under the fold whether it would earn where it rests: inside the market's earning threshold Earning, outside it Not earning at this price; an order of another kind says neither and is not asked about", async () => {
         const doc = await page("stage2=on"), mock = mockOf(), asked = vi.spyOn(mock, "lend_quote"); // prettier-ignore
         const { field, press } = orderForm(doc);

@@ -316,9 +316,17 @@ tr:has(+tr.hloan) td{border-bottom:0}
    THE SHADE NEVER LIES OVER A LINE'S LETTERS HERE. The box ends at the foot of a line and its lines stand 2 px apart:
    a shade of 7 px would lie over the lower part of the line above the kept lines. So what says that more lines are
    below is the kept lines' own top edge, 2 px of the shade's tone in the gap over the first of them; and what says
-   that more are above stands in the box's own 4 px over its first line. With room for three or fewer nothing is
-   kept at the foot and there is no gap under the last line in view: there it is the box's own foot, the one row
-   of points under every letter of that line. Both go at the end they speak of, as everywhere. */
+   that more are above stands in the box's own 4 px over its first line. Both go at the end they speak of, as
+   everywhere. WITH ROOM FOR THREE OR FEWER there is ONE sign, the same 2 px, over the first line in view: in the
+   box's own room over its first line, which at every place the list rests at is the gap between two lines. It
+   stands as long as the list is held, at its top and scrolled (a line is a scroll away, one way or the other), and
+   NOTHING is drawn under the last line in view: the button's box follows it.
+   THE SPOT FORM'S LIST (`#lines`) is held only to its own places, when a line that is seldom there stands (a limit
+   order filled in part: five lines in the room of four; form.tsx `useHeldLines`): what is paid or got and the fee
+   stay at its foot, the last to leave, the others pass under them, and the sign is the same 2 px over the first
+   of the two. A SURCHARGE'S LINE IS PART OF THE FEE (it says why the fee is what it is) and is seen right under it
+   without a scroll: where it stands the kept lines are three, what is paid or got, the fee and the surcharge under
+   it, 3 px closer than a line of its own (ex.css `.sum .of`), and the others have the room that is left. */
 @media (max-width:700px){
   #form .mhead{--line:18px;margin-top:4px;padding-top:2px;padding-bottom:2px;column-gap:12px}
   #form .mhead>.mpair>*{flex:none}
@@ -336,7 +344,8 @@ tr:has(+tr.hloan) td{border-bottom:0}
     scroll-padding-bottom:var(--kept-lines);background-position:top,left 0 bottom var(--kept-top),top,left 0 bottom var(--kept-top);
     background-image:linear-gradient(var(--panel),var(--panel)),linear-gradient(var(--panel),var(--panel)),linear-gradient(var(--shade),transparent),linear-gradient(var(--shade),var(--shade));
     background-size:100% 9px,100% 9px,100% 4px,100% 2px}
-  #form[data-mode=margin] #mlines:is([data-room="1"],[data-room="2"],[data-room="3"]){--keeps:0;background-size:100% 9px,100% 9px,100% 4px,100% 1px}
+  #form[data-mode=margin] #mlines:is([data-room="1"],[data-room="2"],[data-room="3"]){--keeps:0;
+    background-image:none,none,linear-gradient(var(--shade),var(--shade)),none;background-position:top,top,left 0 top 2px,top;background-size:auto,auto,100% 2px,auto}
   #form[data-mode=margin] #mlines[data-held]:not([data-room="1"],[data-room="2"],[data-room="3"])>:is(#r-liq,#r-est,#r-fee){position:sticky;z-index:2;background:var(--panel);box-shadow:0 2px 0 var(--panel)}
   #form[data-mode=margin] #mlines[data-held]:is([data-room="1"],[data-room="2"],[data-room="3"])>#r-liq{order:-3}
   #form[data-mode=margin] #mlines[data-held]:is([data-room="1"],[data-room="2"],[data-room="3"])>#r-est{order:-2}
@@ -360,4 +369,18 @@ tr:has(+tr.hloan) td{border-bottom:0}
   #form[data-mode=margin] #mlines[data-held]>#r-fee{bottom:0}
   #form[data-mode=margin] #mlines[data-held]>#r-est{bottom:calc(var(--mline) + 2px)}
   #form[data-mode=margin] #mlines[data-held]>#r-liq{bottom:calc(2*(var(--mline) + 2px))}
+  /* (THE SPOT FORM'S HELD LIST: its lines stand 5 px apart; the two kept lines, the gap over them for a line that is
+     brought into view, the sign in the lowest 2 px of that gap; and the list scrolls no further than its lines.
+     `--under-fee`: what the kept lines hold under the fee's line, the surcharge's line and its 2 px, or nothing) */
+  #form #lines[data-held]{--under-fee:0px;--kept-lines:calc(2*(var(--sline) + 5px) + var(--under-fee));--kept-top:calc(var(--kept-lines) - 5px);scroll-padding-bottom:var(--kept-lines);
+    background-position:top,left 0 bottom var(--kept-top),top,left 0 bottom var(--kept-top);
+    background-image:linear-gradient(var(--panel),var(--panel)),linear-gradient(var(--panel),var(--panel)),linear-gradient(var(--shade),transparent),linear-gradient(var(--shade),var(--shade));
+    background-size:100% 9px,100% 9px,100% 4px,100% 2px}
+  #form #lines[data-held]:has(>#r-surcharge){--under-fee:calc(var(--sline) + 2px)}
+  #form #lines[data-held]>:is(#r-est,#r-fee,#r-surcharge){position:sticky;z-index:2;background:var(--panel);box-shadow:0 5px 0 var(--panel)}
+  #form #lines[data-held]>div:has(.tok.turned){z-index:4}
+  #form #lines[data-held]>div:last-child .tok::before{top:auto;bottom:0;transform:translateX(-50%)}
+  #form #lines[data-held]>#r-surcharge{bottom:0}
+  #form #lines[data-held]>#r-fee{bottom:var(--under-fee)}
+  #form #lines[data-held]>#r-est{bottom:calc(var(--sline) + 5px + var(--under-fee))}
 }
