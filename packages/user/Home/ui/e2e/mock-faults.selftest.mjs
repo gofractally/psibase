@@ -29,6 +29,10 @@
 // said NOT RUN, by name); where either happens with nothing planted, the run stops and says which; and where the last
 // build of all, with nothing planted again, fails, the run says so and ends with 1.
 //
+// AND WHAT SUCH A RUN PRINTS CAN NEVER BE SHOWN AS A RUN OF THE FILE'S OWN FAULTS: the first line of every one of
+// these runs says, in capitals, that stand-ins are in use and that it is not a run of the file's own faults; and each
+// of the three, started with no stand-ins (and nothing to run on: it ends at once with 2), does not say it.
+//
 //       node e2e/mock-faults.selftest.mjs
 // Four cases are run at a time. Its run folder is removed when it ends: passed, failed or told to end; and a scratch
 // folder that a run of a case left in the package (where the run is at fault) is removed after that case.
@@ -230,6 +234,8 @@ const ONE_WRONG = [/^1 WRONG \(3 of 3 faults; /m, "in its last line that one fau
 /** The page's and the tests' order under visitor-asks-faults.mjs where every fault is run: with nothing planted, each fault, and the page built again at the end. */
 const visitorNotes = (...faults) => ["tests none", "build none", "walk none", ...faults.flat(), "build none"];
 const chainNotes = (...faults) => ["put none", "walk none", ...faults.flat(), "put none"];
+/** The first line of a run that is handed stand-ins: both things said, and no small letter in it. */
+const STAND_INS_SAID = /^[^a-z]*STAND-INS ARE IN USE[^a-z]*NOT A RUN OF THIS FILE'S OWN FAULTS[^a-z]*$/;
 const OTHERS = [
     // ---- visitor-asks-faults.mjs: it builds a page it can look at, and runs tests ----
     {
@@ -359,6 +365,8 @@ const OTHERS = [
         says: [notBuilt("silent", "the build ended with 1, and said nothing"), [/^built +first: a stand-in fault$/m, "the fault after it is built"], [/^1 of 2 faults were NOT built$/m, "that one fault was not built"]],
         notes: ["build silent", "build first", "build none"],
     },
+    // ---- each of the three, handed no stand-ins (and nothing else: it says how it is started, and ends) ----
+    ...[VISITOR, LAUNCHER, BACKGROUND].map((run) => ({ run, name: "started with no stand-ins", bare: true, faults: [], says: [] })),
 ];
 
 // ------------------------------------------------------------------ run
@@ -429,9 +437,12 @@ const other = async (one, n) => {
     const how = RUNS[one.run](at);
     // (Nothing of the machine's own way of running these reaches a case: what a run is handed is all said here.)
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("FAULT_") && !name.startsWith("STAND_IN_")));
-    const ran = await runOf([path.join(here, one.run), ...how.args, ...(one.args ?? [])], { ...env, FAULT_TREE: path.join(at, "tree"), FAULT_STAND_INS: at, ...how.env, ...one.env });
+    const ran = await runOf([path.join(here, one.run), ...how.args, ...(one.args ?? [])], one.bare ? env : { ...env, FAULT_TREE: path.join(at, "tree"), FAULT_STAND_INS: at, ...how.env, ...one.env });
     const lines = [];
-    held(`${n}. ${one.run}, ${one.name}`, one, ran, at, lines);
+    const check = held(`${n}. ${one.run}, ${one.name}`, one, ran, at, lines);
+    const firstLine = ran.out.split("\n")[0];
+    if (one.bare) check(ran.status === 2 && !/stand-ins are in use/i.test(ran.out), "the run ends at once with 2, and does not say that stand-ins are in use", { status: ran.status, firstLine });
+    else check(STAND_INS_SAID.test(firstLine), "the run's first line says, in capitals, that stand-ins are in use and that it is not a run of the file's own faults", firstLine);
     return lines;
 };
 // (FOUR CASES AT A TIME, each in a folder of its own; what they say is said in the cases' order when all have ended.)

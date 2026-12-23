@@ -38,9 +38,13 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildStep, notDone, toItsEnd } from "./fault-build.mjs";
+import { buildStep, notDone, standIns, toItsEnd } from "./fault-build.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// (FAULT_STAND_INS: for mock-faults.selftest.mjs and nobody else. A folder whose yarn.mjs is run, by node, where yarn
+// is; whose walk.mjs is run where the walk is; and whose faults.json is the faults. A run that is handed one SAYS SO
+// IN ITS FIRST LINE: asked here, before anything is printed.)
+const STAND = standIns();
 const [engine, only] = process.argv.slice(2);
 const tree = process.env.FAULT_TREE ? path.resolve(process.env.FAULT_TREE) : undefined;
 if ((engine !== "chromium" && engine !== "webkit") || !tree || !existsSync(path.join(tree, "src", "main.ts"))) {
@@ -48,9 +52,6 @@ if ((engine !== "chromium" && engine !== "webkit") || !tree || !existsSync(path.
     process.exit(2);
 }
 const SIZES = process.env.FAULT_SIZES ?? "1280x900";
-// (FAULT_STAND_INS: for mock-faults.selftest.mjs and nobody else. A folder whose yarn.mjs is run, by node, where yarn
-// is; whose walk.mjs is run where the walk is; and whose faults.json is the faults.)
-const STAND = process.env.FAULT_STAND_INS;
 const YARN = STAND ? { command: process.execPath, argv: [path.join(STAND, "yarn.mjs")] } : { command: "yarn", argv: [] };
 const WALK = STAND ? path.join(STAND, "walk.mjs") : path.join(here, "visitor-asks.mjs");
 const MAIN = "src/main.ts";

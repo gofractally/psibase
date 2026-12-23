@@ -8,10 +8,23 @@
 // there afterwards was written by THIS build, never by one before it. The reason is never empty: a run that is told
 // one says the fault by name, walks nothing for it, and ends with 1.
 //
-// Held by mock-faults.selftest.mjs, which runs each of the four with stand-ins for its builds and its walks.
+// Held by mock-faults.selftest.mjs, which runs each of the four with stand-ins for its builds and its walks. A run
+// that is handed stand-ins by FAULT_STAND_INS says so in its first line (`standIns`): what it prints is about the
+// stand-ins, and is never to be read as a run of the file's own faults.
 import { spawn } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
+
+/**
+ * THE STAND-INS A RUN IS HANDED (FAULT_STAND_INS: for mock-faults.selftest.mjs and nobody else): their folder, or
+ * undefined where none is handed. Where one is, THIS SAYS SO, IN CAPITALS, and a run asks this before it prints
+ * anything: the line is the first of whatever such a run prints. A run of the file's own faults does not print it.
+ */
+export const standIns = () => {
+    const folder = process.env.FAULT_STAND_INS || undefined;
+    if (folder) console.log("STAND-INS ARE IN USE (FAULT_STAND_INS IS SET): THIS IS NOT A RUN OF THIS FILE'S OWN FAULTS");
+    return folder;
+};
 
 /**
  * A command to its end: what it printed (`out`), and how it ended: `status`; `signal`, what ended it (`limit`, in

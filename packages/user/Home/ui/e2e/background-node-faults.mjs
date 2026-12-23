@@ -32,8 +32,11 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildStep } from "./fault-build.mjs";
+import { buildStep, standIns } from "./fault-build.mjs";
 
+// (FAULT_STAND_INS: for mock-faults.selftest.mjs and nobody else. A folder whose faults.json is the faults. A run that
+// is handed one SAYS SO IN ITS FIRST LINE: asked here, before anything is printed.)
+const STAND = standIns();
 const tree = process.env.FAULT_TREE ?? path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 const mode = args.includes("--plantable") ? "plantable" : args.includes("--build") ? "build" : "walk";
@@ -109,8 +112,7 @@ const OWN = [
     { step: 8, name: `"Allow" is said as Not now`, file: TSX, find: `onClick={() => questions.answer("allow")}>`, put: `onClick={() => questions.answer("not-now")}>` },
 ];
 
-// (FAULT_STAND_INS: for mock-faults.selftest.mjs and nobody else. A folder whose faults.json is the faults.)
-const FAULTS = process.env.FAULT_STAND_INS ? JSON.parse(readFileSync(path.join(process.env.FAULT_STAND_INS, "faults.json"), "utf8")) : OWN;
+const FAULTS = STAND ? JSON.parse(readFileSync(path.join(STAND, "faults.json"), "utf8")) : OWN;
 // (Several parts of names: "a|b".)
 const chosen = only ? FAULTS.filter((fault) => only.split("|").some((part) => fault.name.includes(part))) : FAULTS;
 if (!chosen.length) {

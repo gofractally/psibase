@@ -27,8 +27,11 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { buildStep } from "./fault-build.mjs";
+import { buildStep, standIns } from "./fault-build.mjs";
 
+// (FAULT_STAND_INS: for mock-faults.selftest.mjs and nobody else. A folder whose faults.json is the faults. A run that
+// is handed one SAYS SO IN ITS FIRST LINE: asked here, before anything is printed.)
+const STAND = standIns();
 const tree = process.env.FAULT_TREE;
 const lacking = ["FAULT_TREE", "FAULT_PUT", "FAULT_WALK"].filter((name) => !process.env[name]);
 if (lacking.length || !existsSync(path.join(tree, "src", "main.ts"))) {
@@ -124,8 +127,7 @@ const OWN = [
     },
 ];
 
-// (FAULT_STAND_INS: for mock-faults.selftest.mjs and nobody else. A folder whose faults.json is the faults.)
-const FAULTS = process.env.FAULT_STAND_INS ? JSON.parse(readFileSync(path.join(process.env.FAULT_STAND_INS, "faults.json"), "utf8")) : OWN;
+const FAULTS = STAND ? JSON.parse(readFileSync(path.join(STAND, "faults.json"), "utf8")) : OWN;
 // (Several parts of names: "a|b".)
 const chosen = only ? FAULTS.filter((fault) => only.split("|").some((part) => fault.name.includes(part))) : FAULTS;
 if (!chosen.length) {
