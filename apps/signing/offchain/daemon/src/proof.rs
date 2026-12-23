@@ -412,5 +412,7 @@ pub fn request(held: &Followed, handed: &Handed) -> Result<Shown, No> {
     })
 }
 
+// The chain its tests make by hand is also what the tests of a pass
+// (`main.rs`) are answered from.
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

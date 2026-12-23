@@ -60,10 +60,14 @@ providers() {
     local i name
     for i in 0 1 2; do
         name=$(echo sigone sigtwo sigtri | cut -d' ' -f$((i + 1)))
+        # FOR THIS THROW-AWAY DEVELOPMENT CHAIN ONLY: "sign_unproven". The chain has
+        # one producer, so it is crash-tolerant and gives no proof that a block is
+        # final; a daemon that signs on proof (its configuration names the chain's
+        # id: apps/signing/README.md, "Daemon") would sign nothing here.
         cat > "$W/daemon-$i.json" <<JSON
 {"node_url":"unix:$CHAIN/socket","host":"signhash.$PSIBASE_HOST","chain_url":"http://$PSIBASE_HOST/","cli_proxy":"unix:$CHAIN/socket",
  "cli":"$PSIBASE","provider":"$name","key_path":"$W/secrets/signer-$i.key","auth_key_path":"$W/$name.key",
- "deployment":"$DEPLOYMENT","journal":"$W/journal-$i.json"}
+ "deployment":"$DEPLOYMENT","journal":"$W/journal-$i.json","sign_unproven":true}
 JSON
     done
     # FOR THIS THROW-AWAY DEVELOPMENT CHAIN ONLY: signhash's host answers the

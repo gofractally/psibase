@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 /// does not (its verify service is `verify-384`), or none: a producer of
 /// a chain started with no block key, which signs nothing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Curve {
+pub(crate) enum Curve {
     K1,
     R1,
     Unread,
@@ -116,13 +116,13 @@ fn sign(curve: Curve, seed: u8, hash: &Checksum256) -> Vec<u8> {
 
 /// A producer: its account, and the key it signs with.
 #[derive(Clone, Copy, Debug)]
-struct Who {
+pub(crate) struct Who {
     name: AccountNumber,
     curve: Curve,
     seed: u8,
 }
 
-fn who(name: &str, curve: Curve, seed: u8) -> Who {
+pub(crate) fn who(name: &str, curve: Curve, seed: u8) -> Who {
     Who {
         name: AccountNumber::from_exact(name).unwrap(),
         curve,
@@ -194,21 +194,21 @@ fn other(n: u8) -> merkle_core::Leaf {
 }
 
 /// What a chain is made from.
-struct Plan {
-    first: Vec<Who>,
-    four: Vec<Who>,
-    five: Vec<Who>,
+pub(crate) struct Plan {
+    pub(crate) first: Vec<Who>,
+    pub(crate) four: Vec<Who>,
+    pub(crate) five: Vec<Who>,
     /// The code the third set's consensus names for `verify-k1`.
-    five_code: u8,
+    pub(crate) five_code: u8,
     /// Added to every seed when signing: 0, the producers' own keys; any
     /// other number, keys that are not theirs.
-    forged: u8,
-    events: BTreeMap<u32, Vec<merkle_core::Leaf>>,
+    pub(crate) forged: u8,
+    pub(crate) events: BTreeMap<u32, Vec<merkle_core::Leaf>>,
 }
 
 /// The chain of every test unless it says otherwise, with keys of one
 /// kind.
-fn plan(curve: Curve) -> Plan {
+pub(crate) fn plan(curve: Curve) -> Plan {
     let [prod, a, b, c, d, e] = [
         who("prod", curve, 1),
         who("a", curve, 2),
@@ -257,7 +257,7 @@ fn plan(curve: Curve) -> Plan {
     }
 }
 
-struct Chain {
+pub(crate) struct Chain {
     /// The first producers, the four, and the four after the change.
     sets: [Consensus; 3],
     /// Every producer of the three sets, by the key it has there (one
@@ -265,11 +265,11 @@ struct Chain {
     people: Vec<(Claim, Who)>,
     forged: u8,
     headers: BTreeMap<u32, BlockHeader>,
-    events: BTreeMap<u32, Vec<merkle_core::Leaf>>,
+    pub(crate) events: BTreeMap<u32, Vec<merkle_core::Leaf>>,
 }
 
 impl Plan {
-    fn chain(self) -> Chain {
+    pub(crate) fn chain(self) -> Chain {
         let sets = [
             set(false, &self.first, 0x11),
             set(true, &self.four, 0x11),
@@ -358,7 +358,7 @@ impl Chain {
         psio::to_pssz(&self.headers[&number])
     }
 
-    fn id(&self, number: u32) -> Checksum256 {
+    pub(crate) fn id(&self, number: u32) -> Checksum256 {
         psibase::block_id(&self.headers[&number])
     }
 
@@ -445,7 +445,7 @@ impl Chain {
     }
 
     /// What `merkle+1`'s `descent` answers.
-    fn descent(&self) -> DescentProof {
+    pub(crate) fn descent(&self) -> DescentProof {
         DescentProof {
             first: self.bytes(2),
             changes: self.changes(),
@@ -455,7 +455,7 @@ impl Chain {
     /// What `merkle+1` answers for block `event`, whose finality it shows
     /// by the commits of block `confirmed`, to a daemon that has followed
     /// `known` changes.
-    fn block(&self, event: u32, confirmed: u32, known: usize) -> BlockProof {
+    pub(crate) fn block(&self, event: u32, confirmed: u32, known: usize) -> BlockProof {
         let ended = (confirmed > 5) as usize + (confirmed > 11) as usize;
         let changes = self.changes()[known..ended].to_vec();
         BlockProof {
@@ -476,7 +476,7 @@ impl Chain {
 
     /// The place of leaf `index` of block `number`, and the hashes beside
     /// it.
-    fn path(&self, number: u32, index: usize) -> EventPath {
+    pub(crate) fn path(&self, number: u32, index: usize) -> EventPath {
         let hashes: Vec<Checksum256> = self.events[&number]
             .iter()
             .map(merkle_core::leaf_hash)
@@ -490,7 +490,7 @@ impl Chain {
     }
 
     /// A daemon that has followed `changes` changes of this chain.
-    fn stands(&self, changes: usize) -> Followed {
+    pub(crate) fn stands(&self, changes: usize) -> Followed {
         Followed {
             chain: self.id(2),
             consensus: settled(&self.sets[changes]),
