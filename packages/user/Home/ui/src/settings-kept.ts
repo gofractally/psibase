@@ -20,13 +20,13 @@
 import * as psio from "../../../../../external/psio/js/src/types";
 
 import { accountName, accountNumberFromString } from "../../../CommonApi/common/packages/common-lib/src/account-number";
-import type { SettingsSeal } from "../../../CommonApi/common/packages/common-lib/src/settings";
 import {
     type SettingsAnew,
     type SettingsCopy,
     type SettingsCopyStore,
     type SettingsNotice,
     type SettingsRecordStore,
+    type SettingsSeal,
     type SettingsState,
     openSettingsRecord,
     settingsAnewOffered,

@@ -395,44 +395,32 @@ picture); Files on the network is the store. (Two more stores a person will
 choose between later, `x-ipfs` at their provider and their own local app,
 fit the same interface.)
 
-TWO FORMS OF WHAT IS SEALED, FOR NOW (2026-12-22). The one that stays is
-ONE TYPED PACKED RECORD, declared with psio on both sides and written only
-over what was read: "The settings as a record", at the end of this section.
-The dock's settings are kept so. The older one is a pjson document, written
-whole, through the library's first helper (`settings.ts`), which is what
-follows here; Chat's seed is still kept so, and `openSettings` leaves the
-library with its last caller:
+WHAT IS SEALED IS ONE TYPED PACKED RECORD, declared with psio on both sides
+and written only over what was read: "The settings as a record", at the end
+of this section. The dock's settings are kept so. (The library's first
+helper, `openSettings`, which kept a pjson document written whole, left the
+library with its last caller, 2026-12-23. Chat's seed is no setting: its
+file keeps the form it always had, through a helper of Chat's own,
+`Chat/ui/src/identity.ts`.) Reading asks the person nothing, ever.
+
+HOW IT IS DONE (built 2026-12-11; the record, 2026-12-22), and what an app
+writes:
 
 ```ts
-import { openSettings } from "@psibase/common-lib";
-const settings = openSettings({ account, app, name: "preferences", defaults, clean, cache, seal, store });
-settings.get();                 // at once, from the cache
-settings.set({ … });            // shown and cached at once; ONE write after the last of a burst
-settings.subscribe((values) => …);
-await settings.load();          // reads the file and reconciles: the file is the truth,
-                                // unless this device has a change it never wrote.
-                                // false: no file to go by now (the vault is locked):
-                                // the cache stands, the page is never held up
-```
-
-The document is pjson (`{ v, at, values }`); the file is what the vault made
-of it (AES-256-GCM, bound to the account, the app and the name; pjson too).
-`seal` and `store` are two small interfaces (`SettingsSeal`: the vault's
-`seal` / `open` of bytes; `SettingsFile`: `read` / `write` of the file).
-Reading asks the person nothing, ever.
-
-HOW IT IS DONE (built 2026-12-11), and what an app writes:
-
-```ts
-import { clientPlugin, openSettings } from "@psibase/common-lib";
+import { clientPlugin, openSettingsRecord } from "@psibase/common-lib";
 const plugin = clientPlugin<Methods, Events>();
-const settings = openSettings({
-    account, app: "myapp", name: "settings", defaults, clean, cache,
+const settings = openSettingsRecord({
+    record, none, copy,          // the app's record (`settingsRecord`), the record with nothing set, the device's copy
     // The vault's two calls for THIS app's data: bytes in, bytes out, no key.
     seal: { seal: (plain) => plugin.seal("settings", plain, account), open: (sealed) => plugin.unseal("settings", sealed, account) },
     // The file, through the app's own client plugin, which asks the Files app's plugin (`ipfs.apps`):
-    store: { read: () => plugin.call("settings_read", {}), write: (bytes) => plugin.call("settings_write", { bytes }) },
+    // read with the id it has, and written only over what was read.
+    store,
 });
+settings.get();                 // at once, from the device's copy
+settings.set({ … });            // shown and kept on the device at once; ONE write after the last of a burst
+settings.subscribe((record) => …);
+await settings.load();          // reads the file; a locked vault never holds the page up
 ```
 
 1. THE KEY. The vault's secret comes from the passkey, so the settings key
@@ -508,13 +496,6 @@ const settings = openSettings({
    record at its cap of 65,535 bytes once sealed: MORE THAN THAT DEFAULT.
    A record of more than about 32,000 bytes does not fit the folder as the
    install makes it. Open.)
-
-THE HELPER, beyond the above: it reads the file before it writes anything
-(a device that has not seen what the account keeps would write over it);
-where this device's change is the later one it holds over the file KEY BY
-KEY; and it asks the vault only when the file's bytes changed since this
-device last made its copy equal to them (a digest of the stored bytes is
-kept with the copy), so an ordinary load opens nothing.
 
 THE SETTINGS AS A RECORD (2026-12-22; the dock's are kept so, and the
 terminal reads and writes the same file). ONE STATEMENT OF THE RULES, in

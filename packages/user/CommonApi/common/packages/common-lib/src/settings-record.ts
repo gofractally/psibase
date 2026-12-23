@@ -12,7 +12,7 @@
 // version read alone, the word about what a later build wrote, and the one way from a record that was read to a
 // record that is written.
 //
-// THIS FILE IMPORTS NOTHING, as ./settings.ts. psio is the caller's to hand in (`psio`: its `record` and its `u8`,
+// THIS FILE IMPORTS NOTHING. psio is the caller's to hand in (`psio`: its `record` and its `u8`,
 // which are all that is asked of it besides the record's type), so a page that keeps no record carries nothing of
 // psio, and this library is not built from psio's sources.
 //

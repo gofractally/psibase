@@ -39,8 +39,9 @@ changed as a change, puts it into what another writer wrote where its own write 
 and tells the person after three writes that were each outrun. `get` at once from the device's
 copy; one write after a burst of `set`s (a write is a transaction the user's fuel pays for); a
 locked vault never holds the page up. Home's settings are kept so (2026-12-22). (The library's
-first helper, `openSettings`, keeps a pjson document that is written whole; Chat's seed is still
-kept with it, and it leaves with its last caller.) The
+first helper, `openSettings`, which kept a pjson document written whole, left with its last
+caller, 2026-12-23; Chat's seed is no setting, and its file keeps its form through a helper of
+Chat's own.) The
 user-wide preferences above are Home's settings file (`@<user>/apps/home/preferences`): the dock
 is where they are chosen and what tells every other page; no other app can read that file, by
 design. In a terminal, where the dock has no view, the client shows a person's settings itself

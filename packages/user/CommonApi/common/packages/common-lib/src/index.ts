@@ -30,10 +30,9 @@ export { type DockRefusedWhy, DockRefused, refusedSentence, type DockScheme, typ
 // The user's preferences (appearance first), which every page honours: DOCK-APPS.md, "The user's preferences".
 export { type Appearance, type PreferencesListener, type Scheme, type UserPreferences, DEFAULT_PREFERENCES, keepPreferences, lacksPreferences, learnPreferences, preferences } from "./preferences";
 // An app's settings for a user: a sealed file in the user's own files (DOCK-APPS.md, "An app's settings").
-export { type Settings, type SettingsCache, type SettingsFile, type SettingsOptions, type SettingsSeal, APPS_FOLDER, openSettings, settingsPath } from "./settings";
-// An app's settings as one typed packed record: the judgment between its kept bytes and the record, by the Rust side's rules (settings-record.ts). The packing is psio's, which the caller hands in.
+// As one typed packed record: the judgment between its kept bytes and the record, by the Rust side's rules (settings-record.ts). The packing is psio's, which the caller hands in.
 export { type Psio, type PsioType, type SettingsGot, type SettingsOutcome, type SettingsRecord, type SettingsRefused, settingsRecord, settingsRefusedWords } from "./settings-record";
-// An app's settings kept AS that record, in the sealed file, written only over what was read (settings-open.ts). It stands beside `openSettings` until that one's last caller has moved here.
+// An app's settings kept AS that record, in the sealed file, written only over what was read (settings-open.ts).
 export {
     type OpenedSettings,
     type SettingsAnew,
@@ -43,6 +42,7 @@ export {
     type SettingsNotice,
     type SettingsRecordOptions,
     type SettingsRecordStore,
+    type SettingsSeal,
     type SettingsState,
     type SettingsWriteAnswer,
     SETTINGS_WRITES_MOST,

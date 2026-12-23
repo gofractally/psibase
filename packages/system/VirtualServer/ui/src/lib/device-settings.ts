@@ -2,7 +2,7 @@
 // keeps the account's auto-fill setting with.
 //
 // THIS IS THE HELPER THE PAGE HAD FROM THE SHARED LIBRARY (common-lib `settings.ts`, `openSettings`), AS IT STOOD,
-// under a name of this package's own: the library's leaves with its last caller, and auto-fill is kept exactly as it
+// under a name of this package's own: the library's left with its last caller, and auto-fill is kept exactly as it
 // was. Nothing was changed on the way here, so what it says of a vault and of a file in the user's files is what the
 // library's said: HERE the "seal" seals nothing and the "file" is the plugin's row on this device (./auto-fill.ts).
 //
@@ -33,7 +33,7 @@ export interface SettingsCache {
 }
 
 export interface SettingsOptions<T extends object> {
-    /** Whose, which app's, and the file's name: `@<account>/apps/<app>/<name>` (`settingsPath`). */
+    /** Whose, which app's, and the file's name: `@<account>/apps/<app>/<name>`. */
     account: string;
     app: string;
     name: string;

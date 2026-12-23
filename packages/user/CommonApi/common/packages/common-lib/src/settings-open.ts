@@ -1,11 +1,11 @@
 // AN APP'S SETTINGS FOR A USER, KEPT AS THE APP'S RECORD (packages/user/Supervisor/DOCK-APPS.md, "An app's
-// settings"): the sealed file of ./settings.ts, with the app's typed packed record in it (./settings-record.ts)
-// and FILES' CONDITIONAL WRITE under it.
+// settings"): A FILE IN THE USER'S OWN FILES, `files.<network>/@<user>/apps/<app>/<name>`, SEALED BY THE VAULT WITH
+// A KEY OF THAT APP'S OWN for that account (the sealing and the opening are done in the vault and the result passed
+// back: no app, and not this file, ever holds the key), with the app's typed packed record in it
+// (./settings-record.ts) and FILES' CONDITIONAL WRITE under it.
 //
-// `openSettingsRecord(...)` gives `get / set / subscribe`, as `openSettings` of ./settings.ts does, and stands
-// BESIDE it for as long as that one has a caller: THE OLD ONE LEAVES in the change that moves its last caller here.
-// Nothing leads from one to the other: a file the old one wrote (text) is no record, and is refused as any bytes
-// that are none.
+// `openSettingsRecord(...)` gives `get / set / subscribe`. A file that is no record (the text a build from before
+// the record wrote, or any bytes that are none) is refused, as `state` says.
 //
 // MORE THAN ONE WRITER CHANGES THE FILE: the page on each of a person's devices, and the terminal. So:
 //   - THE FILE IS READ WITH THE ID IT WAS READ AT, and written by naming that id (`store.writeIf(bytes, was)`). The
@@ -44,8 +44,17 @@
 // bytes are. Nothing here packs a byte: the record does (`record.set`, `record.get`: psio's).
 //
 // This file imports nothing but types.
-import type { SettingsSeal } from "./settings";
 import type { SettingsOutcome, SettingsRecord, SettingsRefused } from "./settings-record";
+
+/**
+ * THE VAULT'S TWO CALLS for this app's data of this account under this name: bytes in, bytes out. The key stays in
+ * the vault. `open` rejects where the bytes were not sealed for this app, this account and this name, or were
+ * changed; both reject where the vault is locked.
+ */
+export interface SettingsSeal {
+    seal(plain: Uint8Array): Promise<Uint8Array>;
+    open(sealed: Uint8Array): Promise<Uint8Array>;
+}
 
 /** The file as one read gave it: the vault's sealed bytes, and THE ID THEY WERE READ AT (the store's own for the file as it is; nothing is read out of it, it is handed back as it came). */
 export interface SettingsFileRead {
