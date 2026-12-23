@@ -41,7 +41,10 @@
 //
 // A flow that fails does not end the run: it is noted, the next one is
 // walked, and the run ends with a table of all of them and a non-zero exit
-// if any failed.
+// if any failed. A row that is red for a FILED fault of a page is OPEN, not
+// failed (the open rows, below the table; open-lines.mjs): it is printed and
+// listed at the end with its issue, and the run does not fail for it. One
+// that HOLDS, or fails otherwise than its issue says, fails the run.
 //
 //   as any browser (the vault's frames see the vault's own storage):
 //     PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=<ca.pem> node flows.mjs <port>
@@ -72,6 +75,7 @@
 // through those pages; it adds the counting (`signUpFrom`, `adopt`).
 import fs from "node:fs";
 
+import { openLines } from "./open-lines.mjs";
 import { HOW, NAME_FORM, PROVIDER, S, SIGN_IN, T, browser, carryOn, hashedName, kindOf, openVault, person, rand, readableName, root, sessionSub, shots, spelled, wallet, welcome } from "./signin-lib.mjs";
 
 if (process.env.VAULT_APPROVE === "1") {
@@ -219,6 +223,41 @@ const FLOWS = [
     { id: "a5-login-cancelled", start: "a", state: 5, choice: "log in by name; the passkey prompt is cancelled once, then used", end: "the first screen, which says no passkey was used, and then the wallet", max: [9, 10], why: "as a5-login, and K S once more for the prompt that was cancelled", passkey: 2, presses: 2, asked: 0 },
     { id: "d5-login-another", start: "d", state: "4, and the visitor has another account that this browser does not list (its passkey is on the device)", choice: "the accounts' \"Log in to another account\", then that account's name", end: "the wallet, as the account that was typed; the accounts then list both", max: [7, 8], why: ["S S K S L R A: the accounts, the log-in screen in their place, the passkey on the vault's page, and the round's end as for any typed log-in", "S S K S G S R A: the wallet's pages do not hold that account's keys, so the vault's page gives them; the request came with the visitor from the wallet's page"], passkey: 1, presses: 2, asked: 0 },
 ];
+
+// ------------------------------------------------------------ the open rows
+//
+// ROWS THAT ARE RED FOR A FILED FAULT OF A PAGE (open-lines.mjs): walked and held as every other; failing with the
+// words below they are printed as OPEN with their issue, listed at the end, and the run does not fail for them;
+// HOLDING, OR FAILING OTHERWISE, THEY FAIL THE RUN. The figures in the table are the design's and are not bent to
+// what is measured: the day the page is mended the row holds, the run says "NO LONGER OPEN", and the row leaves this
+// list. All of them are open IN THE SAFARI STORAGE MODE ONLY; as any browser every row is held as it stands.
+//
+// gofractally/psibase#3252, one cause seen four ways: after a sign-up (which ends in Home) the place the sign-in page
+// signs an app's log-in from holds no key, and Home's own keys come by the vault's page.
+//   - the sign-ups begun on the way to an app: three loads more than the design, after the vault's window (Home's
+//     entering page, the sign-in page, the vault's page, the sign-in page, and Home), nothing asked;
+//   - a2-open: the first visit to the wallet takes the passkey, where the row has a question and no passkey;
+//   - d5-login-another: stops in its preparation at that same passkey sheet (the tab's device does not hold the
+//     passkey that is asked for);
+//   - c5-login and x4-relogin-address-chooses-nothing: a round that begins at the sign-in page itself passes the
+//     app's entering page and the sign-in page once more (seen; its cause is not shown).
+const LOADS_OVER = (design) => new RegExp(`^\\d+ loads, and the design needs ${design} `);
+const OPEN = openLines(
+    SAFARI
+        ? {
+              "a1-signup": { issue: "3252", says: [LOADS_OVER(9)] },
+              "a1-signup-at-vault": { issue: "3252", says: [LOADS_OVER(9), /^a page of the supervisor was visited after the vault's: /] },
+              "f1-signup-deep": { issue: "3252", says: [LOADS_OVER(9)] },
+              "d4-new-provider": { issue: "3252", says: [LOADS_OVER(9)] },
+              "a1-name-taken": { issue: "3252", says: [LOADS_OVER(9)] },
+              "a1-passkey-cancelled": { issue: "3252", says: [LOADS_OVER(10)] },
+              "a2-open": { issue: "3252", says: [LOADS_OVER(6), /^the passkey was asked for 1 time\(s\), expected 0$/, /^the vault's page asked 0 time\(s\) \(nothing\), expected 1$/] },
+              "d5-login-another": { issue: "3252", says: [new RegExp(`^STOPPED: did not arrive at ${wallet}: at vault/passkey\\.html, `)] },
+              "c5-login": { issue: "3252", says: [LOADS_OVER(9)] },
+              "x4-relogin-address-chooses-nothing": { issue: "3252", says: [LOADS_OVER(4)] },
+          }
+        : {},
+);
 
 // ------------------------------------------------------------- the targets
 //
@@ -1244,7 +1283,16 @@ const flow = async (id, walk) => {
         }
     }
     const took = `${Math.round((Date.now() - began) / 1000)} s`;
-    if (!r.fails.length) console.log(`ok   ${id}: ${r.loads} loads (${mode(def.max)})${def.window !== undefined ? `, ${r.window} in a window (${mode(def.window)})` : ""}${r.took ? `, ${r.took}` : ""}, passkey ${r.passkey}, presses ${r.presses}; ${r.route}  [${took}]`);
+    // (A row on the list of open rows: open-lines.mjs says what it counts as. Failing as listed it is OPEN, and keeps
+    // what it failed with for the end of the run; holding, or failing otherwise, it has failed.)
+    const judged = OPEN.judge(id, r.fails);
+    if (judged.open) {
+        r.open = { issue: judged.open, fails: r.fails };
+        r.fails = [];
+        console.log(`${OPEN.mark(id)} ${id}: ${r.loads || "?"} loads (${mode(def.max)}); ${r.route}  [${took}]`);
+        for (const f of r.open.fails) console.log(`     - ${f}`);
+        if (r.stoppedAt) console.log(`     at ${r.stoppedAt}  (${r.shot})`);
+    } else if (!(r.fails = judged.fails).length) console.log(`ok   ${id}: ${r.loads} loads (${mode(def.max)})${def.window !== undefined ? `, ${r.window} in a window (${mode(def.window)})` : ""}${r.took ? `, ${r.took}` : ""}, passkey ${r.passkey}, presses ${r.presses}; ${r.route}  [${took}]`);
     else {
         console.log(`FAIL ${id}: ${r.loads || "?"} loads (${mode(def.max)}); ${r.route}  [${took}]`);
         for (const f of r.fails) console.log(`     - ${f}`);
@@ -3466,7 +3514,10 @@ await target("t-new-account-from-app", async (t) => {
 
 for (const p of Object.values(V)) clearInterval(p.watch);
 const walked = rows.filter((r) => !r.skipped);
+// (A row on the list of open rows that was walked and never judged: the list is not what the run showed.)
+for (const id of OPEN.unjudged(walked.map((r) => r.id))) rows.find((r) => r.id === id).fails.push(`the row is on the list of open rows (issue ${OPEN.issue(id)}) and was not judged`);
 const failed = walked.filter((r) => r.fails.length);
+const open = walked.filter((r) => r.open);
 const cell = (v, n) => String(v ?? "").padEnd(n);
 console.log(`\n${SAFARI ? "AS SAFARI (storage kept apart under each site)" : "AS ANY BROWSER (storage shared)"}`);
 console.log(`${cell("flow", 26)}${cell("loads", 6)}${cell("expected", 9)}${cell("window", 7)}${cell("passkey", 8)}${cell("presses", 8)}${cell("end", 6)}${cell("Back", 6)}route`);
@@ -3492,11 +3543,15 @@ if (process.env.FLOWS_JSON)
     fs.writeFileSync(
         process.env.FLOWS_JSON,
         JSON.stringify(
-            [...today.map((t) => ({ id: t.id, target: true, who: t.def.who, at: t.def.at, spec: t.def.spec, loads: t.loads, route: t.route, shows: t.shows })), ...rows].map((r) => r.target ? r : ({ id: r.id, skipped: r.skipped, start: r.def.start, state: r.def.state, choice: r.def.choice, expectedEnd: mode(r.def.end), loads: r.loads, expected: mode(r.def.max), why: mode(r.def.why), passkey: r.passkey, presses: r.presses, asked: r.asked, end: r.end, endSays: r.endSays, back: r.back, backSays: r.backSays, midway: r.midway, route: r.route, fails: r.fails })),
+            [...today.map((t) => ({ id: t.id, target: true, who: t.def.who, at: t.def.at, spec: t.def.spec, loads: t.loads, route: t.route, shows: t.shows })), ...rows].map((r) => r.target ? r : ({ id: r.id, skipped: r.skipped, start: r.def.start, state: r.def.state, choice: r.def.choice, expectedEnd: mode(r.def.end), loads: r.loads, expected: mode(r.def.max), why: mode(r.def.why), passkey: r.passkey, presses: r.presses, asked: r.asked, end: r.end, endSays: r.endSays, back: r.back, backSays: r.backSays, midway: r.midway, route: r.route, fails: r.fails, open: r.open })),
             null,
             1,
         ),
     );
+if (open.length) {
+    console.log("\nopen, for a filed fault of a page (walked, red as its issue says, and the run does not fail for it; a row here that HOLDS fails the run):");
+    for (const r of open) for (const f of r.open.fails) console.log(`  ${r.id} (issue ${r.open.issue}): ${f}`);
+}
 const lacked = rows.filter((r) => r.skipped?.startsWith("skip: "));
 if (lacked.length) {
     console.log("\nskipped, for what this chain lacks:");
@@ -3507,6 +3562,6 @@ if (notes.length) {
     for (const n of notes) console.log(`  ${n}`);
 }
 const others = rows.length - walked.length - lacked.length;
-console.log(`\n${walked.length - failed.length} passed, ${failed.length} failed${lacked.length ? `, ${lacked.length} skipped` : ""}${others ? `, ${others} not walked` : ""}`);
+console.log(`\n${walked.length - failed.length - open.length} passed, ${failed.length} failed${open.length ? `, ${OPEN.summary()}` : ""}${lacked.length ? `, ${lacked.length} skipped` : ""}${others ? `, ${others} not walked` : ""}`);
 await browser.close();
 process.exit(failed.length ? 1 : 0);

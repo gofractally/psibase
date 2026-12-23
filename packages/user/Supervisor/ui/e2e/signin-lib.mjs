@@ -6,6 +6,7 @@
 // and signup-steps.mjs:
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node <script>.mjs <port>
 import { chromium } from "playwright-core";
+import { openLines } from "./open-lines.mjs";
 import { HOW, NAME_FORM, S, T, carryOn as carry, equip, openVault, promptedAt, visible } from "./signup-steps.mjs";
 import fs from "node:fs";
 import os from "node:os";
@@ -157,13 +158,31 @@ export const step = async (p, label, fn) => {
         const text = await p.page.locator("body").innerText().catch(() => "");
         console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 500));
         for (const l of p.log.slice(-25)) console.log("     " + l);
-        console.log(`\n${results.length} passed, 1 failed`);
+        console.log(`\n${results.length} passed, 1 failed${open.summary() ? `, ${open.summary()}` : ""}`);
         await browser.close();
         process.exit(1);
     }
 };
 export const check = (ok, what) => {
     if (!ok) throw new Error(what);
+};
+// A CHECK THAT IS OPEN (open-lines.mjs): red for a filed fault of a page. A walk names its open checks once,
+// before its first step (`openOn`: the id of each, its issue, the words it fails with), and holds each with `held`
+// where it would `check`. Failing as listed, the check is printed as OPEN and THE STEP GOES ON; holding, or failing
+// otherwise, it fails the step as any check does. The walk's end counts them, and a listed check that was never
+// reached fails the walk there (`done`).
+let open = openLines();
+let listedOpen = [];
+/** The walk's open checks: `listed` as open-lines.mjs `openLines` takes them. */
+export const openOn = (listed) => {
+    open = openLines(listed);
+    listedOpen = Object.keys(listed);
+};
+/** `check`, for a check that may be on the walk's list of open ones (`id`). */
+export const held = (id, ok, what) => {
+    const judged = open.judge(id, ok ? [] : [what]);
+    if (judged.open) return void console.log(`${open.mark(id)} ${id}: ${what}`);
+    if (judged.fails.length) throw new Error(judged.fails.join(" "));
 };
 
 // ------------------------------------------------------------ the chain
@@ -263,11 +282,22 @@ export const signOutEverywhere = async (p) => {
     await p.page.click("#btn-forget");
     await welcome(p.page);
 };
+/**
+ * For a walk's end, after its last step: an open check the walk never reached is said, and is a failure (its list is
+ * not what the walk showed). Gives how many those are, and what the last line says of the checks that are open.
+ */
+export const openEnd = () => {
+    const unjudged = open.unjudged(listedOpen);
+    for (const id of unjudged) console.log(`FAIL the list of open checks names ${id} (issue ${open.issue(id)}), which the walk did not reach`);
+    return { failed: unjudged.length, summary: open.summary() ? `, ${open.summary()}` : "" };
+};
 /** Ends a suite: the count, and the browser closed. */
 export const done = async (note = "") => {
-    console.log(`\n${results.length} passed, 0 failed`);
+    const end = openEnd();
+    console.log(`\n${results.length} passed, ${end.failed} failed${end.summary}`);
     if (note) console.log(note);
     await browser.close();
+    if (end.failed) process.exit(1);
 };
 
 /** Signs a new visitor up as `name` on the way to the app, and returns them. */

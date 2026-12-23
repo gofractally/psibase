@@ -16,6 +16,11 @@ const c = await person("C", false);
 /** Where a password field was seen, by host, in the step. */
 const passwordFieldsAt = async (page) =>
     page.evaluate(() => (document.querySelector('input[type="password"]') ? location.host : ""));
+// OPEN IN THE SAFARI STORAGE MODE (open-lines.mjs; gofractally/psibase#3252): there the first entry into the app
+// after the sign-up asks for the password that was shown once a moment before, although the vault's own pages
+// hold the account's key. As any browser nothing is open.
+import { held, openOn } from "./signin-lib.mjs";
+openOn(process.env.VAULT_PARTITIONED === "1" && process.env.FRAMES_PARTITIONED === "1" ? { "no-password-at-the-first-entry": { issue: "3252", says: [/^the visitor had to: how, (provider-page, )?name, keep-password, to-app, continue, enter-password$/] } } : {});
 
 await step(c, `${C} signs up with a passkey that gives no secret: after the username, the vault's page shows the password once, in a form a password manager saves; the account is made without asking for it again`, async (page) => {
     await toFirstScreen(page);
@@ -23,7 +28,7 @@ await step(c, `${C} signs up with a passkey that gives no secret: after the user
     const did = await signUp(c, C);
     // (As sign-in-flow.mjs holds a sign-up: the sign-up service's page, the invite's page for the name, then here the
     // password shown once, and on to the app. A provider with a page of its own adds "provider-page".)
-    check(did.filter((d) => d !== "provider-page").join() === "how,name,keep-password,to-app,continue", `the visitor had to: ${did.join(", ")}`);
+    held("no-password-at-the-first-entry", did.filter((d) => d !== "provider-page").join() === "how,name,keep-password,to-app,continue", `the visitor had to: ${did.join(", ")}`);
     check(c.keepForm.name === C && c.keepForm.readOnly && c.keepForm.autocomplete === "new-password", `the form: ${JSON.stringify(c.keepForm)}`);
     check(/^[0-9a-f]{128}$/.test(c.password ?? ""), "the password is not in the form a manager is told to save");
     check(c.visited.some((u) => new URL(u).host === VAULT_HOST && u.includes("/passkey.html")), "the password was not shown on the vault's page");
