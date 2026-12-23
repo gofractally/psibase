@@ -6,6 +6,7 @@
 // sections 4 and 5).
 import { noteRelogin } from "./switch-sent";
 import { PARTNER_WORDS, quietField } from "./name-fields";
+import { partnerNameFor, sameAccount } from "./same-account";
 import { enterParams } from "./enter";
 import { type KeySpec, publicKeyPem } from "./key-format";
 import { keysView } from "./keys-view";
@@ -76,8 +77,7 @@ export const runManageStep = async (ctx: PageContext) => {
         .then((s: { inviter?: string | null }) => s.inviter ?? undefined)
         .catch(() => undefined);
 
-    const partnerName = (partner?: string) =>
-        !partner ? "none" : partner === sponsor ? `${partner} (this network's sign-up service)` : partner;
+    const partnerName = (partner?: string) => partnerNameFor(partner, sponsor);
 
     /**
      * Runs one owner-key action: passkey, owner key, the action, wipe. `run`
@@ -291,7 +291,8 @@ export const runManageStep = async (ctx: PageContext) => {
         const box = el("div", { class: "si-actions" });
         panel.append(el("h2", { class: "si-panel-title", text: name }), tabs, facts, box);
 
-        const sponsored = !!sponsor && record.partner === sponsor;
+        // (Two services' texts of one account: by number, never as text. same-account.ts.)
+        const sponsored = sameAccount(record.partner, sponsor);
         const release = () => ctx.go("account", { intent: "recover", account: name });
         const imported =
             loadDevice().accounts.find((a) => a.name === name)?.source === "imported";
@@ -477,7 +478,7 @@ export const runManageStep = async (ctx: PageContext) => {
                 box.append(
                     el("p", {
                         class: "si-hint",
-                        text: `${record.partner} can approve or end this early from their recovery page.`,
+                        text: `${partnerName(record.partner)} can approve or end this early from their recovery page.`,
                     }),
                 );
             }
@@ -493,7 +494,7 @@ export const runManageStep = async (ctx: PageContext) => {
             box.append(
                 action(
                     "Send new keys to the recovery partner",
-                    `${record.partner} approves them from their recovery page.` +
+                    `${partnerName(record.partner)} approves them from their recovery page.` +
                         (record.recoveryRequests.length
                             ? ` ${record.recoveryRequests.length} request${record.recoveryRequests.length === 1 ? " is" : "s are"} waiting.`
                             : ""),
