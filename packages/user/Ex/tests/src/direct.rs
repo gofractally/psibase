@@ -1461,3 +1461,91 @@ fn the_positions_second_key_lists_a_market_by_group(chain: Chain) -> Result<(), 
     );
     Ok(())
 }
+
+/// NO STEP IS FREE: HE JOINS THE NEAREST GROUP HIS COLLATERAL REACHES. The
+/// market allows two steps in use for a token. Two people owe base, the
+/// one with more collateral on the higher step. A third borrows with more
+/// collateral than either: the ladder would put him on a step of his own
+/// above both, and none is free. Both groups count less collateral than
+/// he has; he joins the one that counts the MOST of it, which is the
+/// higher. The steps in use stay two. (Planted, each alone: he joins the
+/// group that counts the least; the limit of steps is not held.)
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn filing_with_no_step_free_joins_the_nearest_group_reached(chain: Chain) -> Result<(), Error> {
+    use crate::tables::{PositionRow, PositionTable};
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let carol = b.account("carol");
+    b.fund(carol, quote, 100_000_000_000);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
+    b.set_open(EX, 3).ok();
+    let mut figures = b.params(market).expect("the market's figures");
+    figures.stepsMax = 2;
+    b.set_params(EX, market, figures).ok();
+    let borrow = |b: &mut Bench, who: AccountNumber, collateral: u64| {
+        let moved = b.ex(who).toMargin(market, quote, collateral).trace;
+        assert_eq!(moved.error_text(), None);
+        let sold = b.take(who, market, 1, 1, 1_000_000, ratio(1, u64::MAX), 0);
+        assert_eq!(sold.refused, None);
+        assert!(sold.u64("borrowed") > 0);
+    };
+    borrow(&mut b, alice, 80_000_000);
+    borrow(&mut b, bob, 55_000_000);
+    borrow(&mut b, carol, 100_000_000);
+    b.chain.start_block();
+    let table = b.chain.open::<PositionRow, PositionTable>();
+    let step = |who: AccountNumber| {
+        let row = table.get_index_pk().get(&(who, market));
+        row.expect("a position").step
+    };
+    assert!(
+        step(alice) > step(bob),
+        "two steps in use, the first the higher"
+    );
+    assert_eq!(step(carol), step(alice), "the third joins the higher group");
+    assert_eq!(b.debt(market, base).expect("the debt row").steps, 2);
+    Ok(())
+}
+
+/// WHAT A FILED POSITION'S ROW SAYS OF ITS COLLATERAL: `held` is what its
+/// group counts of its margin row: the collateral counted for its units
+/// and for the allowance of debt (`extra` units) at the step's figure, and
+/// the atoms set aside that no test counts (`allow`, the market's
+/// `roundingAtoms`). The step's row holds the same for its one member.
+/// (Planted: what the group counts forgets the atoms set aside.)
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn filing_writes_what_the_group_counts_with_the_atoms_set_aside(chain: Chain) -> Result<(), Error> {
+    use crate::tables::{PositionRow, PositionTable, StepRow, StepTable};
+    use ex_model::margin::{counted, rung};
+    let (mut b, alice, _bob, base, quote) = world(chain);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 1000)
+        .id() as u32;
+    b.set_open(EX, 3).ok();
+    let moved = b.ex(alice).toMargin(market, quote, 80_000_000).trace;
+    assert_eq!(moved.error_text(), None);
+    let sold = b.take(alice, market, 1, 1, 1_000_000, ratio(1, u64::MAX), 0);
+    assert_eq!(sold.refused, None);
+    b.chain.start_block();
+    let figures = b.params(market).expect("the market's figures");
+    let positions = b.chain.open::<PositionRow, PositionTable>();
+    let p = positions.get_index_pk().get(&(alice, market));
+    let p = p.expect("a position");
+    assert!(
+        figures.roundingAtoms > 0 && p.extra > 0,
+        "an allowance is in force"
+    );
+    assert_eq!(p.allow, figures.roundingAtoms as u64);
+    let figure = rung(p.step, ex_model::Faults::NONE);
+    let counts = counted(p.units + p.extra, figure).expect("a count");
+    assert_eq!(p.held, counts + p.allow);
+    let steps = b.chain.open::<StepRow, StepTable>();
+    let key = (market, base, crate::margin::step_key(p.step));
+    let st = steps.get_index_pk().get(&key).expect("the step's row");
+    assert_eq!(
+        (st.members, st.units, st.locked, st.held, st.extra, st.allow),
+        (1, p.units, p.held, p.held, p.extra, p.allow)
+    );
+    Ok(())
+}

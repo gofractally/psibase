@@ -53,10 +53,11 @@ pub const TERMS_MARGIN: u8 = 0x25;
 /// The books do not add up: the action fails by this name; nothing is repaired.
 pub const BOOKS: &str = "fault: margin books";
 
-/// NOT THE MODEL'S ANY MORE: where no step is free the model now files the
-/// person with the nearest group in use, or refuses with the collateral he
-/// lacks. Until that piece is built here, this build still refuses so.
-const STEPS_MAX: &str = "too many steps";
+/// A refusal that states a figure (`needs more collateral: <atoms>`). The
+/// text lives as long as the action, which ends with it.
+fn refused(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
 
 /// A person's margin row of a market (one a token of the pair).
 pub fn margin_row(ex: AccountNumber, a: AccountNumber, market: u32) -> Address {
@@ -307,6 +308,13 @@ pub struct Notes {
     /// The action made a loan; it took collateral out of the margin row.
     loaned: bool,
     took_out: bool,
+    /// `toSpot`, `withdrawMargin`: the action moved funds of the margin row
+    /// out to the sender's own (not to rest in an order).
+    moved_out: bool,
+    /// The group the sender stood on, as it was before its position left
+    /// it, where a cover had written the group's figure: what an action
+    /// that reaches no higher figure leaves as it was ([`Act::margin_end`]).
+    stood: Option<Stood>,
     /// The sender's position as stored, and as the action leaves it.
     before: Option<PositionRow>,
     pos: Option<PositionRow>,
@@ -316,6 +324,15 @@ pub struct Notes {
     loan_token: Option<u32>,
     /// A move: where to (`index::TO_MARGIN`, ...); 0: no move.
     to: u8,
+}
+
+/// THE GROUP A POSITION STOOD ON, AS IT WAS BEFORE THE POSITION LEFT IT: its
+/// row; and, where the position was the group's last and the row went, the
+/// units of the group nobody answered for, which left the token's units
+/// with it, and the row as the position left it (emptied).
+struct Stood {
+    step: StepRow,
+    gone: Option<(u128, StepRow)>,
 }
 
 fn leg(w: &'static str, mk: u32) -> Leg {
@@ -411,23 +428,43 @@ impl<'a, W: World> Act<'a, W> {
         self.debts();
         let before = self.w.position(self.sender, id);
         let held = [self.held(self.m.base), self.held(self.m.quote)];
-        let mut off = None;
+        let (mut off, mut stood) = (None, None);
         if let Some(p) = &before {
-            let mut st = self.w.step(id, p.token, p.step).ok_or(BOOKS)?;
-            let r = ratio_at(Some(&st), p.step);
-            let locked = model::counted(p.units, r).ok_or(BOOKS)?;
+            // Its own group: the step of its round.
+            let was = self.w.step(id, p.token, p.step);
+            let was = was.filter(|s| s.round == p.round).ok_or(BOOKS)?;
+            off = Some(ratio_at(Some(&was), p.step));
+            let mut st = was.clone();
             st.units = st.units.checked_sub(p.units).ok_or(BOOKS)?;
-            st.locked = st.locked.checked_sub(locked).ok_or(BOOKS)?;
+            st.locked = st.locked.checked_sub(p.held).ok_or(BOOKS)?;
             st.held = st.held.checked_sub(p.held).ok_or(BOOKS)?;
+            st.extra = st.extra.checked_sub(p.extra).ok_or(BOOKS)?;
+            st.allow = st.allow.checked_sub(p.allow).ok_or(BOOKS)?;
             st.members = st.members.checked_sub(1).ok_or(BOOKS)?;
+            let mut gone = None;
             if st.members == 0 {
+                // The group's collateral was its last member's.
+                if st.locked != 0 || st.held != 0 || st.extra != 0 || st.allow != 0 {
+                    return Err(BOOKS);
+                }
+                // WHAT THE ROUNDINGS LEFT OF THE GROUP'S UNITS (spare units
+                // no member had to answer for) leaves the token's units
+                // with the group: nothing leaves what is owed, so all who
+                // owe the token owe it between them.
+                let left = st.units;
                 self.w.del_step(&st);
                 let d = self.debts().of(p.token);
+                d.shares = d.shares.checked_sub(left).ok_or(BOOKS)?;
                 d.steps = d.steps.checked_sub(1).ok_or(BOOKS)?;
+                gone = Some((left, st));
             } else {
                 self.w.put_step(&st);
             }
-            off = Some(r);
+            // (Only where a cover wrote the group's figure: on the ladder's
+            // own figure a filing puts him where he stood by itself.)
+            if was.ratio != [0; 4] {
+                stood = Some(Stood { step: was, gone });
+            }
         }
         self.mg = Some(Notes {
             mode: false,
@@ -436,6 +473,8 @@ impl<'a, W: World> Act<'a, W> {
             pool0: (self.p.x, self.p.y, self.p.k),
             loaned: false,
             took_out: false,
+            moved_out: false,
+            stood,
             pos: before.clone(),
             before,
             held,
@@ -557,7 +596,9 @@ impl<'a, W: World> Act<'a, W> {
         // 1. The payment.
         let have = self.held(d);
         let debt = self.debts().of(d).clone();
+        let mut repaid = false;
         if let Some((n, removed, pay)) = model::payment(p.units, debt.sd, debt.shares, have, F) {
+            repaid = true;
             let pool = pool_row(self.ex, id);
             debit_margin(
                 self.w,
@@ -591,34 +632,96 @@ impl<'a, W: World> Act<'a, W> {
         }
         // 3. Filed again, from the margin row alone.
         let collateral = self.held(c);
-        let Some(step) = model::file(p.units, collateral, F) else {
-            return Err(if loaned {
-                text::UNDER_OPENING
-            } else if took_out {
-                text::IN_USE
+        // THE ROUNDING ALLOWANCE: the collateral is counted `roundingAtoms`
+        // FEWER than the row holds, and for `roundingDebt` atoms MORE than
+        // is owed (`extra` units: what that many atoms are in units now,
+        // rounded up). Every test below reads the step this files on, so
+        // each of them counts both.
+        let cp = two::params_of(self.w, id).model().cover;
+        let allow = cp.rounding_atoms as u64;
+        let extra = {
+            let debt = self.debts().of(d);
+            if cp.rounding_debt == 0 || debt.sd == 0 {
+                0
             } else {
-                text::PAST_LINE
-            });
+                ex_model::wide::w(model::fp(cp.rounding_debt as u64))
+                    .mul(ex_model::wide::w(debt.shares))
+                    .div_ceil(ex_model::wide::w(debt.sd))
+                    .to_u128()
+                    .ok_or(OVERFLOW)?
+            }
         };
-        let stored = self.w.step(id, d, step);
-        let ratio = ratio_at(stored.as_ref(), step);
-        let fell = off.is_some_and(|r| ratio < r);
-        let fresh = stored.is_none();
-        let debt = self.debts().of(d);
-        // A loan and a move down are held to the cap on occupied steps.
-        if (loaned || fell) && fresh && debt.steps >= pp.steps_max {
-            return Err(STEPS_MAX);
+        let answers = p.units.checked_add(extra).ok_or(OVERFLOW)?;
+        let counts = collateral.checked_sub(allow);
+        let refusal = if loaned {
+            text::UNDER_OPENING
+        } else if took_out {
+            text::IN_USE
+        } else {
+            text::PAST_LINE
+        };
+        // Where the filing puts it, or what it is refused with. Nothing is
+        // written yet.
+        let mut target = self.filing(d, answers, counts, collateral, allow, refusal, pp.steps_max);
+        // FILED NO LOWER THAN A COVER LEFT HIM. The figure a cover in part
+        // writes for a group is the line's own, between two steps of the
+        // ladder: the ladder's step under it counts less collateral a unit
+        // than the cover left him at. An action of his own that borrows
+        // nothing and takes nothing out, and that the filing would not put
+        // on a figure ABOVE the one the cover wrote for the group he stood
+        // on, leaves him on that group: with his units as they were,
+        // exactly as he stood; with fewer (he paid back), he joins that
+        // group again at its figure with the units he has left. Each only
+        // where his row holds what the group then counts for him. And a
+        // move out of the margin row that borrows nothing and pays nothing
+        // back leaves him as he stood wherever his row still holds what
+        // his position counts, also where what it holds reaches a higher
+        // figure: what left was nothing any group counts.
+        let (moved_out, stood) = {
+            let g = self.mg.as_mut().unwrap();
+            (g.moved_out, g.stood.take())
+        };
+        let out_alone = moved_out && !loaned && !repaid;
+        if let (true, Some(stood)) = (!(loaned || took_out) || out_alone, stood) {
+            let figure = ratio_of(&stood.step);
+            let higher = matches!(&target, Ok((_, r)) if *r > figure);
+            let holds = if repaid {
+                let needs = model::counted(answers, figure);
+                counts.is_some_and(|c| needs.is_some_and(|n| n <= c))
+            } else {
+                collateral >= p.held
+            };
+            if (!higher || out_alone) && holds {
+                if !repaid {
+                    return self.stands_on(d, stood);
+                }
+                target = self.back_on(d, stood);
+            }
         }
-        let locked = model::counted(p.units, ratio).ok_or(BOOKS)?;
+        let (step, ratio) = target?;
+        let fell = off.is_some_and(|r| ratio < r);
+        let stored = self.w.step(id, d, step);
+        let fresh = stored.is_none();
+        // (A step made now is of round 0: no group is covered whole until
+        // forced covers are built.)
         let mut st = stored.unwrap_or_else(|| step_made(id, d, step, 0));
+        // What of its own row is the group's: the collateral counted, and
+        // the atoms no test counted.
+        let locked = model::counted(answers, ratio)
+            .and_then(|c| c.checked_add(allow))
+            .ok_or(OVERFLOW)?;
+        (p.extra, p.allow) = (extra, allow);
         st.units = st.units.checked_add(p.units).ok_or(OVERFLOW)?;
         st.locked = st.locked.checked_add(locked).ok_or(OVERFLOW)?;
         st.held = st.held.checked_add(locked).ok_or(OVERFLOW)?;
+        st.extra = st.extra.checked_add(extra).ok_or(OVERFLOW)?;
+        st.allow = st.allow.checked_add(allow).ok_or(OVERFLOW)?;
         st.members += 1;
+        let debt = self.debts().of(d);
         debt.steps += fresh as u32;
         let (shares, sd, step_units) = (debt.shares, debt.sd, st.units);
         self.w.put_step(&st);
-        // The position stands in the step's group as the group stands now.
+        // The row as its group now stands: up to date with all its covers.
         p.step = step;
         (p.round, p.kept, p.held, p.seen) = (st.round, st.kept, locked, st.covers);
         (p.bought, p.charged) = (st.bought, st.charged);
@@ -679,6 +782,111 @@ impl<'a, W: World> Act<'a, W> {
             return Err(text::STEP_FULL);
         }
         Ok(())
+    }
+
+    /// WHERE THE FILING PUTS a position that answers for `answers` units
+    /// with `counts` atoms of collateral counted: the step, and the
+    /// collateral a unit that step counts; or what the filing is refused
+    /// with. Nothing is written.
+    #[allow(clippy::too_many_arguments)]
+    fn filing(
+        &mut self,
+        d: u32,
+        answers: u128,
+        counts: Option<u64>,
+        collateral: u64,
+        allow: u64,
+        refusal: &'static str,
+        steps_max: u32,
+    ) -> R<(i32, Wide)> {
+        let id = self.m.id;
+        let has = counts.ok_or(refusal)?;
+        let mut step = model::file(answers, has, F).ok_or(refusal)?;
+        // Where the ladder's step for the collateral carries a figure a
+        // cover wrote above it, the next one down that it reaches. (A read
+        // by the key for each such step: at most the token's steps in use.)
+        let stored = loop {
+            let row = self.w.step(id, d, step);
+            let written = row.as_ref().map(ratio_of).filter(|r| !r.is_zero());
+            let above = written.is_some_and(|r| model::counted(answers, r).is_none_or(|c| c > has));
+            if !above {
+                break row;
+            }
+            step -= model::LADDER_STRIDE;
+            if step < -model::LADDER_SPAN {
+                return Err(refusal);
+            }
+        };
+        let ratio = ratio_at(stored.as_ref(), step);
+        if stored.is_some() || self.debts().of(d).steps < steps_max {
+            return Ok((step, ratio));
+        }
+        // NO STEP IS FREE: he joins the nearest group in use that counts
+        // less collateral than he has: of the token's steps in use, the
+        // one with the most collateral a unit that his collateral still
+        // reaches (a step a cover in part wrote is a step in use like any
+        // other: they are compared by what they count, not by their
+        // numbers). What he holds beyond what that group counts is not
+        // counted and stays free to take out. Only if every group in use
+        // counts more than he has is he refused, and the refusal says how
+        // many atoms of collateral more join the lowest of them. A walk of
+        // the token's steps in their key's order: at most `stepsMax` rows.
+        let (mut joins, mut lowest): (Option<(i32, Wide)>, Option<Wide>) = (None, None);
+        let mut from = Some(0u32);
+        while let Some(st) = from.and_then(|rung| self.w.step_from(id, d, rung)) {
+            let at = step_of(&st);
+            let r = ratio_at(Some(&st), at);
+            if lowest.is_none_or(|l| r < l) {
+                lowest = Some(r);
+            }
+            let reaches = model::counted(answers, r).is_some_and(|c| c <= has);
+            if reaches && joins.is_none_or(|(_, j)| r > j) {
+                joins = Some((at, r));
+            }
+            from = st.rung.checked_add(1);
+        }
+        joins.ok_or_else(|| {
+            let needs = lowest
+                .and_then(|l| model::counted(answers, l))
+                .and_then(|c| c.checked_add(allow))
+                .map_or(u64::MAX, |c| c.saturating_sub(collateral));
+            refused(format!("{} {needs}", text::NEEDS_MORE))
+        })
+    }
+
+    /// THE SENDER IS LEFT ON THE GROUP IT STOOD ON, AS IT STOOD (an action
+    /// that pays nothing back and reaches no higher figure: a deposit, a
+    /// claim, a move out of what no group counts): what
+    /// [`Act::margin_enter`] took away is put back to the atom. The
+    /// group's row as it was; and, where the sender was its last member
+    /// and the row had gone, the units of the group nobody answers for
+    /// back in the token's units. The position's own row is not written.
+    fn stands_on(&mut self, token: u32, stood: Stood) -> R<()> {
+        if let Some((left, _)) = stood.gone {
+            let d = self.debts().of(token);
+            d.shares = d.shares.checked_add(left).ok_or(OVERFLOW)?;
+            d.steps += 1;
+        }
+        self.w.put_step(&stood.step);
+        Ok(())
+    }
+
+    /// THE GROUP THE SENDER STOOD ON IS THERE FOR IT TO JOIN AGAIN AT ITS
+    /// FIGURE (a payment back that reaches no higher figure): where the
+    /// sender was its last member and the row had gone, the row is back as
+    /// the sender left it, emptied, and the units of the group nobody
+    /// answers for are back in the token's units. Answers where the filing
+    /// goes: the group's step and its figure.
+    fn back_on(&mut self, token: u32, stood: Stood) -> R<(i32, Wide)> {
+        let step = step_of(&stood.step);
+        if let Some((left, emptied)) = stood.gone {
+            let d = self.debts().of(token);
+            d.shares = d.shares.checked_add(left).ok_or(OVERFLOW)?;
+            d.steps += 1;
+            self.w.put_step(&emptied);
+        }
+        let row = self.w.step(self.m.id, token, step);
+        Ok((step, ratio_at(row.as_ref(), step)))
     }
 
     /// A margin take's end: the loan's books, then [`Act::margin_end`].
@@ -830,7 +1038,8 @@ pub fn moved<W: World>(w: &mut W, which: Move, market: u32, token: u32, amount: 
                 (Address::own(sender), TERMS_OWN)
             };
             debit_margin(act.w, sender, market, token, &to, amount, terms, &data)?;
-            act.mg.as_mut().ok_or(BOOKS)?.took_out = true;
+            let g = act.mg.as_mut().ok_or(BOOKS)?;
+            (g.took_out, g.moved_out) = (true, true);
         }
     }
     act.margin_end()?;
