@@ -888,34 +888,18 @@ pub fn admit_withdrawal(
             least: quote.charged(),
         })),
         Err(e) if e == INSUFFICIENT => {
-            // The largest amount the coins a batch may take can pay: the sweeps and some number
-            // of the largest others, or the largest coins of all, their value less the budgeted
-            // fee and the change the bridge keeps. The planner confirms it.
+            // The largest amount the bridge can pay: what some number of its largest coins of
+            // all are worth, less the budgeted fee and the change the bridge keeps. (Those are
+            // what the planner tries last, `build_plan`; and no other coins it tries are worth
+            // more than as many of the largest.) The planner confirms it.
             let script_len = hex::decode(script).map_err(err)?.len();
-            let (sweeps, others) = sweeps_and_payers(policy, candidates);
             let afford = |inputs: usize, value: u64| {
                 let fee =
                     budgeted_weight(inputs as u64, &[script_len]).div_ceil(4) * policy.fee_rate;
                 value.saturating_sub(fee + policy.dust)
             };
-            let (mut most, mut paid) = (0, 0u64);
-            for payers in 0..=most_payers(policy, &others) {
-                if payers > 0 {
-                    paid = add(paid, others[payers - 1].value)?;
-                }
-                if payers < least_payers(&others) {
-                    continue;
-                }
-                let along = sweeps_with(policy, &sweeps, payers);
-                let mut value = paid;
-                for input in &sweeps[..along] {
-                    value = add(value, input.value)?;
-                }
-                most = most.max(afford(payers + along, value));
-            }
-            // (And the last resort: the largest coins of all, any number of them.)
             let largest = in_order(candidates.to_vec());
-            let mut value = 0;
+            let (mut most, mut value) = (0, 0u64);
             for count in 1..=most_payers(policy, &largest) {
                 value = add(value, largest[count - 1].value)?;
                 most = most.max(afford(count, value));

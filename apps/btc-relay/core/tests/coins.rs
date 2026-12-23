@@ -366,7 +366,7 @@ fn a_payment_is_charged_the_same_with_and_without_swept_coins() {
             Err(Refusal::Allowance { least: 380 })
         );
     }
-    // Two payments share the charge; the odd sat is the first's. (One more output: 31 vB.)
+    // Two payments share the charge. (One more output: 31 vB.)
     let two = build_plan(
         &p,
         1,
@@ -376,6 +376,29 @@ fn a_payment_is_charged_the_same_with_and_without_swept_coins() {
     )
     .unwrap();
     assert_eq!((two.fee, two.fees.clone()), (2122, vec![221, 221]));
+    // Four share 566, which four does not divide: the odd satoshis are the first payments',
+    // and nothing of the charge is left for the bridge to pay.
+    let four = build_plan(
+        &Policy {
+            batch_size: 4,
+            ..p.clone()
+        },
+        1,
+        &with_small,
+        &[
+            pay(1, 500_000, 1000),
+            pay(2, 20_000, 1000),
+            pay(3, 20_000, 1000),
+            pay(4, 20_000, 1000),
+        ],
+        COST,
+    )
+    .unwrap();
+    assert_eq!(
+        (four.fee, four.fees.clone()),
+        (2246, vec![142, 142, 141, 141])
+    );
+    assert_eq!(four.fees.iter().sum::<u64>(), four.fee - 9 * COST + COST);
     // A coin that brings nothing (and a change that takes nothing) is charged in full: the
     // arithmetic before issue 3167.
     let unpaid = Input {
