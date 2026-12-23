@@ -99,6 +99,13 @@ pub fn step_key(step: i32) -> u32 {
     (step + model::LADDER_SPAN) as u32
 }
 
+/// A written figure in decimal digits, as a read answers it.
+pub fn ratio_text(r: &[u64; 4]) -> String {
+    let mut limbs = [0u64; 8];
+    limbs[..4].copy_from_slice(r);
+    Wide(limbs).to_string()
+}
+
 /// The step of a step row.
 pub fn step_of(s: &StepRow) -> i32 {
     s.rung as i32 - model::LADDER_SPAN

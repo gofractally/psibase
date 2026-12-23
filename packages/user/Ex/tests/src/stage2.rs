@@ -102,16 +102,17 @@ pub fn not_played(v: &Value) -> Option<String> {
                 "the action `{action}` is of a part this build does not have"
             ));
         }
-        // Margin, part 3: this build covers a group WHOLE. A cover of a
-        // part of a group (`coverMade.partPpm` not 0) is not built.
+        // Margin, part 3: a cover that interest made due inside the time
+        // since the market's last step (`coverMade.cause` 0) is made at
+        // the moment it came due, a part this build does not have.
         let none = Vec::new();
         let events = step["expect"]["events"].as_array().unwrap_or(&none);
-        let part = events
+        let by_interest = events
             .iter()
-            .any(|e| e["name"] == "coverMade" && num(&e["fields"][10]) != 0);
-        if part {
+            .any(|e| e["name"] == "coverMade" && num(&e["fields"][2]) == 0);
+        if by_interest {
             return Some(
-                "it states a cover of a part of a group (`coverMade.partPpm` not 0): this build covers a group whole only".into(),
+                "it states a cover that interest made due between two steps (`coverMade.cause` 0): this build makes no cover at the moment inside that time".into(),
             );
         }
     }
@@ -341,6 +342,28 @@ fn in_model_order(vector: &Value) -> R<(Value, Vec<(String, String)>)> {
     Ok((vector, names))
 }
 
+/// A chain set up for a vector, before its first step: its accounts and
+/// funds, `config.params`, the parts it opens as this build plays it
+/// ([`open_here`]). Answers the run and the day its times are counted from.
+fn begun(chain: Chain, vector: &Value) -> R<(Run, u32)> {
+    let mut run = driver::setup(chain, vector)?;
+    if let Some(p) = vector["config"].get("params") {
+        let params = config_params(p)?;
+        if let Some(why) = run.b.set_params(EX, 0, params).refused {
+            return Err(format!("setup: `config.params` is refused `{why}`"));
+        }
+    }
+    let open = open_here(vector);
+    if let Some(why) = run.b.set_open(EX, open).refused {
+        return Err(format!("setup: setOpen({open}) is refused `{why}`"));
+    }
+    run.b.chain.start_block();
+    events::taken(&run.b.chain);
+    let day = (run.b.now() / DAY + 1) * DAY;
+    run.b.held = true;
+    Ok((run, day))
+}
+
 /// Plays one stage 2 vector on a fresh chain: the first difference, in words.
 pub fn run(chain: Chain, vector: &Value) -> R<()> {
     if let Some(why) = not_played(vector) {
@@ -351,26 +374,15 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
     if !names.is_empty() {
         println!("stage 2 vector: the model takes equals by name, a chain by account number: its people play under chain names in the model's order: {names:?}");
     }
-    let mut run = driver::setup(chain, vector)?;
-    if let Some(p) = vector["config"].get("params") {
-        let params = config_params(p)?;
-        if let Some(why) = run.b.set_params(EX, 0, params).refused {
-            return Err(format!("setup: `config.params` is refused `{why}`"));
-        }
-    }
     let stated = vector["config"].get("open").map_or(0, num) as u32;
     let open = open_here(vector);
     if open != stated {
         println!("stage 2 vector: HELD TO THIS BUILD: `config.open` is {stated}, played with {open} (the exit queue is not built; no step of the vector leaves a pool)");
     }
-    if let Some(why) = run.b.set_open(EX, open).refused {
-        return Err(format!("setup: setOpen({open}) is refused `{why}`"));
-    }
-    run.b.chain.start_block();
-    events::taken(&run.b.chain);
-    let day = (run.b.now() / DAY + 1) * DAY;
-    run.b.held = true;
+    let (mut run, day) = begun(chain, vector)?;
     let all = steps(vector);
+    // The dearest transaction of the play, by the tester's trace: (ns, step).
+    let mut dearest = (0i64, 0usize);
     let (mut i, mut place) = (0, 0u32);
     let mut places = Places::new();
     while i < all.len() {
@@ -409,12 +421,21 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
             // just before it: what it would trade, its fee and the surcharge in it are the vector's own
             // figures of the take. (Of the FIRST step of a block only: a query here answers from what the
             // last block left, at the open block's time; it does not see the block's earlier steps.)
+            // (A take that makes a cover first: its quote is not the
+            // take's in this build, and is not asked.)
+            let covers = expect["events"]
+                .as_array()
+                .is_some_and(|e| e.iter().any(|e| e["name"] == "coverMade"));
             let quoted = (action == "take"
                 && i == first
+                && !covers
                 && num(&step["args"]["mode"]) == 0
                 && expect["result"].is_object())
             .then(|| quote_of_take(&run.b.chain, &step["args"]));
             let done = run.play(sender, action, &step["args"]);
+            if run.b.last_ns > dearest.0 {
+                dearest = (run.b.last_ns, i);
+            }
             if let (Some(quoted), None) = (quoted, &done.refused) {
                 let r = &expect["result"];
                 let stated = ["base", "quote", "fee", "surcharge"].map(|f| num(&r[f]) as u64);
@@ -639,6 +660,15 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
     if stated & two::part::MARGIN != 0 {
         super::margin_reads::check(&run, vector, day)?;
     }
+    if let Some(step) = all.get(dearest.1) {
+        println!(
+            "stage 2 vector: MEASURE: the dearest transaction of {} is step {} ({}): {} ns by the trace",
+            all.len(),
+            dearest.1,
+            step["action"].as_str().unwrap_or(""),
+            dearest.0
+        );
+    }
     Ok(())
 }
 
@@ -650,7 +680,7 @@ fn file(name: &str) -> Value {
 
 /// THE VECTORS THIS BUILD PLAYS, by name: a file that is missing fails,
 /// and a file nobody listed must be one [`not_played`] refuses.
-const PLAYED: [&str; 42] = [
+const PLAYED: [&str; 51] = [
     "margin-buy-borrows",
     "margin-lent-out",
     "margin-order-fetches",
@@ -693,6 +723,15 @@ const PLAYED: [&str; 42] = [
     "cover-stream-crossing",
     "cover-stream-groups",
     "cover-stream-whole-ask",
+    "chase-again",
+    "chase-back-after",
+    "chase-back-far",
+    "chase-back-inside",
+    "cover-deposit-after-covers",
+    "cover-filing-written-ratio",
+    "cover-payment-after-covers",
+    "cover-stream-bid",
+    "cover-withdrawal-after-covers",
 ];
 
 /// One file of the folder (the build lists them: `service/build.rs`).
@@ -722,6 +761,102 @@ fn play_own(name: &str) {
     if let Err(why) = run(driver::fresh_chain(), &vector) {
         panic!("own stage 2 vector {name}: {why}");
     }
+}
+
+/// A PAYMENT THAT SETTLES ITS SENDER FOR A COVER SAYS THE INTEREST OF THE
+/// PAYMENT ALONE. A history line's `interest` is what was paid back less
+/// what the principal fell by. A cover since the payer's last act has
+/// taken his principal down already; that fall is the cover's, not the
+/// payment's. The file does not state his principal between the two, so
+/// the reads' test cannot hold that line's `interest` to the file. Here
+/// it is held another way, on two chains that play
+/// `cover-payment-after-covers` up to its payment by one who was covered
+/// and not yet settled. On one, another's poke settles him first, and his
+/// payment is then an ordinary one. On the other his payment settles him
+/// itself. The same payment: the same line.
+#[test]
+fn a_payment_that_settles_its_sender_says_its_own_interest() {
+    let (vector, _) = in_model_order(&file("cover-payment-after-covers")).unwrap();
+    let all = steps(&vector);
+    let states = |step: &Value, list: &str, f: &dyn Fn(&Value) -> bool| {
+        let rows = step["expect"][list].as_array();
+        rows.is_some_and(|l| l.iter().any(f))
+    };
+    // The file's first step that settles its sender for a cover and pays back.
+    let at = all
+        .iter()
+        .position(|s| {
+            states(s, "events", &|e| {
+                e["name"] == "covered" && e["fields"][0] == s["sender"]
+            }) && states(s, "transfers", &|t| t["data"]["w"] == "repay")
+        })
+        .expect("the file has a payment that settles its sender");
+    let payer = acct(all[at]["sender"].as_str().unwrap());
+    let other = acct(all[0]["sender"].as_str().unwrap());
+    assert_ne!(payer, other);
+    let (market, token) = (&all[at]["args"]["market"], &all[at]["args"]["token"]);
+    let payment = json!({ "market": market, "token": token, "amount": "10000" });
+    // How many times an action settled the payer: the transfers a cover
+    // is owed out of his own margin row.
+    let row = format!("ex.{payer}.17.{}", num(market));
+    let covers = |done: &Done| {
+        let settles = |t: &&Sent| t.data["w"] == "cover" && address_text(&t.from) == row;
+        done.sent.iter().filter(settles).count()
+    };
+    // The payer's line of the payment, and whether the payment settled him.
+    let line = |settled_first: bool| -> (Value, usize) {
+        let (mut run, day) = begun(driver::fresh_chain(), &vector).unwrap();
+        let mut block = None;
+        for step in &all[..=at] {
+            let time = num(&step["time"]) as u32;
+            if block != Some(time) {
+                if block.is_some() {
+                    run.b.chain.finish_block();
+                }
+                run.b
+                    .chain
+                    .start_block_at(BlockTime::from_ticks(day + time));
+                block = Some(time);
+            }
+            if std::ptr::eq(step, &all[at]) {
+                break;
+            }
+            let sender = acct(step["sender"].as_str().unwrap());
+            let done = run.play(sender, step["action"].as_str().unwrap(), &step["args"]);
+            let refused = step["expect"]["refused"].is_string();
+            assert_eq!(done.refused.is_some(), refused, "{}", step["action"]);
+        }
+        if settled_first {
+            // Pokes settle those behind, a few an action: until it is him.
+            let mut settled = 0;
+            for _ in 0..4 {
+                if settled == 0 {
+                    let poke = run.play(other, "poke", &json!({ "market": market }));
+                    assert_eq!(poke.refused, None);
+                    settled += covers(&poke);
+                }
+            }
+            assert_eq!(settled, 1, "another's poke settles the payer");
+        }
+        let paid = run.play(payer, "toMargin", &payment);
+        assert_eq!(paid.refused, None);
+        let settled = covers(&paid);
+        run.b.chain.finish_block();
+        run.b.chain.start_block();
+        let query = format!(
+            "{{ me(user: \"{payer}\") {{ history(last: 1) {{ {} }} }} }}",
+            super::margin_reads::LINE
+        );
+        let said = super::queries::ask(&run.b.chain, Some(payer), &query).unwrap();
+        (said["me"]["history"][0].clone(), settled)
+    };
+    let (before, by_poke) = line(true);
+    let (itself, by_payment) = line(false);
+    // The twin is the one meant: the poke settled him, or his payment did.
+    assert_eq!((by_poke, by_payment), (0, 1));
+    assert_eq!(num(&before["repaid"]), 10_000, "{before}");
+    assert!(num(&before["interest"]) > 0, "{before}");
+    assert_eq!(itself, before);
 }
 
 /// The listed files are there, and this build plays each.

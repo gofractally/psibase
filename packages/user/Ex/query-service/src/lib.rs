@@ -443,7 +443,6 @@ mod service {
         /// The collateral a unit that a forced cover in part wrote on the
         /// group the loan is filed with, decimal digits of 256 bits; "0":
         /// none wrote one (the figure is the ladder's own of `step`).
-        /// PART 3: until it is built no cover is made, and this is "0".
         ratio: String,
     }
 
@@ -1694,6 +1693,14 @@ mod service {
             rows.truncate(size);
             let mut connection = Connection::new(after.is_some(), more);
             connection.edges.extend(rows.iter().map(|p| {
+                // The figure a cover wrote on the group the loan is filed
+                // with: the step's row of the position's own round, one
+                // read by its key.
+                let rung = ex::margin::step_key(p.step);
+                let group = StepTable::with_service(EX)
+                    .get_index_pk()
+                    .get(&(p.market, p.token, rung))
+                    .filter(|s| s.round == p.round);
                 Edge::new(
                     p.market.to_string(),
                     Position {
@@ -1703,7 +1710,7 @@ mod service {
                         step: p.step,
                         principal: p.principal,
                         cost: p.cost,
-                        ratio: "0".to_string(),
+                        ratio: ex::margin::ratio_text(&group.map_or([0; 4], |s| s.ratio)),
                     },
                 )
             }));

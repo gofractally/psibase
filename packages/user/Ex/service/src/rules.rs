@@ -1001,15 +1001,39 @@ impl<'a, W: World> Act<'a, W> {
         }
     }
 
-    /// THE SURCHARGE'S BANDS over the pool's reserve of the token handed
-    /// in (`base_in`: a sell): the market's fee alone while closed.
-    fn schedule(&self, g: Option<Guard>, base_in: bool) -> Schedule {
-        match g {
+    /// THE BANDS OF THIS ACTION'S POOL LEGS over the pool's reserve of the
+    /// token handed in (`base_in`: a sell). The surcharge's: the market's
+    /// fee alone while closed. And, margin part 3, NO CHASE: while the
+    /// no-chase row of that token stands (a forced cover bought it from
+    /// the pool less than `chaseWindow` seconds ago), the greater of the
+    /// surcharge's band and the no-chase band at every reserve (the
+    /// model's `schedule2`). Laid out ONCE, from the pool's reserve as the
+    /// action's trade begins.
+    fn schedule(&mut self, g: Option<Guard>, base_in: bool) -> Schedule {
+        let bands = match g {
             Some(g) => {
                 clock::schedule(self.p.k, g.slow, g.one, (self.m.fee_ppm, g.cap, 0), base_in)
             }
             None => Schedule::flat(self.m.fee_ppm),
+        };
+        match self.chase_bands(base_in) {
+            Some(chase) => bands.max_with(&chase),
+            None => bands,
         }
+    }
+
+    /// The no-chase bands a trade that hands the pool base (`base_in`) or
+    /// quote pays: from the pool's reserve of that token to the reserve it
+    /// would hold at the price the row holds a trade back to now, each
+    /// band the fee and what brings the pool's price where the band
+    /// begins to that price, at most the tested 900,000 ppm (the model's
+    /// `chase2`). None: no row stands, or the pool is at that price
+    /// already. One row read by its key.
+    fn chase_bands(&mut self, base_in: bool) -> Option<Schedule> {
+        let standing = self.chase_now(if base_in { 0 } else { 1 })?;
+        let reserve = if base_in { self.p.x } else { self.p.y };
+        let rates = (self.m.fee_ppm, clock::CHASE_CAP_PPM);
+        clock::chase_schedule(self.p.k, standing, reserve, rates, base_in)
     }
 
     /// The token a side offers, and the token its proceeds are in.

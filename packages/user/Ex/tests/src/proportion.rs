@@ -1050,7 +1050,7 @@ impl World for Mem {
     fn del_closed(&mut self, _: &ClosedRow) { self.not("del_closed") }
     fn closed_from(&mut self, _: u32, _: u32, _: u32, _: u32) -> Option<ClosedRow> { self.not("closed_from") }
     fn closed_back(&mut self, _: u32, _: u32, _: u32, _: u32) -> Option<ClosedRow> { self.not("closed_back") }
-    fn chase(&mut self, _: u32, _: u32) -> Option<ChaseRow> { self.not("chase") }
+    fn chase(&mut self, _: u32, _: u32) -> Option<ChaseRow> { None }
     fn put_chase(&mut self, _: &ChaseRow) { self.not("put_chase") }
     fn owed(&mut self, _: u32, _: u32) -> Option<OwedRow> { self.not("owed") }
     fn put_owed(&mut self, _: &OwedRow) { self.not("put_owed") }
