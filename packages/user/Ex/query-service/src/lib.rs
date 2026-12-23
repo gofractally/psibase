@@ -548,12 +548,16 @@ mod service {
         kind: OrderKind,
     }
 
-    /// Which of the three moves.
+    /// Which way a move goes. `TO_MARGIN`: from the person's spot row into
+    /// their margin row of the market. `FROM_MARGIN`: out of the margin
+    /// row, to the spot row or to the wallet. THE LINE DOES NOT DEPEND ON
+    /// WHERE THE FUNDS GO, and the two are refused for the same reasons, so
+    /// the read does not ask which: a page names `FROM_MARGIN` for a move
+    /// back to spot and for a withdrawal alike.
     #[derive(Enum, Copy, Clone, Eq, PartialEq)]
     enum MoveKind {
         ToMargin,
-        ToSpot,
-        WithdrawMargin,
+        FromMargin,
     }
 
     /// `coverLineAfter`'s action, a move of `amount` of `token` into or
@@ -1978,8 +1982,11 @@ mod service {
                 OwnAction::Move(m) => Tried::Move {
                     which: match m.kind {
                         MoveKind::ToMargin => ex::margin::Move::ToMargin,
-                        MoveKind::ToSpot => ex::margin::Move::ToSpot,
-                        MoveKind::WithdrawMargin => ex::margin::Move::Withdraw,
+                        // (Tried as the move back to the spot row. A
+                        // withdrawal to the wallet takes the same funds
+                        // out of the margin row and is refused for the
+                        // same reasons: the answer is the same.)
+                        MoveKind::FromMargin => ex::margin::Move::ToSpot,
                     },
                     token: m.token,
                     amount: m.amount,

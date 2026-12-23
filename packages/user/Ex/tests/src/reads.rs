@@ -36,7 +36,10 @@
 //!   and there the chain's two answers are held to each other, with no
 //!   model between: what the read said before the action is, figure for
 //!   figure, what `me.coverLine` says once it is done; and the play must
-//!   show that of every kind of action. (Not asked where the model says its sender has no
+//!   show that of every kind of action. THE READ KNOWS ONE KIND FOR A MOVE
+//!   OUT OF THE MARGIN ROW (`FROM_MARGIN`): it is asked so before a move
+//!   back to the spot row and before a withdrawal to the wallet, and the
+//!   play must show it right for both. (Not asked where the model says its sender has no
 //!   position before the action and no line after it; nor where an
 //!   argument is a number a query's text cannot carry.)
 //!
@@ -85,16 +88,30 @@ pub(super) struct Replay {
     /// What was held: positions, of them behind a cover, of them covered
     /// whole, lines, `payable` answers, of them with somebody behind.
     held: [usize; 6],
-    /// `coverLineAfter`, by kind of action (take, place, move, cancel):
-    /// asked; refused as the action then was; a line said, and read again
-    /// after the action really done.
-    after: [[usize; 3]; 4],
+    /// `coverLineAfter`, by kind of action ([`ACTIONS`]): asked; refused
+    /// as the action then was; a line said, and read again after the
+    /// action really done.
+    after: [[usize; 3]; 6],
     /// The play is one in which a second's interest moves no line (its
     /// name begins `line-after-`): the chain's two answers are held to
     /// each other; and how often they were, by kind of action.
     direct: bool,
-    shown: [usize; 4],
+    shown: [usize; 6],
 }
+
+/// The kinds of action the line is asked for, as the test counts them. The
+/// read knows ONE kind for a move out of the margin row (`FROM_MARGIN`); it
+/// is asked before a move back to the spot row and before a withdrawal to
+/// the wallet, and the two are counted apart: the one kind must be right
+/// for both.
+const ACTIONS: [&str; 6] = [
+    "take",
+    "resting order",
+    "move into the margin row",
+    "move back to the spot row",
+    "withdrawal to the wallet",
+    "cancel",
+];
 
 /// What `coverLineAfter` answered before a step, kept until its block is
 /// over.
@@ -160,11 +177,11 @@ impl Replay {
             positions: BTreeMap::new(),
             brings: BTreeMap::new(),
             held: [0; 6],
-            after: [[0; 3]; 4],
+            after: [[0; 3]; 6],
             direct: vector["name"]
                 .as_str()
                 .is_some_and(|name| name.starts_with("line-after-")),
-            shown: [0; 4],
+            shown: [0; 6],
         })
     }
 
@@ -479,17 +496,19 @@ impl Replay {
                 (1, num(&o["market"]) as u32, text)
             }
             "toMargin" | "toSpot" | "withdrawMargin" => {
-                let which = match action {
-                    "toMargin" => "TO_MARGIN",
-                    "toSpot" => "TO_SPOT",
-                    _ => "WITHDRAW_MARGIN",
+                // (The read knows two kinds: into the margin row, and out
+                // of it, wherever the funds go.)
+                let (kind, which) = match action {
+                    "toMargin" => (2, "TO_MARGIN"),
+                    "toSpot" => (3, "FROM_MARGIN"),
+                    _ => (4, "FROM_MARGIN"),
                 };
                 let text = format!(
                     "move: {{ kind: {which}, token: {}, amount: {} }}",
                     run.token(num(&args["token"])),
                     num(&args["amount"])
                 );
-                (2, num(&args["market"]) as u32, text)
+                (kind, num(&args["market"]) as u32, text)
             }
             "cancel" => {
                 let order = num(&args["order"]);
@@ -497,7 +516,7 @@ impl Replay {
                 let Some(o) = self.m.orders.get(&order) else {
                     return Ok(None);
                 };
-                (3, o.market, format!("cancel: {{ order: {order} }}"))
+                (5, o.market, format!("cancel: {{ order: {order} }}"))
             }
             _ => return Ok(None),
         };
@@ -642,13 +661,14 @@ impl Replay {
     }
 
     /// A play in which the chain's two answers are held to each other
-    /// shows that of every kind of action.
+    /// shows that of every kind of action: of a move back to the spot row
+    /// AND of a withdrawal to the wallet, which the read is asked as one
+    /// kind.
     pub(super) fn shown(&self) -> R<()> {
-        const KINDS: [&str; 4] = ["take", "resting order", "move", "cancel"];
-        match (0..4).find(|k| self.direct && self.shown[*k] == 0) {
+        match (0..ACTIONS.len()).find(|k| self.direct && self.shown[*k] == 0) {
             Some(k) => Err(format!(
                 "the line after the action: this play holds what is told before an action to what he then has, and has no {} it did so for",
-                KINDS[k]
+                ACTIONS[k]
             )),
             None => Ok(()),
         }
@@ -658,8 +678,8 @@ impl Replay {
     pub(super) fn said(&self) -> String {
         let (h, a) = (self.held, self.after);
         format!(
-            "the reads held to the model's own: {} positions ({} behind a cover, {} covered whole), {} forced-cover lines, {} answers of what the pool can pay ({} with somebody behind); the line after an action (asked, refused, read again after the action): take {:?}, place {:?}, move {:?}, cancel {:?}; the chain's two answers the same figures {:?}",
-            h[0], h[1], h[2], h[3], h[4], h[5], a[0], a[1], a[2], a[3], self.shown
+            "the reads held to the model's own: {} positions ({} behind a cover, {} covered whole), {} forced-cover lines, {} answers of what the pool can pay ({} with somebody behind); the line after an action (asked, refused, read again after the action): take {:?}, place {:?}, move in {:?}, move out to spot {:?}, move out to the wallet {:?}, cancel {:?}; the chain's two answers the same figures {:?}",
+            h[0], h[1], h[2], h[3], h[4], h[5], a[0], a[1], a[2], a[3], a[4], a[5], self.shown
         )
     }
 }

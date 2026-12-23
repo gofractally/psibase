@@ -2,7 +2,7 @@
   "v": 1,
   "name": "line-after-each-action",
   "rules": ["CV1"],
-  "note": "WHAT THE FORM SAYS IS WHAT HE THEN HAS: THE FORCED-COVER LINE AFTER EACH KIND OF ACTION, WHERE A SECOND'S INTEREST MOVES NO LINE. The rate is brought down to one part in a million a year (a period of one second, floor and start at 1, and a quiet time in which it falls to the floor), so that the second between an action and the first read after it moves no figure of a line. Dave borrows first, so that the token's debt already holds a little interest when bob comes (with a debt that is a whole number of atoms, as a first loan leaves it, the first second of interest moved the line by an atom, however small the rate). Then bob, who has put quote into his margin row, makes each kind of action as the only step of its block: a margin sale that borrows the base (a take), more quote put in (a move), a margin ask that rests on a further loan (a resting order), and the cancel of that order, which pays its loan back. Before each the chain test asks what his line would be after it, and after each block it asks what his line is: the two answers of the chain must be the same figures. (INPUTS by the service's builder; every `expect` and `final` written by the model.)",
+  "note": "WHAT THE FORM SAYS IS WHAT HE THEN HAS: THE FORCED-COVER LINE AFTER EACH KIND OF ACTION, WHERE A SECOND'S INTEREST MOVES NO LINE. The rate is brought down to one part in a million a year (a period of one second, floor and start at 1, and a quiet time in which it falls to the floor), so that the second between an action and the first read after it moves no figure of a line. Dave borrows first, so that the token's debt already holds a little interest when bob comes (with a debt that is a whole number of atoms, as a first loan leaves it, the first second of interest moved the line by an atom, however small the rate). Then bob, who has put quote into his margin row, makes each kind of action as the only step of its block: a margin sale that borrows the base (a take), more quote put in (a move), a margin ask that rests on a further loan (a resting order), the cancel of that order, which pays its loan back, and then quote taken out of the margin row both ways: a withdrawal to his wallet, and a move back to his spot row. Before each the chain test asks what his line would be after it, and after each block it asks what his line is: the two answers of the chain must be the same figures. For the two moves out of the margin row the read is asked one and the same kind (`FROM_MARGIN`): where the funds go moves no line. (INPUTS by the service's builder; every `expect` and `final` written by the model.)",
   "config": { "max_levels": 32, "min_take": "10000", "open": 35 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -555,17 +555,100 @@
           }
         ]
       }
+    },
+    {
+      "time": 2007,
+      "sender": "bob",
+      "action": "withdrawMargin",
+      "args": { "market": 1, "token": 2, "amount": "60000000" },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [
+          { "token": 2, "from": "ex.bob.17.1", "to": "bob.bob.0.0", "amount": "60000000", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
+        ],
+        "events": [
+          {
+            "name": "clockChanged",
+            "fields": [1, "1869945577786876", 2007, "0", "28535145055", "5905546775729"]
+          },
+          {
+            "name": "debtChanged",
+            "fields": [1, 1, "87826531814552772", "1340126523049", "584942", 2007, 2007, "14033", "4004052467", 2]
+          },
+          {
+            "name": "debtChanged",
+            "fields": [1, 2, "0", "0", "584942", 2007, 1000, "0", "0", 0]
+          },
+          {
+            "name": "positionChanged",
+            "fields": [
+              "bob",
+              1,
+              ["10", "2010685304"],
+              1,
+              "675629625001",
+              528,
+              "10309290",
+              "976924747",
+              "0"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "time": 2008,
+      "sender": "bob",
+      "action": "toSpot",
+      "args": { "market": 1, "token": 2, "amount": "40000000" },
+      "expect": {
+        "refused": null,
+        "result": null,
+        "transfers": [
+          { "token": 2, "from": "ex.bob.17.1", "to": "ex.bob.16.0", "amount": "40000000", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
+        ],
+        "events": [
+          {
+            "name": "clockChanged",
+            "fields": [1, "1869918995596134", 2008, "0", "28535145055", "5933836513634"]
+          },
+          {
+            "name": "debtChanged",
+            "fields": [1, 1, "87826531814555556", "1340126523049", "584942", 2008, 2008, "16817", "4004052467", 2]
+          },
+          {
+            "name": "debtChanged",
+            "fields": [1, 2, "0", "0", "584942", 2008, 1000, "0", "0", 0]
+          },
+          {
+            "name": "positionChanged",
+            "fields": [
+              "bob",
+              1,
+              ["10", "1970685304"],
+              1,
+              "675629625001",
+              526,
+              "10309290",
+              "976924747",
+              "0"
+            ]
+          }
+        ]
+      }
     }
   ],
   "final": {
     "rows": [
+      { "address": "bob.bob.0.0", "token": 2, "amount": "60000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 1, "amount": "9999000000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 2, "amount": "9900000000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 3, "amount": "1000000000", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
-      { "address": "ex.bob.16.0", "token": 2, "amount": "9998900000000", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 2, "amount": "9998940000000", "terms": 35 },
       { "address": "ex.bob.17.1", "token": 1, "amount": "10", "terms": 37 },
-      { "address": "ex.bob.17.1", "token": 2, "amount": "2070685304", "terms": 37 },
+      { "address": "ex.bob.17.1", "token": 2, "amount": "1970685304", "terms": 37 },
       { "address": "ex.carol.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
@@ -650,7 +733,7 @@
         "query": "public { market(id: 1) { clock { time slow variance sample sum deviation sellLimit buyLimit } } }",
         "answer": {
           "public": {
-            "market": { "clock": { "time": 2006, "slow": "1869972204355232", "variance": "0", "sample": "28535145055", "sum": "5877257037824", "deviation": "15490000", "sellLimit": "1025448932", "buyLimit": "102517861260" } }
+            "market": { "clock": { "time": 2008, "slow": "1869918995596134", "variance": "0", "sample": "28535145055", "sum": "5933836513634", "deviation": "15490000", "sellLimit": "1025516116", "buyLimit": "102511145046" } }
           }
         }
       },

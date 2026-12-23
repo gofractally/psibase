@@ -1398,9 +1398,14 @@ reads another's position.
   words (and then no line). `action` is EXACTLY ONE of:
   `take { mode side amount worstPrice { quote base } atLeast }`,
   `place { mode side amount limit { quote base } kind }`,
-  `move { kind token amount }` with `kind` one of `TO_MARGIN`, `TO_SPOT`, `WITHDRAW_MARGIN`,
+  `move { kind token amount }` with `kind` one of `TO_MARGIN`, `FROM_MARGIN`,
   `cancel { order }`; `mode` (`SPOT`, `MARGIN`) and a limit order's `kind` (`STANDARD`,
-  `POST_ONLY`) may be left out, as in `quote`. ONE CODE PATH: the action is run by the function
+  `POST_ONLY`) may be left out, as in `quote`. A MOVE HAS TWO KINDS, NOT THE ACTIONS' THREE:
+  `TO_MARGIN` is `toMargin`; `FROM_MARGIN` is a move out of the margin row, to the spot row
+  (`toSpot`) or to the wallet (`withdrawMargin`). The line does not depend on where the
+  funds go, and the two are refused for the same reasons, so no answer of the read could
+  show which was meant, and the read does not ask (it tries the move back to the spot row);
+  a page names `FROM_MARGIN` for both. ONE CODE PATH: the action is run by the function
   the service's own action runs (`ex::cover::take`, `place_limit`, `moved`, `settled`), as the
   account that asks, at the time of the block the query answers at, on a copy that is never
   written out; then `coverLine` is read off that copy. The person's funds are read (an action
@@ -1416,9 +1421,11 @@ reads another's position.
   moves a line by some atoms. WHAT A PAGE MUST KNOW is the same thing: the line shown after
   the action can differ from the one this read gave by the interest of the seconds between.
   DIRECTLY in the play `line-after-each-action`, where the rate stands at one part in a
-  million a year and a second moves no line: for a take, a resting order, a move and a cancel
-  the chain's two answers (this read before the action, `coverLine` after its block) are the
-  same figures, with no model between.
+  million a year and a second moves no line: for a take, a resting order, a move into the
+  margin row, a withdrawal to the wallet, a move back to the spot row and a cancel the
+  chain's two answers (this read before the action, `coverLine` after its block) are the
+  same figures, with no model between. The read is asked `FROM_MARGIN` before the withdrawal
+  and before the move back alike: the one kind is right for both.
 - PLANTED for `coverLineAfter` (in `service/src/cover.rs` and the query service), each run
   alone and put back, each red unless said:
   - the read says the line as it stands and does not run the action: one fault for a take,
@@ -1448,11 +1455,6 @@ reads another's position.
   - each of the four actions, which the service now runs by the function the read runs,
     without its covers (`cover-collect-for-payment`, `cover-payment-after-covers`: events
     of the covers missing).
-  - NOT CAUGHT, AND NOT TO BE CAUGHT THROUGH THIS READ: a move back to the spot row tried as
-    a withdrawal to the wallet, and the other way. After either the same funds have left the
-    margin row, so the line is the same, and the two are refused for the same reasons: no
-    answer of the read can differ. (`TO_SPOT` and `WITHDRAW_MARGIN` are both kept: a page
-    passes the kind of the action it shows.)
 - NOT CHANGED: `public.entry` runs `enterPool`'s rules with no cover made first. No vector
   has an entry that makes a cover first.
 
