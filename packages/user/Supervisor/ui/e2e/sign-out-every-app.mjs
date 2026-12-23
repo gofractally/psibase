@@ -81,6 +81,7 @@ import tls from "node:tls";
 import { menuDrawnForGood, press as pressByTheLibrary, reds } from "../../../../system/MultiAuth/ui/e2e/press.mjs";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "./first-contact.mjs";
+import { kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 
 const port = process.argv[2];
 const host = process.env.PSIBASE_HOST;
@@ -111,9 +112,9 @@ if (REFUSE && !APPS.includes(REFUSE)) {
 }
 const words = (text) => (text ?? "").replace(/\s+/g, " ").trim();
 // (A free name: nine characters with a digit. Of common letters only: a name of rare ones may not fit an account's.)
-const freeName = (first) => `${first}${Array.from({ length: 5 }, () => "aeinorst"[Math.floor(Math.random() * 8)]).join("")}${Math.floor(Math.random() * 10)}`;
-const ONE = freeName("one");
-const TWO = freeName("two");
+const ONE = readableName("one1");
+const TWO = readableName("two1");
+console.log(`names: ONE = ${kindOf(ONE)}; TWO = ${kindOf(TWO)}`);
 const tag = `[${ENGINE} ${W}x${H}]`;
 
 // ------------------------------------------------------------------ the count
