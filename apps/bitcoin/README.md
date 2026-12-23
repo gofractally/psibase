@@ -208,9 +208,12 @@ What else was chosen (each is small to change):
   Bitcoin data servers, appearance. Nothing of the bridge is a setting.
 - **Send, Receive** are the wallet's screens, unchanged.
 - **Move bitcoin in** (`/bridge/in`): an amount; the account's deposit
-  address (asked of the bridge the first time: one transaction); then the
-  wallet's Send screen, filled in with that address and amount. The person
-  reviews and the vault signs, as for any payment.
+  address (asked of the bridge the first time: one transaction); what the
+  deposit costs (the bridge's fee, a share of the amount; and the network
+  fee paid ahead for spending the deposit's own coin) and what will be
+  held afterwards; then the wallet's Send screen, filled in with that
+  address and amount. The person reviews and the vault signs, as for any
+  payment.
 - **Move bitcoin out** (`/bridge/out`): an amount, the address (the
   wallet's own next unused address unless another is written), the most to
   pay in network fees (0.0001 unless changed); what is set aside is shown
@@ -325,26 +328,63 @@ Bitcoin network the relay follows. Deposit address `i` is
 batch's number. An address is bound to the account that asked for it, for
 good; whoever proves a deposit never chooses who is credited.
 
-The bridge determines the whole unsigned transaction: inputs by
-(confirmation height, txid, output), payments by request number, version,
-lock time, sequences, fee rate and change. `requestSigs` computes each
-input's BIP143 digest and asks for it under the provider's key; the
-daemons sign finalized digests only; `gather` checks their signatures
-against the transaction and, with two signers, assembles it. A fee
-replacement (`bump`) keeps every input and payment and reduces change.
+The bridge determines the whole unsigned transaction: which coins it
+spends (below), in one order (largest first, ties by outpoint), payments
+by request number, version, lock time, sequences, fee rate and change.
+`requestSigs` computes each input's BIP143 digest and asks for it under
+the provider's key; the daemons sign finalized digests only; `gather`
+checks their signatures against the transaction and, with two signers,
+assembles it. A fee replacement (`bump`) is the transaction of the same
+coins and payments at the higher rate (`plan_spending`: no coin is chosen
+again) and reduces change.
+
+## Which coins pay, and who pays for them
+
+(gofractally/psibase#3167. The rules are `btcbridge-core`'s, in
+`../btc-relay/core`; its `tests/coins.rs` holds each of them.)
+
+- **The largest coins pay.** A batch is paid from the fewest of the
+  bridge's largest available coins that cover its payments, the fee and
+  the change it keeps. Never the oldest: how many small deposits there
+  are, and when they came, does not decide what the bridge can pay.
+- **Small coins go along.** Up to 8 of the smallest coins that are worth
+  taking (at least four times what spending one costs at the policy's fee
+  rate, and less than the smallest withdrawal) are spent with each batch,
+  so they do not pile up. They give up their places when a payment needs
+  them for larger coins: a batch has `max_inputs` places in all.
+- **Each coin is paid for when it becomes the bridge's.** A deposit is
+  split in three: the bridge's fee (1% from the first day; `setDepFees`
+  announces another, at most 1%, a day ahead) to the treasury; the cost
+  of spending the deposit's coin (one input at the policy's fee rate:
+  `coin_cost`, 210 sat at 2 sat/vB), which the bridge keeps against that
+  coin; the rest to the depositor. A batch pays the same for its own
+  change. So the smallest deposit a policy may take is four times that
+  cost.
+- **A withdrawal is charged what a payment from one coin costs**, however
+  many coins its batch spends: the transaction's fee, less what the spent
+  coins brought, plus what the change takes, in equal shares.
+- **A raised fee is the withdrawers' to pay.** What the coins brought was
+  fixed at deposit; the whole increase of a `bump` is charged to the
+  batch's payments inside their allowances, or the raise is refused. The
+  bridge itself never pays a miner. (So small coins taken along lower how
+  far a stuck payment's fee can be raised inside its allowance.)
 
 ## Accounting
 
 ```
 tracked reserve                  = what the bridge has issued and not retired (liability)
 the bridge's own balance         = the allowances locked for withdrawals (escrow)
+                                   + what its unspent coins brought towards spending them (prepaid)
 the token's issued - retired    <= liability
 ```
 
-checked after every action that moves funds. A withdrawal locks amount +
-fee limit + service fee; on proof of payment the amount and the miner's
-fee actually paid are retired, the rest of the limit goes back to what is
-held for the owner, and the service fee to what is held for the treasury.
+checked after every action that moves funds. A deposit mints its whole
+value; the coin's cost stays in the bridge's own balance, written on the
+coin's row. A withdrawal locks amount + fee limit + service fee; on proof
+of payment the amounts paid and the miner's fee are retired once for the
+batch (from what was locked and from what the spent coins brought), each
+request is charged its share, the rest of its limit goes back to what is
+held for its owner, and the service fee to what is held for the treasury.
 
 ## History, and how it is cleaned up
 
@@ -568,10 +608,10 @@ boot.
   2026-12-19, after two deploys in an hour. The host's to mend
   (gofractally/psibase#2705: the chain already says a site's change as a
   UI event, and the host is to follow it); nothing an app can do.
-- **The Move-in screen does not say the proof's share.** Who proves a
-  deposit is paid the proof's share of the deposit fee; a person whose
-  page proves their own deposit is charged less than the fee the screen
-  names. The share is not among the bridge's figures the page is told.
+- **The Move-in screen does not say the proof's share.** The bridge sets
+  none (each person proves their own deposits). If `setDepFees` ever
+  announces one, who proves a deposit is paid that share of the deposit
+  fee, and the share is not among the bridge's figures the page is told.
 - **What an account took into its own balance is not shown.** The Bridge
   screen shows what the bridge holds for the account; the same token in
   the account's own balance is the wallet app's (`tokens`) to show.

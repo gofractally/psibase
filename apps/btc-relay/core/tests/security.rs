@@ -40,6 +40,7 @@ fn fixture() -> (Policy, Vec<Xpriv>, Vec<Input>, Vec<Payment>) {
             branch: 0,
             index: 1,
             height: 100,
+            prepaid: 0,
         },
         Input {
             txid: "02".repeat(32),
@@ -48,6 +49,7 @@ fn fixture() -> (Policy, Vec<Xpriv>, Vec<Input>, Vec<Payment>) {
             branch: 0,
             index: 2,
             height: 101,
+            prepaid: 0,
         },
     ];
     let script = hex::encode(
@@ -72,12 +74,12 @@ fn fixture() -> (Policy, Vec<Xpriv>, Vec<Input>, Vec<Payment>) {
 #[test]
 fn deterministic_selection_and_money_conservation() {
     let (p, _, inputs, payments) = fixture();
-    let plan = build_plan(&p, 1, &inputs, &payments).unwrap();
+    let plan = build_plan(&p, 1, &inputs, &payments, 0).unwrap();
     let mut shuffled = inputs.clone();
     shuffled.reverse();
     let mut reversed = payments.clone();
     reversed.reverse();
-    assert_eq!(plan, build_plan(&p, 1, &shuffled, &reversed).unwrap());
+    assert_eq!(plan, build_plan(&p, 1, &shuffled, &reversed, 0).unwrap());
     assert_eq!(
         plan.inputs.iter().map(|i| i.value).sum::<u64>(),
         plan.payments.iter().map(|p| p.amount).sum::<u64>() + plan.change + plan.fee
@@ -88,7 +90,7 @@ fn deterministic_selection_and_money_conservation() {
 #[test]
 fn any_two_signers_preserve_transaction_identity() {
     let (p, keys, inputs, payments) = fixture();
-    let plan = build_plan(&p, 1, &inputs, &payments).unwrap();
+    let plan = build_plan(&p, 1, &inputs, &payments, 0).unwrap();
     let sigs: Vec<_> = keys
         .iter()
         .map(|k| sign_plan(&p, &plan, k).unwrap())
@@ -105,11 +107,11 @@ fn any_two_signers_preserve_transaction_identity() {
 #[test]
 fn signatures_cannot_authorize_modified_payments() {
     let (p, keys, inputs, payments) = fixture();
-    let plan = build_plan(&p, 1, &inputs, &payments).unwrap();
+    let plan = build_plan(&p, 1, &inputs, &payments, 0).unwrap();
     let (signer, sigs) = sign_plan(&p, &plan, &keys[0]).unwrap();
     let mut changed = payments.clone();
     changed[0].amount += 1;
-    let changed = build_plan(&p, 1, &inputs, &changed).unwrap();
+    let changed = build_plan(&p, 1, &inputs, &changed, 0).unwrap();
     assert!(verify_signatures(&p, &changed, signer, &sigs).is_err());
     let mut altered = plan.clone();
     altered.change += 1;
@@ -119,11 +121,11 @@ fn signatures_cannot_authorize_modified_payments() {
 fn fee_limits_duplicates_and_key_aliases_are_rejected() {
     let (mut p, _, inputs, mut payments) = fixture();
     payments[0].max_fee = 1;
-    assert!(build_plan(&p, 1, &inputs, &payments).is_err());
+    assert!(build_plan(&p, 1, &inputs, &payments, 0).is_err());
     payments[0].max_fee = 10000;
-    assert!(build_plan(&p, 1, &[inputs[0].clone(), inputs[0].clone()], &payments).is_err());
+    assert!(build_plan(&p, 1, &[inputs[0].clone(), inputs[0].clone()], &payments, 0).is_err());
     payments[1].id = 1;
-    assert!(build_plan(&p, 1, &inputs, &payments).is_err());
+    assert!(build_plan(&p, 1, &inputs, &payments, 0).is_err());
     p.xpubs[1] = p.xpubs[0].clone();
     assert!(p.validate().is_err());
 }

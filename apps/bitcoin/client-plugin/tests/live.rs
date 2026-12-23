@@ -20,7 +20,7 @@ use psibase_client_plugin::envelope::ERROR;
 use psibase_client_plugin::live::Live;
 use serde_json::json;
 
-const BRIDGE: &str = "{ bridge { ready network token paused reason required relayHeight relayTime relayPaused minDeposit minWithdrawal serviceFee depositFeeBps nextFeeBps nextFeeAt } }";
+const BRIDGE: &str = "{ bridge { ready network token paused reason required relayHeight relayTime relayPaused minDeposit minWithdrawal serviceFee coinCost depositFeeBps nextFeeBps nextFeeAt } }";
 const MINE: &str = "{ user mine { held addresses { index address } withdrawals { id address amount maxFee serviceFee status batch signed txid canCancel } } }";
 const PAYOUT: &str = "query($batch: Int!) { payout(batch: $batch) }";
 const HELD: &str = "{ user mine { held } }";
@@ -32,7 +32,7 @@ const TO: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 
 fn bridge_says(ready: bool) -> String {
     format!(
-        r#""bridge":{{"ready":{ready},"network":"regtest","token":{TOKEN},"paused":false,"reason":"","required":2,"relayHeight":14,"relayTime":1700000000,"relayPaused":false,"minDeposit":1000,"minWithdrawal":10000,"serviceFee":100,"depositFeeBps":10,"nextFeeBps":10,"nextFeeAt":0}}"#
+        r#""bridge":{{"ready":{ready},"network":"regtest","token":{TOKEN},"paused":false,"reason":"","required":2,"relayHeight":14,"relayTime":1700000000,"relayPaused":false,"minDeposit":1000,"minWithdrawal":10000,"serviceFee":100,"coinCost":210,"depositFeeBps":100,"nextFeeBps":100,"nextFeeAt":0}}"#
     )
 }
 
@@ -490,6 +490,7 @@ fn the_bridges_terms_follow_the_service_and_keep_the_relays_figures() {
             min_deposit: 5_000,
             min_withdrawal: 10_000,
             service_fee: 100,
+            coin_cost: 420,
             deposit_fee_bps: 10,
             next_fee_bps: 25,
             next_fee_at: 1_700_086_400,
@@ -501,11 +502,18 @@ fn the_bridges_terms_follow_the_service_and_keep_the_relays_figures() {
     assert_eq!(
         (
             &now["minDeposit"],
+            &now["coinCost"],
             &now["depositFeeBps"],
             &now["nextFeeBps"],
             &now["paused"]
         ),
-        (&json!(5_000), &json!(10), &json!(25), &json!(false)),
+        (
+            &json!(5_000),
+            &json!(420),
+            &json!(10),
+            &json!(25),
+            &json!(false)
+        ),
         "{said}"
     );
     assert_eq!(

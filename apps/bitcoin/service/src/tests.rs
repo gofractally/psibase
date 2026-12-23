@@ -289,9 +289,10 @@ fn the_bridge_is_set_up_once_by_its_own_account_on_the_keys_the_providers_publis
             c.reserve,
             c.liability,
             c.escrow,
+            c.prepaid,
             c.paused
         ),
-        (token, world.treasury, 0, 0, 0, false)
+        (token, world.treasury, 0, 0, 0, 0, false)
     );
     // The token is the bridge's, with the bridge's own account name as its
     // name, so that it is called `btc` and nothing longer; eight places (a
@@ -361,24 +362,21 @@ fn a_proven_deposit_is_held_for_its_owner_once(chain: Chain) -> Result<(), Error
     publisher()
         .deposit(raw_tx.clone(), block.clone(), siblings.clone(), 1, 0)
         .get()?;
+    // THE DEPOSIT'S THREE PARTS (issue 3167). What spending its coin will cost, one custody
+    // input at the policy's 2 sat a virtual byte, stays with the bridge against that coin; the
+    // bridge's 1% is the treasury's; the rest is the owner's. Whoever proved it gets nothing.
     let c = config(&chain);
     assert_eq!(
-        (c.reserve, c.liability, c.escrow),
-        (1_000_000, 1_000_000, 0)
-    );
-    let (alice, treasury, publisher_gets) = (
-        held(&chain, token, world.alice),
-        held(&chain, token, world.treasury),
-        held(&chain, token, world.publisher),
+        (c.reserve, c.liability, c.escrow, c.prepaid),
+        (1_000_000, 1_000_000, 0, 210)
     );
     assert_eq!(
-        alice + treasury + publisher_gets,
-        1_000_000,
-        "every satoshi proven is held for somebody"
-    );
-    assert!(
-        alice >= 990_000,
-        "alice is credited the deposit less the fee: {alice}"
+        (
+            held(&chain, token, world.alice),
+            held(&chain, token, world.treasury),
+            held(&chain, token, world.publisher),
+        ),
+        (989_790, 10_000, 0)
     );
     // Nothing is in anybody's own balance: it is all held by the bridge.
     assert_eq!(
@@ -393,8 +391,8 @@ fn a_proven_deposit_is_held_for_its_owner_once(chain: Chain) -> Result<(), Error
             .getBalance(token, APP)
             .get()?
             .value,
-        0,
-        "what was minted left in the same action"
+        210,
+        "of what was minted the bridge keeps the coin's cost, and nothing else"
     );
 
     // The same output again is not a new deposit.
@@ -407,9 +405,8 @@ fn a_proven_deposit_is_held_for_its_owner_once(chain: Chain) -> Result<(), Error
 }
 
 /// The faults this catches: a depositor who must wait for somebody else to
-/// bring Bitcoin's blocks here before their own proof counts; the bounty of
-/// a proof going to anybody but who brought it; a header taken through the
-/// bridge that the relay itself would refuse.
+/// bring Bitcoin's blocks here before their own proof counts; a header taken
+/// through the bridge that the relay itself would refuse.
 #[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
 fn a_depositor_brings_the_headers_and_the_proof_and_needs_nobody(
     chain: Chain,
@@ -465,9 +462,9 @@ fn a_depositor_brings_the_headers_and_the_proof_and_needs_nobody(
         held(&chain, token, world.alice),
         held(&chain, token, world.treasury),
     );
-    // Who proves is paid the proof's share of the fee: here that is the
-    // depositor, and nothing is held for the publisher.
-    assert_eq!(hers + treasury, 1_000_000, "{hers} + {treasury}");
+    // She is credited as when anybody else proves it, and nothing is held
+    // for the publisher, who did nothing.
+    assert_eq!((hers, treasury), (989_790, 10_000));
     assert_eq!(held(&chain, token, world.publisher), 0);
     Ok(())
 }
@@ -520,8 +517,8 @@ fn a_withdrawal_is_locked_signed_by_two_providers_proven_and_retired(
             .getBalance(token, APP)
             .get()?
             .value,
-        locked,
-        "the bridge's own balance is exactly what is locked"
+        locked + 210,
+        "the bridge's own balance is what is locked and what its coin brought"
     );
 
     // The batch: the bridge itself fixes the Bitcoin transaction.
@@ -607,26 +604,32 @@ fn a_withdrawal_is_locked_signed_by_two_providers_proven_and_retired(
     complete().get()?;
 
     let c = config(&chain);
+    // One coin in, the payment and the change out: 190 virtual bytes at 2 sat.
     let fee: u64 = 1_000_000 - signed.output.iter().map(|o| o.value.to_sat()).sum::<u64>();
-    assert!(
-        fee > 0 && fee <= 10_000,
-        "the miner's fee is within alice's allowance: {fee}"
-    );
+    assert_eq!(fee, 380);
     assert_eq!(
         (c.reserve, c.liability, c.escrow),
         (1_000_000 - 500_000 - fee, 1_000_000 - 500_000 - fee, 0)
     );
     // The paid bitcoin and the miner's fee are retired; the unused allowance is alice's again; the service fee is the treasury's.
+    // WHAT ALICE IS CHARGED: the miner's fee, less the 210 the coin spent brought, plus 210
+    // for the change, which is a new coin of the bridge's: 380.
     assert_eq!(
         held(&chain, token, world.alice),
-        alice_held - 500_000 - fee - world.policy.service_fee
+        alice_held - 500_000 - 380 - world.policy.service_fee
     );
+    assert_eq!(
+        held(&chain, token, world.treasury),
+        10_000 + world.policy.service_fee
+    );
+    // The bridge keeps what its one coin, the change, brought, and nothing else.
+    assert_eq!(c.prepaid, 210);
     assert_eq!(
         Tokens::push_from(&chain, APP)
             .getBalance(token, APP)
             .get()?
             .value,
-        0
+        210
     );
     let row = Tokens::push_from(&chain, APP)
         .getToken(token)
@@ -707,6 +710,7 @@ fn the_page_is_told_an_accounts_own_rows_only_and_the_bridges_state(
         "minDeposit",
         "minWithdrawal",
         "serviceFee",
+        "coinCost",
         "depositFeeBps",
         "nextFeeBps",
         "nextFeeAt",
@@ -723,6 +727,9 @@ fn the_page_is_told_an_accounts_own_rows_only_and_the_bridges_state(
             world.policy.service_fee
         )
     );
+    // What a deposit pays towards spending its coin (one input at 2 sat a
+    // virtual byte), and the bridge's 1%.
+    assert_eq!((said.coin_cost, said.deposit_fee_bps), (210, 100));
     let relay = btcrelay::Wrapper::push_from(&chain, world.publisher)
         .getState()
         .get()?;
@@ -814,11 +821,13 @@ fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
         min_deposit: 1_000,
         min_withdrawal: 10_000,
         service_fee: 100,
+        coin_cost: 210,
         deposit_fee_bps,
         next_fee_bps,
         next_fee_at,
     };
-    assert_eq!(ui_events(&chain), [(None, terms(0, 0, 0))]);
+    // (The bridge keeps 1% of a deposit from the first day.)
+    assert_eq!(ui_events(&chain), [(None, terms(100, 100, 0))]);
 
     // A deposit address: to its owner.
     let owner = world.alice;
@@ -853,6 +862,7 @@ fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
         .deposit(raw_tx, block, siblings, 1, 0)
         .get()?;
     let credited = held(&chain, token, world.alice);
+    assert_eq!(credited, 989_790);
     assert_eq!(
         ui_events(&chain),
         [(
@@ -1050,17 +1060,37 @@ fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
         )]
     );
 
-    // The deposit fee, set and then announced: the terms, to everybody.
+    // Another deposit fee is ANNOUNCED, a day ahead, never set at once: the
+    // terms, to everybody, with the fee that still applies.
     assert!(alice().setDepFees(30, 10).get().is_err());
     assert_eq!(ui_events(&chain), [], "a refused change says nothing");
+    // (Never above 1%.)
+    assert!(Wrapper::push_from(&chain, APP)
+        .setDepFees(101, 10)
+        .get()
+        .is_err());
     Wrapper::push_from(&chain, APP).setDepFees(30, 10).get()?;
-    assert_eq!(ui_events(&chain), [(None, terms(30, 30, 0))]);
+    let said = ui_events(&chain);
+    let [(
+        None,
+        BridgeUi::Terms {
+            deposit_fee_bps: 100,
+            next_fee_bps: 30,
+            next_fee_at,
+            ..
+        },
+    )] = said.as_slice()
+    else {
+        panic!("the fee that applies, and the one announced: {said:?}");
+    };
+    assert!(*next_fee_at > NOW as u64, "a day ahead: {next_fee_at}");
+    // (Announced again before its day: the later word stands.)
     Wrapper::push_from(&chain, APP).setDepFees(50, 10).get()?;
     let said = ui_events(&chain);
     let [(
         None,
         BridgeUi::Terms {
-            deposit_fee_bps: 30,
+            deposit_fee_bps: 100,
             next_fee_bps: 50,
             next_fee_at,
             ..
@@ -1079,7 +1109,7 @@ fn every_change_a_page_shows_is_one_ui_event_to_whom_it_concerns(
             read_said.next_fee_bps,
             read_said.next_fee_at
         ),
-        (30, 50, *next_fee_at),
+        (100, 50, *next_fee_at),
         "{read}"
     );
     Ok(())

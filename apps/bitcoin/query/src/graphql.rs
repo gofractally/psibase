@@ -73,6 +73,9 @@ pub struct Bridge {
     pub min_deposit: u64,
     pub min_withdrawal: u64,
     pub service_fee: u64,
+    /// What each deposit pays, beside the fee, towards spending its own
+    /// coin when the bridge pays it out, in satoshis.
+    pub coin_cost: u64,
     /// The share of a deposit kept as its fee now, in hundredths of a
     /// percent.
     pub deposit_fee_bps: u32,
@@ -164,6 +167,7 @@ impl Query {
             min_deposit: sats("min_deposit"),
             min_withdrawal: sats("min_withdrawal"),
             service_fee: sats("service_fee"),
+            coin_cost: btcbridge_core::input_cost(sats("fee_rate")),
             deposit_fee_bps: fee as u32,
             next_fee_bps: next_fee_bps as u32,
             next_fee_at,

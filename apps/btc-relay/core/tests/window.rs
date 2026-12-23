@@ -206,6 +206,7 @@ fn a_stored_policy_and_its_id_are_unchanged_by_the_new_field() {
         branch: 0,
         index: 1,
         height: 100,
+        prepaid: 0,
     };
     let script = hex::encode(
         bitcoin::ScriptBuf::new_p2wpkh(&bitcoin::WPubkeyHash::from_byte_array([9; 20])).as_bytes(),
@@ -220,6 +221,7 @@ fn a_stored_policy_and_its_id_are_unchanged_by_the_new_field() {
             amount: 5000,
             max_fee: 1000,
         }],
+        0,
     )
     .unwrap();
     assert_eq!(plan.policy_id, p.id());

@@ -128,6 +128,18 @@ export const depositFeeText = (bridge: Pick<Bridge, "depositFeeBps" | "nextFeeBp
         : `${shareText(bridge.depositFeeBps)} of the amount`;
 
 /**
+ * What the bridge holds for the account after a deposit of `sats`, by the
+ * bridge's terms as they are now: the amount, less the bridge's share of it
+ * (rounded down, as the bridge rounds it) and less the network fee paid
+ * ahead for spending the deposit's coin. The bridge decides when the
+ * deposit is proven: a fee that was announced applies from its day.
+ */
+export const depositCredit = (bridge: Pick<Bridge, "depositFeeBps" | "coinCost">, sats: bigint): bigint => {
+    const credited = sats - (sats * BigInt(bridge.depositFeeBps)) / 10000n - bridge.coinCost;
+    return credited > 0n ? credited : 0n;
+};
+
+/**
  * The unit of what the bridge holds: the token's own symbol, in the small
  * letters this network writes a token in. The wallet's bitcoin is written
  * BTC (tBTC, sBTC, rBTC on a test network): the two are never the same word.

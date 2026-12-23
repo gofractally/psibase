@@ -302,6 +302,16 @@ fn indexes_agree(chain: &Chain) {
     let rows = table.get_index_pk().iter().count();
     assert_eq!(table.get_index_by_status().iter().count(), rows);
     assert_eq!(table.get_index_by_settled().iter().count(), rows);
+    // (And the index a batch's coins are read by: every coin once, and among
+    // the coins of one status the smaller first.)
+    let table = chain.open::<_, UtxoTable>();
+    let by_value: Vec<_> = table
+        .get_index_by_value()
+        .iter()
+        .map(|u| (u.status, u.value, u.id))
+        .collect();
+    assert_eq!(by_value.len(), table.get_index_pk().iter().count());
+    assert!(by_value.windows(2).all(|w| w[0] < w[1]), "{by_value:?}");
 }
 /// THE BRIDGE'S AUDIT, as every action that moves funds runs it (`audit`),
 /// held from outside, and one thing more: what the bridge holds is the sum
@@ -316,8 +326,8 @@ fn audit_holds(chain: &Chain) {
             .get()
             .unwrap()
             .value,
-        c.escrow,
-        "the bridge's own balance is what is locked"
+        c.escrow + c.prepaid,
+        "the bridge's own balance is what is locked and what its coins brought"
     );
     let token = Tokens::push_from(chain, APP)
         .getToken(c.token)
@@ -328,14 +338,22 @@ fn audit_holds(chain: &Chain) {
         token.issued - token.retired <= c.liability,
         "no unbacked supply"
     );
-    let unspent: u64 = chain
+    let unspent: Vec<_> = chain
         .open::<_, UtxoTable>()
         .get_index_pk()
         .iter()
         .filter(|u| u.status != 2)
-        .map(|u| u.value)
-        .sum();
-    assert_eq!(unspent, c.reserve, "the reserve is the unspent outputs");
+        .collect();
+    assert_eq!(
+        unspent.iter().map(|u| u.value).sum::<u64>(),
+        c.reserve,
+        "the reserve is the unspent outputs"
+    );
+    assert_eq!(
+        unspent.iter().map(|u| u.prepaid).sum::<u64>(),
+        c.prepaid,
+        "what the bridge keeps towards spending its coins is what each brought"
+    );
     indexes_agree(chain);
 }
 /// `clean(n)`, called by `who`: how many rows went.
@@ -395,20 +413,27 @@ fn a_credited_deposit_is_a_row_whole_with_its_time(chain: Chain) -> Result<(), E
     let token = set_up(&chain, &world)?;
     // A fee (30 in 10,000 of the deposit, 4,000 in 10,000 of that to whoever
     // proves it), so that every part of the split is a figure of its own.
+    // It is announced a day ahead: the clock goes past that day, and Bitcoin
+    // with it.
     Wrapper::push_from(&chain, APP)
         .setDepFees(30, 4_000)
         .get()?;
+    let day = NOW as u64 + 86_400 + 60;
+    at(&chain, day);
+    bitcoin_goes_on(&chain, &mut world, day)?;
     let alice = world.alice;
     let coin = paid(&chain, &mut world, alice, &[1_000_000, 250_000])?;
     assert!(deposits(&chain).is_empty(), "nothing is credited yet");
     let height = btcrelay::Wrapper::push(&chain).getState().get()?.height - 1;
 
-    let when = NOW as u64 + 1_000;
+    let when = day + 1_000;
     at(&chain, when);
     coin.deposit(&chain, &world, 1)?;
 
     let (net, treasury_fee, bounty) = btc::deposit_split(250_000, 30, 4_000).unwrap();
     assert_eq!((net, treasury_fee, bounty), (249_250, 450, 300));
+    // (What spending the deposit's coin will cost: one input at 2 sat.)
+    let spend_cost = 210;
     let rows = deposits(&chain);
     assert_eq!(rows.len(), 1, "one receipt for the one output proven");
     assert_eq!(
@@ -420,8 +445,9 @@ fn a_credited_deposit_is_a_row_whole_with_its_time(chain: Chain) -> Result<(), E
             "owner": "alice",
             "address_index": 0,
             "value": 250_000,
-            "credited": net,
+            "credited": net - spend_cost,
             "fee": 250_000 - net,
+            "spend_cost": spend_cost,
             "bounty": bounty,
             "publisher": "publisher",
             "fee_bps": 30,
@@ -431,7 +457,14 @@ fn a_credited_deposit_is_a_row_whole_with_its_time(chain: Chain) -> Result<(), E
             "credited_at": when,
         })
     );
-    assert_eq!(held(&chain, token, alice), net);
+    assert_eq!(held(&chain, token, alice), net - spend_cost);
+    assert_eq!(
+        (
+            held(&chain, token, world.treasury),
+            held(&chain, token, world.publisher)
+        ),
+        (treasury_fee, bounty)
+    );
     // The other output of the same transaction is another deposit, with a
     // receipt of its own and its own time.
     at(&chain, when + 50);
@@ -1593,7 +1626,7 @@ fn the_retired_read_answers_the_finished_requests_everybodys_or_one_accounts_fro
     let a1 = cancelled(&chain, &world, alice, 100_000)?;
     let a2 = cancelled(&chain, &world, alice, 110_000)?;
     let paid_request = withdraw(&chain, &world, alice, 1_900_000)?;
-    let waiting = withdraw(&chain, &world, alice, 60_000)?;
+    let waiting = withdraw(&chain, &world, alice, 50_000)?;
     let made = batch(&chain, &world)?;
     assert_eq!(
         Wrapper::push_from(&chain, world.publisher)
@@ -1645,7 +1678,7 @@ fn the_retired_read_answers_the_finished_requests_everybodys_or_one_accounts_fro
         (
             &json!(waiting),
             &json!("alice"),
-            &json!(60_000),
+            &json!(50_000),
             &json!(status::WAITING_FOR_RESERVE),
             &json!(status::WAITING_FOR_RESERVE),
             &json!("cancelled")
@@ -1852,9 +1885,9 @@ fn every_page(chain: &Chain, path: &str, limit: usize) -> (Vec<Value>, usize) {
 }
 
 /// The faults this catches: AN OPEN REQUEST ANSWERED AS FINISHED, in any of
-/// its states (queued, in a batch, set aside for its fee allowance, waiting
-/// for the reserve), by either form of the read; a request that finishes
-/// not answered from then on.
+/// its states a chain can bring about (queued, in a batch, waiting for the
+/// reserve), by either form of the read; a request that finishes not
+/// answered from then on.
 #[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
 fn no_open_request_is_in_the_retired_answers_whatever_its_state(chain: Chain) -> Result<(), Error> {
     let mut world = world(&chain)?;
@@ -1873,27 +1906,23 @@ fn no_open_request_is_in_the_retired_answers_whatever_its_state(chain: Chain) ->
     }
     let taken_back = cancelled(&chain, &world, alice, 20_000)?;
     let in_batch = withdraw(&chain, &world, alice, 900_000)?;
-    let fee_too_low = Wrapper::push_from(&chain, alice)
-        .withdraw(outside(&world), 100_000, 700)
-        .get()?;
     let waiting = withdraw(&chain, &world, alice, 200_000)?;
     let made = batch(&chain, &world)?;
-    for _ in 0..2 {
-        assert_eq!(
-            Wrapper::push_from(&chain, world.publisher)
-                .makeBatch()
-                .get()?,
-            0
-        );
-    }
+    assert_eq!(
+        Wrapper::push_from(&chain, world.publisher)
+            .makeBatch()
+            .get()?,
+        0
+    );
+    let older = withdraw(&chain, &world, alice, 20_000)?;
     let queued = withdraw(&chain, &world, alice, 20_000)?;
     assert_eq!(
-        [in_batch, fee_too_low, waiting, queued, taken_back]
+        [in_batch, waiting, older, queued, taken_back]
             .map(|id| request(&chain, id).unwrap().status),
         [
             status::IN_BATCH,
-            status::FEE_TOO_LOW,
             status::WAITING_FOR_RESERVE,
+            status::QUEUED,
             status::QUEUED,
             status::CANCELLED
         ]
@@ -1904,7 +1933,7 @@ fn no_open_request_is_in_the_retired_answers_whatever_its_state(chain: Chain) ->
         every_page(&chain, path, 1).0
     };
 
-    // FOUR OPEN, ONE IN EACH STATE, AND ONE CANCELLED: the cancelled one
+    // FOUR OPEN, SOME IN EACH STATE, AND ONE CANCELLED: the cancelled one
     // is the whole answer, of the account's and of everybody's.
     assert_eq!(
         finished("/explorer/retired?owner=alice&"),
@@ -1925,30 +1954,18 @@ fn no_open_request_is_in_the_retired_answers_whatever_its_state(chain: Chain) ->
         finished("/explorer/retired?"),
         [row(in_batch), row(taken_back)]
     );
-    // the queued one and the one set aside are cancelled,
+    // the two queued ones are cancelled, the newer first,
     Wrapper::push_from(&chain, alice).cancel(queued).get()?;
-    Wrapper::push_from(&chain, alice)
-        .cancel(fee_too_low)
-        .get()?;
+    Wrapper::push_from(&chain, alice).cancel(older).get()?;
     assert_eq!(
         finished("/explorer/retired?owner=alice&"),
-        [
-            row(fee_too_low),
-            row(queued),
-            row(in_batch),
-            row(taken_back)
-        ]
+        [row(older), row(queued), row(in_batch), row(taken_back)]
     );
-    // (of everybody's: the same, last finished first: the one set aside
-    // was asked before the queued one and cancelled after it)
+    // (of everybody's: the same, last finished first: the older of the two
+    // was asked before the other and cancelled after it)
     assert_eq!(
         finished("/explorer/retired?"),
-        [
-            row(fee_too_low),
-            row(queued),
-            row(in_batch),
-            row(taken_back)
-        ]
+        [row(older), row(queued), row(in_batch), row(taken_back)]
     );
     // and the one that waited, open all along, is in neither answer, though
     // it is older than two that are.
@@ -2169,9 +2186,9 @@ fn by_owner_open(chain: &Chain, who: AccountNumber) -> (Vec<(u64, u8)>, Vec<(u64
     )
 }
 
-/// The faults this catches: a request in one of the open states (queued, in
-/// a batch, set aside for its fee allowance, waiting for the reserve) taken
-/// for finished, and so not shown to its owner; a finished one (paid,
+/// The faults this catches: a request in one of the open states a chain can
+/// bring about (queued, in a batch, waiting for the reserve) taken for
+/// finished, and so not shown to its owner; a finished one (paid,
 /// cancelled) shown as in progress; an action that changes a request's
 /// status leaving its entry where it was; the index in another order than
 /// open first, each group newest first; another account's request among an
@@ -2198,36 +2215,29 @@ fn mine_lists_a_request_in_every_open_state_newest_first_and_none_that_is_finish
 
     let taken_back = cancelled(&chain, &world, alice, 20_000)?;
     let in_batch = withdraw(&chain, &world, alice, 900_000)?;
-    // (A fee allowance that one input's transaction is within, and four
-    // inputs' is not.)
-    let fee_too_low = Wrapper::push_from(&chain, alice)
-        .withdraw(outside(&world), 100_000, 700)
-        .get()?;
     let waiting = withdraw(&chain, &world, alice, 200_000)?;
-    // The oldest is put into a batch, which takes the large output;
+    // The oldest is put into a batch, which takes the large output; the
+    // next cannot be paid by what is left.
     let made = batch(&chain, &world)?;
-    // the next can be paid by four of the small outputs, for more than its
-    // fee allowance: set aside; the third cannot be paid by what is left.
-    for _ in 0..2 {
-        assert_eq!(
-            Wrapper::push_from(&chain, world.publisher)
-                .makeBatch()
-                .get()?,
-            0
-        );
-    }
+    assert_eq!(
+        Wrapper::push_from(&chain, world.publisher)
+            .makeBatch()
+            .get()?,
+        0
+    );
+    let older = withdraw(&chain, &world, alice, 20_000)?;
     let queued = withdraw(&chain, &world, alice, 20_000)?;
     // (Another account, with a request of its own.)
     let bobs = paid(&chain, &mut world, bob, &[1_000_000])?;
     bobs.deposit(&chain, &world, 0)?;
     let of_bob = withdraw(&chain, &world, bob, 15_000)?;
     assert_eq!(
-        [in_batch, fee_too_low, waiting, queued, taken_back]
+        [in_batch, waiting, older, queued, taken_back]
             .map(|id| request(&chain, id).unwrap().status),
         [
             status::IN_BATCH,
-            status::FEE_TOO_LOW,
             status::WAITING_FOR_RESERVE,
+            status::QUEUED,
             status::QUEUED,
             status::CANCELLED
         ]
@@ -2239,8 +2249,8 @@ fn mine_lists_a_request_in_every_open_state_newest_first_and_none_that_is_finish
         mine_withdrawals(&chain, alice),
         [
             (queued, status::QUEUED),
+            (older, status::QUEUED),
             (waiting, status::WAITING_FOR_RESERVE),
-            (fee_too_low, status::FEE_TOO_LOW),
             (in_batch, status::IN_BATCH)
         ]
     );
@@ -2251,8 +2261,8 @@ fn mine_lists_a_request_in_every_open_state_newest_first_and_none_that_is_finish
         (
             vec![
                 (queued, status::QUEUED),
+                (older, status::QUEUED),
                 (waiting, status::WAITING_FOR_RESERVE),
-                (fee_too_low, status::FEE_TOO_LOW),
                 (in_batch, status::IN_BATCH)
             ],
             vec![(taken_back, status::CANCELLED)]
@@ -2275,16 +2285,13 @@ fn mine_lists_a_request_in_every_open_state_newest_first_and_none_that_is_finish
         mine_withdrawals(&chain, alice),
         [
             (queued, status::QUEUED),
-            (waiting, status::WAITING_FOR_RESERVE),
-            (fee_too_low, status::FEE_TOO_LOW)
+            (older, status::QUEUED),
+            (waiting, status::WAITING_FOR_RESERVE)
         ]
     );
-    // CANCELLED from "queued", and then from "fee allowance too low": each
-    // leaves.
+    // CANCELLED, the newer of the two queued ones first: each leaves.
     Wrapper::push_from(&chain, alice).cancel(queued).get()?;
-    Wrapper::push_from(&chain, alice)
-        .cancel(fee_too_low)
-        .get()?;
+    Wrapper::push_from(&chain, alice).cancel(older).get()?;
     assert_eq!(
         mine_withdrawals(&chain, alice),
         [(waiting, status::WAITING_FOR_RESERVE)]
@@ -2296,7 +2303,7 @@ fn mine_lists_a_request_in_every_open_state_newest_first_and_none_that_is_finish
         (
             vec![(waiting, status::WAITING_FOR_RESERVE)],
             vec![
-                (fee_too_low, status::CANCELLED),
+                (older, status::CANCELLED),
                 (queued, status::CANCELLED),
                 (in_batch, status::PAID),
                 (taken_back, status::CANCELLED)
@@ -2448,70 +2455,6 @@ fn mine_reaches_every_open_request_by_its_cursor_50_a_page(chain: Chain) -> Resu
         mine_page(&chain, alice, None),
         (newest_first[1..].to_vec(), None)
     );
-    Ok(())
-}
-
-/// AN ACCOUNT'S REQUEST THAT WAS SET ASIDE IS REACHED THROUGH `mine`,
-/// HOWEVER MANY REQUESTS THE ACCOUNT FINISHED SINCE. A request set aside
-/// (its fee allowance too low) is open: its funds are locked until its owner
-/// cancels it, and it is in no list of the bridge's queue (it is neither
-/// queued nor in a batch nor waiting for the reserve). A cancelled request
-/// stays a row for 548 days: 100 of them after it are newer than it.
-///
-/// The faults this catches: `mine` reading the account's newest rows of any
-/// state (100 finished ones push the open ones out), or the finished part
-/// of the index with the open one.
-#[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
-fn mine_lists_a_request_set_aside_with_100_finished_ones_after_it(
-    chain: Chain,
-) -> Result<(), Error> {
-    let mut world = world(&chain)?;
-    set_up(&chain, &world)?;
-    let alice = world.alice;
-    // One large output and five small ones, in that order.
-    let coin = paid(
-        &chain,
-        &mut world,
-        alice,
-        &[2_000_000, 30_000, 30_000, 30_000, 30_000, 30_000],
-    )?;
-    for vout in 0..6 {
-        coin.deposit(&chain, &world, vout)?;
-    }
-    let in_batch = withdraw(&chain, &world, alice, 900_000)?;
-    // (A fee allowance that one input's transaction is within, and four
-    // inputs' is not.)
-    let set_aside = Wrapper::push_from(&chain, alice)
-        .withdraw(outside(&world), 100_000, 700)
-        .get()?;
-    // The first is put into a batch, which takes the large output; the
-    // second can then be paid by four small outputs only: set aside.
-    batch(&chain, &world)?;
-    assert_eq!(
-        Wrapper::push_from(&chain, world.publisher)
-            .makeBatch()
-            .get()?,
-        0
-    );
-    let open = [
-        (set_aside, status::FEE_TOO_LOW),
-        (in_batch, status::IN_BATCH),
-    ];
-    assert_eq!(
-        open.map(|(id, _)| request(&chain, id).unwrap().status),
-        open.map(|(_, status)| status)
-    );
-    assert_eq!(mine_withdrawals(&chain, alice), open);
-
-    // 100 REQUESTS ASKED FOR AND TAKEN BACK: each stays a row, cancelled.
-    for n in 0..100 {
-        cancelled(&chain, &world, alice, 20_000 + n)?;
-    }
-    assert_eq!(requests(&chain).len(), 102);
-    // THE ONE SET ASIDE IS STILL ANSWERED, on the first page, with the one
-    // in a batch; nothing that is finished is; and there is no next page.
-    assert_eq!(mine_withdrawals(&chain, alice), open);
-    assert_eq!(mine_page(&chain, alice, None), (open.to_vec(), None));
     Ok(())
 }
 
@@ -2803,11 +2746,15 @@ const HEAVY_INPUTS: u32 = 64;
 const HEAVY_PAID: u32 = 32;
 const HEAVY_BUMPS: u32 = 8;
 /// What each output a heavy batch spends is worth, and what each request it
-/// pays asks for: 32 requests are 6,304,000, more than 63 outputs hold, and
-/// 64 outputs (6,400,000) pay that, the dust, and the fee of 64 inputs and 33
-/// outputs (7,766 virtual bytes) at every rate up to 12.
-const HEAVY_OUTPUT: u64 = 100_000;
-const HEAVY_AMOUNT: u64 = 197_000;
+/// pays asks for: 32 requests are 63,008,000, more than 63 outputs hold, and
+/// 64 outputs (64,000,000) pay that, the dust, and the fee of 64 inputs and
+/// 33 outputs (7,766 virtual bytes) at every rate up to 12. Outputs of this
+/// size, so that the deposits themselves hold what the requests lock: 64 of
+/// them are credited 63,346,560 (the bridge's 1% and each coin's own cost
+/// are taken off) and the 32 requests lock 63,331,200 (each its amount, a
+/// fee allowance of 10,000 and the service fee).
+const HEAVY_OUTPUT: u64 = 1_000_000;
+const HEAVY_AMOUNT: u64 = 1_969_000;
 
 /// The three signers are each asked for their signature of every input of
 /// `batch`'s revision `rev`: 16 inputs a call, the most `requestSigs` takes.
@@ -2883,8 +2830,8 @@ fn revision_signed(
 /// three signers, 16 inputs a call): `bumps` + 1 revisions and 192 links
 /// each. `signers(batch, revision)` says how many of the three sign that
 /// revision before the fee is raised again (`revision_signed`). The batches
-/// are numbered 1 to `batches`; the n-th spends the outputs of the n-th
-/// Bitcoin transaction made here.
+/// are numbered 1 to `batches`; each spends the 64 outputs of one of the
+/// Bitcoin transactions made here.
 ///
 /// WHAT IT NEEDS: a chain that `world` and `set_up` just made, with the
 /// policy's `batch_size` set to `HEAVY_PAID` before `set_up` (and its
@@ -2906,10 +2853,12 @@ fn heavy_batches(
     let first_rate = world.policy.fee_rate;
     assert!(first_rate + bumps as u64 <= world.policy.max_fee_rate);
     // For each batch one Bitcoin transaction of 64 outputs, each proven as
-    // a deposit: the outputs are spent oldest first, so the n-th batch
-    // spends the n-th transaction's. And one more output, the newest, that
-    // no batch made here reaches: with it Alice holds what the requests
-    // lock (amount, fee allowance and service fee).
+    // a deposit. A batch is paid from the largest coins, and among equal
+    // ones in the order of their outpoints: so each batch spends the 64
+    // outputs of one of these transactions, and the bridge holds no other
+    // coin while they are made (a larger one would pay in their place).
+    // What Alice is credited for them is what the requests lock
+    // (`HEAVY_OUTPUT`).
     for _ in 0..batches {
         let coin = paid(
             chain,
@@ -2921,8 +2870,6 @@ fn heavy_batches(
             coin.deposit(chain, world, vout)?;
         }
     }
-    let rest = paid(chain, world, alice, &[10_000_000])?;
-    rest.deposit(chain, world, 0)?;
     for _ in 0..batches * HEAVY_PAID {
         withdraw(chain, world, alice, HEAVY_AMOUNT)?;
     }
@@ -2988,8 +2935,8 @@ fn heavy_batches(
 /// again. A batch at the ceilings, raised 8 times and signed by all three at
 /// every revision, has 1,728 links (five numbers each), 27 signature rows
 /// (64 signatures: about 9,200 characters each), 9 revisions (the plan,
-/// about 19,400 characters, and the whole signed transaction, about 39,700:
-/// about 59,700 each) and its own row. A step is 32 rows that follow one
+/// about 20,400 characters, and the whole signed transaction, about 39,700:
+/// about 60,600 each) and its own row. A step is 32 rows that follow one
 /// another in that order, so none holds more bytes than THE 9 REVISIONS
 /// WITH THE 23 SIGNATURE ROWS BEFORE THEM: every other step has fewer
 /// revisions, or links (or the batch's own row) in place of signature rows.
@@ -3080,6 +3027,11 @@ fn the_worst_complete_removes_96_rows_the_heaviest_a_batch_has_and_its_cost_is_h
     })?;
     assert_eq!(batch_rows(&chain, old), (1728, 27, 9, 1));
     assert_eq!(batch_rows(&chain, paying), (1728, 2, 9, 1));
+    // One deposit more, now that the two batches have their coins (the
+    // bridge's largest coin pays, and this one is larger than theirs): what
+    // Alice asks for further down, and the coin that pays it.
+    let rest = paid(&chain, &mut world, alice, &[10_000_000])?;
+    rest.deposit(&chain, &world, 0)?;
     // (What makes its last rows the heaviest: every revision is larger than
     // every signature row, and a signature row than a link's five numbers.)
     let lightest_revision = chain
@@ -3209,12 +3161,15 @@ fn the_worst_complete_removes_96_rows_the_heaviest_a_batch_has_and_its_cost_is_h
     // that go to the pool.
     for (samples, gone, left, removed, pooled) in [
         // 64 requests, 23 signature rows and 9 revisions: its own row is left.
-        (&heaviest, (64, 32), (0, 0, 0, 1), 885_570, 884_794),
+        (&heaviest, (64, 32), (0, 0, 0, 1), 896_324, 895_548),
         // 64 requests and 32 signing links.
-        (&links, (64, 32), (1696, 27, 9, 1), 128_511, 127_735),
-        // Nothing. (What it removes is what it rewrites: the bytes of rows
-        // and index entries written again at another size or key.)
-        (&plain, (0, 0), (1728, 27, 9, 1), 23_565, 22_789),
+        (&links, (64, 32), (1696, 27, 9, 1), 130_431, 129_655),
+        // Nothing. (What it removes is what it rewrites: the bytes of
+        // index entries written again at another key. By the node's count
+        // of a stored row: of each of the 64 coins spent its entry by
+        // status, 287, and its entry by value, 297; of each of the 32
+        // requests three entries, 160; of the batch its two, 77.)
+        (&plain, (0, 0), (1728, 27, 9, 1), 42_573, 41_797),
     ] {
         for s in samples.iter() {
             assert_eq!((s.requests_gone, s.batch_rows_gone), gone);
@@ -3225,9 +3180,9 @@ fn the_worst_complete_removes_96_rows_the_heaviest_a_batch_has_and_its_cost_is_h
             // two cost are the same in all three: THE CLEAN-UP COSTS WHOEVER
             // COMPLETES ITS TIME, and nothing else.
             assert_eq!(s.disk_freed, 0);
-            assert_eq!((s.disk_added, s.disk_from_market), (60_393, 59_617));
-            assert_eq!(s.disk_cost, 1_568_171);
-            assert_eq!((s.net_bytes, s.net_cost), (39_955, 39_955));
+            assert_eq!((s.disk_added, s.disk_from_market), (70_129, 69_353));
+            assert_eq!(s.disk_cost, 1_824_268);
+            assert_eq!((s.net_bytes, s.net_cost), (39_931, 39_931));
             assert_eq!(s.cost, s.disk_cost + (s.net_cost + s.cpu_cost) as i64);
         }
     }
@@ -3243,7 +3198,7 @@ fn the_worst_complete_removes_96_rows_the_heaviest_a_batch_has_and_its_cost_is_h
     );
     // (And what the time costs, the one part of a `complete`'s cost that
     // moves: at least 1 and at most 196, what the whole limit costs at a new
-    // chain's price, beside 1,608,126 for its disk and its size.)
+    // chain's price, beside 1,864,199 for its disk and its size.)
     for s in heaviest.iter().chain(&links).chain(&plain) {
         assert!((1..=196).contains(&s.cpu_cost), "{s:?}");
     }
@@ -3405,6 +3360,40 @@ fn whoever_asks_is_billed_for_its_requests_row_and_a_cancel_gives_nothing_back(
     Ok(())
 }
 
+/// What `batch`'s first transaction spends (each coin's value, in the
+/// transaction's order), the miner's fee, and what each request is charged.
+fn planned(chain: &Chain, batch: u32) -> (Vec<u64>, u64, Vec<u64>) {
+    let plan: btc::Plan = serde_json::from_str(
+        &chain
+            .open::<_, RevisionTable>()
+            .get_index_pk()
+            .get(&(batch, 0))
+            .unwrap()
+            .plan,
+    )
+    .unwrap();
+    (
+        plan.inputs.iter().map(|i| i.value).collect(),
+        plan.fee,
+        plan.fees,
+    )
+}
+/// WHAT THE COIN RULES GIVE, whenever the small coins came: the large coin
+/// pays, eight of the small ones go along (1,030 virtual bytes at 2 sat for
+/// the miners), and the request is charged what a payment from one coin
+/// costs, 380: each coin taken brings the 210 its depositor paid.
+fn the_large_coin_pays_and_eight_small_ones_go_along(chain: &Chain, batch: u32) {
+    assert_eq!(
+        planned(chain, batch),
+        (
+            [&[2_000_000][..], &[1_000; 8][..]].concat(),
+            2_060,
+            vec![380]
+        )
+    );
+    audit_holds(chain);
+}
+
 /// THE CONTROL of the test after it: the bridge holds one large coin and,
 /// in a LATER Bitcoin block, as many of the smallest deposits as a payment
 /// may have inputs. A withdrawal the large coin can pay is taken, and its
@@ -3424,8 +3413,9 @@ fn a_withdrawal_is_paid_by_the_large_coin_with_the_most_small_coins_after_it(
         crowd.deposit(&chain, &world, vout)?;
     }
     let asked = withdraw(&chain, &world, alice, 500_000)?;
-    batch(&chain, &world)?;
+    let made = batch(&chain, &world)?;
     assert_eq!(request(&chain, asked).unwrap().status, status::IN_BATCH);
+    the_large_coin_pays_and_eight_small_ones_go_along(&chain, made);
     Ok(())
 }
 
@@ -3457,7 +3447,73 @@ fn a_withdrawal_the_large_coin_can_pay_is_paid_with_the_most_small_coins_before_
     let large = paid(&chain, &mut world, alice, &[2_000_000])?;
     large.deposit(&chain, &world, 0)?;
     let asked = withdraw(&chain, &world, alice, 500_000)?;
-    batch(&chain, &world)?;
+    let made = batch(&chain, &world)?;
     assert_eq!(request(&chain, asked).unwrap().status, status::IN_BATCH);
+    the_large_coin_pays_and_eight_small_ones_go_along(&chain, made);
+    Ok(())
+}
+
+/// The values of the coins no batch has taken, smallest first.
+fn free_coins(chain: &Chain) -> Vec<u64> {
+    let mut values: Vec<u64> = chain
+        .open::<_, UtxoTable>()
+        .get_index_pk()
+        .iter()
+        .filter(|u| u.status == 0)
+        .map(|u| u.value)
+        .collect();
+    values.sort();
+    values
+}
+
+/// THE EIGHT SMALLEST COINS A BATCH IS OFFERED ARE THE SMALLEST WORTH
+/// TAKING ALONG. A batch's change may be worth less than that (here the
+/// policy's `dust` is 500, under the 840 that four inputs cost): such a
+/// coin stays the bridge's, no batch takes it along, and it does not take
+/// the place of a coin that is worth taking among the coins the service
+/// reads for the planner. The bridge holds more large coins here than a
+/// payment may have inputs (9), so the small ones reach the planner only as
+/// "the smallest".
+///
+/// The fault this catches: the service reading the eight smallest free
+/// coins of ANY value (`offered_coins`): the coin of 620 is one of them,
+/// the planner is offered seven of the eight small deposits and takes seven
+/// along.
+#[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
+fn a_coin_not_worth_taking_along_hides_no_small_coin_from_a_batch(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut world = world(&chain)?;
+    world.policy.dust = 500;
+    world.policy.max_inputs = 9;
+    set_up(&chain, &world)?;
+    let alice = world.alice;
+    // A CHANGE COIN OF 620: one deposit of 20,000 (held for her: 19,590)
+    // pays 19,000 and the 380 a payment from one coin costs.
+    let first = paid(&chain, &mut world, alice, &[20_000])?;
+    first.deposit(&chain, &world, 0)?;
+    Wrapper::push_from(&chain, alice)
+        .withdraw(outside(&world), 19_000, 380)
+        .get()?;
+    let made = batch(&chain, &world)?;
+    assert_eq!(planned(&chain, made), (vec![20_000], 380, vec![380]));
+    let payment = signed(&chain, &world, made, &[0, 1])?;
+    let proof = confirmed(&chain, &mut world, &payment)?;
+    proof.complete(&chain, &world)?;
+    assert_eq!(free_coins(&chain), [620]);
+
+    // One large coin, nine middling ones (with the large one, more than a
+    // payment's nine inputs) and eight of the smallest deposits.
+    let values = [&[2_000_000][..], &[20_000; 9][..], &[1_000; 8][..]].concat();
+    let coins = paid(&chain, &mut world, alice, &values)?;
+    for vout in 0..values.len() as u32 {
+        coins.deposit(&chain, &world, vout)?;
+    }
+    let asked = withdraw(&chain, &world, alice, 500_000)?;
+    let made = batch(&chain, &world)?;
+    assert_eq!(request(&chain, asked).unwrap().status, status::IN_BATCH);
+    // ALL EIGHT GO ALONG, and the coin of 620 is where it was.
+    the_large_coin_pays_and_eight_small_ones_go_along(&chain, made);
+    assert_eq!(free_coins(&chain), [&[620][..], &[20_000; 9][..]].concat());
     Ok(())
 }

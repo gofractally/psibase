@@ -40,6 +40,7 @@ fn input(n: u8, value: u64) -> Input {
         branch: 0,
         index: n as u32,
         height: 100 + n as u32,
+        prepaid: 0,
     }
 }
 fn p2wpkh() -> String {
@@ -56,7 +57,7 @@ fn admit(
     amount: u64,
     max_fee: u64,
 ) -> std::result::Result<(), Refusal> {
-    let answer = admit_withdrawal(p, reserve, script, amount, max_fee).unwrap();
+    let answer = admit_withdrawal(p, reserve, script, amount, max_fee, 0).unwrap();
     // Admission and batching agree: what is admitted is paid by a batch of it alone, and what is
     // refused would have been set aside by one.
     let request = Payment {
@@ -65,7 +66,7 @@ fn admit(
         amount,
         max_fee,
     };
-    let choice = choose_batch(p, 1, reserve, &[request]).unwrap();
+    let choice = choose_batch(p, 1, reserve, &[request], 0).unwrap();
     assert_eq!(answer.is_ok(), choice.plan.is_some(), "{amount}/{max_fee}");
     match &answer {
         Err(Refusal::Amount { .. }) => assert_eq!(choice.unfunded, vec![1]),
@@ -216,5 +217,5 @@ fn a_reserve_that_can_pay_nothing_says_so() {
     // 2,380 is exactly the smallest withdrawal, its fee and the change kept.
     admit(&p, &[input(1, 2380)], &p2wpkh(), 1000, 380).unwrap();
     // A malformed script is an error, not a refusal.
-    assert!(admit_withdrawal(&p, &[input(1, 10_000)], "zz", 1000, 1000).is_err());
+    assert!(admit_withdrawal(&p, &[input(1, 10_000)], "zz", 1000, 1000, 0).is_err());
 }

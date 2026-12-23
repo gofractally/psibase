@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 import { bridgeQuery } from "../generated/bridge.pql";
 import { creditedQuery } from "../generated/credited.pql";
 import { payoutQuery } from "../generated/payout.pql";
-import { depositFeeText, depositsInProgress, signedPayouts, withdrawalProgressText } from "./bridge";
+import { depositCredit, depositFeeText, depositsInProgress, signedPayouts, withdrawalProgressText } from "./bridge";
 import type { LiveItem, LivePlugin } from "./bridge-plugin";
 import { watchLive } from "./live";
 
@@ -82,11 +82,13 @@ describe("the page's prepared queries and the plugin's own bytes", () => {
             minDeposit: 1000n,
             minWithdrawal: 10000n,
             serviceFee: 100n,
-            depositFeeBps: 10,
-            nextFeeBps: 10,
+            coinCost: 210n,
+            depositFeeBps: 100,
+            nextFeeBps: 100,
             nextFeeAt: 0n,
         });
-        expect(depositFeeText(first!.bridge!, () => "")).toBe("0.1% of the amount");
+        expect(depositFeeText(first!.bridge!, () => "")).toBe("1% of the amount");
+        expect(depositCredit(first!.bridge!, 1000000n)).toBe(989790n);
         expect(first?.mine?.held).toBe(999000n);
         expect(first?.mine?.addresses).toEqual([{ index: 3, address: "bcrt1qmine" }]);
         expect(first?.mine?.withdrawals).toEqual([

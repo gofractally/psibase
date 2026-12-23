@@ -158,6 +158,7 @@ pub fn value_of(need: &Need, text: &str) -> Result<Value> {
                 min_deposit: raw.min_deposit,
                 min_withdrawal: raw.min_withdrawal,
                 service_fee: raw.service_fee,
+                coin_cost: raw.coin_cost,
                 deposit_fee_bps: raw.deposit_fee_bps,
                 next_fee_bps: raw.next_fee_bps,
                 next_fee_at: raw.next_fee_at,

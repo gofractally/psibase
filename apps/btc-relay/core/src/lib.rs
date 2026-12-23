@@ -237,6 +237,20 @@ pub const INPUT_WEIGHT: u64 = 41 * 4 + 256;
 pub fn input_cost(fee_rate: u64) -> u64 {
     (INPUT_WEIGHT * fee_rate).div_ceil(4)
 }
+/// A policy's smallest deposit is at least this many times what spending its coin costs at the
+/// policy's fee rate. The factor is the room for a fee raised later (`bump`): up to this many
+/// times the policy's rate, the smallest deposit's coin is still worth more than it costs to move.
+pub const MIN_DEPOSIT_FACTOR: u64 = 4;
+/// How many of the bridge's smallest coins one batch takes along (`build_plan`), so that small
+/// coins do not pile up.
+pub const SWEEP_INPUTS: usize = 8;
+/// The least a coin is worth for a batch to take it along at `fee_rate`: `MIN_DEPOSIT_FACTOR`
+/// times what spending it costs. Every deposit is worth that (`Policy::validate`); a batch's
+/// change may be worth less, and is then spent only when the larger coins are used up.
+/// (At most 4 * 105,000: a policy's `fee_rate` is at most 1000.)
+pub fn worth_spending(fee_rate: u64) -> u64 {
+    MIN_DEPOSIT_FACTOR * input_cost(fee_rate)
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
@@ -261,7 +275,19 @@ pub struct Policy {
     pub report_blocks: u32,
 }
 impl Policy {
+    /// A policy a bridge may be set up with, or changed to: the limits, and a smallest deposit
+    /// worth `MIN_DEPOSIT_FACTOR` times what spending its coin costs at the policy's fee rate.
     pub fn validate(&self) -> Result<()> {
+        self.validate_limits()?;
+        if self.min_deposit < worth_spending(self.fee_rate) {
+            return Err("Minimum deposit is under 4 times the cost of spending it".into());
+        }
+        Ok(())
+    }
+    /// The limits every policy a batch is planned under keeps. A replacement's policy (`bump`)
+    /// is the bridge's with a higher `fee_rate`: it keeps these, and not the bound on the
+    /// smallest deposit, which is about the rate deposits were taken at.
+    pub fn validate_limits(&self) -> Result<()> {
         let net = network(&self.network)?;
         if self.xpubs.len() != 3
             || self.fee_rate == 0
@@ -303,8 +329,9 @@ impl Policy {
 /// `setTestMins`: the policy with the two minimums replaced, on a test network only.
 ///
 /// * Refused on mainnet (the network is parsed here, not compared as text elsewhere).
-/// * Nothing else changes; the result passes `Policy::validate`, so both are at least 1,000 sat.
-/// * `min_deposit` covers what spending the deposit's own custody output costs at the fee rate.
+/// * Nothing else changes; the result passes `Policy::validate`, so both are at least 1,000 sat
+///   and `min_deposit` is at least `MIN_DEPOSIT_FACTOR` times what spending the deposit's own
+///   custody output costs at the fee rate.
 ///
 /// The network fee is not taken from the withdrawn amount: the recipient output is the amount,
 /// which is at least `MIN_PAYMENT`, and the requester's separate allowance pays the fee. So a
@@ -323,9 +350,6 @@ pub fn with_test_minimums(
         ..current.clone()
     };
     new.validate()?;
-    if new.min_deposit < input_cost(new.fee_rate) {
-        return Err("Minimum deposit does not cover the cost of spending it".into());
-    }
     Ok(new)
 }
 /// `setReportBlocks`: the policy with another reporting window. Within bounds everywhere; on
@@ -465,6 +489,10 @@ pub struct Input {
     pub branch: u32,
     pub index: u32,
     pub height: u32,
+    /// What was paid, when this coin became the bridge's, towards the fee of spending it: by its
+    /// depositor, or for a change output by the batch that made it. The batch that spends the
+    /// coin is charged that much less.
+    pub prepaid: u64,
 }
 impl Input {
     pub fn id(&self) -> String {
@@ -486,22 +514,59 @@ pub struct Plan {
     pub batch: u32,
     pub inputs: Vec<Input>,
     pub payments: Vec<Payment>,
+    /// What each payment is charged, in the order of `payments`. Together: `fee`, less what the
+    /// inputs bring (`Input::prepaid`), plus `change_prepaid`.
     pub fees: Vec<u64>,
+    /// The Bitcoin transaction's fee.
     pub fee: u64,
     pub change: u64,
+    /// What this batch pays towards spending its own change output later: the `prepaid` of the
+    /// coin the change becomes.
+    pub change_prepaid: u64,
     pub unsigned: String,
     pub txid: String,
+}
+impl Plan {
+    /// What the batch's payments are charged together.
+    pub fn charged(&self) -> u64 {
+        self.fees.iter().sum()
+    }
 }
 fn add(a: u64, b: u64) -> Result<u64> {
     a.checked_add(b).ok_or("Satoshi arithmetic overflow".into())
 }
+/// The batch that pays `requests` out of `candidates`, the bridge's available coins.
+///
+/// WHICH COINS PAY. Not the oldest: how small coins are arranged must not decide what the bridge
+/// can pay (issue 3167).
+///
+/// * `sweeps`: the smallest coins worth at least `worth_spending` at the policy's rate (every
+///   deposit is) and less than `min_withdrawal`, at most `SWEEP_INPUTS` of them, and no more than
+///   there are places left after the payers. They go along with a batch, so small coins do not
+///   pile up. Each adds four times the fee it adds, so taking them never makes a batch unpayable.
+/// * `payers`: the fewest of the largest other coins that, with the sweeps, cover the payments,
+///   the fee and `dust` of change. `max_inputs` coins in all at most. AT LEAST ONE, whenever
+///   there is a coin that is not one of the sweeps: small coins pay alone only when the bridge
+///   has no other coin, so whoever deposits small coins does not decide what a payment's change
+///   is (a batch left with `dust` of change cannot have its fee raised).
+/// * THE LAST RESORT, when none of those pays: the largest coins of all, small ones among them,
+///   any number up to `max_inputs`. (The sweeps are the SMALLEST small coins; when the payers
+///   leave few places, larger small coins could pay more than they do.) So if the bridge says
+///   it cannot pay, no `max_inputs` of its coins can.
+///
+/// It is a function of the SET of candidates, whatever order they are given in.
+///
+/// WHO IS CHARGED. Each coin brings what was paid towards spending it (`Input::prepaid`), and the
+/// batch pays `change_prepaid` towards spending its own change. The payments are charged the
+/// transaction's fee less what the coins bring, plus `change_prepaid`, in equal shares.
 pub fn build_plan(
     policy: &Policy,
     batch: u32,
     candidates: &[Input],
     requests: &[Payment],
+    change_prepaid: u64,
 ) -> Result<Plan> {
-    build_plan_inner(policy, batch, candidates, requests, true)
+    build_plan_inner(policy, batch, candidates, requests, change_prepaid, true)
 }
 /// Quote the exact deterministic transaction before rejecting insufficient individual fee allowances.
 pub fn quote_plan(
@@ -509,22 +574,79 @@ pub fn quote_plan(
     batch: u32,
     candidates: &[Input],
     requests: &[Payment],
+    change_prepaid: u64,
 ) -> Result<Plan> {
-    build_plan_inner(policy, batch, candidates, requests, false)
+    build_plan_inner(policy, batch, candidates, requests, change_prepaid, false)
 }
-fn build_plan_inner(
+/// The batch that pays `requests` by spending EXACTLY `inputs`, every one of them: what a plan
+/// made earlier is checked against (`check_plan`), and what a replacement at a higher fee rate is
+/// (`bump`: the same coins, the same payments). No coin is chosen here.
+pub fn plan_spending(
     policy: &Policy,
     batch: u32,
-    candidates: &[Input],
+    inputs: &[Input],
     requests: &[Payment],
-    enforce_caps: bool,
+    change_prepaid: u64,
 ) -> Result<Plan> {
-    policy.validate()?;
-    if batch >= 1 << 31
-        || requests.is_empty()
-        || requests.len() > policy.batch_size as usize
-        || candidates.len() > 256
-    {
+    policy.validate_limits()?;
+    if inputs.is_empty() || inputs.len() > policy.max_inputs as usize {
+        return Err("Batch size limit".into());
+    }
+    let asked = asked(policy, batch, requests)?;
+    check_coins(inputs)?;
+    spend(
+        policy,
+        &asked,
+        in_order(inputs.to_vec()),
+        change_prepaid,
+        true,
+    )?
+    .ok_or_else(|| INSUFFICIENT.into())
+}
+/// A batch's coins in the one order a transaction spends them in: largest first, ties by
+/// outpoint. A function of the set.
+fn in_order(mut inputs: Vec<Input>) -> Vec<Input> {
+    inputs.sort_by(|a, b| (b.value, &a.txid, a.vout).cmp(&(a.value, &b.txid, b.vout)));
+    inputs
+}
+/// The coins a batch may take: `sweeps` (smallest first), and the other coins, largest first
+/// (`payers` are a prefix of these).
+fn sweeps_and_payers(policy: &Policy, candidates: &[Input]) -> (Vec<Input>, Vec<Input>) {
+    let mut others = in_order(candidates.to_vec());
+    let sweeps: Vec<Input> = others
+        .iter()
+        .rev()
+        .filter(|i| i.value >= worth_spending(policy.fee_rate) && i.value < policy.min_withdrawal)
+        .take(SWEEP_INPUTS)
+        .cloned()
+        .collect();
+    others.retain(|i| !sweeps.contains(i));
+    (sweeps, others)
+}
+/// How many payers a batch may have at most, and with `payers` of them how many sweeps go along:
+/// all of them while there are places, fewer when the payers need the places. (So small coins
+/// never lower how many large coins a batch can spend.)
+fn most_payers(policy: &Policy, others: &[Input]) -> usize {
+    others.len().min(policy.max_inputs as usize)
+}
+/// The fewest payers a batch may have: one, unless there is no coin besides the sweeps.
+fn least_payers(others: &[Input]) -> usize {
+    usize::from(!others.is_empty())
+}
+fn sweeps_with(policy: &Policy, sweeps: &[Input], payers: usize) -> usize {
+    sweeps.len().min(policy.max_inputs as usize - payers)
+}
+/// The requests of a batch, checked: in the order of their numbers, with their outputs and what
+/// they ask for together.
+struct Asked {
+    batch: u32,
+    payments: Vec<Payment>,
+    output: Vec<TxOut>,
+    total: u64,
+    change_script: ScriptBuf,
+}
+fn asked(policy: &Policy, batch: u32, requests: &[Payment]) -> Result<Asked> {
+    if batch >= 1 << 31 || requests.is_empty() || requests.len() > policy.batch_size as usize {
         return Err("Batch size limit".into());
     }
     let mut payments = requests.to_vec();
@@ -555,10 +677,17 @@ fn build_plan_inner(
             script_pubkey: script,
         });
     }
-    let mut candidates = candidates.to_vec();
-    candidates.sort_by(|a, b| (a.height, &a.txid, a.vout).cmp(&(b.height, &b.txid, b.vout)));
+    Ok(Asked {
+        batch,
+        payments,
+        output,
+        total,
+        change_script: custody_script(policy, 1, batch)?,
+    })
+}
+fn check_coins(coins: &[Input]) -> Result<()> {
     let mut seen = std::collections::BTreeSet::new();
-    for i in &candidates {
+    for i in coins {
         if i.value == 0 || i.value > Amount::MAX_MONEY.to_sat() || !seen.insert(i.id()) {
             return Err("Invalid/duplicate custody input".into());
         }
@@ -567,72 +696,137 @@ fn build_plan_inner(
             return Err("Invalid custody input derivation".into());
         }
     }
-    let change_script = custody_script(policy, 1, batch)?;
-    let mut inputs = Vec::new();
+    Ok(())
+}
+/// The transaction that spends `inputs`, all of them and in that order, to pay `asked`, with the
+/// rest as change; `None` when they do not cover the payments, the fee and `dust` of change.
+fn spend(
+    policy: &Policy,
+    asked: &Asked,
+    inputs: Vec<Input>,
+    change_prepaid: u64,
+    enforce_caps: bool,
+) -> Result<Option<Plan>> {
     let mut value = 0;
-    for input in candidates.into_iter().take(policy.max_inputs as usize) {
+    for input in &inputs {
         value = add(value, input.value)?;
-        inputs.push(input);
-        let mut tx = Transaction {
-            version: Version::TWO,
-            lock_time: absolute::LockTime::ZERO,
-            input: inputs
-                .iter()
-                .map(|i| {
-                    Ok(TxIn {
-                        previous_output: OutPoint {
-                            txid: i.txid.parse().map_err(err)?,
-                            vout: i.vout,
-                        },
-                        script_sig: ScriptBuf::new(),
-                        sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
-                        witness: Witness::new(),
-                    })
+    }
+    let mut tx = Transaction {
+        version: Version::TWO,
+        lock_time: absolute::LockTime::ZERO,
+        input: inputs
+            .iter()
+            .map(|i| {
+                Ok(TxIn {
+                    previous_output: OutPoint {
+                        txid: i.txid.parse().map_err(err)?,
+                        vout: i.vout,
+                    },
+                    script_sig: ScriptBuf::new(),
+                    sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
+                    // Every registered input uses the same 105-byte sorted 2-of-3
+                    // compressed-key script. Its contents affect the sighash, but only its
+                    // size affects this conservative fee quote.
+                    witness: Witness::from_slice(&[vec![], vec![0; 73], vec![0; 73], vec![0; 105]]),
                 })
-                .collect::<Result<_>>()?,
-            output: output.clone(),
-        };
-        // Always require an economical change output. Never silently donate dust to miners.
-        tx.output.push(TxOut {
-            value: Amount::ZERO,
-            script_pubkey: change_script.clone(),
-        });
-        for (n, i) in inputs.iter().enumerate() {
-            // Every registered input uses the same 105-byte sorted 2-of-3 compressed-key script.
-            // Its contents affect the sighash, but only its size affects this conservative fee quote.
-            let _ = i;
-            tx.input[n].witness =
-                Witness::from_slice(&[vec![], vec![0; 73], vec![0; 73], vec![0; 105]]);
-        }
-        let fee = (tx.vsize() as u64)
-            .checked_mul(policy.fee_rate)
-            .ok_or("Fee overflow")?;
-        if value < add(add(total, fee)?, policy.dust)? {
-            continue;
-        }
-        let change = value - total - fee;
-        tx.output.last_mut().unwrap().value = Amount::from_sat(change);
-        for input in &mut tx.input {
-            input.witness = Witness::new();
-        }
-        let count = payments.len() as u64;
-        let fees: Vec<_> = (0..count)
-            .map(|i| fee / count + u64::from(i < fee % count))
+            })
+            .collect::<Result<_>>()?,
+        output: asked.output.clone(),
+    };
+    // Always require an economical change output. Never silently donate dust to miners.
+    tx.output.push(TxOut {
+        value: Amount::ZERO,
+        script_pubkey: asked.change_script.clone(),
+    });
+    let fee = (tx.vsize() as u64)
+        .checked_mul(policy.fee_rate)
+        .ok_or("Fee overflow")?;
+    if value < add(add(asked.total, fee)?, policy.dust)? {
+        return Ok(None);
+    }
+    let change = value - asked.total - fee;
+    tx.output.last_mut().unwrap().value = Amount::from_sat(change);
+    for input in &mut tx.input {
+        input.witness = Witness::new();
+    }
+    let mut brought = 0;
+    for input in &inputs {
+        brought = add(brought, input.prepaid)?;
+    }
+    // (Coins never bring more than their own part of the fee: each paid for 105 virtual bytes at
+    // the policy's rate, and a fee is never planned below that rate.)
+    let charged = add(fee, change_prepaid)?
+        .checked_sub(brought)
+        .ok_or("The coins' prepaid cost exceeds the batch's fee")?;
+    let count = asked.payments.len() as u64;
+    let fees: Vec<_> = (0..count)
+        .map(|i| charged / count + u64::from(i < charged % count))
+        .collect();
+    if enforce_caps
+        && asked
+            .payments
+            .iter()
+            .zip(&fees)
+            .any(|(p, f)| *f > p.max_fee)
+    {
+        return Err("Withdrawal network fee cap exceeded".into());
+    }
+    Ok(Some(Plan {
+        policy_id: policy.id(),
+        batch: asked.batch,
+        inputs,
+        payments: asked.payments.clone(),
+        fees,
+        fee,
+        change,
+        change_prepaid,
+        txid: tx.compute_txid().to_string(),
+        unsigned: hex::encode(serialize(&tx)),
+    }))
+}
+fn build_plan_inner(
+    policy: &Policy,
+    batch: u32,
+    candidates: &[Input],
+    requests: &[Payment],
+    change_prepaid: u64,
+    enforce_caps: bool,
+) -> Result<Plan> {
+    policy.validate_limits()?;
+    if candidates.len() > 256 {
+        return Err("Batch size limit".into());
+    }
+    let asked = asked(policy, batch, requests)?;
+    check_coins(candidates)?;
+    let (sweeps, others) = sweeps_and_payers(policy, candidates);
+    for payers in least_payers(&others)..=most_payers(policy, &others) {
+        let inputs = others[..payers]
+            .iter()
+            .chain(&sweeps[..sweeps_with(policy, &sweeps, payers)])
+            .cloned()
             .collect();
-        if enforce_caps && payments.iter().zip(&fees).any(|(p, f)| *f > p.max_fee) {
-            return Err("Withdrawal network fee cap exceeded".into());
+        if let Some(plan) = spend(
+            policy,
+            &asked,
+            in_order(inputs),
+            change_prepaid,
+            enforce_caps,
+        )? {
+            return Ok(plan);
         }
-        return Ok(Plan {
-            policy_id: policy.id(),
-            batch,
-            inputs,
-            payments,
-            fees,
-            fee,
-            change,
-            txid: tx.compute_txid().to_string(),
-            unsigned: hex::encode(serialize(&tx)),
-        });
+    }
+    // The last resort.
+    let largest = in_order(candidates.to_vec());
+    for count in 1..=most_payers(policy, &largest) {
+        if let Some(plan) = spend(
+            policy,
+            &asked,
+            largest[..count].to_vec(),
+            change_prepaid,
+            enforce_caps,
+        )? {
+            return Ok(plan);
+        }
     }
     Err(INSUFFICIENT.into())
 }
@@ -645,9 +839,10 @@ pub const INSUFFICIENT: &str =
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// The available confirmed outputs cannot pay this amount, even alone. `most` is the
-    /// largest amount they can pay to this destination (0 if none) and `fee` what that costs.
+    /// largest amount they can pay to this destination (0 if none) and `fee` what the request
+    /// would be charged for that.
     Amount { most: u64, fee: u64 },
-    /// The outputs can pay it, but its network fee alone is `least`, above the allowance.
+    /// The outputs can pay it, but it would be charged `least` alone, above the allowance.
     Allowance { least: u64 },
 }
 impl std::fmt::Display for Refusal {
@@ -679,6 +874,7 @@ pub fn admit_withdrawal(
     script: &str,
     amount: u64,
     max_fee: u64,
+    change_prepaid: u64,
 ) -> Result<std::result::Result<(), Refusal>> {
     let request = |amount| Payment {
         id: 0,
@@ -686,26 +882,49 @@ pub fn admit_withdrawal(
         amount,
         max_fee,
     };
-    match quote_plan(policy, 0, candidates, &[request(amount)]) {
-        Ok(quote) if quote.fee <= max_fee => Ok(Ok(())),
-        Ok(quote) => Ok(Err(Refusal::Allowance { least: quote.fee })),
+    match quote_plan(policy, 0, candidates, &[request(amount)], change_prepaid) {
+        Ok(quote) if quote.charged() <= max_fee => Ok(Ok(())),
+        Ok(quote) => Ok(Err(Refusal::Allowance {
+            least: quote.charged(),
+        })),
         Err(e) if e == INSUFFICIENT => {
-            // The largest amount some number of the oldest outputs can pay: their value less the
-            // budgeted fee and the change the bridge keeps. The planner confirms it.
+            // The largest amount the coins a batch may take can pay: the sweeps and some number
+            // of the largest others, or the largest coins of all, their value less the budgeted
+            // fee and the change the bridge keeps. The planner confirms it.
             let script_len = hex::decode(script).map_err(err)?.len();
-            let mut ordered = candidates.to_vec();
-            ordered.sort_by(|a, b| (a.height, &a.txid, a.vout).cmp(&(b.height, &b.txid, b.vout)));
-            let (mut value, mut most) = (0u64, 0u64);
-            for (n, input) in ordered.iter().take(policy.max_inputs as usize).enumerate() {
-                value = add(value, input.value)?;
+            let (sweeps, others) = sweeps_and_payers(policy, candidates);
+            let afford = |inputs: usize, value: u64| {
                 let fee =
-                    budgeted_weight(n as u64 + 1, &[script_len]).div_ceil(4) * policy.fee_rate;
-                most = most.max(value.saturating_sub(fee + policy.dust));
+                    budgeted_weight(inputs as u64, &[script_len]).div_ceil(4) * policy.fee_rate;
+                value.saturating_sub(fee + policy.dust)
+            };
+            let (mut most, mut paid) = (0, 0u64);
+            for payers in 0..=most_payers(policy, &others) {
+                if payers > 0 {
+                    paid = add(paid, others[payers - 1].value)?;
+                }
+                if payers < least_payers(&others) {
+                    continue;
+                }
+                let along = sweeps_with(policy, &sweeps, payers);
+                let mut value = paid;
+                for input in &sweeps[..along] {
+                    value = add(value, input.value)?;
+                }
+                most = most.max(afford(payers + along, value));
+            }
+            // (And the last resort: the largest coins of all, any number of them.)
+            let largest = in_order(candidates.to_vec());
+            let mut value = 0;
+            for count in 1..=most_payers(policy, &largest) {
+                value = add(value, largest[count - 1].value)?;
+                most = most.max(afford(count, value));
             }
             if most < policy.min_withdrawal.max(MIN_PAYMENT) {
                 return Ok(Err(Refusal::Amount { most: 0, fee: 0 }));
             }
-            let fee = quote_plan(policy, 0, candidates, &[request(most)])?.fee;
+            let fee =
+                quote_plan(policy, 0, candidates, &[request(most)], change_prepaid)?.charged();
             Ok(Err(Refusal::Amount { most, fee }))
         }
         Err(e) => Err(e),
@@ -722,8 +941,14 @@ pub struct BatchChoice {
     /// Requests whose share of the fee exceeds their allowance.
     pub over_fee_cap: Vec<u64>,
 }
-fn funded(policy: &Policy, batch: u32, candidates: &[Input], requests: &[Payment]) -> Result<bool> {
-    match quote_plan(policy, batch, candidates, requests) {
+fn funded(
+    policy: &Policy,
+    batch: u32,
+    candidates: &[Input],
+    requests: &[Payment],
+    change_prepaid: u64,
+) -> Result<bool> {
+    match quote_plan(policy, batch, candidates, requests, change_prepaid) {
         Ok(_) => Ok(true),
         Err(e) if e == INSUFFICIENT => Ok(false),
         Err(e) => Err(e),
@@ -735,10 +960,18 @@ pub fn fundable_alone(
     batch: u32,
     candidates: &[Input],
     request: &Payment,
+    change_prepaid: u64,
 ) -> Result<bool> {
-    funded(policy, batch, candidates, std::slice::from_ref(request))
+    funded(
+        policy,
+        batch,
+        candidates,
+        std::slice::from_ref(request),
+        change_prepaid,
+    )
 }
 /// Choose a batch from the oldest queued requests so that no request can hold up the others.
+/// (Which COINS pay it is `build_plan`'s rule, and has nothing to do with their age.)
 ///
 /// 1. A request the available outputs cannot pay even alone is set aside (`unfunded`); it did
 ///    nothing wrong and is offered again when the reserve has grown.
@@ -758,6 +991,7 @@ pub fn choose_batch(
     batch: u32,
     candidates: &[Input],
     requests: &[Payment],
+    change_prepaid: u64,
 ) -> Result<BatchChoice> {
     let mut queue = requests.to_vec();
     queue.sort_by_key(|r| r.id);
@@ -766,11 +1000,11 @@ pub fn choose_batch(
         unfunded: vec![],
         over_fee_cap: vec![],
     };
-    if !funded(policy, batch, candidates, &queue)? {
+    if !funded(policy, batch, candidates, &queue, change_prepaid)? {
         // Smaller sets need less, so only now can a single request be unpayable.
         let mut payable = vec![];
         for r in queue {
-            if fundable_alone(policy, batch, candidates, &r)? {
+            if fundable_alone(policy, batch, candidates, &r, change_prepaid)? {
                 payable.push(r);
             } else {
                 choice.unfunded.push(r.id);
@@ -780,7 +1014,13 @@ pub fn choose_batch(
         let (mut low, mut high) = (1.min(payable.len()), payable.len());
         while low < high {
             let middle = (low + high + 1) / 2;
-            if funded(policy, batch, candidates, &payable[..middle])? {
+            if funded(
+                policy,
+                batch,
+                candidates,
+                &payable[..middle],
+                change_prepaid,
+            )? {
                 low = middle;
             } else {
                 high = middle - 1;
@@ -790,7 +1030,7 @@ pub fn choose_batch(
         queue = payable;
     }
     while !queue.is_empty() {
-        let quote = quote_plan(policy, batch, candidates, &queue)?;
+        let quote = quote_plan(policy, batch, candidates, &queue, change_prepaid)?;
         let over: Vec<u64> = quote
             .payments
             .iter()
@@ -799,7 +1039,13 @@ pub fn choose_batch(
             .map(|(r, _)| r.id)
             .collect();
         if over.is_empty() {
-            choice.plan = Some(build_plan(policy, batch, candidates, &queue)?);
+            choice.plan = Some(build_plan(
+                policy,
+                batch,
+                candidates,
+                &queue,
+                change_prepaid,
+            )?);
             break;
         }
         queue.retain(|r| !over.contains(&r.id));
@@ -807,8 +1053,16 @@ pub fn choose_batch(
     }
     Ok(choice)
 }
+/// A stored plan is the one transaction that spends its coins to pay its payments at its
+/// policy's fee rate (`plan_spending`).
 pub fn check_plan(policy: &Policy, plan: &Plan) -> Result<()> {
-    let rebuilt = build_plan(policy, plan.batch, &plan.inputs, &plan.payments)?;
+    let rebuilt = plan_spending(
+        policy,
+        plan.batch,
+        &plan.inputs,
+        &plan.payments,
+        plan.change_prepaid,
+    )?;
     if &rebuilt != plan {
         return Err("Transaction differs from deterministic batch".into());
     }

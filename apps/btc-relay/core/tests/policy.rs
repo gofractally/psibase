@@ -42,6 +42,7 @@ fn input(n: u8, value: u64) -> Input {
         branch: 0,
         index: n as u32,
         height: 100 + n as u32,
+        prepaid: 0,
     }
 }
 fn pay(id: u64, script: &ScriptBuf, amount: u64, max_fee: u64) -> Payment {
@@ -105,24 +106,40 @@ fn test_minimums_change_on_test_networks_only() {
             "Unsafe bridge policy limits"
         );
     }
-    // A deposit must be worth more than its custody output costs to spend (105 vB at the fee rate).
+    // A deposit must be worth four times what its custody output costs to spend (105 vB at the
+    // fee rate): the room for a fee raised later.
     assert_eq!((input_cost(1), input_cost(2)), (105, 210));
+    assert_eq!(MIN_DEPOSIT_FACTOR, 4);
     let dear = Policy {
         fee_rate: 20,
         ..current.clone()
     };
     assert_eq!(
-        with_test_minimums(&dear, 2099, 1000).unwrap_err(),
-        "Minimum deposit does not cover the cost of spending it"
+        with_test_minimums(&dear, 8399, 1000).unwrap_err(),
+        "Minimum deposit is under 4 times the cost of spending it"
     );
-    with_test_minimums(&dear, 2100, 1000).unwrap();
+    with_test_minimums(&dear, 8400, 1000).unwrap();
+    // The same bound when a bridge is set up, whatever the network.
+    for network in [("signet", Network::Signet), ("bitcoin", Network::Bitcoin)] {
+        let at = |min_deposit| Policy {
+            fee_rate: 20,
+            min_deposit,
+            ..policy(network.0, network.1)
+        };
+        assert_eq!(
+            at(8399).validate().unwrap_err(),
+            "Minimum deposit is under 4 times the cost of spending it"
+        );
+        at(8400).validate().unwrap();
+    }
 }
 
 #[test]
 fn the_budgeted_fee_and_the_least_share() {
     let p = live();
-    let fee =
-        |inputs: &[Input], payments: &[Payment]| quote_plan(&p, 1, inputs, payments).unwrap().fee;
+    let fee = |inputs: &[Input], payments: &[Payment]| {
+        quote_plan(&p, 1, inputs, payments, 0).unwrap().fee
+    };
     let big = [input(1, 1_000_000)];
     // One request, one input, at 2 sat/vB: 190 vB to a P2WPKH address, 202 vB to a P2TR one.
     assert_eq!(fee(&big, &[pay(1, &p2wpkh(), 5000, 1000)]), 380);
@@ -136,6 +153,7 @@ fn the_budgeted_fee_and_the_least_share() {
         1,
         &big,
         &[pay(1, &p2wpkh(), 5000, 1000), pay(2, &p2wpkh(), 5000, 1000)],
+        0,
     )
     .unwrap();
     assert_eq!((two.fee, two.fees.clone()), (442, vec![221, 221]));
@@ -149,6 +167,7 @@ fn the_budgeted_fee_and_the_least_share() {
             1,
             &small,
             &[pay(1, &p2tr(), amount, 9000), pay(2, &p2wpkh(), 1000, 9000)],
+            0,
         )
         .unwrap();
         assert_eq!(plan.inputs.len() as u64, inputs);
@@ -162,30 +181,30 @@ fn withdrawals_at_the_live_minimum_and_of_a_faucet_deposit() {
     // The recipient output is the amount itself; the fee comes from the requester's allowance.
     // 1,000 sat from a reserve with room: 1,000 paid, 380 fee, so 1,000 + 380 + 100 are spent.
     let roomy = [input(1, 100_000)];
-    let plan = build_plan(&p, 1, &roomy, &[pay(1, &p2wpkh(), 1000, 380)]).unwrap();
+    let plan = build_plan(&p, 1, &roomy, &[pay(1, &p2wpkh(), 1000, 380)], 0).unwrap();
     assert_eq!(
         (plan.fee, plan.fees.clone(), plan.change),
         (380, vec![380], 98_620)
     );
     // An allowance one satoshi short is a refusal of the plan (the service sets the request aside).
-    assert!(build_plan(&p, 1, &roomy, &[pay(1, &p2wpkh(), 1000, 379)]).is_err());
+    assert!(build_plan(&p, 1, &roomy, &[pay(1, &p2wpkh(), 1000, 379)], 0).is_err());
 
     // The whole reserve is one 10,000 sat deposit; its owner was credited 9,990. The bridge
     // always keeps `dust` (1,000 here) as change, so at most 10,000 - 380 - 1,000 can be paid.
     let reserve = [input(1, 10_000)];
-    let plan = build_plan(&p, 1, &reserve, &[pay(1, &p2wpkh(), 8620, 380)]).unwrap();
+    let plan = build_plan(&p, 1, &reserve, &[pay(1, &p2wpkh(), 8620, 380)], 0).unwrap();
     assert_eq!((plan.fee, plan.change), (380, 1000));
     assert_eq!(
-        build_plan(&p, 1, &reserve, &[pay(1, &p2wpkh(), 8621, 380)]).unwrap_err(),
+        build_plan(&p, 1, &reserve, &[pay(1, &p2wpkh(), 8621, 380)], 0).unwrap_err(),
         "Insufficient confirmed UTXOs (including economical change and fees)"
     );
     // To a taproot address: fee 404, at most 8,596.
-    assert!(build_plan(&p, 1, &reserve, &[pay(1, &p2tr(), 8596, 404)]).is_ok());
-    assert!(build_plan(&p, 1, &reserve, &[pay(1, &p2tr(), 8597, 404)]).is_err());
+    assert!(build_plan(&p, 1, &reserve, &[pay(1, &p2tr(), 8596, 404)], 0).is_ok());
+    assert!(build_plan(&p, 1, &reserve, &[pay(1, &p2tr(), 8597, 404)], 0).is_err());
     // The balance would allow more (9,990 - 100 - 380 = 9,510): the reserve is the limit.
     assert!(8620 + 380 + p.service_fee <= 9990);
     // The 1,000 sat minimum from that same reserve works as well.
-    assert!(build_plan(&p, 1, &reserve, &[pay(1, &p2wpkh(), 1000, 380)]).is_ok());
+    assert!(build_plan(&p, 1, &reserve, &[pay(1, &p2wpkh(), 1000, 380)], 0).is_ok());
 }
 
 #[test]
@@ -193,9 +212,9 @@ fn requests_queued_before_a_change_are_still_paid() {
     let reserve = [input(1, 1_000_000)];
     // Queued when the minimum was 1,000; the minimum is 10,000 when the batch is made.
     let raised = with_test_minimums(&live(), 1000, 10000).unwrap();
-    let plan = build_plan(&raised, 1, &reserve, &[pay(1, &p2wpkh(), 1000, 1000)]).unwrap();
+    let plan = build_plan(&raised, 1, &reserve, &[pay(1, &p2wpkh(), 1000, 1000)], 0).unwrap();
     check_plan(&raised, &plan).unwrap();
     // The fixed floor still holds for whatever reaches a batch.
     assert_eq!(MIN_PAYMENT, 1000);
-    assert!(build_plan(&raised, 1, &reserve, &[pay(1, &p2wpkh(), 999, 1000)]).is_err());
+    assert!(build_plan(&raised, 1, &reserve, &[pay(1, &p2wpkh(), 999, 1000)], 0).is_err());
 }

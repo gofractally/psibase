@@ -37,6 +37,9 @@ pub mod tables {
         pub reserve: u64,
         pub liability: u64,
         pub escrow: u64,
+        /// What the bridge holds towards spending the coins it has not spent: the sum of their
+        /// `Utxo::prepaid`. It is in the bridge's own balance, beside the escrow.
+        pub prepaid: u64,
         pub paused: bool,
         pub reason: String,
     }
@@ -116,11 +119,21 @@ pub mod tables {
         pub block: String,
         pub status: u8,
         pub batch: u32,
+        /// What was paid towards the fee of spending this coin when it became the bridge's: by
+        /// its depositor out of the deposit, or by the batch whose change it is. The batch that
+        /// spends it is charged that much less.
+        pub prepaid: u64,
     }
     impl Utxo {
         #[secondary_key(1)]
         fn by_status(&self) -> (u8, u32, String) {
             (self.status, self.height, self.id.clone())
+        }
+        /// By value among the coins of one status: a batch is paid from the largest available
+        /// coins and takes the smallest along (`btc::build_plan`).
+        #[secondary_key(2)]
+        fn by_value(&self) -> (u8, u64, String) {
+            (self.status, self.value, self.id.clone())
         }
         pub fn input(&self) -> btc::Input {
             btc::Input {
@@ -130,6 +143,7 @@ pub mod tables {
                 branch: self.branch,
                 index: self.index,
                 height: self.height,
+                prepaid: self.prepaid,
             }
         }
     }
@@ -428,6 +442,9 @@ pub mod tables {
         pub value: u64,
         pub credited: u64,
         pub fee: u64,
+        /// What the deposit paid towards spending its own coin (`Utxo::prepaid`). With `credited`
+        /// and `fee` it is the whole `value`.
+        pub spend_cost: u64,
         pub bounty: u64,
         pub publisher: Option<AccountNumber>,
         pub fee_bps: u16,

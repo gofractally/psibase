@@ -11,7 +11,7 @@
 use serde::Deserialize;
 
 /// The bridge: anybody's to read.
-pub const BRIDGE_QUERY: &str = "query { bridge { ready network token paused reason required relayHeight relayTime relayPaused minDeposit minWithdrawal serviceFee depositFeeBps nextFeeBps nextFeeAt } }";
+pub const BRIDGE_QUERY: &str = "query { bridge { ready network token paused reason required relayHeight relayTime relayPaused minDeposit minWithdrawal serviceFee coinCost depositFeeBps nextFeeBps nextFeeAt } }";
 
 /// What is asked of an account's own (`mine(owner: "<account>")`),
 /// answered to that account only.
@@ -51,6 +51,8 @@ pub struct RawBridge {
     pub min_withdrawal: u64,
     #[serde(deserialize_with = "u64_said")]
     pub service_fee: u64,
+    #[serde(deserialize_with = "u64_said")]
+    pub coin_cost: u64,
     pub deposit_fee_bps: u32,
     pub next_fee_bps: u32,
     #[serde(deserialize_with = "u64_said")]

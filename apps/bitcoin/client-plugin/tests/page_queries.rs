@@ -39,7 +39,7 @@ fn kept(name: &str, bytes: &[u8]) {
 /// address and one withdrawal in a batch that one signer has signed.
 fn node(query: &str) -> Result<String, String> {
     Ok(if query.contains("bridge {") {
-        r#""bridge":{"ready":true,"network":"regtest","token":7,"paused":false,"reason":"","required":2,"relayHeight":14,"relayTime":1700000000,"relayPaused":false,"minDeposit":1000,"minWithdrawal":10000,"serviceFee":100,"depositFeeBps":10,"nextFeeBps":10,"nextFeeAt":0}"#.to_string()
+        r#""bridge":{"ready":true,"network":"regtest","token":7,"paused":false,"reason":"","required":2,"relayHeight":14,"relayTime":1700000000,"relayPaused":false,"minDeposit":1000,"minWithdrawal":10000,"serviceFee":100,"coinCost":210,"depositFeeBps":100,"nextFeeBps":100,"nextFeeAt":0}"#.to_string()
     } else if query.contains("mine(owner") {
         format!(
             r#""mine":{{"held":999000,"addresses":[{{"index":3,"address":"bcrt1qmine"}}],"withdrawals":[{{"id":9,"address":"{TO}","amount":500000,"maxFee":10000,"serviceFee":100,"status":1,"batch":3,"signed":1,"txid":"{}"}}]}}"#,
@@ -202,7 +202,7 @@ fn the_pages_queries_and_what_the_plugin_answers_them() {
     start("");
     let nobody = open(14, bridge.request("{}"));
     serve_with(&|_| {
-        Ok(r#""bridge":{"ready":false,"network":"","token":0,"paused":false,"reason":"","required":0,"relayHeight":0,"relayTime":0,"relayPaused":false,"minDeposit":0,"minWithdrawal":0,"serviceFee":0,"depositFeeBps":0,"nextFeeBps":0,"nextFeeAt":0}"#.to_string())
+        Ok(r#""bridge":{"ready":false,"network":"","token":0,"paused":false,"reason":"","required":0,"relayHeight":0,"relayTime":0,"relayPaused":false,"minDeposit":0,"minWithdrawal":0,"serviceFee":0,"coinCost":0,"depositFeeBps":0,"nextFeeBps":0,"nextFeeAt":0}"#.to_string())
     });
     kept(
         "bridge.not-set-up.answer",

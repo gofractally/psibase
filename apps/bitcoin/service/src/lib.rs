@@ -59,6 +59,10 @@ pub const HELD_TERMS: tokens::Terms =
 /// token is called `btc` (a name that is its issuer's account name is
 /// shown alone).
 pub const TOKEN_NAME: &str = "btc";
+/// The bridge's fee on a deposit from the first day, in hundredths of a percent: 1%. For what
+/// the deposits do not pay for themselves: the signers, and moving the reserve to new keys.
+/// `setDepFees` may announce another, never above this.
+pub const DEPOSIT_FEE_BPS: u16 = 100;
 /// What the bridge holds for `account`.
 pub fn held_for(account: AccountNumber) -> Address {
     Address::held(SERVICE, account, HELD)
@@ -120,7 +124,10 @@ pub mod ui {
         /// smallest amounts were changed on a test network
         /// (`setTestMins`), a deposit fee was set or announced
         /// (`setDepFees`), or it STOPPED (`reportSpend`: `paused`, and
-        /// why). To everybody. Amounts are satoshis. `deposit_fee_bps`:
+        /// why). To everybody. Amounts are satoshis. `coin_cost`: what
+        /// each deposit pays, beside the fee, towards spending its own
+        /// coin when the bridge pays it out (one input at the policy's
+        /// fee rate). `deposit_fee_bps`:
         /// the share of a deposit kept as its fee now, in hundredths of a
         /// percent. A fee that was announced and does not apply yet:
         /// `next_fee_bps` from `next_fee_at` (seconds since 1970); none
@@ -135,6 +142,7 @@ pub mod ui {
             min_deposit: u64,
             min_withdrawal: u64,
             service_fee: u64,
+            coin_cost: u64,
             deposit_fee_bps: u16,
             next_fee_bps: u16,
             next_fee_at: u64,
@@ -151,8 +159,9 @@ pub mod ui {
         /// A DEPOSIT TO ONE OF `owner`'S ADDRESSES WAS PROVEN AND CREDITED
         /// (`deposit`): the Bitcoin output `txid`:`vout` of `value`
         /// satoshis, of which `credited` are now held for the account (the
-        /// rest is the deposit's fee). To that account only. A reader
-        /// knows the output as credited from here on.
+        /// rest is the deposit's fee and its coin's cost, as the terms
+        /// say them). To that account only. A reader knows the output as
+        /// credited from here on.
         #[bit(2)]
         Credited {
             owner: AccountNumber,
@@ -215,6 +224,7 @@ fn say_terms(c: &Config) {
         min_deposit: p.min_deposit,
         min_withdrawal: p.min_withdrawal,
         service_fee: p.service_fee,
+        coin_cost: coin_cost(&p),
         deposit_fee_bps: fee,
         next_fee_bps,
         next_fee_at,
@@ -309,16 +319,47 @@ fn live() -> Config {
 fn plus(a: u64, b: u64) -> u64 {
     a.checked_add(b).expect("Satoshi overflow")
 }
+/// What a coin that becomes the bridge's pays towards the fee of spending it: one custody input
+/// at the policy's fee rate. A deposit pays it out of the deposit, a batch for its change.
+fn coin_cost(p: &btc::Policy) -> u64 {
+    btc::input_cost(p.fee_rate)
+}
+/// The available coins a batch may be planned from: the `max_inputs` largest, and the
+/// `SWEEP_INPUTS` smallest of those worth taking along (`btc::worth_spending`; the planner takes
+/// those under the smallest withdrawal). Never by age: how many small coins there are, and when
+/// they came, does not change which large coins are offered.
+fn offered_coins(p: &btc::Policy) -> Vec<btc::Input> {
+    let available = |least: u64| (0u8, least, String::new())..(1u8, 0, String::new());
+    let mut coins: Vec<Utxo> = UtxoTable::read()
+        .get_index_by_value()
+        .range(available(0))
+        .rev()
+        .take(p.max_inputs as usize)
+        .collect();
+    let smallest: Vec<Utxo> = UtxoTable::read()
+        .get_index_by_value()
+        .range(available(btc::worth_spending(p.fee_rate)))
+        .take(btc::SWEEP_INPUTS)
+        .collect();
+    // (Fewer coins than both ends ask for: the same coin comes from each.)
+    for small in smallest {
+        if !coins.iter().any(|u| u.id == small.id) {
+            coins.push(small);
+        }
+    }
+    coins.iter().map(|u| u.input()).collect()
+}
 fn save(c: &Config) {
     audit(c);
     ConfigTable::read_write().put(c).unwrap();
 }
 fn audit(c: &Config) {
     assert_eq!(c.reserve, c.liability, "Tracked Bitcoin reserve mismatch");
-    // The bridge's own balance is the locked allowances and nothing else.
+    // The bridge's own balance is the locked allowances and what its unspent coins brought
+    // towards spending them, and nothing else.
     assert_eq!(
         Tokens::call().getBalance(c.token, SERVICE).value,
-        c.escrow,
+        plus(c.escrow, c.prepaid),
         "Native withdrawal escrow changed"
     );
     let t = Tokens::call()
@@ -651,11 +692,25 @@ pub mod service {
             reserve: 0,
             liability: 0,
             escrow: 0,
+            prepaid: 0,
             paused: false,
             reason: String::new(),
         };
         // (Never cleaned up: the bridge's one row of state.)
         ConfigTable::read_write().put(&config).unwrap();
+        // THE BRIDGE'S FEE, from the first deposit: 1% of each, all of it the treasury's (a
+        // person proves their own deposit, so there is no share for whoever brings the proof).
+        // `setDepFees` announces another a day ahead. (Never cleaned up: one row.)
+        DepositFeesTable::read_write()
+            .put(&DepositFees {
+                current: FeeTerms {
+                    fee_bps: DEPOSIT_FEE_BPS,
+                    publisher_bps: 0,
+                },
+                pending: None,
+                activates_at: 0,
+            })
+            .unwrap();
         say_terms(&config);
         token
     }
@@ -737,25 +792,18 @@ pub mod service {
         );
         let c = config();
         must(btc::deposit_split(0, fee_bps, publisher_bps));
-        let terms = FeeTerms {
-            fee_bps,
-            publisher_bps,
-        };
-        let row = if DepositFeesTable::read().get_index_pk().get(&()).is_some() {
-            DepositFees {
+        // (`init` wrote the row: there is always a fee that applies, and a day's notice of
+        // another. Never cleaned up: one row.)
+        DepositFeesTable::read_write()
+            .put(&DepositFees {
                 current: deposit_fees(now()),
-                pending: Some(terms),
+                pending: Some(FeeTerms {
+                    fee_bps,
+                    publisher_bps,
+                }),
                 activates_at: plus(now(), 86400),
-            }
-        } else {
-            DepositFees {
-                current: terms,
-                pending: None,
-                activates_at: 0,
-            }
-        };
-        // (Never cleaned up: one row.)
-        DepositFeesTable::read_write().put(&row).unwrap();
+            })
+            .unwrap();
         say_terms(&c);
     }
     /// Hands Bitcoin block headers on to the relay, as they are. It is here so that whoever
@@ -813,6 +861,7 @@ pub mod service {
             value >= p.min_deposit && value <= btc::bitcoin::Amount::MAX_MONEY.to_sat(),
             "Deposit amount limit"
         );
+        let cost = coin_cost(&p);
         c.reserve = plus(c.reserve, value);
         c.liability = plus(c.liability, value);
         assert!(
@@ -835,18 +884,28 @@ pub mod service {
                 block: block.clone(),
                 status: 0,
                 batch: 0,
+                prepaid: cost,
             })
             .unwrap();
         Tokens::call().mint(c.token, value.into(), "Proven Bitcoin deposit".into());
         let fees = deposit_fees(now());
         let (net, treasury_fee, bounty) =
             must(btc::deposit_split(value, fees.fee_bps, fees.publisher_bps));
+        // THE DEPOSIT PAYS FOR ITS OWN COIN: what spending it will cost stays in the bridge's
+        // own balance (`Config::prepaid`), and the batch that spends the coin is charged that
+        // much less. (It cannot exceed `net`: `Policy::validate` holds the smallest deposit to
+        // four times this cost and the fee is at most 1%. Checked all the same: a subtraction
+        // that wrapped here would credit what was never deposited.)
+        let credited = net
+            .checked_sub(cost)
+            .expect("Deposit below the cost of spending it");
+        c.prepaid = plus(c.prepaid, cost);
         let publisher = get_sender();
         credit(
             c.token,
             binding.owner,
-            net,
-            "Proven Bitcoin deposit, net of deposit fee",
+            credited,
+            "Proven Bitcoin deposit, less the bridge's fee and its coin's cost",
         );
         credit(
             c.token,
@@ -865,7 +924,7 @@ pub mod service {
             txid: said(&txid),
             vout,
             value,
-            credited: net,
+            credited,
         }
         .emit(&[binding.owner]);
         // THE RECEIPT, A ROW: what was proven, for whom and how it was split, with the time of
@@ -879,8 +938,9 @@ pub mod service {
                 owner: binding.owner,
                 address_index: binding.index,
                 value,
-                credited: net,
+                credited,
                 fee: value - net,
+                spend_cost: cost,
                 bounty,
                 publisher: Some(publisher),
                 fee_bps: fees.fee_bps,
@@ -917,18 +977,13 @@ pub mod service {
         // Accepted only if a batch of this request alone, made now from the available confirmed
         // outputs, would pay it within its fee allowance. Otherwise refused with the figure
         // that works: the amount and all fees are settled before anything is set aside.
-        let candidates: Vec<_> = UtxoTable::read()
-            .get_index_by_status()
-            .range((0, 0, String::new())..=(0, u32::MAX, "z".into()))
-            .take(256)
-            .map(|u| u.input())
-            .collect();
         if let Err(refusal) = must(btc::admit_withdrawal(
             &p,
-            &candidates,
+            &offered_coins(&p),
             &script,
             amount,
             max_fee,
+            coin_cost(&p),
         )) {
             abort_message(&refusal.to_string());
         }
@@ -1047,12 +1102,8 @@ pub mod service {
                 < 16,
             "Open batch limit"
         );
-        let candidates: Vec<_> = UtxoTable::read()
-            .get_index_by_status()
-            .range((0, 0, String::new())..=(0, u32::MAX, "z".into()))
-            .take(256)
-            .map(|u| u.input())
-            .collect();
+        let candidates = offered_coins(&p);
+        let cost = coin_cost(&p);
         let id = c.next_batch;
         // Requests waiting for the reserve (status 5) rejoin the queue, in their old place, once
         // the available outputs can pay them. A bounded number is looked at per call.
@@ -1062,7 +1113,7 @@ pub mod service {
             .take(32)
             .collect();
         for mut r in waiting {
-            if must(btc::fundable_alone(&p, id, &candidates, &r.payment())) {
+            if must(btc::fundable_alone(&p, id, &candidates, &r.payment(), cost)) {
                 r.status = 0;
                 RequestTable::read_write().put(&r).unwrap();
                 say_request(&r);
@@ -1082,8 +1133,13 @@ pub mod service {
         // No single request can make this call fail: one the reserve cannot pay waits for the
         // reserve (5), one whose fee allowance is too small is set aside (4), and the batch is
         // made from the others. Both are persisted even when no batch results.
+        // (NO CHAIN TEST SETS ONE ASIDE: every coin here was paid for at the policy's one fee
+        // rate, so a payment is charged the same whatever coins pay it and less in company than
+        // alone, which is what `withdraw` admitted it at. The planner answers `over_fee_cap`
+        // for coins that brought less than they cost to spend; its own tests make those, and
+        // no action here can.)
         let payments: Vec<_> = requests.iter().map(|r| r.payment()).collect();
-        let choice = must(btc::choose_batch(&p, id, &candidates, &payments));
+        let choice = must(btc::choose_batch(&p, id, &candidates, &payments, cost));
         for r in &mut requests {
             if choice.unfunded.contains(&r.id) {
                 r.status = 5;
@@ -1170,16 +1226,16 @@ pub mod service {
         );
         p.fee_rate = fee_rate;
         let previous: btc::Plan = serde_json::from_str(&old.plan).unwrap();
-        let plan = must(btc::build_plan(
+        // (The same coins, every one, each bringing what it brought, and the same for the
+        // change: the whole increase is charged to the batch's payments, inside their
+        // allowances. No coin is chosen again: `plan_spending`.)
+        let plan = must(btc::plan_spending(
             &p,
             batch,
             &previous.inputs,
             &previous.payments,
+            previous.change_prepaid,
         ));
-        assert_eq!(
-            plan.inputs, previous.inputs,
-            "Replacement must retain every input"
-        );
         // Minimum incremental relay fee: conservatively at least one sat/vbyte of the old template.
         let tx: btc::bitcoin::Transaction = must(btc::decode(&previous.unsigned, 100000));
         assert!(
@@ -1357,12 +1413,13 @@ pub mod service {
                 block: block.clone(),
                 status: 0,
                 batch: 0,
+                prepaid: plan.change_prepaid,
             })
             .unwrap();
         // The time of this block: when each of the batch's requests finished, and the batch was
         // settled.
         let at = now();
-        let mut burned = 0;
+        let mut paid_out = 0;
         for (payment, fee) in plan.payments.iter().zip(&plan.fees) {
             let mut w = RequestTable::read()
                 .get_index_pk()
@@ -1375,13 +1432,7 @@ pub mod service {
             );
             let locked = plus(plus(w.amount, w.max_fee), w.service_fee);
             c.escrow -= locked;
-            let burn = plus(w.amount, *fee);
-            Tokens::call().burn(
-                c.token,
-                burn.into(),
-                "Confirmed Bitcoin withdrawal and miner fee".into(),
-            );
-            burned = plus(burned, burn);
+            paid_out = plus(paid_out, w.amount);
             credit(
                 c.token,
                 w.owner,
@@ -1405,6 +1456,18 @@ pub mod service {
             // requests: at most 64 here).
             prune_requests(at, PRUNE_PER_RECORD);
         }
+        // WHAT LEFT THE BRIDGE IN BITCOIN IS BURNED: the payments and the transaction's fee. The
+        // payments were charged the fee less what the spent coins brought, plus what the change
+        // brings (`btc::build_plan`); so the spent coins' part leaves `prepaid` and the
+        // change's joins it.
+        let burned = plus(paid_out, plan.fee);
+        Tokens::call().burn(
+            c.token,
+            burned.into(),
+            "Confirmed Bitcoin withdrawals and miner fee".into(),
+        );
+        let brought = plan.inputs.iter().fold(0, |sum, i| plus(sum, i.prepaid));
+        c.prepaid = plus(c.prepaid, plan.change_prepaid) - brought;
         c.reserve -= burned;
         c.liability -= burned;
         // SETTLED: the batch stays a row, with when. From here on it is history, with its
