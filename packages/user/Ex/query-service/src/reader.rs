@@ -117,10 +117,10 @@ impl World for Reader {
     }
     fn put_step(&mut self, _: &StepRow) {}
     fn del_step(&mut self, _: &StepRow) {}
-    fn lowest_step(&mut self, market: u32, token: u32) -> Option<StepRow> {
+    fn step_from(&mut self, market: u32, token: u32, rung: u32) -> Option<StepRow> {
         StepTable::with_service(EX)
             .get_index_pk()
-            .range((market, token, 0)..=(market, token, u32::MAX))
+            .range((market, token, rung)..=(market, token, u32::MAX))
             .next()
     }
     fn debt(&mut self, market: u32, token: u32) -> Option<DebtRow> {
@@ -152,9 +152,10 @@ impl World for Reader {
             .get(&token)
             .map_or(0, |t| t.share_of)
     }
-    fn next_seq(&mut self) -> u64 {
+    fn seq(&mut self) -> u64 {
         0
     }
+    fn put_seq(&mut self, _: u64) {}
 
     fn head(&mut self, market: u32, side: u8, rank: u32) -> Option<LevelRow> {
         if let Some(h) = self.heads.get(&(market, side, rank)) {
@@ -192,10 +193,14 @@ impl World for Reader {
     fn book_del(&mut self, market: u32, side: u8, rank: u32) {
         self.book.insert((market, side, rank), false);
     }
-    fn best(&mut self, market: u32, side: u8) -> Option<u32> {
+    fn best_from(&mut self, market: u32, side: u8, rank: u32) -> Option<u32> {
         let table = BookTable::with_service(EX);
         let index = table.get_index_pk();
-        let range = (market, side, 0)..=(market, side, u32::MAX);
+        let range = if side == BID {
+            (market, side, 0)..=(market, side, rank)
+        } else {
+            (market, side, rank)..=(market, side, u32::MAX)
+        };
         let gone = |rank: u32| self.book.get(&(market, side, rank)) == Some(&false);
         let added = self
             .book
@@ -235,7 +240,17 @@ impl World for Reader {
     fn look(&mut self, _: u32, _: &Address) -> Look {
         Look::default()
     }
-    fn transfer(&mut self, _: u32, _: &Address, _: &Address, _: u64, _: u8, _: &Leg) {}
+    fn transfer(
+        &mut self,
+        _: u32,
+        _: &Address,
+        _: &Address,
+        _: u64,
+        _: u8,
+        _: &Leg,
+    ) -> Result<(), &'static str> {
+        Ok(())
+    }
     fn open_row(&mut self, _: u32, _: &Address, _: u8) {}
     fn new_share_token(&mut self, _: u8) -> u32 {
         0

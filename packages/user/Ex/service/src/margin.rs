@@ -84,8 +84,7 @@ fn debit_margin<W: World>(
         return Err("fault: margin");
     }
     let from = margin_row(w.ex(), owner, market);
-    send(w, token, &from, to, amount, terms, leg);
-    Ok(())
+    send(w, token, &from, to, amount, terms, leg)
 }
 
 /// A market's fifteen figures of this part.
@@ -470,7 +469,7 @@ impl<'a, W: World> Act<'a, W> {
             b,
             TERMS_MARGIN,
             &leg(model::transfer::BORROW.0, self.m.id),
-        );
+        )?;
         Ok(b)
     }
 

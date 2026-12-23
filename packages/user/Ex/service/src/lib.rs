@@ -24,6 +24,7 @@ pub mod rules;
 #[cfg(test)]
 #[path = "../../tests/src/mod.rs"]
 mod tests;
+pub mod trial;
 pub mod two;
 
 /// The most bytes of a market's name of a token (rule 3, point (e)).
@@ -1173,6 +1174,7 @@ pub mod service {
     use crate::chain::OnChain;
     use crate::math;
     use crate::rules::{self, OrderIn, R};
+    use crate::trial::Trial;
     use crate::{
         CancelAllResult, EnterResult, MarginParams, OrderInput, Pair, PlaceResult, Price, Ratio,
         TakeResult,
@@ -1184,6 +1186,17 @@ pub mod service {
             Ok(v) => v,
             Err(why) => abort_message(why),
         }
+    }
+
+    /// AN ACTION THAT NAMES A MARKET runs on a trial copy over the chain
+    /// (`trial`): its rows, transfers and events are written out once,
+    /// when its rules are done. Refused: nothing was written.
+    fn tried<T>(rules: impl FnOnce(&mut Trial<OnChain>) -> R<T>) -> T {
+        let chain = core::cell::RefCell::new(OnChain::new());
+        let mut copy = Trial::new(&chain);
+        let out = done(rules(&mut copy));
+        done(copy.commit());
+        out
     }
 
     fn pair(p: (u64, u64)) -> Pair {
@@ -1253,13 +1266,9 @@ pub mod service {
     /// Rule 4. Enters the pool with one token or both, in any proportion.
     #[action]
     fn enterPool(market: u32, base: u64, quote: u64, atLeast: u64) -> EnterResult {
-        entered(done(rules::enter_pool(
-            &mut OnChain::new(),
-            market,
-            base,
-            quote,
-            atLeast,
-        )))
+        entered(tried(|w| {
+            rules::enter_pool(w, market, base, quote, atLeast)
+        }))
     }
 
     /// Rule 4b, A READ. What of the market's other token goes with
@@ -1290,24 +1299,15 @@ pub mod service {
     /// `returned` is `{0, 0}`: nothing beyond `paidIn` was taken.
     #[action]
     fn enterInProportion(market: u32, token: u32, amount: u64, atMost: u64) -> EnterResult {
-        entered(done(rules::enter_in_proportion(
-            &mut OnChain::new(),
-            market,
-            token,
-            amount,
-            atMost,
-        )))
+        entered(tried(|w| {
+            rules::enter_in_proportion(w, market, token, amount, atMost)
+        }))
     }
 
     /// Rule 5. Sells `shares` of the pool, paid at once.
     #[action]
     fn exitPool(market: u32, shares: u64, atLeast: Pair) {
-        done(rules::exit_pool(
-            &mut OnChain::new(),
-            market,
-            shares,
-            (atLeast.base, atLeast.quote),
-        ));
+        tried(|w| rules::exit_pool(w, market, shares, (atLeast.base, atLeast.quote)));
     }
 
     /// Rule 6. A limit order: it takes what its limit allows, and what is
@@ -1322,7 +1322,7 @@ pub mod service {
             limit: ratio(order.limit),
             kind: order.kind,
         };
-        let out = done(rules::place_limit(&mut OnChain::new(), &o));
+        let out = tried(|w| rules::place_limit(w, &o));
         PlaceResult {
             order: out.order,
             base: out.base,
@@ -1339,7 +1339,7 @@ pub mod service {
     /// Rule 7. Owner only.
     #[action]
     fn cancel(order: u64) {
-        done(rules::cancel_or_claim(&mut OnChain::new(), order, false))
+        tried(|w| rules::cancel_or_claim(w, order, false))
     }
 
     /// Rule 7b. The first 64 of the sender's orders of the market by id are
@@ -1350,7 +1350,7 @@ pub mod service {
     /// false too.
     #[action]
     fn cancelAll(market: u32) -> CancelAllResult {
-        let out = done(rules::cancel_all(&mut OnChain::new(), market));
+        let out = tried(|w| rules::cancel_all(w, market));
         CancelAllResult {
             cancelled: out.cancelled,
             more: out.more,
@@ -1360,7 +1360,7 @@ pub mod service {
     /// Rule 8. Owner only.
     #[action]
     fn claim(order: u64) {
-        done(rules::cancel_or_claim(&mut OnChain::new(), order, true))
+        tried(|w| rules::cancel_or_claim(w, order, true))
     }
 
     /// Rule 9. Trades `amount` of base now (side 0: buys it, 1: sells
@@ -1374,15 +1374,7 @@ pub mod service {
         worstPrice: Ratio,
         atLeast: u64,
     ) -> TakeResult {
-        let o = done(rules::take(
-            &mut OnChain::new(),
-            market,
-            mode,
-            side,
-            amount,
-            ratio(worstPrice),
-            atLeast,
-        ));
+        let o = tried(|w| rules::take(w, market, mode, side, amount, ratio(worstPrice), atLeast));
         TakeResult {
             base: o.base,
             quote: o.quote,
@@ -1410,7 +1402,7 @@ pub mod service {
     /// Rule 19. Anybody: the market's clock step and nothing else.
     #[action]
     fn poke(market: u32) {
-        done(crate::two::poke(&mut OnChain::new(), market))
+        tried(|w| crate::two::poke(w, market))
     }
 
     /// Rule 20. Only `ex` itself. `bits`: the parts that are open from now
@@ -1426,7 +1418,7 @@ pub mod service {
     /// with the old ones; market 0: the defaults a new market takes.
     #[action]
     fn setParams(market: u32, params: MarginParams) {
-        done(crate::two::set_params(&mut OnChain::new(), market, params))
+        tried(|w| crate::two::set_params(w, market, params))
     }
 
     /// Rule 12, margin part 2: `amount` of one of the market's two tokens
@@ -1434,37 +1426,19 @@ pub mod service {
     /// the token is the one it owes, it pays back.
     #[action]
     fn toMargin(market: u32, token: u32, amount: u64) {
-        done(crate::margin::moved(
-            &mut OnChain::new(),
-            crate::margin::Move::ToMargin,
-            market,
-            token,
-            amount,
-        ))
+        tried(|w| crate::margin::moved(w, crate::margin::Move::ToMargin, market, token, amount))
     }
 
     /// From the sender's margin row of the market to its spot row; refused
     /// `collateral in use` where what is left would not back what it owes.
     #[action]
     fn toSpot(market: u32, token: u32, amount: u64) {
-        done(crate::margin::moved(
-            &mut OnChain::new(),
-            crate::margin::Move::ToSpot,
-            market,
-            token,
-            amount,
-        ))
+        tried(|w| crate::margin::moved(w, crate::margin::Move::ToSpot, market, token, amount))
     }
 
     /// From the sender's margin row of the market to its own balance.
     #[action]
     fn withdrawMargin(market: u32, token: u32, amount: u64) {
-        done(crate::margin::moved(
-            &mut OnChain::new(),
-            crate::margin::Move::Withdraw,
-            market,
-            token,
-            amount,
-        ))
+        tried(|w| crate::margin::moved(w, crate::margin::Move::Withdraw, market, token, amount))
     }
 }

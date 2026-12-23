@@ -7,7 +7,7 @@
 //! empty), `createWith`, `mint`, `burn` (a market's share token),
 //! `getEscrow` (a row whose trustee is `ex`), `getToken`.
 
-use crate::rules::{Event, Leg, Look, TokenInfo, World};
+use crate::rules::{Event, Leg, Look, TokenInfo, World, R};
 use crate::tables::*;
 use crate::ui;
 use event_wire::{Audience, Kind};
@@ -113,20 +113,25 @@ impl World for OnChain {
             .get(&token)
             .map_or(0, |t| t.share_of)
     }
-    fn next_seq(&mut self) -> u64 {
+    fn seq(&mut self) -> u64 {
         let act = Transact::pack_from(self.ex).currentBlock();
         let header = psibase::call_or_abort(act.sender, act.service, act.method, &act.rawData, 0);
         use psibase::BlockHeaderPsszAccessors;
         let block = psio::PsszView::<psibase::BlockHeader>::trusted(&header).blockNum();
         let block = u32::from_le_bytes(block.bytes()[..4].try_into().unwrap());
-        let table = SeqTable::new();
-        let n = table
+        let n = SeqTable::new()
             .get_index_pk()
             .get(&())
             .filter(|s| s.block == block)
             .map_or(0, |s| s.next);
-        table.put(&SeqRow { block, next: n + 1 }).unwrap();
         (block as u64) << 32 | n as u64
+    }
+    fn put_seq(&mut self, next: u64) {
+        let row = SeqRow {
+            block: (next >> 32) as u32,
+            next: next as u32,
+        };
+        SeqTable::new().put(&row).unwrap();
     }
     fn config2(&mut self) -> Config2Row {
         Config2Table::new()
@@ -179,10 +184,10 @@ impl World for OnChain {
     fn del_step(&mut self, s: &StepRow) {
         StepTable::new().remove(s);
     }
-    fn lowest_step(&mut self, market: u32, token: u32) -> Option<StepRow> {
+    fn step_from(&mut self, market: u32, token: u32, rung: u32) -> Option<StepRow> {
         StepTable::new()
             .get_index_pk()
-            .range((market, token, 0)..=(market, token, u32::MAX))
+            .range((market, token, rung)..=(market, token, u32::MAX))
             .next()
     }
     fn debt(&mut self, market: u32, token: u32) -> Option<DebtRow> {
@@ -271,14 +276,17 @@ impl World for OnChain {
     fn book_del(&mut self, market: u32, side: u8, rank: u32) {
         BookTable::new().remove(&BookRow { market, side, rank });
     }
-    fn best(&mut self, market: u32, side: u8) -> Option<u32> {
+    fn best_from(&mut self, market: u32, side: u8, rank: u32) -> Option<u32> {
         let table = BookTable::new();
         let index = table.get_index_pk();
-        let mut levels = index.range((market, side, 0)..=(market, side, u32::MAX));
         let row = if side == crate::math::BID {
-            levels.next_back()
+            index
+                .range((market, side, 0)..=(market, side, rank))
+                .next_back()
         } else {
-            levels.next()
+            index
+                .range((market, side, rank)..=(market, side, u32::MAX))
+                .next()
         };
         row.map(|r| r.rank)
     }
@@ -325,7 +333,8 @@ impl World for OnChain {
         amount: u64,
         terms: u8,
         leg: &Leg,
-    ) {
+    ) -> R<()> {
+        // The token service makes it or stops the whole action.
         Tokens::call().transfer(
             token,
             *from,
@@ -336,6 +345,7 @@ impl World for OnChain {
             TransferFlags(0),
             Terms(terms),
         );
+        Ok(())
     }
     fn open_row(&mut self, token: u32, at: &Address, terms: u8) {
         // B3: a trustee opens a row empty by setting its order on, which

@@ -24,6 +24,7 @@ use psibase::services::tokens::{self, Address, Terms, TransferFlags};
 use psibase::*;
 use serde_json::Value;
 use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 
 const NOT_ITS_TOKEN: &str = "not this market's token";
 
@@ -86,7 +87,8 @@ impl World for Asked {
     fn accepted(&mut self, _: u32) -> bool { self.say("accepted"); true }
     fn set_accepted(&mut self, _: u32, _: u32) { self.say("WRITES accepted") }
     fn share_of(&mut self, _: u32) -> u32 { self.say("share_of"); 0 }
-    fn next_seq(&mut self) -> u64 { self.say("WRITES seq"); 0 }
+    fn seq(&mut self) -> u64 { self.say("seq"); 0 }
+    fn put_seq(&mut self, _: u64) { self.say("WRITES seq") }
     fn config2(&mut self) -> Config2Row { self.say("config2"); crate::two::config2_default() }
     fn put_config2(&mut self, _: &Config2Row) { self.say("WRITES config2") }
     fn params(&mut self, _: u32) -> Option<crate::MarginParams> { self.say("params"); None }
@@ -101,7 +103,7 @@ impl World for Asked {
     fn step(&mut self, _: u32, _: u32, _: i32) -> Option<StepRow> { self.say("step"); None }
     fn put_step(&mut self, _: &StepRow) { self.say("WRITES step") }
     fn del_step(&mut self, _: &StepRow) { self.say("WRITES step") }
-    fn lowest_step(&mut self, _: u32, _: u32) -> Option<StepRow> { self.say("lowest step"); None }
+    fn step_from(&mut self, _: u32, _: u32, _: u32) -> Option<StepRow> { self.say("lowest step"); None }
     fn debt(&mut self, market: u32, token: u32) -> Option<DebtRow> { self.say(&format!("debt {market} {token}")); None }
     fn put_debt(&mut self, _: &DebtRow) { self.say("WRITES debt") }
     fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { self.say("head"); None }
@@ -112,7 +114,7 @@ impl World for Asked {
     fn del_gen(&mut self, _: &GenRow) { self.say("WRITES gen") }
     fn book_add(&mut self, _: u32, _: u8, _: u32) { self.say("WRITES book") }
     fn book_del(&mut self, _: u32, _: u8, _: u32) { self.say("WRITES book") }
-    fn best(&mut self, _: u32, _: u8) -> Option<u32> { self.say("best"); None }
+    fn best_from(&mut self, _: u32, _: u8, _: u32) -> Option<u32> { self.say("best"); None }
     fn order(&mut self, _: u64) -> Option<OrderRow> { self.say("order"); None }
     fn put_order(&mut self, _: &OrderRow) { self.say("WRITES order") }
     fn del_order(&mut self, _: &OrderRow) { self.say("WRITES order") }
@@ -120,7 +122,7 @@ impl World for Asked {
     fn token(&mut self, _: u32) -> Option<TokenInfo> { self.say("token"); None }
     fn accept(&mut self, _: u32) { self.say("WRITES accept") }
     fn look(&mut self, _: u32, _: &Address) -> Look { self.say("look"); Look::default() }
-    fn transfer(&mut self, _: u32, _: &Address, _: &Address, _: u64, _: u8, _: &Leg) { self.say("SENDS a transfer") }
+    fn transfer(&mut self, _: u32, _: &Address, _: &Address, _: u64, _: u8, _: &Leg) -> rules::R<()> { self.say("SENDS a transfer"); Ok(()) }
     fn open_row(&mut self, _: u32, _: &Address, _: u8) { self.say("WRITES a row of the token service") }
     fn new_share_token(&mut self, _: u8) -> u32 { self.say("WRITES a token"); 0 }
     fn mint(&mut self, _: u32, _: u64) { self.say("WRITES mint") }
@@ -936,6 +938,13 @@ struct Mem {
     said: Vec<Event>,
     /// The market's clock: as its creation at time 0 wrote it.
     clock: ClockRow,
+    /// The levels in the book, the steps and the orders (none, in an
+    /// entry's world), for what is read through an index; and every such
+    /// ask this world got, and every ask for the block's time, in order.
+    book: BTreeSet<(u32, u8, u32)>,
+    steps: BTreeMap<(u32, u32, u32), StepRow>,
+    orders: BTreeMap<u64, OrderRow>,
+    asked: RefCell<Vec<String>>,
 }
 
 impl Mem {
@@ -966,7 +975,15 @@ impl Mem {
                     sum: d.sum,
                 }
             },
+            book: BTreeSet::new(),
+            steps: BTreeMap::new(),
+            orders: BTreeMap::new(),
+            asked: RefCell::new(Vec::new()),
         }
+    }
+    /// An ask through an index is noted.
+    fn say(&self, what: String) {
+        self.asked.borrow_mut().push(what);
     }
     fn row(&mut self, token: u32, at: &Address) -> &mut u64 {
         let found = self.rows.iter().position(|r| r.0 == token && r.1 == *at);
@@ -986,7 +1003,7 @@ impl Mem {
 impl World for Mem {
     fn ex(&self) -> AccountNumber { EX }
     fn sender(&self) -> AccountNumber { self.who }
-    fn now(&self) -> u32 { 1000 }
+    fn now(&self) -> u32 { self.say("now".into()); 1000 }
     fn config(&mut self) -> ConfigRow { ConfigRow { next_market: 8, next_order: 1, max_levels: 32, min_take: 10_000 } }
     fn put_config(&mut self, _: &ConfigRow) { self.not("put_config") }
     fn market(&mut self, id: u32) -> Option<MarketRow> { (id == self.market.id).then(|| self.market.clone()) }
@@ -997,7 +1014,8 @@ impl World for Mem {
     fn accepted(&mut self, _: u32) -> bool { self.not("accepted") }
     fn set_accepted(&mut self, _: u32, _: u32) { self.not("set_accepted") }
     fn share_of(&mut self, _: u32) -> u32 { self.not("share_of") }
-    fn next_seq(&mut self) -> u64 { 1 << 32 }
+    fn seq(&mut self) -> u64 { 1 << 32 }
+    fn put_seq(&mut self, _: u64) {}
     fn config2(&mut self) -> Config2Row { crate::two::config2_default() }
     fn put_config2(&mut self, _: &Config2Row) { self.not("put_config2") }
     fn params(&mut self, _: u32) -> Option<crate::MarginParams> { None }
@@ -1009,10 +1027,13 @@ impl World for Mem {
     fn position(&mut self, _: AccountNumber, _: u32) -> Option<PositionRow> { self.not("position") }
     fn put_position(&mut self, _: &PositionRow) { self.not("put_position") }
     fn del_position(&mut self, _: &PositionRow) { self.not("del_position") }
-    fn step(&mut self, _: u32, _: u32, _: i32) -> Option<StepRow> { self.not("step") }
-    fn put_step(&mut self, _: &StepRow) { self.not("put_step") }
-    fn del_step(&mut self, _: &StepRow) { self.not("del_step") }
-    fn lowest_step(&mut self, _: u32, _: u32) -> Option<StepRow> { self.not("lowest_step") }
+    fn step(&mut self, market: u32, token: u32, step: i32) -> Option<StepRow> { self.steps.get(&(market, token, crate::margin::step_key(step))).cloned() }
+    fn put_step(&mut self, s: &StepRow) { self.steps.insert((s.market, s.token, s.rung), s.clone()); }
+    fn del_step(&mut self, s: &StepRow) { self.steps.remove(&(s.market, s.token, s.rung)); }
+    fn step_from(&mut self, market: u32, token: u32, rung: u32) -> Option<StepRow> {
+        self.say(format!("step {market} {token} {rung}"));
+        self.steps.range((market, token, rung)..=(market, token, u32::MAX)).next().map(|(_, s)| s.clone())
+    }
     fn debt(&mut self, _: u32, _: u32) -> Option<DebtRow> { self.not("debt") }
     fn put_debt(&mut self, _: &DebtRow) { self.not("put_debt") }
     fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { self.not("head") }
@@ -1021,22 +1042,33 @@ impl World for Mem {
     fn gen(&mut self, _: u32, _: u8, _: u32, _: u32) -> Option<GenRow> { self.not("gen") }
     fn put_gen(&mut self, _: &GenRow) { self.not("put_gen") }
     fn del_gen(&mut self, _: &GenRow) { self.not("del_gen") }
-    fn book_add(&mut self, _: u32, _: u8, _: u32) { self.not("book_add") }
-    fn book_del(&mut self, _: u32, _: u8, _: u32) { self.not("book_del") }
-    fn best(&mut self, _: u32, _: u8) -> Option<u32> { None }
-    fn order(&mut self, _: u64) -> Option<OrderRow> { self.not("order") }
-    fn put_order(&mut self, _: &OrderRow) { self.not("put_order") }
-    fn del_order(&mut self, _: &OrderRow) { self.not("del_order") }
-    fn orders_of(&mut self, _: AccountNumber, _: u32, _: usize) -> Vec<OrderRow> { self.not("orders_of") }
+    fn book_add(&mut self, market: u32, side: u8, rank: u32) { self.book.insert((market, side, rank)); }
+    fn book_del(&mut self, market: u32, side: u8, rank: u32) { self.book.remove(&(market, side, rank)); }
+    fn best_from(&mut self, market: u32, side: u8, rank: u32) -> Option<u32> {
+        self.say(format!("best {market} {side} {rank}"));
+        if side == crate::math::BID {
+            self.book.range((market, side, 0)..=(market, side, rank)).next_back().map(|k| k.2)
+        } else {
+            self.book.range((market, side, rank)..=(market, side, u32::MAX)).next().map(|k| k.2)
+        }
+    }
+    fn order(&mut self, id: u64) -> Option<OrderRow> { self.orders.get(&id).cloned() }
+    fn put_order(&mut self, o: &OrderRow) { self.orders.insert(o.id, o.clone()); }
+    fn del_order(&mut self, o: &OrderRow) { self.orders.remove(&o.id); }
+    fn orders_of(&mut self, owner: AccountNumber, market: u32, limit: usize) -> Vec<OrderRow> {
+        self.say(format!("orders {market} {limit}"));
+        self.orders.values().filter(|o| o.owner == owner && o.market == market).take(limit).cloned().collect()
+    }
     fn token(&mut self, _: u32) -> Option<TokenInfo> { self.not("token") }
     fn accept(&mut self, _: u32) { self.not("accept") }
     fn look(&mut self, token: u32, at: &Address) -> Look { Look { amount: *self.row(token, at), exists: true, frozen: false } }
-    fn transfer(&mut self, token: u32, from: &Address, to: &Address, amount: u64, _: u8, leg: &Leg) {
+    fn transfer(&mut self, token: u32, from: &Address, to: &Address, amount: u64, _: u8, leg: &Leg) -> rules::R<()> {
         let has = self.row(token, from);
         assert!(*has >= amount, "a row of token {token} holds {has} and {amount} is taken from it");
         *has -= amount;
         *self.row(token, to) += amount;
         self.sent.push((token, *from, *to, amount, *leg));
+        Ok(())
     }
     fn open_row(&mut self, _: u32, _: &Address, _: u8) { self.not("open_row") }
     fn new_share_token(&mut self, _: u8) -> u32 { self.not("new_share_token") }
@@ -1462,6 +1494,339 @@ fn an_entry_in_proportion_that_would_trade_is_refused() {
             "rule 4c's entry of ({base}, {quote})"
         );
     }
+}
+
+/// Market 3 of the trial copy's tests (base 5, quote 6) and its pool.
+fn market_three() -> (MarketRow, PoolRow) {
+    let market = MarketRow {
+        id: 3,
+        base: 5,
+        quote: 6,
+        bp: 4,
+        fee_ppm: 1000,
+        share_token: 7,
+        lo: 5,
+        hi: 6,
+        qp: 4,
+        base_name: None,
+        quote_name: None,
+    };
+    let pool = pool_of(3, 999_375_586, 100_062_480_414, 0, 62_543, 1_000_000_000);
+    (market, pool)
+}
+
+/// THE TRIAL COPY (`trial`), on the world of an entry kept in memory. An
+/// entry that converts (twice the quote the proportion asks: quote is sold
+/// to the pool for base) is made three ways from the same state:
+/// - STRAIGHT on a world: what the action is;
+/// - on a COPY of a trial, which is then DROPPED: the copy answers the
+///   same result and reads back what it did (the pool's row it wrote, the
+///   sender's row it took funds out of), and after it is dropped (its
+///   maker keeps what the copy READ, `Trial::learn`) neither the trial it
+///   was copied from nor the world under it knows anything of what it
+///   did: no row changed, nothing sent, nothing said;
+/// - on the trial itself, WRITTEN OUT: nothing reaches the world before,
+///   and after it the world's rows, every transfer in its order and every
+///   event in its order are the straight action's.
+/// (Planted, each alone, in `trial.rs`: the pool's row is written to the
+/// world under the copy at once; a copy reads the pool's row from under
+/// it; a look does not count what the copy took out of a row; what was
+/// sent goes out last first; a dropped copy leaves its maker the rows as
+/// it wrote them.)
+#[test]
+fn an_action_tried_on_a_copy_leaves_nothing_and_written_out_is_the_action() {
+    use crate::trial::Trial;
+    let (market, pool) = market_three();
+    let world = Mem::of(&market, &pool, (1 << 40, 1 << 50));
+    let (base, quote) = (1_000_000, 200_250_126);
+    let mine = rules::spot(EX, acct(WHO));
+    // What a world holds, sent and said: rows that hold something, in one order.
+    let picture = |w: &Mem| {
+        let mut rows: Vec<String> = w
+            .rows
+            .iter()
+            .filter(|r| r.2 != 0)
+            .map(|r| format!("{r:?}"))
+            .collect();
+        rows.sort();
+        (
+            w.pool.clone(),
+            w.clock.clone(),
+            rows,
+            format!("{:?}", w.sent),
+            format!("{:?}", w.said),
+        )
+    };
+    // Straight.
+    let mut straight = world.clone();
+    let out = rules::enter_pool(&mut straight, 3, base, quote, 0).unwrap();
+    assert!(
+        out.sold.1 > 0 && out.bought.0 > 0,
+        "the entry converts nothing: {out:?}"
+    );
+    assert!(straight.sent.len() >= 3 && !straight.said.is_empty());
+    assert_ne!(picture(&straight), picture(&world));
+    // On a copy, dropped.
+    let under = RefCell::new(world.clone());
+    let mut trial = Trial::new(&under);
+    let mut copy = trial.clone();
+    assert_eq!(rules::enter_pool(&mut copy, 3, base, quote, 0), Ok(out));
+    assert_eq!(
+        copy.pool(3),
+        Some(straight.pool.clone()),
+        "the copy's own pool row"
+    );
+    assert_eq!(
+        copy.look(6, &mine).amount,
+        *straight.row(6, &mine),
+        "the sender's quote row as the copy left it"
+    );
+    trial.learn(copy);
+    assert_eq!(
+        trial.pool(3),
+        Some(world.pool.clone()),
+        "the trial after its copy was dropped"
+    );
+    assert_eq!(
+        picture(&under.borrow()),
+        picture(&world),
+        "the world under a dropped copy"
+    );
+    // On the trial itself, written out.
+    assert_eq!(rules::enter_pool(&mut trial, 3, base, quote, 0), Ok(out));
+    assert_eq!(
+        picture(&under.borrow()),
+        picture(&world),
+        "the world before the trial is written out"
+    );
+    assert_eq!(trial.commit(), Ok(()));
+    assert_eq!(
+        picture(&under.into_inner()),
+        picture(&straight),
+        "the world after the trial is written out"
+    );
+}
+
+/// THE TRIAL COPY'S READS THROUGH AN INDEX (the best level from a rank on,
+/// the first step from a rung on, an account's orders in a market), on a
+/// world kept in memory that notes every ask it gets.
+/// - THE ANSWER is the first of the world's rows and the copy's own taken
+///   together: a level, a step or an order the copy took out is passed
+///   over, one it put in is found, one it changed is answered as changed.
+/// - THE WORLD IS ASKED ONCE FOR EACH STRETCH of an index, however often
+///   the copy asks: "the first from here on is that one" also answers
+///   every place between the two, and "none from here on" every place
+///   after. The asks the world got are compared, each with its place.
+/// - WHAT A DROPPED COPY LEARNT stays with its maker; what it took out of
+///   the book does not.
+/// - The block's time is asked once.
+/// - WRITTEN OUT, the world's book, steps and orders are what the trial
+///   answered.
+/// (Planted, each alone, in `trial.rs`: an answer of the world about its
+/// book, or about its steps, is not kept; an answer is taken for a rank
+/// past the level it named, among the asks, among the bids; the bids are
+/// looked up as the asks are; a level the copy took out is answered; a
+/// step the copy removed is answered; what a dropped copy was answered is
+/// not kept; the orders the copy removed stay in the list; the list of
+/// orders is asked for each time; the block's time is asked each time;
+/// and at the writing out: an order written is lost; a step removed
+/// stays; a step changed is not written; a level taken out of the book
+/// stays; a level put in is not written.)
+#[test]
+fn a_trial_copy_reads_an_index_from_both_and_asks_the_world_once_a_stretch() {
+    use crate::math::{ASK, BID};
+    use crate::trial::Trial;
+    let (market, pool) = market_three();
+    let mut world = Mem::of(&market, &pool, (0, 0));
+    let levels = [
+        (3, ASK, 10),
+        (3, ASK, 20),
+        (3, ASK, 30),
+        (3, BID, 9),
+        (3, BID, 7),
+        (3, BID, 4),
+        // Another market's: never an answer for market 3.
+        (4, ASK, 15),
+        (4, BID, 8),
+        (2, ASK, 40),
+    ];
+    world.book = levels.into_iter().collect();
+    let step = |token: u32, rung: u32, units: u128| StepRow {
+        market: 3,
+        token,
+        rung,
+        units,
+        locked: 0,
+        members: 1,
+        ratio: [0; 4],
+    };
+    for s in [step(5, 5, 50), step(5, 9, 90), step(6, 2, 20)] {
+        world.steps.insert((s.market, s.token, s.rung), s);
+    }
+    let order = |id: u64, owner: AccountNumber, market: u32| OrderRow {
+        id,
+        owner,
+        market,
+        side: ASK,
+        kind: 0,
+        rank: 10,
+        g: 0,
+        s: id as u128,
+        acc0: 0,
+    };
+    let (who, other) = (acct(WHO), EX);
+    for o in [
+        order(4, who, 3),
+        order(5, who, 4),
+        order(6, who, 3),
+        order(7, other, 3),
+        order(8, who, 3),
+    ] {
+        world.orders.insert(o.id, o);
+    }
+    let under = RefCell::new(world);
+    let asked = || std::mem::take(&mut *under.borrow().asked.borrow_mut());
+    let none: Vec<String> = Vec::new();
+    let mut trial = Trial::new(&under);
+
+    // A COPY walks the asks and is dropped: its maker keeps what the
+    // world answered and nothing the copy took out of the book.
+    let mut copy = trial.clone();
+    assert_eq!(copy.best(3, ASK), Some(10));
+    assert_eq!(copy.best_from(3, ASK, 11), Some(20));
+    copy.book_del(3, ASK, 10);
+    assert_eq!(copy.best(3, ASK), Some(20));
+    assert_eq!(asked(), ["best 3 1 0", "best 3 1 11"]);
+    trial.learn(copy);
+    assert_eq!(trial.best(3, ASK), Some(10), "the copy's level is not out");
+    assert_eq!(trial.best_from(3, ASK, 11), Some(20));
+    assert_eq!(asked(), none, "what the dropped copy was answered");
+
+    // THE ASKS. Between a rank asked and the level answered nothing is
+    // asked again; past the level answered the world is asked.
+    assert_eq!(trial.best_from(3, ASK, 5), Some(10));
+    assert_eq!(trial.best_from(3, ASK, 10), Some(10));
+    assert_eq!(trial.best_from(3, ASK, 20), Some(20));
+    assert_eq!(asked(), none, "within a stretch of the asks");
+    assert_eq!(trial.best_from(3, ASK, 21), Some(30));
+    assert_eq!(trial.best_from(3, ASK, 31), None);
+    assert_eq!(trial.best_from(3, ASK, 40), None);
+    assert_eq!(asked(), ["best 3 1 21", "best 3 1 31"]);
+    // Levels taken out are passed over, a level put in is found.
+    trial.book_del(3, ASK, 10);
+    assert_eq!(trial.best(3, ASK), Some(20));
+    trial.book_del(3, ASK, 20);
+    assert_eq!(trial.best(3, ASK), Some(30));
+    trial.book_add(3, ASK, 25);
+    assert_eq!(trial.best(3, ASK), Some(25));
+    assert_eq!(trial.best_from(3, ASK, 26), Some(30));
+    trial.book_del(3, ASK, 30);
+    assert_eq!(trial.best_from(3, ASK, 26), None);
+    trial.book_add(3, ASK, 35);
+    assert_eq!(trial.best_from(3, ASK, 26), Some(35));
+    trial.book_add(3, ASK, 10);
+    assert_eq!(trial.best(3, ASK), Some(10), "a level put back");
+    assert_eq!(asked(), none, "the asks, after levels went and came");
+
+    // THE BIDS, from the top down.
+    assert_eq!(trial.best(3, BID), Some(9));
+    assert_eq!(trial.best_from(3, BID, 12), Some(9));
+    assert_eq!(trial.best_from(3, BID, 9), Some(9));
+    assert_eq!(asked(), [format!("best 3 0 {}", u32::MAX)]);
+    assert_eq!(trial.best_from(3, BID, 8), Some(7));
+    assert_eq!(trial.best_from(3, BID, 3), None);
+    assert_eq!(trial.best_from(3, BID, 1), None);
+    assert_eq!(asked(), ["best 3 0 8", "best 3 0 3"]);
+    trial.book_del(3, BID, 9);
+    assert_eq!(trial.best(3, BID), Some(7));
+    trial.book_del(3, BID, 7);
+    assert_eq!(trial.best(3, BID), Some(4));
+    assert_eq!(asked(), ["best 3 0 6"]);
+    trial.book_add(3, BID, 5);
+    assert_eq!(trial.best(3, BID), Some(5));
+    assert_eq!(trial.best_from(3, BID, 4), Some(4));
+    trial.book_del(3, BID, 4);
+    assert_eq!(trial.best_from(3, BID, 4), None);
+    assert_eq!(asked(), none, "the bids, after levels went and came");
+
+    // THE STEPS of token 5, from the lowest up.
+    let rung = |s: Option<StepRow>| s.map(|s| (s.token, s.rung, s.units));
+    assert_eq!(rung(trial.step_from(3, 5, 0)), Some((5, 5, 50)));
+    assert_eq!(rung(trial.step_from(3, 5, 3)), Some((5, 5, 50)));
+    assert_eq!(rung(trial.step_from(3, 5, 5)), Some((5, 5, 50)));
+    assert_eq!(asked(), ["step 3 5 0"]);
+    assert_eq!(rung(trial.step_from(3, 5, 6)), Some((5, 9, 90)));
+    assert_eq!(rung(trial.step_from(3, 5, 10)), None);
+    assert_eq!(rung(trial.step_from(3, 5, 77)), None);
+    assert_eq!(asked(), ["step 3 5 6", "step 3 5 10"]);
+    trial.del_step(&step(5, 5, 50));
+    assert_eq!(rung(trial.step_from(3, 5, 0)), Some((5, 9, 90)));
+    trial.put_step(&step(5, 7, 70));
+    assert_eq!(rung(trial.step_from(3, 5, 0)), Some((5, 7, 70)));
+    assert_eq!(rung(trial.step_from(3, 5, 8)), Some((5, 9, 90)));
+    trial.put_step(&step(5, 9, 99));
+    assert_eq!(rung(trial.step_from(3, 5, 8)), Some((5, 9, 99)));
+    trial.del_step(&step(5, 7, 70));
+    trial.del_step(&step(5, 9, 99));
+    assert_eq!(rung(trial.step_from(3, 5, 0)), None);
+    assert_eq!(asked(), none, "the steps, after steps went and came");
+
+    // AN ACCOUNT'S ORDERS in the market, lowest number first.
+    let ids = |list: Vec<OrderRow>| list.iter().map(|o| o.id).collect::<Vec<_>>();
+    assert_eq!(ids(trial.orders_of(who, 3, 2)), [4, 6]);
+    assert_eq!(ids(trial.orders_of(who, 3, 2)), [4, 6]);
+    assert_eq!(ids(trial.orders_of(who, 3, 1)), [4]);
+    assert_eq!(asked(), ["orders 3 2"]);
+    // More than was asked for, and the list had not ended: asked again.
+    assert_eq!(ids(trial.orders_of(who, 3, 9)), [4, 6, 8]);
+    assert_eq!(ids(trial.orders_of(who, 3, 20)), [4, 6, 8]);
+    assert_eq!(asked(), ["orders 3 9"]);
+    trial.del_order(&order(6, who, 3));
+    assert_eq!(ids(trial.orders_of(who, 3, 9)), [4, 8]);
+    trial.put_order(&order(12, who, 3));
+    trial.put_order(&order(13, other, 3));
+    assert_eq!(ids(trial.orders_of(who, 3, 9)), [4, 8, 12]);
+    assert_eq!(ids(trial.orders_of(who, 3, 2)), [4, 8]);
+    assert_eq!(asked(), none, "the orders, after orders went and came");
+
+    // THE BLOCK'S TIME.
+    assert_eq!((trial.now(), trial.now()), (1000, 1000));
+    assert_eq!(asked(), ["now"]);
+    let copy = trial.clone();
+    assert_eq!(copy.now(), 1000);
+    assert_eq!(asked(), none, "a copy knows the time its maker asked");
+
+    // WRITTEN OUT: the world's book, steps and orders are what the trial
+    // answered, and no other market's or token's row is touched.
+    trial.put_step(&step(6, 2, 22));
+    let mut changed = order(4, who, 3);
+    changed.s = 44;
+    trial.put_order(&changed);
+    assert_eq!(trial.commit(), Ok(()));
+    let w = under.borrow();
+    assert_eq!(
+        w.book.iter().copied().collect::<Vec<_>>(),
+        [
+            (2, ASK, 40),
+            (3, BID, 5),
+            (3, ASK, 10),
+            (3, ASK, 25),
+            (3, ASK, 35),
+            (4, BID, 8),
+            (4, ASK, 15)
+        ]
+    );
+    assert_eq!(
+        w.steps
+            .values()
+            .map(|s| (s.token, s.rung, s.units))
+            .collect::<Vec<_>>(),
+        [(6, 2, 22)]
+    );
+    assert_eq!(
+        w.orders.values().map(|o| (o.id, o.s)).collect::<Vec<_>>(),
+        [(4, 44), (5, 5), (7, 7), (8, 8), (12, 12), (13, 13)]
+    );
 }
 
 /// What the run on the chain looked at.
