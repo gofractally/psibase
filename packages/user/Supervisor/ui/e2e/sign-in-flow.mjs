@@ -79,7 +79,10 @@ const signOutEverywhere = async (p) => {
     await p.page.waitForSelector("#btn-forget:not([hidden])", { timeout: T });
     // What the host of client plugins keeps on this device, filed under the account's name
     // (src/host/storage-keys.ts), and the record an earlier form of it kept: put there here,
-    // so that every sign-out in this script shows that signing out removes both.
+    // so that every sign-out in this script shows what signing out does with each. SIGNING OUT
+    // REMOVES KEYS, NOT DATA: the old record of who was signed in goes (`forgetHostSession`), and
+    // what the apps saved on the device, the client plugins' tables, is LEFT, with the row in it
+    // (erasing it is the person's own act: the sign-in page's "Erase what this browser kept").
     await p.page.evaluate(() => new Promise((resolve, reject) => {
         localStorage.setItem("psibase.client-host.identity.v1", JSON.stringify({ wallet: { user: "somebody", token: "t" } }));
         const open = indexedDB.open("psibase-client-plugin-tables", 1);
@@ -95,9 +98,25 @@ const signOutEverywhere = async (p) => {
     }));
     await p.page.click("#btn-forget");
     await welcome(p.page);
-    const left = await p.page.evaluate(async () => ({ item: localStorage.getItem("psibase.client-host.identity.v1"), kept: (await indexedDB.databases()).map((d) => d.name) }));
+    const left = await p.page.evaluate(async () => {
+        const kept = (await indexedDB.databases()).map((d) => d.name);
+        // (The row put there above, read back: the database is there, and so is what was in it.)
+        const row = !kept.includes("psibase-client-plugin-tables")
+            ? undefined
+            : await new Promise((resolve, reject) => {
+                  const open = indexedDB.open("psibase-client-plugin-tables", 1);
+                  open.onerror = () => reject(open.error);
+                  open.onsuccess = () => {
+                      const db = open.result;
+                      const got = db.transaction("rows", "readonly").objectStore("rows").get(["chain", "somebody", "wallet", "watched", "k"]);
+                      got.onsuccess = () => (db.close(), resolve(got.result ? Array.from(got.result) : null));
+                      got.onerror = () => (db.close(), reject(got.error));
+                  };
+              });
+        return { item: localStorage.getItem("psibase.client-host.identity.v1"), kept, row };
+    });
     check(left.item === null, "signing out left the client-plugin host's old record of who was signed in");
-    check(!left.kept.includes("psibase-client-plugin-tables"), "signing out left the client plugins' tables: " + left.kept.join(", "));
+    check(left.kept.includes("psibase-client-plugin-tables") && JSON.stringify(left.row) === "[1]", `signing out removed what the apps saved on this device: the databases left are ${left.kept.join(", ")}; the row reads ${JSON.stringify(left.row)}`);
 };
 
 // ====================================================== with a secret (PRF)
@@ -375,7 +394,7 @@ await step(d, "a name too short for a username is said to be, on the invite's ow
     const short = `d${rand().slice(0, 3)}`;
     await toNameScreen(d, short);
     check(new URL(page.url()).host === `invite.${root}`, `the name is asked for at ${page.url()}`);
-    check((await nameHint(page)).includes("8 to 10"), `before a name is typed the page says: "${await nameHint(page)}"`);
+    check((await nameHint(page)) === "8 or more lowercase letters, digits or hyphens, starting with a letter.", `before a name is typed the page says: "${await nameHint(page)}"`);
     await page.fill(`${NAME_FORM} #handle`, short);
     await page.waitForFunction(() => document.getElementById("handle-says")?.classList.contains("bad"), null, { timeout: T });
     const rule = await nameHint(page);
