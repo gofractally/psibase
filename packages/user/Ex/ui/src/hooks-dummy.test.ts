@@ -755,17 +755,19 @@ describe("live data, never asked for twice", () => {
         expect(seen.pool).toBeGreaterThan(1);
         for (const stop of stops) stop();
     });
-    it("somebody else's trade in the market and the way that are said (how a walk moves a price up, and back): a purchase there, then a sale, then a purchase, each the newest trade of that market, and no trade in another market", async () => {
+    it("somebody else's trade in the market and the way that are said (how a walk moves a price up, and back): six purchases there, then six sales, then a purchase, each the newest trade of that market and the way that was said, and no trade in another market", async () => {
         const d = dummy();
         const newest = async (market: number) => (await now(d.trades(market, 1, null)))[0];
         const other = (await newest(2)).seq, seen: unknown[] = []; // prettier-ignore
-        for (const side of ["BUY", "SELL", "BUY"] as const) {
+        // (a row of ways that trades whose way is drawn by lot would not take: such a trade leans back toward where the market began)
+        const ways = [...Array<"BUY">(6).fill("BUY"), ...Array<"SELL">(6).fill("SELL"), "BUY" as const];
+        for (const side of ways) {
             const was = (await newest(1)).seq;
             d.tick_once(1, side);
             const trade = await newest(1);
             seen.push([trade.seq !== was, trade.side]);
         }
-        expect([seen, (await newest(2)).seq === other]).toEqual([[[true, "BUY"], [true, "SELL"], [true, "BUY"]], true]);
+        expect([seen, (await newest(2)).seq === other]).toEqual([ways.map((side) => [true, side]), true]);
     });
     it("not live: nothing is pushed for what others do; the person's own action, a newly opened query or Refresh reads it again", async () => {
         const d = dummy({ show: "busy" });

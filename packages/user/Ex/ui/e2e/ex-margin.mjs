@@ -2174,7 +2174,8 @@ for (const engine of ENGINES) {
                 // THE MOST OF AN ORDER NOT SAID (an account with nothing in it: a dash at "Max", and no token beside it): the
                 // lines of the head and every row of the form stand where they stand with the most said
                 const bare = await fresh("margin=empty&type=market" + query);
-                await bare.waitForSelector("#mcoll .tok");
+                // (until the head's balance is there: what its lines are is the checks' to judge, the wait takes no line of it for granted)
+                await bare.waitForSelector("#mcoll", { state: "attached" });
                 const none = await stands(bare);
                 sound(none, "nothing in the account");
                 ok(none.most === "—" && one.most !== null && one.most !== "—" && JSON.stringify(funds(none)) === JSON.stringify(["0", "0"]), "the walk's premise: an account with nothing in it has no most of an order (a dash at Max), and one with 1,000 of the quote token has", { nothing: [none.most, none.lines], some: one.most });
