@@ -2543,6 +2543,20 @@ struct PageInfoJson {
     end_cursor: Option<serde_json::Value>,
 }
 
+impl PageInfoJson {
+    /// Where the history goes on from: older entries remain exactly when
+    /// the service says a page comes before this one, and the list then
+    /// continues from the last entry the service READ (a page may leave
+    /// entries out). Empty: the history ends with this page.
+    fn next(self) -> String {
+        match self.end_cursor {
+            Some(serde_json::Value::String(text)) if self.has_previous_page => text,
+            Some(serde_json::Value::Number(n)) if self.has_previous_page => n.to_string(),
+            _ => String::new(),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HistoryJson {
@@ -2762,19 +2776,9 @@ impl RawHistory {
                 time: node.time,
             });
         }
-        // Older entries remain exactly when the service says a page
-        // comes before this one; it continues from the last entry the
-        // service READ (a page may leave entries out).
-        let next = match self.0.page_info.end_cursor {
-            Some(serde_json::Value::String(text)) if self.0.page_info.has_previous_page => text,
-            Some(serde_json::Value::Number(n)) if self.0.page_info.has_previous_page => {
-                n.to_string()
-            }
-            _ => String::new(),
-        };
         Ok(ActivityPageData {
             items,
-            next,
+            next: self.0.page_info.next(),
             block: self.1,
         })
     }
@@ -2907,15 +2911,19 @@ impl RawHistory {
             if !node.is_with(app) {
                 continue;
             }
-            let seq = match &edge.cursor {
-                serde_json::Value::String(text) => text.parse::<u64>().ok(),
-                other => other.as_u64(),
-            }
-            .ok_or_else(|| query_error("a history entry has no number"))?;
+            // (An entry's number is its cursor, which the service writes
+            // as text: 64 bits do not fit a number of an answer in text.)
+            let seq = edge
+                .cursor
+                .as_str()
+                .and_then(|text| text.parse::<u64>().ok())
+                .ok_or_else(|| query_error("a history entry has no number"))?;
             let units = raw_amount(&node.amount)?;
             let precision = precisions.get(&node.token_id).copied().unwrap_or(0);
+            // (The service says `waited` only of an entry whose `from` is
+            // the address the funds waited at.)
             let sent_memo = match node.waited {
-                Some(sent) if node.from.kind == kind::WAITING && node.from.has(app) => sent.memo,
+                Some(sent) if node.from.has(app) => sent.memo,
                 _ => String::new(),
             };
             items.push(AppTransferLine {
@@ -2932,19 +2940,9 @@ impl RawHistory {
                 sent_memo,
             });
         }
-        // (As `page`: older entries remain exactly when the service says
-        // a page comes before this one, and the list goes on from the
-        // last entry it READ.)
-        let next = match self.0.page_info.end_cursor {
-            Some(serde_json::Value::String(text)) if self.0.page_info.has_previous_page => text,
-            Some(serde_json::Value::Number(n)) if self.0.page_info.has_previous_page => {
-                n.to_string()
-            }
-            _ => String::new(),
-        };
         Ok(AppTransferPage {
             items,
-            next,
+            next: self.0.page_info.next(),
             block: self.1,
         })
     }

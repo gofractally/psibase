@@ -898,3 +898,313 @@ fn the_wallets_own_views_fields_are_not_another_apps_and_public_tokens_are() {
         }
     }
 }
+
+const TRANSFERS_WITH: &str = "query($after: UInt64) { transfersWith(token: 0, first: 3, after: $after) { edges { cursor node { seq time tokenId from { trustee beneficiary kind tag name } to { trustee beneficiary kind tag name } units amount flags by memo data sentMemo } } pageInfo { hasNextPage endCursor } } }";
+
+/// An address as these tests write it: trustee, beneficiary, kind, tag.
+type Place = (&'static str, &'static str, u8, u64);
+const ALICE: Place = ("alice", "alice", 0, 0);
+const BOB: Place = ("bob", "bob", 0, 0);
+const AT_THE_SHOP: Place = ("shop", "alice", 16, 5);
+const AT_THE_BANK: Place = ("bank", "alice", 16, 5);
+
+/// One entry of alice's history as the node answers it: `amount` of token
+/// 1 moved from one address to another, by alice.
+fn entry(seq: u64, from: Place, to: Place, amount: u64, memo: &str, data: &str) -> String {
+    let place = |(trustee, beneficiary, kind, tag): Place| {
+        format!(
+            r#"{{"trustee":"{trustee}","beneficiary":"{beneficiary}","kind":{kind},"tag":"{tag}"}}"#
+        )
+    };
+    format!(
+        r#"{{"cursor":"{seq}","node":{{"seq":"{seq}","transfer":{{"time":"2026-12-18T00:00:00Z","tokenId":1,"from":{},"to":{},"amount":"{amount}","flags":0,"memo":"{memo}","by":"alice","data":"{data}","waited":null}}}}}}"#,
+        place(from),
+        place(to)
+    )
+}
+
+/// A page of alice's history as the members of the node's answer: these
+/// entries (newest first), whether older ones follow, and the number of
+/// the last entry the service read.
+fn history_page(entries: &[String], more: bool, end: u64) -> String {
+    format!(
+        r#""history":{{"edges":[{}],"pageInfo":{{"hasPreviousPage":{more},"endCursor":"{end}"}}}},"headBlock":40"#,
+        entries.join(",")
+    )
+}
+
+/// The same entry as an app's open list has it.
+fn told(
+    seq: u64,
+    from: Place,
+    to: Place,
+    units: u64,
+    amount: &str,
+    memo: &str,
+    data: &[u8],
+) -> serde_json::Value {
+    let place = |(trustee, beneficiary, kind, tag): Place| serde_json::json!({ "trustee": trustee, "beneficiary": beneficiary, "kind": kind, "tag": tag, "name": "" });
+    serde_json::json!({
+        "cursor": seq.to_string(),
+        "node": {
+            "seq": seq.to_string(),
+            "time": (seq >> 32) as u32,
+            "tokenId": 1,
+            "from": place(from),
+            "to": place(to),
+            "units": units,
+            "amount": amount,
+            "flags": 0,
+            "by": "alice",
+            "memo": memo,
+            "data": data,
+            "sentMemo": "",
+        },
+    })
+}
+
+/// The fault this catches: an app's open list of its transfers holding a
+/// transfer of the person's with another app or with nobody's app (the
+/// app taken from anything but the broker's word for who asks, or two
+/// apps' lists answered from one read); the list keeping its old answer
+/// after the person moved funds (the app would have to ask again); an
+/// older page read again; the page after an entry not asked by that
+/// entry's number; the list read again for what is no movement.
+#[test]
+fn an_apps_open_list_of_its_transfers_is_its_own_alone_and_its_newest_page_follows_the_person() {
+    let subscription = start();
+    answer(subscription, 40);
+    let transfers = Prepared::new(TRANSFERS_WITH);
+    let (first, deposit, lunch, take_out) = (next_seq(), next_seq(), next_seq(), next_seq());
+    let its_newest = |app: &str| {
+        if app == "shop" {
+            told(
+                deposit,
+                ALICE,
+                AT_THE_SHOP,
+                25_000,
+                "2.5000",
+                "deposit",
+                &[0x0a, 0x1f],
+            )
+        } else {
+            told(
+                take_out,
+                AT_THE_BANK,
+                ALICE,
+                990_000,
+                "99.0000",
+                "take-out",
+                &[],
+            )
+        }
+    };
+    let newest = [
+        entry(take_out, AT_THE_BANK, ALICE, 990_000, "take-out", ""),
+        entry(lunch, ALICE, BOB, 30_000, "lunch", ""),
+        entry(deposit, ALICE, AT_THE_SHOP, 25_000, "deposit", "0a1f"),
+    ];
+    // Each app opens its list (the bank's on a chain of messages another
+    // app's page began): one page of alice's history is read for each,
+    // and each is told its own transfers of it.
+    for (n, app, origin) in [(7, "shop", "shop"), (8, "bank", "exchange")] {
+        let page = open_as(n, app, origin, transfers.request("{}"));
+        let asked = queries();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(
+            asked[0].1.contains(r#"history(user: "alice", last: 3)"#)
+                && asked[0].1.contains(" data ")
+                && !asked[0].1.contains("before:")
+                && !asked[0].1.contains(app),
+            "{asked:?}"
+        );
+        reply(
+            asked[0].0,
+            OK,
+            token_answer(&history_page(&newest, true, deposit)),
+        );
+        assert_eq!(
+            transfers.read(&item(page).answer)["data"]["transfersWith"],
+            serde_json::json!({
+                "edges": [its_newest(app)],
+                // (The last entry READ: for the bank, not one of its own.)
+                "pageInfo": { "hasNextPage": true, "endCursor": deposit.to_string() },
+            }),
+            "{app}"
+        );
+    }
+    assert_eq!(presented(), 0, "nobody is asked anything for a query");
+
+    // The page after the last entry read: asked with that entry's number.
+    let older = open_as(
+        9,
+        "shop",
+        "shop",
+        transfers.request(&format!(r#"{{"after":"{deposit}"}}"#)),
+    );
+    let asked = queries();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(
+        asked[0].1.contains(&format!("before: \"{deposit}\"")),
+        "{asked:?}"
+    );
+    reply(
+        asked[0].0,
+        OK,
+        token_answer(&history_page(
+            &[entry(first, AT_THE_SHOP, ALICE, 5_000, "", "")],
+            false,
+            first,
+        )),
+    );
+    assert_eq!(
+        transfers.read(&item(older).answer)["data"]["transfersWith"],
+        serde_json::json!({
+            "edges": [told(first, AT_THE_SHOP, ALICE, 5_000, "0.5000", "", &[])],
+            "pageInfo": { "hasNextPage": false, "endCursor": first.to_string() },
+        })
+    );
+
+    // Something that is no movement changed: no list is read again.
+    tokens_client_plugin::live::announce(true);
+    settle();
+    assert!(
+        queries().is_empty(),
+        "an app's transfers are not read again for a setting"
+    );
+
+    // alice deposits with the shop again, on the wallet's own page: the
+    // newest page of each open list is read again, the older page never.
+    let again = deposited();
+    let Event::Transferred { seq: second, .. } = &again else {
+        unreachable!()
+    };
+    let second = *second;
+    block(subscription, 42, vec![again]);
+    let asked = queries();
+    assert_eq!(asked.len(), 2, "one read for each open list: {asked:?}");
+    for (request, text) in &asked {
+        assert!(!text.contains("before:"), "{asked:?}");
+        reply(
+            *request,
+            OK,
+            token_answer(&history_page(
+                &[
+                    entry(second, ALICE, AT_THE_SHOP, 25_000, "", ""),
+                    newest[0].clone(),
+                    newest[1].clone(),
+                ],
+                true,
+                lunch,
+            )),
+        );
+    }
+    assert_eq!(
+        transfers.read(&item(7).answer)["data"]["transfersWith"],
+        serde_json::json!({
+            "edges": [told(second, ALICE, AT_THE_SHOP, 25_000, "2.5000", "", &[])],
+            "pageInfo": { "hasNextPage": true, "endCursor": lunch.to_string() },
+        })
+    );
+    assert_eq!(
+        transfers.read(&item(8).answer)["data"]["transfersWith"]["edges"],
+        serde_json::json!([its_newest("bank")]),
+        "the shop's new deposit is not the bank's"
+    );
+    assert!(
+        items(older).is_empty(),
+        "a page after an entry is read once"
+    );
+}
+
+/// The fault this catches: see `live_host::one_block_behind`, of the read
+/// of an app's transfers (a page of the person's history).
+#[test]
+fn an_apps_transfers_answered_from_before_the_events_block_are_not_taken_and_are_read_again() {
+    host_stamps();
+    let subscription = start();
+    answer(subscription, 40);
+    let transfers = Prepared::new(TRANSFERS_WITH);
+    let page = open_as(7, "shop", "shop", transfers.request("{}"));
+    let (first, stale) = (next_seq(), next_seq());
+    let change = deposited();
+    let Event::Transferred { seq: second, .. } = &change else {
+        unreachable!()
+    };
+    let second = *second;
+    let one = entry(first, ALICE, AT_THE_SHOP, 5_000, "one", "");
+    let list = "history(user: \"alice\", last: 3)";
+    one_block_behind(
+        subscription,
+        page,
+        |answer| transfers.read(answer)["data"]["transfersWith"]["edges"].clone(),
+        &[(list, &history_page(&[one.clone()], false, first))],
+        serde_json::json!([told(first, ALICE, AT_THE_SHOP, 5_000, "0.5000", "one", &[])]),
+        change,
+        &[(
+            list,
+            &history_page(
+                &[
+                    entry(stale, ALICE, AT_THE_SHOP, 7_000, "of block 41", ""),
+                    one.clone(),
+                ],
+                false,
+                first,
+            ),
+            41,
+        )],
+        &[(
+            list,
+            &history_page(
+                &[
+                    entry(second, ALICE, AT_THE_SHOP, 25_000, "two", ""),
+                    one.clone(),
+                ],
+                false,
+                first,
+            ),
+        )],
+        serde_json::json!([
+            told(second, ALICE, AT_THE_SHOP, 25_000, "2.5000", "two", &[]),
+            told(first, ALICE, AT_THE_SHOP, 5_000, "0.5000", "one", &[]),
+        ]),
+    );
+}
+
+/// The fault this catches: the wallet's own view answered an app's list
+/// (it has no app's account: it reads the person's whole history as
+/// `history`); a visitor's wallet reading somebody's history, or failing
+/// in words that are not the ones an app looks for.
+#[test]
+fn an_apps_transfers_are_not_the_wallets_own_views_and_not_a_visitors() {
+    let subscription = start();
+    answer(subscription, 40);
+    let transfers = Prepared::new(TRANSFERS_WITH);
+    let page = open(7, transfers.request("{}"));
+    let said = transfers.read(&item(page).answer);
+    assert_eq!(said["data"]["transfersWith"], serde_json::Value::Null);
+    assert_eq!(
+        said["errors"][0]["message"],
+        tokens_client_plugin::live::FOR_AN_APP
+    );
+    assert!(queries().is_empty(), "nothing is read for it");
+
+    start_signed_out();
+    let page = open_as(8, "shop", "shop", transfers.request("{}"));
+    let said = transfers.read(&item(page).answer);
+    assert_eq!(said["data"]["transfersWith"], serde_json::Value::Null);
+    assert_eq!(said["errors"][0]["message"], "not-signed-in");
+    assert!(queries().is_empty(), "nothing is read for a visitor");
+    let refused = call_as(
+        9,
+        "shop",
+        "shop",
+        "transfers_with_app",
+        psio::to_pssz(&(0u32, psibase_client_plugin::Page::first(10))),
+    )
+    .expect_err("nobody is signed in");
+    // (The kind, which an app's plugin can tell apart, then the wallet's
+    // own sentence.)
+    assert_eq!(refused, "not-signed-in: Sign in first");
+    assert!(queries().is_empty(), "nothing is read for a visitor's call");
+}
