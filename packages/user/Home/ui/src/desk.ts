@@ -390,6 +390,25 @@ export type Parted = "agree" | "unknown" | "nobody" | "another";
 export const parted = (who: string | null, device: string | undefined): Parted => (!who || device === undefined ? "unknown" : device === who ? "agree" : device === "" ? "nobody" : "another");
 
 /**
+ * THE DOCK COMES BACK BY ITSELF (gofractally/psibase#3208). The node was asked again who this page's host is entered
+ * as, and this device's supervisor still does not say the dock's account `who` (`how`: "nobody" or "another").
+ * `confirmed`: the node ANSWERED, and named `who`; false: it could not be asked. A browser that keeps a
+ * framed page's storage apart has that state after every restart: what the frames under this page had stored is
+ * gone, and the cookie and the sign-in pages' own records are not. Then the tab makes the round a sign-in ends
+ * with, quietly (common-lib `account.returnQuietly`): it asks nothing, and comes straight back where a question
+ * would be needed.
+ *
+ * - "by-itself": the node confirmed the account, NOBODY is on this device, and no such round was made for this
+ *   account in this tab (`mark`, common-lib `account.returnedQuietlyAs`: none, or one that names another account).
+ * - "note": the dock says it, with the one press, as before. ANOTHER ACCOUNT on this device is never put right
+ *   unasked: who to continue as is the person's to say. And where the round WAS made for this account in this tab
+ *   and the device still says nobody (`mark` names `who`), it is not made again: the round could not give what is
+ *   missing without a question. The mark is let go as soon as the frame says the account (`account.returnSettled`).
+ */
+export type ComesBack = "by-itself" | "note";
+export const comesBack = (how: Parted, confirmed: boolean, mark: string | null, who: string): ComesBack => (how === "nobody" && confirmed && mark !== who ? "by-itself" : "note");
+
+/**
  * The dock's words for an account whose two keepers differ, and the presses it offers: each a round as that account
  * at the network's sign-in page, at the top, which comes back to the dock's address as it is. Where this device's
  * supervisor holds nobody, that page knows no account here and asks for the name and then the account's own

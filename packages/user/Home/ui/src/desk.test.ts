@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain } from "./desk";
+import { comesBack, HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -528,5 +528,24 @@ describe("the stage stays plain for an app that waits to be known (waitsPlain)",
     });
     it("A STORE THAT FAILED NEVER LEAVES THE STAGE PLAIN: the landing page is shown, with the store's reason in the list's own place", () => {
         expect(waitsPlain({ ...waiting, storeFailed: true })).toBe(false);
+    });
+});
+
+describe("whether the dock comes back by itself where the node, asked again, names its account and this device's supervisor does not say it (gofractally/psibase#3208)", () => {
+    it("the node CONFIRMED the account, NOBODY is on the device and no round was made in this tab: the tab makes the quiet round by itself", () => {
+        expect(comesBack("nobody", true, null, "alice4")).toBe("by-itself");
+    });
+    it("the node COULD NOT BE ASKED: nothing is started on what it said before; the note", () => {
+        expect(comesBack("nobody", false, null, "alice4")).toBe("note");
+    });
+    it("THE MARK NAMES THIS ACCOUNT (the round was made in this tab and the device still says nobody): no second try, the note as before", () => {
+        expect(comesBack("nobody", true, "alice4", "alice4")).toBe("note");
+    });
+    it("the mark names ANOTHER account (a round made in this tab for whoever was here before): it does not hold this account's round back", () => {
+        expect(comesBack("nobody", true, "bob5", "alice4")).toBe("by-itself");
+        expect(comesBack("nobody", true, "alice", "alice4")).toBe("by-itself");
+    });
+    it("ANOTHER ACCOUNT on the device is never put right unasked, whatever the mark says: who to continue as is the person's to say", () => {
+        for (const mark of [null, "alice4", "bob5"]) expect(comesBack("another", true, mark, "alice4"), String(mark)).toBe("note");
     });
 });
