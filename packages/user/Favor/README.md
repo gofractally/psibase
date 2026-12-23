@@ -187,8 +187,21 @@ A request is named by the SHA-256 of its secret: `hash`, 32 BYTES, in
 `create_request` and `revoke_request` and in the sealed envelope. Its secret
 is 32 bytes of the host's randomness, which the maker's client plugin makes
 and keeps on the device; the chain never has it. Neither is text anywhere:
-the service reads no hex, and only a view writes a name or a secret as hex
-digits, for a person to read or to hand to somebody.
+the service reads no text of either. A SECRET has one written form for a
+person: 51 letters and digits that begin with `3` and carry a check
+(`psibase::secret_text`, Favor's line in its table of kinds), not hex. It is
+the form a private key has in wallets with another first byte, so a private
+key pasted where a secret belongs is refused, said to look like one, and
+sent nowhere. BOTH VIEWS write a secret in that form and read only that
+form back, typed, pasted or in a request's link: the terminal view with
+`psibase::secret_text` itself, the web page with a writer and reader of its
+own (`ui/src/secret.ts`; a page links no Rust). The two share no code and
+are held to one file of vectors
+(`libraries/psibase/common/tests/secret-text-vectors.json`), so a secret
+copied out of one view is read by the other. In the page a private key
+typed in the secret's box is taken out of the box as it is refused. A
+request's NAME is never typed or handed on; a view shows its first six
+bytes as hex only to tell two lines apart.
 
 #### Whose a request is, and how long its row lasts
 
@@ -461,8 +474,9 @@ left of a used one is the favor's entry in `history`.
 
 `hash` is the request's name and `secret` its secret: 32 bytes each, in the
 form the host gives a page bytes, never text of the plugin's making. A view
-that shows one to a person writes it as hex digits, and reads a secret a
-person pastes into its bytes before it calls. `amount` `0` is any amount;
+that shows a secret to a person writes it for them, and reads what a person
+pastes into its bytes before it calls: both views in the secret's one
+written form (see "A request's name" above). `amount` `0` is any amount;
 `from` empty is whoever holds the secret. `secret` is set only where this
 device made the request and it has not run out by the chain's time; the
 chain never has it (see "The kept secret: when it is erased").
@@ -667,11 +681,13 @@ is shown is read again from the chain.
 A request's link is `https://favor.<network>/#record?from=<account>&unit=<code>&amount=<steps>&request=<secret>`:
 the unit by its code and the amount in whole steps of it, as the plugin has
 them (`unit=1002&amount=50000` is 5 PSI; no `amount`: any amount), and the
-secret as its 64 hex digits. All of it is in the fragment, which is sent to
-no server. It opens "Record a favor @account showed you", filled in, once
+secret in its written form (51 letters and digits that begin with `3`; see
+"A request's name"). All of it is in the fragment, which is sent to no
+server. It opens "Record a favor @account showed you", filled in, once
 the plugin's units are read (the form writes the amount by the unit's
-places). A link of the earlier form (`symbol=`, a decimal amount) opens
-nothing.
+places). A link of an earlier form (`symbol=`, a decimal amount; a secret
+as 64 hex digits) opens nothing, as does one whose secret does not read:
+a character wrong, a code of another kind, a private key.
 
 The page is built by itself with npm from `ui/` (its own `node_modules`:
 React, Vite, TypeScript, `qrcode`; it is not one of the yarn workspace's

@@ -44,6 +44,7 @@ mod plugin_error;
 mod rpc;
 mod scan_result;
 mod schema;
+pub mod secret_text;
 pub mod semver;
 mod serve_http;
 mod service;

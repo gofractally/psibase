@@ -132,8 +132,9 @@ test("a person's history is the entries about them, among those read", () => {
     assert.deepEqual(accountsIn([heldTie("zed", PSI), heldTie("zed", HOUR)], all), ["zed", "bob", "carol", "dave"]);
 });
 
-test("a request's link says the unit by its code and the amount in whole steps, keeps its secret in the fragment, and reads back; a malformed one is nothing", () => {
-    const secret = "5b".repeat(32);
+test("a request's link says the unit by its code and the amount in whole steps, keeps its secret in the fragment in its written form, and reads back; a malformed one is nothing", () => {
+    // The 32 bytes 5b...5b as a person has a request's secret (secret.ts; worked out apart from it).
+    const secret = "3MmLwMwuXQDUHckDB5xd6jce19XADVqMRSUtW6YrrfnUwgaQHsA";
     const link = requestLink("http://favor.psibase.localhost:8186", { from: "alice", unit: PSI, amount: 50000n, secret });
     const url = new URL(link);
     assert.equal(url.pathname, "/");
@@ -144,8 +145,8 @@ test("a request's link says the unit by its code and the amount in whole steps, 
     const any = new URL(requestLink("http://x.y", { from: "alice", unit: HOUR, amount: 0n, secret }));
     assert.equal(any.hash, `#record?from=alice&unit=1003&request=${secret}`);
     assert.deepEqual(readRequestLink(any.hash), { from: "alice", unit: 1003, amount: 0n, secret });
-    // A secret written in upper case (as the plugin's bytes come) is the same secret.
-    assert.equal(readRequestLink(`#record?from=alice&unit=1002&request=${"5B".repeat(32)}`)!.secret, secret);
+    // No secret at all is a link too (a request for one person opens with their account alone).
+    assert.equal(readRequestLink("#record?from=alice&unit=1002")!.secret, "");
     for (const bad of [
         "",
         "#other",
@@ -159,6 +160,15 @@ test("a request's link says the unit by its code and the amount in whole steps, 
         "#record?from=alice&unit=1002&amount=1.5",
         "#record?from=alice&unit=1002&amount=12345678901234567",
         "#record?from=alice&unit=1002&request=short",
+        // A secret is in its written form and no other: its bytes as hex digits, as a link had them before, open nothing.
+        `#record?from=alice&unit=1002&request=${"5b".repeat(32)}`,
+        // Nor does a private key, a text with one character wrong, or a whole code of another kind.
+        "#record?from=alice&unit=1002&request=5JWXAoykx5Sc7CT7khxaRLPZ7mEovLi94Wb8enSrWgAyZnMfZEG",
+        `#record?from=alice&unit=1002&request=${secret.slice(0, -1)}B`,
+        "#record?from=alice&unit=1002&request=3PjbeSrobSCvoKZQA2enSPv1EttRCYCa1m3XPp7Q92QUX5YoWSH",
+        // A link is made by a page: its secret is the text exactly, with nothing at its ends (a person's paste may have).
+        `#record?from=alice&unit=1002&request=%20${secret}`,
+        `#record?from=alice&unit=1002&request=${secret}%0A`,
     ])
         assert.equal(readRequestLink(bad), null, bad);
     assert.equal(readRequestLink("#record?from=alice&unit=65535&amount=9000000000000000")!.amount, 9000000000000000n);
