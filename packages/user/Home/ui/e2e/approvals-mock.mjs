@@ -2,12 +2,15 @@
 // pictures drawn by the builders Home's page uses, src/approvals.ts, with Home's own style sheets). Issue 2701: the
 // dock's own fixed words say what is approved, IN SIGHT, and what an app, a service or a page supplied is SET APART
 // as its own. What is checked is what is drawn: where a thing is, that nothing lies over it, that it is inside the
-// window, how it is marked. Nothing is pressed (the pictures answer no press); the words themselves are held by the
-// unit tests (src/approvals.test.ts).
+// window, how it is marked. Nothing is pressed (the pictures answer no press) but ONE: the "Not now" of the dock's
+// small bar over an app's question (src/second-ask-mock.ts). The words themselves are held by the unit tests
+// (src/approvals.test.ts).
 //
 //   node e2e/approvals-mock.mjs <chromium|webkit> [the page: mock-dist/index.html] [a folder for pictures | none]
 //
-// Each state at 1280 wide (light) and at 390 wide (dark, touch), with short and with long words. WebKit here is
+// Each state at 1280 wide (light) and at 390 wide (dark, touch), with short and with long words. AN APP THAT ASKED
+// AGAIN AT ONCE (issue 3212: the small bar that offers to block it lay over the window's title bar, the dock's line of
+// who asks) at 1280, 768, 402 and 320 wide, and with long names and a page taller than the stage. WebKit here is
 // Playwright's WebKit: NOT Safari. PLAYWRIGHT_CORE: a folder that holds node_modules/playwright-core. The checks
 // are held against planted faults by approvals-faults.mjs (a check goes on after one that failed; WALK_STOP=1: a part
 // ends at its first red).
@@ -51,6 +54,8 @@ const drawn = (page, selector) =>
             shown: box.width > 0 && box.height > 0 && style.visibility !== "hidden" && Number(style.opacity) > 0.5,
             inside: box.left >= -0.5 && box.top >= -0.5 && box.right <= innerWidth + 0.5 && box.bottom <= innerHeight + 0.5,
             onTop: !!at && (at === node || node.contains(at) || at.contains(node)),
+            // (A press there is its own: not one of what it stands in.)
+            takes: !!at && (at === node || node.contains(at)),
             edge: parseFloat(style.borderLeftWidth),
             own: style.backgroundColor,
             ground,
@@ -136,6 +141,76 @@ const refused = async ({ page, check }) => {
     check(inSight(close), "Close is in sight", close);
 };
 
+/** What is drawn of `selector` in the page of the window's own frame, in the window's measure. */
+const drawnInFrame = (page, selector) =>
+    page.evaluate((sel) => {
+        const frame = document.querySelector("#ask-body iframe");
+        const node = frame?.contentDocument?.querySelector(sel);
+        if (!frame || !node) return null;
+        const [of, box] = [frame.getBoundingClientRect(), node.getBoundingClientRect()];
+        return { top: of.top + box.top, bottom: of.top + box.bottom, left: of.left + box.left, right: of.left + box.right };
+    }, selector);
+/** The window as it stays: its page has said how tall it is and the body has taken that height, and the moment in which a window that was moved takes no press is over. */
+const stays = (page) =>
+    page
+        .waitForFunction(() => document.querySelector("#ask-body iframe")?.dataset.sized === "1" && (document.querySelector("#ask-body")?.getAnimations().length ?? 0) === 0 && !document.querySelector("#ask")?.hasAttribute("data-moved"), null, { timeout: 5000 })
+        .then(
+            () => true,
+            () => false,
+        );
+/** An app asked again at once: the dock's small bar and the window under it. What both parts of the walk look at first. */
+const underBar = async ({ page, check }) => {
+    check(await stays(page), "the window that came up with the bar takes presses once its moment is over");
+    const [bar, head, app, why] = [await drawn(page, "#bar"), await drawn(page, "#ask > header"), await drawn(page, "#ask-app"), await drawn(page, "#ask-why")];
+    check(inSight(app) && inSight(why), "the dock's line of who asks is whole and in sight: nothing lies over it", { app, why });
+    check(!!bar && !!head && bar.shown && head.shown && bar.bottom <= head.top + 0.5, "the small bar has room of its own: it ends where the window's title bar begins", { bar: bar && [bar.top, bar.bottom], head: head && [head.top, head.bottom] });
+    return { head };
+};
+/** An app asked again at once: the window of its question, and over it the dock's small bar that offers to block it. */
+const again = async ({ page, check }) => {
+    const { head } = await underBar({ page, check });
+    const [yes, no] = [await drawn(page, '#bar [data-do="block-yes"]'), await drawn(page, '#bar [data-do="block-no"]')];
+    check(inSight(yes) && inSight(no), "both of the bar's answers are whole in sight", { yes, no });
+    const [body, stage, first] = [await drawn(page, "#ask-body"), await drawn(page, "#stage"), await drawnInFrame(page, "#approve")];
+    check(
+        !!head && !!body && !!stage && !!first && body.top >= head.bottom - 0.5 && body.bottom <= stage.bottom + 0.5 && first.top >= body.top - 0.5 && first.bottom <= body.bottom + 0.5,
+        "the app's own page stands under the title bar, and its own first answer is whole in sight",
+        { head: head?.bottom, body: body && [body.top, body.bottom], stage: stage?.bottom, first },
+    );
+    // ---- the bar's "Not now": the bar goes, and the window stands where it stands without one ----
+    if (!inSight(no)) return;
+    await page.locator('#bar [data-do="block-no"]').click({ timeout: 3000 });
+    // (What is drawn at the window's close at the moment the window is seen to be held: one look, so that the moment cannot pass between two.)
+    const held = await page
+        .waitForFunction(
+            () => {
+                const [ask, close] = [document.querySelector("#ask"), document.querySelector("#ask-x")];
+                if (!document.querySelector("#bar")?.hidden || !ask?.hasAttribute("data-moved") || !close) return false;
+                const box = close.getBoundingClientRect();
+                return { takes: document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) === close };
+            },
+            null,
+            { timeout: 3000 },
+        )
+        .then(
+            (seen) => seen.jsonValue(),
+            () => null,
+        );
+    check(!!held && !held.takes, "the bar gone at its own press, the window it moved takes no press for a moment: not at its close either", held);
+    const [up, top] = [await drawn(page, "#ask > header"), await drawn(page, "#stage")];
+    check(!!up && !!top && Math.abs(up.top - top.top) <= 0.5, "and the window stands at the stage's top again: no room is left for a bar that is gone", { head: up?.top, stage: top?.top });
+    const over = await stays(page);
+    const close = await drawn(page, "#ask-x");
+    check(over && !!close && close.takes, "once that moment is over the window takes presses again", close);
+};
+/** The same with long names, and a page of the app's that is taller than the stage. */
+const againTall = async ({ page, check }) => {
+    const { head } = await underBar({ page, check });
+    const [body, stage] = [await drawn(page, "#ask-body"), await drawn(page, "#stage")];
+    // (What gives way is the app's page, which scrolls in its frame: never the bar, and never the dock's line of who asks.)
+    check(!!head && !!body && !!stage && body.top >= head.bottom - 0.5 && body.bottom <= stage.bottom + 0.5 && body.height >= 100, "a page taller than the room gives way: it ends where the stage ends, under the whole title bar, and is 100 high at the least", { head: head?.bottom, body: body && [body.top, body.bottom], stage: stage?.bottom });
+};
+
 let browser;
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, async () => (await browser?.close().catch(() => {}), process.exit(130)));
 try {
@@ -153,6 +228,15 @@ try {
         await part(browser, `1280, ${name}, long words`, { ...desk, state: `${state}-long` }, steps);
         await part(browser, `390 dark, ${name}, long words`, { ...phone, state: `${state}-long` }, steps);
     }
+    for (const [name, size] of [
+        ["1280", desk],
+        ["768 dark", { width: 768, height: 1024, dark: true }],
+        ["402 dark", { width: 402, height: 714, dark: true, touch: true }],
+        ["320", { width: 320, height: 568, touch: true }],
+    ])
+        await part(browser, `${name}, an app asked again at once`, { ...size, state: "#second-ask" }, again);
+    await part(browser, "1280, an app asked again at once, long names and a tall page", { ...desk, state: "#second-ask-long" }, againTall);
+    await part(browser, "402 dark, an app asked again at once, long names and a tall page", { width: 402, height: 714, dark: true, touch: true, state: "#second-ask-long" }, againTall);
 } catch (error) {
     bad++;
     console.log(`FAIL ${engine}: the walk could not be run (${String(error?.message ?? error).split("\n")[0]})`);
