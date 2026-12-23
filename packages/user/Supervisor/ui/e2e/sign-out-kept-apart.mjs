@@ -79,6 +79,26 @@
 //   7.7  B presses at Home's note: ONE press, the vault's own page asks ONCE whether Home may use B, the passkey is
 //        not asked for, and Home acts as B. (The record says the epoch from here on.)
 //   7.8  Safari ends once more: Home acts as B, nothing pressed, nothing asked.
+//   THE SIGN-IN PAGE'S NOTE IS ITS OWN ROUND'S, AND THE NODE IS ASKED FOR IT ONLY WHERE IT DECIDES (Vault
+//   enter/again.ts: the note that the sign-in page's record has the app entered as the account carries a mark, the
+//   one address the tab is sent to carries the same, and the vault's own page asks the node for the note last, only
+//   where its own records say the grant and the address carries a mark). What the vault's pages ask the node for of
+//   that note, and of the note of a press, is heard all through the walk, with how each question was answered.
+//   7.6 also holds: in its round, where the vault's own record does not say the grant, the node is asked for NO note.
+//   7.9  The record is made the one from before once more; Safari ends. Home rests at its note as in 7.6, the
+//        node was asked for no note, the address the tab was sent to the vault's own page with carries a mark, and
+//        THE NOTE THAT ROUND LEFT IS STILL WITH THE NODE (the vault's host's cookie for it: its name alone is read).
+//   7.10 The record's epoch is put back: all the vault's own page knows by itself now says "the grant that was given
+//        before", and 7.9's note still waits. B presses at Home's note: THE VAULT'S OWN PAGE ASKS ALL THE SAME, once,
+//        and asks the node for NO note: a round a person pressed for is sent none and its address carries no mark.
+//   7.11 AN ADDRESS SOMEBODY WROTE: the address of 7.9's round with another mark, while that note still waits and the
+//        vault's own records say the grant. The vault's page asks the node, is answered with a note that is not this
+//        address's, GIVES NOTHING, and the note is gone.
+//   7.12 THE SAME ADDRESS A SECOND TIME: Safari ends, Home comes back as B by itself (that round's note taken, the
+//        grant given), and that round's address is loaded once more: the note was taken once, the vault's page finds
+//        nothing ("nothing in transit": the one such answer this walk asks for on purpose) and GIVES NOTHING.
+//        (In 7.11 and 7.12 the tab is held where the vault's own page sent it: the sign-in page it is sent back to is
+//        not loaded. What that page makes of a return that is not its own round's is not these lines'.)
 //   8.1  C signs up in the same browser.  8.2  Safari ends AT ONCE, THE NOTE OF C'S ARRIVAL STILL HELD
 //        (`__Host-ARRIVED`: no sign-in page has seen C yet): Home acts as C, nothing pressed, nothing asked.
 //   8.3  Safari ends ONCE MORE. The note of C's arrival was taken up in 8.2, so the sign-in page's record has Home
@@ -100,6 +120,11 @@
 //   9.5  THE SIGN-IN PAGES' OWN SESSION IS GONE (it ran out: removed from the supervisor's own page's storage);
 //        Safari ends. Home goes through the sign-in page by itself ONCE, IS SENT STRAIGHT BACK and rests at its
 //        note for D: the tab does not rest on the sign-in page's first screen, which nobody pressed for.
+//   9.6  THROUGH THE WHOLE WALK: every question for the sign-in page's note but 7.12's own was answered with the
+//        note (none found nothing: a failed request in the browser's list), and the note of a press was never asked
+//        for in a round nobody pressed for. (In a round a person pressed for where the sign-in page went on with no
+//        press of its own, head's page asks for the note of a press and finds none; the line says how often, and
+//        does not hold it.)
 //   AND EACH TIME HOME CAME BACK BY ITSELF its tab keeps no note of the round it made (common-lib account.ts: the
 //   note holds a second round back while this device says nobody, and is let go once the frame says the account).
 //   WHERE HOME DOES NOT COME BACK BY ITSELF the walk goes on as a person would (the dock's note and its press, the
@@ -196,6 +221,27 @@
 //   left-list.ts `takeUpLeft` and sign-in/main.ts (the question's "Log out"): an app left by its own "Log out"
 //     stays entered in the sign-in pages' record. 7.1 fails, where the "Log out" is pressed (the wallet is entered
 //     again at once), and the walk stops there: 7.3 is not come to.
+// AND THE SIGN-IN PAGE'S NOTE (7.6, 7.9 to 7.12, 9.6), each fault planted in the page named, built and installed in
+// place of the tree's:
+//   Vault enter/again.ts `noteDecides` and `takeEntered`: the note asked for and honoured whether or not the address
+//     carries a mark, the marks not compared. 7.10 fails: in a round a person pressed for the vault's own page asks
+//     no time, a note an earlier round left having been taken for this round's; 9.6 fails: the node was asked twice
+//     for a note that was not there (and 7.11 after 7.10: the note it needs is gone).
+//   Vault enter/again.ts `takeEntered`: the note's mark not compared with the address's. 7.11 fails, and nothing
+//     else: the vault's own page gives Home's pages B's keys at an address whose mark is not the note's.
+//   Vault enter/again.ts `givenAgain`: the note asked for before the page's own records are known to say the grant.
+//     7.6 and 7.9 fail: the node was asked for the note in a round where the record did not say it (and 7.10 and
+//     7.11 after them: the note is gone).
+//   Vault enter/again.ts `noteDecides` and `takeEntered`: the note asked for with no mark in the address, the marks
+//     compared all the same. 7.10 fails: the node was asked for the note in a round a person pressed for; 9.6 fails:
+//     it was asked twice for a note that was not there (and 7.11 after 7.10).
+//   sign-in/enter.ts `vaultPageAddress`: the note's mark not put in the address. 7.9 fails: the address carries no
+//     mark; 9.6 fails: the node was never asked for the note; and Home comes back by itself nowhere (7.2, 7.8, 7.12,
+//     8.2, 8.3 and 9.4 fail; 7.11 has no mark to change).
+//   Vault enter/again.ts `takeEntered`: a note that was taken is left with the node again. 7.11 fails: the note is
+//     still there after it was asked for; 7.12 fails: the same address is given Home's keys a second time.
+//   Vault enter/chosen.ts `chosenFor`: the note of a press asked for in a round nobody pressed for too. 9.6 fails,
+//     and nothing else: ten such questions, one of them answered with a note that a press had left.
 // 9.2 HAS NO FAULT BUILT AGAINST IT: what holds it is Home's rule for a round made by itself (Home ui/src/desk.ts
 // `comesBack`) and the tab's note of the round it made (common-lib account.ts), each with unit tests of its own.
 //
@@ -305,11 +351,11 @@ const framesStorageGone = async (marked) => {
  * Runs in a file of the vault's host that runs no script, on the vault's own storage: THE VAULT'S OWN RECORD THAT `app`
  * WAS GIVEN one of `spellings` IS MADE AS IT WAS WRITTEN BEFORE IT SAID AT WHICH EPOCH (Vault enter/make-grant.ts: its
  * `epoch` is taken out; the rest of it stays as it is). How many such records there are, how many said an epoch, and
- * how many still do.
+ * how many still do; and what each said (`was`). WITH `epoch`, the other way: that epoch is written into it again.
  */
-const recordFromBefore = async ({ spellings, app }) => {
+const recordFromBefore = async ({ spellings, app, epoch }) => {
     // (Not opened where it is not there: opening would make an empty one, which the vault's pages could not use.)
-    if (!(await indexedDB.databases()).some((one) => one.name === "psibase-vault")) return { found: 0, said: 0, left: 0 };
+    if (!(await indexedDB.databases()).some((one) => one.name === "psibase-vault")) return { found: 0, said: 0, left: 0, was: [] };
     const db = await new Promise((ok, no) => {
         const asked = indexedDB.open("psibase-vault");
         asked.onsuccess = () => ok(asked.result);
@@ -332,10 +378,11 @@ const recordFromBefore = async ({ spellings, app }) => {
         const before = await mine();
         for (const one of before) {
             const written = { ...one };
-            delete written.epoch;
+            if (epoch === undefined) delete written.epoch;
+            else written.epoch = epoch;
             await records("readwrite", (store) => store.put(written));
         }
-        return { found: before.length, said: before.filter((one) => one.epoch !== undefined).length, left: (await mine()).filter((one) => one.epoch !== undefined).length };
+        return { found: before.length, said: before.filter((one) => one.epoch !== undefined).length, left: (await mine()).filter((one) => one.epoch !== undefined).length, was: before.map((one) => one.epoch) };
     } finally {
         db.close();
     }
@@ -398,6 +445,48 @@ try {
         });
     p.context.pages().forEach(counted);
     p.context.on("page", counted);
+    /**
+     * What the vault's own pages asked the node for of the two notes a sign-in page leaves them (Vault transit.ts:
+     * `entered`, the page's record has the app entered as the account; `chosen`, a press), in order, and how each
+     * was answered: 200 with the note, 404 where none was there (a failed request in the browser's list). `quiet`:
+     * the asking page's address said the round was one nobody pressed for.
+     */
+    const notesAsked = [];
+    p.context.on("response", (response) => {
+        try {
+            const to = new URL(response.url());
+            const slot = to.host === AT.vault ? /^\/common\/transit\/(entered|chosen)\/take$/.exec(to.pathname)?.[1] : undefined;
+            if (!slot) return;
+            let quiet = false;
+            try {
+                quiet = new URL(response.frame().url()).searchParams.get("quiet") === "1";
+            } catch {
+                // The page that asked is gone.
+            }
+            notesAsked.push({ slot, status: response.status(), quiet });
+        } catch {
+            // Not an address.
+        }
+    });
+    /** Those for the sign-in page's note that its record has the app entered as the account, from the `from`th on; and how they were answered, in words. */
+    const enteredAsked = (from) => notesAsked.slice(from).filter((one) => one.slot === "entered");
+    const answered = (asks) => (asks.length ? `answered ${asks.map((one) => one.status).join(", ")}` : "never");
+    /** Whether a note of the sign-in page's that its record has an app entered as an account is with the node now (the vault's host's cookie for it: its name, never what it holds). */
+    const noteWaits = async () => (await p.context.cookies(originOf("vault"))).some((one) => one.name === "__Host-TRANSIT-entered" && one.value !== "");
+    /** The addresses of the vault's own page on the way into an app that a tab came to, in order. */
+    const vaultAddresses = [];
+    const addressed = (page) =>
+        page.on("framenavigated", (frame) => {
+            if (frame !== page.mainFrame()) return;
+            try {
+                const to = new URL(frame.url());
+                if (to.host === AT.vault && to.pathname === "/grant.html") vaultAddresses.push(to.href);
+            } catch {
+                // Not an address.
+            }
+        });
+    p.context.pages().forEach(addressed);
+    p.context.on("page", addressed);
 
     /**
      * A line of the walk, by its id, with what it cost said after it. A LINE THE LIST AT THE TOP NAMES is walked and
@@ -1338,7 +1427,7 @@ try {
             await broom.goto("about:blank").catch(() => {});
             check(record.found === 1 && record.said === 1 && record.left === 0, `the vault's own storage holds ${record.found} record(s) that Home was given ${B.name}, of which ${record.said} said an epoch and ${record.left} still do(es): this line is of ONE record, which said one and no longer does`);
             const ended = await safariEnded();
-            const from = { presses: p.presses, asked: p.asked.length, questions: questions.length };
+            const from = { presses: p.presses, asked: p.asked.length, questions: questions.length, notes: notesAsked.length };
             const whoseAtHome = async () => (hostOf(tabOfB) === AT.home ? await tabOfB.evaluate(askedOfItsHost).catch(() => undefined) : undefined);
             const rest = await restsAtItsNote(tabOfB, B, `Home at rest at its note for ${B.name}, the vault's record being the one from before`).catch(async (e) => {
                 // (Where it rests, who Home's host takes the browser for there, and who this device's supervisor says: a Home that acts as the account was given its keys.)
@@ -1354,7 +1443,9 @@ try {
             check(names(whose, B), `HOME'S HOST TAKES THE BROWSER FOR ${whose || "NOBODY"} after the round Home made by itself: the login the round found there was taken back, and ${B.name} is shown as signed out`);
             check(rest.rounds === 1, `Home set out for the sign-in page ${rest.rounds} time(s) by itself, not once (the tab went ${rest.way}). ${cost}`);
             check(p.presses === from.presses && p.asked.length === from.asked && questions.length === from.questions, `something was pressed, asked of the passkey or asked by the vault's own page while Home came to rest: ${cost}`);
-            return `the epoch taken out of the vault's own record that Home was given ${B.name} (${record.found} record, in the vault's own storage); ${ended}; Home set out for the sign-in page ${rest.rounds} time(s) by itself (the tab went ${rest.way}) and rests at its note "${rest.says}"; Home's host takes the browser for ${whose}; ${cost}`;
+            const noted = enteredAsked(from.notes);
+            check(noted.length === 0, `THE VAULT'S OWN PAGE ASKED THE NODE FOR THE SIGN-IN PAGE'S NOTE ${noted.length} TIME(S) (${answered(noted)}) in a round where its own record did not say that Home was given ${B.name} at the epoch that stands: the note could change nothing there, and it is asked for last, only where it decides`);
+            return `the epoch taken out of the vault's own record that Home was given ${B.name} (${record.found} record, in the vault's own storage); ${ended}; Home set out for the sign-in page ${rest.rounds} time(s) by itself (the tab went ${rest.way}) and rests at its note "${rest.says}"; Home's host takes the browser for ${whose}; the vault's own page asked the node for no note; ${cost}`;
         },
         { fatal: false },
     );
@@ -1377,6 +1468,143 @@ try {
         async () => {
             const ended = await safariEnded();
             return `${ended}; ${unasked(B, await backInHome(tabOfB, B, `Home as ${B.name} after Safari was started again`))}`;
+        },
+        { fatal: false },
+    );
+
+    // ---- THE SIGN-IN PAGE'S NOTE IS ITS OWN ROUND'S (Vault enter/again.ts): 7.9 to 7.12.
+    /**
+     * THE VAULT'S OWN PAGE ON THE WAY INTO AN APP, LOADED in `tab` BY AN ADDRESS SOMEBODY WROTE, until it has sent the
+     * tab on: whether it gave (a sealed grant in the address it left for; never what it holds) or said it gave nothing
+     * (`vg_error`), and what it asked the node for of the sign-in page's note meanwhile.
+     *
+     * THE TAB IS HELD WHERE THE VAULT'S OWN PAGE SENT IT: the sign-in page it is sent back to is answered by an empty
+     * page of the walk's for this visit, so that nothing of it runs. What the sign-in page makes of a return that is
+     * not its own round's (it takes the marks out of the address and goes on as for any visit, with a request of the
+     * app's entering page that was used up long ago) is not what these lines are of, and left to itself it took the
+     * tab through three more rounds.
+     */
+    const vaultPageByAddress = async (tab, address) => {
+        const from = notesAsked.length;
+        const theSignInPage = (to) => to.host === AT.signIn && to.pathname === "/sign-in.html";
+        let left;
+        const leaving = (frame) => {
+            if (frame !== tab.mainFrame() || left) return;
+            try {
+                const to = new URL(frame.url());
+                if (/^https?:$/.test(to.protocol) && !(to.host === AT.vault && to.pathname === "/grant.html")) left = to;
+            } catch {
+                // Not an address.
+            }
+        };
+        tab.on("framenavigated", leaving);
+        await tab.route(theSignInPage, (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>held by the walk</title>" }));
+        try {
+            p.page = tab;
+            await tab.goto(address).catch(() => {});
+            await until(`the vault's own page, opened by an address somebody wrote, to send the tab on`, async () => left, 60000);
+        } finally {
+            tab.off("framenavigated", leaving);
+            await tab.goto("about:blank").catch(() => {});
+            await tab.unroute(theSignInPage);
+        }
+        return { to: `${left.host.split(".")[0]}${left.pathname}`, nothing: left.searchParams.get("vg_error"), gave: new URLSearchParams(left.hash.slice(1)).has("vg"), asks: enteredAsked(from) };
+    };
+    /** `address` with another mark where the sign-in page's note's goes (`en`): one somebody made up. */
+    const withAnotherMark = (address) => {
+        const to = new URL(address);
+        const mark = to.searchParams.get("en") ?? "";
+        to.searchParams.set("en", `${mark.startsWith("A") ? "B" : "A"}${"A".repeat(21)}`);
+        return { address: to.href, had: /^[A-Za-z0-9_-]{22}$/.test(mark) };
+    };
+    let epochOfB;
+    let addressOfNine;
+    await walked(
+        "7.9",
+        `the vault's record is made the one from before once more and Safari ends and is started again: Home rests at its note for ${B.name} as in 7.6; the vault's own page asked the node for NO note (its own record did not say the grant), and THE NOTE THAT ROUND'S SIGN-IN PAGE LEFT IS STILL WITH THE NODE, not taken`,
+        async () => {
+            await backInHome(tabOfB, B, `Home as ${B.name}, before the vault's record is made the one from before once more`);
+            await tabOfB.goto("about:blank").catch(() => {});
+            await broom.goto(`${originOf("vault")}/common/whoami`).catch(() => {});
+            check(hostOf(broom) === `vault.${ROOT}`, `the tab could not be taken to the vault's host: it is at ${hostOf(broom)}`);
+            const record = await broom.evaluate(recordFromBefore, { spellings: B.spellings, app: "home" });
+            await broom.goto("about:blank").catch(() => {});
+            check(record.found === 1 && record.said === 1 && record.left === 0 && typeof record.was[0] === "number", `the vault's own storage holds ${record.found} record(s) that Home was given ${B.name}, of which ${record.said} said an epoch and ${record.left} still do(es): this line is of ONE record, which said one and no longer does`);
+            epochOfB = record.was[0];
+            const ended = await safariEnded();
+            const from = { presses: p.presses, asked: p.asked.length, questions: questions.length, notes: notesAsked.length, addresses: vaultAddresses.length };
+            const rest = await restsAtItsNote(tabOfB, B, `Home at rest at its note for ${B.name}, the vault's record being the one from before once more`);
+            const noted = enteredAsked(from.notes);
+            check(rest.rounds === 1 && p.presses === from.presses && p.asked.length === from.asked && questions.length === from.questions, `Home set out for the sign-in page ${rest.rounds} time(s) by itself (the tab went ${rest.way}); ${p.presses - from.presses} press(es); the passkey was asked ${askedSince(from.asked).join(", ") || "nothing"}; the vault's own page asked ${questions.slice(from.questions).join(", ") || "nothing"}: not one round with nothing pressed and nothing asked`);
+            check(vaultAddresses.length === from.addresses + 1, `the tab came to the vault's own page ${vaultAddresses.length - from.addresses} time(s) in that round, not once`);
+            addressOfNine = vaultAddresses[vaultAddresses.length - 1];
+            check(withAnotherMark(addressOfNine).had, `THE ADDRESS THE SIGN-IN PAGE SENT THE TAB TO CARRIES NO MARK of a note (\`en\`): the vault's page asks the node for a note only where the address says one was left`);
+            check(noted.length === 0, `THE VAULT'S OWN PAGE ASKED THE NODE FOR THE SIGN-IN PAGE'S NOTE ${noted.length} TIME(S) (${answered(noted)}) in a round where its own record did not say that Home was given ${B.name} at the epoch that stands: it is asked for last, only where it decides`);
+            check(await noteWaits(), `NO NOTE OF THE SIGN-IN PAGE'S IS WITH THE NODE after that round (the vault's host has no __Host-TRANSIT-entered): the round left none, or it was taken; 7.10 and 7.11 would show nothing of a note that was not taken`);
+            return `the epoch taken out once more; ${ended}; Home set out for the sign-in page once by itself and rests at its note; the address the tab was sent to the vault's own page with carries a mark; the vault's own page asked the node for no note, and the note is still with the node`;
+        },
+        { fatal: false },
+    );
+    await walked(
+        "7.10",
+        `the vault's record is made whole again (its epoch put back): everything the vault's own page knows by itself now says "the grant that was given before", and the note of 7.9's round is still with the node. ${B.name} presses at Home's note: the vault's own page ASKS all the same, once (a note is its own round's and no other's), and asks the node for NO note in a round a person pressed for`,
+        async () => {
+            check(epochOfB !== undefined, `7.9 took no epoch out of the vault's record: there is none to put back`);
+            await broom.goto(`${originOf("vault")}/common/whoami`).catch(() => {});
+            check(hostOf(broom) === `vault.${ROOT}`, `the tab could not be taken to the vault's host: it is at ${hostOf(broom)}`);
+            const record = await broom.evaluate(recordFromBefore, { spellings: B.spellings, app: "home", epoch: epochOfB });
+            await broom.goto("about:blank").catch(() => {});
+            check(record.found === 1 && record.left === 1, `the vault's own storage holds ${record.found} record(s) that Home was given ${B.name}, of which ${record.left} say(s) an epoch after it was put back: this line is of ONE record that says the epoch that stands`);
+            check(await noteWaits(), `THE NOTE OF 7.9's ROUND IS NO LONGER WITH THE NODE (its two minutes are over, or something took it): this line would show nothing of a note that was left untaken`);
+            const from = { notes: notesAsked.length };
+            const back = await backInHome(tabOfB, B, `Home as ${B.name}, from its note`, async () => void (hostOf(tabOfB) === AT.home || (await tabOfB.goto(`${HOME}/`))));
+            const noted = enteredAsked(from.notes);
+            const cost = `on the way: ${back.met.join("; ") || "nothing was met"}; ${back.presses} press(es); the passkey was asked ${back.asked.join(", ") || "nothing"}; the vault's own page asked ${back.questions.join(", ") || "nothing"}; the node was asked for the sign-in page's note ${noted.length} time(s) (${answered(noted)})`;
+            check(back.questions.length === 1, `THE VAULT'S OWN PAGE ASKED ${back.questions.length} TIME(S) whether Home may use ${B.name}, not once, in a round a person pressed for: A NOTE THAT AN EARLIER ROUND LEFT WAS TAKEN FOR THIS ROUND'S. ${cost}`);
+            check(back.presses === 1 && back.asked.length === 0, `more was needed than the one press at Home's note and the vault's own question: ${cost}`);
+            check(noted.length === 0, `THE VAULT'S OWN PAGE ASKED THE NODE FOR THE SIGN-IN PAGE'S NOTE ${noted.length} TIME(S) (${answered(noted)}) IN A ROUND A PERSON PRESSED FOR: such a round is sent no note and its address carries no mark, and a question that finds nothing is a failed request in the browser's list. ${cost}`);
+            return `the epoch put back; Home acts as ${B.name} again; ${cost}`;
+        },
+        { fatal: false },
+    );
+    await walked(
+        "7.11",
+        `AN ADDRESS SOMEBODY WROTE: the address 7.9's round sent the tab to the vault's own page with, with another mark where the note's own goes, while that note is still with the node and the vault's own records say the grant. The vault's own page asks the node, finds a note that is NOT THIS ADDRESS'S, gives nothing, and the note is gone`,
+        async () => {
+            check(addressOfNine, `7.9 kept no address of the vault's own page`);
+            check(await noteWaits(), `THE NOTE OF 7.9's ROUND IS NO LONGER WITH THE NODE (its two minutes are over, or 7.10's round took it): this line would show nothing of a note with another mark than the address's`);
+            const made = withAnotherMark(addressOfNine);
+            check(made.had, `the address of 7.9's round carries no mark to change`);
+            const went = await vaultPageByAddress(tabOfB, made.address);
+            const waits = await noteWaits();
+            check(!went.gave && went.nothing === "quiet", `THE VAULT'S OWN PAGE ${went.gave ? `GAVE HOME'S PAGES ${B.name}'S KEYS` : `left for ${went.to} saying "${went.nothing ?? "nothing"}"`} at an address whose mark is not the note's (it asked the node for the note ${went.asks.length} time(s), ${answered(went.asks)}): a note is honoured only at the address that carries its own mark`);
+            check(went.asks.length === 1 && went.asks[0].status === 200, `the vault's own page asked the node for the note ${went.asks.length} time(s) (${answered(went.asks)}), not once with the note there: this line met no note with another mark than the address's`);
+            check(!waits, `the note is still with the node after the vault's own page asked for it: it is taken once, whatever it says`);
+            // (Home as B again before the next line: opened by its address, it acts as B as 7.10 left it.)
+            const after = unasked(B, await backInHome(tabOfB, B, `Home as ${B.name}, after the address somebody wrote`));
+            return `the vault's own page asked the node once, was answered with the note of 7.9's round, and left for ${went.to} having given nothing ("${went.nothing}"); the note is gone; Home, opened by its address afterwards: ${after}`;
+        },
+        { fatal: false },
+    );
+    /** The questions for the sign-in page's note that 7.12 makes on purpose and that are answered "nothing in transit": not counted by 9.6. */
+    const askedOnPurpose = [];
+    await walked(
+        "7.12",
+        `THE SAME ADDRESS A SECOND TIME: Safari ends and is started again, Home comes back as ${B.name} by itself (the vault's own page took that round's note and gave), and the address that round sent the tab to the vault's own page with is loaded once more: the note was taken once and is gone, the vault's own page finds nothing and gives nothing`,
+        async () => {
+            const ended = await safariEnded();
+            const from = { notes: notesAsked.length, addresses: vaultAddresses.length };
+            const said = unasked(B, await backInHome(tabOfB, B, `Home as ${B.name} after Safari was started again`));
+            const first = enteredAsked(from.notes);
+            check(vaultAddresses.length === from.addresses + 1 && first.length === 1 && first[0].status === 200, `in the round Home made by itself the tab came to the vault's own page ${vaultAddresses.length - from.addresses} time(s) and the node was asked for the sign-in page's note ${first.length} time(s) (${answered(first)}): not one visit that took one note`);
+            const address = vaultAddresses[vaultAddresses.length - 1];
+            const mark = notesAsked.length;
+            const went = await vaultPageByAddress(tabOfB, address);
+            for (let i = mark; i < notesAsked.length; i += 1) if (notesAsked[i].slot === "entered" && notesAsked[i].status === 404 && went.asks.includes(notesAsked[i])) askedOnPurpose.push(notesAsked[i]);
+            check(!went.gave && went.nothing === "quiet", `THE VAULT'S OWN PAGE ${went.gave ? `GAVE HOME'S PAGES ${B.name}'S KEYS A SECOND TIME` : `left for ${went.to} saying "${went.nothing ?? "nothing"}"`} at an address whose note was taken already (it asked the node ${went.asks.length} time(s), ${answered(went.asks)}): a note is taken once`);
+            check(went.asks.length === 1 && went.asks[0].status === 404, `the vault's own page asked the node for the note ${went.asks.length} time(s) (${answered(went.asks)}) at the address loaded a second time, not once with nothing there`);
+            const after = unasked(B, await backInHome(tabOfB, B, `Home as ${B.name}, after the same address a second time`));
+            return `${ended}; ${said}; that round's address loaded once more: the vault's own page asked the node once, was answered "nothing in transit" (404, asked for on purpose here), and left for ${went.to} having given nothing ("${went.nothing}"); Home, opened by its address afterwards: ${after}`;
         },
         { fatal: false },
     );
@@ -1523,6 +1751,21 @@ try {
             check(rest.rounds === 1, `Home set out for the sign-in page ${rest.rounds} time(s) by itself, not once. ${cost}`);
             check(p.presses === from.presses && p.asked.length === from.asked && approvals === from.approvals, `something was pressed, asked of the passkey or asked of the vault's own page while Home came to rest: ${cost}`);
             return `${ended}; the sign-in pages' own session removed; Home set out for the sign-in page ${rest.rounds} time(s) by itself, was sent straight back and rests at its note "${rest.says}"; ${cost}`;
+        },
+        { fatal: false },
+    );
+    await walked(
+        "9.6",
+        `THROUGH THE WHOLE WALK the vault's own page asked the node for a note of the sign-in page's only where one could be: for the note that its record has an app entered as an account, every question but the one 7.12 makes on purpose was answered with the note; and for the note of a press, never in a round nobody pressed for`,
+        async () => {
+            const entered = enteredAsked(0);
+            const missed = entered.filter((one) => one.status !== 200 && !askedOnPurpose.includes(one));
+            const press = notesAsked.filter((one) => one.slot === "chosen");
+            const quietPress = press.filter((one) => one.quiet);
+            check(entered.length - askedOnPurpose.length > 0, `the vault's own page never asked the node for the sign-in page's note in this walk: no round gave again, and this line shows nothing`);
+            check(missed.length === 0, `THE VAULT'S OWN PAGE ASKED THE NODE ${missed.length} TIME(S) FOR A NOTE OF THE SIGN-IN PAGE'S THAT WAS NOT THERE (${answered(missed)}; ${entered.length} question(s) in all, ${askedOnPurpose.length} of them 7.12's own): it is asked for only where the address says one was left and the page's own records say the grant`);
+            check(quietPress.length === 0, `THE VAULT'S OWN PAGE ASKED THE NODE ${quietPress.length} TIME(S) FOR THE NOTE OF A PRESS IN A ROUND NOBODY PRESSED FOR (${answered(quietPress)}): no press is behind such a round, and the question finds nothing`);
+            return `the note that the sign-in page's record has an app entered as an account was asked for ${entered.length} time(s): ${entered.length - askedOnPurpose.length} answered with the note, ${askedOnPurpose.length} answered "nothing in transit" where 7.12 asked on purpose; the note of a press was asked for ${press.length} time(s), none in a round nobody pressed for (${press.filter((one) => one.status === 404).length} of them found nothing: a round a person pressed for in which the sign-in page went on with no press of its own, as on head)`;
         },
         { fatal: false },
     );
