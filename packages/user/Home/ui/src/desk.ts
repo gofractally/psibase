@@ -7,8 +7,7 @@
 //
 // WHAT IS KEPT, in this origin's local storage, PER ACCOUNT: which apps are
 // open, in the order they were opened, where each was (its last route), and
-// the welcome it is in the middle of. An account never sees another's. (What
-// a device kept of the stars of before is carried as it is: `favs`, below.)
+// the welcome it is in the middle of. An account never sees another's.
 
 /** An account's name, and so a label of a host name: nothing else is made into an address. */
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
@@ -65,20 +64,11 @@ export const address = (app: string, path = "/") => `/@${app}${isRoute(path) ? p
 export const originOf = (app: string, where: { protocol: string; host: string }) =>
     `${where.protocol}//${app}.${where.host.slice(where.host.indexOf(".") + 1)}`;
 
-/** The most stars that were kept (the stars of before: starred.ts). */
-export const MAX_FAVS = 24;
-
 export interface Desk {
     /** The apps that are open, in the order they were opened. */
     open: string[];
     /** Where each was: its last route. */
     routes: Record<string, string>;
-    /**
-     * THE STARS OF BEFORE, where this device kept them before the account had settings (the network's panel listed
-     * "favourite" apps until 2026-12-20; it lists the open apps now, net-panel.ts). NOTHING READS THEM AND NOTHING
-     * CHANGES THEM any more: they are carried as they were kept, so that keeping the desk does not take them away.
-     */
-    favs?: string[];
     /** The welcome this account is in the middle of, if any (`Welcome`, below). */
     welcome?: Welcome;
 }
@@ -100,7 +90,6 @@ export const read = (text: string | null): Stored => {
             if (Array.isArray(kept.open)) desk.open = [...new Set(kept.open.filter(isApp))];
             if (kept.routes && typeof kept.routes === "object")
                 for (const [app, path] of Object.entries(kept.routes)) if (isApp(app) && isRoute(path)) desk.routes[app] = path;
-            if (Array.isArray(kept.favs)) desk.favs = [...new Set(kept.favs.filter(isApp))].slice(0, MAX_FAVS);
             const welcome = kept.welcome as Partial<Welcome> | undefined;
             // (An inviter is kept only with the invite it was checked by: `welcomeAsked`.)
             if (welcome && typeof welcome === "object" && (welcome.inviter === "" || (isApp(welcome.inviter) && isInviteId(welcome.invite))) && Number.isInteger(welcome.at) && welcome.at! >= 0 && welcome.at! <= WELCOME_APPS.length)

@@ -9,8 +9,6 @@ import { faultRun } from "./mock-faults.mjs";
 const OPEN = "src/open-apps.ts";
 /** The panel as drawn. */
 const PANEL = "src/net-panel.ts";
-/** What is left of the stars of before. */
-const STARS = "src/starred.ts";
 /** Home's own style sheet. */
 const DOCK = "src/dock.css";
 /** The dummy-hooks page's own: what stands around the panel there. */
@@ -23,8 +21,6 @@ const ROWS = `...panel.open.map((app) => el("div", { class: "open-row" }, opens(
 const CELLS = `...panel.open.map((app) => el("div", { class: "open-cell" }, opens(app, "cell", el("span", {}, app.name)), close(app)))`;
 const NONE = "const apps = !panel.open.length\n        ? [homeRow()]";
 const GROUND = "    background: var(--bar); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);";
-const FIRST = "const first = [...new Set(starred)].flatMap((name) => apps.filter((app) => app.app === name).slice(0, 1));";
-const BOTH = "return [...first, ...apps.filter((app) => !first.includes(app))];";
 
 /** `find` stands exactly once in `file`; `put` takes its place. */
 const FAULTS = [
@@ -97,13 +93,6 @@ const FAULTS = [
     { name: "a phone: the panel is a narrow box at the left", file: DOCK, find: "{ top: var(--top); left: 0; right: 0; width: auto; max-width: none;", put: "{ top: var(--top); left: 0; right: auto; width: 270px; max-width: none;" },
     { name: "the panel's ground is dark whatever the device says", file: DOCK, find: GROUND, put: GROUND.replace("var(--bar)", "#14181d") },
     { name: "the panel's ground is light whatever the device says", file: DOCK, find: GROUND, put: GROUND.replace("var(--bar)", "#ffffff") },
-
-    // ---- the stars of before ----
-    { name: "the seeding is applied to a home screen the person arranged", file: STARS, find: "const starred = settings && settings.launcher === undefined ? settings.favourites : undefined;", put: "const starred = settings ? settings.favourites : undefined;" },
-    { name: "the seeding ignores the starred order (the starred first, in the dock's order)", file: STARS, find: FIRST, put: "const first = apps.filter((app) => starred.includes(app.app));" },
-    { name: "the starred apps come last", file: STARS, find: BOTH, put: "return [...apps.filter((app) => !first.includes(app)), ...first];" },
-    { name: "the apps that were not starred are lost", file: STARS, find: BOTH, put: "return first;" },
-    { name: "the home screen is not seeded (the dummy-hooks page's own)", file: MOCK, find: "apps: seeded(apps, { ...(kept ? { launcher: kept } : {}), ...(starred ? { favourites: starred } : {}) }),", put: "apps," },
 ];
 
 await faultRun({ faults: FAULTS, walk: "open-apps-mock.mjs", me: "open-apps-faults.mjs", scratchName: "open-apps-faults" });

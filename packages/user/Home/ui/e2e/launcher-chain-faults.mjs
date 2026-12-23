@@ -36,13 +36,13 @@ const FAULTS = [
     // (NOT AMONG THESE: where the App Store's icon stands when the store does not name it among the account's apps.
     // On a chain the store adds itself for every new account and its icon has no "Remove": no walk comes there, and
     // a fault planted in that branch, the icon put first, left the walk green.)
-    { name: "the icons stand in another order than the store says", own: true, file: MAIN, find: "apps: seeded([...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured), settings?.get()),", put: "apps: seeded([...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured).reverse(), settings?.get())," },
+    { name: "the icons stand in another order than the store says", own: true, file: MAIN, find: "apps: [...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured),", put: "apps: [...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured).reverse()," },
     {
         name: "the home screen shows the apps the store first said, whatever it says later",
         own: true,
         file: MAIN,
-        find: "apps: seeded([...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured), settings?.get()),",
-        put: 'apps: seeded([...((document.body.dataset.had ||= String(apps.length || "")), apps.slice(0, Number(document.body.dataset.had) || apps.length)), ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured), settings?.get()),',
+        find: "apps: [...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured),",
+        put: 'apps: [...((document.body.dataset.had ||= String(apps.length || "")), apps.slice(0, Number(document.body.dataset.had) || apps.length)), ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured),',
     },
     { name: "the App Store's icon opens the store's own page in the frame", file: MAIN, find: "            closePanel();\n            if (app === STORE_APP) {", put: "            closePanel();\n            if (app === STORE_APP && storeUp) {" },
     { name: `"Remove" takes the icon away and the store is not asked`, file: MAIN, find: "            const removed = await hooks.removeApp(app);", put: '            const removed: Awaited<ReturnType<typeof hooks.removeApp>> = app ? { state: "applied" } : await hooks.removeApp(app);' },

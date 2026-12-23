@@ -27,11 +27,7 @@
 // THE STATES A FRAGMENT OF THE ADDRESS OPENS (each is the same however the page was left before):
 //   (none)                 the sample: a folder, two pages, and three apps open behind Home
 //   #plain                 the launcher as a new person meets it: nothing kept, no app open
-//   #starred               a person who had starred apps before the home screen could be arranged, and never arranged
-//                          it: their starred apps first, in their starred order (starred.ts); no app open
-//   #starred-arranged      the same person once they arranged it: their layout rules, and the two apps they got since
-//                          stand at its end in the store's order, whatever was starred
-//                          (these three are read when the page is loaded, not when the fragment changes)
+//                          (read when the page is loaded, not when the fragment changes)
 //   #ask                   an app asks
 //   #ask-long              an app with a long name asks, with the longest reason an app can give
 //   #ask-two               two apps ask, one after the other
@@ -117,14 +113,11 @@ import { sheetTurns } from "./sheet-turns";
 import { mountNotices, mountSigned } from "./signed";
 import { type SignedSwitches, signedSwitches } from "./signed-core";
 import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-settings";
-import { seeded } from "./starred";
 import { STORE_APP, type StoreCard } from "./store";
 import { asked } from "./watch";
 import { websiteRow } from "./website";
 
 const hooks = dummy.hooks;
-/** `#starred-arranged` in the address (read when the page is loaded): a person who arranged their home screen, had starred apps before, and got two apps since. */
-const ARRANGED_SINCE = location.hash === "#starred-arranged";
 const $ = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...kids: (Node | string)[]) => {
     const made = document.createElement(tag);
@@ -220,13 +213,9 @@ const NETWORK = "Psibase";
 const SITE = { protocol: "https:", host: "home.psibase.example" };
 /** The apps that are open behind Home when the sample is first shown, the one most recently in front first. */
 const OPEN_AT_START = ["mail", "forum", "tokens"];
-/** What the person had starred before (the old setting, in the order they starred), in the states that say so; and the apps they got since they arranged their home screen, in the store's order. */
-const STARS = ["psitube", "activity", "forum"];
-const GOT_SINCE = ["names", "polls"];
-const STARS_ARRANGED = ["polls", ...STARS];
 const seed = () => {
     for (const one of MORE) if (!dummy.data.listing.some((c) => c.account === one.account)) dummy.data.listing.push(one);
-    dummy.data.mine = [...L.appsOf(START), ...(ARRANGED_SINCE ? GOT_SINCE : [])];
+    dummy.data.mine = [...L.appsOf(START)];
     dummy.data.background = ASKED();
     dummy.said("myApps");
     dummy.said("apps");
@@ -236,10 +225,8 @@ const seed = () => {
 // ---------------------------------------------------------------------------------------------------------
 // WHAT IS KEPT. In Home the layout is the person's setting; here, this browser's store.
 const KEPT = "home.launcher.mock.v1";
-/** `#plain` in the address: as a new person meets it, with no layout kept (every app on one page, in the store's order). `#starred`: the same, for a person who had starred apps before. */
-const PLAIN = location.hash === "#plain" || location.hash === "#starred";
-/** The stars of before, as the person's settings would still hold them (starred.ts): only in the two states that say so. */
-const starred: readonly string[] | undefined = location.hash === "#starred" ? STARS : ARRANGED_SINCE ? STARS_ARRANGED : undefined;
+/** `#plain` in the address: as a new person meets it, with no layout kept (every app on one page, in the store's order). */
+const PLAIN = location.hash === "#plain";
 const read = (): L.Layout | undefined => {
     try {
         const stored: unknown = JSON.parse(localStorage.getItem(KEPT) ?? "null");
@@ -328,7 +315,7 @@ const openAtStart = () => {
     for (const app of [...books.frames.keys()]) open.drop(app);
     open.clear();
     places.clear();
-    if (PLAIN || ARRANGED_SINCE) return;
+    if (PLAIN) return;
     for (const app of OPEN_AT_START) load(app);
     // (The last of them was loaded behind and has not been in front, as an app the dock loads for somebody who reaches
     // the person: it stands after those that were.)
@@ -704,8 +691,7 @@ const draw = () => {
     );
     const off = settings ? offWords(settings.state) : undefined;
     launcher.draw(`${dummy.data.account} ${turn}`, {
-        // (Never arranged, by a person who had starred apps before: those first. starred.ts.)
-        apps: seeded(apps, { ...(kept ? { launcher: kept } : {}), ...(starred ? { favourites: starred } : {}) }),
+        apps,
         kept,
         store: STORE_APP,
         offer: net,

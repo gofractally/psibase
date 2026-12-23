@@ -15,7 +15,6 @@ to run here is in `../Supervisor/DOCK-APPS.md`.
 | Addresses (`/@<app>/<the app's own path>`), what is kept per account (open apps, places, a welcome in progress), fuel as one number, the welcome's steps | `ui/src/desk.ts` |
 | The open apps: which are open, in what order, and the one way an app's frame is taken away (a close; an app that left the list) | `ui/src/open-apps.ts` |
 | The network's panel as drawn: the open apps with their closes, Home, "Get more apps", the website | `ui/src/net-panel.ts` |
-| The stars of before: the order of a home screen that was never arranged; never written | `ui/src/starred.ts` |
 | The landing page and the welcome's itinerary | `ui/src/main.ts` ("the landing page", "the welcome") |
 | The welcome's three pages, each its app's own | `Profiles/ui/welcome.html`, `Contacts/ui/welcome.html`, `Favor/ui/welcome.html` (and `src/welcome.ts` beside each) |
 | The one supervisor for every app, what is carried to it, and the dock's own questions for its bar | `ui/src/carry.ts` |
@@ -113,23 +112,10 @@ Each with the alternative that was not taken.
    Dropdown menu currently shows "Favorites", but it should really show
    Open apps, and the home screen is where people organize their
    favorites"; "yes, users should be able to close apps".
-   UNTIL THEN the panel listed the account's "favourite" apps, starred in
-   a list of every app ("Edit" / "All apps") and kept as one of the
-   account's settings (`favourites`). The stars, that list and its row in
-   Settings are gone ("All apps" listed the apps the home screen shows),
-   and nothing writes the setting. What an account's settings hold of it
-   stays as it is, and is read for one thing: A HOME SCREEN THAT WAS NEVER
-   ARRANGED starts with the apps the person had starred, in their starred
-   order, then the rest (`starred.ts` `seeded`, worked out each time from
-   the apps and the old value, with no write; the owner: "Home screen
-   order can be seeded by any favorites the user may have"). Once the
-   person arranges the home screen their layout is kept and rules.
-   SINCE 2026-12-22 THE PAGE HAS NO STARS TO READ: the account's settings
-   are a typed record (decision 35) that has no such member, so a home
-   screen that was never arranged starts in the store's order. `starred.ts`
-   and the mock's two states that show the seeding are still in the tree;
-   whether the stars get a member of the record or leave altogether is
-   not decided.
+   IT IS DECIDED THAT A HOME SCREEN THAT WAS NEVER ARRANGED IS NOT SEEDED
+   FROM OLD STARS: the "favourite" apps the panel listed until then are
+   gone with everything that read, wrote or carried them, and such a home
+   screen starts in the store's order.
    Alternative not taken: the list of every installed app always
    on screen, as a column at the left with a dot beside the loaded ones
    (what this was until 2026-12-10); with each app's own header under the
@@ -320,8 +306,7 @@ Each with the alternative that was not taken.
     things look (decision 24), and forgetting where each app was. The
     first is one of the account's settings (`desk.ts HomeSettings`: the
     page's view of the account's settings record, decision 35); the second is an action on what the
-    dock keeps on this device of where each app was, not a setting. (Which
-    apps are favourites was a third until 2026-12-20: decision 3.)
+    dock keeps on this device of where each app was, not a setting.
     Alternative not taken: a link to an app of settings; there is none.
 20. **The fuel link opens "Get resources" in the Resources app,
     `/@vserver/#get`** (`main.ts GET_RESOURCES`; 2026-12-10). That section

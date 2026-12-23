@@ -1,6 +1,6 @@
 // Walks THE OPEN APPS IN THE NETWORK'S PANEL on the dummy hooks (mock-dist/index.html, built by `yarn mock`), headless,
 // as a person would: the bar's first button, the list of the open apps and their closes, at a wide window and on a
-// phone; and the order of a home screen that was never arranged, for somebody who had starred apps before.
+// phone.
 //
 //   node e2e/open-apps-mock.mjs <chromium|webkit> [the page's file] [a folder for pictures | none]
 //
@@ -22,7 +22,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { pressOn, until } from "./launcher-steps.mjs";
-import { phone, placed, wide } from "./open-apps-steps.mjs";
+import { phone, wide } from "./open-apps-steps.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [engine, file = path.join(here, "..", "mock-dist", "index.html"), shotsArg = "none"] = process.argv.slice(2);
@@ -45,10 +45,6 @@ const NETWORK = "Psibase";
 const NAMES = { tokens: "Wallet", mail: "Mail", forum: "Forum" };
 /** The apps that are open behind Home when the sample is first shown, the one most recently in front first. */
 const OPEN = ["mail", "forum", "tokens"];
-/** Never arranged, by somebody who had starred PsiTube, Activity and Forum, in that order: those, then the rest in the store's order. */
-const STARRED = ["psitube", "activity", "forum", "tokens", "mail", "chat", "ipfs", "exchange", "appstore", "profiles", "contacts", "vserver", "accounts", "config", "teams", "invite"];
-/** Arranged (the sample's layout), by somebody who had starred Polls first of all and got Names and Polls since: the layout, then the two in the store's order. */
-const ARRANGED = ["tokens", "mail", "chat", "ipfs", "forum", "exchange", "appstore", "profiles", "contacts", "psitube", "f:1", "teams", "invite", "activity", "names", "polls"];
 
 let bad = 0;
 let where = "";
@@ -61,8 +57,8 @@ const check = (ok, what) => {
 };
 
 const ready = (page) => page.waitForFunction(() => document.documentElement.dataset.ready === "1" && document.querySelector("#track .slot"), null, { timeout: 5000 });
-/** A person's browser at the page, in the state its address opens (`hash`), and what the steps need of this runner. */
-const open = async (browser, { width, height, scheme = "light", touch = false, hash = "", tag }) => {
+/** A person's browser at the page, and what the steps need of this runner. */
+const open = async (browser, { width, height, scheme = "light", touch = false, tag }) => {
     const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme, deviceScaleFactor: 2, hasTouch: touch, isMobile: false });
     const page = await context.newPage();
     const errors = [];
@@ -72,7 +68,7 @@ const open = async (browser, { width, height, scheme = "light", touch = false, h
     page.on("request", (request) => {
         if (request.url().split("#")[0] !== address && !request.url().startsWith("data:")) errors.push(`a request went out: ${request.url()}`);
     });
-    await page.goto(`${address}${hash}`);
+    await page.goto(address);
     await ready(page);
     const frame = (app) => `#mock-frames .mock-frame[data-frame="${app}"]`;
     const t = {
@@ -113,15 +109,6 @@ const part = (name, options, steps) => async (browser) => {
 const parts = [
     part("1280", { width: 1280, height: 900, tag: "1280" }, (t) => wide(t, OPEN)),
     part("390", { width: 390, height: 844, scheme: "dark", touch: true, tag: "390" }, (t) => phone(t, OPEN)),
-    part("1280, starred and never arranged", { width: 1280, height: 900, hash: "#starred", tag: "starred" }, async (t) => {
-        const order = await placed(t);
-        check(JSON.stringify(order) === JSON.stringify(STARRED), `a home screen that was never arranged starts with the apps the person had starred, in their starred order, then the rest (${order.join(", ")})`);
-        await t.picture("home-screen");
-    }),
-    part("1280, starred and arranged", { width: 1280, height: 900, hash: "#starred-arranged", tag: "arranged" }, async (t) => {
-        const order = await placed(t);
-        check(JSON.stringify(order) === JSON.stringify(ARRANGED), `a home screen the person arranged is as they arranged it, and the apps they got since stand at its end in the store's order, whatever was starred (${order.join(", ")})`);
-    }),
 ];
 
 let browser;

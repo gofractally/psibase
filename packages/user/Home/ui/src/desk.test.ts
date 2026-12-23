@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain } from "./desk";
+import { accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -152,16 +152,6 @@ describe("THE DOCK'S ACCOUNT BY ITS TWO KEEPERS: the node's session and this dev
         expect(another.said).toContain("bob");
         expect(another.presses.map((p) => p.account)).toEqual(["alice", "bob"]);
         expect(another.presses.map((p) => p.label)).toEqual(["Continue as alice", "Continue as bob"]);
-    });
-});
-
-describe("the stars a device kept before the account had settings", () => {
-    it("are carried with the account's desk as they were kept, held to app names (keeping the desk does not take them away)", () => {
-        const stored = read(JSON.stringify({ v: 1, desks: { alice: { open: [], routes: {}, favs: ["forum", "forum", "BAD", 3, "tokens"] }, bob: { open: [], routes: {} } } }));
-        expect(stored.desks.alice.favs).toEqual(["forum", "tokens"]);
-        expect(stored.desks.bob.favs).toBeUndefined();
-        const many = read(JSON.stringify({ v: 1, desks: { alice: { favs: Array.from({ length: 60 }, (_, i) => `app${i}`) } } }));
-        expect(many.desks.alice.favs).toHaveLength(MAX_FAVS);
     });
 });
 

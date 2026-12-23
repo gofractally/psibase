@@ -1,9 +1,8 @@
 // Plants faults, one at a time, in what makes the network's panel list the open apps, and says which tests each turns
-// red: which apps are open and what a close takes away (open-apps.ts), the panel as drawn (net-panel.ts), what is left
-// of the stars of before (starred.ts), and how the dock's page uses the open apps and the panel (main.ts, read by
-// open-apps-wiring.test.ts).
+// red: which apps are open and what a close takes away (open-apps.ts), the panel as drawn (net-panel.ts), and how the
+// dock's page uses the open apps and the panel (main.ts, read by open-apps-wiring.test.ts).
 //
-//   node src/open-apps.faults.mjs [open-apps|net-panel|starred|wiring]      (from packages/user/Home/ui; Node 22, offline)
+//   node src/open-apps.faults.mjs [open-apps|net-panel|wiring]      (from packages/user/Home/ui; Node 22, offline)
 //
 // A fault here is what a careless edit makes: every function keeps its name and what it takes, and does the wrong
 // thing. Each part and its tests are copied to a scratch folder of this run's own, inside this package (so that the
@@ -103,30 +102,6 @@ const PANEL_FAULTS = [
     ["the rows of the installed app are not drawn", `        ...panel.first,\n`, ""],
 ];
 
-const STARRED = "const starred = settings && settings.launcher === undefined ? settings.favourites : undefined;";
-const FIRST = "const first = [...new Set(starred)].flatMap((name) => apps.filter((app) => app.app === name).slice(0, 1));";
-const BOTH = "return [...first, ...apps.filter((app) => !first.includes(app))];";
-const WITHOUT = `Object.fromEntries(Object.entries(values).filter(([key]) => key !== "favourites")) as Omit<T, "favourites">;`;
-const STARRED_FAULTS = [
-    ["the seeding is applied to a home screen the person arranged", STARRED, "const starred = settings ? settings.favourites : undefined;"],
-    ["a home screen arranged with nothing on it counts as never arranged", STARRED, "const starred = settings && (settings.launcher === undefined || !((settings.launcher as { pages?: unknown[][] }).pages ?? []).flat().length) ? settings.favourites : undefined;"],
-    ["the seeding ignores the starred order (the starred first, in the dock's order)", FIRST, "const first = apps.filter((app) => starred.includes(app.app));"],
-    ["the starred apps come in the opposite of their starred order", FIRST, "const first = [...new Set(starred)].reverse().flatMap((name) => apps.filter((app) => app.app === name).slice(0, 1));"],
-    ["an app starred twice stands twice", FIRST, "const first = starred.flatMap((name) => apps.filter((app) => app.app === name).slice(0, 1));"],
-    ["a star for an app the person no longer has makes an app of it", FIRST, "const first = [...new Set(starred)].map((name) => apps.find((app) => app.app === name) ?? ({ ...apps[0], app: name } as A));"],
-    ["the starred apps come last", BOTH, "return [...apps.filter((app) => !first.includes(app)), ...first];"],
-    ["the starred apps stand twice: first, and where they were", BOTH, "return [...first, ...apps];"],
-    ["the apps that were not starred are lost", BOTH, "return first;"],
-    ["the rest comes in the alphabet's order, not the dock's", BOTH, "return [...first, ...apps.filter((app) => !first.includes(app)).sort((a, b) => a.app.localeCompare(b.app))];"],
-    ["with every star taken away the apps are turned round", "if (!starred) return [...apps];", "if (!starred) return [...apps];\n    if (!starred.length) return [...apps].reverse();"],
-    ["with no stars the apps come back in the alphabet's order", "if (!starred) return [...apps];", "if (!starred) return [...apps].sort((a, b) => a.app.localeCompare(b.app));"],
-    ["what was handed in is put in order itself", "if (!starred) return [...apps];", "if (!starred) return [...apps];\n    (apps as A[]).sort((a, b) => starred.indexOf(b.app) - starred.indexOf(a.app));"],
-    ["a write of the settings carries the stars", WITHOUT, `Object.fromEntries(Object.entries(values)) as Omit<T, "favourites">;`],
-    ["a write of the settings carries the stars as nothing (the kept ones are taken away)", WITHOUT, `Object.fromEntries(Object.entries(values).map(([key, value]) => [key, key === "favourites" ? undefined : value])) as Omit<T, "favourites">;`],
-    ["a write of the settings carries its first key only", WITHOUT, `Object.fromEntries(Object.entries(values).filter(([key]) => key !== "favourites").slice(0, 1)) as Omit<T, "favourites">;`],
-    ["the stars are taken out of what was handed in", `export const withoutStars = <T extends object>(values: T): Omit<T, "favourites"> =>\n    `, `export const withoutStars = <T extends object>(values: T): Omit<T, "favourites"> =>\n    (delete (values as { favourites?: unknown }).favourites, values) &&\n    `],
-];
-
 const GO_HOME = "    storeUp = false;\n    drawDesktop();\n    showDesktop(true);\n";
 const WIRING_FAULTS = [
     ["the list is made of a copy of the dock's frames, taken once", "books: { frames, titles, heights, greeted, silent, slots, left },", "books: { frames: new Map(frames), titles, heights, greeted, silent, slots, left },"],
@@ -154,19 +129,16 @@ const WIRING_FAULTS = [
     ["the panel's Home has a way of its own (not the one a close uses)", "            return goHome();", "            return showDesktop(true);"],
     ["an app behind closed: nothing is drawn again", "    draw: () => draw(),\n});", "    draw: () => undefined,\n});"],
     ["an app that left the list is taken away by a copy that forgets less", "    for (const app of gone) opens.drop(app);\n", "    for (const app of gone) {\n        frames.get(app)?.remove();\n        frames.delete(app);\n    }\n"],
-    ["the stars a device kept are moved into the settings again", "    readAsksGone(as);\n    keepPreferences(who,", "    if (desk.favs !== undefined) mine.set({ favourites: desk.favs } as never);\n    readAsksGone(as);\n    keepPreferences(who,"],
-    ["the list of every app is still in the page", `        case "close-panel":\n            return closePanel();`, `        case "close-panel":\n            return closePanel();\n        case "net-all":\n            return openPanel("net");`],
 ];
 
 /** The parts: the file the faults go into, and its tests. */
 const SETS = [
     { name: "open-apps", model: "open-apps.ts", tests: "open-apps.test.ts", faults: OPEN_FAULTS },
     { name: "net-panel", model: "net-panel.ts", tests: "net-panel.test.ts", faults: PANEL_FAULTS },
-    { name: "starred", model: "starred.ts", tests: "starred.test.ts", faults: STARRED_FAULTS },
     // (main.ts is read by its tests, not loaded: its copy is a text beside them.)
     { name: "wiring", model: "main.ts", tests: "open-apps-wiring.test.ts", faults: WIRING_FAULTS },
 ];
-/** `node src/open-apps.faults.mjs starred`: one part only. */
+/** `node src/open-apps.faults.mjs net-panel`: one part only. */
 const only = process.argv[2];
 const sets = SETS.filter((set) => !only || set.name === only);
 if (!sets.length) throw new Error(`no such part: ${only} (${SETS.map((set) => set.name).join(", ")})`);

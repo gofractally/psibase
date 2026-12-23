@@ -98,9 +98,6 @@ pub struct Launcher {
 
 /// The dock's settings of one account.
 ///
-/// (`favourites`, which the page's older form names, is not here: nothing
-/// writes it.)
-///
 /// (It is psio's JSON text too, `JsonText`: the vectors file has each
 /// record as text, and the terminal's settings view prints the record.)
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
