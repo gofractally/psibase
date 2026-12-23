@@ -871,15 +871,24 @@ The walk types a price and an amount and presses at once.
   then what the wallet lists; what there is of one is both together.
 - ONE TRANSACTION. `create_market` asks first what the exchange holds of
   each token (`Want::Held`), and for what that lacks adds `ex.open` and
-  the wallet's transfer (`request_payment`), base then quote, before
-  `createMarket`: nothing is paid in that the market does not take, and
-  a market the exchange balance covers asks the wallet nothing.
-- WHAT THE WALLET LACKS: ONE APPROVAL FOR SEVERAL PAYMENTS. It approves
-  one payment a call, so a first market is the read grant and TWO of the
-  wallet's pages. In a host that does not hold the call (no view shown
-  over ours) the first approval is used up by the call that ends at the
-  second payment, and is asked again (`tests/intents.rs`, the declined
-  market). The service lacks nothing: `open` takes any token.
+  the wallet's transfer, base then quote, before `createMarket`: the
+  rows are opened first, then the transfers, then the market. Nothing is
+  paid in that the market does not take, and a market the exchange
+  balance covers asks the wallet nothing.
+- ONE QUESTION FOR THE TWO PAYMENTS (issue 3230). Where both tokens
+  lack, the two transfers are asked of the wallet together
+  (`request_payments`): one page of the wallet's that lists both, one
+  answer for both, and the wallet adds both transfers or none. So a
+  first market is the read grant and ONE page. What is asked is the
+  intent's arguments and what the exchange balance holds, and nothing
+  else: the same press again asks for the same two transfers in the
+  same order, which is how the wallet knows the answer it gave
+  (`tests/intents.rs`, the declined market). One token that lacks is
+  asked alone (`request_payment`), never as a set of one. A set carries
+  no standing permission: the wallet takes none with one, and the
+  plugin has no place to ask one beside several transfers
+  (`src/lib.rs`, `Asks`). The service lacks nothing: `open` takes any
+  token.
 
 TWO TOKENS OF DIFFERENT PLACES AND WORTH (a token of 4 places priced in
 one of 8 that is worth 100,000 of it: prices near 0.00001). The plugin and

@@ -471,9 +471,16 @@ fn pay_in(person: &str, token: u32, amount: u64) -> [Step; 2] {
     ]
 }
 
+/// How many times the wallet was asked with `method` (`request_payment`: one transfer; `request_payments`:
+/// the several of one action).
+fn payment_calls(host: &Host, method: &str) -> usize {
+    host.wallet.calls.iter().filter(|c| *c == method).count()
+}
+
 /// THE FIRST MARKET OF A NETWORK is made from the page by a person who has the two tokens in the wallet and
-/// nothing at the exchange: ONE transaction, each token's row opened and paid in from the wallet (the
-/// person's own transfer, added by the wallet), and then the market. Its tokens are the wallet's own list.
+/// nothing at the exchange: ONE transaction, each token's row opened, both paid in from the wallet (the
+/// person's own transfers, added by the wallet), and then the market. THE WALLET IS ASKED ONCE FOR THE TWO
+/// TRANSFERS, the base's first. Its tokens are the wallet's own list.
 #[test]
 fn the_first_market_is_one_transaction_paid_in_from_the_wallet_and_its_tokens_are_the_wallets_own_list(
 ) {
@@ -510,14 +517,15 @@ fn the_first_market_is_one_transaction_paid_in_from_the_wallet_and_its_tokens_ar
         make_market(BASE, QUOTE, 10_000_000, 2_000_000),
     );
     assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
+    // (Both rows are opened before the wallet is asked; its two transfers stand together, the base's first.)
     let [open_base, pay_base] = pay_in("dave", BASE, 10_000_000);
     let [open_quote, pay_quote] = pay_in("dave", QUOTE, 2_000_000);
     assert_eq!(
         host.applied,
         vec![vec![
             open_base,
-            pay_base,
             open_quote,
+            pay_base,
             pay_quote,
             Step::Ex(
                 "createMarket".into(),
@@ -525,26 +533,40 @@ fn the_first_market_is_one_transaction_paid_in_from_the_wallet_and_its_tokens_ar
             )
         ]]
     );
-    // What the wallet was asked: each amount with its own token's places (4 and 2), each time asked, back to the page.
-    let asked: Vec<(u32, &str, bool, &str)> = host
-        .wallet
-        .payments
-        .iter()
-        .map(|p| {
-            (
-                p.token,
-                p.amount.as_str(),
-                p.standing.is_some(),
-                p.back.as_str(),
-            )
-        })
-        .collect();
+    // What the wallet was asked: ONE question for the two transfers and none for one alone; each amount with
+    // its own token's places (4 and 2), into the person's exchange balance, back to the page.
     assert_eq!(
-        asked,
-        vec![
-            (BASE, "1000.0000", false, "/"),
-            (QUOTE, "20000.00", false, "/")
-        ]
+        (
+            payment_calls(&host, "request_payments"),
+            payment_calls(&host, "request_payment")
+        ),
+        (1, 0),
+        "{:?}",
+        host.wallet.calls
+    );
+    assert!(host.wallet.payments.is_empty());
+    let [set] = &host.wallet.sets[..] else {
+        panic!("one set was added: {} were", host.wallet.sets.len())
+    };
+    let spot = tokens_client_api::Address {
+        trustee: "ex".into(),
+        beneficiary: "dave".into(),
+        kind: api::SPOT_KIND,
+        ..Default::default()
+    };
+    let transfer = |token: u32, amount: &str| tokens_client_api::Payment {
+        token,
+        amount: amount.into(),
+        from: Default::default(),
+        to: spot.clone(),
+        memo: "deposit".into(),
+    };
+    assert_eq!(
+        (&set.payments, set.back.as_str()),
+        (
+            &vec![transfer(BASE, "1000.0000"), transfer(QUOTE, "20000.00")],
+            "/"
+        )
     );
     assert_eq!(host.open_transactions(), 0);
     // The market stands with the liquidity in it, and nothing is left at the exchange beside it.
@@ -628,9 +650,18 @@ fn a_market_is_paid_from_the_exchange_balance_and_only_what_that_lacks_is_asked_
             make_market(BASE, QUOTE, 10_000_000, 20_000_000)
         )]]
     );
-    assert!(host.wallet.payments.is_empty());
+    assert_eq!(
+        (
+            payment_calls(&host, "request_payment"),
+            payment_calls(&host, "request_payments")
+        ),
+        (0, 0),
+        "{:?}",
+        host.wallet.calls
+    );
     host.block();
     // More of one than is held (990 000 000 now): what lacks of THAT one is paid in, and the other is not touched.
+    // ONE transfer is asked alone, as a deposit is: never as a set of one.
     assert_eq!(
         host.latest(&balances)["balances"][0]["spot"],
         json!(990_000_000u64)
@@ -660,6 +691,15 @@ fn a_market_is_paid_from_the_exchange_balance_and_only_what_that_lacks_is_asked_
             .collect::<Vec<_>>(),
         vec![(BASE, "0.0123")]
     );
+    assert_eq!(
+        (
+            payment_calls(&host, "request_payment"),
+            payment_calls(&host, "request_payments")
+        ),
+        (1, 0),
+        "{:?}",
+        host.wallet.calls
+    );
     // The same token twice: the service's words; no payment was asked for it.
     let receipt = host.intent(
         "create_market",
@@ -669,10 +709,11 @@ fn a_market_is_paid_from_the_exchange_balance_and_only_what_that_lacks_is_asked_
     assert_eq!(
         (
             host.wallet.payments.len(),
+            host.wallet.sets.len(),
             host.applied.len(),
             host.open_transactions()
         ),
-        (1, 2, 0)
+        (1, 0, 2, 0)
     );
 }
 
@@ -727,8 +768,8 @@ fn a_market_is_not_made_on_a_balance_the_wallet_could_not_say(who: &str) {
         host.applied,
         vec![vec![
             open_base,
-            pay_base,
             open_quote,
+            pay_base,
             pay_quote,
             Step::Ex(
                 "createMarket".into(),
@@ -749,11 +790,16 @@ fn a_market_is_not_made_on_a_balance_the_wallet_could_not_say_under_a_name_that_
     a_market_is_not_made_on_a_balance_the_wallet_could_not_say(HASHED);
 }
 
-/// A payment the person does not allow ends it: nothing is sent, also not the payment they did allow, and the
-/// transaction is dropped. Where the wallet may not be read, the list says so and is not empty.
+/// THE ONE QUESTION FOR A MARKET'S TWO TRANSFERS, NOT ANSWERED, DECLINED, AND ASKED AGAIN. The wallet names
+/// both amounts in its one sentence, the base's first, and holds ONE request. The same press again asks for
+/// the same two transfers in the same order: the wallet knows it for the request that waits. Declined, it
+/// ends: nothing is sent, neither transfer is made, and the transaction is dropped. The press after that is a
+/// new question, of the same two; allowed, the market is made in one transaction. Where the wallet may not be
+/// read, the list says so and is not empty.
 #[test]
 fn a_first_market_whose_payment_is_declined_moves_nothing_and_an_unread_wallet_is_not_an_empty_list(
 ) {
+    const SENTENCE: &str = "@ex wants to move 1000.0000 issuer.#1 and 20000.00 issuer.#2.";
     let mut host = newcomer();
     // (The wallet's view is not shown by this host: its call ends with the request, and the person decides it there.)
     host.wallet.approve = false;
@@ -764,31 +810,41 @@ fn a_first_market_whose_payment_is_declined_moves_nothing_and_an_unread_wallet_i
         )
         .map(|receipt| psio::from_pssz::<api::Receipt>(&receipt).unwrap())
     };
+    // What the wallet has on record: each transfer's token and units, in the order asked.
+    let on_record = |host: &Host| -> Vec<Vec<(u32, u64)>> {
+        host.wallet
+            .asked_sets
+            .iter()
+            .map(|set| set.lines.iter().map(|l| (l.token, l.units)).collect())
+            .collect()
+    };
+    let two = vec![(BASE, 10_000_000), (QUOTE, 2_000_000)];
     let failure = make(&mut host).expect_err("the wallet's failure");
     assert!(
-        failure.starts_with("needs-user: tokens ")
-            && failure.ends_with("@ex wants to move 1000.0000 issuer.#1."),
+        failure.starts_with("needs-user: tokens ") && failure.ends_with(SENTENCE),
         "{failure}"
     );
-    let first = host.wallet.waiting()[0].clone();
-    host.wallet.decide(&first, true);
-    // The first is allowed; the second is asked, and the person says no to it.
+    let first = host.wallet.waiting();
+    assert_eq!(
+        (first.len(), on_record(&host)),
+        (1, vec![two.clone()]),
+        "one request, of the two transfers"
+    );
+    assert_eq!(
+        (host.open_transactions(), host.applied.len()),
+        (0, 0),
+        "nothing is left open while the person decides"
+    );
+    // THE SAME PRESS AGAIN, not answered yet: the same two transfers in the same order, so the same request.
     let failure = make(&mut host).expect_err("the wallet's failure");
-    assert!(
-        failure.ends_with("@ex wants to move 20000.00 issuer.#2."),
-        "{failure}"
+    assert!(failure.ends_with(SENTENCE), "{failure}");
+    assert_eq!(
+        (host.wallet.waiting(), on_record(&host)),
+        (first.clone(), vec![two.clone()]),
+        "asked again, it is the request that waits"
     );
-    let second = host.wallet.waiting()[0].clone();
-    host.wallet.decide(&second, false);
-    // (An approval is used once, and the call that used the first ended at the second: where the host does not
-    // hold the call through the person's decision, the first is asked again. Under a host that holds it, the
-    // two are decided within the one call.)
-    assert!(make(&mut host)
-        .expect_err("the wallet's failure")
-        .ends_with("@ex wants to move 1000.0000 issuer.#1."));
-    let again = host.wallet.waiting()[0].clone();
-    assert!(again != first && again != second);
-    host.wallet.decide(&again, true);
+    // DECLINED: for all of it.
+    host.wallet.decide(&first[0], false);
     let receipt = make(&mut host).unwrap();
     assert_eq!(
         (receipt.state.as_str(), receipt.refused.as_deref()),
@@ -800,15 +856,46 @@ fn a_first_market_whose_payment_is_declined_moves_nothing_and_an_unread_wallet_i
         host.applied
     );
     assert_eq!(host.open_transactions(), 0);
-    assert_eq!(
+    let held = |host: &Host| {
         (
             host.chain
                 .model
                 .ledger
                 .balance(&Address::wallet("dave"), BASE),
-            host.chain.model.markets.len()
+            host.chain
+                .model
+                .ledger
+                .balance(&Address::wallet("dave"), QUOTE),
+            host.chain.model.markets.len(),
+        )
+    };
+    assert_eq!(held(&host), (500_000_000, 500_000_000, 0));
+    assert!(host.wallet.sets.is_empty() && host.wallet.payments.is_empty());
+
+    // THE PRESS AFTER A DECLINE IS A NEW QUESTION, of the same two; allowed, the market is made.
+    let failure = make(&mut host).expect_err("the wallet's failure");
+    assert!(failure.ends_with(SENTENCE), "{failure}");
+    let again = host.wallet.waiting();
+    assert!(again.len() == 1 && again != first, "{again:?} {first:?}");
+    assert_eq!(on_record(&host), vec![two]);
+    host.wallet.decide(&again[0], true);
+    let receipt = make(&mut host).unwrap();
+    assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
+    assert_eq!(
+        (
+            host.applied.len(),
+            host.wallet.sets.len(),
+            payment_calls(&host, "request_payment"),
+            host.open_transactions()
         ),
-        (500_000_000, 0)
+        (1, 1, 0, 0),
+        "one transaction, one set, and never a transfer asked alone"
+    );
+    host.block();
+    assert_eq!(held(&host), (490_000_000, 498_000_000, 1));
+    assert!(
+        host.wallet.waiting().is_empty() && host.wallet.asked_sets.is_empty(),
+        "the approval is used up"
     );
 
     // THE WALLET HAS NOT LET THIS APP READ: the list is null (not known), never an empty list (no tokens).
