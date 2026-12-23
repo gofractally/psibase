@@ -64,9 +64,19 @@
 // sign-in provider with a page of its own (#login, #approve), three a page
 // that is not on the network (OUTSIDE_PAGE), and four the Bitcoin wallet,
 // which is another package than the network's own: where the chain has only
-// the development provider, nothing answers at OUTSIDE_PAGE, or the Bitcoin
-// wallet is not on the chain, those are NOT WALKED and say why, in their
-// line and at the end (`needs` in the table).
+// the development provider, OUTSIDE_PAGE is not set or nothing answers at
+// it, or the Bitcoin wallet is not on the chain, those are NOT WALKED and
+// say why, in their line and at the end (`needs` in the table). A flow that
+// starts from that page holds that its tab IS at it before it goes on
+// (`toOutside`): a start that failed stops the flow, and is not taken for a
+// start.
+//
+// THE PAGE THAT IS NOT ON THE NETWORK (outside-page.mjs) IS SERVED OVER
+// https, on a host name that is not the network's, with a leaf of the
+// rig's own CA: OUTSIDE_PAGE=https://<that host>[:<port>]/. There is no
+// default address. An OUTSIDE_PAGE that is not an https address is
+// refused: the run ends with 2 and says why, before anything is walked
+// and before a browser is started.
 //
 // EVERY SIGN-UP HERE IS signin-lib.mjs's (`carryOn`, `openVault`,
 // `toNameScreen`'s selectors): the sign-up service's first page, its
@@ -76,7 +86,12 @@
 import fs from "node:fs";
 
 import { openLines } from "./open-lines.mjs";
-import { HOW, NAME_FORM, PROVIDER, S, SIGN_IN, T, browser, carryOn, hashedName, kindOf, openVault, person, rand, readableName, root, sessionSub, shots, spelled, wallet, welcome } from "./signin-lib.mjs";
+import { outsideLacking, outsidePageOrEnd } from "./outside-page.mjs";
+
+// BEFORE signin-lib.mjs IS LOADED (loading it starts the browser): an OUTSIDE_PAGE that may not be used ends the run
+// here, with the reason (outside-page.mjs).
+const OUTSIDE_PAGE = outsidePageOrEnd("flows.mjs");
+const { HOW, NAME_FORM, PROVIDER, S, SIGN_IN, T, browser, carryOn, hashedName, kindOf, openVault, person, rand, readableName, root, sessionSub, shots, spelled, wallet, welcome } = await import("./signin-lib.mjs");
 
 if (process.env.VAULT_APPROVE === "1") {
     console.error("flows.mjs presses the vault's question itself: run it without VAULT_APPROVE");
@@ -95,8 +110,8 @@ const BTC_WALLET = `${S}://${btcwallet}.${root}`;
 const HOME = `${S}://${home}.${root}`;
 const ROOT = `${S}://${root}`;
 const DEEP = "/issuer";
-/** A page that is not on this network: the stand-in provider's own. */
-const OUTSIDE = process.env.OUTSIDE_PAGE ?? "http://127.0.0.1:9911/";
+/** A page that is not on this network: its address. Undefined where none is named, and then nothing that needs it is walked (`lacking`). */
+const OUTSIDE = OUTSIDE_PAGE.address;
 
 // ---------------------------------------------------------------- the table
 //
@@ -1206,8 +1221,9 @@ const measure = async (r, p, { act, end, back }) => {
  * WHAT THE CHAIN UNDER TEST LACKS for a flow that `needs` something, in words; nothing where it has it.
  * "provider-page": the sign-up service's first way is a provider with a page of its own (#login, #approve), under
  * which the visitor is who they say (`handle`). The development provider has no page, and every sign-up by it is an
- * identity of its own. "outside": a page that is not on this network answers at OUTSIDE_PAGE. "bitcoin-wallet": the
- * Bitcoin wallet (another package than the network's own, which a chain may be made without) is on the chain.
+ * identity of its own. "outside": OUTSIDE_PAGE names a page that is not on this network, and it answers
+ * (outside-page.mjs: there is no default address). "bitcoin-wallet": the Bitcoin wallet (another package than the
+ * network's own, which a chain may be made without) is on the chain.
  */
 const has = {};
 /** The node's own page at a host that has no app: what someone with an account is shown at `<name>.<network>/` where nothing is published. */
@@ -1246,14 +1262,35 @@ const lacking = async (need) => {
                 const first = status.providers?.[0]?.name;
                 has[need] = first && first !== "dev" ? "" : `the sign-up service's first way is ${first ? `the development provider ("${first}")` : "none"}: the chain has no provider with a page of its own (#login, #approve), under which a visitor is the identity they type`;
             } else if (need === "outside") {
-                const answered = await asker.request.get(OUTSIDE, { timeout: 5000 }).then((r) => r.ok(), () => false);
-                has[need] = answered ? "" : `nothing answers at ${OUTSIDE} (OUTSIDE_PAGE): the flow starts from a page that is not on this network`;
+                const why = await outsideLacking(OUTSIDE_PAGE, asker.request);
+                has[need] = why ? `${why}: the flow starts from a page that is not on this network` : "";
             } else throw new Error(`no such need: ${need}`);
         } finally {
             await asker.close();
         }
     }
     return has[need];
+};
+
+/**
+ * `tab` GOES TO THE PAGE THAT IS NOT ON THIS NETWORK, AND IS THERE: the page answered, and the document the tab shows
+ * is of OUTSIDE_PAGE's own origin. A flow that starts from that page starts by this. (A start that failed used to be
+ * let by, and with no page answering the flows held all the same, from an empty tab or from the page the tab was on:
+ * only the question asked before them, `lacking`, kept them from being walked so.)
+ *
+ * HELD AGAINST: `lacking` giving no reason, where no page is named and where one is named and nothing answers at it;
+ * and this start going to a page of the network, which answers. Each flow that starts from the page then STOPS
+ * here, and none of them holds.
+ */
+const toOutside = async (tab) => {
+    if (!OUTSIDE) throw new Error("no page that is not on this network is named (OUTSIDE_PAGE), and the flow starts from one");
+    const failed = await tab.goto(OUTSIDE).then(
+        (answer) => (answer?.ok() ? "" : `it answered ${answer ? answer.status() : "nothing"}`),
+        (e) => String(e.message).split("\n")[0],
+    );
+    const at = await tab.evaluate(() => window.location.origin).catch(() => "");
+    if (failed || at !== new URL(OUTSIDE).origin)
+        throw new Error(`the tab is not at the page that is not on this network (${OUTSIDE}), which the flow starts from: it is at ${tab.url() || "no page"}${failed ? ` (${failed})` : ""}`);
 };
 
 const ONLY = (process.env.FLOWS ?? "").split(",").filter(Boolean);
@@ -2172,13 +2209,13 @@ await flow("x4-window-hostile", async (r) => {
     expect(r, byApp.outcome === undefined, `the page of ${home} was told "${byApp.outcome}"`);
     expect(r, (await sessionAt(p, wallet)) === from, `a page of ${home} switched the wallet to ${await sessionAt(p, wallet)}`);
     await other.close();
-    // 2. A page that is not on this network (OUTSIDE_PAGE), for the wallet. NOT WALKED where no such page answers, and said.
+    // 2. A page that is not on this network (OUTSIDE_PAGE), for the wallet. NOT WALKED where none is named or none answers, and said.
     let byOutside = { shows: "(not walked)" };
     const noOutside = await lacking("outside");
     if (noOutside) note(r, `its second part, the window opened by a page that is not on this network, was NOT WALKED: ${noOutside}`);
     else {
         const outside = await p.context.newPage();
-        await outside.goto(OUTSIDE).catch(() => undefined);
+        await toOutside(outside);
         byOutside = await opens(outside, to);
         expect(r, !byOutside.shut && !byOutside.question && /cannot switch accounts/.test(byOutside.shows), `opened by a page that is not on this network (${new URL(outside.url()).origin}), the window ${byOutside.shut ? "closed by itself" : `shows "${byOutside.shows.slice(0, 120)}"`}`);
         expect(r, byOutside.outcome === undefined, `the page outside the network was told "${byOutside.outcome}"`);
@@ -2773,7 +2810,7 @@ await flow("e4-not-logged-out-by-an-address", async (r) => {
     await arrived(p, wallet);
     await begin(p);
     // A page of another site sends the visitor to the address that logs the wallet out.
-    await p.page.goto(OUTSIDE).catch(() => undefined);
+    await toOutside(p.page);
     await p.page.evaluate((to) => window.location.assign(to), `${SIGN_IN}?${new URLSearchParams({ app: wallet, path: "/", intent: "guest" })}`).catch(() => undefined);
     await settle(p, 3000);
     r.loads = p.nav.filter((n) => !n.redirect).length;
@@ -2816,7 +2853,7 @@ await flow("e4-not-logged-out-by-a-return-mark", async (r) => {
     r.p = p;
     await begin(p);
     for (const error of ["quiet", "declined"]) {
-        await p.page.goto(OUTSIDE).catch(() => undefined);
+        await toOutside(p.page);
         await p.page.evaluate((to) => window.location.assign(to), `${SIGN_IN}?${new URLSearchParams({ app: wallet, path: "/", vg: "1", vg_error: error })}`).catch(() => undefined);
         await settle(p, 4000);
         const who = await sessionAt(p, wallet);
