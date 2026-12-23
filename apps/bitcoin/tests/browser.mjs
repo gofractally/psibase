@@ -433,7 +433,7 @@ const btcText = (sats) => {
 };
 let deposit;
 let depositAddress;
-/** What the bridge holds for the account once the deposit is credited: the amount less the bridge's fee, as the page said it. */
+/** What the bridge holds for the account once the deposit is credited: the amount less the bridge's fee and the network fee paid ahead, as the page said it. */
 let credited;
 await step(a, "Move bitcoin in is a payment of the wallet's to the account's own deposit address: the address is asked of the bridge (one transaction, no question), the Send screen is filled in, the vault signs with no prompt, and the broadcast transaction pays that address", async () => {
     const f = app();
@@ -444,7 +444,15 @@ await step(a, "Move bitcoin in is a payment of the wallet's to the account's own
     const feeRow = await text(f.locator("div", { hasText: /^Bridge fee/ }).last());
     const percent = /^Bridge fee (\d+(?:\.\d+)?)% of the amount$/.exec(feeRow);
     check(percent, `the fee is written "${feeRow}"`);
-    credited = 1000000n - (1000000n * BigInt(Math.round(Number(percent[1]) * 100))) / 10000n;
+    // And the network fee the deposit pays ahead for its own coin (one input at the bridge's fee rate).
+    const ahead = /^0\.(\d{1,8})$/.exec(await text(f.getByTestId("move-in-coin-cost")));
+    check(ahead, `the network fee paid ahead is written "${await text(f.getByTestId("move-in-coin-cost"))}"`);
+    const coinCost = BigInt(ahead[1].padEnd(8, "0"));
+    check(coinCost > 0n, "the deposit pays nothing ahead for its coin");
+    credited = 1000000n - (1000000n * BigInt(Math.round(Number(percent[1]) * 100))) / 10000n - coinCost;
+    // FAULT CAUGHT: the screen promising another figure than its own terms give (the fee or the coin's cost left out).
+    await shows("what will be held afterwards", () => text(f.getByTestId("move-in-credited")), `${btcText(credited)} btc`);
+    await shot("04-move-in");
     const before = prompts();
     await f.getByTestId("move-in-continue").click();
     // FAULT CAUGHT: the plugin's deposit_address sends no transaction, or the host refuses to sign the app's own
@@ -457,7 +465,7 @@ await step(a, "Move bitcoin in is a payment of the wallet's to the account's own
     await shows("the amount filled in", () => f.getByLabel("Amount", { exact: true }).inputValue(), "0.01");
     await shows("the screen's title", () => text(f.locator("h1")), "Move bitcoin in");
     check((await text(f.getByTestId("to-bridge"))).includes("After 2 confirmations on Bitcoin the bridge holds the same amount for you"), `the note says: ${await text(f.getByTestId("to-bridge"))}`);
-    await shot("04-move-in-send");
+    await shot("04b-move-in-send");
     await f.getByRole("button", { name: "Review" }).click();
     await f.getByTestId("review-outputs").waitFor({ timeout: T });
     await f.getByTestId("confirm-send").click();
@@ -516,15 +524,13 @@ await step(a, 'NOTHING IS SENT WITH NOBODY PRESSING: when Bitcoin has made the p
     // FAULT CAUGHT: the relay learned nothing from the proof's transaction (the headers were not in it).
     await shows("the relay line", relay, (have) => have.startsWith(`Relay: Bitcoin block ${second.height},`));
     check(second.height === relayBefore + 2, `the relay was at ${relayBefore} and Bitcoin is at ${second.height}`);
-    // What is held: the amount less the bridge's fee as the screen said it, and not less (who proves is paid the
-    // proof's share of that fee, and here that is the depositor).
-    const now = await shows("what the bridge holds", held, (have) => /^0\.\d+ btc$/.test(have) && have !== "0 btc");
-    const sats = BigInt(now.slice(2, -4).padEnd(8, "0"));
-    check(sats >= credited && sats <= 1000000n, `the bridge holds ${now} for a deposit of 0.01 whose fee leaves ${btcText(credited)}`);
-    credited = sats;
+    // What is held: exactly what the screen said would be (the proof's share of the bridge's fee is nothing on
+    // this chain, so whoever proves is paid nothing back).
+    // FAULT CAUGHT: a deposit credited another amount than the screen promised before it was sent.
+    await shows("what the bridge holds", held, `${btcText(credited)} btc`);
     check(prompts() === 0, `proving asked for the passkey ${prompts()} times`);
     await shot("06-held");
-    return `nothing sent until the press; then ${now} held, and the relay went from block ${relayBefore} to ${second.height} by the page's own transaction`;
+    return `nothing sent until the press; then ${btcText(credited)} btc held, as Move in said, and the relay went from block ${relayBefore} to ${second.height} by the page's own transaction`;
 });
 
 await step(a, "a withdrawal that is in no batch yet can be taken back: Cancel is on its line, and what was set aside is held for the account again", async () => {

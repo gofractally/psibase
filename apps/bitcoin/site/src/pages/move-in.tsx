@@ -6,7 +6,7 @@ import { AddressText, CopyButton, Notice, PrimaryButton, Row, Screen, Section } 
 import { useBridge } from "@/hooks/use-bridge";
 import { useWallet } from "@/hooks/use-wallet";
 import { AmountError, formatBtc, parseBtc } from "@/lib/bitcoin/format";
-import { bridgeNetworkName, depositFeeText } from "@/lib/bridge";
+import { BRIDGE_UNIT, bridgeNetworkName, depositCredit, depositFeeText } from "@/lib/bridge";
 import { bridgePlugin } from "@/lib/bridge-plugin";
 import { dateText } from "@/lib/words";
 
@@ -104,10 +104,19 @@ export const MoveIn = () => {
                                 {state.required} confirmation{state.required === 1 ? "" : "s"} on Bitcoin
                             </Row>
                             <Row label="Bridge fee">{depositFeeText(state, dateText)}</Row>
+                            <Row label="Network fee, paid ahead">
+                                <span data-testid="move-in-coin-cost">{formatBtc(state.coinCost)}</span>
+                            </Row>
+                            <Row label="Held for you afterwards" strong>
+                                <span data-testid="move-in-credited">
+                                    {amount.sats !== undefined ? `${formatBtc(depositCredit(state, amount.sats))} ${BRIDGE_UNIT}` : "—"}
+                                </span>
+                            </Row>
                         </div>
                         <p className="text-muted-foreground mt-2 text-sm">
                             The deposit address is yours alone: whatever is paid to it is held for your account and for
-                            nobody else. Three signers hold the bitcoin; two of them must sign to move it.
+                            nobody else. Three signers hold the bitcoin; two of them must sign to move it. The network
+                            fee paid ahead is Bitcoin&apos;s fee for spending this deposit when the bridge pays bitcoin out.
                         </p>
                     </Section>
 

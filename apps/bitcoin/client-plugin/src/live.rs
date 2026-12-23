@@ -430,6 +430,7 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
                 min_deposit,
                 min_withdrawal,
                 service_fee,
+                coin_cost,
                 deposit_fee_bps,
                 next_fee_bps,
                 next_fee_at,
@@ -452,6 +453,7 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
                         bridge.min_deposit = min_deposit;
                         bridge.min_withdrawal = min_withdrawal;
                         bridge.service_fee = service_fee;
+                        bridge.coin_cost = coin_cost;
                         bridge.deposit_fee_bps = deposit_fee_bps as u32;
                         bridge.next_fee_bps = next_fee_bps as u32;
                         bridge.next_fee_at = next_fee_at;

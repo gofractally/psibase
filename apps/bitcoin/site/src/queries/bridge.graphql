@@ -3,7 +3,7 @@
   bridge {
     ready network token paused reason
     required relayHeight relayTime relayPaused
-    minDeposit minWithdrawal serviceFee depositFeeBps nextFeeBps nextFeeAt
+    minDeposit minWithdrawal serviceFee coinCost depositFeeBps nextFeeBps nextFeeAt
   }
   mine {
     held

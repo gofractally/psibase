@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { WalletTx } from "./bitcoin/scan";
 import {
+    depositCredit,
     depositFeeText,
     depositPayments,
     depositProgressText,
@@ -96,6 +97,20 @@ describe("the relay and the network", () => {
         );
         // Announced again at the share that applies: nothing to say.
         expect(depositFeeText({ depositFeeBps: 10, nextFeeBps: 10, nextFeeAt: 1800000000n }, day)).toBe("0.1% of the amount");
+        expect(depositFeeText({ depositFeeBps: 100, nextFeeBps: 100, nextFeeAt: 0n }, day)).toBe("1% of the amount");
+    });
+    it("says what a deposit is credited: less the bridge's share, rounded down as the bridge rounds it, and less the network fee paid ahead", () => {
+        const terms = { depositFeeBps: 100, coinCost: 210n };
+        expect(depositCredit(terms, 1000000n)).toBe(989790n);
+        // The smallest deposit of the test bridge.
+        expect(depositCredit(terms, 1000n)).toBe(780n);
+        // 1% of 1,999 is 19.99: the bridge keeps 19.
+        expect(depositCredit(terms, 1999n)).toBe(1770n);
+        expect(depositCredit({ depositFeeBps: 30, coinCost: 210n }, 250000n)).toBe(249040n);
+        // No share: only the coin's cost.
+        expect(depositCredit({ depositFeeBps: 0, coinCost: 210n }, 1000n)).toBe(790n);
+        // Never below nothing (the bridge takes no deposit this small).
+        expect(depositCredit(terms, 100n)).toBe(0n);
     });
     it("the bridge acts only where the wallet looks at the bridge's own Bitcoin network", () => {
         expect(onBridgeNetwork("regtest", "regtest")).toBe(true);

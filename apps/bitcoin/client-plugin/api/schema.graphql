@@ -107,6 +107,11 @@ type Bridge {
   "What a withdrawal costs beside Bitcoin's own fee, in satoshis."
   serviceFee: UInt64!
   """
+  What each deposit pays, beside the fee, towards spending its own
+  coin when the bridge pays it out, in satoshis.
+  """
+  coinCost: UInt64!
+  """
   The share of a deposit kept as its fee now, in hundredths of a
   percent.
   """

@@ -68,6 +68,9 @@ pub struct Bridge {
     pub min_withdrawal: u64,
     /// What a withdrawal costs beside Bitcoin's own fee, in satoshis.
     pub service_fee: u64,
+    /// What each deposit pays, beside the fee, towards spending its own
+    /// coin when the bridge pays it out, in satoshis.
+    pub coin_cost: u64,
     /// The share of a deposit kept as its fee now, in hundredths of a
     /// percent.
     pub deposit_fee_bps: u32,

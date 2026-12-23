@@ -42,6 +42,7 @@ fn input(n: u8, value: u64) -> Input {
         branch: 0,
         index: n as u32,
         height: 100 + n as u32,
+        prepaid: 0,
     }
 }
 fn pay(id: u64, script: &ScriptBuf, amount: u64, max_fee: u64) -> Payment {
@@ -68,7 +69,7 @@ fn paid(choice: &BatchChoice) -> Vec<u64> {
         .collect()
 }
 fn choose(p: &Policy, reserve: &[Input], requests: &[Payment]) -> BatchChoice {
-    choose_batch(p, 1, reserve, requests).unwrap()
+    choose_batch(p, 1, reserve, requests, 0).unwrap()
 }
 
 #[test]
@@ -79,8 +80,8 @@ fn the_owners_case_a_request_the_reserve_cannot_pay_waits_and_the_rest_are_paid(
     let reserve = [input(1, 10_000)];
     let too_much = pay(1, &p2wpkh(), 9510, 380);
     let payable = pay(2, &p2wpkh(), 8620, 380);
-    assert!(!fundable_alone(&p, 1, &reserve, &too_much).unwrap());
-    assert!(fundable_alone(&p, 1, &reserve, &payable).unwrap());
+    assert!(!fundable_alone(&p, 1, &reserve, &too_much, 0).unwrap());
+    assert!(fundable_alone(&p, 1, &reserve, &payable, 0).unwrap());
 
     let alone = choose(&p, &reserve, &[too_much.clone()]);
     assert_eq!(
@@ -155,7 +156,7 @@ fn when_the_reserve_grows_the_waiting_request_is_paid() {
     assert_eq!(choose(&p, &before, &[request.clone()]).unfunded, vec![1]);
     // Another deposit arrives: the service asks `fundable_alone` and puts the request back.
     let after = [input(1, 10_000), input(2, 10_000)];
-    assert!(fundable_alone(&p, 1, &after, &request).unwrap());
+    assert!(fundable_alone(&p, 1, &after, &request, 0).unwrap());
     let choice = choose(&p, &after, &[request]);
     let plan = choice.plan.unwrap();
     assert_eq!(
@@ -296,7 +297,7 @@ fn no_well_formed_request_makes_the_choice_fail_and_each_is_in_one_place() {
                         pay(2, &p2tr(), amounts[b], 5000),
                         pay(3, &p2wpkh(), amounts[(a + b) % 5], fee),
                     ];
-                    let choice = choose_batch(&p, 1, &reserve, &requests).unwrap();
+                    let choice = choose_batch(&p, 1, &reserve, &requests, 0).unwrap();
                     let paid = paid(&choice);
                     for r in &requests {
                         let places = [&paid, &choice.unfunded, &choice.over_fee_cap]
@@ -305,7 +306,7 @@ fn no_well_formed_request_makes_the_choice_fail_and_each_is_in_one_place() {
                             .count();
                         assert!(places <= 1);
                         if choice.unfunded.contains(&r.id) {
-                            assert!(!fundable_alone(&p, 1, &reserve, r).unwrap());
+                            assert!(!fundable_alone(&p, 1, &reserve, r, 0).unwrap());
                         }
                     }
                     if let Some(plan) = &choice.plan {
@@ -326,5 +327,5 @@ fn no_well_formed_request_makes_the_choice_fail_and_each_is_in_one_place() {
     // A malformed stored request is a defect, reported as an error, not a set-aside.
     let mut bad = pay(1, &p2wpkh(), 5000, 1000);
     bad.script = "zz".into();
-    assert!(choose_batch(&p, 1, &[input(1, 10_000)], &[bad]).is_err());
+    assert!(choose_batch(&p, 1, &[input(1, 10_000)], &[bad], 0).is_err());
 }
