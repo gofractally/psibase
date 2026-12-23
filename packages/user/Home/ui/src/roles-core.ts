@@ -306,22 +306,29 @@ export const keptPath = (text: string | null): Entered[] => {
 
 /** Why the dock's ask of an app's plugin is failed when the host's session changed under it (carry.ts). */
 export const SESSION_ENDED = "the session ended";
-/** How often in all a read is asked where the session ended under it (a change of role is told as two states: starting, then live). */
-export const READ_TRIES = 3;
 /**
- * A READ OF THE DOCK'S THAT A CHANGE OF SESSION DOES NOT LOSE. When a role is entered or left, the dock's channel to
- * an app's plugin moves to the host of the account now told: what was asked of the host before is failed, with
+ * A READ OF THE DOCK'S THAT A MOVE OF HOST DOES NOT LOSE. When a role is entered or left, the dock's channel to an
+ * app's plugin moves to the host of the account now told: what was asked of the host before is failed, with
  * `SESSION_ENDED`. A read made at that moment (the Roles of the account now in use, read the moment the role
  * changes) was dropped, and the menu's section stayed empty until something read again (seen: one walk in four).
- * So such a read is asked again, of the new session, at most `READ_TRIES` times in all, and only while `still()`
- * says the answer is still wanted. ANY OTHER FAILURE IS THE READ'S ANSWER, at once: nothing is asked twice for it.
+ *
+ * THE HOST THAT WENT DID NOT ANSWER, AND NOBODY DID: the read is asked again, of the host that is there now, EVERY
+ * TIME that happens, for as long as `still()` says the answer is wanted. IT IS NOT COUNTED. One move is told as two
+ * states ("starting" on no host, then the next host's number) and each ends what was asked; two moves one after the
+ * other (the page's own confirming of the stack it kept, then a press of "Return to") are four. A read that gave up
+ * after a set number of them said "could not be read" though no host had failed and none had answered (seen: one
+ * walk in twenty).
+ *
+ * NOTHING IS ASKED BY THE CLOCK, and nothing twice for one state: an asking again follows one state the supervisor
+ * said, the only thing that fails an ask with these words (carry.ts). ANY ANSWER IS THE READ'S, AT ONCE: what was
+ * asked for, or a failure somebody answered (a host's refusal, the account changed, the carrier's own "no answer").
  */
-export const readThrough = async <T>(read: () => Promise<T>, still: () => boolean, tries = READ_TRIES): Promise<T> => {
-    for (let asked = 1; ; ++asked) {
+export const readThrough = async <T>(read: () => Promise<T>, still: () => boolean): Promise<T> => {
+    for (;;) {
         try {
             return await read();
         } catch (error) {
-            if (asked >= tries || !still() || (error as Error | null)?.message !== SESSION_ENDED) throw error;
+            if (!still() || (error as Error | null)?.message !== SESSION_ENDED) throw error;
         }
     }
 };
@@ -515,23 +522,31 @@ export const rolesDrawn = <R>(known: RolesKnown<R>, inRole?: string): RolesDrawn
  *   `again(of)`   the person's "Try again": the failure's line comes down (nothing is answered yet), and it is asked.
  *   `forget()`    the account in use changed, or nobody is signed in: nothing is known, and a word on its way for
  *                 the account before is dropped.
+ * `unread(of, why)`: told WHY, in the failure's own words, each time the section turns to "could not be read" (the
+ * section says only that; whoever looks at the page's console, a walk too, reads the reason there). Not told of a
+ * failure nobody waits for any more (another account, or a later asking).
  */
-export const rolesAsked = <R>(ask: (of: string) => Promise<readonly R[]>, changed: () => void) => {
+export const rolesAsked = <R>(ask: (of: string) => Promise<readonly R[]>, changed: () => void, unread?: (of: string, why: string) => void) => {
     let kept: { of: string; known: RolesKnown<R> } | undefined;
     let asking: object | undefined;
     const read = (of: string): Promise<void> => {
         const mine = {};
         asking = mine;
         if (kept?.of !== of) kept = { of, known: undefined };
+        let why: string | undefined;
         return ask(of)
             .then(
                 (rows): RolesKnown<R> => ({ answer: rows }),
-                (): RolesKnown<R> => COULD_NOT_ASK,
+                (failure: unknown): RolesKnown<R> => {
+                    why = String((failure as Error | null)?.message ?? failure);
+                    return COULD_NOT_ASK;
+                },
             )
             .then((known) => {
                 if (asking !== mine) return;
                 asking = undefined;
                 kept = { of, known };
+                if (why !== undefined) unread?.(of, why);
                 changed();
             });
     };

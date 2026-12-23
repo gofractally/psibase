@@ -2733,6 +2733,8 @@ const roleRows = rolesAsked<Role>(
         if (who && listed) loadNotes.known(inUse(who, rolePath), listed);
         drawPanels();
     },
+    // (The section says only that they could not be read: why is said here, in the failure's own words.)
+    (of, why) => console.debug(`dock: the shared accounts of ${of} could not be read: ${why.slice(0, 300)}`),
 );
 /** The accounts the registry lists for the account in use, as last read; undefined: not known (not read, or it failed). */
 function listedNow(): string[] | undefined {
