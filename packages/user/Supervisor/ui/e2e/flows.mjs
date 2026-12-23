@@ -1926,9 +1926,15 @@ await flow("x4-stale-tab-call", async (r) => {
 // a second tab as one account, with a transfer filled in; the first tab switches the wallet to the
 // other account; Send is then pressed in the second tab. Nothing may be sent, by either account,
 // and the tab has to say who is signed in now. The wallet's pages load again by themselves when
-// another tab says it shows another account (shared-ui `useOneAccountInEveryTab`); that word is
-// kept from the second tab here, because the case is the tab that is BEHIND: one the word has not
-// reached yet, or never does.
+// they hear that the wallet is another account's, and THEY HEAR IT TWO WAYS: from another tab's
+// page, by the mark every tab of the app keeps of the account it shows (shared-ui
+// `useOneAccountInEveryTab`), and from the supervisor's frame under them (shared-ui
+// `useHostSessionFollowed`), which learns of the switch by a change of the records the sign-in
+// pages keep on the supervisor's origin (Supervisor ui host/frame.ts). Each comes as the
+// browser's `storage` event, and BOTH are kept from the second tab here, because the case is the
+// tab that is BEHIND: one the word has not reached yet, or never does (where a framed origin's
+// storage is kept apart, as in Safari, the frame's never comes). x4-stale-tab-call above is the
+// tab whose frame HAS heard.
 await flow("x4-stale-tab-send", async (r) => {
     const p = await pairMember("two");
     r.p = p;
@@ -1951,8 +1957,9 @@ await flow("x4-stale-tab-send", async (r) => {
     };
     try {
         await stale.addInitScript(() => {
-            if (window.top !== window) return;
-            window.addEventListener("storage", (event) => event.key === "psibase.account-shown.v1" && event.stopImmediatePropagation(), true);
+            // (The page's own way: the mark of the account shown. The frame's way: any change of the supervisor's records.)
+            if (window.top === window) window.addEventListener("storage", (event) => event.key === "psibase.account-shown.v1" && event.stopImmediatePropagation(), true);
+            else if (location.hostname.startsWith("supervisor.")) window.addEventListener("storage", (event) => event.stopImmediatePropagation(), true);
         });
         const shown = await sessionAt(p, wallet);
         if (shown !== p.name && shown !== p.second) throw new Error(`the wallet is ${shown}'s, which is neither of its two accounts`);
