@@ -102,23 +102,6 @@ pub fn not_played(v: &Value) -> Option<String> {
                 "the action `{action}` is of a part this build does not have"
             ));
         }
-        // Margin, part 3: the collection an action makes for its own
-        // payment (a refusal that names it, or a claim paid in part and
-        // said so by `orderUnpaid`) is a part this build does not have.
-        let none = Vec::new();
-        let said = step["expect"]["events"].as_array().unwrap_or(&none);
-        let texts = [
-            ex_model::cover::text::COLLECTING,
-            ex_model::cover::text::TOO_LARGE,
-        ];
-        let refused = step["expect"]["refused"].as_str();
-        if refused.is_some_and(|r| texts.contains(&r))
-            || said.iter().any(|e| e["name"] == "orderUnpaid")
-        {
-            return Some(
-                "it states the collection an action makes for its own payment (a refusal that names it, or `orderUnpaid`): this build does not collect for a payment".into(),
-            );
-        }
     }
     None
 }
@@ -684,7 +667,7 @@ fn file(name: &str) -> Value {
 
 /// THE VECTORS THIS BUILD PLAYS, by name: a file that is missing fails,
 /// and a file nobody listed must be one [`not_played`] refuses.
-const PLAYED: [&str; 70] = [
+const PLAYED: [&str; 71] = [
     "margin-buy-borrows",
     "margin-lent-out",
     "margin-order-fetches",
@@ -731,6 +714,7 @@ const PLAYED: [&str; 70] = [
     "chase-back-after",
     "chase-back-far",
     "chase-back-inside",
+    "cover-collect-for-payment",
     "cover-deposit-after-covers",
     "cover-filing-written-ratio",
     "cover-payment-after-covers",

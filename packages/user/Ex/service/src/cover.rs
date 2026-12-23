@@ -31,6 +31,7 @@ use ex_model::cover::Sets;
 use ex_model::margin as part2;
 use ex_model::wide::{w as wide, W as Wide};
 use ex_model::Faults;
+use psibase::services::tokens::Address;
 use psibase::AccountNumber;
 
 /// No fault is planted in a service.
@@ -51,6 +52,23 @@ pub struct Notes {
     /// The accounts the action handed over for and said so (event 15), in
     /// the order of each one's first.
     pub covered: Vec<AccountNumber>,
+    /// What a payment of the action's own was short of, on the copy its
+    /// effect was tried on (read by [`collected`]).
+    pub short: Option<Short>,
+}
+
+/// A ROW OF THE EXCHANGE A PAYMENT OF THE ACTION'S OWN ASKED FOR MORE THAN
+/// IT HOLDS, while covered borrowers who owe that row are behind.
+#[derive(Clone, Copy, Debug)]
+pub struct Short {
+    /// The pool's row of the market (else the row its orders are paid
+    /// from), of this token, and what it lacks.
+    pub pool: bool,
+    pub row: Address,
+    pub token: u32,
+    pub missing: u64,
+    /// The payment is a claim's: it is paid as far as its row reaches.
+    pub claim: bool,
 }
 
 fn cover_leg(market: u32) -> Leg {
@@ -1035,15 +1053,205 @@ pub fn collect<U: World>(w: &mut Trial<U>, market: u32) -> R<()> {
     act.done()
 }
 
+/// THE MOST positions one action hands over for (`collectMost`).
+fn collect_most<W: World>(w: &mut W, market: u32) -> u32 {
+    two::params_of(w, market).model().cover.collect_most
+}
+
+/// WHAT AN ACTION AT THE MOST DOES, its row still short (ONE PLACE; the
+/// model's `at_the_most`): it is refused whole, and so leaves nothing, the
+/// hand-overs it made among it. (But a claim, which is paid as far as its
+/// row reaches and keeps what it collected: [`Act::claim_pays`].) With
+/// `TOO_LARGE` where the pool's row holds something after them, so that a
+/// smaller payment goes; else with `COLLECTING`: the row holds nothing,
+/// or it is the row the orders are paid from, whose payments have no
+/// smaller size.
+fn at_the_most<W: World>(w: &mut W, pool: bool, row: &Address, token: u32) -> R<()> {
+    if pool && w.look(token, row).amount > 0 {
+        return Err(model::text::TOO_LARGE);
+    }
+    Err(model::text::COLLECTING)
+}
+
+impl<W: World> Act<'_, W> {
+    /// BEFORE A PAYMENT OF THE ACTION'S OWN from the pool's row (`pool`) or
+    /// from the row the orders are paid from (the model's `short`; never a
+    /// cover's own transfer, which asks for no more than is there). `Ok`:
+    /// the transfer is tried. The row holds less than `amount` and covered
+    /// borrowers who owe it are behind: the copy this effect is tried on
+    /// notes what is missing and answers `SHORT_ROW`, and [`collected`]
+    /// hands over for as many as bring it; at the most one action may
+    /// collect, [`at_the_most`]. The pool's row cannot pay what it has
+    /// lent: at once where all that the covered owe it would not bring it
+    /// this much.
+    ///
+    /// WHAT IT READS: the token's debt row (in hand, or one row by its
+    /// key) and the row of what the covered have not handed over (one row
+    /// by its key); the paying row and the first position behind only
+    /// where one of the two says something is lent or owed.
+    pub(crate) fn row_pays(&mut self, pool: bool, token: u32, amount: u64) -> R<()> {
+        if !self.margin_open || amount == 0 || self.dry {
+            return Ok(());
+        }
+        let id = self.m.id;
+        let lent = pool
+            && match &mut self.debts {
+                Some(d) => margin::lent(d.of(token)),
+                None => self.w.debt(id, token).as_ref().map_or(0, margin::lent),
+            } > 0;
+        let owed = owed_row(self.w, id, token);
+        let due = owed.paid_due as i128;
+        // What the hand-overs still to come bring this row: the pool's row
+        // all that the covered owe it, less what it owes the orders' row,
+        // which every hand-over pays first; the orders' row what the
+        // pool's row owes it.
+        let comes = if pool { owed.owed - due } else { due };
+        if !lent && comes <= 0 {
+            return Ok(());
+        }
+        let from = if pool { self.pool_at() } else { self.paid_at() };
+        let holds = self.w.look(token, &from).amount;
+        if holds >= amount {
+            return Ok(());
+        }
+        let missing = amount - holds;
+        if comes <= 0 || late(self.w, id).is_none() {
+            // Nobody owes this row anything: the pool's row cannot pay
+            // what it has lent.
+            return match lent {
+                true => Err(part2::text::LENT_OUT),
+                false => Ok(()),
+            };
+        }
+        // AT ONCE, and nothing collected: all that the covered owe the row
+        // would not bring it this much, because the rest is lent.
+        if lent && missing as i128 > comes {
+            return Err(part2::text::LENT_OUT);
+        }
+        let most = collect_most(self.w, id);
+        let notes = self.w.cover_notes().ok_or(ALARM)?;
+        if notes.swept >= most {
+            return at_the_most(self.w, pool, &from, token);
+        }
+        notes.short = Some(Short {
+            pool,
+            row: from,
+            token,
+            missing,
+            claim: false,
+        });
+        Err(model::text::SHORT_ROW)
+    }
+
+    /// WHAT A CLAIM IS PAID NOW of the `claimable` its order may claim of
+    /// `token` (the model's `claim_pays`): all of it where the row the
+    /// orders are paid from holds it. Where it does not and covered
+    /// borrowers who owe that row are behind, the claim's action collects
+    /// what is missing, as any payment; and at the most one action may
+    /// collect, the row still short, the claim is paid what the row holds.
+    /// It keeps what it collected, and the rest stays claimable on the
+    /// order. Never refused whole for this.
+    pub(crate) fn claim_pays(&mut self, token: u32, claimable: u64) -> R<u64> {
+        if !self.margin_open || claimable == 0 || self.dry {
+            return Ok(claimable);
+        }
+        let id = self.m.id;
+        if owed_row(self.w, id, token).paid_due == 0 {
+            return Ok(claimable);
+        }
+        let row = self.paid_at();
+        let holds = self.w.look(token, &row).amount;
+        if holds >= claimable || late(self.w, id).is_none() {
+            // (Nobody owes the row what it is short of: the transfer is
+            // tried.)
+            return Ok(claimable);
+        }
+        let most = collect_most(self.w, id);
+        let notes = self.w.cover_notes().ok_or(ALARM)?;
+        if notes.swept < most {
+            notes.short = Some(Short {
+                pool: false,
+                row,
+                token,
+                missing: claimable - holds,
+                claim: true,
+            });
+            return Err(model::text::SHORT_ROW);
+        }
+        // (Nothing collected and nothing to pay: the action would do
+        // nothing at all. Only where the market collects nothing.)
+        if holds == 0 && notes.swept == 0 {
+            return Err(model::text::COLLECTING);
+        }
+        Ok(holds)
+    }
+}
+
+/// THE COLLECTION FOR A PAYMENT (the model's `collect_enough`): hand-overs,
+/// in the collection's own order ([`late`]), until `short.row` holds
+/// `short.missing` more than it does; only as many as that. At most
+/// `collectMost` in the action, the hand-overs its collection has made
+/// already among them. Nobody is left behind and the row is still short:
+/// `Ok`, and the next try of the effect says why.
+fn collect_enough<U: World>(w: &mut Trial<U>, market: u32, short: &Short) -> R<()> {
+    let most = collect_most(w, market);
+    let holds = w.look(short.token, &short.row).amount;
+    let enough = holds.checked_add(short.missing).ok_or(OVERFLOW)?;
+    let mut act = Act::new(w, market)?;
+    while act.w.look(short.token, &short.row).amount < enough {
+        if act.w.notes().swept >= most {
+            // (A claim is paid as far as its row reaches: `claim_pays`.)
+            if !short.claim {
+                return at_the_most(act.w, short.pool, &short.row, short.token);
+            }
+            break;
+        }
+        let Some(who) = late(act.w, market) else {
+            break;
+        };
+        act.w.notes().swept += 1;
+        if !act.hand_over(who)? {
+            return Err(ALARM);
+        }
+    }
+    act.done()
+}
+
 /// THE COLLECTION, THEN THE EFFECT (the model's `collected`): the
-/// collection of every action first, then what the action does next.
+/// collection of every action first ([`collect`]). Then `after`, what the
+/// action does next, is TRIED ON A COPY: where a payment of it asks the
+/// pool's row, or the row the orders are paid from, for more than it holds
+/// while covered borrowers are behind ([`Act::row_pays`]), the copy is
+/// dropped, the collection hands over for as many more as bring the row
+/// what was missing ([`collect_enough`]: at most `collectMost` in the
+/// action), and `after` is tried again. So the action's own transfers all
+/// come after the hand-overs.
 fn collected<U: World, T>(
     w: &mut Trial<U>,
     market: u32,
     after: &dyn Fn(&mut Trial<U>) -> R<T>,
 ) -> R<T> {
     collect(w, market)?;
-    after(w)
+    loop {
+        let mut trial = w.clone();
+        trial.notes().short = None;
+        match after(&mut trial) {
+            Ok(answer) => {
+                *w = trial;
+                return Ok(answer);
+            }
+            Err(said) => {
+                let short = trial.notes().short.take();
+                w.learn(trial);
+                match short {
+                    Some(short) if said == model::text::SHORT_ROW => {
+                        collect_enough(w, market, &short)?
+                    }
+                    _ => return Err(said),
+                }
+            }
+        }
+    }
 }
 
 /// The named steps covered whole, as one act of its own. `at`: the moment

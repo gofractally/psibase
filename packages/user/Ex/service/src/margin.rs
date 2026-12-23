@@ -395,25 +395,6 @@ impl<'a, W: World> Act<'a, W> {
         }
     }
 
-    /// Before the pool's row pays `amount` of `token`: it cannot pay what
-    /// it has lent.
-    pub(crate) fn pool_pays(&mut self, token: u32, amount: u64) -> R<()> {
-        if !self.margin_open || amount == 0 || self.dry {
-            return Ok(());
-        }
-        let out = match &mut self.debts {
-            Some(d) => lent(d.of(token)),
-            None => self.w.debt(self.m.id, token).as_ref().map_or(0, lent),
-        };
-        if out > 0 {
-            let pool = pool_row(self.ex, self.m.id);
-            if self.w.look(token, &pool).amount < amount {
-                return Err(text::LENT_OUT);
-            }
-        }
-        Ok(())
-    }
-
     /// THE START of the sender's own margin action: the clock step, the
     /// pool as it stands, and its position off its step.
     pub(crate) fn margin_enter(&mut self) -> R<()> {
@@ -523,7 +504,7 @@ impl<'a, W: World> Act<'a, W> {
         if b < self.pos_params().min_borrow as u64 {
             return Err(text::BORROW_SMALL);
         }
-        self.pool_pays(token, b)?;
+        self.row_pays(true, token, b)?;
         if let Some(g) = self.mg.as_mut() {
             g.loan_token.get_or_insert(token);
         }

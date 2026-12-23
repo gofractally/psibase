@@ -654,6 +654,24 @@ impl World for OnChain {
                 };
                 stream(&Audience::Public, ui::TRADED, &psio::to_pssz(&e));
             }
+            Event::OrderUnpaid {
+                account,
+                order,
+                market,
+                unpaid,
+            } => {
+                let e = ui::OrderUnpaid {
+                    account,
+                    order,
+                    market,
+                    unpaid,
+                };
+                stream(
+                    &Audience::of(&[account.value]),
+                    ui::ORDER_UNPAID,
+                    &psio::to_pssz(&e),
+                );
+            }
             Event::OrderChanged(o, open) => {
                 let p = crate::math::Price::from_rank(o.rank);
                 let e = ui::OrderChanged {

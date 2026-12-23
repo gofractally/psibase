@@ -227,6 +227,7 @@ fn in_order(said: Vec<Event>) -> Vec<Event> {
             ),
             Event::Traded { .. } => (ui::TRADED, None),
             Event::OrderChanged(..) => (ui::ORDER_CHANGED, None),
+            Event::OrderUnpaid { .. } => (ui::ORDER_UNPAID, None),
             Event::ConfigChanged(..) => (ui::CONFIG_CHANGED, None),
             Event::ClockChanged(c) => (ui::CLOCK_CHANGED, row(c.market as u64, 0, 0, 0)),
             Event::SurchargeChanged(s) => (ui::SURCHARGE_CHANGED, row(s.market as u64, 0, 0, 0)),

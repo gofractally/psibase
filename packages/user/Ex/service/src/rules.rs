@@ -154,6 +154,13 @@ pub enum Event {
     },
     /// `open`: false when the order is gone.
     OrderChanged(OrderRow, bool),
+    /// 18: what a claim left unpaid on an order, the absolute value.
+    OrderUnpaid {
+        account: AccountNumber,
+        order: u64,
+        market: u32,
+        unpaid: u64,
+    },
     /// The whole configuration: the level limit and the least take.
     ConfigChanged(u32, u64),
     /// 8: a market's clock as a clock step left it.
@@ -763,8 +770,11 @@ pub fn order_figures(o: &OrderRow, g: &GenRow) -> R<(u64, u64)> {
     } else {
         math::remaining(o.s, g.r0, g.s).min(g.r)
     };
-    // What it earned since it joined or was last paid ([`paid_up`]).
-    let claimable = math::earned(o.s, g.acc, o.acc0).ok_or(OVERFLOW)?;
+    // What it earned since it joined or was last paid ([`paid_up`]), and
+    // what a claim paid in part left unpaid.
+    let claimable = math::earned(o.s, g.acc, o.acc0)
+        .and_then(|e| e.checked_add(o.unpaid))
+        .ok_or(OVERFLOW)?;
     if claimable > g.due {
         // A level never draws on another's proceeds (D 1.4).
         return Err("fault: due");
@@ -1723,7 +1733,7 @@ impl<'a, W: World> Act<'a, W> {
                 ..pay
             },
         )?;
-        self.pool_pays(gets, from_pool)?;
+        self.row_pays(true, gets, from_pool)?;
         self.pay_me(gets, &pool, from_pool, &Leg { w: "fill", ..leg })
     }
 
@@ -2071,6 +2081,9 @@ impl<'a, W: World> Act<'a, W> {
         self.pay_owner(&o, token, &from, left, &leg)?;
         if claimable != 0 {
             let (from, token) = (self.paid_at(), self.proceeds(o.side));
+            // (A cancel is paid in full or refused: its action collects
+            // for it first.)
+            self.row_pays(false, token, claimable)?;
             self.pay_owner(&o, token, &from, claimable, &leg)?;
             g.due -= claimable;
             *self.unclaimed(o.side) -= claimable;
@@ -2113,21 +2126,40 @@ impl<'a, W: World> Act<'a, W> {
         }
         // TS 8 with A5, A6.
         let mut g = self.gen_of(&o)?;
-        let (left, claimable) = order_pays(&o, &g)?;
-        if g.open && claimable == 0 {
+        let (left, by_shares) = order_figures(&o, &g)?;
+        // (An order alone in its generation: all the generation is due.)
+        let all = if g.n == 1 { g.due } else { by_shares };
+        if g.open && all == 0 {
             return Err(NOTHING);
         }
+        // A CLAIM IS PAID AS FAR AS THE ROW THE ORDERS ARE PAID FROM REACHES
+        // once its action has collected what it may, and is never refused
+        // whole for that ([`Act::claim_pays`]); what it is not paid of its
+        // own part by its shares stays on the order's row (`unpaid`), and
+        // of a generation it is alone in, in the generation's `due`.
+        let (from, token) = (self.paid_at(), self.proceeds(o.side));
+        let claimable = self.claim_pays(token, all)?;
+        let in_part = claimable < all;
+        if in_part && claimable == 0 {
+            // Nothing is there to pay yet: the order's row stands as it
+            // was. (The action is accepted: what it collected stays.)
+            return Ok(());
+        }
+        // (An order paid in part stays, whatever its generation: its next
+        // claim pays the rest and gives back what it did not sell.)
+        let goes = !g.open && !in_part;
+        // What of its own part by its shares the claim does not pay.
+        let unpaid = by_shares - claimable.min(by_shares);
         let leg = Leg {
             w: "claim",
             mk: self.id(),
             s: Some(o.side),
             p: Some(Price::from_rank(o.rank)),
             o: Some(o.id),
-            bq: Some(self.as_pair(o.side, if g.open { 0 } else { left }, claimable)),
+            bq: Some(self.as_pair(o.side, if goes { left } else { 0 }, claimable)),
             ..Default::default()
         };
         if claimable != 0 {
-            let (from, token) = (self.paid_at(), self.proceeds(o.side));
             self.pay_owner(&o, token, &from, claimable, &leg)?;
             g.due -= claimable;
             *self.unclaimed(o.side) -= claimable;
@@ -2138,18 +2170,32 @@ impl<'a, W: World> Act<'a, W> {
         // that stands at the level's `acc` already is paid what the
         // others' rounding left of `due`: nothing of the order changes,
         // so its row is not written and it has no event of its own.
-        let stood = o.acc0 == g.acc;
+        let stood = o.acc0 == g.acc && (goes || o.unpaid == unpaid);
         paid_up(&mut o, g.acc);
-        if g.open {
+        if !goes {
+            // (Event 18 where what is left unpaid on the order changed.)
+            let said = o.unpaid != unpaid;
+            o.unpaid = unpaid;
+            let (account, order, market) = (o.owner, o.id, o.market);
             if !stood {
                 self.w.put_order(&o);
                 self.orders.push((o, true));
             }
-            // SHOWN = PAID: what the generation is still due moved, and
-            // its `levelChanged` says so (an open generation is paid
-            // something or the claim was `nothing done`).
+            if said {
+                self.w.emit(Event::OrderUnpaid {
+                    account,
+                    order,
+                    market,
+                    unpaid,
+                });
+            }
+            // SHOWN = PAID: what the generation is still due moved. An
+            // open generation's `levelChanged` says so; a closed one says
+            // an order that LEFT, and this one stays.
             self.w.put_gen(&g);
-            self.note(&g);
+            if g.open {
+                self.note(&g);
+            }
             return Ok(());
         }
         // A closed generation: what is left of the order is paid too and
@@ -2615,7 +2661,7 @@ impl<'a, W: World> Act<'a, W> {
                 )?;
             } else {
                 let out = amount(gets - gives)?;
-                self.pool_pays(token, out)?;
+                self.row_pays(true, token, out)?;
                 pay_person(self.w, token, &pool, self.sender, out, &leg)?;
             }
         }
@@ -2693,8 +2739,8 @@ impl<'a, W: World> Act<'a, W> {
         )?;
         self.w.burn(self.m.share_token, shares);
         let pool = self.pool_at();
-        self.pool_pays(self.m.base, gets.0)?;
-        self.pool_pays(self.m.quote, gets.1)?;
+        self.row_pays(true, self.m.base, gets.0)?;
+        self.row_pays(true, self.m.quote, gets.1)?;
         pay_person(self.w, self.m.base, &pool, self.sender, gets.0, &leg)?;
         pay_person(self.w, self.m.quote, &pool, self.sender, gets.1, &leg)?;
         // The leaver's own line: what the shares were paid.
