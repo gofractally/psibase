@@ -34,6 +34,10 @@
 //   ?scheme=dark | light                          the person's setting; absent: Auto (the device's)
 //   ?tick=off | <milliseconds>                    the market stands still; or trades at that pace (once a second where
 //                                                 nothing is said; never faster than five times a second)
+//   ?slow=<milliseconds>                          what the page asks of an order is answered that much later (how a
+//                                                 price typed reads, what the order would do, the most of the tab),
+//                                                 each answer in its turn: the time between asking and the answer,
+//                                                 which on a network is the plugin's, made long enough to be looked at
 //   ?candles=<n>                                  the sample markets are young: so many candles of history each
 //   ?fail=<kind>                                  every press that sends something fails, in that way: a kind of the
 //                                                 plugin library (declined, needs-user, host, unknown-outcome, lost,
@@ -56,7 +60,7 @@
 //   THE VIEW (lib/address.ts: on a network too, and written by the page at every move)
 //   ?market=1..  ?tab=chart|book|trades|order|account  ?atab=orders|positions|balances|lending|history|pool
 //   ?view=price|depth|pool  ?form=margin|spot (absent: Spot; with ?margin= and the mock-up's own flags, Margin)
-import type { Scheme, Undecided } from "./hooks";
+import type { Live, Scheme, Undecided } from "./hooks";
 import { MARGIN_SHOWS, type MarginShow, type Show, makeDummy, pace } from "./hooks-dummy";
 
 const query = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
@@ -89,5 +93,29 @@ export const hooks = makeDummy({
     next: 1000,
     ...(query.get("receipt") === "noblock" ? { receipt: "noblock" as const } : {}),
 });
-// (For the walk: how often an older page of history was asked for.)
-(globalThis as { exMock?: unknown }).exMock = hooks;
+// `?slow`: THE ANSWERS ABOUT AN ORDER COME LATE, each by so many milliseconds and in the order they were given. (An
+// answer to a question the page has closed by then is not said.) For the walk, `late`: how many answers of each kind
+// were given to be said, and how many have been said: more given than said, and one is on its way.
+const slow = /^\d+$/.test(query.get("slow") ?? "") ? Math.min(5000, Number(query.get("slow"))) : 0;
+const late = { given: { price: 0, quote: 0, most: 0 }, said: { price: 0, quote: 0, most: 0 } };
+const later = <A extends unknown[], T>(kind: keyof typeof late.given, ask: (...asked: A) => Live<T>) => (...asked: A): Live<T> => (handler) => {
+    let closed = false;
+    const stop = ask(...asked)((value, stamp) => {
+        late.given[kind] += 1;
+        setTimeout(() => {
+            late.said[kind] += 1;
+            if (!closed) handler(value, stamp);
+        }, slow);
+    });
+    return () => {
+        closed = true;
+        stop();
+    };
+}; // prettier-ignore
+if (slow) {
+    hooks.parse_price = later("price", hooks.parse_price);
+    hooks.quote = later("quote", hooks.quote);
+    if (hooks.order_most) hooks.order_most = later("most", hooks.order_most);
+}
+// (For the walk: how often an older page of history was asked for; and `late`, above.)
+(globalThis as { exMock?: unknown }).exMock = Object.assign(hooks, { late });

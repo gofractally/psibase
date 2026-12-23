@@ -146,8 +146,8 @@ export type Dummy = ExHooks & {
     rows(why: string | null, own?: boolean): void;
     /** How often a page of history older than the newest was asked for (tests and the walk). */
     asked: { history: string[] };
-    /** One trade by somebody else, now. */
-    tick_once(): void;
+    /** One trade by somebody else, now. (`market`, `side`: in that market, a purchase or a sale: how a walk moves a price the way it means to. Not said: any market, either way.) */
+    tick_once(market?: MarketId, side?: Side): void;
     /** The clock is moved on by so many seconds (tests). */
     advance(seconds: number): void;
     stop(): void;
@@ -1143,11 +1143,11 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         if (any) { block++; changed(...ALL, "STOPS", "HISTORY", "STAMP"); } // prettier-ignore
     }
 
-    /** Somebody else trades: the market moves a little, toward where it started more often than away. */
-    function tick_once() {
+    /** Somebody else trades: the market moves a little, toward where it started more often than away. (Or in the market and the way that are said.) */
+    function tick_once(market?: MarketId, way?: Side) {
         const ids = [...markets.keys()].filter((id) => M_(id).X > 0n);
-        const m = M_(ids[Math.floor(rnd() * ids.length)]), P = poolPrice(m); // prettier-ignore
-        const side: Side = rnd() < (P > m.spec.price ? 0.35 : 0.65) ? "BUY" : "SELL";
+        const m = M_(market ?? ids[Math.floor(rnd() * ids.length)]), P = poolPrice(m); // prettier-ignore
+        const side: Side = way ?? (rnd() < (P > m.spec.price ? 0.35 : 0.65) ? "BUY" : "SELL");
         const want = B(m.spec.size * (0.02 + rnd() * 0.3) * unit(m.base));
         const t = take({ base: m.X, quote: m.Y, k: m.K }, side === "BUY" ? m.asks : m.bids, side, want, ratioOf(P * (side === "BUY" ? 1.0015 : 0.9985), m), MAX_LEVELS, m.fee);
         if (t.base <= 0n) return;
@@ -1157,7 +1157,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         checkStops();
     }
     let ticking: ReturnType<typeof setInterval> | null = null;
-    if (options.tick) ticking = setInterval(tick_once, options.tick); // prettier-ignore
+    if (options.tick) ticking = setInterval(() => tick_once(), options.tick); // prettier-ignore
 
     const balanceRows = (asked: TokenId[] | null): Balance[] => {
         if (!user) return [];

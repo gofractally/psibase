@@ -42,15 +42,16 @@ export const expiryTime = (choice: string, typed: string, now: number): number |
  * it, and the figure. WHERE THE QUOTE SAYS A SURCHARGE (the pool charges over the fee; it is inside `fee`): the figure
  * is not that rate of the trade, so the label is "Fee" alone, and right under it "of which surcharge" with the quote's
  * own figure, in the same token, written the same way (`write`). Nothing is subtracted and nothing divided. No fee:
- * nothing is drawn (`dash`: the line with a dash, where the lines of a sheet stand before their figures come).
+ * nothing is drawn (`dash`: the line with a dash, where the lines of a sheet stand before their figures come; `none`:
+ * the dash as the place writes it). The surcharge's line is one more than the lines that always stand (`data-extra`).
  */
-export function FeeLines({ q, rate, write, at = "", dash = false }: { q: Pick<Quote, "fee" | "surcharge"> | null | undefined; rate: Ppm; write: (atoms: Quantity) => ReactNode; at?: string; dash?: boolean }) {
+export function FeeLines({ q, rate, write, at = "", dash = false, none = "—" }: { q: Pick<Quote, "fee" | "surcharge"> | null | undefined; rate: Ppm; write: (atoms: Quantity) => ReactNode; at?: string; dash?: boolean; none?: ReactNode }) {
     const fee = q && q.fee > 0n ? q.fee : null, over = fee !== null && !!q && q.surcharge > 0n; // prettier-ignore
     if (fee === null && !dash) return null;
     return (
         <>
-            <div id={at + "r-fee"}><span id={at + "l-fee"}>{over ? "Fee" : `Fee ${pct(rate)}`}</span><b id={at + "fee"}>{fee !== null ? write(fee) : "—"}</b></div>
-            {over && <div id={at + "r-surcharge"} className="of"><span id={at + "l-surcharge"}>of which surcharge</span><b id={at + "surcharge"}>{write(q.surcharge)}</b></div>}
+            <div id={at + "r-fee"}><span id={at + "l-fee"}>{over ? "Fee" : `Fee ${pct(rate)}`}</span><b id={at + "fee"}>{fee !== null ? write(fee) : none}</b></div>
+            {over && <div id={at + "r-surcharge"} className="of" data-extra=""><span id={at + "l-surcharge"}>of which surcharge</span><b id={at + "surcharge"}>{write(q.surcharge)}</b></div>}
         </>
     ); // prettier-ignore
 }

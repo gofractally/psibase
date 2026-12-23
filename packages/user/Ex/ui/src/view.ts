@@ -56,6 +56,12 @@ export type Sheet =
 export const NO_BALANCES = "Balances not available";
 /** A pane's mark for a list of its own that could not be read (History, Balances, Positions). */
 export const NOT_AVAILABLE = "Not available";
+/**
+ * The order button's words while the page does not yet know what the order as typed does: its reading has been asked
+ * for and has not come. The button is off for as long (a moment on a node that answers; as long as it takes on one
+ * that does not).
+ */
+export const CHECKING = "Checking the order";
 /** The reason, for a sheet's line or under a form's button: the words, and what failed the read behind Details. Null: the rows were read. */
 export const noBalances = (why: string | null): Said | null => (why === null ? null : { text: NO_BALANCES, calm: false, raw: why || null });
 export const PageContext = createContext<Page | null>(null);
