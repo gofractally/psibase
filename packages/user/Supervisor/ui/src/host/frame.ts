@@ -1052,11 +1052,15 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         const now = await who(page);
         if (page.closed || page.host !== host) return;
         const told = toldAs(acting, now, page.channel);
-        if (!host || hosts.keyOf(page) === hostKey(now, told)) {
+        // (WHERE IT BELONGS ALREADY: only a page that IS on a host, and on the one of the account now in front. A page
+        // on no host is one whose host could not be made (`couldNotStart`): it is entered again here, as any page that
+        // follows another account, so that a host that can be made by now is made and the page is put on it.)
+        if (host && hosts.keyOf(page) === hostKey(now, told)) {
             if (page.seen !== before) page.channel.send({ kind: "session-changed" });
             return;
         }
-        host.detach(page.channel);
+        // (Only a host the page is on is told that the page left it.)
+        host?.detach(page.channel);
         // (The account in front changed: the page is on no host until it is entered as the new one, and the host of
         // the account before ends if this was its last page.)
         hosts.leave(page);
