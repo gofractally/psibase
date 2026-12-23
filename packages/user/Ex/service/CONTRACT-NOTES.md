@@ -1348,6 +1348,57 @@ and of the index, as built. Part 3's (`ratio`, `chase`, COVERED, the 25 figures)
   (`a_slot_used_again_does_not_show_the_old_lines_margin_part`). `me.margin(first, after)`
   begins after the cursor's market (`a_persons_positions_are_read_a_page_at_a_time`).
 
+## Margin's forced covers: what is read back (2026-12-23)
+
+The model's four reads, as built. The arithmetic of each is `ex::cover`'s, which is the
+action's; nothing is worked out in `ex+1`. `me` is the account the session acts as: nobody
+reads another's position.
+
+- `me.margin(first, after)`: THE POSITION BROUGHT TO DATE (the model's read `position`;
+  `ex::cover::now_of`, the hand-over's own arithmetic, nothing written). The row gains
+  `keeps owes answers covers seq time repaid charge` beside `market token units step principal
+  cost ratio`: `keeps`, what of the person's margin row of the market stays the position's;
+  `owes`, what that row has yet to hand the pool's row; `answers` (decimal text), the units of
+  its group it answers for; `covers`, the forced covers of its group since the row was last
+  written (0: none, and the four after it are 0), `seq` and `time` of the last of them,
+  `repaid` and `charge` the person's part of what they bought back and of their charge.
+  `units` "0": its group was covered whole and nothing is owed; the row stays until the margin
+  row has handed over what `owes` says. COST: the range of the positions' own key as before,
+  and for each row one read more by its key, the record of its group (two after a whole
+  cover).
+- `me.coverLine(market)`: `token at { base quote } inADay { base quote } dueAt`, or none where
+  nothing is owed (no position, or its group was covered whole). The model's read `coverLine`
+  by the model's own function (`ex_model::cover::forced_cover`), asked with the rows as they
+  are written, at the time of the block the query answers at: no clock step. `at` is a price
+  of the SLOW AVERAGE (event 8), as the two reserves of a pool of the market's kept product
+  standing at it; `inADay` the same a day on; `dueAt` the chain time at which interest alone
+  makes the cover due (0: not within a year). COST: seven rows, each by its key (the position,
+  its group's record, the token's debt row, the market, its pool, its clock, its parameters).
+- `public.payable(market, token)`: `holds now onceAll`, or none where the market is not there.
+  The model's read `payable` (`ex::cover::payable`): what the pool's row holds; the most one
+  action can have it pay right now (what it holds after the hand-overs one action may make);
+  and what it holds once every covered borrower has handed over and the orders are paid.
+  COST: `holds` one look at the row; `onceAll` that and one row by its key; `now` the
+  collection of one action on a copy that is dropped: at most `collectMost` positions, each
+  found as the collection finds it (a read at or after a key, and the walk over a token's
+  steps, at most `stepsMax` rows) with its group's record and its margin row. Nothing is
+  scanned.
+- `public.quote`: THE FORCED COVERS THE ORDER'S ACTION WOULD MAKE FIRST ARE IN IT. The run is
+  the action's own (`ex::cover::covered`: the market's clock step with the covers time has
+  made due, then the covers the trade itself would make due, then the trade) on a copy over
+  the chain that is never written out (`ex::trial::Trial` over the query's reader, which then
+  asks the token service what the covered borrowers' rows and the pool's row hold). The
+  sender's own payment is not made, as before: it is quoted for somebody who has the funds.
+  COST: what the action costs, its covers among it.
+- NOT CHANGED: `public.entry` runs `enterPool`'s rules with no cover made first. No vector
+  has an entry that makes a cover first.
+
+HELD BY: every margin vector the chain test plays is played through the model in the test's
+own process beside the chain (`tests/src/reads.rs`), and the three reads are held to the
+model's own (`Model::position`, `Model::cover_line`, `Model::payable`) where a block begins
+and when the play is over. The quote of a spot take that makes a cover first is held to the
+take's own figures in the vector, as every other take's is (`tests/src/stage2.rs`).
+
 ## Building and testing
 
 - The tests are compiled into the service crate (`#[path]` module in `service/src/lib.rs`): the

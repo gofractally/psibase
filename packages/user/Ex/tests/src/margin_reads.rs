@@ -6,11 +6,12 @@
 //!   that token (event 11 carries the row whole).
 //! - `me.margin`: an account's row is the file's LAST `positionChanged` of
 //!   that account and market (event 10), and no row where its `units` is 0.
-//!   NOT HELD for an account a later cover may have left behind (a cover
-//!   of the token it owes stated after its last `positionChanged`, or in
-//!   that step without the account's own `covered`): its row is as its
-//!   last act left it until it is brought to date, and this build's read
-//!   says the row. The test says for how many it did not hold.
+//!   NOT HELD HERE for an account a later cover may have left behind (a
+//!   cover of the token it owes stated after its last `positionChanged`,
+//!   or in that step without the account's own `covered`): the read says
+//!   its position brought to date, which no event of the file states.
+//!   Those are held to the model's own read (`reads`), with every other
+//!   position. The test says for how many it did not hold here.
 //! - part 3's three shapes the plugin's reads already ask: a position's
 //!   `ratio` is the one of the file's last `positionChanged`; a
 //!   market's `chase` rows are the file's LAST `chaseChanged` of each token
@@ -496,7 +497,7 @@ pub(super) fn check(run: &Run, vector: &Value, day: u32) -> R<()> {
         println!("stage 2 vector: {unheld} of the lines are of a step that settles its sender for a cover and pays back: their `interest` is not in the file (held by a test of its own)");
     }
     if stale > 0 {
-        println!("stage 2 vector: HELD TO THIS BUILD: {stale} of the positions are of accounts a later cover may have left behind: the read says their row as their last act left it (a read brought to date is not built), and it is not held to the file");
+        println!("stage 2 vector: {stale} of the positions are of accounts a later cover may have left behind: the read says them brought to date, which no event of the file states: held to the model's own read (`reads`), not to the file");
     }
     Ok(())
 }

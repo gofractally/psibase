@@ -16,5 +16,6 @@ mod lines;
 mod margin_reads;
 mod proportion;
 mod queries;
+mod reads;
 mod stage2;
 mod tested;

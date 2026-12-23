@@ -1058,6 +1058,28 @@ fn collect_most<W: World>(w: &mut W, market: u32) -> u32 {
     two::params_of(w, market).model().cover.collect_most
 }
 
+/// Hand-overs in the collection's own order ([`late`]) as far as the most
+/// one action may make, whatever any payment needs (the model's
+/// `collect_to_the_most`). For the read [`payable`] alone: no action
+/// collects more than its own payment needs.
+fn collect_to_the_most<U: World>(w: &mut Trial<U>, market: u32) -> R<()> {
+    let most = collect_most(w, market);
+    if w.notes().swept >= most || late(w, market).is_none() {
+        return Ok(());
+    }
+    let mut act = Act::new(w, market)?;
+    while act.w.notes().swept < most {
+        let Some(who) = late(act.w, market) else {
+            break;
+        };
+        act.w.notes().swept += 1;
+        if !act.hand_over(who)? {
+            break;
+        }
+    }
+    act.done()
+}
+
 /// WHAT AN ACTION AT THE MOST DOES, its row still short (ONE PLACE; the
 /// model's `at_the_most`): it is refused whole, and so leaves nothing, the
 /// hand-overs it made among it. (But a claim, which is paid as far as its
@@ -1636,4 +1658,116 @@ pub fn covered<U: World, T>(
     };
     positions_said(w, market);
     Ok(answer)
+}
+
+// ===== the reads =============================================================
+
+/// What the read `coverLine` answers (the model's own record).
+pub use ex_model::cover::CoverLine;
+
+/// THE READ `payable` (the model's `Payable`): what the pool's row of one
+/// token can pay out, atoms.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Payable {
+    /// What the row holds.
+    pub holds: u64,
+    /// THE MOST ONE ACTION CAN HAVE IT PAY RIGHT NOW: what it holds after
+    /// the hand-overs one action may make (`collectMost`, in the
+    /// collection's order; every hand-over pays the orders' row first). An
+    /// action that needs more of the row is refused; one that needs no
+    /// more goes, and collects only as many as it needs. As of the state
+    /// read: a cover the action itself makes first changes it.
+    pub now: u64,
+    /// What it holds ONCE EVERYBODY HAS HANDED OVER, the orders' row paid:
+    /// `holds` and what the covered owe the row, less what the row owes
+    /// the orders' row. A payment over this the pool cannot make whoever
+    /// hands over: the rest is lent.
+    pub once_all: u64,
+}
+
+/// THE READ `payable(market, token)` (the model's `Model::payable`): how
+/// much of `token` the pool's row of `market` can pay out, so that a form
+/// turns its button off, with the reason, before the press. Nothing is
+/// written: `now` is read off a copy that is dropped.
+///
+/// WHAT IT READS, each by its key, nothing scanned: `holds`, one look at
+/// the pool's row; `once_all`, that and the one row of what the covered
+/// have not handed over; `now`, the collection of one action ([`collect`],
+/// then as far as the most): at most `collectMost` positions, each found
+/// as the collection finds it ([`late`]: a read at or after a key, and the
+/// walk over the token's steps, at most `stepsMax` rows) with its group's
+/// record and its margin row.
+pub fn payable<U: World>(w: &mut Trial<U>, market: u32, token: u32) -> Payable {
+    let row = crate::rules::pool_row(w.ex(), market);
+    let holds = w.look(token, &row).amount;
+    let owed = owed_row(w, market, token);
+    let comes = owed.owed - owed.paid_due as i128;
+    let once_all = (holds as i128 + comes).clamp(0, u64::MAX as i128) as u64;
+    let mut copy = w.clone();
+    let collected = collect(&mut copy, market).and_then(|_| collect_to_the_most(&mut copy, market));
+    let now = match collected {
+        Ok(()) => copy.look(token, &row).amount,
+        Err(_) => holds,
+    };
+    Payable {
+        holds,
+        now,
+        once_all,
+    }
+}
+
+/// The read says when interest alone makes a cover due only within a year
+/// of the time it is asked at (the model's `Model::cover_line`).
+const LINE_YEAR: u32 = 31_536_000;
+
+/// THE READ `coverLine(account, market)` at `time` (the model's
+/// `Model::cover_line`): the price of the SLOW AVERAGE at which some of
+/// the account's collateral is sold, the same a day on, and when interest
+/// alone makes the cover due. The cover rule's own test turned round
+/// (`ex_model::cover::forced_cover`), asked with the rows as they are
+/// written: no clock step, nothing written.
+///
+/// WHAT IT READS, each one row by its key: the position, its group's
+/// record, the token's debt row, the market, its pool, its clock and its
+/// parameters. None: no position; its group was covered whole (nothing is
+/// owed, whatever its row still says); or no price brings a cover.
+pub fn cover_line<W: World>(
+    w: &mut W,
+    account: AccountNumber,
+    market: u32,
+    time: u32,
+) -> R<Option<CoverLine>> {
+    let Some(p) = w.position(account, market) else {
+        return Ok(None);
+    };
+    let Group::Live(st) = group_of(w, &p)? else {
+        return Ok(None);
+    };
+    let (Some(m), Some(pool), Some(clock)) = (w.market(market), w.pool(market), w.clock(market))
+    else {
+        return Ok(None);
+    };
+    let Some(db) = w.debt(market, p.token) else {
+        return Ok(None);
+    };
+    let quote_owed = p.token == m.quote;
+    let of = model::LineOf {
+        quote_owed,
+        ratio: ratio_at(Some(&st), p.step),
+        shares: db.shares,
+        sd: db.sd,
+        rate: db.rate,
+        since: db.time,
+        k: pool.k,
+        fee_ppm: m.fee_ppm,
+        params: margin::params(w, market),
+        average_reserve: part2::ref_reserve(pool.k, clock.slow, quote_owed),
+    };
+    let within = |t: &u32| *t <= time.saturating_add(LINE_YEAR);
+    Ok(model::forced_cover(&of, time, F).map(|line| CoverLine {
+        token: p.token,
+        at: line.at,
+        in_a_day: line.in_a_day,
+        due_at: line.due_at.filter(within).unwrap_or(0),
+    }))
 }

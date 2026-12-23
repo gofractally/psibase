@@ -2,6 +2,12 @@
 //! write kept in memory and read back, nothing sent to the token service
 //! and no event. So `quote` and `entry` run the action's own rules to
 //! their result and leave the chain as it was.
+//!
+//! A run that makes forced covers or hand-overs first is made on a copy
+//! over this reader (`ex::trial::Trial`, which keeps every row, transfer
+//! and event of the run in memory and is dropped), the reader ASKING THE
+//! TOKEN SERVICE WHAT A ROW HOLDS ([`Reader::with_funds`]): a cover's
+//! amounts are what the covered borrowers' rows and the pool's row hold.
 
 use ex::math::BID;
 use ex::rules::{Event, Leg, Look, TokenInfo, World};
@@ -16,6 +22,8 @@ const EX: AccountNumber = ex::Wrapper::SERVICE;
 pub struct Reader {
     /// The time the run is made at ([`Reader::at`]); 0: no time passes.
     now: u32,
+    /// The token service is asked what a row holds ([`Reader::with_funds`]).
+    funds: bool,
     /// A clock stepped in memory to that time.
     clocks: BTreeMap<u32, ClockRow>,
     config: Option<ConfigRow>,
@@ -38,6 +46,15 @@ impl Reader {
         Reader {
             now,
             ..Reader::default()
+        }
+    }
+
+    /// The same reader, asking the token service what a row holds
+    /// (`ex::chain::look`, as an action does). Nothing is ever sent.
+    pub fn with_funds(self) -> Reader {
+        Reader {
+            funds: true,
+            ..self
         }
     }
 }
@@ -280,13 +297,18 @@ impl World for Reader {
             .collect()
     }
 
-    // The token service is not asked: a dry run reads no funds and sends nothing.
+    // Nothing is sent to the token service. It is asked what a row holds
+    // only by a reader with funds: a dry run for somebody who has the
+    // funds reads none.
     fn token(&mut self, _: u32) -> Option<TokenInfo> {
         None
     }
     fn accept(&mut self, _: u32) {}
-    fn look(&mut self, _: u32, _: &Address) -> Look {
-        Look::default()
+    fn look(&mut self, token: u32, at: &Address) -> Look {
+        if !self.funds {
+            return Look::default();
+        }
+        ex::chain::look(token, at)
     }
     fn transfer(
         &mut self,

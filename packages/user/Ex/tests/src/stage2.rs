@@ -153,12 +153,12 @@ fn config_params(p: &Value) -> R<crate::MarginParams> {
 
 /// The chain's blocks the vector's steps were played in, each with its
 /// place among them (the vector's own number of the block).
-type Places = std::collections::BTreeMap<u32, u32>;
+pub(super) type Places = std::collections::BTreeMap<u32, u32>;
 
 /// A `seq` (block << 32 | the trade's number in it) as the vector writes
 /// it: with the place of its block among the vector's blocks. (A covered
 /// account's event says the number of a cover made in an earlier block.)
-fn seq_as_written(seq: u64, places: &Places) -> Value {
+pub(super) fn seq_as_written(seq: u64, places: &Places) -> Value {
     match places.get(&((seq >> 32) as u32)) {
         Some(place) => json!(((*place as u64) << 32 | (seq & 0xffff_ffff)).to_string()),
         None => json!(seq.to_string()),
@@ -356,6 +356,7 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
     if let Some(why) = not_played(vector) {
         return Err(format!("not a vector this build plays: {why}"));
     }
+    let written = vector;
     let (vector, names) = in_model_order(vector)?;
     let vector = &vector;
     if !names.is_empty() {
@@ -368,6 +369,14 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
     }
     let (mut run, day) = begun(chain, vector)?;
     let all = steps(vector);
+    // THE MODEL, PLAYED BESIDE THE CHAIN (a margin vector): what the query
+    // service reads back of positions, their forced-cover lines and what
+    // the pool can pay is held to the model's own reads where each block
+    // begins and when the play is over (`reads`).
+    let mut beside = match stated & two::part::MARGIN != 0 {
+        true => Some(super::reads::Replay::new(written, &names)?),
+        false => None,
+    };
     // The dearest transaction of the play, by the tester's trace: (ns, step).
     let mut dearest = (0i64, 0usize);
     let (mut i, mut place) = (0, 0u32);
@@ -388,6 +397,11 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
             .start_block_at(BlockTime::from_ticks(day + time));
         let chain_block = run.b.block();
         places.insert(chain_block, place);
+        if let Some(beside) = &mut beside {
+            beside
+                .check(&run, day, time, &places, false)
+                .map_err(|e| format!("before step {i} (the block of time {time}): {e}"))?;
+        }
         let mut expected: Vec<Value> = Vec::new();
         let first = i;
         for (i, step) in all.iter().enumerate().skip(i).take(count) {
@@ -408,20 +422,19 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
             // just before it: what it would trade, its fee and the surcharge in it are the vector's own
             // figures of the take. (Of the FIRST step of a block only: a query here answers from what the
             // last block left, at the open block's time; it does not see the block's earlier steps.)
-            // (A take that makes a cover first: its quote is not the
-            // take's in this build, and is not asked.)
-            let covers = expect["events"]
-                .as_array()
-                .is_some_and(|e| e.iter().any(|e| e["name"] == "coverMade"));
+            // A TAKE THAT MAKES A FORCED COVER FIRST AMONG THEM: its quote makes the covers first, on a
+            // copy, and is what the take then trades.
             let quoted = (action == "take"
                 && i == first
-                && !covers
                 && num(&step["args"]["mode"]) == 0
                 && expect["result"].is_object())
             .then(|| quote_of_take(&run.b.chain, &step["args"]));
             let done = run.play(sender, action, &step["args"]);
             if run.b.last_ns > dearest.0 {
                 dearest = (run.b.last_ns, i);
+            }
+            if let Some(beside) = &mut beside {
+                beside.step(&steps(written)[i]).map_err(|e| at(&e))?;
             }
             if let (Some(quoted), None) = (quoted, &done.refused) {
                 let r = &expect["result"];
@@ -576,6 +589,13 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
         i += count;
     }
     run.b.chain.start_block();
+    if let Some(beside) = &mut beside {
+        let time = run.b.now().saturating_sub(day);
+        beside
+            .check(&run, day, time, &places, true)
+            .map_err(|e| format!("final: {e}"))?;
+        println!("stage 2 vector: {}", beside.said());
+    }
     for row in vector["final"]["rows"]
         .as_array()
         .map_or(&[][..], |a| a.as_slice())

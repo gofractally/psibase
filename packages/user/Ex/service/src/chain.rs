@@ -39,6 +39,18 @@ impl Default for OnChain {
     }
 }
 
+/// What a row of the token service holds (`getEscrow`, which answers the
+/// trustee and its own services): what an action of `ex` sees, and what a
+/// read of `ex+1` sees that runs an action's rules on a copy.
+pub fn look(token: u32, at: &Address) -> Look {
+    let row = Tokens::call().getEscrow(token, *at);
+    Look {
+        amount: row.amount.value,
+        exists: row.exists,
+        frozen: row.orders.0 & Orders::FROZEN.0 != 0,
+    }
+}
+
 /// The settings a listable token has (C3), and a share token is made with (B5).
 pub const LISTABLE: TokenSettings = TokenSettings(
     TokenSettings::UNRECALLABLE.0 | TokenSettings::UNFREEZABLE.0 | TokenSettings::UNCANCELLABLE.0,
@@ -371,12 +383,7 @@ impl World for OnChain {
         Tokens::call().accept(token);
     }
     fn look(&mut self, token: u32, at: &Address) -> Look {
-        let row = Tokens::call().getEscrow(token, *at);
-        Look {
-            amount: row.amount.value,
-            exists: row.exists,
-            frozen: row.orders.0 & Orders::FROZEN.0 != 0,
-        }
+        look(token, at)
     }
     fn transfer(
         &mut self,
