@@ -452,6 +452,7 @@ await step(a, "Move bitcoin in is a payment of the wallet's to the account's own
     credited = 1000000n - (1000000n * BigInt(Math.round(Number(percent[1]) * 100))) / 10000n - coinCost;
     // FAULT CAUGHT: the screen promising another figure than its own terms give (the fee or the coin's cost left out).
     await shows("what will be held afterwards", () => text(f.getByTestId("move-in-credited")), `${btcText(credited)} btc`);
+    await shot("04-move-in");
     const before = prompts();
     await f.getByTestId("move-in-continue").click();
     // FAULT CAUGHT: the plugin's deposit_address sends no transaction, or the host refuses to sign the app's own
@@ -464,7 +465,7 @@ await step(a, "Move bitcoin in is a payment of the wallet's to the account's own
     await shows("the amount filled in", () => f.getByLabel("Amount", { exact: true }).inputValue(), "0.01");
     await shows("the screen's title", () => text(f.locator("h1")), "Move bitcoin in");
     check((await text(f.getByTestId("to-bridge"))).includes("After 2 confirmations on Bitcoin the bridge holds the same amount for you"), `the note says: ${await text(f.getByTestId("to-bridge"))}`);
-    await shot("04-move-in-send");
+    await shot("04b-move-in-send");
     await f.getByRole("button", { name: "Review" }).click();
     await f.getByTestId("review-outputs").waitFor({ timeout: T });
     await f.getByTestId("confirm-send").click();
