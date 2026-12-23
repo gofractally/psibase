@@ -27,25 +27,29 @@ import { framed, leaveTo } from "../lib/host";
 import { type Live, watchLive, written } from "../lib/live";
 import {
     type Asking,
+    type Have,
     type Requested,
     type Screen,
     type Words,
+    allWords,
     approveLabel,
     askWords,
     asker,
     backAddress,
-    balanceText,
+    balanceTexts,
     historyWords,
     isNoRequest,
     headingWords,
     isAcceptAsk,
     isReadAsk,
+    isSetAsk,
     labelOf,
     mayApprove,
     mayDraw,
     notOpenAs,
     meaningWords,
     minutesLeft,
+    partsOf,
     readDecidedWords,
     requestId,
     requestUser,
@@ -142,7 +146,8 @@ let asked: Asking | null = null;
 // (gofractally/psibase#2390): the wallet may have been entered as another
 // since, in another tab, and this page not told yet.
 let askedAs = "";
-let have: { balance?: string; precision?: number } = {};
+// What is known of each token the request moves: by the token's number.
+let have: Record<number, Have | undefined> = {};
 let pressing = false;
 const now = () => Date.now() / 1000;
 const screenOf = (ask: Asking | null): Screen =>
@@ -219,12 +224,33 @@ const drawDecide = (ask: Asking) => {
         via ? ["The request reached the wallet through ", acct(via), "."] : [],
     );
     put($("asks"), askWords(ask, me));
+    // A SET: each of its transfers as the payment it is, with what it
+    // means and what the asking app wrote for it.
+    const parts = isSetAsk(ask) ? partsOf(ask) : [];
+    const list = $("parts");
+    list.hidden = parts.length === 0;
+    list.replaceChildren(
+        ...parts.map((part) => {
+            const line = document.createElement("li");
+            put(line, [
+                ...askWords(part, me),
+                " ",
+                ...meaningWords(part, me),
+                ...(part.memo ? [` It says: “${part.memo}”`] : []),
+            ]);
+            return line;
+        }),
+    );
+    // (A set's meaning is said with each transfer, above.)
     put($("meaning"), meaningWords(ask, me));
+    $("meaning").hidden = parts.length > 0;
     // A memo is what the asking app wrote: shown as it is, never as a name.
     show("memo", ask.memo ? [`It says: “${ask.memo}”`] : []);
-    const left = balanceText(ask, me, have.balance, have.precision);
-    show("left", left ? [left.text] : []);
-    $("left").className = left && !left.enough ? "bad" : "";
+    // (One line for each token that leaves the user's own balance.)
+    const lefts = balanceTexts(ask, me, have);
+    const short = lefts.some((left) => !left.enough);
+    show("left", lefts.length ? [lefts.map((left) => left.text).join(" ")] : []);
+    $("left").className = short ? "bad" : "";
     put($("history"), historyWords(ask));
     const offered = STANDING_FROM_THIS_PAGE && !!ask.standing;
     show("standing", offered ? standingOffer(ask) : standingWords(ask));
@@ -240,7 +266,7 @@ const drawDecide = (ask: Asking) => {
     );
     const approve = $<HTMLButtonElement>("approve");
     approve.textContent = approveLabel(ask);
-    approve.disabled = pressing || (!!left && !left.enough) || !approvable();
+    approve.disabled = pressing || short || !approvable();
     // Drawn again when the moment is over, so that the button comes alive.
     window.clearTimeout(settling);
     const wait = settleLeft(clock(), shownAt, focusedAt);
@@ -270,7 +296,7 @@ const drawOver = (ask: Asking, how: "approved" | "declined" | "expired") => {
     if (how === "approved")
         return other(
             ["You approved this"],
-            askWords(ask, state.user),
+            allWords(ask, state.user),
             undefined,
             backLink,
         );
@@ -374,7 +400,7 @@ type Watch<D> = { read: () => Live<D>; retry: () => void; stop: () => void };
 /** The request this page is for, as the plugin's own view is answered it; open while the page shows it. */
 let requestLive: Watch<ApproveRequestData> | null = null;
 /** The request's token and the user's balance of it; open once the request named its token. */
-let tokenLive: { token: number; watch: Watch<ApproveTokenData> } | null = null;
+let tokenLive: { tokens: string; watch: Watch<ApproveTokenData> } | null = null;
 
 /** Lets go of what is open (the page is another account's, or shows nothing of a request). */
 const letGo = () => {
@@ -396,41 +422,66 @@ const letGo = () => {
 const tokenOf = (
     record: Requested,
     reader: string,
-): { label: string; facts: Asking["facts"]; have: typeof have; named: boolean; counted: boolean } => {
+): {
+    label: string;
+    labels: string[];
+    facts: Asking["facts"];
+    have: typeof have;
+    named: boolean;
+    counted: boolean;
+} => {
+    // The tokens the request names: one, or (a set) each token of its
+    // transfers once, in the order they first come.
+    const each = isSetAsk(record) ? (record.payments ?? []).map((part) => part.token) : [];
+    const tokens = isSetAsk(record)
+        ? each.filter((token, at) => each.indexOf(token) === at)
+        : record.token
+          ? [record.token]
+          : [];
     // (A request about no token, the read grant: nothing to read.)
-    if (!record.token) {
+    if (!tokens.length) {
         tokenLive?.watch.stop();
         tokenLive = null;
-        return { label: labelOf(null, record.token), facts: undefined, have: {}, named: true, counted: true };
+        return {
+            label: labelOf(null, record.token),
+            labels: [],
+            facts: undefined,
+            have: {},
+            named: true,
+            counted: true,
+        };
     }
-    if (tokenLive?.token !== record.token) {
+    const key = tokens.join(",");
+    if (tokenLive?.tokens !== key) {
         tokenLive?.watch.stop();
         tokenLive = {
-            token: record.token,
-            watch: watchLive(
-                "approveToken",
-                approveTokenQuery,
-                { tokens: [record.token] },
-                reader,
-                shown,
-            ),
+            tokens: key,
+            watch: watchLive("approveToken", approveTokenQuery, { tokens }, reader, shown),
         };
     }
     const live = tokenLive.watch.read();
-    const token = live.data?.tokens?.[0] ?? null;
-    const balance = live.data?.balancesOf?.[0];
+    // (Both lists are answered in the order asked.)
+    const said = (token: number) => live.data?.tokens?.[tokens.indexOf(token)] ?? null;
+    const balance = (token: number) => live.data?.balancesOf?.[tokens.indexOf(token)];
+    const token = said(tokens[0]);
     // (What the wallet's own plugin read of the token; what it left out is not guessed.)
     const facts = token?.issuer
         ? { issuer: token.issuer, unrecallable: token.unrecallable === true, unfreezable: token.unfreezable === true }
         : undefined;
     return {
-        label: labelOf(token, record.token),
+        label: labelOf(token, tokens[0]),
+        labels: each.map((id) => labelOf(said(id), id)),
         facts,
-        have: {
-            precision: token?.precision,
-            // ("0" where the user has no record of the token: the plugin's own text.)
-            balance: token && balance ? balance.text : undefined,
-        },
+        have: Object.fromEntries(
+            tokens.map((id) => [
+                id,
+                {
+                    precision: said(id)?.precision,
+                    // ("0" where the user has no record of the token: the plugin's own text.)
+                    balance: said(id) && balance(id) ? balance(id)!.text : undefined,
+                },
+            ]),
+        ),
         named: live.error !== undefined || live.data !== undefined,
         counted: live.error !== undefined || (live.data !== undefined && live.data.balancesOf != null),
     };
@@ -574,7 +625,12 @@ function shown(): void {
     }
     const record = written(said) as Requested;
     const token = tokenOf(record, askedAs);
-    const next: Asking = { ...record, label: token.label, facts: token.facts };
+    const next: Asking = {
+        ...record,
+        label: token.label,
+        facts: token.facts,
+        labels: token.labels,
+    };
     const screen = screenOf(next);
     // (The token's name, and for a request to decide the balance, come
     // with their own answer: until then the page shows what it showed.)

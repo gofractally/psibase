@@ -153,7 +153,7 @@ beforeEach(() => {
     lib.answers = { approveRequest: request(), approveToken: token("12.0000", 120000n) };
     elements = {};
     for (const name of [
-        "who", "wait", "decide", "other", "heading", "asker", "through", "asks", "meaning", "memo", "left", "history",
+        "who", "wait", "decide", "other", "heading", "asker", "through", "asks", "parts", "meaning", "memo", "left", "history",
         "standing", "caution", "approve", "approve-also", "decline", "time", "status", "other-title", "other-text",
         "other-act", "other-link", "other-note",
     ])
@@ -259,6 +259,86 @@ describe("the approval page reads through live queries", () => {
         expect(lib.calls).toEqual([]);
         expect(lib.opened.length).toBe(2);
         expect(lib.asked).toEqual(asked);
+    });
+
+    // THE FAULTS THIS CATCHES: the several transfers of one action
+    // (gofractally/psibase#3230) drawn as one payment, or with a transfer
+    // or its token left out; a token of the set whose name and balance the
+    // page never asks for; Approve alive while one of the balances is short.
+    it("shows every transfer of a set under one question and counts each token's balance", async () => {
+        const set = request();
+        Object.assign(set.request, {
+            what: "payments",
+            token: 0,
+            amount: "",
+            units: "",
+            payments: [
+                { token: 1, amount: "5.0000", units: "50000", from: address("alice"), to: address("shop"), memo: "tea" },
+                { token: 2, amount: "3.00", units: "300", from: address("alice"), to: address("bank"), memo: "" },
+                { token: 1, amount: "6.0000", units: "60000", from: address("alice"), to: address("bank"), memo: "" },
+            ],
+        });
+        const tokens = (psi: string, gold: string) => ({
+            user: "alice",
+            balancesOf: [{ units: 0n, text: psi }, { units: 0n, text: gold }],
+            tokens: [
+                { id: 1, precision: 4, label: "psi", issuer: "psi", unrecallable: false, unfreezable: false },
+                { id: 2, precision: 2, label: "carol.gold", issuer: "carol", unrecallable: false, unfreezable: false },
+            ],
+        });
+        lib.answers = { approveRequest: set, approveToken: tokens("12.0000", "5.00") };
+        await load();
+        // Each token of the set is asked for once, in the order it first comes.
+        expect(lib.opened.map((one) => [one.name, one.variables])).toEqual([
+            ["approveRequest", { id: ID }],
+            ["approveToken", { tokens: [1, 2] }],
+        ]);
+        expect($("decide").hidden).toBe(false);
+        expect($("asks").textContent).toBe("3 transfers, together: all of them or none.");
+        expect($("parts").hidden).toBe(false);
+        expect($("parts").textContent).toBe(
+            "Move 5.0000 psi from your balance to @shop. @shop will own it. It says: “tea”" +
+                "Move 3.00 carol.gold from your balance to @bank. @bank will own it." +
+                "Move 6.0000 psi from your balance to @bank. @bank will own it.",
+        );
+        expect($("meaning").hidden).toBe(true);
+        expect($("memo").hidden).toBe(true);
+        expect($("approve").textContent).toBe("Approve 5.0000 psi, 3.00 carol.gold and 6.0000 psi for @shop");
+        // 11 psi of 12 and 3 gold of 5 leave: both are enough.
+        expect($("left").textContent).toBe(
+            "You have 12.0000 psi. After this: 1.0000 psi. You have 5.00 carol.gold. After this: 2.00 carol.gold.",
+        );
+        expect($("left").className).toBe("");
+        await vi.advanceTimersByTimeAsync(2000);
+        expect($("approve").disabled).toBe(false);
+
+        // The gold falls short: said, and nothing of the set can be approved.
+        const balance = lib.opened[1];
+        balance.state = { ...balance.state, data: tokens("12.0000", "2.00"), block: 41 };
+        balance.tell();
+        expect($("left").textContent).toBe(
+            "You have 12.0000 psi. After this: 1.0000 psi. You have 2.00 carol.gold: not enough for this.",
+        );
+        expect($("left").className).toBe("bad");
+        expect($("approve").disabled).toBe(true);
+        expect(lib.calls).toEqual([]);
+
+        // One payment after it on the same page object draws no list.
+        lib.opened[0].state = { ...lib.opened[0].state, data: request() };
+        lib.opened[0].tell();
+        expect($("parts").hidden).toBe(true);
+        expect($("parts").textContent).toBe("");
+        expect($("meaning").hidden).toBe(false);
+
+        // Approved: what the page says was approved is every transfer of the set.
+        const approved = { ...set, request: { ...set.request, state: "approved", back: "" } };
+        lib.opened[0].state = { ...lib.opened[0].state, data: approved };
+        lib.opened[0].tell();
+        expect($("other-title").textContent).toBe("You approved this");
+        expect($("other-text").textContent).toBe(
+            "Move 5.0000 psi from your balance to @shop. Move 3.00 carol.gold from your balance to @bank. " +
+                "Move 6.0000 psi from your balance to @bank.",
+        );
     });
 
     // THE FAULT THIS CATCHES: a page that goes dead when the request cannot

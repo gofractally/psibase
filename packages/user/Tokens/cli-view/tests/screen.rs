@@ -153,6 +153,17 @@ fn open_with(
     rows: Vec<api::TokenFigures>,
     more: bool,
 ) -> String {
+    open_asked(size, home, rows, more, vec![])
+}
+
+/// The same, with `waits` as what other apps asked that waits for the user.
+fn open_asked(
+    size: (u16, u16),
+    home: &api::Home,
+    rows: Vec<api::TokenFigures>,
+    more: bool,
+    waits: Vec<api::Asking>,
+) -> String {
     client::reset();
     client::login(view, "alice", PLUGIN, "c0ffee");
     assert!(
@@ -175,10 +186,10 @@ fn open_with(
         (None, Page::first((size.1 as u32 - 8).clamp(5, 100)))
     );
     let (frame, asked) = reply(&asked[0], &page(rows, more));
-    // And what other apps asked that waits for the user: nothing.
+    // And what other apps asked that waits for the user.
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].method, "decisions");
-    let (later, asked) = reply(&asked[0], &Connection::<api::Asking>::default());
+    let (later, asked) = reply(&asked[0], &page(waits, false));
     assert!(asked.is_empty());
     later.or(frame).unwrap()
 }
@@ -561,6 +572,7 @@ fn payment(first: Option<u64>, memo: &str) -> api::Requested {
         first_time: first.is_none(),
         first_approved: first,
         back: None,
+        payments: vec![],
     }
 }
 
@@ -586,10 +598,20 @@ fn presented(request: &api::Requested) -> String {
         psio::from_pssz::<args::request>(&asked[0].body).unwrap().id,
         request.id
     );
-    let (frame, asked) = reply(&asked[0], request);
+    let (frame, mut asked) = reply(&asked[0], request);
     if request.token != 0 {
         assert_eq!(asked[0].method, "token");
         reply(&asked[0], &Some(token(1, "psi")));
+    }
+    // A set: the name of each transfer's token, in the transfers' order.
+    for part in &request.payments {
+        assert_eq!(asked[0].method, "token");
+        assert_eq!(
+            psio::from_pssz::<args::token>(&asked[0].body).unwrap().id,
+            part.token
+        );
+        let label = if part.token == 1 { "psi" } else { "carol.gold" };
+        asked = reply(&asked[0], &Some(token(part.token, label))).1;
     }
     let _ = frame;
     // (A terminal of an ordinary size: the whole screen is in it.)
@@ -772,6 +794,167 @@ fn in_future_asks_the_user_for_the_limits_and_sends_them_with_the_id() {
     assert!(
         !frame.contains("2 psi a payment") && !frame.contains("also asks"),
         "the proposal is not shown as what was given\n{frame}"
+    );
+}
+
+fn part(token: u32, amount: &str, to: api::Address, memo: &str) -> api::RequestedPayment {
+    api::RequestedPayment {
+        token,
+        amount: amount.into(),
+        units: String::new(),
+        from: api::Address::own("alice"),
+        to,
+        memo: memo.into(),
+    }
+}
+
+/// Tea in psi to what the shop holds for alice and gold to the bank: one
+/// action of the shop's, under one question.
+fn together() -> api::Requested {
+    api::Requested {
+        what: api::what::PAYMENTS.into(),
+        token: 0,
+        amount: String::new(),
+        payments: vec![
+            part(1, "2.5000", api::Address::held("shop", "alice", 16), "tea"),
+            part(2, "3.00", api::Address::own("bank"), ""),
+        ],
+        ..payment(None, "")
+    }
+}
+
+/// The faults this catches: a set of transfers shown as one payment, or
+/// with a transfer, its token or its destination left out; an approve key
+/// that names less than is approved; "in future" offered for a set, which
+/// the plugin gives no standing permission for; a set that cannot be
+/// approved in a terminal at all.
+#[test]
+fn the_transfers_of_one_action_are_one_screen_and_one_key_for_all_of_them() {
+    let screen = presented(&together());
+    for said in [
+        "@shop asks the wallet to move your tokens",
+        "2 transfers, together: all of them or none.",
+        "Pay     2.5000 psi",
+        "To      what @shop holds for @alice (type 16)",
+        "Memo    tea",
+        "Pay     3.00 carol.gold",
+        "To      @bank",
+        "They are steps of a transaction @shop is building: all of it happens, or none.",
+        "You have not approved anything for @shop on this device before.",
+        "a   Approve 2.5000 psi and 3.00 carol.gold for @shop",
+        "d   Decline",
+    ] {
+        assert!(screen.contains(said), "{said}:\n{screen}");
+    }
+    assert_eq!(
+        screen.matches("From    your balance (@alice)").count(),
+        2,
+        "each transfer says where it comes from:\n{screen}"
+    );
+    assert_eq!(screen.matches("Memo ").count(), 1, "{screen}");
+    assert!(!screen.contains("in future"), "{screen}");
+    // No standing permission for a set: the key does nothing, and the
+    // line of keys the client is given does not name it.
+    client::request(
+        view,
+        HOST,
+        0,
+        "key",
+        psio::to_pssz(&(Key {
+            code: "f".to_string(),
+            ctrl: false,
+            alt: false,
+        },)),
+    );
+    let sent = client::sent();
+    assert!(
+        sent.iter().all(|e| e.to == HOST),
+        "nothing is asked: {sent:?}"
+    );
+    let hint = sent.iter().rev().find(|e| e.method == "hint").unwrap();
+    assert_eq!(
+        psio::from_pssz::<(String,)>(&hint.body).unwrap().0,
+        "a approve all of it, once   d decline"
+    );
+    // One key, one call with the id and nothing else.
+    let (_, asked) = key("a");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].method, "decide");
+    let a = psio::from_pssz::<args::decide>(&asked[0].body).unwrap();
+    assert_eq!(
+        (a.id.as_str(), a.allow),
+        ("0123456789abcdef0123456789abcdef", true)
+    );
+    let frame = reply(&asked[0], &api::Back::default()).0.unwrap();
+    assert!(
+        frame.contains("Approved for @shop: 2.5000 psi and 3.00 carol.gold")
+            && !frame.contains("asks the wallet"),
+        "decided: the screen is left\n{frame}"
+    );
+}
+
+#[test]
+fn a_set_of_three_is_named_whole_and_a_decline_is_one_key() {
+    let mut request = together();
+    request
+        .payments
+        .push(part(1, "1.0000", api::Address::own("carol"), ""));
+    presented(&request);
+    client::request(view, HOST, 0, "resize", psio::to_pssz(&(100u16, 40u16)));
+    let screen = sent().0.unwrap();
+    assert!(
+        screen.contains("3 transfers, together: all of them or none.")
+            && screen.contains("a   Approve 2.5000 psi, 3.00 carol.gold and 1.0000 psi for @shop"),
+        "{screen}"
+    );
+    let (_, asked) = key("d");
+    let a = psio::from_pssz::<args::decide>(&asked[0].body).unwrap();
+    assert!(!a.allow);
+    let frame = reply(&asked[0], &api::Back::default()).0.unwrap();
+    assert!(frame.contains("Declined: @shop moves nothing"), "{frame}");
+}
+
+/// The faults this catches: a set of transfers listed among what waits in
+/// the words of a standing permission (of a token it has none of); a set
+/// sorted behind a request that only reads, of the same second.
+#[test]
+fn a_set_that_waits_is_listed_as_a_movement_and_is_decided_first() {
+    let waits = |id: &str, what: &str| api::Asking {
+        id: id.repeat(16),
+        app: "shop".into(),
+        origin: "shop".into(),
+        what: what.into(),
+        status: api::decision::WAITING.into(),
+        asked_at: 1_800_000_000,
+        ..api::Asking::default()
+    };
+    open_asked(
+        (120, 20),
+        &home(),
+        vec![balance(1, "psi", "100.0000")],
+        false,
+        vec![
+            waits("aa", api::what::BALANCES),
+            waits("ff", api::what::PAYMENTS),
+        ],
+    );
+    let (_, asked) = key("6");
+    assert_eq!(asked[0].method, "permissions");
+    let none = Connection::<api::StandingPermission>::default();
+    let (_, asked) = reply(&asked[0], &none);
+    assert_eq!(asked[0].method, "payment_permissions");
+    let frame = reply(&asked[0], &none).0.unwrap();
+    assert!(
+        frame.contains("@shop asks to move several amounts together   (r: decide)")
+            && frame.contains("@shop asks to see your balances   (r: decide)"),
+        "{frame}"
+    );
+    let (_, asked) = key("r");
+    assert_eq!(asked[0].method, "request");
+    assert_eq!(
+        psio::from_pssz::<args::request>(&asked[0].body).unwrap().id,
+        "ff".repeat(16),
+        "what moves tokens is decided before what reads"
     );
 }
 

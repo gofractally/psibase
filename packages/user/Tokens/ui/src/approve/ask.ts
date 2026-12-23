@@ -43,7 +43,7 @@ export type Requested = {
     sender: string;
     /** The account it was made as. */
     user: string;
-    /** "payment", "permission", "balances", "accept". */
+    /** "payment", "payments", "permission", "balances", "accept". */
     what: string;
     token: number;
     /** For a payment: the amount with the token's places, and the same in the smallest unit. */
@@ -71,6 +71,23 @@ export type Requested = {
     first_approved?: number | null;
     /** Once decided: a path on the asking app's own site to return to. */
     back?: string | null;
+    /**
+     * For "payments": the transfers of ONE action of the asking app, asked
+     * under this one question, in the order they are made. All of them are
+     * approved, or none. (One payment is `token`, `amount`, `from`, `to`
+     * and `memo` above, which are empty for a set.)
+     */
+    payments?: Part[] | null;
+};
+
+/** One transfer of a set (`Requested.payments`). */
+export type Part = {
+    token: number;
+    amount: string;
+    units: string;
+    from: Address;
+    to: Address;
+    memo: string;
 };
 
 /**
@@ -80,7 +97,12 @@ export type Requested = {
 export type TokenFacts = { issuer: string; unrecallable: boolean; unfreezable: boolean };
 
 /** A request with the label of its token ("alice.gold", "#7"), which the page reads from the plugin. */
-export type Asking = Requested & { label: string; facts?: TokenFacts };
+export type Asking = Requested & {
+    label: string;
+    facts?: TokenFacts;
+    /** For a set: the label of each transfer's token, in the set's order. */
+    labels?: string[];
+};
 
 /**
  * How a token is called: the wallet's plugin's `label`, as it is; "#7"
@@ -192,9 +214,13 @@ export function screenFor(
             return { kind: "over", ask, how: ask.state };
         return { kind: "unknown" };
     }
-    // A kind this page does not know is never shown as a payment.
-    if (ask.what !== "payment" || !ask.amount || !ask.to || !ask.from)
-        return { kind: "unsupported", app: asker(ask) };
+    // A kind this page does not know is never shown as a payment, and a
+    // set is shown whole or not at all.
+    const whole = isSetAsk(ask)
+        ? (ask.payments?.length ?? 0) >= 2 &&
+          ask.payments!.every((part) => part.amount && part.to && part.from)
+        : ask.what === "payment" && !!ask.amount && !!ask.to && !!ask.from;
+    if (!whole) return { kind: "unsupported", app: asker(ask) };
     if (ask.state === "pending")
         return ask.expires && nowSeconds >= ask.expires
             ? { kind: "over", ask, how: "expired" }
@@ -206,6 +232,24 @@ export function screenFor(
 
 /** A request to hold a token the user does not hold: a token, no amount, nothing moves. */
 export const isAcceptAsk = (ask: Requested): boolean => ask.what === "accept";
+
+/** The several transfers of one action under one question: all of them or none. */
+export const isSetAsk = (ask: Requested): boolean => ask.what === "payments";
+
+/**
+ * Each transfer of a set as the ONE payment it would be alone, so that it
+ * is said in a payment's own words; a payment is itself.
+ */
+export function partsOf(ask: Asking): Asking[] {
+    if (!isSetAsk(ask)) return [ask];
+    return (ask.payments ?? []).map((part, at) => ({
+        ...ask,
+        ...part,
+        what: "payment",
+        payments: null,
+        label: ask.labels?.[at] || `#${part.token}`,
+    }));
+}
 
 /** A request for the read grant: no token, no amount, nothing moves. */
 export const isReadAsk = (ask: Requested): boolean => ask.what === "balances";
@@ -325,6 +369,12 @@ export function askWords(ask: Asking, me: string): Words {
             name(asker(ask)),
             " asks, so that it can give you what it has for you.",
         ];
+    // A SET: the line over its transfers, each of which is then said as
+    // the payment it is (`partsOf`).
+    if (isSetAsk(ask))
+        return [
+            `${ask.payments?.length ?? 0} transfers, together: all of them or none.`,
+        ];
     if (!ask.from || !ask.to) return [];
     // HOME: out of what an app holds for the user, into the user's own balance.
     if (comesHome(ask, me))
@@ -352,7 +402,8 @@ export function meaningWords(ask: Requested, me: string): Words {
             "Nothing is moved, and it cannot move anything. It is told your own balances, not what others hold for you. It reads them without asking again until you take this back in the wallet's Settings.",
         ];
     if (isAcceptAsk(ask)) return acceptMeaning(ask as Asking);
-    if (!ask.to) return [];
+    // (A set: said with each of its transfers.)
+    if (isSetAsk(ask) || !ask.to) return [];
     if (comesHome(ask, me))
         return [
             "It is yours already: ",
@@ -410,7 +461,25 @@ export const approveLabel = (ask: Asking): string =>
         ? `Hold ${ask.label}, asked by @${asker(ask)}`
         : isReadAsk(ask)
         ? `Let @${asker(ask)} read these`
-        : `Approve ${amountText(ask)} for @${asker(ask)}`;
+        : `Approve ${listed(partsOf(ask).map(amountText))} for @${asker(ask)}`;
+
+/** "a", "a and b", "a, b and c". */
+export const listed = (items: string[]): string =>
+    items.length < 2
+        ? items.join("")
+        : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+
+/**
+ * Everything a decided request was about, in sentences: one payment's
+ * sentence, or each transfer of a set.
+ */
+export function allWords(ask: Asking, me: string): Words {
+    if (!isSetAsk(ask)) return askWords(ask, me);
+    return partsOf(ask).flatMap((part, at) => [
+        ...(at ? [" "] : []),
+        ...askWords(part, me),
+    ]);
+}
 
 /** The quiet line about earlier approvals, from the plugin's record alone. */
 export function historyWords(ask: Requested, locale?: string): Words {
@@ -556,34 +625,60 @@ export function decimal(count: bigint, precision: number): string {
         : `${digits.slice(0, -precision)}.${digits.slice(-precision)}`;
 }
 
+/** What the page knows of a token for the balance lines. */
+export type Have = { balance?: string; precision?: number };
+
 /**
- * What the user has and what is left, when the payment comes out of their
- * own balance: "You have 12.0000 psi. After this: 7.0000 psi." Or that it
- * cannot be paid. Nothing when the balance is not known.
+ * What the user has and what is left, for each token a request takes out
+ * of their own balance: "You have 12.0000 psi. After this: 7.0000 psi."
+ * Or that it cannot be paid. ONE line for a token, however many transfers
+ * of a set move it, counted in the order they are made: what leaves the
+ * user's own balance, and what the same request brings into it (out of
+ * what an app holds for them) before the next leaves. A token whose
+ * balance is not known has no line; a request that takes nothing out of
+ * the user's own balance has none.
  */
-export function balanceText(
+export function balanceTexts(
+    ask: Asking,
+    me: string,
+    have: Record<number, Have | undefined>,
+): { text: string; enough: boolean }[] {
+    const mine = (address: Address | null | undefined) =>
+        !!address && isOwn(address) && address.trustee === me;
+    const parts = partsOf(ask);
+    const lines: { text: string; enough: boolean }[] = [];
+    for (const first of parts) {
+        const same = parts.filter((part) => part.token === first.token);
+        if (same.find((part) => mine(part.from)) !== first) continue;
+        const { balance, precision } = have[first.token] ?? {};
+        if (balance === undefined || precision === undefined) continue;
+        const start = units(balance, precision);
+        // What moves is the count the plugin recorded, not a reading of the decimal.
+        if (start === undefined || !same.every((part) => /^\d+$/.test(part.units))) continue;
+        let [left, enough] = [start, true];
+        for (const part of same) {
+            if (mine(part.from)) left -= BigInt(part.units);
+            if (left < 0n) enough = false;
+            if (mine(part.to)) left += BigInt(part.units);
+        }
+        lines.push({
+            text: enough
+                ? `You have ${balance} ${first.label}. After this: ${decimal(left, precision)} ${first.label}.`
+                : `You have ${balance} ${first.label}: not enough for this.`,
+            enough,
+        });
+    }
+    return lines;
+}
+
+/** The same for ONE payment, with what is known of its token: its line, or nothing. */
+export const balanceText = (
     ask: Asking,
     me: string,
     balance: string | undefined,
     precision: number | undefined,
-): { text: string; enough: boolean } | undefined {
-    if (!ask.from || !isOwn(ask.from) || ask.from.trustee !== me)
-        return undefined;
-    if (balance === undefined || precision === undefined) return undefined;
-    const have = units(balance, precision);
-    // What moves is the count the plugin recorded, not a reading of the decimal.
-    const want = /^\d+$/.test(ask.units) ? BigInt(ask.units) : undefined;
-    if (have === undefined || want === undefined) return undefined;
-    if (want > have)
-        return {
-            text: `You have ${balance} ${ask.label}: not enough for this.`,
-            enough: false,
-        };
-    return {
-        text: `You have ${balance} ${ask.label}. After this: ${decimal(have - want, precision)} ${ask.label}.`,
-        enough: true,
-    };
-}
+): { text: string; enough: boolean } | undefined =>
+    balanceTexts(ask, me, { [ask.token]: { balance, precision } })[0];
 
 // ------------------------------------------- whose session this page is under
 

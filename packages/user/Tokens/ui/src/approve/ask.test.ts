@@ -5,12 +5,15 @@ import { nameToNumber } from "../../../../../../external/psio/js/src/compress-na
 import {
     type Asking,
     type Words,
+    allWords,
     approveLabel,
     headingWords,
     askWords,
     asker,
     backAddress,
     balanceText,
+    balanceTexts,
+    partsOf,
     historyWords,
     isNoRequest,
     labelOf,
@@ -692,5 +695,144 @@ describe("whose session the approval page is under", () => {
         expect(text(notOpenAs(null, "alice"))).toBe("The wallet is open as nobody here, not as @alice.");
         expect(text(notOpenAs(undefined, "alice"))).toBe("The wallet is open as nobody here, not as @alice.");
         expect(text(notOpenAs(null, undefined))).toBe("The wallet is open as nobody here.");
+    });
+});
+
+// The several transfers of one action of an app, under one question
+// (gofractally/psibase#3230): creating a market pays its first funds in
+// two tokens.
+describe("several transfers under one question", () => {
+    const own = { trustee: "alice", beneficiary: "alice", kind: 0, tag: 0, name: "" };
+    const atExchange = { trustee: "exchange", beneficiary: "alice", kind: 16, tag: 0, name: "" };
+    const part = (token: number, amount: string, units: string, memo = "") => ({
+        token,
+        amount,
+        units,
+        from: own,
+        to: atExchange,
+        memo,
+    });
+    const both = (over: Partial<Asking> = {}): Asking =>
+        deposit({
+            what: "payments",
+            token: 0,
+            label: "",
+            amount: "",
+            units: "",
+            payments: [part(1, "5.0000", "50000", "first funds"), part(2, "3.00", "300")],
+            labels: ["psi", "carol.gold"],
+            ...over,
+        });
+
+    it("is one decision, shown whole or not at all", () => {
+        expect(screenFor(both(), "alice", NOW)).toEqual({ kind: "decide", ask: both() });
+        expect(screenFor(both({ state: "approved" }), "alice", NOW).kind).toBe("over");
+        expect(screenFor(both({ expires: NOW - 1 }), "alice", NOW)).toMatchObject({
+            kind: "over",
+            how: "expired",
+        });
+        // Not a set: one transfer, none, or a transfer with a part missing.
+        for (const payments of [
+            [part(1, "5.0000", "50000")],
+            [],
+            null,
+            [part(1, "5.0000", "50000"), { ...part(2, "3.00", "300"), amount: "" }],
+        ])
+            expect(screenFor(both({ payments }), "alice", NOW)).toEqual({
+                kind: "unsupported",
+                app: "exchange",
+            });
+        // Another account's is shown as nothing, as any request.
+        expect(screenFor(both(), "bob", NOW)).toEqual({ kind: "unknown" });
+    });
+
+    it("says each transfer as the payment it is, under one line for all", () => {
+        expect(said(askWords, both(), "alice")).toBe(
+            "2 transfers, together: all of them or none.",
+        );
+        expect(partsOf(both()).map((p) => said(askWords, p, "alice"))).toEqual([
+            "Move 5.0000 psi from your balance to your account at @exchange.",
+            "Move 3.00 carol.gold from your balance to your account at @exchange.",
+        ]);
+        // What each means is said with it, not once for the set.
+        expect(said(meaningWords, both(), "alice")).toBe("");
+        expect(partsOf(both()).map((p) => said(meaningWords, p, "alice"))).toEqual(
+            Array(2).fill(
+                "It stays yours: @exchange holds it for you and gives it back under its own rules.",
+            ),
+        );
+        expect(partsOf(both()).map((p) => p.memo)).toEqual(["first funds", ""]);
+        // A token the plugin could not name is called by its number.
+        expect(partsOf(both({ labels: undefined })).map((p) => p.label)).toEqual(["#1", "#2"]);
+        // A payment is its own one part.
+        expect(partsOf(deposit())).toEqual([deposit()]);
+    });
+
+    it("puts every amount on the button, and every transfer in what was approved", () => {
+        expect(approveLabel(both())).toBe("Approve 5.0000 psi and 3.00 carol.gold for @exchange");
+        expect(
+            approveLabel(
+                both({
+                    payments: [
+                        part(1, "1.0000", "10000"),
+                        part(1, "2.0000", "20000"),
+                        part(2, "3.00", "300"),
+                    ],
+                    labels: ["psi", "psi", "carol.gold"],
+                }),
+            ),
+        ).toBe("Approve 1.0000 psi, 2.0000 psi and 3.00 carol.gold for @exchange");
+        expect(approveLabel(deposit())).toBe("Approve 5.0000 psi for @exchange");
+        expect(headingWords(both())).toBe("This app asks to move your tokens");
+        expect(said(allWords, both({ state: "approved" }), "alice")).toBe(
+            "Move 5.0000 psi from your balance to your account at @exchange. Move 3.00 carol.gold from your balance to your account at @exchange.",
+        );
+        expect(said(allWords, deposit(), "alice")).toBe(said(askWords, deposit(), "alice"));
+    });
+
+    it("says what is left of each token, counting every transfer of it", () => {
+        const have = {
+            1: { balance: "12.0000", precision: 4 },
+            2: { balance: "2.00", precision: 2 },
+        };
+        expect(balanceTexts(both(), "alice", have)).toEqual([
+            { text: "You have 12.0000 psi. After this: 7.0000 psi.", enough: true },
+            { text: "You have 2.00 carol.gold: not enough for this.", enough: false },
+        ]);
+        // One token moved twice is counted once, whole.
+        const twice = both({
+            payments: [part(1, "5.0000", "50000"), part(1, "8.0000", "80000")],
+            labels: ["psi", "psi"],
+        });
+        expect(balanceTexts(twice, "alice", have)).toEqual([
+            { text: "You have 12.0000 psi: not enough for this.", enough: false },
+        ]);
+        // A token whose balance is not known has no line; what does not
+        // leave the user's own balance is not counted.
+        expect(balanceTexts(both(), "alice", { 1: have[1] })).toHaveLength(1);
+        const home = both({
+            payments: [
+                { ...part(1, "5.0000", "50000"), from: atExchange, to: own },
+                part(2, "1.00", "100"),
+            ],
+        });
+        expect(balanceTexts(home, "alice", have)).toEqual([
+            { text: "You have 2.00 carol.gold. After this: 1.00 carol.gold.", enough: true },
+        ]);
+        // One token that comes home and leaves, in the order made: what
+        // came home first can be paid out; what comes after cannot.
+        const comes = { ...part(1, "5.0000", "50000"), from: atExchange, to: own };
+        const leaves = part(1, "14.0000", "140000");
+        const psi = { labels: ["psi", "psi"] };
+        expect(balanceTexts(both({ payments: [comes, leaves], ...psi }), "alice", have)).toEqual([
+            { text: "You have 12.0000 psi. After this: 3.0000 psi.", enough: true },
+        ]);
+        expect(balanceTexts(both({ payments: [leaves, comes], ...psi }), "alice", have)).toEqual([
+            { text: "You have 12.0000 psi: not enough for this.", enough: false },
+        ]);
+        // One payment: the one line it always had.
+        expect(balanceTexts(deposit(), "alice", have)).toEqual([
+            balanceText(deposit(), "alice", "12.0000", 4),
+        ]);
     });
 });

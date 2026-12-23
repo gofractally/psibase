@@ -5573,6 +5573,7 @@ wallet's own page. Another app asks through the methods meant for it, and the pe
 | `give_up` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:179` |
 | `request_permission` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:180` |
 | `request_payment` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:182` |
+| `request_payments` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:196` |
 | `to_units` | `Anyone` | anyone |  | `callers.rs:183` |
 | `to_decimal` | `Anyone` | anyone |  | `callers.rs:184` |
 | `accept_into` | `OtherApp` | another app's plugin, for its own page |  | `callers.rs:185` |
@@ -8010,6 +8011,42 @@ the caller submits its transaction.
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2940`;
 `packages/user/Tokens/client-plugin/src/plugin.rs:4987`; tests
 `packages/user/Tokens/client-plugin/tests/payment.rs:362`
+
+##### `request_payments` (plugin method)
+
+`request_payments(tx: u64, payments: Vec<Payment>, back: String) -> bool`
+
+An app asks the wallet to add the several payments of ONE action of its own to a transaction
+the app is building, with one question to the user for all of them.
+
+Each transfer is held to every rule of one `request_payment`. The plugin works in this order.
+(1) If this very set was decided since it was asked: approved, the approval is used up and the
+wallet adds its actions to `tx`, one for each transfer and in the order asked, and answers true;
+declined, it answers false, once. "This very set" means the same sender, asker and user and the
+same transfers (token, amount, addresses, memo) in the same order; `back` is not part of it.
+(2) Otherwise the set is recorded as ONE request for 900 seconds, the host is asked to bring the
+wallet's own view forward, and the call fails with the kind `needs-user` and the request's id;
+the app asks again, the same, when the user is back. No standing permission answers for a set,
+and none is asked for with one: a set is asked every time. Nothing is accepted for the user.
+Nothing is submitted here: the caller submits its transaction.
+
+- Arguments: `tx` the handle of the transaction the caller opened; `payments` 2 to 4 transfers
+  (`MAX_TOGETHER`), each a `Payment`; `back` as `request_payment`.
+- Caller: another app's plugin, signed in. Class `OtherApp` (`callers.rs:196`).
+- On chain: the wallet adds `transfer(token, from, to, amount, memo, data empty, 0, 0)` to `tx`
+  for each transfer, in the order asked.
+- Emits: `decisions_changed` when the request is recorded, used up or found run out.
+- Refused when: not another app's plugin; not signed in; fewer than 2 or more than 4 transfers:
+  `one question carries 2 to 4 transfers (one transfer is asked with request_payment): <n> were
+  given`; for any transfer, whatever `request_payment` refuses of one payment without
+  `standing`; `back` (as `request_payment`); eight requests of the app wait already (as
+  `request_payment`); not yet decided: `needs-user: tokens <id>: Wallet needs your OK: @<sender>
+  wants to move <amount> <token> and <amount> <token>.` (three or four: `a, b and c`)
+- See also: `request_payment`, `request`, `decide`, `cancel_request`.
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:4007`;
+`packages/user/Tokens/client-plugin/src/plugin.rs:5772`; tests
+`packages/user/Tokens/client-plugin/tests/payment.rs:1763`
 
 ##### `accept_into` (plugin method)
 
@@ -10689,6 +10726,7 @@ The kinds of request another app makes. The values of `Asking.what` and `Request
 | `BALANCES` | `"balances"` | The read grant (see `read`) | `request_read` |
 | `DEPOSIT` | `"deposit"` | A reserved name. No request is recorded under it | nothing |
 | `PAYMENT` | `"payment"` | One movement of the user's tokens to an address | `request_payment` |
+| `PAYMENTS` | `"payments"` | The several movements of one action of an app, decided together | `request_payments` |
 | `ACCEPT` | `"accept"` | The user's acceptance of a token they do not hold yet | `accept_into` |
 
 A view shows the kinds it knows and treats any other as a request it cannot show, never as
@@ -10728,9 +10766,10 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:959`
 | Constant | Value | Meaning |
 |---|---|---|
 | `DECIDE_WITHIN` | `86_400` (u64) | Seconds a `permission` or `balances` request waits |
-| `PAYMENT_WITHIN` | `900` (u64) | Seconds a `payment` or `accept` request waits (see below) |
+| `PAYMENT_WITHIN` | `900` (u64) | Seconds a `payment`, `payments` or `accept` request waits (see below) |
 | `MAX_WAITING` | `8` (usize) | The most requests of one app that wait for one user at a time |
 | `MAX_BACK` | `512` (usize) | The longest return path a request records, in bytes |
+| `MAX_TOGETHER` | `4` (usize) | The most transfers one `payments` request carries (the fewest is 2) |
 
 `PAYMENT_WITHIN` is also how long an approval waits for the app that asked to use it.
 
@@ -10763,6 +10802,7 @@ Used by: `request(id)` returns it. For the wallet's own view only.
 | `first_time` | bool | The user never approved anything here for this asker, sender, destination |
 | `first_approved` | optional u64 | When the user first did: seconds since 1970 |
 | `back` | optional text | Where to go back. Present only once decided |
+| `payments` | list of `RequestedPayment` | `payments`: each transfer, in the order asked. Empty otherwise |
 
 - `asker` and `sender` are the same when one app did both. Both come from the host that
   delivers calls between plugins; neither is an argument the asking app passes.
@@ -10776,10 +10816,48 @@ Used by: `request(id)` returns it. For the wallet's own view only.
   returns by itself. It is absent while `state` is `pending`.
 - A decided request still answers until it expires or its asker has used it.
 - For a request that is no payment, `amount` and `memo` are empty and `from` and `to` have
-  all members empty.
+  all members empty. That holds for `payments` too: what it moves is in `payments` alone.
+- For `payments`, `first_time` is true while any of its destinations is new, and
+  `first_approved` is the latest of the destinations' first approvals. `standing` is absent:
+  a set neither asks for a standing permission nor is given one.
+- `payments` is the last member: a member added later goes after it (a compiled query names
+  a member by its place).
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:526`; filled at
 `packages/user/Tokens/client-plugin/src/plugin.rs:946`
+
+#### `RequestedPayment` (client plugin type)
+
+One transfer of a `payments` request, as the wallet recorded it.
+
+Used by: member `payments` of `Requested`.
+
+| Member | Type | Meaning |
+|---|---|---|
+| `token` | u32 | The token |
+| `amount` | decimal text | The amount, exactly as the action will carry it |
+| `units` | text, digits | The same in the smallest unit |
+| `from` | `Address` | Where from. An address whose beneficiary is the user |
+| `to` | `Address` | Where to |
+| `memo` | text | The memo |
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:930`
+
+#### `Payment` (client plugin type)
+
+One transfer an app asks for together with others.
+
+Used by: argument `payments` of `request_payments`.
+
+| Member | Type | Meaning |
+|---|---|---|
+| `token` | u32 | The token |
+| `amount` | decimal text | How much |
+| `from` | `Address` | The source: all members empty for the user's own balance, else an address whose beneficiary is the user |
+| `to` | `Address` | The destination |
+| `memo` | text | At most 80 bytes; may be empty |
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:958`
 
 #### `request_state` (client plugin constants)
 
@@ -11209,7 +11287,8 @@ view. A view reads it as `Asking` (in a list) or `Requested` (by its id).
 | `decide_by` | optional u64 | Until when it can be decided: seconds since 1970 |
 | `payment` | optional `PaymentAsked` | `payment`: exactly what was asked |
 | `given` | optional `Limits` | The limits the user gave with the decision |
-| `back` | optional text | `accept`: where the user returns after deciding |
+| `back` | optional text | `accept`, `payments`: where the user returns after deciding |
+| `payments` | optional list of `PaymentOf` | `payments`: exactly what was asked, in its order |
 
 `each`, `total` and `days` stay as asked after a decision, because the asking app's next
 call is matched against them. What the user gave is in `given`.
@@ -11232,6 +11311,19 @@ the wallet's action will carry. Not a table: the member `payment` of an `Asked` 
 | `back` | text | Where the user returns: a path on the asker's site, or empty |
 
 Source: `packages/user/Tokens/client-plugin/src/state.rs:230`
+
+#### `PaymentOf` (client plugin type)
+
+One transfer of a `payments` request. Not a table: an item of the member `payments` of an
+`Asked` row. Its `payment` has no `standing` and an empty `back` (the row's `back` is the
+set's).
+
+| Member | Type | Meaning |
+|---|---|---|
+| `token_id` | u32 | The token |
+| `payment` | `PaymentAsked` | What was asked of it |
+
+Source: `packages/user/Tokens/client-plugin/src/state.rs:244`
 
 #### `Place` (client plugin type)
 
