@@ -1,0 +1,129 @@
+---
+name: psibase-app
+description: Build, change or review a psibase app (service, query service, client plugin, page or terminal view). Use when creating a package, adding an action, table, query, event, plugin field, intent or screen, making a cross-app request, displaying an account name or tracing a call from page to chain.
+---
+
+# Psibase app
+
+An app has four parts:
+
+| Part | What it does |
+|---|---|
+| Service | Changes state through actions. |
+| Query service on `<service>+1` | Answers queries. |
+| Client plugin at `/client/client-plugin.wasm` | Holds client state, makes decisions, supplies wording and builds transactions. |
+| Views: a page and a terminal view | Display the plugin's answers and send it intents. |
+
+Data moves one way: intent → plugin → action → service → UI event → plugin → live query → view.
+
+**Load the `psibase-client-state` skill before working on a plugin, view, event or query.**
+
+Read the references that apply:
+
+| When | Read |
+|---|---|
+| Any step involves another app, including a payment, permission, private read or joint transaction | [asking-another-app.md](references/asking-another-app.md) |
+| A view shows an account or a person | [account-names.md](references/account-names.md) |
+| You add or change an action in a service | [service-memory.md](references/service-memory.md) |
+| The app holds tokens for users or links to the wallet | [wallet-links.md](references/wallet-links.md) |
+
+Base new or changed rules on the project owner's agreement or a fact verified in the code, never on an agent's own practice.
+
+## Boundaries
+
+- Only service actions change state. Query services never write.
+- A view talks only to its own app's client plugin. It never calls another app's plugin, uses fetch or builds transactions.
+- The plugin authorizes calls to fields and intents using the sender and origin stamped by the broker, never an argument.
+- A private query checks that the requesting user is the subject of the query. The owning app's plugin decides what another app may learn and returns only what that app needs.
+- Add a schema test with every hand-written copy of a service interface, in Rust or C++.
+- Use a `client-plugin/` crate. Never add a legacy `plugin/` crate or introduce dependencies on legacy plugins or synchronous XHR. When you move an app's page to its client plugin, remove the app's legacy plugin in the same change. Leave Workshop and Packages as they are for now.
+
+If these rules leave a gap, describe it and ask. Do not invent a mechanism or bypass the plugin.
+
+## Copy from
+
+| For | Read |
+|---|---|
+| Plugin schema, live queries, event fold and pending state | Profiles' client plugin |
+| UI event with bounded text | Profiles' event declarations and service |
+| React page | AppStore |
+| Page without React | Psi |
+| Terminal view | Profiles |
+| Reading another app's data | Contacts' client plugin watching Profiles |
+| Asking another app to act | Bridge's client plugin asking Tokens' client plugin |
+| Rust service and query service | Escrow |
+
+Copy only the part named in each row. Other packages and the basic package template may use older patterns:
+
+- A plugin exported without `contract: 2` predates live queries.
+- Use the page query build step below, not a package's temporary Vite script.
+- Images stored in the plugin's picture, as in Profiles, are moving to Files.
+
+Use the book's app overview and call flows only for services and query services. Their plugin and UI sections are outdated. Pages showing fracpack or unqualified packing and schema derives are also outdated. Use the `psio::` derives.
+
+## Steps
+
+Build in dependency order:
+
+### 1. Plan
+
+Identify which of the four parts change and why. List:
+
+- for each new or changed action: its largest input and the events it emits;
+- for each query field: every action that can change it;
+- for each plugin field: whether the value comes from the service, is derived or comes from another app's plugin, and who may select it;
+- for each cross-app step: which plugin decides and where the user is.
+
+For new state, include a table and action, a UI event, a query-service field, a plugin field with its event fold, and a place in both views.
+
+*Done when* the list covers every action, query field and plugin field in the change.
+
+### 2. Service
+
+Write the tables, actions and UI events. Test each action, including a case that rejects the wrong sender.
+
+In a deployed service, never renumber a table, reorder its keys or change a stored record's layout without a migration action. Ask before changing an action's signature: every mirror, plugin and view that uses it must change too.
+
+*Done when* every action that changes a query field emits an event describing the change and `cargo psibase test` passes.
+
+### 3. Query service
+
+Implement queries as described in **Reads** and **The interface** in `psibase-client-state`.
+
+*Done when* every query is bounded and every lookup by key has a list form.
+
+### 4. Client plugin
+
+Write the schema, the event fold, the live queries and the intents, in that order.
+
+*Done when* the plugin tests pass with a simulated host.
+
+### 5. Views
+
+Write the page and the terminal view against the plugin's schema.
+
+*Done when* both views show the change using the same plugin fields and intents.
+
+### 6. Register a new package
+
+Follow Profiles' layout for the service, query service, shared declarations, client plugin and its API, terminal view and page.
+
+Register the package in these files:
+
+- `packages/user/Cargo.toml`: each crate;
+- root `package.json`: the UI;
+- `web-apps.cmake`: the page and its `psibase_page_queries`;
+- root `CMakeLists.txt`: `cargo_psibase_package`, `CLIENT_PLUGIN_APPS`, `CLI_VIEW_APPS` and every applicable package list.
+
+*Done when* all four files contain the required entries.
+
+### 7. Verify
+
+- `cargo psibase test` in the package.
+- Every check under **Verify** in `psibase-client-state`.
+- The memory report in [service-memory.md](references/service-memory.md) for any new or changed action.
+- The page's unit tests with recorded request and answer bytes, as in Profiles.
+- `yarn build` in `ui/`, with no type or lint errors.
+- `tools/check-rustfmt.sh --write` before a commit.
+
+*Done when* your report marks each check as passed, failed or not run. Report a plugin or page as untested if you built it but never ran it in a browser.

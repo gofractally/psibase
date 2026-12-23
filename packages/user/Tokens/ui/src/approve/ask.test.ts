@@ -617,10 +617,10 @@ describe("an app asks to read the user's balances and accepted tokens", () => {
 
     it("names the app and what is shared, in plain words", () => {
         expect(said(askWords, read(), "alice")).toBe(
-            "@exchange wants to read, on this device: your balances; which tokens you have accepted or rejected.",
+            "@exchange wants to read, on this device: your balances; what waits for you to accept; which tokens you have accepted or rejected.",
         );
         expect(READ_SCOPE).toBe(
-            "your balances; which tokens you have accepted or rejected",
+            "your balances; what waits for you to accept; which tokens you have accepted or rejected",
         );
         expect(approveLabel(read())).toBe("Let @exchange read these");
         const meaning = said(meaningWords, read(), "alice");
@@ -647,7 +647,7 @@ describe("an app asks to read the user's balances and accepted tokens", () => {
 
     it("says what was decided, and where it is taken back", () => {
         expect(plain(readDecidedWords(read(), true))).toBe(
-            '@exchange can now read, on this device: your balances; which tokens you have accepted or rejected. You take this back in the wallet\'s Settings, under "Apps that can read your balances".',
+            '@exchange can now read, on this device: your balances; what waits for you to accept; which tokens you have accepted or rejected. You take this back in the wallet\'s Settings, under "Apps that can read your balances".',
         );
         expect(plain(readDecidedWords(read(), false))).toContain(
             "@exchange reads nothing of yours.",

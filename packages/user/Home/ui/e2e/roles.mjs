@@ -4,7 +4,18 @@
 //   hold: an auth-multi account whose member is the TEAM (the same auth service on two rungs)
 //   other: an auth-multi account the person has NO role in
 //
+// HOW THEY COME TO HAVE THEIR MEMBERS. Nobody is made a member of a shared account by somebody else (MultiAuth
+// service/src/lib.rs, MEMBERS ARE INVITED AND ACCEPT): its maker is its one member, everybody else is invited and is
+// no member until they accept. So the walk's own account with no key (`mate`) MAKES team, hold and other
+// (auth-multi::newAccount) and invites the person to the team and the team to hold; the team accepts hold's
+// invitation by a transaction of its own, signed with the walk's key (its one member then is `mate`, whose auth
+// service takes any signature); `gone` starts with the walk's key alone and invites the person by that key's
+// signature; and THE PERSON ACCEPTS the team's and gone's invitations AS A PERSON DOES, on the page (line 0).
+//
 // WHAT IT HOLDS, each on a line of its own ("ok" / "FAIL"), with a picture of each stage in SHOTS:
+//   0  the person ACCEPTS THE INVITATIONS to the team and to `gone` on the page the account menu offers ("＋ New
+//      shared account"): for each, one press of "Accept", one transaction, no passkey prompt, each thing pressed in
+//      the window with nothing over it (the walks' own way of it: MultiAuth ui/e2e/accept-invite.mjs)
 //   a  as the person, one Save on the Profile page is ONE transaction of both actions
 //   b  as the person, an auth service the store lists (union-vote) that is in no list of theirs, and that no row
 //      of the dock's own menu offers a page of, is NOT framed
@@ -44,8 +55,9 @@
 //      and the app is told it was SENT
 //
 // HOW IT IS RUN (a scratch chain with Home, Supervisor, CommonApi, Profiles, AuthMulti and union-vote installed;
-// never somebody's demo). Like the other walks here, from a folder where `playwright-core` resolves,
-// beside lib.mjs:
+// never somebody's demo). IN THE TREE: the names' coder and the way an invitation is accepted are other packages'
+// (Tokens ui/e2e/names.mjs, MultiAuth ui/e2e/accept-invite.mjs), taken from where they are. lib.mjs asks for
+// `playwright-core` by its name: a folder above this one holds node_modules/playwright-core, which is not tracked.
 //   PSIBASE=<the psibase binary> PSIBASE_HOST=<root host> PSIBASE_SCHEME=https PLAYWRIGHT_CORE=<dir with playwright-core>
 //   NODE_EXTRA_CA_CERTS=<the scratch CA> SHOTS=<folder for the pictures> ROLES_SOCKET=<the node's unix socket>
 //   ROLES_BUILD=<tool set dir> ROLES_CHAIN=<chain dir> [ROLES_FUEL=<this tree>/tools/apps-demo/fuel.sh]
@@ -80,6 +92,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HOME, person, signUpAtWww, rand, shots, T, browser, frameOf, root } from "./lib.mjs";
 import { walkLimit } from "./walk-limit.mjs";
+import { kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
+import { acceptInvitation } from "../../../../system/MultiAuth/ui/e2e/accept-invite.mjs";
 const need = (name) => process.env[name] || (console.error(`roles: ${name} is not set (see the top of this file)`), process.exit(2));
 const A = ["-a", `http://${process.env.PSIBASE_HOST}/`, "--proxy", `unix:${need("ROLES_SOCKET")}`];
 const FUEL = process.env.ROLES_FUEL || fileURLToPath(new URL("../../../../../tools/apps-demo/fuel.sh", import.meta.url));
@@ -89,7 +103,7 @@ const cli = (args, input) => execFileSync(process.env.PSIBASE, [...args, ...A], 
  * fuel from): said at the start, and the walk does not start where it would not cover what the walk gives.
  */
 const FUEL_EACH = process.env.ROLES_FUEL_AMOUNT || "10000";
-const ACCOUNTS_MADE = 5;
+const ACCOUNTS_MADE = 6;
 {
     const token = Number(fs.readFileSync(path.join(need("ROLES_CHAIN"), "psi-token"), "utf8").trim());
     const trace = cli(["push", "--trace", "json", "-"], JSON.stringify([{ sender: "prod", service: "tokens", method: "getBalance", data: { token_id: token, account: "prod" } }]));
@@ -105,47 +119,60 @@ const ACCOUNTS_MADE = 5;
 const push = (actions) => cli(["push", "-"], JSON.stringify(actions));
 const cli0 = (args) => execFileSync(process.env.PSIBASE, args, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
 const name = "rp" + rand();
-const team = "team" + rand();
-// (The other member of every account made here: an account of the walk's own, which sends nothing and is given no fuel.)
+// (team, hold and other are made by their service, auth-multi::newAccount: the accounts service takes from a service
+// only a name of eight characters or more whose number reads back as the name. Drawn of that kind: Tokens
+// ui/e2e/names.mjs.)
+const team = readableName("team");
+// (The other member of every shared account made here: an account of the walk's own, with no key. It MAKES team,
+// hold and other, invites, and moves the union's open motion; it is given fuel for what it sends.)
 const mate = "mate" + rand();
 const union = "uni" + rand();
-const hold = "hold" + rand();
-const other = "oth" + rand();
+const hold = readableName("hold");
+const other = readableName("oth");
 const gone = "gone" + rand();
 // (ONE SIZE A RUN: VIEW=<width>x<height>, e.g. 1280x800 or 390x844; none: the library's own.)
 const view = /^(\d+)x(\d+)$/.exec(process.env.VIEW ?? "");
 const p = await person(view ? { width: Number(view[1]), height: Number(view[2]) } : undefined);
 await signUpAtWww(p, name);
-cli(["create", "-i", mate]);
-for (const account of [team, union, hold, other, gone]) {
+const fuel = (account) => execFileSync("bash", [FUEL, need("ROLES_BUILD"), need("ROLES_CHAIN"), account, FUEL_EACH], { env: { ...process.env }, encoding: "utf8" });
+// (mate, union and gone: accounts with no key, made by the command line. Each account made here is given fuel, as before.)
+for (const account of [mate, union, gone]) {
     cli(["create", "-i", account]);
-    execFileSync("bash", [FUEL, need("ROLES_BUILD"), need("ROLES_CHAIN"), account, FUEL_EACH], { env: { ...process.env }, encoding: "utf8" });
+    fuel(account);
 }
-const m = (a) => ({ account: a, key: null, level: 3, label: "" });
-const record = (account, members) => [
-    { sender: account, service: "auth-multi", method: "setRecord", data: { account, members: members.map(m), needed: 1, control: 1, public: false, lifetime: 604800 } },
-    { sender: account, service: "accounts", method: "setAuthServ", data: { authService: "auth-multi" } },
-];
-// (The union, told to the registry while the team is still its own; and a motion that stays open, moved without the team's vote.)
+// MEMBERS ARE INVITED AND ACCEPT. `mate` makes the three shared accounts and is the one member of each: the person
+// is invited to the team, the team to hold, nobody to other.
+const made = (account, invited) => ({ sender: mate, service: "auth-multi", method: "newAccount", data: { name: account, needed: 1, control: 1, invited: invited.map((person) => ({ person, level: 3 })) } });
+push([made(team, [name]), made(hold, [team]), made(other, [])]);
+for (const account of [team, hold, other]) fuel(account);
+// (The union, told to the registry; and a motion that stays open, moved without a vote. `mate`, a member of the union,
+// moves it: before the invitations' rule the team did, while it was still an account with no key, which an account
+// made by auth-multi never is. The team's vote on it, step g, is the team's as before.)
 push([
     { sender: union, service: "union-vote", method: "setUnion", data: { account: union, members: [{ account: team, votes: 20 }, { account: mate, votes: 5 }], period: 259200 } },
     { sender: union, service: "accounts", method: "setAuthServ", data: { authService: "union-vote" } },
 ]);
-push([{ sender: team, service: "union-vote", method: "refresh", data: { account: union } }]);
-push([{ sender: team, service: "union-vote", method: "propose", data: { account: union, title: "The walk's open motion", actions: [{ sender: union, service: "profiles", method: "setProfile", rawData: "" }], voteYes: false } }]);
-push([...record(team, [name, mate]), ...record(hold, [team, mate]), ...record(other, [mate])]);
-// (gone: the person, and A KEY of the walk's own, made now. A transaction of the account that carries that key's
-// signature meets its control rule: that is how the walk takes the person out later, as another member would.)
+push([{ sender: mate, service: "union-vote", method: "refresh", data: { account: union } }]);
+push([{ sender: mate, service: "union-vote", method: "propose", data: { account: union, title: "The walk's open motion", actions: [{ sender: union, service: "profiles", method: "setProfile", rawData: "" }], voteYes: false } }]);
+// (A KEY of the walk's own, made now. A file of its own each run: the command does not write over one that is there.)
 fs.mkdirSync(shots, { recursive: true });
-// (A file of its own each run: the command does not write over one that is there. A key of this walk's account `gone` only.)
 const keyFile = path.join(shots, `roles-walk-key-${gone}.pem`);
 cli0(["key", "generate", "--pem", "-o", keyFile]);
 const spki = createPublicKey(execFileSync(process.env.PSIBASE, ["key", "show", keyFile], { encoding: "utf8" })).export({ type: "spki", format: "der" }).toString("hex");
+// (hold's member is to be THE TEAM, and an account is no member until it accepts: the team accepts hold's invitation
+// by a transaction of its own. Its one member now is `mate`, whose auth service takes any signature, so the
+// transaction is signed with the walk's key: sent before the person accepts, while `mate` is the only member asked.)
+cli(["push", "-s", keyFile, "-"], JSON.stringify([{ sender: team, service: "auth-multi", method: "acceptInvite", data: { account: hold } }]));
+// (gone: that key, and the person. A transaction of the account that carries the key's signature meets its control
+// rule: that is how the walk takes the person out later, as another member would. A record names no account that has
+// not accepted, so the account's first record holds the key alone, the key's signature invites the person, and the
+// person accepts on the page: line 0.)
+const m = (a) => ({ account: a, key: null, level: 3, label: "" });
 const keyMember = { account: null, key: { service: "verify-k1", rawData: spki }, level: 3, label: "the walk's key" };
 const goneRecord = (members) => ({ sender: gone, service: "auth-multi", method: "setRecord", data: { account: gone, members, needed: 1, control: 1, public: false, lifetime: 604800 } });
-push([goneRecord([m(name), keyMember]), { sender: gone, service: "accounts", method: "setAuthServ", data: { authService: "auth-multi" } }]);
-push([team, hold, other, gone].map((account) => ({ sender: "prod", service: "auth-multi", method: "refresh", data: { account } })));
-console.log("signed up", name, "| team", team, "| union", union, "| hold", hold, "| other", other);
+push([goneRecord([keyMember]), { sender: gone, service: "accounts", method: "setAuthServ", data: { authService: "auth-multi" } }]);
+cli(["push", "-s", keyFile, "-"], JSON.stringify([{ sender: gone, service: "auth-multi", method: "inviteMembers", data: { account: gone, invites: [{ person: name, level: 3, label: "" }] } }]));
+console.log(`signed up: ${kindOf(name)} | team ${team} | union ${union} | hold ${hold} | other ${other} | gone ${gone} | made by ${mate}`);
 
 const { page } = p;
 let failed = 0;
@@ -297,6 +324,17 @@ const asked = async () => {
 const errorsAboutProposed = () => p.log.filter((l) => /console\.error.*(Call to .* failed|proposed: )/.test(l)).length;
 
 try {
+    // 0. THE PERSON ACCEPTS THE INVITATIONS, as a person does: Home's account menu, "＋ New shared account", and each
+    // invitation's "Accept" (the walks' own way of it, with what it holds: MultiAuth ui/e2e/accept-invite.mjs). The
+    // team's first, then gone's, which the same page lists. The passkey's uses are the browser's own count, over all
+    // the device's passkeys.
+    const passkeyUses = async () => (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials.reduce((n, c) => n + c.signCount, 0);
+    for (const account of [team, gone]) {
+        const accepted = await acceptInvitation({ tag: "[roles]", presses: 0 }, page, account, { prompts: passkeyUses });
+        say(accepted.reds.length === 0, `0. THE PERSON ACCEPTS THE INVITATION TO ${account} ON THE PAGE THE ACCOUNT MENU OFFERS, each thing pressed in the window with nothing over it: ${accepted.said}${accepted.reds.length ? `; ${accepted.reds.join("; ")}` : ""}`);
+    }
+    await shot("0-accepted");
+
     // a. AS THE PERSON: one Save is one transaction of both actions (the provider box offers this node).
     let { f, from } = await typeAndSave("Person " + name);
     await f.locator("#save-status", { hasText: /Saved|Not saved/ }).waitFor({ timeout: 60000 });

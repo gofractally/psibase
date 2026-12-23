@@ -27,16 +27,20 @@ apps/bitcoin/
   psibase.json  profile.json  terms-of-service.md  appstore/
   service/            btc: addresses, deposits, withdrawals, batches       -> server/service.wasm
     src/lib.rs          `ui`: what it says as it changes (UI events), to whom it concerns
+    src/tables.rs       its rows; each says whether it is history (cleaned up) or is never removed
     src/tests.rs        tests on a simulated chain, with Bitcoin (regtest) made in them
+    src/tests/history.rs  history as rows: what is kept, what is cleaned up, the three reads of it
   query/              btc+1                                                -> server/query.wasm
     src/graphql.rs      what the page shows, asked by the client plugin as the signed-in account;
                         one schema, served as pql only (`/pql`, `/pql-schema`)
-    src/lib.rs, explorer.rs   REST snapshots and the explorer's lookups (as before)
+    src/lib.rs, explorer.rs   REST reads (`/header`, `/outpoint`, `/addresses`) and the explorer's lookups, all read from the service's tables
   client-plugin/      the bridge half of the app, and the way to the wallet's keys  -> client/client-plugin.wasm.br
     api/                its interface, and the schema of its live queries (schema.bin, schema.graphql)
     src/live.rs         what it keeps of the bridge, how the service's events change it, and its answers
     tests/              the node and the wallet's plugin played: live.rs, schema.rs, page_queries.rs
   site/               the page (React, TypeScript; BDK in WebAssembly follows the wallet's coins)
+    src/main.tsx          all a browser loads first: at the app's own address it hands the tab to Home
+                          (common-lib `onlyInHome`) and loads nothing more; else it loads and starts start.tsx
     src/queries/          what the page shows of the bridge, as queries; prepared by the build into src/generated
     src/lib/live.ts       the page's open live queries; hooks/use-live-query.ts for a component
     src/fixtures/         the plugin's own answers (written by its tests), which the page's tests read
@@ -76,6 +80,12 @@ older than the tree (it knows nothing of long account names) and must not
 be used.
 
 ## The page
+
+The app is used in Home, never at its own address
+(gofractally/psibase#2892): opened at `btc.<network>/<place>` as a tab of
+its own, the page sends the tab to `home.<network>/@btc/<place>` and draws
+nothing. `site/src/main.test.ts` plays that, and the walk's last step does
+it in a browser.
 
 Three screens for three things, and Settings:
 
@@ -336,6 +346,126 @@ fee limit + service fee; on proof of payment the amount and the miner's
 fee actually paid are retired, the rest of the limit goes back to what is
 held for the owner, and the service fee to what is held for the treasury.
 
+## History, and how it is cleaned up
+
+The bridge stores no event. What happened is a row in its own state, and
+the query service's reads (`/explorer/deposit`, `/explorer/deposits`,
+`/explorer/retired`, and the rest) answer from those rows.
+
+**History** is three kinds of row, each with the time of the block that
+finished it and an index by that time:
+
+- a credited deposit's receipt (`DepositTable`, `credited_at`);
+- a FINISHED request (`RequestTable`, `finished`): paid, or cancelled. A
+  cancelled request stays a row, with status 3 and the state it was
+  cancelled from (`cancelled_from`);
+- a SETTLED batch (`BatchTable`, `settled`), with its revisions,
+  signatures and signing links.
+
+**Who pays for a cancelled request's row: the account that asked.** Where
+billing is on, what `withdraw` writes (the request's row with its index
+entries, and what the token service writes for the transfer that locks the
+funds) is billed to the account that sends it, from its reserved disk or
+at the market's price, and `cancel` gives none of it back: the row is
+rewritten in place and stays 548 days, and the cancel is billed a little
+more itself (the transfer back). Where billing is off, nobody pays for any
+row of any service, this one included.
+
+**What the bridge owes an account is read by key**, and is never behind
+what the account finished. `RequestTable` has an index by owner, then the
+time the request finished, then its number (`by_owner_open`). That time is
+0 while a request is OPEN (status 0 queued, 1 in a batch, 4 set aside for
+its fee allowance, 5 waiting for the reserve) and is written where it
+becomes FINISHED (2 paid, in `complete`; 3 cancelled, in `cancel`) and
+nowhere else, so an account's open requests are one range of the index
+and its finished ones the rest. Two reads of the query service are each
+one of those ranges, read from its end, a page and one row more (which
+says whether there is a next page), and neither looks at a row it does not
+answer:
+
+- `mine(owner, after)` reads THE OPEN RANGE: the account's open requests,
+  newest first, 50 a page. With no `after`, the newest 50. Where the
+  account has more, the answer's `withdrawalsNext` is the number of the
+  last one answered; asked again with that number as `after`, the page is
+  the open requests below it. So every open request can be reached,
+  however many there are, and none is answered twice or missed. It looks
+  at no finished request and answers none: a paid or cancelled request
+  leaves the list the page shows as in progress.
+- `/explorer/retired?owner=<account>` reads THE FINISHED RANGE: the
+  account's finished requests, paid as well as cancelled, the one that
+  finished last first (of one second, the newest number first). Each row
+  is the request's row with three members said for a reader: `reason`
+  (`paid` or `cancelled`), `retired` (when: the row's `finished`) and
+  `status` as the state it finished from (a cancelled one's
+  `cancelled_from`; a paid one's 1, in a batch). `next` is the cursor of
+  the next page, `<finished>-<number>` of the last row answered, to be
+  given as `cursor`. No open request is in it.
+
+`/explorer/retired` WITH NO OWNER is the same list of everybody's: every
+finished request, paid as well as cancelled, in the same order, with the
+same rows and the same cursor. It is the finished range of the index the
+clean-up goes by (`by_finished`: the time finished, then the number), read
+from its end; everybody's open requests are at time 0, below it.
+
+A history row is kept 548 days (`HISTORY_SECONDS`, the figure of the
+token ledger's transfer log) and then goes, passively, as that log does:
+
+- each new record removes up to 2 expired records OF ITS KIND, oldest
+  first, in the action that makes it: a credited deposit two receipts, a
+  cancelled or paid request two requests, a settled batch the rows of up
+  to two batches and at most 32 rows (`PRUNE_BATCH_ROWS`: its signing
+  links, signatures and revisions first, the batch's own row last, so a
+  large batch goes over several steps and is never half-listed without
+  its own row);
+- `clean(n)`, for anyone, removes up to 64 more rows of any kind
+  (deposits, then requests, then batches' rows) and answers how many. It
+  moves no funds, emits nothing and is never refused; with nothing
+  expired it answers 0.
+
+So the most rows one action removes is 96 (`complete` of a batch of 32
+payments: two requests for each, and 32 rows of settled batches), and no
+loop walks a table. A row that was cleaned up is simply not there: a read
+answers `null` for it or does not list it.
+
+**A settled batch that is being cleaned up is answered as that.** A batch
+is several rows and goes over several steps, and nothing records that its
+clean-up began: from the second it expires (548 days after it was
+settled) any action may remove its signing links, its signatures and its
+revisions, and what is left of them says nothing true of how it was
+signed. So from that second, whether or not a row of it has gone, the
+reads answer it as its own row and a mark, `{"batch": <its row>,
+"cleaning": true}`, with no transaction, revision, signer or input:
+`/explorer/batch?id=` in place of the detail, `/explorer/batches` as its
+row of the list, and `/explorer/withdrawals` as the `batch` of a request
+it paid. It stays listed until its own row goes, the last; from then on
+`/explorer/batch?id=` answers "Unknown batch" and a request it paid has
+`batch: null`. A batch that is not expired is answered whole, without the
+mark.
+
+**Never cleaned up**, whatever their age:
+
+- an OPEN request (queued, set aside for its fee allowance, waiting for
+  the reserve, or in a batch) and an OUTSTANDING batch with its rows: they
+  are obligations, not history;
+- the `UtxoTable` row of a credited output. THIS IS THE GUARD against a
+  second credit of the same Bitcoin output: a deposit whose receipt has
+  gone is still refused ("Bitcoin output already processed");
+- the `TxTable` row of a transaction the bridge made (how a payment's
+  proof finds its batch, and how the bridge's own change is told from a
+  deposit);
+- addresses and their scripts, the custody keys, the configuration, the
+  deposit fees held and the reporting window.
+
+A credited deposit therefore costs a receipt for 548 days and a guard row
+for good.
+
+There is NO UPGRADE IN PLACE: the shape of `RequestTable` and `BatchTable`
+changed (`RequestTable` has two members and two indexes more, by the time
+finished and by owner and that time), `DepositTable` has another index and
+one member less (`legacy`, which was written false and read by nothing),
+and there is no migration action. A chain takes this service by a fresh
+boot.
+
 ## What changed in bringing the bridge over (stage A)
 
 - The old ledger's `mint` to the bridge then `credit` to the user, `debit`
@@ -371,12 +501,29 @@ held for the owner, and the service fee to what is held for the treasury.
   withdrawal asked for appears when its transaction is in a block.
 - **The plugin still sends the query service text** (`host::read`), which
   its host compiles against the schema `btc+1` publishes (`/pql-schema`;
-  the service parses no text and links no async-graphql). The service's
-  tables still derive async-graphql's object for their history events.
-- **The service's history events** (`Deposited`, `Requested`, ...) are
-  still the node's history events; nothing of the page reads them.
-- **The plugin's lists are the newest 50 rows, not connections**, and it has
-  no terminal view and no card.
+  the service parses no text and links no async-graphql).
+- **The explorer's reads still answer text members for bytes** (a
+  transaction's id, a script, a block's hash are hex `String`s in the
+  rows, as they were), and nothing of the page reads the history rows:
+  the page shows no list of past deposits or cancelled withdrawals from
+  the bridge.
+- **The plugin's lists are the newest 50 rows, not connections** (an
+  account's 50 newest addresses, and its 50 newest open withdrawals), and
+  it has no terminal view and no card. The query service's `mine` goes on
+  by a cursor to the older open withdrawals; THE PLUGIN DOES NOT ASK FOR
+  THE NEXT PAGE YET, so an account with more than 50 open withdrawals is
+  shown the newest 50 by the page, and has no Cancel there for the older
+  ones (the `cancel` action takes any of its requests by number). Its
+  deposit addresses beyond the newest 50 are answered by
+  `/explorer/addresses?owner=`, not by `mine`. A cursor in the plugin's
+  schema and a "show older" control on the page for both lists is
+  gofractally/psibase#3042.
+- **Three reads of the query service are bounded but heavy**
+  (`/explorer/withdrawals`, `/explorer/batch` and `/explorer/batches` call
+  the signing service once for each signing link they pass):
+  gofractally/psibase#3043. A fourth, `/snapshot`, was removed: at a state
+  the bridge's own actions reach it could not answer at all (the same
+  issue), and nothing read it.
 - **Moving out takes only from what the bridge holds for the account.**
   Putting more in from the account's own token balance is the wallet's
   (`tokens`) transfer and its question; the plugin does not ask it yet.
@@ -389,9 +536,10 @@ held for the owner, and the service fee to what is held for the treasury.
   and does not say whether the token is accepted.
 - **The page fetches Bitcoin's servers itself**; the per-app list of
   outside hosts a person sets (gofractally/psibase#2456) is not used.
-- **The REST query answers everybody** the addresses, requests and batches
-  of any account (`/snapshot?owner=`), as it did; the page no longer uses
-  it. The pql door answers an account its own rows only.
+- **The explorer's reads answer everybody** the addresses, deposits and
+  requests of any account (`/explorer/addresses?owner=` and the like), as
+  they did; the page does not use them. The pql door answers an account
+  its own rows only.
 - **The relay's `protect` is called by this account by name.**
 - **A payment out still needs somebody else for its first half.** Once
   two have signed, the page sends the payment to Bitcoin and proves it.

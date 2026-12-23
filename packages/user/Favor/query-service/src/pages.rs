@@ -10,7 +10,7 @@
 //! The list of the people somebody has a tie with is kept in TWO indexes
 //! of one table (the ties in which the account is the lower of the two
 //! names, and those in which it is the higher), each in the list's order
-//! `(symbol, peer)`. A page of it is read by MERGING the two from the
+//! `(unit, peer)`. A page of it is read by MERGING the two from the
 //! cursor ([`merged`]): at most two rows more than the page has are read,
 //! however many ties there are.
 //!
@@ -103,6 +103,22 @@ pub struct Rows<K, T> {
     pub more: bool,
 }
 
+impl<K, T> Rows<K, T> {
+    /// The same page with each row made into what is answered, by
+    /// something that can fail: the first failure is the page's (a field
+    /// that cannot say one of its rows says none of them).
+    pub fn each<N, E>(self, mut node: impl FnMut(T) -> Result<N, E>) -> Result<Rows<K, N>, E> {
+        Ok(Rows {
+            more: self.more,
+            rows: self
+                .rows
+                .into_iter()
+                .map(|(key, row)| Ok((key, node(row)?)))
+                .collect::<Result<_, E>>()?,
+        })
+    }
+}
+
 /// One page out of two sorted runs of the same list. `a` and `b` each give
 /// their rows IN THE DIRECTION OF READING (ascending keys, or descending
 /// when `from_end`), from the cursor on. Rows are taken from whichever run
@@ -184,26 +200,25 @@ fn hex(bytes: &[u8]) -> String {
     psio::hex::to_hex_lower(bytes)
 }
 
-/// A tie's place among somebody's ties: its symbol, then the other
-/// account's number. (The symbol's letters, then eight bytes.)
-pub fn person_cursor(key: &(String, u64)) -> String {
-    let mut bytes = key.0.as_bytes().to_vec();
+/// A tie's place among somebody's ties: its unit's code, then the other
+/// account's number. (Two bytes, then eight: the order of the indexes.)
+pub fn person_cursor(key: &(u16, u64)) -> String {
+    let mut bytes = key.0.to_be_bytes().to_vec();
     bytes.extend_from_slice(&key.1.to_be_bytes());
     hex(&bytes)
 }
 
-pub fn person_key(cursor: &str) -> Option<(String, u64)> {
+pub fn person_key(cursor: &str) -> Option<(u16, u64)> {
+    if cursor.len() != 20 {
+        return None;
+    }
     let bytes = psio::hex::from_hex(cursor).ok()?;
-    // A symbol is 2 to 12 upper-case letters.
-    if !(10..=20).contains(&bytes.len()) || cursor.len() != bytes.len() * 2 {
+    if bytes.len() != 10 {
         return None;
     }
-    let (symbol, peer) = bytes.split_at(bytes.len() - 8);
-    if !symbol.iter().all(u8::is_ascii_uppercase) {
-        return None;
-    }
+    let (unit, peer) = bytes.split_at(2);
     Some((
-        String::from_utf8(symbol.to_vec()).ok()?,
+        u16::from_be_bytes(unit.try_into().ok()?),
         u64::from_be_bytes(peer.try_into().ok()?),
     ))
 }
@@ -222,27 +237,31 @@ pub fn id_key(cursor: &str) -> Option<u64> {
     ))
 }
 
-/// A request's place: its hash, which is hex already.
-pub fn hash_cursor(hash: &String) -> String {
-    hash.clone()
+/// A request's place: its name (32 bytes).
+pub fn hash_cursor(hash: &[u8; 32]) -> String {
+    hex(hash)
 }
 
-pub fn hash_key(cursor: &str) -> Option<String> {
-    (cursor.len() == 64
-        && cursor
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
-    .then(|| cursor.to_string())
+pub fn hash_key(cursor: &str) -> Option<[u8; 32]> {
+    if cursor.len() != 64 {
+        return None;
+    }
+    psio::hex::from_hex(cursor).ok()?.try_into().ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    type Key = (String, u64);
+    type Key = (u16, u64);
 
-    fn k(symbol: &str, peer: u64) -> Key {
-        (symbol.to_string(), peer)
+    // Three units, by their codes: the list's order is the codes' order.
+    const JPY: u16 = 392;
+    const USD: u16 = 840;
+    const PSI: u16 = 1002;
+
+    fn k(unit: u16, peer: u64) -> Key {
+        (unit, peer)
     }
 
     /// A list of ties split over two indexes as the table splits it: a tie
@@ -286,8 +305,7 @@ mod tests {
                 &after.map(str::to_string),
                 person_key,
             )?;
-            let Some((from, to)) = asked.bounds(k("", 0), k("ZZZZZZZZZZZZZ", u64::MAX), Key::clone)
-            else {
+            let Some((from, to)) = asked.bounds(k(0, 0), k(u16::MAX, u64::MAX), Key::clone) else {
                 return Ok(nothing(&asked));
             };
             self.pulled.set(0);
@@ -332,11 +350,11 @@ mod tests {
     }
 
     fn sample() -> (Vec<Key>, Ties) {
-        // Three symbols; peers on both sides of the asker in each.
+        // Three units; peers on both sides of the asker in each.
         let mut all = Vec::new();
-        for symbol in ["HOURS", "PSI", "USD"] {
+        for unit in [JPY, USD, PSI] {
             for peer in [3, 120, 499, 501, 777, 9_000_000_000_000_000_000] {
-                all.push(k(symbol, peer));
+                all.push(k(unit, peer));
             }
         }
         all.sort();
@@ -420,10 +438,10 @@ mod tests {
     fn a_cursor_is_a_place_even_when_its_row_is_gone() {
         let (all, ties) = sample();
         // The cursor of a tie that is in neither index any more.
-        let gone = person_cursor(&k("PSI", 300));
+        let gone = person_cursor(&k(USD, 300));
         let after: Vec<Key> = all
             .iter()
-            .filter(|key| **key > k("PSI", 300))
+            .filter(|key| **key > k(USD, 300))
             .cloned()
             .collect();
         assert_eq!(
@@ -432,7 +450,7 @@ mod tests {
         );
         let before: Vec<Key> = all
             .iter()
-            .filter(|key| **key < k("PSI", 300))
+            .filter(|key| **key < k(USD, 300))
             .cloned()
             .collect();
         assert_eq!(
@@ -440,13 +458,10 @@ mod tests {
             before
         );
         // Between two cursors; and two cursors with nothing between them.
-        let (from, to) = (
-            person_cursor(&k("HOURS", 501)),
-            person_cursor(&k("PSI", 120)),
-        );
+        let (from, to) = (person_cursor(&k(JPY, 501)), person_cursor(&k(USD, 120)));
         let between: Vec<Key> = all
             .iter()
-            .filter(|key| **key > k("HOURS", 501) && **key < k("PSI", 120))
+            .filter(|key| **key > k(JPY, 501) && **key < k(USD, 120))
             .cloned()
             .collect();
         assert_eq!(
@@ -488,7 +503,7 @@ mod tests {
         assert!(page.edges.is_empty() && page.page_info.has_next_page);
         // More rows than a page: 60 ties, 50 and then 10.
         let many: Vec<Key> = (0..60)
-            .map(|n| k("USD", 470 + n))
+            .map(|n| k(PSI, 470 + n))
             .filter(|key| key.1 != ME)
             .collect();
         let ties = Ties::of(&many);
@@ -513,16 +528,22 @@ mod tests {
 
     #[test]
     fn only_a_cursor_of_the_list_is_taken() {
-        let key = k("PSI", 0x0102030405060708);
-        assert_eq!(person_cursor(&key), "5053490102030405060708");
-        assert_eq!(person_key("5053490102030405060708"), Some(key));
+        let key = k(USD, 0x0102030405060708);
+        assert_eq!(person_cursor(&key), "03480102030405060708");
+        assert_eq!(person_key("03480102030405060708"), Some(key));
+        // Any ten bytes are a place in the list, whether a unit has that
+        // code or not: the lowest and the highest there can be.
+        assert_eq!(person_key(&"00".repeat(10)), Some(k(0, 0)));
+        assert_eq!(person_key(&"ff".repeat(10)), Some(k(u16::MAX, u64::MAX)));
         for bad in [
             "",
             "00",
             "zz",
-            "50530102030405060708ff",
-            "7073690102030405060708",
-            "505349010203040506070",
+            "03480102030405060708ff",
+            "034801020304050607",
+            "0348010203040506070",
+            "0348010203040506070g",
+            "5053490102030405060708",
             &"41".repeat(21),
         ] {
             assert_eq!(person_key(bad), None, "{bad}");
@@ -543,9 +564,16 @@ mod tests {
         ] {
             assert_eq!(id_key(bad), None, "{bad}");
         }
-        let hash = "ab".repeat(32);
-        assert_eq!(hash_key(&hash), Some(hash.clone()));
-        for bad in ["", "ab", &"AB".repeat(32), &"ab".repeat(33)] {
+        let hash = [0xab; 32];
+        assert_eq!(hash_cursor(&hash), "ab".repeat(32));
+        assert_eq!(hash_key(&hash_cursor(&hash)), Some(hash));
+        for bad in [
+            "",
+            "ab",
+            &"ab".repeat(31),
+            &"ab".repeat(33),
+            &"zz".repeat(32),
+        ] {
             assert_eq!(hash_key(bad), None, "{bad}");
         }
     }
@@ -593,5 +621,36 @@ mod tests {
             page(Some(3), None, None, Some(5)),
             (vec![6, 7], true, false)
         );
+    }
+
+    /// A page whose rows are made into what is answered by something that
+    /// can fail: all of them, in order, with what the page said of "more";
+    /// or the first failure, and then no row.
+    #[test]
+    fn a_page_one_of_whose_rows_cannot_be_said_fails_whole() {
+        let rows = || Rows {
+            rows: vec![(1u64, 10u64), (2, 20), (3, 30)],
+            more: true,
+        };
+        assert_eq!(
+            rows().each(|row| Ok::<_, &str>(row + 1)),
+            Ok(Rows {
+                rows: vec![(1, 11), (2, 21), (3, 31)],
+                more: true
+            })
+        );
+        let mut asked = Vec::new();
+        assert_eq!(
+            rows().each(|row| {
+                asked.push(row);
+                if row == 20 {
+                    Err("the second cannot be said")
+                } else {
+                    Ok(row)
+                }
+            }),
+            Err("the second cannot be said")
+        );
+        assert_eq!(asked, [10, 20], "nothing is asked past the failure");
     }
 }

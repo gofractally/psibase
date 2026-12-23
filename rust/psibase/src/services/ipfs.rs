@@ -113,6 +113,15 @@ pub mod service {
         unimplemented!()
     }
 
+    /// `setPath`, refused (in the fixed words of the file store's
+    /// `core::CHANGED_SINCE_READ`, with nothing changed) unless what is at
+    /// `path` is what the writer read: `was`, a content id, or none where
+    /// nothing was there.
+    #[action]
+    fn setPathIf(path: String, id: String, was: Option<String>) {
+        unimplemented!()
+    }
+
     /// Stores `bytes` (at most 1,048,576) as one file at `path` in the
     /// sender's files, in place of what was there, and answers its content
     /// id. `tier`: 0 objective, 1 replicated.
@@ -194,6 +203,15 @@ pub mod service {
     /// the app asked for, within the sender's grant to `app`.
     #[action]
     fn setAppPath(app: AccountNumber, path: String, id: String) {
+        unimplemented!()
+    }
+
+    /// `setAppPath`, refused (in the fixed words of the file store's
+    /// `core::CHANGED_SINCE_READ`, with nothing changed) unless what is at
+    /// the path is what the writer read: `was`, a content id, or none
+    /// where nothing was there.
+    #[action]
+    fn setAppPathIf(app: AccountNumber, path: String, id: String, was: Option<String>) {
         unimplemented!()
     }
 
