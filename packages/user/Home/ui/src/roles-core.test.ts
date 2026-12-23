@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Entered, MAX_PATH, roleUse, eventBlockOf, confirmDown, isRefusal, failureOf, REFUSED, saysUnread, UNREAD_SAID_AFTER, cantConfirmWords, askTillAnswered, oneAnswer, couldNotAsk, COULD_NOT_ASK, readThrough, SESSION_ENDED, READ_TRIES, stackOnStart, stackFor, notEnteredWords, PROPOSED_NOTE_MS, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal, rolesAsked, rolesDrawn, ROLES_AGAIN } from "./roles-core";
+import { type Entered, MAX_PATH, roleUse, eventBlockOf, confirmDown, isRefusal, failureOf, REFUSED, saysUnread, UNREAD_SAID_AFTER, cantConfirmWords, askTillAnswered, oneAnswer, couldNotAsk, COULD_NOT_ASK, readThrough, SESSION_ENDED, stackOnStart, stackFor, notEnteredWords, PROPOSED_NOTE_MS, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal, rolesAsked, rolesDrawn, ROLES_AGAIN } from "./roles-core";
 import { type Action, type Answer, layerHeight } from "./roles-hooks";
 import { story as roles } from "./roles-story";
 
@@ -492,10 +492,21 @@ describe("a read of the dock's that a change of session does not lose (readThrou
         expect(await readThrough(twice.read, () => true)).toBe("rows");
         expect(twice.asked()).toBe(3);
     });
-    it("BOUNDED: a session that keeps ending is the read's failure after the set number of asks", async () => {
+    it("NOT COUNTED: a host that went has not answered, however many went; the host that is there in the end is asked, and its answer is the read's", async () => {
+        const many = reader(Array(10).fill(SESSION_ENDED));
+        expect(await readThrough(many.read, () => true)).toBe("rows");
+        // (One asking for each session that ended under it, and the one that was answered.)
+        expect(many.asked()).toBe(11);
+    });
+    it("ONLY FOR AS LONG AS THE ANSWER IS WANTED: the account in use is another after the third session ended, and nothing more is asked", async () => {
         const ever = reader(Array(10).fill(SESSION_ENDED));
-        await expect(readThrough(ever.read, () => true)).rejects.toThrow(SESSION_ENDED);
-        expect(ever.asked()).toBe(READ_TRIES);
+        let wanted = true;
+        const read = async () => {
+            if (ever.asked() === 2) wanted = false;
+            return ever.read();
+        };
+        await expect(readThrough(read, () => wanted)).rejects.toThrow(SESSION_ENDED);
+        expect(ever.asked()).toBe(3);
     });
     it("any other failure is the answer at once, and nothing is asked again once the answer is no longer wanted", async () => {
         const refused = reader(["no answer"]);
