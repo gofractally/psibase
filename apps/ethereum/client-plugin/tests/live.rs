@@ -212,10 +212,6 @@ fn totals(reserve: u64, locked: u64) -> Vec<u8> {
     })
 }
 
-fn terms(withdrawal_fee: u64) -> Vec<u8> {
-    terms_announced(withdrawal_fee, (10, 5000, 0))
-}
-
 /// The bridge's terms with a fee announced: its two shares, and from when.
 fn terms_announced(withdrawal_fee: u64, next: (u16, u16, u64)) -> Vec<u8> {
     event(BridgeUi::Terms {
