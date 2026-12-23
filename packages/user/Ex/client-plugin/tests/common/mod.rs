@@ -505,6 +505,9 @@ pub struct Host {
     /// The node follows a subscription with events (false: it answers and
     /// says `no-place`; the next subscription is held until `place`).
     pub follows: bool,
+    /// THE HOST SAYS THE TIME OF THE BLOCK an update is of, as a host that knows the block's header does
+    /// (`Update::time`). False: it says none.
+    pub says_time: bool,
     /// The node refuses every subscription with these words (kind `refused`): nothing is answered.
     pub refuse_subscriptions: Option<String>,
     /// THE NODE NO LONGER KNOWS THE PERSON'S SESSION (it ran out there; the plugin was told nothing): what
@@ -878,6 +881,7 @@ impl Host {
                 ..Wallet::default()
             },
             follows: true,
+            says_time: true,
             refuse_subscriptions: None,
             no_session: false,
             subs: BTreeMap::new(),
@@ -1064,6 +1068,7 @@ impl Host {
                 block,
                 answer: Some(answer),
                 events: Vec::new(),
+                time: self.time_of(block),
             }),
         );
         if self.follows {
@@ -1588,6 +1593,20 @@ impl Host {
         self.block_after(1);
     }
 
+    /// The time of a block of the chain's, as the host says it with an update of that block; none where
+    /// the host says no times (`says_time`).
+    fn time_of(&self, block: u32) -> Option<u32> {
+        self.says_time
+            .then(|| {
+                self.chain
+                    .blocks
+                    .iter()
+                    .find(|b| b.number == block)
+                    .map(|b| b.time)
+            })
+            .flatten()
+    }
+
     /// Every subscription that was answered before `block` ended is sent the block's events, whole.
     fn send_events(&mut self, block: u32) {
         let ids: Vec<u64> = self
@@ -1606,6 +1625,7 @@ impl Host {
                     block,
                     answer: None,
                     events,
+                    time: self.time_of(block),
                 }),
             );
         }
