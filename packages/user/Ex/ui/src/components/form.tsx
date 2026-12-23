@@ -254,10 +254,11 @@ export function FoldPress({ open, says, set }: { open: boolean; says: string[]; 
 /**
  * WHAT IS SET INSIDE THE FOLD, SAID WHERE THE FOLD'S LINE STOOD, while the fold is closed and its press stands in the
  * row of kinds (a phone): nothing a person chose is out of sight there either. A line of text, no press; with nothing
- * set inside there is no line.
+ * set inside there is no line. A LINE OF ITS OWN BEGINS WITH A CAPITAL ("All or nothing", "Post only · expires in
+ * 1 day"); the same words after "Advanced ·" in the fold's own press stand as they are.
  */
 export function FoldSet({ says }: { says: string[] }) {
-    return says.length ? <div className="foldset" id="advset">{says.map((s, i) => <Fragment key={s}>{i > 0 && " "}<span>{s}{i < says.length - 1 && " ·"}</span></Fragment>)}</div> : null;
+    return says.length ? <div className="foldset" id="advset">{says.map((s, i) => <Fragment key={s}>{i > 0 && " "}<span>{i ? s : s.charAt(0).toUpperCase() + s.slice(1)}{i < says.length - 1 && " ·"}</span></Fragment>)}</div> : null;
 }
 
 /**
