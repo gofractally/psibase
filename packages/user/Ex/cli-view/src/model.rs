@@ -65,19 +65,19 @@ pub fn what_word(what: &str) -> &str {
     match what {
         "DEPOSIT" => "Deposit",
         "WITHDRAW" => "Withdraw",
+        "PAYOUT" => PAID_OUT,
         "ENTER" => "Enter pool",
         "EXIT" => "Exit pool",
         other => other,
     }
 }
 
-/// A trade the person made, by its side; proceeds paid to them, of one
-/// order (which the line then names) or of the orders one "Cancel all"
-/// cancelled: the page's words (components/account.tsx).
+/// A trade the person made, by its side; proceeds paid to them, of ONE
+/// order, which the line names (one "Cancel all" leaves a line an order):
+/// the page's words (components/account.tsx).
 pub const BOUGHT: &str = "Bought";
 pub const SOLD: &str = "Sold";
 pub const PAID_OUT: &str = "Order paid out";
-pub const PAID_OUT_ALL: &str = "Cancelled orders paid out";
 /// THE MARGIN ACCOUNT'S LINES. A loan made when an order was posted (the line names the order). Under a line
 /// of the margin account, each on a line of its own: what the action borrowed, what it paid back of the loan,
 /// and how much of what it paid was interest.
@@ -85,8 +85,9 @@ pub const BORROWED: &str = "Borrowed";
 pub const BORROWED_FOR: &str = "Borrowed for order";
 pub const REPAID: &str = "Repaid";
 pub const INTEREST_IN_IT: &str = "of which interest";
-/// An order of the margin account (the line names it), or the orders one "Cancel all" cancelled, gave back
-/// what paid the loan and paid the person nothing: the line says what was paid back, and nothing of a payout.
+/// A LOAN PAID BACK, a line of its own (its amount is what was paid back, in the loan's token): by what one
+/// order of the margin account paid or gave back (the line names it), by the orders one "Cancel all"
+/// cancelled, or by funds moved into the account (`REPAID`, under the move's own line).
 pub const REPAID_FROM: &str = "Repaid from order";
 pub const REPAID_FROM_ALL: &str = "Repaid from cancelled orders";
 /// A FORCED COVER (the page's words, components/account.tsx and margin.tsx): the exchange sold some of the
@@ -119,25 +120,15 @@ pub const CANCELLED_ALL: &str = "Orders cancelled";
 pub const CANCELLED_MORE: &str = "Orders cancelled, more are still open";
 pub const MORE_OPEN: &str = "More orders are still open. Press C again.";
 
-/// A PAYOUT THAT PAID THE PERSON NOTHING AND PAID A LOAN BACK (a margin order cancelled before it earned
-/// anything: what it gave back went to the loan): what was paid back, and the loan's token. Such a line is
-/// worded as the payment it was; none of it is a payout.
-fn repaid_alone(e: &HistoryRow) -> Option<(u64, u32)> {
-    // (Its amount is what it paid her, of whichever token: 0 is nothing of either.)
-    (e.what == "PAYOUT" && e.amount == 0).then_some((e.repaid?, e.loan_token?))
-}
-
 /// A line of the history, as the page says it.
 fn line_word(e: &HistoryRow) -> String {
     match (e.what.as_str(), e.side.as_deref(), e.order) {
         ("FILL", Some("SELL"), _) => SOLD.into(),
         ("FILL", _, _) => BOUGHT.into(),
-        ("PAYOUT", _, Some(order)) if repaid_alone(e).is_some() => {
-            format!("{REPAID_FROM} #{order}")
-        }
-        ("PAYOUT", _, None) if repaid_alone(e).is_some() => REPAID_FROM_ALL.into(),
         ("PAYOUT", _, Some(order)) => format!("{PAID_OUT} #{order}"),
-        ("PAYOUT", _, None) => PAID_OUT_ALL.into(),
+        ("REPAY", _, Some(order)) => format!("{REPAID_FROM} #{order}"),
+        ("REPAY", _, None) if e.to.is_some() => REPAID.into(),
+        ("REPAY", _, None) => REPAID_FROM_ALL.into(),
         ("BORROW", _, Some(order)) => format!("{BORROWED_FOR} #{order}"),
         ("BORROW", _, None) => BORROWED.into(),
         ("FORCED_COVER", _, _) => FORCED_COVER.into(),
@@ -407,13 +398,14 @@ pub struct HistoryRow {
     pub what: String,
     pub market: Option<u32>,
     pub side: Option<String>,
-    /// A payout: the order paid (none: several, summed). A trade: the order it left resting.
+    /// A payout: the order paid. A loan paid back: the order whose proceeds paid it (none: a move, or the
+    /// orders one "Cancel all" cancelled). A trade: the order it left resting.
     pub order: Option<u64>,
     pub token: u32,
     pub amount: u64,
     pub incoming: bool,
-    /// A payout: what was paid of each token of the market (none: nothing of it). A pool entered or left:
-    /// what was pooled of each.
+    /// A payout: what was paid, under the one of the market's two tokens it was paid in. A pool entered or
+    /// left: what was pooled of each (none: nothing of it).
     pub base: Option<u64>,
     pub quote: Option<u64>,
     /// What the person paid or got a unit, over all of the action: (quote, base). A trade's only.
@@ -424,7 +416,7 @@ pub struct HistoryRow {
     pub repaid: Option<u64>,
     pub interest: Option<u64>,
     pub loan_token: Option<u32>,
-    /// Funds moved: MARGIN, SPOT or WALLET.
+    /// Funds moved: MARGIN, SPOT or WALLET. A loan paid back: MARGIN where a move into the account paid it.
     pub to: Option<String>,
     /// A forced cover: its charge, in atoms of `fee_token` (the token the exchange sold).
     pub fee: Option<u64>,
@@ -2145,25 +2137,22 @@ pub fn lines(model: &Model) -> Vec<String> {
                             .map_or_else(|| model.token_label(token), |m| model.label_in(m, token))
                     )
                 };
-                // (A payout, a pool entered or left: what was paid of each token of the market, the second on
-                // a line of its own under the first; an entry paid it out of the exchange balance. Any other
-                // line: what it moved.)
+                // (A payout: what the order paid, of the one token it paid. A pool entered or left: what was
+                // pooled of each token of the market, the second on a line of its own under the first; an
+                // entry paid it out of the exchange balance. Any other line: what it moved; a loan paid back:
+                // what was paid back, of the loan's token, out of the account.)
                 let sign = if e.incoming { "+" } else { "−" };
-                let paid_back = repaid_alone(e);
-                let mut signed = match (paid_back, e.what.as_str(), market) {
-                    // (All that the order gave back went to the loan: the line's amount is what was paid
-                    // back, of the loan's token, out of the account.)
-                    (Some((repaid, loan)), _, _) => vec![one("−", repaid, &model.token(loan))],
+                let mut signed = match (e.what.as_str(), market) {
                     // (A forced cover: what the exchange sold of the collateral, out of the account. It sold
                     // base where base was sold, and quote where base was bought back.)
-                    (None, "FORCED_COVER", Some(m)) => {
+                    ("FORCED_COVER", Some(m)) => {
                         let (sold, token) = match e.side.as_deref() {
                             Some("SELL") => (e.base, &m.base),
                             _ => (e.quote, &m.quote),
                         };
                         vec![one("−", sold.unwrap_or_default(), token)]
                     }
-                    (None, "PAYOUT" | "ENTER" | "EXIT", Some(m)) => {
+                    ("PAYOUT" | "ENTER" | "EXIT", Some(m)) => {
                         [(e.base, &m.base), (e.quote, &m.quote)]
                             .into_iter()
                             .filter_map(|(paid, token)| paid.map(|atoms| one(sign, atoms, token)))
@@ -2187,13 +2176,13 @@ pub fn lines(model: &Model) -> Vec<String> {
                     let empty = String::new;
                     rows.push((" ", vec![empty(), empty(), empty(), more, empty()]));
                 }
-                // A LINE OF THE MARGIN ACCOUNT says, each on a line of its own under it, what the action
+                // A LINE THAT HAS A LOAN PART says, each on a line of its own under it, what the action
                 // borrowed and paid back of the loan, and how much of what it paid was interest, in the loan's
-                // token. (A loan's own line has what was borrowed as its amount, and the line of a payment
-                // alone what was paid back.)
+                // token. (A loan's own line has what was borrowed as its amount, and a payment's own line
+                // what was paid back: neither says it twice.)
                 if let Some(loan) = e.loan_token.map(|id| model.token(id)) {
                     let borrowed = e.borrowed.filter(|_| e.what != "BORROW");
-                    let repaid = e.repaid.filter(|_| paid_back.is_none());
+                    let repaid = e.repaid.filter(|_| e.what != "REPAY");
                     for (word, atoms) in [
                         (BORROWED, borrowed),
                         (REPAID, repaid),

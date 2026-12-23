@@ -104,14 +104,30 @@ fn a_query_let_go_of_while_its_read_is_out_does_not_keep_the_next_one_waiting_an
         )
         .unwrap();
     host.block();
-    host.hold = vec!["read", "read_at"];
+    // (The wallet's read of her history is on its way: its query is told "not read yet", and no more.)
+    host.wallet.slow_with = true;
     let first = host.open(HISTORY);
     assert!(host.quiet(&first), "it waits for its page");
-    assert_eq!(host.held_out(), 1, "the page of history is out");
+    assert_eq!(
+        host.wallet.with_lives.len(),
+        1,
+        "the page of history is out"
+    );
     host.close(first);
+    assert_eq!(
+        host.wallet.with_lives.len(),
+        0,
+        "the query on the wallet is let go of with the view that waited for it"
+    );
     let second = host.open(HISTORY);
-    // The node answers: the page nobody waits for any more, and the one the second query asked for.
-    host.answer_held();
+    assert_eq!(
+        host.wallet.with_lives.len(),
+        1,
+        "the second asks for the page itself"
+    );
+    // The wallet has read: the page the second query asked for.
+    host.wallet.slow_with = false;
+    host.wallet_decided();
     let answer = host
         .answers(&second)
         .pop()
@@ -133,16 +149,22 @@ fn a_query_let_go_of_while_its_read_is_out_does_not_keep_the_next_one_waiting_an
     // And where the next query is ALREADY WAITING for that read when the first is let go of (the app as
     // new; the record is not final, so it is read again): it is woken there and then, and reads itself.
     host.sign_in("alice");
-    host.hold = vec!["read", "read_at"];
+    host.wallet.slow_with = true;
+    host.wallet.with_opened.clear();
     let (one, two) = (host.open(HISTORY), host.open(HISTORY));
-    assert_eq!(host.held_out(), 1, "one read for the two");
+    assert_eq!(
+        (host.wallet.with_opened.len(), host.wallet.with_lives.len()),
+        (1, 1),
+        "one read for the two"
+    );
     host.close(one);
     assert_eq!(
-        host.held_out(),
-        2,
-        "the one that waited asks for the page itself"
+        (host.wallet.with_opened.len(), host.wallet.with_lives.len()),
+        (2, 1),
+        "the one that waited asks for the page itself, and the first one's query is let go of"
     );
-    host.answer_held();
+    host.wallet.slow_with = false;
+    host.wallet_decided();
     assert_eq!(host.latest(&two)["history"][0]["amount"], json!(500));
 }
 

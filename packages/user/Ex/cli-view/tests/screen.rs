@@ -1200,8 +1200,8 @@ fn the_history_begins_with_her_resting_orders_and_a_payout_is_a_line_that_names_
     let at = |with: &str| shown.iter().position(|l| l.contains(with)).unwrap();
     assert!(at("Open order") < at("Time") && at("Time") < at(model::PAID_OUT));
     // More of her sell order is bought; a buy order of hers under the price is sold into. Then all her orders
-    // in the market are cancelled in one (as the page's "Cancel all" does): ONE line of what they paid, of
-    // each token, which names no order. No order rests, so the group is gone.
+    // in the market are cancelled in one (as the page's "Cancel all" does): A LINE AN ORDER, each of what its
+    // order paid, of the one token it paid, and each names its order. No order rests, so the group is gone.
     open.host.act("bob", take(1, 0, 1_0000, 1_000, 1)).unwrap();
     her_order(&mut open, "BUY", 2_0000, 204);
     // A BUY ORDER'S ROW, before anything sold into it: what rests is said in the base, as the page says it (its
@@ -1285,37 +1285,29 @@ fn the_history_begins_with_her_resting_orders_and_a_payout_is_a_line_that_names_
     );
     open.host.intent("cancel_all", psio::to_pssz(&(1u32,)));
     open.block();
-    let shown = lines(&open.model);
-    let at = |with: &str| shown.iter().position(|l| l.contains(with)).unwrap();
-    assert_eq!(
-        cells(&shown[at(model::PAID_OUT_ALL)])[2..],
-        [
-            "Cancelled",
-            "orders",
-            "paid",
-            "out",
-            "issuer.#1/issuer.#2",
-            &format!("+{base}")[..],
-            "issuer.#1",
-            "—"
-        ],
-        "{}",
-        open.text()
-    );
-    // (The other token it paid, under the first.)
-    assert_eq!(
-        cells(&shown[at(model::PAID_OUT_ALL) + 1]),
-        [&format!("+{quote}")[..], "issuer.#2"],
-        "{}",
-        open.text()
-    );
+    let line = |order: u64, paid: &str, token: &str| {
+        format!(
+            "{} #{order} issuer.#1/issuer.#2 +{paid} {token}",
+            model::PAID_OUT
+        )
+    };
+    let said = history_said(&open);
+    // (The cancel's two lines are of one moment: which of them stands first is the chain's order of them.)
+    let mut of_the_cancel = said[..2].to_vec();
+    of_the_cancel.sort();
+    let mut both = [
+        line(bid.id, &base, "issuer.#1"),
+        line(id, &quote, "issuer.#2"),
+    ];
+    both.sort();
+    assert_eq!(of_the_cancel, both, "{}", open.text());
+    // Newest first: the cancel's lines above the order's earlier payout; and the history has no other line.
+    assert_eq!(said[2..], [line(id, &pays, "issuer.#2")], "{}", open.text());
     assert!(
         open.model.orders.is_empty() && !open.text().contains("Open order"),
         "{}",
         open.text()
     );
-    // Newest first: the sum of the cancel above the order's own payout.
-    assert!(at(model::PAID_OUT_ALL) < at(&format!("{} {number}", model::PAID_OUT)));
 }
 
 /// HER HISTORY MAY LACK HER LAST ACTION (the exchange's index had not taken its record when her lines were
@@ -1500,12 +1492,13 @@ fn a_list_that_could_not_be_read_says_why_and_is_not_shown_as_an_empty_one() {
         "the words are kept, and read by nothing: {:?}",
         open.model.unread
     );
-    // The key asks again: the node is asked once more, and where it answers now the rows are shown (here: none).
-    let asked = open.host.chain.tokens.calls;
+    // The key asks again: the wallet is asked for her newest transfers once more, and where the node answers
+    // it now the rows are shown (here: none).
+    let asked = open.host.wallet.with_opened.len();
     open.press("r");
     assert_eq!(
-        open.host.chain.tokens.calls - asked,
-        1,
+        open.host.wallet.with_opened[asked..],
+        [None],
         "Refresh asks for the history again"
     );
     assert_eq!(
@@ -2156,7 +2149,6 @@ fn the_words_are_the_pages() {
         "Cancel all",
         model::SOLD,
         model::PAID_OUT,
-        model::PAID_OUT_ALL,
         "Not live",
         "Not available",
         "Refresh",
@@ -2217,7 +2209,7 @@ fn the_words_are_the_pages() {
 /// cancels at its time with proceeds to collect, and a buy order.
 fn a_full_view() -> Open {
     let mut open = Open::new();
-    // Orders of both sides traded into and cancelled in one: the line with both tokens' sums.
+    // Orders of both sides traded into and cancelled in one: a line an order, of what each paid.
     her_order(&mut open, "SELL", 4_0000, 205);
     open.host.act("bob", take(1, 0, 14_0000, 1_000, 1)).unwrap();
     open.host.act("bob", take(1, 0, 1_0000, 1_000, 1)).unwrap();
@@ -2225,6 +2217,12 @@ fn a_full_view() -> Open {
     open.host.act("bob", take(1, 1, 6_0000, 1, 1_000)).unwrap();
     open.block();
     open.host.intent("cancel_all", psio::to_pssz(&(1u32,)));
+    open.block();
+    // The pool entered: the line that says a token under its first line (what was pooled of the other).
+    open.host.intent(
+        "enter_pool",
+        psio::to_pssz(&(1u32, 1_0000u64, 200_00u64, 0u64)),
+    );
     open.block();
     // A trade of her own; then the two that rest, one of them with a time and the permission.
     open.host
@@ -2376,8 +2374,8 @@ fn in_a_narrow_terminal_whole_lesser_columns_give_way_and_no_amount_is_cut() {
             "Market | Side | Price | Amount left | To collect",
             "Token | Available | In orders | To collect | In wallet",
             "Open order | Side | Price | Amount left | To collect",
-            // (The average price of a trade.)
-            "Time | What | Market | Amount",
+            // (Her lines fit whole.)
+            "Time | What | Market | Amount | Price",
         ]
     );
     // AN ORDER'S TIME IS NOT LOST with its column: its words stand under the order's row, before the words
@@ -2710,11 +2708,11 @@ fn does(open: &mut Open, action: Action) -> Did {
 
 /// THE MARGIN ACCOUNT'S LINES OF THE HISTORY. Funds moved say where to. A trade that borrowed says, on a line
 /// under it, what it borrowed. A loan made when an order was posted is a line that names the order, its amount
-/// what was borrowed. An order that paid her something and paid the loan back says both: the payout, and under
-/// it what was paid back and how much of that was interest. AN ORDER THAT PAID HER NOTHING, all it gave back
-/// going to the loan, IS NO PAYOUT: its line is the payment, its amount what was paid back, and so for the
-/// orders one "Cancel all" cancelled. The figures of a loan are of the token owed, said by its name in that
-/// market. A spot trade has no such line.
+/// what was borrowed. A LOAN PAID BACK IS A LINE OF ITS OWN, which names the order whose proceeds or give-back
+/// paid it, its amount what was paid back, and under it how much of that was interest; so for the orders one
+/// "Cancel all" cancelled. An order that also paid her something has its payout as a line besides, under the
+/// payment: what she was paid, and nothing of the loan. The figures of a loan are of the token owed, said by
+/// its name in that market. A spot trade has no such line.
 #[test]
 fn the_history_says_funds_moved_a_loan_and_a_payment_with_its_interest_in_the_tokens_owed() {
     let mut host = Host::start();
@@ -2874,7 +2872,7 @@ fn the_history_says_funds_moved_a_loan_and_a_payment_with_its_interest_in_the_to
         [
             "Moved to spot BTC/issuer.#2 −20,000 issuer.#2".to_string(),
             "Moved to wallet BTC/issuer.#2 −10,000 issuer.#2".into(),
-            // (The orders one "cancel all" cancelled paid her nothing: the line is the payment.)
+            // (The orders one "cancel all" cancelled paid her nothing: one line, of what they paid back.)
             format!(
                 "Repaid from cancelled orders BTC/issuer.#2 −{} BTC",
                 btc(all.repaid)
@@ -2890,16 +2888,21 @@ fn the_history_says_funds_moved_a_loan_and_a_payment_with_its_interest_in_the_to
                 order_of(&third),
                 btc(third.borrowed)
             ),
-            // (An order that paid her something: a payout, and under it what of the loan it paid back.)
+            // (An order that paid her something and paid the loan back: what it paid back, and under that line
+            // the payout, which says nothing of the loan.)
+            format!(
+                "Repaid from order #{} BTC/issuer.#2 −{} BTC",
+                order_of(&second),
+                btc(paid.repaid)
+            ),
+            format!("of which interest {} BTC", btc(paid.interest)),
             format!(
                 "Order paid out #{} BTC/issuer.#2 +{} issuer.#2",
                 order_of(&second),
                 model::amount(earned, 2, 2)
             ),
-            format!("Repaid {} BTC", btc(paid.repaid)),
-            format!("of which interest {} BTC", btc(paid.interest)),
             "Bought BTC/issuer.#2 +5 BTC".into(),
-            // (An order that paid her nothing: the line is the payment, and nothing is said twice.)
+            // (An order that paid her nothing: the payment alone, and nothing is said twice.)
             format!(
                 "Repaid from order #{} BTC/issuer.#2 −{} BTC",
                 order_of(&first),
@@ -2919,6 +2922,50 @@ fn the_history_says_funds_moved_a_loan_and_a_payment_with_its_interest_in_the_to
             format!("Sold BTC/issuer.#2 +{} issuer.#2", model::amount(got, 2, 2)),
             format!("Borrowed {} BTC", btc(short.borrowed)),
             "Moved to margin BTC/issuer.#2 +200,000 issuer.#2".into(),
+        ],
+        "{}",
+        open.text()
+    );
+}
+
+/// A LOAN PAID BACK SAYS WHAT PAID IT: what one order paid or gave back (the line names the order), funds moved
+/// into the margin account ("Repaid": the move has its own line), or the orders one "Cancel all" cancelled.
+/// The line's amount is what was paid back, out of the account, of the token owed; under it how much of that
+/// was interest, and what was paid back is not said a second time. (The lines as the plugin gives them: its
+/// own tests hold which action makes which, `client-plugin/tests`.)
+#[test]
+fn a_loan_paid_back_says_what_paid_it_and_the_interest_under_it() {
+    let mut open = margin_markets("alice");
+    open.press("4");
+    let paid_back = |order: Option<u64>, to: Option<&str>| model::HistoryRow {
+        time: 1_800_000_000,
+        what: "REPAY".into(),
+        market: Some(1),
+        order,
+        token: BASE,
+        amount: 12_000,
+        borrowed: Some(0),
+        repaid: Some(12_000),
+        interest: Some(34),
+        loan_token: Some(BASE),
+        to: to.map(String::from),
+        ..Default::default()
+    };
+    open.model.history = vec![
+        paid_back(Some(7), None),
+        paid_back(None, Some("MARGIN")),
+        paid_back(None, None),
+    ];
+    open.model.history_known = true;
+    assert_eq!(
+        history_said(&open),
+        [
+            "Repaid from order #7 BTC/USD −1.2 BTC",
+            "of which interest 0.0034 BTC",
+            "Repaid BTC/USD −1.2 BTC",
+            "of which interest 0.0034 BTC",
+            "Repaid from cancelled orders BTC/USD −1.2 BTC",
+            "of which interest 0.0034 BTC",
         ],
         "{}",
         open.text()

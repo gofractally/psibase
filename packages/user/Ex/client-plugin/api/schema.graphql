@@ -103,18 +103,19 @@ type Query {
   """
   The person's history with the exchange, newest first, at most 100 a
   page; `before`: an entry's seq, for older ones. `what`: any of FILL
-  (a trade the person made as the taker), PAYOUT (proceeds of their
-  orders paid to them), ENTER, EXIT (a pool entered, left), BORROW (a
-  margin order that borrowed at its posting), MOVE (funds moved into
-  or out of a margin account), FORCED_COVER (the exchange sold some
-  of a margin account's collateral and paid its loan down with it),
-  DEPOSIT, WITHDRAW. The trades, payouts, pool, loan, move and cover
-  lines are
-  the exchange's own lines of the person, as many as it keeps; what
-  filled a resting order, one fill at a time, is kept by nobody (the
-  order's row says what rests and what is ready: `orders`). The
-  deposits and withdrawals are the person's transfers with the
-  exchange. Whether a line may be missing: `historyState`.
+  (a trade the person made as the taker), PAYOUT (the proceeds of an
+  order paid to them), ENTER, EXIT (a pool entered, left), BORROW (a
+  margin order that borrowed at its posting), REPAY (a payout or a
+  move paid back some of a loan), MOVE (funds moved into or out of a
+  margin account), FORCED_COVER (the exchange sold some of a margin
+  account's collateral and paid its loan down with it), DEPOSIT,
+  WITHDRAW. The trade, loan and cover lines are the exchange's own
+  lines of the person, as many as it keeps; what filled a resting
+  order, one fill at a time, is kept by nobody (the order's row says
+  what rests and what is ready: `orders`). The deposits, withdrawals,
+  payouts, moves and pool lines are the person's transfers with the
+  exchange, as the wallet records them. Whether a line may be
+  missing: `historyState`.
   """
   history(market: Int, what: [String!], order: UInt64, last: Int, before: UInt64): [Entry!]
   """
@@ -564,36 +565,50 @@ type Balance {
 }
 
 """
-One line of the person's history. `what`: FILL, a trade the person
-made as the taker (`side`; `base`, `quote`: both sides of the deal;
-`fee`; `avg`: its average price, quote/base; `token`, `amount`:
-what the person got; `order`: the order the placing left resting,
-if one). PAYOUT, proceeds of the person's orders paid to them
-(`base`, `quote`: what was paid of each token, null where nothing;
-`order`: the one order, null: several, summed). ENTER, EXIT: the
-person entered or left a market's pool (`base`, `quote`: what was
-paid into the pool for the shares, or out of it for them;
-`incoming`: false for an entry). DEPOSIT, WITHDRAW:
-the person's own transfer into and out of their exchange balance
-(`token`, `amount`, `memo`). BORROW: a margin order borrowed at its
-posting and did not trade (`side`, `order`; `token`, `amount`: what
-was borrowed). MOVE: funds moved into or out of a margin account
-(`token`, `amount`; `to`: MARGIN, SPOT or WALLET; `incoming`: into
-the margin account). FORCED_COVER (margin; the exchange's doing,
-in an action of anybody's): the exchange sold some of the margin
-account's collateral and paid the loan down with it. `side`: SELL,
-base was sold (quote was owed); BUY, base was bought back with
-quote (base was owed). `base`, `quote`: the two amounts, the one
-sold and the one paid back, the charge in what was sold; `avg`:
-quote over base, the cover's own price; `token`, `amount`: the
-token owed and what of the loan was paid back (not `incoming`:
-nothing came to the person); `fee`: THE CHARGE, in atoms of
-`feeToken`, which is the token SOLD (the collateral's), as the
-exchange takes it: nothing is converted here. `seq`: the line's place in the list,
-and what `before` takes. `final`: the line is older than an hour, or
-(a deposit, a withdrawal) is kept on the device. `mode`: of a line
-of the exchange's own, SPOT or MARGIN (the person's margin account
-of the market); null: a deposit, a withdrawal. Of a MARGIN line:
+One line of the person's history. `seq`: the line's place in the
+list, and what `before` takes.
+
+LINES THAT ARE A TRANSFER OF THE PERSON'S WITH THE EXCHANGE, as the
+wallet records it (`token`, `amount`: what moved): DEPOSIT,
+WITHDRAW: into and out of their exchange balance (`memo`). PAYOUT:
+the proceeds of ONE order paid to them (`order`; `base` or `quote`:
+the amount again, under the token of the market it is; `mode`: SPOT
+or MARGIN, by the account it was paid into). MOVE: funds moved into
+or out of a margin account (`market`; `to`: MARGIN, SPOT or WALLET;
+`incoming`: into the margin account). ENTER, EXIT: a market's pool
+entered or left (`token`, `amount`: the pool's shares handed to
+them, or handed back; `base`, `quote`: what was paid into the pool
+for the shares, or out of it for them, null where nothing;
+`incoming`: false for an entry).
+
+LINES THAT ONLY THE EXCHANGE CAN SAY, of which it keeps the newest:
+FILL, a trade the person made as the taker (`side`; `base`,
+`quote`: both sides of the deal; `fee`; `avg`: its average price,
+quote/base; `token`, `amount`: what the person got; `order`: the
+order the placing left resting, if one). BORROW: a margin order
+borrowed at its posting and did not trade (`side`, `order`;
+`token`, `amount`: what was borrowed). REPAY: a payout, or a move
+into the margin account, paid back some of a loan (`token`,
+`amount`: the token owed and what was paid back; `interest`: the
+part of that which was interest; `order`: the payout's one order,
+null: a `cancelAll`'s payouts together, or a move; `to`: MARGIN
+where it was a move; not `incoming`). What was paid out or moved
+is that payout's or that move's own line. FORCED_COVER (margin; the
+exchange's doing, in an action of anybody's): the exchange sold
+some of the margin account's collateral and paid the loan down
+with it. `side`: SELL, base was sold (quote was owed); BUY, base
+was bought back with quote (base was owed). `base`, `quote`: the
+two amounts, the one sold and the one paid back, the charge in
+what was sold; `avg`: quote over base, the cover's own price;
+`token`, `amount`: the token owed and what of the loan was paid
+back (not `incoming`: nothing came to the person); `fee`: THE
+CHARGE, in atoms of `feeToken`, which is the token SOLD (the
+collateral's), as the exchange takes it: nothing is converted here.
+
+`final`: the line is older than an hour, or (a transfer's line) is
+kept on the device. `mode`: SPOT or MARGIN (the person's margin
+account of the market); null: a deposit, a withdrawal. Of a FILL,
+a BORROW, a REPAY and a FORCED_COVER of a margin account:
 `borrowed`, what the action borrowed, atoms of the token it handed
 over; `repaid`, what it paid back of the loan, atoms of the token
 owed, and `interest`, the part of that which was interest (the

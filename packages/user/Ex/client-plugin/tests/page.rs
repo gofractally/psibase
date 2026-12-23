@@ -299,9 +299,9 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
             "spot": host.chain.model.ledger.balance(&Address::spot("alice"), BASE).to_string(),
         }),
     );
-    // THE HISTORY WHERE IT HAS NO ROWS, AND WHERE IT COULD NOT BE READ (the token service answers no read
-    // of one pair's transfers): the two answers a page must tell apart, as the plugin writes them. The
-    // first has an empty list; the second has no list, and the words of whoever failed it.
+    // THE HISTORY WHERE IT HAS NO ROWS, AND WHERE IT COULD NOT BE READ (the wallet's read of her transfers
+    // did not come: the node ended it): the two answers a page must tell apart, as the plugin writes them.
+    // The first has an empty list; the second has no list, and the words of whoever failed it.
     let text = std::fs::read_to_string(format!("{QUERIES}/history.graphql")).unwrap();
     let prepared = Prepared::new(&text);
     let request = prepared.request(

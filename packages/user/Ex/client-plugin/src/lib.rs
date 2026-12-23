@@ -33,6 +33,7 @@ pub mod preview;
 pub mod query;
 pub mod seam_held;
 pub mod seam_purse;
+pub mod seam_transfers;
 pub mod wire;
 
 use api::{ApiHandler, OrderInput, RatioInput, Receipt, StopInput};
@@ -70,8 +71,8 @@ pub struct Device {
 }
 table!(Device, persistent, String, |row| row.key.clone());
 
-/// A final record of the person's history (a deposit or a withdrawal), by
-/// the token service's seq.
+/// A final record of the person's history that is a transfer's (a line
+/// `memo.rs` reads from one), by the transfer's number.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
 pub struct HistoryRow {
     pub seq: u64,
@@ -1466,13 +1467,40 @@ impl Drop for PageOut {
     }
 }
 
+/// ONE PAGE OF THE PERSON'S TRANSFERS WITH THE EXCHANGE, asked of the
+/// wallet's plugin (`seam_transfers.rs`): its live `transfersWith` is
+/// opened, the first page it says is taken, and the query is let go of.
+/// (A query newly opened is read by the wallet; until that read came the
+/// wallet says that it has not read yet, which is no page.) What says that
+/// newer transfers may exist is what begins a walk (`walk_if_shown`): this
+/// asks once, and nothing here waits on a clock.
+async fn transfers_page(after: Option<u64>) -> Result<seam_transfers::Page> {
+    let request = seam_transfers::request(after).map_err(Error::new)?;
+    let mut said = pcp::live::open(api::WALLET, request);
+    loop {
+        match said.next().await {
+            Some(Ok(live)) => {
+                if let Some(page) = seam_transfers::read(&live.answer).map_err(Error::new)? {
+                    return Ok(page);
+                }
+            }
+            Some(Err(error)) => return Err(error),
+            None => {
+                return Err(Error::new(
+                    "the wallet's plugin ended the query before it said the transfers",
+                ))
+            }
+        }
+    }
+}
+
 async fn history_page(user: u64, ask: history::Ask) -> Result<()> {
     let w = world();
     let mut out = PageOut(true);
-    let answer = read(wire::transfers_query(user, ask.before()), 0).await;
+    let answer = transfers_page(ask.before()).await;
     // (It came, or the host failed it: the lines below say which.)
     out.0 = false;
-    let page = match answer.and_then(|(body, _)| wire::transfers(&body).map_err(Error::new)) {
+    let page = match answer {
         Ok(page) => page,
         Err(error) => {
             // Interrupted: the reader keeps where it stood.
@@ -1480,15 +1508,19 @@ async fn history_page(user: u64, ask: history::Ask) -> Result<()> {
             return Err(error);
         }
     };
+    let ex = names::ex();
     let rows = page
         .rows
         .iter()
-        .map(|t| memo::decode(t, user, names::ex()))
+        .map(|t| memo::decode(t, user, ex))
         .collect();
-    let changed = w
-        .borrow_mut()
-        .history
-        .page(rows, page.up_to, page.more, now_s());
+    let changed = w.borrow_mut().history.page(
+        rows,
+        page.end,
+        seam_transfers::time_of(page.end),
+        page.more,
+        now_s(),
+    );
     for entry in changed.keep {
         Table::<HistoryRow>::new()
             .put(&HistoryRow {

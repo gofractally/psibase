@@ -687,15 +687,6 @@ pub fn order_left_query(user: u64, market: u32) -> String {
     format!("query {{ me(user: \"{user}\") {{ orders(market: {market}, first: 1) {{ edges {{ node {{ id }} }} }} }} }}")
 }
 
-/// One page of the person's transfers with `ex`, newest first.
-pub fn transfers_query(user: u64, before: Option<u64>) -> String {
-    let user = crate::names::text(user);
-    let before = before
-        .map(|seq| format!("before: {seq}, "))
-        .unwrap_or_default();
-    format!("query {{ me(user: \"{user}\") {{ transfers({before}limit: 100) {{ rows {{ seq time tokenId from {{ trustee beneficiary kind tag }} to {{ trustee beneficiary kind tag }} amount memo data }} upTo more }} }} }}")
-}
-
 /// The person's own lines (`me.history`), newest first: at most `last`,
 /// under `before` (a line's number). `market`: with them, how the index
 /// stands in that market ([`crate::history::Stand`]).
@@ -1227,50 +1218,6 @@ struct JPoint {
     fee_quote: u64,
 }
 
-/// An account as an answer writes it (the text of its number), read as
-/// its NUMBER; 0 for text that is no account's.
-fn account<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
-    Ok(crate::names::number(&String::deserialize(d)?))
-}
-
-/// An address of the token service: its two accounts as their NUMBERS.
-#[derive(Deserialize)]
-pub struct JAddress {
-    #[serde(deserialize_with = "account")]
-    pub trustee: u64,
-    #[serde(deserialize_with = "account")]
-    pub beneficiary: u64,
-    pub kind: u8,
-    #[serde(deserialize_with = "u64_any")]
-    pub tag: u64,
-}
-
-/// A Tokens transfer between the person and `ex`, as `me.transfers` gives it.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct JTransfer {
-    #[serde(deserialize_with = "u64_any")]
-    pub seq: u64,
-    pub time: u32,
-    pub token_id: u32,
-    pub from: JAddress,
-    pub to: JAddress,
-    #[serde(deserialize_with = "u64_any")]
-    pub amount: u64,
-    pub memo: String,
-    /// The record's data as pjson TEXT.
-    pub data: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TransferPage {
-    pub rows: Vec<JTransfer>,
-    #[serde(deserialize_with = "u64_any")]
-    pub up_to: u64,
-    pub more: bool,
-}
-
 /// One line of `me.history`.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1332,7 +1279,6 @@ struct JPublic {
 struct JMe {
     orders: Option<Connection<JOrder>>,
     margin: Option<Connection<JOwed>>,
-    transfers: Option<TransferPage>,
     history: Option<Vec<JLine>>,
 }
 
@@ -1581,10 +1527,6 @@ pub fn order_left(body: &[u8]) -> Result<bool, String> {
         .as_array()
         .map(|rows| !rows.is_empty())
         .ok_or_else(|| missing("orders"))
-}
-
-pub fn transfers(body: &[u8]) -> Result<TransferPage, String> {
-    me(body)?.transfers.ok_or_else(|| missing("transfers"))
 }
 
 /// The answer of [`lines_query`]: the lines, newest first; and how the

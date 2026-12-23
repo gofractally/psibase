@@ -161,44 +161,70 @@ fn an_order_event_is_the_persons_only_if_it_names_their_number() {
     assert_eq!(mine.orders.keys().copied().collect::<Vec<_>>(), [8]);
 }
 
-/// A deposit and a withdrawal. The wallet is asked with the person's
-/// SPELLING in both addresses: it refuses the `#` text of a number
-/// (`request_payment`: "Use the account's full name."; the played wallet
-/// does the same, below), so a receipt that is applied was asked for by
-/// spelling. The two transfers, whose accounts the query service writes as
-/// the texts of their numbers, are read back as the person's own deposit
-/// and withdrawal.
+/// A deposit and a withdrawal name the person to the wallet by the
+/// spelling they are signed in under (the wallet refuses the text of a
+/// number), and both are lines of their history, READ BACK BY NUMBER: the
+/// wallet answers the accounts of a transfer as TEXT, the same account by
+/// its spelling or by the `#` text of its number, and promises no equal
+/// text. However it writes her (both ways within every transfer; every
+/// account by its number's text; every account by its spelling), her
+/// history is the same.
 #[test]
 fn a_deposit_and_a_withdrawal_name_the_person_by_spelling_to_the_wallet_and_are_read_back_by_number(
 ) {
-    let mut host = host();
-    let balances = host.open(BALANCES);
-    let spot = host.latest(&balances)["balances"][0]["spot"]
-        .as_u64()
-        .unwrap();
-    let receipt = host.intent(
-        "deposit",
-        psio::to_pssz(&(BASE, 12_345u64, "SPOT".to_string(), None::<u32>, false)),
-    );
-    assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
-    host.block();
-    let receipt = host.intent("withdraw", psio::to_pssz(&(BASE, 345u64)));
-    assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
-    host.block();
-    assert_eq!(
-        host.latest(&balances)["balances"][0]["spot"],
-        json!(spot + 12_000)
-    );
-    // (Old enough for the history to be asked for and kept.)
-    host.block_after(2);
-    let history = host.open(HISTORY);
-    assert_eq!(
-        host.latest(&history)["history"],
-        json!([
-            { "what": "WITHDRAW", "token": 1, "amount": 345, "incoming": false },
-            { "what": "DEPOSIT", "token": 1, "amount": 12_345, "incoming": true }
-        ])
-    );
+    let scene = |written: Written| -> Value {
+        let mut host = host();
+        host.wallet.written = written;
+        let balances = host.open(BALANCES);
+        let spot = host.latest(&balances)["balances"][0]["spot"]
+            .as_u64()
+            .unwrap();
+        let receipt = host.intent(
+            "deposit",
+            psio::to_pssz(&(BASE, 12_345u64, "SPOT".to_string(), None::<u32>, false)),
+        );
+        assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
+        host.block();
+        let receipt = host.intent("withdraw", psio::to_pssz(&(BASE, 345u64)));
+        assert_eq!(receipt.state, state::APPLIED, "{receipt:?}");
+        host.block();
+        assert_eq!(
+            host.latest(&balances)["balances"][0]["spot"],
+            json!(spot + 12_000)
+        );
+        // (What the wallet answers the exchange of her history, as this wallet writes it.)
+        let page = with_page(
+            host.chain
+                .tokens
+                .transfers_with(&host.chain.model.ledger, "ex", Some(LONG), 0, 100, None)
+                .unwrap(),
+            written,
+        );
+        let hers: Vec<&str> = page
+            .rows
+            .iter()
+            .flat_map(|t| [t.from.beneficiary.as_str(), t.to.beneficiary.as_str()])
+            .collect();
+        assert_eq!(hers.len(), 4, "her deposit and her withdrawal: {hers:?}");
+        assert_eq!(
+            (hers.contains(&LONG), hers.contains(&NUMBER)),
+            (written != Written::Numbers, written != Written::Spellings),
+            "{written:?}: {hers:?}"
+        );
+        host.block_after(2);
+        let history = host.open(HISTORY);
+        host.latest(&history)["history"].clone()
+    };
+    for written in [Written::Mixed, Written::Numbers, Written::Spellings] {
+        assert_eq!(
+            scene(written),
+            json!([
+                { "what": "WITHDRAW", "token": 1, "amount": 345, "incoming": false },
+                { "what": "DEPOSIT", "token": 1, "amount": 12_345, "incoming": true }
+            ]),
+            "{written:?}"
+        );
+    }
 }
 
 /// The wallet as the real one: an address that names an account by the

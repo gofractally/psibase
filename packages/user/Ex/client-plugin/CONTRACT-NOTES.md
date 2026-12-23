@@ -304,19 +304,53 @@ confirmed by the owner 2026-12-18). What changed here on that day:
 
 ## 4. History
 
-REBUILT 2026-12-19 (`src/history.rs`, `src/memo.rs`). A line is no longer
-put together from the legs of an action (the transfers that named a trade
-by `t`): the wallet's list of a pair cannot give a maker their fills under
-any answer to the open question of `Terms::LINKS`, and over a real chain
-it reads empty today. A LINE IS READ FROM ONE OF TWO PLACES AND FROM NO
-OTHER:
+REBUILT 2026-12-23 (`src/history.rs`, `src/memo.rs`,
+`src/seam_transfers.rs`). THE PERSON'S TRANSFERS ARE THE WALLET'S TO SAY:
+the wallet keeps every transfer of a person (548 days) and answers an app
+those it took part in (its live `transfersWith`). The exchange keeps no
+second list of them, sets no bit on its rows for one, and its query
+service is asked for none. A LINE IS READ FROM ONE OF TWO PLACES AND FROM
+NO OTHER, AND NO KIND OF LINE HAS TWO SOURCES:
 
-| Line (`Entry.what`) | Read from | The index behind it |
+| Line (`Entry.what`) | Read from | What it is |
 |---|---|---|
-| FILL: a trade the person made as the TAKER (a take; a placing that traded: `order` is then the order it left resting) | `me.history` of `ex+1`, kind `TOOK` | `ex+2`'s rows of the person: the head by its key (the account), then the lines of the page by a range of their keys (account, slot). Never a scan; never more rows than are answered. The newest 148 of a person are kept |
-| PAYOUT: proceeds of the person's orders paid to them (a claim, or a cancel that paid proceeds: `order` names the one order; a `cancelAll` that paid: ONE line with the sums of both tokens, `order` null) | `me.history`, kind `PAID` | the same |
-| ENTER, EXIT: the person entered or left a market's pool (2026-12-20, section 16): `base`, `quote` what was paid into the pool for the shares, or out of it for them | `me.history`, kinds `ENTERED`, `EXITED` | the same |
-| DEPOSIT, WITHDRAW: the person's own transfer into and out of their exchange balance | `me.transfers` of `ex+1`: the token service's range read of the pair (person, `ex`) | Tokens' list of the pair (only where the rows are linked: see "over a real chain" below) |
+| DEPOSIT, WITHDRAW | the wallet's `transfersWith` | the person's own transfer (no data) into their exchange balance from elsewhere, or out of it to their own balance |
+| PAYOUT | the same | the transfer out of the MARKET'S ROW OF PROCEEDS to the person's exchange balance or margin account, with `claim` or `cancel`: the proceeds of ONE order (`order`), under the one of the market's two tokens it paid. A `cancelAll` leaves a line an order |
+| MOVE | the same | `move`: exchange balance to margin account (MARGIN), margin account to exchange balance (SPOT), margin account to the person's own balance (WALLET) |
+| ENTER, EXIT | the same | THE SHARES' LEG of the entry or exit (the exchange's own balance to the person's exchange balance with `enter`; the reverse with `exit`): `token`, `amount` the pool's shares, `base`, `quote` what was pooled. Every leg of an entry carries both amounts; the shares are handed over exactly once in every entry and exit, the two tokens' legs not always |
+| FILL: a trade the person made as the TAKER (its price and fee) | `me.history` of `ex+1`, kind `TOOK` | `ex+2`'s rows of the person: the head by its key (the account), then the lines of the page by a range of their keys (account, slot). Never a scan. The newest 148 of a person are kept |
+| BORROW, FORCED_COVER | `me.history`, kinds `BORROWED`, `COVERED` | the same rows |
+| REPAY: a loan paid back by what an order paid or gave back (`order`), by the orders one `cancelAll` cancelled, or by a move into the margin account (`to`) | `me.history`, the LOAN PART of a `PAID` or `MOVED` line: `amount` = `repaid` of `loanToken`, with `interest` | the same rows |
+
+- WALKED PAST among the transfers: what a cancel gives back of the order
+  itself (it comes from a PRICE LEVEL'S row under the same word `cancel`:
+  no payout), the legs of a trade (`place`, `fill`, `pay`), of a loan and
+  its payment, of a forced cover, rounding, and the two tokens' legs of
+  an entry or an exit.
+- NOT SHOWN among the exchange's own lines: a `PAID` or `MOVED` line
+  without a loan part, `ENTERED`, `EXITED`. The transfer says them. They
+  are held for their number and time (`what` empty) and never listed: no
+  line is shown twice, and there is no falling back to them. ONCE THE
+  SERVICE NO LONGER WRITES THOSE LINES, a payment of a loan needs a line
+  of the exchange's own that says it (the time, the market, the order or
+  that a move paid it, the loan's token, what was paid back and the
+  interest in it): `history::entry` maps it to REPAY as it maps the loan
+  part today.
+- THE WALK (`history::Reader`). A page is what the wallet kept of 100
+  entries of the person's own history: it may hold fewer transfers than
+  were read, or none, and still say that older entries were not read. The
+  walk goes on from the page's end cursor (the last entry the wallet
+  READ) while the wallet says so; a page's length says nothing. It stops
+  at the newest entry held from an earlier walk. Every page is asked for
+  once: the query is opened, the first page said is taken, the query is
+  let go of. What is final is kept on the device.
+- AN ACCOUNT OF A TRANSFER IS TEXT, and equal text is not promised (a
+  hashed account as its spelling or as the `#` text of its number):
+  `seam_transfers::same` is the one place that compares, by number.
+- A SOURCE THAT WAS NEVER READ IS NOT "NONE OF THAT KIND": where the
+  exchange's lines could not be read and none is held, or the wallet's
+  page did not come on a device that keeps none, the history fails in the
+  node's words; it does not show the other source's lines alone.
 
 - NOT A LINE, and nothing pretends otherwise: a placing that only rests;
   a cancel that pays no proceeds; A MAKER'S SINGLE FILLS (nobody keeps
@@ -324,33 +358,31 @@ OTHER:
   are the order's own row, `orders { remaining claimable }`, and what it
   was paid before are its PAYOUT lines, which name it). (The pool's
   entries and exits were no line until 2026-12-20: section 16.)
-- OF THE TRANSFERS ONLY A DEPOSIT AND A WITHDRAWAL (`memo::decode`): a
-  transfer without data into the person's spot row from elsewhere, or out
-  of it to the person's own. Every other transfer of the pair (the legs
-  of a placing, a trade, a claim, a cancel, the pool) is walked past and
-  kept nowhere. The walk itself is as it was: newest first, `before =
-  upTo` while `more`, never judged by a page's length; an interrupted walk
-  goes on from `Saved::resume`; a record is final (kept on the device,
-  never read again) when a later read gave it again unchanged or it is
-  older than an hour by the device's clock (`FINAL_AGE_S`).
-- THE DEVICE'S TABLE CHANGED SHAPE: `HistoryRow { seq, entry }` (`step`
-  and `t` are gone), and it holds deposits and withdrawals only. No second
-  shape is read: the app was never installed, so no device holds the old
-  one. THE PERSON'S OWN LINES ARE HELD IN MEMORY ONLY (`history::Lines`):
-  the exchange keeps them, and a device that starts again reads them
-  again (one read of 100; a second for the rest of the 148).
+- THE WALK ITSELF IS AS IT WAS: newest first, from the page's end while
+  the wallet says older entries were not read, never judged by a page's
+  length; an interrupted walk goes on from `Saved::resume`; a record is
+  final (kept on the device, never read again) when a later read gave it
+  again unchanged or it is older than an hour by the device's clock
+  (`FINAL_AGE_S`).
+- THE DEVICE'S TABLE: `HistoryRow { seq, entry }`, the lines that are a
+  transfer. (Until 2026-12-23 it held deposits and withdrawals only, read
+  through the exchange's query service, which answered none on any
+  chain: no device holds rows of that read.) THE EXCHANGE'S OWN LINES ARE
+  HELD IN MEMORY ONLY (`history::Lines`): the exchange keeps them, and a
+  device that starts again reads them again (one read of 100; a second
+  for the rest of the 148).
 - THE LINE AS A VIEW IS GIVEN IT (`history::entry`). FILL: `side`;
   `base`, `quote`, `fee` of the deal; `avg` = `quote / base`, the two
   integers; `token`, `amount` what the person got (a buy: the base; a
-  sell: the quote). PAYOUT: `base`, `quote` what was paid of each token
-  (null where nothing); `token`, `amount` the base where some was paid,
-  else the quote. (`price` and `legs` are no fields of a line: neither
+  sell: the quote). PAYOUT (`memo::decode`): `token`, `amount` what the
+  order was paid; the same under `base` or under `quote`, whichever it
+  is of the market's two (the other null). (`price` and `legs` are no fields of a line: neither
   was ever said, and they left the shape with the views, 2026-12-19.)
-  `final`: older than an hour, or (a deposit, a withdrawal) kept on the
-  device.
+  `final`: older than an hour, or (a line that is a transfer) kept on
+  the device.
 - ONE LIST, NEWEST FIRST (`history::select`), whatever a line was read
-  from: by time; within a second the person's own lines (by their number)
-  above a deposit or a withdrawal (by its transfer's seq). `Entry.seq` is
+  from: by time; within a second the exchange's own lines (by their number)
+  above the lines that are a transfer (by the transfer's seq). `Entry.seq` is
   that place (`history::order_key`: time, then which of the two, then the
   number), and `before` takes it. While transfers older than those walked
   are unread, none of the person's own lines older than the oldest
@@ -484,17 +516,12 @@ keep the person's own lines from being read and shown, and the other way
 round), and a history that holds nothing fails in those words instead of
 saying "none".
 
-- OVER A REAL CHAIN THE TRANSFERS READ EMPTY TODAY (OPEN, with the owner;
-  2026-12-19). `ex+1` answers `me.transfers` with the token service's own
-  range read of the pair, which walks the pair's chain: only the
-  transfers of rows opened with `Terms::LINKS` are on one, and `ex` opens
-  its rows without the bit. So over a real chain the history has the
-  person's trades and payouts and NO deposit and no withdrawal (the join
-  holds this to the chain: `tests/src/join`, `fold` and `walk`; it is red
-  the day the rows are linked). The walk over pages and the deposit and
-  withdrawal lines are tested on the mock's token log with the exchange's
-  rows linked (`MockTokens::links`), whose records the join holds to the
-  real token service's (the party's own read, without a counterparty).
+- OVER A REAL CHAIN the transfers are read by the wallet's plugin from
+  the token service's history of the person. The join plays the wallet
+  and reads that history from the REAL token service by the wallet's own
+  query (`tests/src/join/rig.rs`, `with_of`); the walk over pages is
+  tested on the mock's token log (`MockTokens::transfers_with`), whose
+  records the join holds to the real token service's.
 - A HISTORY READ THAT FAILS is the history's failure whatever failed it
   (`lib.rs`, `history_page`, `lines_page`): the connection lost (the
   tests' `fail_after`); the query service's own refusal of a reader who
@@ -584,10 +611,10 @@ refused); an event's type carries the kind bits the node writes
 person's `me` is refused in the service's words; the tape is the index's
 ring (`TAPE_KEPT` = 240, held to `ex_index::tape::TAPE` by a test). Every
 query text of `wire.rs` and every event's bytes are equal on both along a
-seeded stream, `me.transfers` included (both refuse it in the token
-service's words) and the one subscription's text too. In the join the
-played wallet's `heldBy` rows are read from the REAL token service by the
-query the wallet's plugin sends (`rig.rs::held_of`).
+seeded stream, and the one subscription's text too. In the join the
+played wallet's `heldBy` rows and its page of `transfersWith` are read
+from the REAL token service by the queries the wallet's plugin sends
+(`rig.rs::held_of`, `with_of`).
 
 Not reproduced: signatures, authorisation and the transaction envelope;
 forks and reorganisations (a `reset` is played, a real fork is not);

@@ -1092,18 +1092,19 @@ impl Root {
 
     /// The person's history with the exchange, newest first, at most 100 a
     /// page; `before`: an entry's seq, for older ones. `what`: any of FILL
-    /// (a trade the person made as the taker), PAYOUT (proceeds of their
-    /// orders paid to them), ENTER, EXIT (a pool entered, left), BORROW (a
-    /// margin order that borrowed at its posting), MOVE (funds moved into
-    /// or out of a margin account), FORCED_COVER (the exchange sold some
-    /// of a margin account's collateral and paid its loan down with it),
-    /// DEPOSIT, WITHDRAW. The trades, payouts, pool, loan, move and cover
-    /// lines are
-    /// the exchange's own lines of the person, as many as it keeps; what
-    /// filled a resting order, one fill at a time, is kept by nobody (the
-    /// order's row says what rests and what is ready: `orders`). The
-    /// deposits and withdrawals are the person's transfers with the
-    /// exchange. Whether a line may be missing: `historyState`.
+    /// (a trade the person made as the taker), PAYOUT (the proceeds of an
+    /// order paid to them), ENTER, EXIT (a pool entered, left), BORROW (a
+    /// margin order that borrowed at its posting), REPAY (a payout or a
+    /// move paid back some of a loan), MOVE (funds moved into or out of a
+    /// margin account), FORCED_COVER (the exchange sold some of a margin
+    /// account's collateral and paid its loan down with it), DEPOSIT,
+    /// WITHDRAW. The trade, loan and cover lines are the exchange's own
+    /// lines of the person, as many as it keeps; what filled a resting
+    /// order, one fill at a time, is kept by nobody (the order's row says
+    /// what rests and what is ready: `orders`). The deposits, withdrawals,
+    /// payouts, moves and pool lines are the person's transfers with the
+    /// exchange, as the wallet records them. Whether a line may be
+    /// missing: `historyState`.
     fn history(
         &self,
         market: Option<u32>,
@@ -1137,7 +1138,13 @@ impl Root {
             || w.history.asked.is_some()
             || w.lines.reading()
         {
-            let ready = w.history_ready && !(w.history.rows.is_empty() && w.lines.rows.is_empty());
+            // THE LIST HAS TWO SOURCES, and each is known or not by itself: the exchange's own lines once they
+            // were read, the person's transfers once a page of them came or where the device keeps some. A
+            // source that was never read is not "none of that kind": deposits alone are not shown as if she had
+            // made no trade, nor trades alone as if nothing had been deposited.
+            let known = w.lines.read != 0 && (w.history.read || !w.history.rows.is_empty());
+            let ready =
+                w.history_ready && known && !(w.history.rows.is_empty() && w.lines.rows.is_empty());
             drop(w);
             // (What is held is shown though the node could not be asked for newer.)
             match self.want(Want::History) {

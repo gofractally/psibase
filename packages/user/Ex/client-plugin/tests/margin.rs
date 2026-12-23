@@ -1634,10 +1634,11 @@ fn margin_to_the_persons_own_balance_is_one_transaction_and_a_no_moves_nothing()
 
 /// THE HISTORY: a margin trade is a FILL that says its mode and what it
 /// borrowed; a margin order that borrowed at its posting and did not trade
-/// is a line of its own; a payment says what was paid back and the
-/// interest in it, the exchange's own figure; funds moved into and out of
-/// a margin account are lines that say where to. A spot trade says SPOT
-/// and no loan figures; a deposit says none of it.
+/// is a line of its own; a loan paid back by a cancel is a line of its
+/// own, REPAY, which says what was paid back and the interest in it, the
+/// exchange's own figures; funds moved into and out of a margin account
+/// are lines that say where to, read from her transfers. A spot trade
+/// says SPOT and no loan figures; a deposit says none of it.
 #[test]
 fn a_margin_trade_a_loan_at_a_posting_a_payment_and_a_move_each_leave_their_line() {
     let mut host = world(ALL);
@@ -1657,9 +1658,10 @@ fn a_margin_trade_a_loan_at_a_posting_a_payment_and_a_move_each_leave_their_line
         lines,
         vec![json!({
             "what": "MOVE", "market": 1, "side": null, "order": null, "token": QUOTE, "amount": 20_000_000,
-            "incoming": true, "base": null, "quote": null, "fee": null, "mode": "MARGIN", "borrowed": 0,
-            "repaid": 0, "interest": 0, "loanToken": null, "to": "MARGIN", "time": at,
-        })]
+            "incoming": true, "base": null, "quote": null, "fee": null, "mode": "MARGIN", "borrowed": null,
+            "repaid": null, "interest": null, "loanToken": null, "to": "MARGIN", "time": at,
+        })],
+        "her transfer into the margin account: a move's line says nothing of a loan"
     );
 
     // A short sale from the margin account: a FILL that says what it borrowed.
@@ -1750,14 +1752,21 @@ fn a_margin_trade_a_loan_at_a_posting_a_payment_and_a_move_each_leave_their_line
     assert!(interest > 0 && interest < repaid, "{interest} of {repaid}");
     host.block();
     let lines = shown.now(&mut host);
+    // (The order had earned nothing: no proceeds were paid, so there is no payout's line. What the cancel
+    // gave back of the order itself is no line either. The loan's payment is the exchange's own to say.)
     assert_eq!(
         lines[0],
         json!({
-            "what": "PAYOUT", "market": 1, "side": null, "order": id, "token": QUOTE, "amount": 0,
-            "incoming": true, "base": null, "quote": null, "fee": null, "mode": "MARGIN", "borrowed": 0,
+            "what": "REPAY", "market": 1, "side": null, "order": id, "token": BASE, "amount": repaid,
+            "incoming": false, "base": null, "quote": null, "fee": null, "mode": "MARGIN", "borrowed": 0,
             "repaid": repaid, "interest": interest, "loanToken": BASE, "to": null, "time": at,
         }),
         "{lines:?}"
+    );
+    assert_eq!(
+        lines[1]["what"],
+        json!("BORROW"),
+        "and no other line of the cancel: {lines:?}"
     );
 
     // A spot trade says so, and no loan figure.
