@@ -96,6 +96,18 @@ body[data-width="narrow"] #launcher #dots { height: 44px; }
 #launcher #folder-name:focus { border-color: var(--acc); }
 #launcher #folder-grid { position: relative; flex: 0 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; touch-action: pan-y; }
 
+/* Why nothing can be arranged (the layout cannot be kept) and the one press that leads on: over the screen once the
+   person tried to arrange (one line), and under an open folder's name. */
+#launcher .lx-fixed { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--text); font-size: 13px; line-height: 1.35; }
+#launcher .lx-fixed .press { flex: none; min-height: 36px; padding: 0 14px; }
+#launcher #lx-fixed { position: absolute; z-index: 9; left: 12px; right: 12px; bottom: 48px; width: fit-content; margin: 0 auto; padding: 8px 8px 8px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--bar); box-shadow: var(--shadow); }
+#launcher #lx-fixed > span { white-space: nowrap; }
+body[data-width="narrow"] #launcher #lx-fixed { flex-direction: column; align-items: stretch; gap: 8px; left: 8px; right: 8px; bottom: 56px; padding: 10px 12px; text-align: center; }
+/* (A phone narrower than the line is long: its words go on a second line, not out of their box.) */
+body[data-width="narrow"] #launcher #lx-fixed > span { white-space: normal; }
+#launcher #folder-fixed { flex: none; margin: 0 0 8px; padding: 0 2px; color: var(--dim); }
+#launcher #folder-name:disabled { opacity: 1; color: var(--text); -webkit-text-fill-color: var(--text); border-style: dashed; }
+
 /* "Remove": asked at the icon, one press; a press anywhere else is "no". */
 #launcher #confirm { position: absolute; z-index: 20; padding: 6px; border: 1px solid var(--line); border-radius: 14px; background: var(--bar); box-shadow: var(--shadow); }
 #launcher .press.bad { display: block; background: var(--bad); color: var(--on-bad); white-space: nowrap; }

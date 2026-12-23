@@ -55,6 +55,11 @@
 //                          write: nothing is written over them, they are shown, and one line says so
 //   #settings/general/refused-failed   the same, and the write is not taken (no fuel): one line says why
 //   #settings/general/refused-newer    what the file holds is a later version's: the reason, and no such press
+//   #fixed-later           the home screen, where a later version wrote the settings file: nothing is arranged; a
+//                          long press, a second button or Space on an icon says why in one line, and its press
+//                          leads to Settings, "General"; a folder's name is no field, and the line stands under it
+//   #fixed-refused         the same, where what the file holds is no settings record: Settings, "General" has the
+//                          press that starts with new settings, and after it the home screen is arranged as ever
 //   #settings/apps         Settings: three apps that asked to act in the background (on, off, on); one of them may
 //                          also see your activity (its second switch), and one more app has only that switch
 //   #settings/apps/none    Settings: nobody asked
@@ -82,7 +87,8 @@
 //   #signed-missed-more    more were than the supervisor lists (120; it lists 50); and twenty are told of now
 //   #signed-missed-asked   one was, and an app's page reads the record: Home's question stands over the notice
 //   #host-ask, #role-approve, #role-layer, #role-refused (each also with -long): what the dock itself asks a person
-//                          to approve, as pictures (approvals-mock.ts)
+//                          to approve, as pictures (approvals-mock.ts); and there too #host-ask-unkept, #block-offer,
+//                          #block-offer-off: the bar where the settings cannot be changed
 import vectors from "../../client-plugin/api/settings-vectors.txt?raw";
 
 import type { SettingsCopy } from "../../../CommonApi/common/packages/common-lib/src/settings-open";
@@ -104,7 +110,7 @@ import { pressHold } from "./press-hold";
 import { settingsView } from "./settings";
 import { shownFor } from "./settings-core";
 import { anewPress, askAnew } from "./settings-anew";
-import { type HomeKept, cannotChange, notChanged, openHomeSettings } from "./settings-kept";
+import { type HomeKept, cannotChange, notChanged, offWords, openHomeSettings } from "./settings-kept";
 import { HomeRecord, noHomeSettings } from "./settings-record";
 import { ANEW_DO, LOOK_DO, type Look, SAID_OK, anewRow, appearanceRow, lookOf, offLine, saidLine } from "./settings-rows";
 import { sheetTurns } from "./sheet-turns";
@@ -500,12 +506,20 @@ const settingsTold = (mine: HomeKept) => {
     }
     drawSettingsSaid();
     settingsUi.draw();
+    // (Whether they can be changed turned: the home screen can or cannot be arranged.)
+    if (settingsOff() !== settingsOffDrawn) {
+        settingsOffDrawn = settingsOff();
+        draw();
+    }
 };
+/** (What the home screen was last drawn with, of why nothing can be changed.) */
+let settingsOffDrawn: string | undefined;
 /** The settings are opened over the sample's file as it is now: nothing of before is kept on the device. */
 const openSettings = () => {
     settingsCopy = null;
     settingsSaid = undefined;
     settingsNoticed = undefined;
+    settingsOffDrawn = undefined;
     const mine = (settings = openHomeSettings({
         copy: { read: () => settingsCopy, write: (copy) => void (settingsCopy = copy) },
         seal: { seal: async (plain) => plain, open: async (sealed) => sealed },
@@ -688,6 +702,7 @@ const draw = () => {
             open: (app) => show(app),
         },
     );
+    const off = settings ? offWords(settings.state) : undefined;
     launcher.draw(`${dummy.data.account} ${turn}`, {
         // (Never arranged, by a person who had starred apps before: those first. starred.ts.)
         apps: seeded(apps, { ...(kept ? { launcher: kept } : {}), ...(starred ? { favourites: starred } : {}) }),
@@ -712,6 +727,8 @@ const draw = () => {
             }
             draw();
         },
+        // (Where the settings cannot be changed the layout could not be kept: nothing is arranged, and a line says why. Its press leads to Settings, "General".)
+        ...(off ? { fixed: { why: off.arrange, go: off.go, onGo: () => (([view, section] = ["settings", "general"]), draw()) } } : {}),
     });
 };
 
@@ -847,7 +864,7 @@ window.addEventListener("resize", () => {
 const toState = () => {
     // (The dock's own approvals, as pictures: approvals-mock.ts says the states.)
     approvalsState(location.hash, el, mark);
-    const [, word, rest] = /^#(ask|settings|acts|signed-ask|signed-elsewhere|signed-missed)(.*)$/.exec(location.hash) ?? [];
+    const [, word, rest] = /^#(ask|settings|acts|signed-ask|signed-elsewhere|signed-missed|fixed)(.*)$/.exec(location.hash) ?? [];
     if (!word) return;
     // (The same state however the page was left: the questions that were up are over, and the sample's three apps have asked.)
     for (const one of dummy.backgroundAsking) dummy.backgroundOver(one.ask);
@@ -885,7 +902,7 @@ const toState = () => {
     acted.length = 0;
     actTurn = 0;
     // (The settings file is the state's own too: none, but where Settings is opened to show what one holds.)
-    settingsState(word === "settings" && rest.startsWith("/general/") ? rest.slice("/general/".length) : "");
+    settingsState(word === "settings" && rest.startsWith("/general/") ? rest.slice("/general/".length) : word === "fixed" ? rest.slice(1) : "");
     if (word === "settings") {
         view = "settings";
         section = rest.split("/")[1] ?? "";

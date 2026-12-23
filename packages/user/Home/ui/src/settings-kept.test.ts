@@ -12,7 +12,7 @@ import * as psio from "../../../../../external/psio/js/src/index";
 import { accountName, accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
 import type { SettingsCopy, SettingsCopyStore, SettingsFileRead, SettingsWriteAnswer } from "../../../CommonApi/common/packages/common-lib/src/settings-open";
 import type { HomeSettings } from "./desk";
-import { cannotChange, changeOf, copyIn, notChanged, openHomeSettings, viewOf } from "./settings-kept";
+import { cannotChange, changeOf, copyIn, notChanged, offWords, openHomeSettings, viewOf } from "./settings-kept";
 import { type AccountNumber, HomeRecord, homeSettings, noHomeSettings } from "./settings-record";
 
 const { fromHex, toHex } = psio;
@@ -269,6 +269,25 @@ describe("the settings, opened", () => {
             undefined,
             "A newer version wrote what your Files keep as Home's settings, and this version cannot change them without losing what it does not know.",
             "What your Files keep as Home's settings is not valid (pssz: record fixed region truncated). It is left as it is: nothing is shown and nothing is written.",
+        ]);
+    });
+
+    it("where nothing can be changed, each thing outside Settings that would change them has its one line, and the press that leads to Settings; none where they can be", () => {
+        const [later, none] = [offWords({ kind: "later" }), offWords({ kind: "refused", refused: { kind: "version", found: 2, known: 1 } })];
+        expect(offWords({ kind: "own" })).toBeUndefined();
+        expect(later && [later.go, later.arrange, later.block.said('@shop ("Corner Shop")'), later.block.then, later.deny]).toEqual([
+            "Settings",
+            "Arranging is off: a newer version wrote your settings.",
+            'Blocking @shop ("Corner Shop") is off:',
+            "a newer version wrote your settings.",
+            "“Don't allow” will not be remembered: a newer version wrote your settings.",
+        ]);
+        expect(none && [none.go, none.arrange, none.block.said("@shop"), none.block.then, none.deny]).toEqual([
+            "Settings",
+            "Arranging is off: your settings cannot be read.",
+            "Blocking @shop is off:",
+            "your settings cannot be read.",
+            "“Don't allow” will not be remembered: your settings cannot be read.",
         ]);
     });
 

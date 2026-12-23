@@ -27,6 +27,11 @@
 // that goes on into a drag in the same touch began under `pan-x`: that one case is held by a `touchmove` listener
 // that is not passive.
 //
+// WHERE THE LAYOUT CANNOT BE KEPT (`fixed`: what keeps it cannot be written now) NOTHING IS ARRANGED. A long press, a
+// second button and Space start nothing: a line says why, with one press that leads to where the whole reason is. A
+// folder's name is no field then, and the same line stands under it. If the layout stops being keepable while it is
+// being arranged, arranging ends there, and what was arranged and not kept is let go.
+//
 // NOT DONE HERE: a screen reader is told nothing while an item is moved by keys; a folder cannot be made, nor an app
 // taken out of one, by keys; a folder with more apps than its panel shows scrolls down, it has no pages of its own.
 import { type CSSProperties, type ReactNode, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -58,6 +63,12 @@ export type LauncherProps = {
     onRemove: (app: string) => Promise<boolean>;
     /** The person is done arranging and the layout is not the kept one: keep this. Once per time arranged, never per move. */
     onKeep: (layout: L.Layout) => void;
+    /**
+     * THE LAYOUT CANNOT BE KEPT NOW: nothing is arranged, and nothing is handed to `onKeep`. `why`: one line that says
+     * why; `go`: the words of the press beside it; `onGo`: that press (it leads to where the whole reason is, and what
+     * can be done about it). Undefined: the layout can be arranged.
+     */
+    fixed?: { why: string; go: string; onGo: () => void };
 };
 
 /** An item in the air: by a pointer (a copy follows it) or by the keyboard (the icon itself is shown raised). */
@@ -80,6 +91,8 @@ type View = {
     front: number;
     /** Apps whose "Remove" was pressed, until the network says they are gone (or says no). */
     removing: readonly string[];
+    /** The line that says why nothing can be arranged is up (`fixed`): the person tried to arrange. */
+    said: boolean;
 };
 /** A press that is down. `spent`: it became a long-press or a drag, and the click that ends it is not a press on anything. */
 type Press = { id: number; type: string; x0: number; y0: number; x: number; y: number; slot: HTMLElement | null; icon: HTMLElement | null; key: string | null; where: "screen" | "folder"; spent: boolean; dragging: boolean; dead: boolean; timer: number };
@@ -99,7 +112,7 @@ const hueOf = (account: string): number => {
 
 function makeHands(first: LauncherProps) {
     let props = first;
-    let view: View = { base: first.kept ?? L.blank(), mode: "normal", typed: "", folder: null, gone: null, air: null, ask: null, landing: null, geo: undefined, narrow: false, front: 0, removing: [] };
+    let view: View = { base: first.kept ?? L.blank(), mode: "normal", typed: "", folder: null, gone: null, air: null, ask: null, landing: null, geo: undefined, narrow: false, front: 0, removing: [], said: false };
     /** The kept layout as last handed in; and whether the person has arranged anything since it was last handed back. */
     let keptText = textOf(first.kept);
     let dirty = false;
@@ -243,6 +256,8 @@ function makeHands(first: LauncherProps) {
     const enterEdit = () => {
         if (view.mode === "edit" || query()) return;
         hideTip();
+        // (Nothing that was arranged could be kept: arranging does not start, and the line says why. In an open folder it stands already.)
+        if (props.fixed) return view.folder ? undefined : set({ said: true });
         set({ mode: "edit" });
     };
     const leaveEdit = () => {
@@ -365,6 +380,8 @@ function makeHands(first: LauncherProps) {
         hideTip();
         const target = event.target as Element;
         if (view.ask && !target.closest("#confirm")) set({ ask: null });
+        // (A press anywhere but on the line that says why nothing can be arranged takes that line away.)
+        if (view.said && !target.closest(".lx-fixed")) set({ said: false });
         if (view.air?.kind === "keys") dropHeld();
         if (view.air || query() || target.closest("input, .badge, #confirm, #done, #dots")) return;
         const area = target.closest("#pager, #folder-panel");
@@ -440,6 +457,10 @@ function makeHands(first: LauncherProps) {
         }
         if (noKeyClick && event.detail === 0) return;
         const target = event.target as Element;
+        if (target.closest(".lx-fixed-go")) {
+            set({ said: false });
+            return props.fixed?.onGo();
+        }
         if (target.closest("#confirm-go")) return removeAsked();
         const badge = target.closest(".badge");
         if (badge) return askRemove(badge.closest<HTMLElement>(".slot"));
@@ -711,6 +732,7 @@ function makeHands(first: LauncherProps) {
         } else if (view.air?.kind === "keys") cancelHeld();
         else if (view.folder) closeFolder();
         else if (view.mode === "edit") leaveEdit();
+        else if (view.said) set({ said: false });
         else if (query()) {
             els.find.value = "";
             search();
@@ -866,6 +888,15 @@ function makeHands(first: LauncherProps) {
                     keptText = text;
                     if (!dirty && next.kept) set({ base: next.kept });
                 }
+                // (What keeps the layout cannot be written FROM NOW ON: arranging ends here, what was arranged and not
+                // kept is let go, and the line says why. After that none starts: `enterEdit`.)
+                if (next.fixed && !was.fixed && (view.mode === "edit" || dirty)) {
+                    endFlight()?.ghost.remove();
+                    dirty = false;
+                    set({ mode: "normal", air: null, gone: null, ask: null, base: next.kept ?? L.blank(), said: !view.folder });
+                    settleName();
+                }
+                if (!next.fixed && view.said) set({ said: false });
                 // (Gone from the person's apps: nothing waits for it any more.)
                 if (view.removing.some((app) => !next.apps.some((one) => one.app === app))) set({ removing: view.removing.filter((app) => next.apps.some((one) => one.app === app)) });
                 const now = layout();
@@ -919,6 +950,19 @@ export function Launcher(props: LauncherProps) {
     const appOf = (app: string): LauncherApp => known.get(app) ?? { app, name: app, about: "" };
     const query = G.queryOf(view.typed);
     const edit = view.mode === "edit";
+    const fixed = props.fixed;
+    /** Why nothing can be arranged, and the one press that leads on: under an open folder's name, or over the screen once the person tried to arrange. */
+    const fixedLine = (id: string): ReactNode =>
+        fixed ? (
+            <div id={id} className="lx-fixed">
+                <span id={`${id}-why`} role="status">
+                    {fixed.why}
+                </span>
+                <button className="press quiet lx-fixed-go" type="button">
+                    {fixed.go}
+                </button>
+            </div>
+        ) : null;
 
     /** One icon in its cell. `x`, `y`: where the cell stands (worked out from the order); none: the cell lies in a grid of its own. */
     const cell = (item: L.Item, at?: { x: number; y: number }): ReactNode => {
@@ -1005,12 +1049,15 @@ export function Launcher(props: LauncherProps) {
             <div id="folder" hidden={!open} data-gone={view.folder ? undefined : "1"}>
                 <div id="folder-scrim" />
                 <section id="folder-panel" role="dialog" aria-modal="true" aria-label={open?.name ?? L.DEFAULT_FOLDER_NAME}>
-                    <input id="folder-name" type="text" maxLength={L.MAX_FOLDER_NAME} placeholder={L.DEFAULT_FOLDER_NAME} aria-label="Folder name" autoComplete="off" spellCheck={false} enterKeyHint="done" />
+                    {/* (Where the layout cannot be kept the name is no field: it is off, and the reason stands under it.) */}
+                    <input id="folder-name" type="text" maxLength={L.MAX_FOLDER_NAME} placeholder={L.DEFAULT_FOLDER_NAME} aria-label="Folder name" autoComplete="off" spellCheck={false} enterKeyHint="done" disabled={Boolean(fixed)} aria-describedby={fixed ? "folder-fixed-why" : undefined} />
+                    {open ? fixedLine("folder-fixed") : null}
                     <div id="folder-grid" style={{ height: `${G.folderHeight(fgeo, open?.apps.length ?? 0)}px` }}>
                         {open ? inFolder.map((app) => cell(app, G.folderCellAt(fgeo, open.apps.indexOf(app)))) : null}
                     </div>
                 </section>
             </div>
+            {view.said && !open ? fixedLine("lx-fixed") : null}
             <div id="confirm" hidden={!view.ask}>
                 <button id="confirm-go" className="press bad" type="button" aria-label={view.ask ? `Remove ${appOf(view.ask).name}` : undefined}>
                     Remove

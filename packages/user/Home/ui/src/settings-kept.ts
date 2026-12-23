@@ -210,6 +210,25 @@ export const cannotChange = (state: SettingsState): string | undefined =>
           ? `What your Files keep as Home's settings is ${settingsRefusedWords(state.refused)}. It is left as it is: nothing is shown and nothing is written.`
           : undefined;
 
+/**
+ * WHERE NOTHING OF THE SETTINGS CAN BE CHANGED, WHAT STANDS IN PLACE OF EACH THING OF HOME'S OUTSIDE SETTINGS THAT
+ * WOULD CHANGE THEM: one line that says why, and `go`, the press beside it that leads to Settings, General (where
+ * the whole reason is, and what can be done about it). Undefined where they are this build's own to change.
+ *   `arrange`   the home screen, where a long press would start arranging it
+ *   `block`     the dock's bar, where it would offer to block an app that asked again at once: `said(who)`, then `then`
+ *   `deny`      the question about a host for an app's files: its "Don't allow" answers this once and is not kept
+ */
+export const offWords = (state: SettingsState): { go: string; arrange: string; block: { said: (who: string) => string; then: string }; deny: string } | undefined => {
+    const why = state.kind === "later" ? "a newer version wrote your settings" : state.kind === "refused" ? "your settings cannot be read" : undefined;
+    if (why === undefined) return undefined;
+    return {
+        go: "Settings",
+        arrange: `Arranging is off: ${why}.`,
+        block: { said: (who) => `Blocking ${who} is off:`, then: `${why}.` },
+        deny: `“Don't allow” will not be remembered: ${why}.`,
+    };
+};
+
 /** WHAT BECAME OF A CHANGE THAT WAS NOT WRITTEN, as the terminal says it: a sentence for the person. */
 export const notChanged = (notice: SettingsNotice): string =>
     notice.kind === "outrun"

@@ -72,7 +72,7 @@ import { hostLink, placeShows } from "./host-link";
 import { type PressHold, pressHold } from "./press-hold";
 import { settingsView } from "./settings";
 import { type SectionId, settingsAddress, settingsAt, settingsStoreFor, shownFor } from "./settings-core";
-import { type HomeKept, cannotChange, copyIn, notChanged, openHomeSettings } from "./settings-kept";
+import { type HomeKept, cannotChange, copyIn, notChanged, offWords, openHomeSettings } from "./settings-kept";
 import { anewPress, askAnew } from "./settings-anew";
 import { ANEW_DO, LOOK_DO, SAID_OK, anewRow, appearanceRow, lookOf, offAttrs, offLine, saidLine } from "./settings-rows";
 import { sheetTurns } from "./sheet-turns";
@@ -93,7 +93,7 @@ import type { SettingsRefused } from "../../../CommonApi/common/packages/common-
 import "./dock.css";
 import { sheetHeight } from "./ask-sheet";
 import "./roles.css";
-import { HOST_NO, HOST_YES, type RoleRefusal, approvalBody, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
+import { BLOCK_GO, BLOCK_NO, BLOCK_YES, HOST_NO, HOST_YES, type RoleRefusal, approvalBody, blockOffer, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
@@ -1141,14 +1141,18 @@ const settingsUi = settingsView(el, {
 });
 const settingsPage = ownPage(() => $("settings"));
 
-/** "Settings" in the account's drop-down: the frame, at the dock's own address for it. An address only shows it (`draw`). */
-const openSettingsPage = () => {
+/**
+ * "Settings" in the account's drop-down: the frame, at the dock's own address for it. An address only shows it
+ * (`draw`). `section`: at that section (the press beside a line that says why something cannot be changed leads to
+ * "General", where the whole reason is).
+ */
+const openSettingsPage = (section?: SectionId) => {
     if (!who || apart !== undefined) return;
     closePanel();
     endWelcome();
     roleCopied = false;
     forgot = false;
-    if (!settingsAt(location.pathname, location.hash)) history.pushState(null, "", settingsAddress());
+    if (section || !settingsAt(location.pathname, location.hash)) history.pushState(null, "", settingsAddress(section));
     showDesktop(false);
     $("settings").querySelector<HTMLElement>("#st-title, #st-top")?.focus({ preventScroll: true });
 };
@@ -1679,6 +1683,7 @@ const drawLauncher = () => {
         return icon ? { ...app, icon } : app;
     };
     const store = appOf(STORE_APP);
+    const off = settingsOffWords();
     launcher.draw(settingsStoreFor(as, rolePath), {
         apps: [...apps, ...(store && !inDock(STORE_APP) ? [store] : [])].map(pictured),
         kept: settings?.get().launcher,
@@ -1713,6 +1718,8 @@ const drawLauncher = () => {
             launcherKept += 1;
             putSettings({ launcher: layout });
         },
+        // (Where the settings cannot be changed the layout could not be kept: nothing is arranged, and a line says why.)
+        ...(off ? { fixed: { why: off.arrange, go: off.go, onGo: () => who === as && openSettingsPage("general") } } : {}),
     });
 };
 /** The landing page is the home screen again (the store's list is put away). */
@@ -2547,6 +2554,8 @@ let syncing = false;
 let syncedAt = 0;
 /** WHY NOTHING OF THE ACCOUNT'S SETTINGS CAN BE CHANGED NOW (settings-kept.ts `cannotChange`), or undefined: every control that would write them is off, with this beside it. */
 const settingsOff = (): string | undefined => (settings ? cannotChange(settings.state) : undefined);
+/** The same in a line, for each thing outside Settings that would change them (settings-kept.ts `offWords`): the home screen, the offer to block, a "Don't allow". */
+const settingsOffWords = () => (settings ? offWords(settings.state) : undefined);
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (text: string) => {
     // (A plugin's answer writes bytes as hex in capitals; the vault's in small letters.)
@@ -2595,8 +2604,14 @@ const settingsTold = (mine: HomeKept) => {
     }
     drawSettingsSaid();
     if (now === synced && off === settingsOffDrawn) return;
+    const turned = off !== settingsOffDrawn;
     [synced, settingsOffDrawn] = [now, off];
     drawPanels();
+    // (Whether they can be changed turned: the home screen can or cannot be arranged, and the bar's offer and question say so.)
+    if (turned) {
+        drawLauncher();
+        drawBar();
+    }
 };
 /** (What Settings last drew as the reason nothing can be changed.) */
 let settingsOffDrawn: string | undefined;
@@ -3661,7 +3676,11 @@ document.addEventListener("click", (event) => {
         case "refused-ok":
             refused = undefined;
             return draw();
-        case "block-yes": {
+        case BLOCK_GO:
+            // (The line said why the app cannot be blocked now: the whole reason, and what can be done, is in Settings.
+            // The offer goes with the app's page, as whenever the dock's own page is shown.)
+            return openSettingsPage("general");
+        case BLOCK_YES: {
             // THE PERSON BLOCKS THE APP THAT ASKED AGAIN AT ONCE: one of the account's settings, and what that app
             // has up now comes down undecided.
             const app = offer?.askerApp;
@@ -3671,7 +3690,7 @@ document.addEventListener("click", (event) => {
             if (asking?.askerApp === app) return endAsking(true);
             return draw();
         }
-        case "block-no":
+        case BLOCK_NO:
             offer = undefined;
             return draw();
         case "asks-allow": {
@@ -4770,16 +4789,12 @@ const fillBar = () => {
         // app's word); and WHAT ALLOWING MEANS, in sight (outside.ts `ALLOWING_MEANS`). A network with no name of its
         // own is "this network"; a host under the network's own root is asked about like any, and is not said to be
         // outside. Neither answer takes a press for a moment after the question appears (`answerHost`).
-        bar.replaceChildren(...hostQuestion(el, { app: hostWanted.app, name: appOf(hostWanted.app)?.name ?? "", domain: hostWanted.domain, claimants: hostWanted.claimants, ...(underRoot(hostWanted.domain, here) ? {} : { outside: brand.name ?? networkName ?? "this network" }) }, hostHeld()));
+        bar.replaceChildren(...hostQuestion(el, { app: hostWanted.app, name: appOf(hostWanted.app)?.name ?? "", domain: hostWanted.domain, claimants: hostWanted.claimants, ...(underRoot(hostWanted.domain, here) ? {} : { outside: brand.name ?? networkName ?? "this network" }) }, hostHeld(), settingsOffWords()?.deny));
     } else if (offer) {
-        // (A phone has no room for the sentence: the short one, and "Not now" is a close control of 44.)
-        const narrow = document.body.dataset.width === "narrow";
-        const words = blockWords({ app: offer.askerApp, name: appOf(offer.askerApp)?.name ?? "" }, narrow);
-        bar.replaceChildren(
-            el("span", { class: "grow", id: "block-offer" }, el("b", {}, words.said), " ", words.then),
-            el("button", { class: "press", type: "button", "data-do": "block-yes" }, words.block),
-            narrow ? el("button", { class: "bar-x", type: "button", "data-do": "block-no", "aria-label": words.no, title: words.no }, "×") : el("button", { class: "press quiet", type: "button", "data-do": "block-no" }, words.no),
-        );
+        // (A phone has no room for the sentence: the short one. Where a block could not be kept there is no "Block":
+        // the line says why, and its press leads to Settings, General. approvals.ts `blockOffer`.)
+        const off = settingsOffWords();
+        bar.replaceChildren(...blockOffer(el, { app: offer.askerApp, name: appOf(offer.askerApp)?.name ?? "" }, document.body.dataset.width === "narrow", off && { ...off.block, go: off.go }));
     } else if (refused) {
         const words = refusedWords({ app: refused.app, name: storeKnown.get(refused.app)?.name ?? "", asker: { app: refused.askerApp, name: appOf(refused.askerApp)?.name ?? "" } });
         bar.replaceChildren(
@@ -4852,8 +4867,9 @@ const answerHost = (yes: boolean) => {
     if (!want || step !== "answer") return;
     hostWanted = undefined;
     draw();
-    // A REFUSAL IS KEPT: the app is not heard on this domain again until the person takes it back in Settings.
-    if (!yes && who && settings) putSettings({ hostsRefused: withApproval(settings.get().hostsRefused, want.app, want.domain) });
+    // A REFUSAL IS KEPT: the app is not heard on this domain again until the person takes it back in Settings. (Where
+    // the settings cannot be changed it is not: the question said so before the press, and nothing is written.)
+    if (!yes && who && settings && !settingsOffWords()) putSettings({ hostsRefused: withApproval(settings.get().hostsRefused, want.app, want.domain) });
     if (!yes || !who || !carry) return tell(want.app, { type: "host-allowed", id: want.id, allowed: false });
     // "ALLOW" IS THE SUPERVISOR'S TO WRITE: the line the person was shown, and how long the question was up, on the
     // dock's own channel for that app. The app is told only what the supervisor answered (written before it is told:

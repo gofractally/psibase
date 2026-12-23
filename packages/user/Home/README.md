@@ -851,7 +851,24 @@ Each with the alternative that was not taken.
     (`ui/src/settings-anew.ts`). Where somebody wrote meanwhile nothing is
     written: what is there now is shown, and one line says so. What a
     later version may have written (a `v` above this one's, a record that
-    is too large) has no such press. The device's copy
+    is too large) has no such press. IN BOTH STATES NOTHING OF HOME'S THAT
+    WOULD WRITE THE SETTINGS CAN BE STARTED, in Settings or outside it
+    (`ui/src/settings-kept.ts` `offWords`: one short line each, and the
+    press "Settings", which leads to Settings, General, where the whole
+    reason is). THE HOME SCREEN IS NOT ARRANGED: a long press, a mouse's
+    second button and the Space bar on an icon start nothing, and the line
+    "Arranging is off: a newer version wrote your settings." (or "… your
+    settings cannot be read.") comes over the screen with that press; a
+    folder opens as ever, its name is off, and the same line stands under
+    it. "Remove" is reached by arranging, so it is not reached from the
+    home screen then. If the file
+    turns so WHILE the icons are being arranged, arranging ends there and
+    what was arranged and not kept is let go (`ui/src/launcher.tsx`
+    `fixed`). THE BAR does not offer to block an app that asked again at
+    once: in place of "Block" it says "Blocking @app is off: …" with the
+    same press. THE QUESTION ABOUT A HOST for an app's files says, before
+    the press, "“Don't allow” will not be remembered: …"; the answer is
+    taken as ever, for this once (`ui/src/approvals.ts`). The device's copy
     (`localStorage`, `home.settings.v2.<account>`: the record's bytes as
     they were read, the id they were read at, and the record with what is
     not written yet; what the document form kept under its key is not
