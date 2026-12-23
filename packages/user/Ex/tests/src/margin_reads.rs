@@ -39,6 +39,7 @@
 use super::bench::acct;
 use super::driver::{num, same, Run};
 use super::queries::ask;
+use ex_pkg::ex_index::person::LINES;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -46,6 +47,9 @@ type R<T> = Result<T, String>;
 
 pub(super) const LINE: &str =
     "kind market side base quote fee order mode borrowed repaid interest loanToken to";
+
+/// The most lines a page of `me.history` holds (`ex+1`'s `MAX_ROWS`).
+const PAGE: usize = 100;
 
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or("")
@@ -388,7 +392,7 @@ pub(super) fn check(run: &Run, vector: &Value, day: u32) -> R<()> {
     for name in vector["accounts"].as_array().unwrap() {
         let name = text(name);
         let who = acct(name);
-        let query = format!("{{ me(user: \"{who}\") {{ margin(first: 100) {{ edges {{ node {{ market token units step principal cost ratio }} }} pageInfo {{ hasNextPage endCursor }} }} orders {{ edges {{ node {{ id mode kind }} }} }} history(last: 100) {{ {LINE} }} }} }}");
+        let query = format!("{{ me(user: \"{who}\") {{ margin(first: 100) {{ edges {{ node {{ market token units step principal cost ratio }} }} pageInfo {{ hasNextPage endCursor }} }} orders {{ edges {{ node {{ id mode kind }} }} }} history(last: {PAGE}) {{ n {LINE} }} }} }}");
         let got = ask(&run.b.chain, Some(who), &query)
             .map_err(|e| format!("margin reads: {name}: {e}"))?["me"]
             .clone();
@@ -438,10 +442,25 @@ pub(super) fn check(run: &Run, vector: &Value, day: u32) -> R<()> {
             }
             orders += 1;
         }
-        // The lines, newest first.
+        // The lines, newest first, page by page: each page asks for the
+        // lines before the oldest it has.
         let mut history = got["history"].as_array().cloned().unwrap_or_default();
+        let mut page = history.len();
+        while page == PAGE {
+            let before = num(&history[history.len() - 1]["n"]);
+            let query = format!("{{ me(user: \"{who}\") {{ history(last: {PAGE}, before: {before}) {{ n {LINE} }} }} }}");
+            let more = ask(&run.b.chain, Some(who), &query)
+                .map_err(|e| format!("margin reads: {name}: {e}"))?["me"]["history"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            page = more.len();
+            history.extend(more);
+        }
         history.reverse();
-        let want = lines.get(name).cloned().unwrap_or_default();
+        // (The service keeps the newest `LINES` of an account.)
+        let mut want = lines.get(name).cloned().unwrap_or_default();
+        want.drain(..want.len().saturating_sub(LINES));
         if history.len() != want.len() {
             return Err(format!(
                 "margin reads: {name} has {} lines, the vector's steps leave {}: {}, expected {}",

@@ -1536,7 +1536,7 @@ pub mod service {
     /// action made.
     fn covered<T>(market: u32, rules: impl Fn(&mut Trial<OnChain>) -> R<T>) -> (T, u32) {
         tried(|w| {
-            let out = crate::cover::covered(w, market, false, &rules)?;
+            let out = crate::cover::covered(w, market, crate::cover::Kind::Action, &rules)?;
             Ok((out, w.notes().covers))
         })
     }
@@ -1550,12 +1550,24 @@ pub mod service {
     }
 
     /// The cancel or the claim of an order, in the order's market. A
-    /// cancel makes no cover (`cover::covered`).
+    /// cancel makes no cover of its own, and makes the market's clock step
+    /// only where the order is the sender's own margin order
+    /// (`cover::covered`).
     fn settled(order: u64, claim: bool) {
+        use crate::cover::Kind;
         tried(|w| {
             let after = |w: &mut Trial<OnChain>| rules::cancel_or_claim(w, order, claim);
             match rules::World::order(w, order) {
-                Some(o) => crate::cover::covered(w, o.market, !claim, &after),
+                Some(o) => {
+                    let sender = rules::World::sender(w);
+                    let own_margin = o.kind >= crate::margin::KIND_ORDER && o.owner == sender;
+                    let kind = if claim {
+                        Kind::Action
+                    } else {
+                        Kind::Cancel { own_margin }
+                    };
+                    crate::cover::covered(w, o.market, kind, &after)
+                }
                 None => after(w),
             }
         })

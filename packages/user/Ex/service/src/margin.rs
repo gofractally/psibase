@@ -197,16 +197,28 @@ impl Debts {
         }
     }
 
-    /// THE CLOCK STEP'S PART: interest up to now, then the rate's whole
-    /// periods. `x`, `y`: the pool as the step found it.
+    /// THE CLOCK STEP'S PART where no cover can be made (a dry run; a
+    /// world that is not the copy an action is tried on): interest up to
+    /// now for the whole gap at once, then the rate's whole periods. `x`,
+    /// `y`: the pool as the step found it. (An action's own clock step
+    /// charges the interest in virtual time, with the covers it makes
+    /// due: `cover::clock_covers`.)
     pub fn clock(&mut self, x: u64, y: u64, now: u32, pp: &PositionParams) -> R<()> {
-        for (d, xd) in self.rows.iter_mut().zip([x, y]) {
+        for d in self.rows.iter_mut() {
             if d.sd > 0 && now > d.time {
                 let charged = model::interest(d.sd, d.rate, now - d.time, F);
                 d.sd = d.sd.checked_add(charged).ok_or(OVERFLOW)?;
                 d.earned = d.earned.checked_add(charged).ok_or(OVERFLOW)?;
                 d.time = now;
             }
+        }
+        self.rates(x, y, now, pp);
+        Ok(())
+    }
+
+    /// The rate's whole periods up to now. `x`, `y`: the pool as it stands.
+    pub fn rates(&mut self, x: u64, y: u64, now: u32, pp: &PositionParams) {
+        for (d, xd) in self.rows.iter_mut().zip([x, y]) {
             let (periods, counted_to) = model::rate_periods(now, d.rate_time, pp.rate_period, F);
             if periods > 0 {
                 let limit = model::debt_limit(xd, pp.debt_limit_ppm);
@@ -216,7 +228,6 @@ impl Debts {
                 d.rate_time = counted_to;
             }
         }
-        Ok(())
     }
 
     pub fn of(&mut self, token: u32) -> &mut DebtRow {
@@ -257,6 +268,22 @@ pub fn clock_rows<W: World>(w: &mut W, p: &PoolRow, now: u32, moved: bool) -> R<
         debts.clock(p.x, p.y, now, &pp)?;
     }
     Ok(Some(debts))
+}
+
+/// The rate's part of a clock step, after its interest: the market's debt
+/// rows (made where they are not there) with the rate's whole periods,
+/// from the pool as it stands; written and said.
+pub fn rates_step<W: World>(w: &mut W, market: u32) -> R<()> {
+    let (m, p) = (
+        w.market(market).ok_or(NO_MARKET)?,
+        w.pool(market).ok_or(NO_MARKET)?,
+    );
+    let now = w.now();
+    let pp = params(w, market);
+    let mut debts = Debts::load(w, &m, now);
+    debts.rates(p.x, p.y, now, &pp);
+    debts.write(w);
+    Ok(())
 }
 
 /// The three moves.

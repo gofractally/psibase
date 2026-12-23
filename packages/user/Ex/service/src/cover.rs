@@ -22,7 +22,7 @@ use crate::margin::{self, margin_row, ratio_at, step_of, BOOKS};
 use crate::math::{self, ASK, BID};
 use crate::rules::{send, Act, Event, Leg, World, R};
 use crate::rules::{NO_MARKET, OVERFLOW, TERMS_PAID, TERMS_POOL};
-use crate::tables::{ChaseRow, ClosedRow, MarketRow, OwedRow, PositionRow, StepRow};
+use crate::tables::{ChaseRow, ClosedRow, DebtRow, MarketRow, OwedRow, PositionRow, StepRow};
 use crate::trial::Trial;
 use crate::two;
 use ex_model::clock::lq;
@@ -252,15 +252,23 @@ fn owed_row<W: World>(w: &mut W, market: u32, token: u32) -> OwedRow {
     })
 }
 
-/// THE STEPS OF ONE TOKEN PAST THEIR LINE, ascending (the model's
-/// `failing_side`, with nothing added to what is owed). `d`: 0 the base
-/// owed, 1 the quote. A walk of the token's steps in their key's order: at
-/// most `stepsMax` rows.
-fn failing_side<W: World>(w: &mut W, m: &MarketRow, k: u128, slow: i64, d: usize) -> Vec<i32> {
+/// THE STEPS OF ONE TOKEN PAST THEIR LINE, ascending, with `more` added to
+/// all that is owed (the model's `failing_side`). `d`: 0 the base owed, 1
+/// the quote. A walk of the token's steps in their key's order: at most
+/// `stepsMax` rows.
+fn failing_side<W: World>(
+    w: &mut W,
+    m: &MarketRow,
+    k: u128,
+    slow: i64,
+    d: usize,
+    more: u128,
+) -> Vec<i32> {
     let token = if d == 0 { m.base } else { m.quote };
-    let Some(db) = w.debt(m.id, token).filter(|x| x.shares > 0) else {
+    let Some(mut db) = w.debt(m.id, token).filter(|x| x.shares > 0) else {
         return vec![];
     };
+    db.sd = db.sd.saturating_add(more);
     let pp = margin::params(w, m.id);
     let ref_d = part2::ref_reserve(k, slow, d == 1);
     let mut bad = vec![];
@@ -288,7 +296,7 @@ pub fn failing<W: World>(w: &mut W, market: u32) -> R<Vec<(usize, i32)>> {
     };
     let mut all = vec![];
     for d in [1usize, 0] {
-        let side = failing_side(w, &m, p.k, clock.slow, d);
+        let side = failing_side(w, &m, p.k, clock.slow, d, 0);
         all.extend(side.into_iter().map(|s| (d, s)));
     }
     Ok(all)
@@ -1038,9 +1046,10 @@ fn collected<U: World, T>(
     after(w)
 }
 
-/// The named steps covered whole, as one act of its own.
-fn cover_whole<U: World>(w: &mut Trial<U>, market: u32, sets: &Sets, cause: u8) -> R<()> {
-    let at = w.now();
+/// The named steps covered whole, as one act of its own. `at`: the moment
+/// the cover is of (now; or the moment inside a gap that interest brought
+/// the steps to their line).
+fn cover_whole<U: World>(w: &mut Trial<U>, market: u32, sets: &Sets, cause: u8, at: u32) -> R<()> {
     let mut act = Act::new(w, market)?;
     act.cover_whole(sets, cause, at)?;
     act.done()
@@ -1049,8 +1058,14 @@ fn cover_whole<U: World>(w: &mut Trial<U>, market: u32, sets: &Sets, cause: u8) 
 /// `x` of `GRAIN` of every position on the named steps covered, as one act
 /// of its own: the base owed first, then the quote (the model's
 /// `cover_frac`). `Err`: not so (the copy it was tried on is dropped).
-fn cover_frac<U: World>(w: &mut Trial<U>, market: u32, sets: &Sets, x: u64, cause: u8) -> R<()> {
-    let at = w.now();
+fn cover_frac<U: World>(
+    w: &mut Trial<U>,
+    market: u32,
+    sets: &Sets,
+    x: u64,
+    cause: u8,
+    at: u32,
+) -> R<()> {
     let mut act = Act::new(w, market)?;
     for d in 0..2 {
         if !sets[d].is_empty() {
@@ -1099,6 +1114,7 @@ fn covers<U: World, T>(
 ) -> R<T> {
     let m = w.market(market).ok_or(NO_MARKET)?;
     let rounds = 2 * margin::params(w, market).steps_max + model::ROUNDS_MORE;
+    let at = w.now();
     for round in 0..rounds {
         let mut trial = w.clone();
         // (The collection, before the action's own effect: of what the
@@ -1131,7 +1147,7 @@ fn covers<U: World, T>(
             let test = |x: u64| {
                 let mut w = tried.borrow_mut();
                 let mut t = w.clone();
-                let holds = cover_frac(&mut t, market, &sets, x, cause).is_ok()
+                let holds = cover_frac(&mut t, market, &sets, x, cause, at).is_ok()
                     && collected(&mut t, market, after).is_ok()
                     && self::failing(&mut t, market)
                         .is_ok_and(|bad| !bad.iter().any(|(d, j)| sets[*d].contains(j)));
@@ -1145,28 +1161,169 @@ fn covers<U: World, T>(
             if let Some(x) = part {
                 let x = least(w, &m, &sets, x);
                 let mut t = w.clone();
-                if x < grain && cover_frac(&mut t, market, &sets, x, cause).is_ok() {
+                if x < grain && cover_frac(&mut t, market, &sets, x, cause, at).is_ok() {
                     *w = t;
                     continue;
                 }
             }
         }
-        cover_whole(w, market, &sets, cause)?;
+        cover_whole(w, market, &sets, cause, at)?;
     }
     collected(w, market, after)
 }
 
-/// THE MARKET'S CLOCK STEP WITH THE COVERS TIME HAS MADE DUE: where the
-/// clock moves (once a market and block time), interest and the rate, and
-/// then the steps past their line at the new average are covered.
-fn clock_covers<U: World>(w: &mut Trial<U>, market: u32) -> R<()> {
-    let mut act = Act::new(w, market)?;
-    let moved = act.clock_step()?;
-    act.done()?;
-    if moved {
-        covers(w, market, model::CLOCK, &|_| Ok(()))?;
+/// Interest for `secs` seconds on one token's debt (the model's `accrue`).
+fn accrue(db: &mut DebtRow, secs: u32) -> R<()> {
+    if db.sd == 0 || secs == 0 {
+        return Ok(());
+    }
+    let charged = part2::interest(db.sd, db.rate, secs, F);
+    db.sd = db.sd.checked_add(charged).ok_or(OVERFLOW)?;
+    db.earned = db.earned.checked_add(charged).ok_or(OVERFLOW)?;
+    db.time += secs;
+    Ok(())
+}
+
+/// Interest for `secs` seconds on a market's debt of the tokens named,
+/// written and said (event 11) where it changed a row.
+fn accrue_rows<W: World>(w: &mut W, m: &MarketRow, tokens: &[u32], secs: u32) -> R<()> {
+    for token in tokens {
+        let Some(mut db) = w.debt(m.id, *token) else {
+            continue;
+        };
+        let was = db.clone();
+        accrue(&mut db, secs)?;
+        if db != was {
+            w.put_debt(&db);
+            w.emit(Event::DebtChanged(db));
+        }
     }
     Ok(())
+}
+
+/// The steps of one token past the line `secs` on, nothing else having
+/// changed (the model's `triggered`).
+fn triggered<W: World>(w: &mut W, m: &MarketRow, d: usize, secs: u32) -> Vec<i32> {
+    let token = if d == 0 { m.base } else { m.quote };
+    let Some(db) = w.debt(m.id, token).filter(|x| x.shares > 0) else {
+        return vec![];
+    };
+    let (Some(p), Some(clock)) = (w.pool(m.id), w.clock(m.id)) else {
+        return vec![];
+    };
+    let more = part2::interest(db.sd, db.rate, secs, F);
+    failing_side(w, m, p.k, clock.slow, d, more)
+}
+
+/// INTEREST OVER THE GAP SINCE IT WAS LAST CHARGED, IN VIRTUAL TIME (the
+/// model's `gap`): it runs to the moment the first step comes to its line,
+/// that step is covered THERE for the least that holds to the gap's end
+/// ([`gap_cover`]), and the rest go on from that moment. The moment is
+/// found by halving the seconds left, each try a walk of the token's steps
+/// (at most `stepsMax` rows, read once). At most `4 * stepsMax` and a few
+/// covers in part; past that a step is covered whole.
+fn gap<U: World>(w: &mut Trial<U>, market: u32) -> R<()> {
+    let m = w.market(market).ok_or(NO_MARKET)?;
+    let now = w.now();
+    let both = [m.base, m.quote];
+    let rows = both.iter().filter_map(|t| w.debt(market, *t));
+    let waited = rows
+        .filter(|d| d.sd > 0)
+        .map(|d| now.saturating_sub(d.time));
+    let mut left = waited.max().unwrap_or(0);
+    let most = 4 * margin::params(w, market).steps_max + model::ROUNDS_MORE;
+    let mut rounds = 0u32;
+    loop {
+        let mut first: Option<(u32, usize, Vec<i32>)> = None;
+        for d in 0..2 {
+            if triggered(w, &m, d, left).is_empty() {
+                continue;
+            }
+            let (mut lo, mut hi) = (0, left);
+            if !triggered(w, &m, d, 0).is_empty() {
+                hi = 0;
+            }
+            while lo + 1 < hi {
+                let mid = lo + (hi - lo) / 2;
+                if triggered(w, &m, d, mid).is_empty() {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            if first.as_ref().is_none_or(|f| hi < f.0) {
+                first = Some((hi, d, triggered(w, &m, d, hi)));
+            }
+        }
+        let Some((secs, d, steps)) = first else {
+            break;
+        };
+        accrue_rows(w, &m, &both, secs)?;
+        left -= secs;
+        rounds += 1;
+        gap_cover(w, &m, d, &steps, left, rounds > most)?;
+    }
+    accrue_rows(w, &m, &both, left)
+}
+
+/// A COVER AT A MOMENT INSIDE THE GAP (the model's `gap_cover`): the least
+/// part that holds to the END of the gap, else the whole steps. `left`:
+/// the seconds from that moment to now.
+fn gap_cover<U: World>(
+    w: &mut Trial<U>,
+    m: &MarketRow,
+    d: usize,
+    steps: &[i32],
+    left: u32,
+    whole: bool,
+) -> R<()> {
+    let mut sets: Sets = Default::default();
+    sets[d] = steps.to_vec();
+    let at = w.now() - left;
+    let token = if d == 0 { m.base } else { m.quote };
+    if !whole {
+        let grain = model::GRAIN;
+        let tried = std::cell::RefCell::new(&mut *w);
+        let holds = |x: u64| {
+            let mut w = tried.borrow_mut();
+            let mut t = w.clone();
+            let stands = cover_frac(&mut t, m.id, &sets, x, model::INTEREST, at).is_ok()
+                && accrue_rows(&mut t, m, &[token], left).is_ok()
+                && !triggered(&mut t, m, d, 0).iter().any(|j| steps.contains(j));
+            w.learn(t);
+            stands
+        };
+        let mut part = None;
+        if holds(grain - 1) {
+            part = Some(model::least_fraction(&|x| x == grain || holds(x)));
+        }
+        if let Some(x) = part {
+            let x = least(w, m, &sets, x);
+            let mut t = w.clone();
+            if x < grain && cover_frac(&mut t, m.id, &sets, x, model::INTEREST, at).is_ok() {
+                *w = t;
+                return Ok(());
+            }
+        }
+    }
+    cover_whole(w, m.id, &sets, model::INTEREST, at)
+}
+
+/// THE MARKET'S CLOCK STEP WITH THE COVERS TIME HAS MADE DUE (the model's
+/// `clock_step`): where the clock moves (once a market and block time),
+/// the average first; then interest over the gap, a step it brought to
+/// its line covered at that moment ([`gap`]); then the rate's periods,
+/// from the pool as it then stands; then the steps past their line at the
+/// new average are covered.
+fn clock_covers<U: World>(w: &mut Trial<U>, market: u32) -> R<()> {
+    let p = w.pool(market).ok_or(NO_MARKET)?;
+    let now = w.now();
+    if !two::clock_step(w, &p, now)? {
+        return Ok(());
+    }
+    gap(w, market)?;
+    margin::rates_step(w, market)?;
+    covers(w, market, model::CLOCK, &|_| Ok(()))
 }
 
 /// Event 10 of an action, in ONE place (the model says a position by
@@ -1220,33 +1377,54 @@ fn positions_said<U: World>(w: &mut Trial<U>, market: u32) {
     }
 }
 
+/// How an action that names a market makes its covers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// Every action but an order's cancel.
+    Action,
+    /// An order's cancel. `own_margin`: the order is the sender's own
+    /// margin order.
+    Cancel { own_margin: bool },
+}
+
 /// AN ACTION THAT NAMES A MARKET, WITH ITS COVERS (the model's `act`):
 /// the market's clock step first, with the covers time has made due; then
 /// the covers the action's own effect would make due are made BEFORE that
-/// effect, from the state as it stood. `cancel`: an order's cancel makes
-/// no clock step and no cover (nothing but the sender's own position can
-/// be past its line after one); it collects as every action does.
-/// `after`: the action's own effect. Where margin is not open, or the
-/// market is not there, `after` alone.
+/// effect, from the state as it stood. AN ORDER'S CANCEL makes no cover of
+/// its own (nothing but the sender's own position can be past its line
+/// after one, and then it is refused); it collects as every action does.
+/// The cancel of the sender's own margin order makes the market's clock
+/// step as its own effect begins, after the collection, with the covers
+/// time has made due; any other cancel makes no clock step. `after`: the
+/// action's own effect. Where margin is not open, or the market is not
+/// there, `after` alone.
 pub fn covered<U: World, T>(
     w: &mut Trial<U>,
     market: u32,
-    cancel: bool,
+    kind: Kind,
     after: &dyn Fn(&mut Trial<U>) -> R<T>,
 ) -> R<T> {
     let there = w.market(market).is_some() && w.clock(market).is_some();
     if !two::is_open(w, two::part::MARGIN) || !there {
         return after(w);
     }
-    let answer = if cancel {
-        let answer = collected(w, market, after)?;
-        if !failing(w, market)?.is_empty() {
-            return Err(part2::text::PAST_LINE);
+    let answer = match kind {
+        Kind::Cancel { own_margin } => {
+            let answer = collected(w, market, &|w| {
+                if own_margin {
+                    clock_covers(w, market)?;
+                }
+                after(w)
+            })?;
+            if !failing(w, market)?.is_empty() {
+                return Err(part2::text::PAST_LINE);
+            }
+            answer
         }
-        answer
-    } else {
-        clock_covers(w, market)?;
-        covers(w, market, model::ACTION, after)?
+        Kind::Action => {
+            clock_covers(w, market)?;
+            covers(w, market, model::ACTION, after)?
+        }
     };
     positions_said(w, market);
     Ok(answer)

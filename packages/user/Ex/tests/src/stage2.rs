@@ -102,17 +102,21 @@ pub fn not_played(v: &Value) -> Option<String> {
                 "the action `{action}` is of a part this build does not have"
             ));
         }
-        // Margin, part 3: a cover that interest made due inside the time
-        // since the market's last step (`coverMade.cause` 0) is made at
-        // the moment it came due, a part this build does not have.
+        // Margin, part 3: the collection an action makes for its own
+        // payment (a refusal that names it, or a claim paid in part and
+        // said so by `orderUnpaid`) is a part this build does not have.
         let none = Vec::new();
-        let events = step["expect"]["events"].as_array().unwrap_or(&none);
-        let by_interest = events
-            .iter()
-            .any(|e| e["name"] == "coverMade" && num(&e["fields"][2]) == 0);
-        if by_interest {
+        let said = step["expect"]["events"].as_array().unwrap_or(&none);
+        let texts = [
+            ex_model::cover::text::COLLECTING,
+            ex_model::cover::text::TOO_LARGE,
+        ];
+        let refused = step["expect"]["refused"].as_str();
+        if refused.is_some_and(|r| texts.contains(&r))
+            || said.iter().any(|e| e["name"] == "orderUnpaid")
+        {
             return Some(
-                "it states a cover that interest made due between two steps (`coverMade.cause` 0): this build makes no cover at the moment inside that time".into(),
+                "it states the collection an action makes for its own payment (a refusal that names it, or `orderUnpaid`): this build does not collect for a payment".into(),
             );
         }
     }
@@ -680,7 +684,7 @@ fn file(name: &str) -> Value {
 
 /// THE VECTORS THIS BUILD PLAYS, by name: a file that is missing fails,
 /// and a file nobody listed must be one [`not_played`] refuses.
-const PLAYED: [&str; 51] = [
+const PLAYED: [&str; 70] = [
     "margin-buy-borrows",
     "margin-lent-out",
     "margin-order-fetches",
@@ -732,6 +736,25 @@ const PLAYED: [&str; 51] = [
     "cover-payment-after-covers",
     "cover-stream-bid",
     "cover-withdrawal-after-covers",
+    "cover-stream-falling",
+    "cover-stream-interest",
+    "cover-stream-loan",
+    "cover-stream-orders",
+    "cover-stream-quiet",
+    "cover-stream-rising",
+    "play-fast",
+    "play-interest",
+    "play-long",
+    "play-sale-10",
+    "play-sale-10-hourly",
+    "play-sale-1p5",
+    "play-sale-1p5-hourly",
+    "play-sale-3p6",
+    "play-sale-3p6-hourly",
+    "play-sale-limit",
+    "play-sale-limit-hourly",
+    "play-short",
+    "play-three",
 ];
 
 /// One file of the folder (the build lists them: `service/build.rs`).
