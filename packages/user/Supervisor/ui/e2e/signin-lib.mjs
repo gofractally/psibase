@@ -11,10 +11,65 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+// (The kinds of an account's name: the tree's own file, which asks the tree's account coder. Run from a flat copy,
+// names.mjs is beside this AS A LINK to the tree's packages/user/Tokens/ui/e2e/names.mjs, not a copy.)
+const { hashedName: drawHashed, kindOf, numberText, readableName: drawReadable } = await import("../../../Tokens/ui/e2e/names.mjs").catch(() => import("./names.mjs"));
+
 // (The way through a sign-up and a sign-in is signup-steps.mjs's, for a script with a browser of its own too.)
 export { HOW, NAME_FORM, S, T, equip, openVault, promptedAt, visible };
+/** Six letters at random: for what is not an account's name (a provider's handle, a name too short, an address's mark). */
 export const rand = () =>
     Array.from({ length: 6 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
+
+// --------------------------------------------------------- the accounts' names
+//
+// WHAT THE NODE SAYS OF AN ACCOUNT IS HELD BY THE ACCOUNT'S NUMBER (gofractally/psibase#3248). The node knows an
+// account by its number and writes the text of that: the name itself where the number keeps it readable, `#` and
+// thirteen characters where the name is stored hashed (Tokens ui/e2e/names.mjs; of names drawn at random about one
+// in four is such a name). A walk holds the node's word against the name it drew or was given, so the two are
+// brought together BY THE NUMBER, here, where the node's word is read: a walk tells this library its accounts
+// (`accounts`; a name drawn by `readableName` or `hashedName` below is told by that, and so is any name on its way
+// into a sign-up or a sign-in, `carryOn`), and what the node says of an account (a session's subject: `sessionSub`;
+// a record's partner: `record`) comes back as the name the walk has for the account of that number (`spelled`), or
+// as the node wrote it where the walk has none. So `sessionSub(p) === A` holds for a name of either kind, and never
+// for another account. AND EVERY WALK SAYS THE KIND OF ITS NAMES: in one line where it tells them (`accounts`), or a
+// line for each where a name first comes into a sign-up or a sign-in untold (`met`).
+const told = new Map();
+/** The text of `name`'s number; nothing for what is not an account's name. */
+const numbered = (name) => {
+    try {
+        return numberText(name);
+    } catch {
+        return undefined;
+    }
+};
+/** `name` is one of the walk's accounts. Gives the name. */
+export const named = (name) => {
+    const text = numbered(name);
+    if (text) told.set(text, name);
+    return name;
+};
+/** A name on its way into a sign-up or a sign-in: where the walk has not told it, it is told here and its kind said. Gives the name. */
+const met = (name) => {
+    const text = numbered(name);
+    if (text && !told.has(text)) console.log(`name: ${kindOf(named(name))}`);
+    return name;
+};
+/** `prefix` and six letters, of the kind whose number reads back as the name; told to this library. */
+export const readableName = (prefix) => named(drawReadable(prefix));
+/** `prefix` and six letters, of the kind that is stored HASHED, on purpose; told to this library. */
+export const hashedName = (prefix) => named(drawHashed(prefix));
+/** An account as the NODE writes it (the text of its number), as the walk names the account of that number; as it is where the walk names none. */
+export const spelled = (said) => (typeof said === "string" ? (told.get(said) ?? said) : said);
+/**
+ * A walk's accounts, by what the walk calls each (`{ A, B }`): told to this library, and THE KIND OF EACH NAME SAID
+ * in one line of the walk's output, whether the walk drew the name or was given it.
+ */
+export const accounts = (names) => {
+    for (const name of Object.values(names)) named(name);
+    console.log(`names: ${Object.entries(names).map(([as, name]) => `${as} = ${kindOf(name)}`).join("; ")}`);
+};
+export { kindOf, numberText };
 // The chain under test is named by whoever runs this: there is no default
 // port, so that a script run without one never reaches a chain it was not
 // meant for.
@@ -121,7 +176,9 @@ export const record = async (p, name) => {
         data: `{ account(name: "${name}") { state partner owner { seq } active { seq } } }`,
     });
     if (!r.ok()) throw new Error("record query " + r.status() + " " + (await r.text()).slice(0, 120));
-    return (await r.json()).data?.account;
+    // (Its partner is an account as the node writes it: given as the walk names that account, `spelled`.)
+    const account = (await r.json()).data?.account;
+    return account ? { ...account, partner: spelled(account.partner) } : account;
 };
 
 // ----------------------------------------------------------- the device
@@ -144,10 +201,11 @@ export const remembered = (p) =>
         session: !!localStorage.getItem("psibase.guest-session.v1"),
         passkey: localStorage.getItem("psibase.has-passkey.v1"),
     }));
+/** Whose session the browser holds for `host`: the account as the walk names it (`spelled`; the node writes the text of the account's number). */
 export const sessionSub = async (p, host = app) => {
     const c = (await p.context.cookies(`${S}://${host}.${root}/`)).find((c) => c.name === "__Host-SESSION");
     if (!c || !c.value) return undefined;
-    return JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub;
+    return spelled(JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub);
 };
 
 // ------------------------------------------------------------- the page
@@ -170,8 +228,8 @@ export const toFirstScreen = async (page) => {
     await page.goto(`${S}://${app}.${root}/`);
     await welcome(page);
 };
-/** signup-steps.mjs `carryOn`, on the way to the app unless the script says where. */
-export const carryOn = (p, name, options = {}) => carry(p, name, { host: `${app}.${root}`, ...options });
+/** signup-steps.mjs `carryOn`, on the way to the app unless the script says where. (The name is told to this library, and its kind said, where the walk has not: `met`.) */
+export const carryOn = (p, name, options = {}) => carry(p, met(name), { host: `${app}.${root}`, ...options });
 /** "New here?": the first screen's button for the sign-in provider. */
 export const PROVIDER = "#start-new:not([hidden]) #start-providers button >> nth=0";
 /** Signs up from the first screen: the provider, the username, its passkey, in. */

@@ -6,7 +6,7 @@
 //
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem \
 //   CHAIN_DIR=<chain directory> PSIBASE=<path to the psibase client> \
-//   node import-key.mjs <port>
+//   node import-key.mjs <port> [name]
 //
 // Run from a tree that has signin-lib.mjs beside it and
 // ../../../Tokens/ui/e2e/chain-cli.mjs (or name that with CHAIN_CLI): the
@@ -17,7 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { S, SIGN_IN, T, app, carryOn, check, done, notice, person, port, prompts, rand, record, root, sessionSub, snap, step, toFirstScreen, vaultKeys } from "./signin-lib.mjs";
+import { S, SIGN_IN, T, accounts, app, carryOn, check, done, notice, person, port, prompts, readableName, record, root, sessionSub, snap, step, toFirstScreen, vaultKeys } from "./signin-lib.mjs";
 
 const { findCli } = await import(process.env.CHAIN_CLI ?? new URL("../../../Tokens/ui/e2e/chain-cli.mjs", import.meta.url).href);
 const cli = findCli(port);
@@ -62,7 +62,10 @@ const nowherePrivate = async (p) =>
         return !all.includes("PRIVATE KEY") && !/"[KL][1-9A-HJ-NP-Za-km-z]{51}"/.test(all);
     });
 
-const K = `ik${rand()}1`; // held by a key file, imported on the sign-in page
+// (The name is of the readable kind unless one is given: the second argument. Its kind is said, and what the node
+// says of the account is held by the account's number whatever the kind: signin-lib.mjs, the accounts' names.)
+const K = process.argv[3] ?? readableName("ik1"); // held by a key file, imported on the sign-in page
+accounts({ K });
 const key = heldByKeyFile(K);
 const other = crypto.generateKeyPairSync("ec", { namedCurve: "secp256k1" }).privateKey.export({ format: "pem", type: "pkcs8" });
 const a = await person("A", true);

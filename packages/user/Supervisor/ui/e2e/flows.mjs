@@ -70,7 +70,7 @@
 // through those pages; it adds the counting (`signUpFrom`, `adopt`).
 import fs from "node:fs";
 
-import { HOW, NAME_FORM, PROVIDER, S, SIGN_IN, T, browser, carryOn, openVault, person, rand, root, sessionSub, shots, wallet, welcome } from "./signin-lib.mjs";
+import { HOW, NAME_FORM, PROVIDER, S, SIGN_IN, T, browser, carryOn, hashedName, kindOf, openVault, person, rand, readableName, root, sessionSub, shots, spelled, wallet, welcome } from "./signin-lib.mjs";
 
 if (process.env.VAULT_APPROVE === "1") {
     console.error("flows.mjs presses the vault's question itself: run it without VAULT_APPROVE");
@@ -525,6 +525,8 @@ const sessionAt = async (p, host) => {
         const said = await r.json().catch(() => undefined);
         if (said && "account" in said) return said.account ?? undefined;
     }
+    // (The cookie's own word, where the host has no such answer: the text of the account's NUMBER, which signin-lib.mjs
+    // gives as the walk names that account. `whoami` says the account's name as it is spelled.)
     return sessionSub(p, host);
 };
 
@@ -619,7 +621,21 @@ const showsKind = async (p, kind, ms = T) => {
 
 // ------------------------------------------------------- what a person does
 
-const newName = (prefix) => `${prefix}${rand()}1`;
+// THE KIND OF EVERY NAME IS CHOSEN, NOT DRAWN BY CHANCE (gofractally/psibase#3248). An account's number keeps its name
+// readable or is a hash of it, by the name's letters (Tokens ui/e2e/names.mjs), and the node writes an account as the
+// text of its number: of a name that is stored hashed, `#` and thirteen characters. Every visitor's name here is of
+// the readable kind, BUT ONE VISITOR'S, WHICH IS STORED HASHED ON PURPOSE (`HASHED`): that visitor signs up, signs
+// out of the browser and logs in by typing the name, and its flows hold what every other holds. A token's subject
+// (a session cookie's, the visitor cookie's, one sent to a host) is held by the account's number whatever the kind
+// (signin-lib.mjs `sessionSub` and `spelled`); what a PAGE shows is held as a person reads it: the name as typed.
+const HASHED = "four";
+/** A name nobody has, for the visitor `key` (`V`): of the readable kind, or stored hashed for the one visitor who takes such a name on purpose. */
+const newName = (prefix, key) => {
+    if (key !== HASHED) return readableName(`${prefix}1`);
+    const name = hashedName(`${prefix}1`);
+    console.log(`     name: ${kindOf(name)}, on purpose: the visitor "${key}"`);
+    return name;
+};
 /**
  * "Create an account" was pressed (the sign-in page's button for the provider, or the accounts' "New account"):
  * signin-lib.mjs's steps from there. The sign-up service's first page, its provider, the invite's own page where the
@@ -695,7 +711,7 @@ const visitorCookie = async (p) => {
 /** The visitor cookie names no account: it is the passkey's guest (#2390). */
 const visitorIsNoAccount = async (r, p, accounts) => {
     const says = await visitorCookie(p);
-    expect(r, !!says && !says.unreadable && !accounts.includes(says.sub), `the network-wide visitor cookie says ${JSON.stringify(says)}, and this browser's accounts are ${accounts.join(", ")}`);
+    expect(r, !!says && !says.unreadable && !accounts.includes(spelled(says.sub)), `the network-wide visitor cookie says ${JSON.stringify(says)}, and this browser's accounts are ${accounts.join(", ")}`);
 };
 /**
  * The vault's window goes on by itself, the device answering the passkey's prompt: the account, and Home. (Where the
@@ -1012,7 +1028,7 @@ const signedOutMember = async (key) => {
     let p = V[key];
     if (!p || p.broken || !p.name) {
         p = await fresh(key);
-        p.name = newName("fo");
+        p.name = newName("fo", key);
         await signUpAtWallet(p, p.name);
     }
     await signOutOfBrowser(p);
@@ -1211,7 +1227,8 @@ const flow = async (id, walk) => {
 
 // ------------------------------------------------------------------ the run
 
-console.log(`flows, as ${SAFARI ? "Safari (every framed origin's storage kept apart)" : "any browser (storage shared)"}, on ${root}\n`);
+console.log(`flows, as ${SAFARI ? "Safari (every framed origin's storage kept apart)" : "any browser (storage shared)"}, on ${root}`);
+console.log(`names: every account's name is drawn of the readable kind; the visitor "${HASHED}" takes one that is stored HASHED, on purpose, and says it where it is drawn\n`);
 
 // ---- V1: signs up on the way to the wallet, and uses the wallet's menu.
 
@@ -2262,7 +2279,7 @@ await flow("a3-declined", async (r) => {
 
 await flow("c1-create-button", async (r) => {
     const p = await fresh("four");
-    p.name = newName("fg");
+    p.name = newName("fg", "four");
     await measure(r, p, {
         act: async () => {
             await landing(p, ROOT);
@@ -2612,7 +2629,7 @@ await flow("y4-host-learns-only-the-chosen", async (r) => {
             if (new URL(request.url()).host !== host) return;
             const all = `${request.url()}\n${request.postData() ?? ""}\n${Object.entries(await request.allHeaders()).map(([k, v]) => `${k}: ${v}`).join("\n")}`;
             for (const token of all.match(/eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g) ?? []) {
-                const sub = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()).sub;
+                const sub = spelled(JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()).sub);
                 if (typeof sub === "string") named.add(sub);
                 if (sub === other) sent.push(`${request.method()} ${new URL(request.url()).pathname}`);
             }

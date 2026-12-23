@@ -3,7 +3,8 @@
 // In Chromium with virtual passkeys, against a running node whose sign-up
 // service uses either the development provider or a stand-in provider with
 // a page (#login, #approve). With signin-lib.mjs beside it: the visitor, the
-// steps and the way through a sign-up are the library's.
+// steps and the way through a sign-up are the library's. (And names.mjs, as a
+// link to the tree's, where this is run from a flat copy: see the names below.)
 //
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem APP=profiles \
 //   node sign-in-flow.mjs <port> [nameA] [nameB] [nameC]
@@ -49,9 +50,15 @@ import {
 // (The first argument, the port of the chain under test, is the library's; so are the visitor, the steps, and the
 // way through a sign-up: the sign-up service's first page, its provider, the invite's own page where the name is
 // chosen, the vault's window where the passkey is made, Home, and on to the app. gofractally/psibase#2532.)
-const A = process.argv[3] ?? `fa${rand()}1`;
-const B = process.argv[4] ?? `fb${rand()}1`;
-const C = process.argv[5] ?? `fc${rand()}1`;
+// EACH ACCOUNT'S NAME IS DRAWN OF THE READABLE KIND (Tokens ui/e2e/names.mjs, which asks the tree's own account
+// coder; gofractally/psibase#2608). The library holds a session's subject against the name's text (`sessionSub`),
+// and of a name that is stored hashed the subject is `#` and thirteen characters, never the name: of names drawn at
+// random about one in four is such a name. In the tree the coder is taken from where it is; run from a flat copy,
+// names.mjs is beside this script AS A LINK to the tree's file (not a copy: it reads the tree's coder).
+const { readableName } = await import("../../../Tokens/ui/e2e/names.mjs").catch(() => import("./names.mjs"));
+const A = process.argv[3] ?? readableName("fa1");
+const B = process.argv[4] ?? readableName("fb1");
+const C = process.argv[5] ?? readableName("fc1");
 // A SIGN-UP ENDS IN ANOTHER WINDOW: the vault's, which goes on to Home. The visitor's page is `p.page` afterwards,
 // not the page the step began with. And a passkey opens its account only in the window it was made in (signin-lib.mjs
 // `openVault`): the order of the steps below keeps every later log-in in that window.
@@ -358,8 +365,8 @@ await step(a, `on a browser that knows nothing, picking ${B}'s passkey for ${A} 
 // ============================== a sign-up interrupted, and a session left over
 
 const d = await person("D", true);
-const D = `fd${rand()}1`;
-const D2 = `fe${rand()}1`;
+const D = readableName("fd1");
+const D2 = readableName("fe1");
 
 await step(d, `a name that is not an account greys out Log in: ${D} is said to be no account, and no passkey is made`, async (page) => {
     await toFirstScreen(page);
@@ -463,8 +470,8 @@ await step(d, "a session left over with no account behind it starts on the first
 // ================================== the name is taken while its owner is verified
 
 const f = await person("F", true);
-const F = `ff${rand()}1`;
-const F2 = `fg${rand()}1`;
+const F = readableName("ff1");
+const F2 = readableName("fg1");
 f.handle = `person-${rand()}`;
 
 await step(f, `${F} is taken while its owner is choosing it: "Create passkey" opens the vault's window, which asks first, makes no passkey and goes; the invite's page says so, and another name gets the one passkey`, async (page) => {
@@ -534,7 +541,7 @@ else await step(await person("E", true), `a provider sign-in that already has an
 // ============================= the visitor's own account, and a page cut off
 
 const g = await person("G", true);
-const G = `fh${rand()}1`;
+const G = readableName("fh1");
 g.handle = `person-${rand()}`;
 
 await step(g, `${G} is created on the chain but neither window hears so: coming back, the app asks who this is, the name and the passkey that was made sign ${G} in, and no second passkey is made`, async (page) => {
@@ -584,7 +591,7 @@ await step(g, `${G} is created on the chain but neither window hears so: coming 
 // ====================== a passkey that does not open the account it was made for
 
 const h = await person("H", true);
-const H = `fi${rand()}1`;
+const H = readableName("fi1");
 h.handle = `person-${rand()}`;
 
 /** The record of the account the other visitor made under the name, as it was made. */
