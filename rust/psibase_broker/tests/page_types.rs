@@ -271,9 +271,19 @@ fn bytes_of_a_count_or_bound_that_is_not_a_markers_are_hex_or_handed_beside_alik
     assert!(!given.json.contains("0A0B"), "{}", given.json);
 }
 
-/// A file of this test's own, in the machine's place for such files.
-fn scratch(name: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("page-types-{}-{name}.gen.ts", std::process::id()))
+/// A file of one test's own, in the machine's place for such files. It is
+/// removed when the test ends, however it ends: a failed assertion leaves
+/// nothing behind there.
+struct Scratch(std::path::PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn scratch(name: &str) -> Scratch {
+    Scratch(std::env::temp_dir().join(format!("page-types-{}-{name}.gen.ts", std::process::id())))
 }
 
 /// The same interface after one method's argument was renamed.
@@ -293,44 +303,45 @@ fn changed() -> Vec<u8> {
 
 #[test]
 fn a_file_that_is_missing_or_not_the_interface_fails_and_is_left_as_it_is() {
-    let file = scratch("held");
-    let _ = std::fs::remove_file(&file);
+    let scratch = scratch("held");
+    let file = &scratch.0;
+    let _ = std::fs::remove_file(file);
     // Missing: it says the file and how it is written; nothing is made.
     let why = format!(
         "{:#}",
-        hold_page_types_as("till", &schema(), &file, false).unwrap_err()
+        hold_page_types_as("till", &schema(), file, false).unwrap_err()
     );
     assert!(why.contains(&file.display().to_string()), "{why}");
     assert!(why.contains("PSIO_WRITE_FIXTURES=1"), "{why}");
     assert!(!file.exists());
     // Written when told to, and then it holds.
-    hold_page_types_as("till", &schema(), &file, true).unwrap();
-    let text = std::fs::read_to_string(&file).unwrap();
+    hold_page_types_as("till", &schema(), file, true).unwrap();
+    let text = std::fs::read_to_string(file).unwrap();
     assert!(
         text.contains("pay: { args: { to: string; unit: number;"),
         "{text}"
     );
-    hold_page_types_as("till", &schema(), &file, false).unwrap();
+    hold_page_types_as("till", &schema(), file, false).unwrap();
     // The interface changed: the file no longer holds, says so, and is not touched.
     let why = format!(
         "{:#}",
-        hold_page_types_as("till", &changed(), &file, false).unwrap_err()
+        hold_page_types_as("till", &changed(), file, false).unwrap_err()
     );
     assert!(why.contains("is not the interface `till` has now"), "{why}");
     assert!(why.contains("PSIO_WRITE_FIXTURES=1"), "{why}");
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    assert_eq!(std::fs::read_to_string(file).unwrap(), text);
     // Told to write, it is the changed interface's.
-    hold_page_types_as("till", &changed(), &file, true).unwrap();
-    let after = std::fs::read_to_string(&file).unwrap();
+    hold_page_types_as("till", &changed(), file, true).unwrap();
+    let after = std::fs::read_to_string(file).unwrap();
     assert!(
         after.contains("pay: { args: { to: string; symbol: number;"),
         "{after}"
     );
-    std::fs::remove_file(&file).unwrap();
+    std::fs::remove_file(file).unwrap();
     // What is not a schema is said, and writes nothing.
     let why = format!(
         "{:#}",
-        hold_page_types_as("till", &[1, 2, 3], &file, true).unwrap_err()
+        hold_page_types_as("till", &[1, 2, 3], file, true).unwrap_err()
     );
     assert!(why.contains("not a schema"), "{why}");
     assert!(!file.exists());
@@ -338,11 +349,11 @@ fn a_file_that_is_missing_or_not_the_interface_fails_and_is_left_as_it_is() {
 
 #[test]
 fn only_the_named_variable_has_a_file_written() {
-    let file = scratch("ordinary");
-    std::fs::write(&file, "// of an interface the plugin had before\n").unwrap();
-    let held = hold_page_types("till", &schema(), &file);
-    let now = std::fs::read_to_string(&file).unwrap();
-    std::fs::remove_file(&file).unwrap();
+    let scratch = scratch("ordinary");
+    let file = &scratch.0;
+    std::fs::write(file, "// of an interface the plugin had before\n").unwrap();
+    let held = hold_page_types("till", &schema(), file);
+    let now = std::fs::read_to_string(file).unwrap();
     if std::env::var_os(WRITE_FIXTURES).is_none() {
         // The ordinary run: it fails and the file is as it was.
         assert!(held.is_err());
@@ -352,4 +363,29 @@ fn only_the_named_variable_has_a_file_written() {
         held.unwrap();
         assert!(now.contains("export type TillMethods = {"), "{now}");
     }
+}
+
+/// What the two tests above lean on to leave the machine's place for such
+/// files as they found it.
+#[test]
+fn a_tests_own_file_is_gone_when_the_test_ends_well_or_in_a_failed_assertion() {
+    let ended_well = {
+        let scratch = scratch("ended-well");
+        std::fs::write(&scratch.0, "of a test that ends well\n").unwrap();
+        scratch.0.clone()
+    };
+    assert!(!ended_well.exists());
+
+    // The name only: nothing is there yet for this one to remove.
+    let failed = scratch("failed").0.clone();
+    std::panic::catch_unwind(|| {
+        let scratch = scratch("failed");
+        std::fs::write(&scratch.0, "of a test that fails\n").unwrap();
+        assert!(
+            !scratch.0.exists(),
+            "failed on purpose, as a test's own assertion would"
+        );
+    })
+    .unwrap_err();
+    assert!(!failed.exists());
 }
