@@ -1166,6 +1166,54 @@ fn the_quote_of_a_limit_order_says_the_surcharge_the_order_then_pays(
     Ok(())
 }
 
+/// THE QUOTE OF A TRADE IN A MARKET WHOSE FEE IS OVER THE SURCHARGE'S CAP
+/// IS WHAT THE TRADE IS CHARGED. The market's fee is 5% and the cap of the
+/// surcharge is the default 3%: no trade with the pool pays less than the
+/// market's fee, whatever the cap. Bob's buy of 1,000,000 base from a pool
+/// of 1,000,000,000 base and 100,000,000,000 quote pays the pool
+/// 100,100,101 quote and a fee of 5% of what he hands in, 5,268,427, with
+/// no surcharge in it (3% would be 3,095,880). The query service's quote
+/// is asked first and the take is that block's first action: the two say
+/// the same four figures.
+/// (Planted, each alone, in the service's `schedule`: the quote alone lays
+/// its bands out held to the cap; the quote and the trade both do.)
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_quote_of_a_trade_in_a_market_with_a_fee_over_the_cap_is_what_the_trade_is_charged(
+    chain: Chain,
+) -> Result<(), Error> {
+    let (mut b, alice, bob, base, quote) = world(chain);
+    let market = b
+        .create_market(alice, base, quote, 1_000_000_000, 100_000_000_000, 50_000)
+        .id() as u32;
+    b.set_open(EX, 2).ok();
+    let said = super::queries::ask(
+        &b.chain,
+        None,
+        &format!(
+            "{{ public {{ quote(order: {{ market: {market}, side: BUY, amount: 1000000, limit: {{ quote: {}, base: 1 }}, kind: STANDARD }}, atLeast: 0) {{ base quote fee surcharge refused }} }} }}",
+            i64::MAX
+        ),
+    )
+    .unwrap();
+    let q = &said["public"]["quote"];
+    assert!(q["refused"].is_null(), "{q}");
+    let quoted = ["base", "quote", "fee", "surcharge"].map(|f| q[f].as_u64().unwrap());
+    let done = b.take(bob, market, 0, 0, 1_000_000, ratio(u64::MAX, 1), 0);
+    assert_eq!(done.refused, None);
+    let charged = ["base", "quote", "fee", "surcharge"].map(|f| done.u64(f));
+    assert_eq!(
+        quoted, charged,
+        "the quote and the trade (base, quote, fee, surcharge)"
+    );
+    // The trade pays the market's own 5% on what it hands in, not the cap's 3%.
+    assert_eq!(
+        charged,
+        [1_000_000, 100_100_101, 5_268_427, 0],
+        "the trade (base, quote, fee, surcharge)"
+    );
+    Ok(())
+}
+
 /// THE QUOTE OF A MARGIN-MODE ORDER (issue 3011). The query service's
 /// quote has no person: of an order in margin mode it says the trade
 /// itself, the figures it says of the same order in spot mode, and it is
