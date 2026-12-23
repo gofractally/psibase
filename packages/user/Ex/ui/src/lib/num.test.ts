@@ -1,7 +1,7 @@
 // An amount is read exactly, whatever its size.
 import { describe, expect, it } from "vitest";
 
-import { about, amount, clean, cleanAt, fieldText, fixed, grouped, parseAmount, priceDecimals, priceText, typedFigure } from "./num";
+import { about, amount, atMost, clean, cleanAt, fieldText, fixed, grouped, parseAmount, priceDecimals, priceText, typedFigure } from "./num";
 
 describe("an amount for reading", () => {
     it("is exact past 2^53 of its smallest units: nothing of a 64-bit balance is lost", () => {
@@ -54,6 +54,19 @@ describe("a price, and a figure that is worked out", () => {
         expect([about(0.6, 8), about(0.0003, 8, 2), about(0.00034567, 8, 2), about(20.345, 8)]).toEqual(["0.6", "0.0003", "0.0003457", "20.35"]);
         expect([about(1234567.89, 4), about(1234.5678, 4, 2), about(0, 8, 2), about(-0.05, 8)]).toEqual(["1,234,568", "1,234.57", "0", "-0.05"]);
         expect([about(0.00004, 4, 2), about(2.34567, 2)]).toEqual(["0", "2.35"]);
+    });
+    it("the most of something has those four digits CUT, never rounded up: typed as it reads, it is not more than the most", () => {
+        // (0.07516649 of a token of eight places: 0.07516, where a worked-out figure says 0.07517)
+        expect([atMost(7_516_649n, 8), about(0.07516649, 8)]).toEqual(["0.07516", "0.07517"]);
+        expect([atMost(4_839_876n, 4), atMost(4_839_226n, 4), atMost(123_456_789n, 4), atMost(99_996n, 2), atMost(40_000n, 4)]).toEqual(["483.9", "483.9", "12,345", "999.9", "4"]);
+        // (all the places its token has and no more; a token with none; the smallest unit; nothing)
+        expect([atMost(12_345n, 8), atMost(1_999n, 2), atMost(19_999n, 0), atMost(5n, 8), atMost(0n, 8)]).toEqual(["0.0001234", "19.99", "19,999", "0.00000005", "0"]);
+        // (exact past 2^53 of its smallest units)
+        expect(atMost(9_007_199_254_740_993n, 0)).toBe("9,007,199,254,740,993");
+        for (const [atoms, places] of [[7_516_649n, 8], [4_839_876n, 4], [99_999n, 2], [1n, 8], [999_999_999n, 4]] as const) {
+            const typed = parseAmount(atMost(atoms, places), places);
+            expect([atoms, typed <= atoms, typed > 0n]).toEqual([atoms, true, true]);
+        }
     });
 });
 

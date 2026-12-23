@@ -379,6 +379,19 @@ describe("the margin order form, on a network", () => {
         await mount("type=limit&side=sell&price=225&amount=3000", WITH_MAX, { ...quoting("quote-margin-rests"), ...most(0n) }, form);
         expect([parts(), text("#mmax")]).toEqual([off, "—"]);
     });
+    it('"Max" is written cut, never rounded up, the form\'s own and what a refusal offers: the figure typed as it reads is not more than the most', async () => {
+        const WITH_MAX: Features = { ...LIVE, order_most: true };
+        const under = said<Quote>("quote-under-opening", "quote");
+        // (the most the refusal offers is 483.9876 of token 1 and the form's own most 4.6789: rounded to four digits, 484 and 4.679, which are more than there is)
+        const hooks = { ...answering({ ...under, refusal: { ...under.refusal!, most: 4_839_876n } }), order_most: () => (h: (v: bigint) => void) => (h(46_789n), () => undefined) } as unknown as Partial<ExHooks>;
+        await mount("type=limit&side=sell&price=225&amount=3000", WITH_MAX, hooks, form);
+        expect([text("#o-most"), text("#mmax")]).toEqual(["Max 483.9 issuer.#1", "4.678 issuer.#1"]);
+        // (the press of either still fills the whole of it)
+        await press("#o-most");
+        expect((document.querySelector("#amount") as HTMLInputElement).value).toBe("483.9876");
+        await press('.pct [data-pct="100"]');
+        expect((document.querySelector("#amount") as HTMLInputElement).value).toBe("4.6789");
+    });
 });
 
 describe("the Close sheet, on a network", () => {

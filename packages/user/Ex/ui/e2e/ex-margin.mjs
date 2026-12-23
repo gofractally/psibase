@@ -2482,12 +2482,17 @@ for (const engine of ENGINES) {
                     continue;
                 }
                 const offer = (await taken(page)).frames.at(-1), figure = /^Max ([\d.,]+) /.exec(again.most ?? "")?.[1]?.replaceAll(",", "") ?? null; // prettier-ignore
+                /** A plain decimal cut to its first four digits that say something, zeros at its end dropped: what "Max" writes of an amount. */
+                const cut4 = (text) => {
+                    const [whole, part = ""] = text.split("."), lead = whole.replace(/^0+/, "").length, kept = part.slice(0, lead > 0 ? Math.max(0, 4 - lead) : part.match(/^0*/)[0].length + 4).replace(/0+$/, ""); // prettier-ignore
+                    return (whole.replace(/^0+(?=\d)/, "") || "0") + (kept ? "." + kept : "");
+                };
                 const place = await seen(page, "#o-most");
                 ok(place.there && place.under <= 0 && place.top >= 0 && place.onTop, `${names}: what the refusal offers: its press is not in view, or something lies over it`, place);
                 await page.mouse.click(offer.most[1] + offer.most[2] / 2, offer.most[0] + offer.most[3] / 2);
                 await goes(page);
                 const pressed = await taken(page), reached = pressed.presses[0], filled = (await page.inputValue("#amount")).replaceAll(",", ""); // prettier-ignore
-                ok(pressed.presses.length === 1 && /^button#o-most$| in #o-most$/.test(reached.reached) && figure !== null && Number(filled).toFixed((figure.split(".")[1] ?? "").length) === figure, `${names}: the press of what the refusal offers ("${again.most}") did not reach it, or the amount it filled in does not read as the most it said (the offer says the most to four figures; the amount is the whole of it)`, { reached: pressed.presses.map((p) => p.reached), amount: filled, figure });
+                ok(pressed.presses.length === 1 && /^button#o-most$| in #o-most$/.test(reached.reached) && figure !== null && cut4(filled) === figure, `${names}: the press of what the refusal offers ("${again.most}") did not reach it, or the amount it filled in does not read as the most it said (the offer says the most CUT to its first four digits, never rounded up: typed as it reads it is not more than the most; the amount filled in is the whole of it)`, { reached: pressed.presses.map((p) => p.reached), amount: filled, figure });
                 ok(pressed.frames.every((f) => boxOf(f) === buttons[0] && f.foot.join(" ") === feet[0]) && !pressed.frames.at(-1).off && pressed.frames.at(-1).most === null, `${names}: after the press of what the refusal offers the order would not go, or the button moved while the page checked it`, [...new Set(pressed.frames.map((f) => `${boxOf(f)} | ${f.says}`))]);
                 await page.close();
             }

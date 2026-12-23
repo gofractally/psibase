@@ -105,6 +105,19 @@ export const about = (v: number, most: number, least = 0): string => {
     return trim(v, Math.max(0, Math.min(most, Math.max(least, size > 0 && isFinite(size) ? 3 - Math.floor(Math.log10(size)) : 0))));
 };
 /**
+ * THE MOST OF SOMETHING (the most an order can be, what there is to sell), for reading: the places `about` gives it
+ * (four digits that say something, never more than its token has), CUT, NEVER ROUNDED UP. A person reads it as the
+ * most and types what he reads: what he types is then not more than the most. EXACT: whole-number arithmetic.
+ */
+export const atMost = (atoms: Quantity, precision: number): string => {
+    if (atoms <= 0n) return "0";
+    // (its first digit is 10^(digits - 1) atoms: 10^(digits - 1 - precision) of the token)
+    const places = Math.max(0, Math.min(precision, 3 - (atoms.toString().length - 1 - precision)));
+    const unit = pow10(places), v = atoms / pow10(precision - places); // prettier-ignore
+    const part = places ? (v % unit).toString().padStart(places, "0").replace(/0+$/, "") : "";
+    return (v / unit).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (part ? "." + part : "");
+};
+/**
  * An amount for reading: grouped, at most `d` places (rounded half up), trailing zeros dropped. EXACT, whatever its
  * size: whole-number arithmetic. (An amount is 64 bits; a number holds 53, and a balance read through one loses its
  * smallest units past 9,007,199,254,740,992 of them.)

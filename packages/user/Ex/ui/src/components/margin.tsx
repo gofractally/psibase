@@ -40,7 +40,7 @@ import { Fragment, type ReactNode, createContext, useContext, useEffect, useLayo
 import type { Balance, Level, MarginMarket, Market, MarketId, Mode, MoveTo, Order, OrderExtra, OrderInput, OrderKind, Owes, Pair as Two, Position, Price, Quantity, Ratio, Receipt, Side, Stop, StopKind, Time, TokenId, TokenInfo } from "../hooks";
 import { unreadSaid } from "../lib/failure";
 import { heldHeight } from "../lib/held";
-import { about, amount as exact, clean, fieldText, parseAmount, pct, shortStamp, stamp, typedStamp, units } from "../lib/num";
+import { about, amount as exact, atMost, clean, fieldText, parseAmount, pct, shortStamp, stamp, typedStamp, units } from "../lib/num";
 import { baseFloor, quoteFloor } from "../lib/price";
 import { readRows, unreadOf } from "../lib/rows";
 import { useKept, useLive } from "../lib/use";
@@ -75,6 +75,8 @@ const stopKind = (side: Side, trigger: number, mark: number): StopKind => ((side
 const tokenOf = (m: Market, id: TokenId | null): TokenInfo => (id === m.base.id ? m.base : m.quote);
 /** An amount of one of the market's two tokens, for reading. */
 const read = (q: Quantity, t: TokenInfo, min = 0) => about(units(q, t.precision), t.precision, min);
+/** THE MOST OF AN ORDER, as "Max" writes it (the form's own, and what a refusal offers): `read`'s digits, cut and never rounded up, so that the figure typed as it reads is not refused for being more than the most. */
+const upTo = (q: Quantity, t: TokenInfo) => atMost(q, t.precision);
 
 /**
  * HOW THE LOAN STANDS, as the plugin says it: "under" where the collateral does not carry it (`holds` false), "near"
@@ -668,7 +670,7 @@ export function MarginForm(props: {
             )}
             <label className="fld">
                 {/* (the most of the tab stands by the field it is typed in: what Max fills in) */}
-                <span className="lrow"><span>Amount</span>{(features.order_most || type === "stop") && <span>{type === "stop" ? (buy ? "Position" : "To sell") : "Max"} <b id="mmax">{canFill ? coin(part(100), market.base) : "—"}</b></span>}</span>
+                <span className="lrow"><span>Amount</span>{(features.order_most || type === "stop") && <span>{type === "stop" ? (buy ? "Position" : "To sell") : "Max"} <b id="mmax">{canFill ? <>{upTo(part(100), market.base)} <Tok t={market.base} m={market} /></> : "—"}</b></span>}</span>
                 <div className="inp"><Figure id="amount" placeholder="0" value={amountText} set={typeAmount} places={px.bp} /><em><Tok t={market.base} m={market} /></em></div>
             </label>
             {(features.order_most || type === "stop") && (
@@ -795,7 +797,7 @@ export function MarginForm(props: {
                 <div id="under">
                     {offers && (
                         <div className="offers" id="offers">
-                            {offers.most !== null && <button className="mini" id="o-most" onClick={() => fillAmount(offers.most ?? 0n)}>Max {read(offers.most, market.base)} <Tok t={market.base} m={market} /></button>}
+                            {offers.most !== null && <button className="mini" id="o-most" onClick={() => fillAmount(offers.most ?? 0n)}>Max {upTo(offers.most, market.base)} <Tok t={market.base} m={market} /></button>}
                             {offers.most !== null && offers.borrows !== null && offers.borrows > 0n && <span id="o-borrows">borrows {coin(offers.borrows, paid)}</span>}
                             {offers.below && <button className="mini" id="o-below" onClick={() => typePrice(priceField(px.num(offers.below!)))}>{px.grid(offers.below)}</button>}
                             {offers.above && <button className="mini" id="o-above" onClick={() => typePrice(priceField(px.num(offers.above!)))}>{px.grid(offers.above)}</button>}
