@@ -743,6 +743,29 @@ fn a_daemon_obtains_every_one_of_9216_waiting_requests_256_a_look(
     Ok(())
 }
 
+/// The chain is given a second producer. From then on a block no longer
+/// names itself final (with one producer it does): it names the last
+/// block its producer knew to be final when it began, and a block the
+/// node starts and never makes, for a query or for a first try of a
+/// transaction, names block 0.
+fn second_producer(chain: &Chain) -> Result<(), psibase::Error> {
+    let second = account!("prod2");
+    chain.new_account(second)?;
+    let producer = |name| Producer {
+        name,
+        auth: Claim::default(),
+        finality: None,
+    };
+    services::producers::Wrapper::push_from(chain, services::producers::SERVICE)
+        .setProducers(vec![producer(PRODUCER_ACCOUNT), producer(second)])
+        .get()?;
+    // (A change of producers takes office some blocks later.)
+    for _ in 0..4 {
+        chain.start_block();
+    }
+    Ok(())
+}
+
 /// THE SNAPSHOT'S LAST IRREVERSIBLE BLOCK ON A CHAIN WITH MORE THAN ONE
 /// PRODUCER. A daemon acts on a row only once the block it was asked in
 /// is at or below the snapshot's `commit_num`. The snapshot took that
@@ -759,20 +782,7 @@ fn the_snapshot_says_what_is_final_on_a_chain_with_two_producers(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     let (alice, _, bridge) = chain_with_providers(&chain)?;
-    let second = account!("prod2");
-    chain.new_account(second)?;
-    let producer = |name| Producer {
-        name,
-        auth: Claim::default(),
-        finality: None,
-    };
-    services::producers::Wrapper::push_from(&chain, services::producers::SERVICE)
-        .setProducers(vec![producer(PRODUCER_ACCOUNT), producer(second)])
-        .get()?;
-    // (A change of producers takes office some blocks later.)
-    for _ in 0..4 {
-        chain.start_block();
-    }
+    second_producer(&chain)?;
 
     let key = Wrapper::push_from(&chain, bridge).newKey(alice).get()?;
     made_final(&chain);
@@ -788,5 +798,77 @@ fn the_snapshot_says_what_is_final_on_a_chain_with_two_producers(
     Wrapper::push_from(&chain, alice)
         .publishKey(key, signing_core::public_key(SEED, key).unwrap())
         .get()?;
+    Ok(())
+}
+
+/// THE SERVICE AND THE SNAPSHOT SAY ONE THING ABOUT WHAT IS FINAL. A daemon
+/// acts when the snapshot says a row's block is final, and the service
+/// takes what the daemon sends when the service says so. Both read the
+/// head block. Block by block: while the snapshot says "not final" the
+/// service refuses in those words, and at the first block where the
+/// snapshot says "final" the service accepts.
+///
+/// The fault this catches: a check that reads `commitNum` from the block
+/// the action runs in. On this chain, of two producers, that block is one
+/// ahead of the head, so the service accepts a block before the snapshot
+/// says final. On a node the same read is what refused every key and
+/// every signature: a node first tries a transaction in a block that
+/// names block 0 as final. No test chain makes that try, which is why
+/// this test holds the two to one answer instead (the run that shows the
+/// real thing is step 4 of gofractally/psibase#2732).
+#[psibase::test_case(packages("Signing"))]
+fn the_service_takes_a_key_or_a_signature_when_the_snapshot_says_final_and_not_before(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, _, bridge) = chain_with_providers(&chain)?;
+    second_producer(&chain)?;
+    // Blocks until the snapshot says the first row of `list` is final,
+    // trying `publish` at each: how often it was refused on the way.
+    let until_final = |list: &str,
+                       words: &str,
+                       publish: &dyn Fn() -> Result<(), psibase::Error>|
+     -> Result<u32, psibase::Error> {
+        let mut refusals = 0;
+        loop {
+            let said = snapshot(&chain, alice);
+            let asked_in = said[list][0]["requested_block"].as_u64().unwrap();
+            if asked_in <= said["commit_num"].as_u64().unwrap() {
+                publish()?;
+                return Ok(refusals);
+            }
+            assert!(
+                refused(publish()).contains(words),
+                "the snapshot says block {asked_in} is not final (it says {}), and the service took what was sent",
+                said["commit_num"]
+            );
+            refusals += 1;
+            assert!(
+                refusals < 6,
+                "the snapshot never said block {asked_in} was final"
+            );
+            chain.start_block();
+        }
+    };
+
+    let key = Wrapper::push_from(&chain, bridge).newKey(alice).get()?;
+    chain.start_block();
+    let refusals = until_final("keys", "Key request is not final", &|| {
+        Wrapper::push_from(&chain, alice)
+            .publishKey(key, signing_core::public_key(SEED, key).unwrap())
+            .get()
+    })?;
+    // (The premise: there was a block in which the two could differ.)
+    assert!(refusals >= 1, "refused {refusals} times");
+
+    let request = Wrapper::push_from(&chain, bridge)
+        .requestHash(key, vec![], DIGEST.to_string())
+        .get()?;
+    chain.start_block();
+    let refusals = until_final("requests", "Signing request is not final", &|| {
+        Wrapper::push_from(&chain, alice)
+            .publishSig(request, signing_core::sign(SEED, key, &[], DIGEST).unwrap())
+            .get()
+    })?;
+    assert!(refusals >= 1, "refused {refusals} times");
     Ok(())
 }

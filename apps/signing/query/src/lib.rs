@@ -44,6 +44,7 @@ pub mod service {
             // with one producer its `commitNum` is the head's number, and
             // with more it is 0, so a snapshot that read it said, on any
             // chain with two producers, that nothing was ever final.
+            // (The service's own checks read the same block: `last_final`.)
             let block = psibase::services::transact::Wrapper::call().headBlock();
             let requests: Vec<_> = HashRequestTable::read()
                 .get_index_by_pending()
