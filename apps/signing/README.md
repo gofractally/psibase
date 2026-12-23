@@ -15,6 +15,7 @@ apps/signing/
   core/               key derivation and signing, shared by the service and the daemon
   offchain/daemon/    the provider's program (see "Daemon"); NOT deployed
   tests/walk.sh       the first-time walk on a real chain, from the command line
+  tests/proven_live.py  a daemon signing on proof, on a network of five nodes (see "The run on a network")
   build.sh            ./build.sh makes signing.app/; ./build.sh test; ./build.sh daemon
 ```
 
@@ -131,8 +132,9 @@ key and its bytes (`core`'s `a_requests_event_is_these_bytes_and_is_read_only_ex
 that a request said again is said in the same bytes
 (`a_waiting_request_is_said_again_by_anyone_in_the_same_bytes`). The
 daemon signs a request only on its proof (the next section, and "Daemon"
-for how a provider sets it up). Not built: a run on a chain with several
-producers and a node that only receives blocks.
+for how a provider sets it up). The run on a chain with several
+producers and a node that only receives blocks is `tests/proven_live.py`
+("The run on a network").
 
 ## The proof a daemon signs on
 
@@ -253,6 +255,15 @@ the journal's path. Publication is signed with the provider's own account
 key. The configuration holds no Bitcoin or Ethereum setting: the daemon
 signs digests and knows nothing of what they are for.
 
+**Two nodes, not one.** The node the daemon ASKS (`node_url`: the
+snapshot, and the proofs) can be the provider's own, which makes no
+blocks; on proof it is believed about nothing. What the daemon PUBLISHES
+(`chain_url`, with `cli_proxy` for a socket) must be given to a producer:
+a node that makes no blocks drops a transaction given to it, and the
+daemon's key or signature then expires without ever being in a block
+("The transaction expired before it was in a block"). A producer is
+believed about nothing by being handed a transaction.
+
 **How it signs** is written in the configuration, one of two ways:
 
 | | |
@@ -299,6 +310,41 @@ The journal also keeps where the daemon stands: its chain, the producers
 it has followed to, and how many changes of producers that was. It only
 moves forward. A journal kept on one chain is refused under a
 configuration that names another.
+
+## The run on a network
+
+`tests/proven_live.py` starts a chain of five nodes on one machine, on
+unix sockets (nothing listens on TCP): four producers, each signing its
+blocks and commits with a key of its own (BFT), and a fifth node that
+makes no blocks. The first producer boots the chain alone, with a block
+key, and the four take office in the chain's first change of producers.
+The app is deployed from `signing.app`. A provider's real daemon
+(`offchain/daemon`, release) asks the fifth node and no other, with the
+chain's id in its configuration, and gives what it publishes to a
+producer.
+
+What it states, each line "ok" or "FAIL":
+
+| | |
+|---|---|
+| first | a daemon new to the chain follows the producers from the chain's first block through the first change, proves the app's request and signs it. The signature on the chain verifies against the key on the chain (checked with another library than the daemon's), and the journal says where the daemon stands and in which block the request was shown |
+| again | every producer's key is changed in one change of producers. A second daemon, started from a point after it that its provider names (`start`), is asked for a request made before that point: no proof leads back, nothing is signed, and it says why. Anyone asks the service to say it again (`sayAgain`): it is proven in a block of today and signed |
+| rotate | the first daemon, which stood before that change, is asked for a request made after it: it proves it through the change, signs, and stands after it |
+| other | a daemon whose configuration names another chain's id signs nothing and stops; what the node handed is in its journal with the reason |
+| three | with one producer stopped (three of four), a request is still proven and signed |
+
+```sh
+./build.sh && ./build.sh daemon
+python3 tests/proven_live.py \
+    --build <a psibase build: rust/release/psibase and share/psibase/packages> \
+    --psinode-rs <the psinode-rs binary> \
+    --app . --work <an empty directory>
+```
+
+The interpreter needs the modules of
+`programs/psinode/tests/requirements.txt`; the run uses the node's own
+harness (`rust/node/psinode/live/`). It takes about four minutes and
+compiles nothing.
 
 ## A daemon that signs in (not built)
 
