@@ -1292,8 +1292,9 @@ describe("the account's chat key", () => {
         const document_ = JSON.parse(new TextDecoder().decode(Uint8Array.from(plugin.file!.slice(2).match(/../g)!, (h) => parseInt(h, 16))));
         expect(document_.values).toEqual({ seed });
         const order = plugin.calls.map((c) => c.method).filter((m) => ["settings_read", "make_seed_needed", "settings_write", "unlock", "publish_keys"].includes(m));
-        // (Looked for twice: when the page opened, which made nothing, and at the press of "Set up Chat".)
-        expect(order).toEqual(["settings_read", "make_seed_needed", "settings_read", "make_seed_needed", "settings_write", "unlock", "publish_keys"]);
+        // (Looked for three times: when the page opened, which made nothing; at the press of "Set up Chat"; and for the
+        // write itself, which is made only where the file holds no seed by then.)
+        expect(order).toEqual(["settings_read", "make_seed_needed", "settings_read", "make_seed_needed", "settings_read", "settings_write", "unlock", "publish_keys"]);
         expect(plugin.chainSeed).toBe(seed);
         expect(find("list")).toBeTruthy();
         // Nothing of it is kept in the browser's own stores.

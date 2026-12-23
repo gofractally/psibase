@@ -161,6 +161,9 @@ body[data-width="narrow"] .item.cant .again { font-size: 15px; }
 .seg button:first-child { border-left: 0; }
 .seg button:hover { background: var(--hi); }
 .seg button[aria-checked="true"] { background: var(--acc); color: var(--on-acc); font-weight: 600; }
+/* (A control that would write the account's settings while they cannot be written: off, with the reason beside it. src/settings-rows.ts.) */
+.seg button:disabled, button.item:disabled { opacity: 0.6; cursor: default; }
+.seg button:disabled:not([aria-checked="true"]):hover, button.item:disabled:hover { background: transparent; }
 body[data-width="narrow"] .choice { padding: 6px 10px 10px; }
 body[data-width="narrow"] .seg button { min-height: 44px; }
 body[data-width="narrow"] .choice small { font-size: 15px; }
@@ -343,6 +346,8 @@ body[data-width="narrow"] #ask .ask-x { width: 44px; height: 44px; }
 #bar #block-offer b { font-weight: 600; }
 /* What allowing means, in the dock's question about a host for an app's files: a line of its own under the question, in sight. */
 #bar #host-means { display: block; margin-top: 6px; color: var(--soft); font-size: 12.5px; line-height: 1.4; }
+/* (Where a "Don't allow" cannot be kept, the line that says so: under it, drawn the same way.) */
+#bar #host-unkept { display: block; margin-top: 6px; color: var(--soft); font-size: 12.5px; line-height: 1.4; }
 /* (A phone has no room for the question beside its answers: the question on rows of its own, the two answers under it, side by side.) */
 body[data-width="narrow"] #bar #host-ask { flex: 1 0 100%; }
 body[data-width="narrow"] #bar #host-ask ~ .press { flex: 1; }
@@ -390,15 +395,32 @@ body[data-width="narrow"] .switch.on::after { transform: translateX(20px); }
 #carried { position: fixed; z-index: 21; top: var(--top); left: 0; right: 0; display: flex; align-items: center; gap: 10px; padding: 8px calc(14px + env(safe-area-inset-right, 0px)) 8px calc(14px + env(safe-area-inset-left, 0px));
     background: var(--bar); border-bottom: 1px solid var(--line); font-size: 13px; color: var(--dim); }
 #carried p { margin: 0; min-width: 0; }
-#unpublished { position: fixed; z-index: 22; right: calc(12px + env(safe-area-inset-right, 0px)); bottom: calc(12px + env(safe-area-inset-bottom, 0px)); width: min(380px, calc(100% - 24px)); display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
+#unpublished, #settings-said { position: fixed; z-index: 22; right: calc(12px + env(safe-area-inset-right, 0px)); bottom: calc(12px + env(safe-area-inset-bottom, 0px)); width: min(380px, calc(100% - 24px)); display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
     background: var(--bar); border: 1px solid var(--line); border-radius: 12px; font-size: 13px; color: var(--dim); }
-#unpublished[hidden] { display: none; }
-#unpublished p { margin: 0; min-width: 0; }
+#unpublished[hidden], #settings-said[hidden] { display: none; }
+#unpublished p, #settings-said p { margin: 0; min-width: 0; }
 #unpublished b { color: var(--text); font-weight: 600; }
-#unpublished .press { flex: none; min-height: 32px; padding: 5px 12px; }
+#unpublished .press, #settings-said .press { flex: none; min-height: 32px; padding: 5px 12px; }
+/* STARTING WITH NEW SETTINGS (settings-anew.ts). The press stands under the reason; Home's question is a dialog of
+   the page's own over everything, inside the window on any screen, its two answers side by side at its foot. */
+#settings #settings-anew { margin: 10px 14px 0; }
+#settings-anew-ask { box-sizing: border-box; width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; padding: 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--bar); color: var(--text); box-shadow: var(--shadow); font-size: 14px; }
+#settings-anew-ask::backdrop { background: rgba(0, 0, 0, .5); }
+#settings-anew-ask h2 { margin: 0 0 10px; font-size: 17px; }
+#settings-anew-ask p { margin: 0 0 8px; color: var(--dim); }
+#settings-anew-ask ul { margin: 0 0 10px; padding-left: 20px; }
+#settings-anew-ask li { margin: 3px 0; }
+#settings-anew-ask .answers { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 14px; }
+body[data-width="narrow"] #settings-anew-ask { width: calc(100vw - 24px); padding: 16px; font-size: 15px; }
+body[data-width="narrow"] #settings-anew-ask ul { padding-left: 18px; }
+body[data-width="narrow"] #settings-anew-ask .answers .press { flex: 1; }
 /* (On a phone an app's own tabs are at the foot of its page: the word is under the dock's bar there, and over none of them.) */
-body[data-width="narrow"] #unpublished { font-size: 15px; top: calc(var(--top) + 8px); bottom: auto; left: calc(12px + env(safe-area-inset-left, 0px)); width: auto; }
-body[data-width="narrow"] #unpublished .press { min-height: 44px; }
+body[data-width="narrow"] #unpublished, body[data-width="narrow"] #settings-said { font-size: 15px; top: calc(var(--top) + 8px); bottom: auto; left: calc(12px + env(safe-area-inset-left, 0px)); width: auto; }
+body[data-width="narrow"] #unpublished .press, body[data-width="narrow"] #settings-said .press { min-height: 44px; }
+/* (The dock's word that a change of the settings was not kept, src/main.ts `fillSettingsSaid`: the same corner. Where both are up, it stands clear of the other.) */
+#unpublished:not([hidden]) + #settings-said { bottom: calc(112px + env(safe-area-inset-bottom, 0px)); }
+body[data-width="narrow"] #unpublished:not([hidden]) + #settings-said { top: calc(var(--top) + 112px); bottom: auto; }
+
 #carried b { color: var(--text); font-weight: 600; }
 #carried details { display: inline; }
 #carried details[open] { display: block; margin-top: 4px; }

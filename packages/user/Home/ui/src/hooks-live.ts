@@ -27,7 +27,7 @@ import type { PqlPrepared, PqlResponse } from "../../../../../external/psio/js/s
 import { accountNamePattern, appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP } from "./asks";
 import { DOCK } from "./carry";
-import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, ChangedKey, ChangedKeys, Door, Fuel, HomeHooks, Live, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, ChangedKey, ChangedKeys, Door, Fuel, HomeHooks, Live, Money, Receipt, SettingsFile, SettingsWritten, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, Watch } from "./hooks";
 import { claimantsOf } from "./hosts-core";
 import { MEMBERS_CHANGED, SESSION_ENDED } from "./roles-core";
 import { rolesAnswered } from "./roles-hooks";
@@ -120,14 +120,34 @@ const moneyOf = (token: number, held: { text?: unknown } | null | undefined, of:
     return !amount || !label ? null : { amount, label };
 };
 
-const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-/** (A plugin's answer writes a file's bytes as hex in capitals: read either way.) */
-const fromHex = (text: string) => {
-    const hex = text.toLowerCase();
-    if (hex.length % 2 || /[^0-9a-f]/.test(hex)) throw new Error("not bytes");
-    const out = new Uint8Array(hex.length / 2);
-    for (let i = 0; i < out.length; ++i) out[i] = parseInt(hex.slice(2 * i, 2 * i + 2), 16);
-    return out;
+/** Bytes, as an answer's byte values come where the call said they go beside its JSON (carry.ts `ask`, `intent`). */
+const isBytes = (value: unknown): value is Uint8Array => Object.prototype.toString.call(value) === "[object Uint8Array]";
+/** The id of a file as the Files app says it: 36 bytes, handed back as they came. */
+const isFileId = (value: unknown): value is Uint8Array => isBytes(value) && value.byteLength === 36;
+/** What the dock's plugin answers that is not what its call answers: said in words, and nothing is made of it. */
+const NOT_A_FILE = "the answer is not the settings file with its id";
+const NOT_A_WRITE = "the answer is not that of a write of the settings file";
+/**
+ * The answer of the dock's plugin's `settings_file`: none (there is no file), or the file's id and its bytes, EACH
+ * AS BYTES. Anything else (a byte value as text, an id of another length) is not read as a file: it throws.
+ */
+export const settingsFileOf = (said: unknown): SettingsFile | null => {
+    if (said === null) return null;
+    const file = said as { id?: unknown; bytes?: unknown } | undefined;
+    if (!file || !isFileId(file.id) || !isBytes(file.bytes)) throw new Error(NOT_A_FILE);
+    return { id: file.id, bytes: file.bytes };
+};
+/**
+ * The answer of the dock's plugin's `settings_write_if`: `Written` with the file's id now, or `Changed` with the id
+ * the file has (none: there is no file), EACH ID AS BYTES. Anything else is refused in words: nothing says a write
+ * was done that did not say so itself.
+ */
+export const settingsWrittenOf = (said: unknown): SettingsWritten => {
+    const answer = said as { Written?: unknown; Changed?: unknown } | null | undefined;
+    const keys = answer && typeof answer === "object" ? Object.keys(answer) : [];
+    if (keys.length === 1 && keys[0] === "Written" && isFileId(answer!.Written)) return { state: "written", id: answer!.Written };
+    if (keys.length === 1 && keys[0] === "Changed" && (answer!.Changed === null || isFileId(answer!.Changed))) return { state: "changed", id: answer!.Changed };
+    return { state: "refused", refused: NOT_A_WRITE };
 };
 
 export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHooks => {
@@ -136,7 +156,7 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
     /** Every open watch's way to ask again for the account now signed in. */
     const opened = new Set<() => void>();
 
-    const ask = (app: string, method: string, args?: object): Promise<unknown> => (door ? door.ask(app, method, args) : Promise.reject(new Error("no supervisor yet")));
+    const ask = (app: string, method: string, args?: object, inKind?: true): Promise<unknown> => (door ? door.ask(app, method, args, inKind) : Promise.reject(new Error("no supervisor yet")));
 
     // A PLUGIN'S EVENT, heard for as long as some watch wants it. The carrier keeps a listener for good (it has no way
     // to take one back), so one is given it per app and event, and it tells whoever listens now.
@@ -537,8 +557,9 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
                 if (over) stop();
             }),
 
-        // LIVE: home's own view, `settings { bytes }`, once its plugin follows the Files event (which must name the path).
-        settingsFile: read(() => ask(DOCK, "settings_read").then((said) => (typeof said === "string" ? fromHex(said) : null))),
+        // LIVE: home's own view, `settings { id bytes }`, once its plugin follows the Files event (which must name the path).
+        // ASKED, with its byte values wanted AS BYTES (the call gives none itself): the file's id and its sealed bytes.
+        settingsFile: read(() => ask(DOCK, "settings_file", undefined, true).then(settingsFileOf)),
 
         // LIVE: contacts' own view, `contact(account) { account }` (its schema keeps that field for the Contacts app's
         // own pages today, and has no word for whose list it is).
@@ -578,7 +599,9 @@ export const hooksLive = (prepared: () => Promise<Queries> = PREPARED): HomeHook
         // (`false`: it is no longer the key that was shown, or nothing was held: refused, with no words of the plugin's.)
         adoptKey: (key) => intent(KEY_ROOTS_APP, "adopt_key", { account: key.account, app: key.app, now: key.now }, (said) => said === true),
         dismissKey: (key) => intent(KEY_ROOTS_APP, "dismiss_key", { account: key.account, app: key.app, now: key.now }, (said) => said === true),
-        writeSettings: (bytes) => intent(DOCK, "settings_write", { bytes: toHex(bytes) }),
+        // (The bytes to write and the id they are written over go AS BYTES, beside the call's JSON; the answer's id comes so.)
+        settingsWriteIf: (bytes, was) =>
+            (door ? door.intent(DOCK, "settings_write_if", { bytes, was }) : Promise.reject(new Error("no supervisor yet"))).then(settingsWrittenOf, (why: unknown): SettingsWritten => ({ state: "refused", refused: wordsOf(why) })),
     };
 };
 

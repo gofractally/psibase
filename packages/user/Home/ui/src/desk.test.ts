@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain } from "./desk";
+import { accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -152,16 +152,6 @@ describe("THE DOCK'S ACCOUNT BY ITS TWO KEEPERS: the node's session and this dev
         expect(another.said).toContain("bob");
         expect(another.presses.map((p) => p.account)).toEqual(["alice", "bob"]);
         expect(another.presses.map((p) => p.label)).toEqual(["Continue as alice", "Continue as bob"]);
-    });
-});
-
-describe("the stars a device kept before the account had settings", () => {
-    it("are carried with the account's desk as they were kept, held to app names (keeping the desk does not take them away)", () => {
-        const stored = read(JSON.stringify({ v: 1, desks: { alice: { open: [], routes: {}, favs: ["forum", "forum", "BAD", 3, "tokens"] }, bob: { open: [], routes: {} } } }));
-        expect(stored.desks.alice.favs).toEqual(["forum", "tokens"]);
-        expect(stored.desks.bob.favs).toBeUndefined();
-        const many = read(JSON.stringify({ v: 1, desks: { alice: { favs: Array.from({ length: 60 }, (_, i) => `app${i}`) } } }));
-        expect(many.desks.alice.favs).toHaveLength(MAX_FAVS);
     });
 });
 
@@ -332,10 +322,6 @@ describe("the account's settings", () => {
         const asks = asksBlocking(undefined, "shop");
         expect(mayAsk({ asks }, "shop")).toBe(false);
         expect(mayAsk({ asks }, "tokens")).toBe(true);
-        // (Read back from the file or the device: only well-made entries.)
-        expect(cleanSettings({ asks: { shop: false, "Not An App": false, tokens: "no" } })).toEqual({ asks: { shop: false } });
-        expect(cleanSettings({ asks: ["shop"] })).toEqual({});
-        expect(mayAsk(cleanSettings({ asks }), "shop")).toBe(false);
         // "Allow again" takes the entry out, and leaves the others.
         expect(asksAllowing(asksBlocking(asks, "forum"), "shop")).toEqual({ forum: false });
         expect(mayAsk({ asks: asksAllowing(asks, "shop") }, "shop")).toBe(true);
@@ -349,20 +335,8 @@ describe("the account's settings", () => {
         expect(asksWithout(asks, new Set())).toBe(asks);
         expect(asksWithout(undefined, new Set(["shop"]))).toBeUndefined();
     });
-    it("are auto and no edited list for an account that chose nothing", () => {
-        expect(HOME_SETTINGS).toEqual({ appearance: "auto" });
-        expect(cleanSettings({})).toEqual({});
-    });
-    it("take only what is well made", () => {
-        expect(cleanSettings({ appearance: "sepia", favourites: "forum" })).toEqual({});
-        expect(cleanSettings({ appearance: "light", favourites: ["forum", "Not An App", "forum", 7, "tokens"] })).toEqual({ appearance: "light", favourites: ["forum", "tokens"] });
-        expect(cleanSettings({ favourites: [] })).toEqual({ favourites: [] });
-        // The home screen as the person arranged it (launcher-kept.ts): a layout of apps' accounts, or nothing.
-        expect(cleanSettings({ launcher: { pages: [["tokens", "Not An App", { id: "f:1", name: "Money", apps: ["forum", "chat"] }], ["mail"]] } })).toEqual({ launcher: { pages: [["tokens", { id: "f:1", name: "Money", apps: ["forum", "chat"] }], ["mail"]] } });
-        expect(cleanSettings({ launcher: ["tokens"] })).toEqual({});
-        // "May reach me when closed": the account's word app by app; NO app is on until it says so, whatever its name.
-        expect(cleanSettings({ reach: { chat: false, mailapp: true, "Not An App": true, forum: "yes" } })).toEqual({ reach: { chat: false, mailapp: true } });
-        expect(cleanSettings({ reach: ["chat"] })).toEqual({});
+    it("what each app may do is the account's word, app by app; the device's copy of the record has a key of its own", () => {
+        // "May reach me when closed": NO app is on until the account says so, whatever its name.
         expect(mayReachClosed(undefined, "chat")).toBe(false);
         expect(mayReachClosed({}, "chat")).toBe(false);
         expect(mayReachClosed({ reach: { chat: true } }, "chat")).toBe(true);
@@ -370,14 +344,14 @@ describe("the account's settings", () => {
         expect(mayReachClosed({ reach: { chat: false, mailapp: true } }, "chat")).toBe(false);
         expect(mayReachClosed({ reach: { chat: false, mailapp: true } }, "mailapp")).toBe(true);
         // "May use the camera and microphone": NO app until the account says so, whatever its name; it is the frame's `allow`.
-        expect(cleanSettings({ media: { chat: false, mailapp: true, "Not An App": true } })).toEqual({ media: { chat: false, mailapp: true } });
         expect(frameAllow(undefined, "chat")).toBe("clipboard-write");
         expect(frameAllow({}, "chat")).toBe("clipboard-write");
         expect(frameAllow({ media: { chat: true } }, "chat")).toBe("clipboard-write; camera; microphone");
         expect(frameAllow(undefined, "forum")).toBe("clipboard-write");
         expect(frameAllow({ media: { chat: false } }, "chat")).toBe("clipboard-write");
         expect(mayUseMedia({ media: { mailapp: true } }, "mailapp")).toBe(true);
-        expect(settingsKeyOf("alice")).toBe("home.settings.v1.alice");
+        // (Not the key the dock kept its text form under before the record: that one is never read.)
+        expect(settingsKeyOf("alice")).toBe("home.settings.v2.alice");
     });
 });
 

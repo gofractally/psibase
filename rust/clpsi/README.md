@@ -21,6 +21,7 @@ clpsi session tokens --yes          # lines on stdin: `call <method> [json]`, `w
 clpsi open tokens --headless --size 100x30 --keys 'until:psi 3 dump'
 clpsi key generate|import|export [--pem|--wif]|public|list ;  clpsi whoami ;  clpsi logout
 clpsi background ;  clpsi background on|off exchange1               # "Background transactions": the apps that asked, and your switch for each
+clpsi settings ;  clpsi settings appearance dark|auto|light        # your settings on this network: the appearance, kept in your Files
 ```
 
 The first network a home is used with is remembered (`clpsi -a https://<node>` once, then `clpsi`
@@ -446,12 +447,21 @@ wallet says "bob sent you 5.0000 psi"), clpsi shows it on its title bar
 until that app is in front again.
 
 `u` on the home screen signs in as the next account of the vault, `o` signs
-out. One session is one user: the session ends, and another begins with a
+out, and `t` shows the settings: clpsi's own screen, with what `clpsi
+settings` prints and the three appearances to choose from (↑↓ or a number,
+written at Enter; Esc or `F1` leads back). In a terminal the dock has no
+view, so a person's settings are the client's to show, as signing in is: no
+app's module draws that screen or sees one of its keys. One session is one user: the session ends, and another begins with a
 new broker and new instances of every plugin and view. A view asks for the
 same with the client's services (`term::ask_client()`): `identity()` (who,
 where, who else could be), `switch_to(account)`, `sign_out()`; and
 `file(path)`, the bytes of a file the user named (a view has no file
-system; at most 512 KiB, plain files only).
+system; at most 512 KiB, plain files only). The landing page's `t` asks
+for the settings screen with `term::client().settings()`, a notification:
+clpsi brings its screen up only for the view the person is in and only
+after a key the person gave that view (asked for by a view of itself,
+nothing comes up), as one screen however often it is asked for, and tells
+the view nothing of it.
 
 A view has no clock and may not wait in a call. Its one timer is the
 client's: `term::client().wake(ms)`, and the client says `tick` to it once,

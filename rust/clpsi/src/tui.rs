@@ -105,14 +105,49 @@ impl Seat {
         }
     }
 
-    /// The user leaves (or a script is at its end): how that ends it.
-    fn leave(&mut self) -> Outcome {
+    /// THE USER LEAVES CLPSI (Ctrl-C): how that ends the session, now.
+    /// None: a choice of the settings is on its way, and the session ends
+    /// when that is at its end ([`Seat::over`]; the whole screen says so
+    /// meanwhile: [`App::leaves`]). Said again, it ends now.
+    fn leaving(&mut self) -> Option<Outcome> {
         match self {
-            Seat::Local(app, driver) => app.outcome(driver),
-            Seat::Remote(remote) => remote.outcome().unwrap_or_else(|| {
-                remote.bye();
-                Outcome::Quit
-            }),
+            Seat::Local(app, driver) => app.leaves(driver, true).then(|| app.outcome(driver)),
+            Seat::Remote(remote) => remote.leaving(),
+        }
+    }
+
+    /// The terminal is gone, or a script is at its end: nobody is there to
+    /// press anything any more. A choice of the settings that is on its
+    /// way is carried to its end first (a wait that has an end:
+    /// [`App::leaves`]); then how the session ended.
+    async fn gone(&mut self) -> Outcome {
+        match self {
+            Seat::Local(app, driver) => {
+                app.leaves(driver, false);
+                while !app.over(driver) {
+                    app.step(driver, crate::driver::NO_LIMIT).await;
+                }
+                app.outcome(driver)
+            }
+            Seat::Remote(remote) => {
+                let mut ended = remote.leaving();
+                loop {
+                    if let Some(outcome) = ended {
+                        break outcome;
+                    }
+                    remote.step(crate::driver::NO_LIMIT).await;
+                    ended = remote.outcome();
+                }
+            }
+        }
+    }
+
+    /// Why a choice of the settings was not written, where it came to its
+    /// end while this terminal was leaving: once ([`App::last_words`]).
+    fn last_words(&mut self) -> Option<String> {
+        match self {
+            Seat::Local(app, _) => app.last_words(),
+            Seat::Remote(remote) => remote.last_words(),
         }
     }
 
@@ -191,6 +226,28 @@ pub struct App {
     home: Option<String>,
     /// The client's own sign-in screen, while it is shown.
     signin: Option<crate::signin::SignIn>,
+    /// The client's own settings at this terminal
+    /// ([`crate::settings_screen`]): their screen while it is shown, and A
+    /// CHOICE ON ITS WAY INTO THE FILE, which this loop carries to its end
+    /// whether or not the screen is shown ([`App::settle`]). Until it is
+    /// at its end the session is not over ([`App::over`]).
+    settings: crate::settings_screen::Settings,
+    /// What the bar was made to say of a choice that was not written with
+    /// its screen gone (the frame's notice as it was set then; empty:
+    /// nothing): a choice made after it takes that line off.
+    settings_said: String,
+    /// Why a choice of the settings was not written, where it came to its
+    /// end while this terminal was leaving: for the plain terminal, after
+    /// the screen is put back ([`App::last_words`]).
+    last_words: Option<String>,
+    /// The view the person's LAST key went to (a press on a region a view
+    /// declared is that key): what lets that view, and no other, bring the
+    /// client's settings screen up. It is over with any other act of
+    /// theirs (a key that went elsewhere, a press of the pointer) and when
+    /// that screen is left: what a view asks of itself, on a clock or in a
+    /// loop, brings nothing up, so no view can keep the screen coming back
+    /// or stand in the way home.
+    keyed: Option<String>,
     /// The app the user came home from: the home key, pressed at home,
     /// goes back to it.
     back: Option<String>,
@@ -257,6 +314,10 @@ impl App {
             typed: String::new(),
             home,
             signin: None,
+            settings: crate::settings_screen::Settings::of(seat),
+            settings_said: String::new(),
+            last_words: None,
+            keyed: None,
             back: None,
             esc_idle: 0,
             key_replaced_shown: false,
@@ -464,9 +525,43 @@ impl App {
             .is_some_and(|signin| signin.waits_for_the_browser())
     }
 
-    /// Whether this terminal's session is over (see [`App::outcome`]).
+    /// Whether this terminal's session is over (see [`App::outcome`]). NOT
+    /// WHILE A CHOICE OF THE SETTINGS IS ON ITS WAY: a person who chose
+    /// with Enter and then left clpsi has chosen, and the choice is
+    /// carried to its end first ([`App::settle`]; that the wait has an
+    /// end: [`App::leaves`]).
     pub fn over(&self, driver: &Driver) -> bool {
-        driver.term(self.seat).quit
+        driver.term(self.seat).quit && self.settings.changing_to().is_none()
+    }
+
+    /// THE PERSON AT THIS TERMINAL LEAVES CLPSI (`said`: by their own
+    /// word, Ctrl-C; else their terminal is gone, and nobody is there to
+    /// say anything). `true`: the session is over now. `false`: A CHOICE
+    /// OF THE SETTINGS IS ON ITS WAY, and the session is over when that is
+    /// at its end ([`App::over`]). Until then the whole screen says what
+    /// is waited for ([`App::grid`]), and nothing typed goes anywhere. SAID
+    /// AGAIN, it is over now: nobody is kept who will not wait.
+    ///
+    /// THE WAIT HAS AN END. A choice asks Home's plugin at most
+    /// [`crate::settings::TRIES`] times to write and, between two of
+    /// those, once for the file. Each of these has the broker's time for a
+    /// module's answer
+    /// ([`psibase_broker::broker::REQUEST_TIMEOUT_MS`]) and ends badly when
+    /// that is over. That time stands still only while a person sits at a
+    /// question; from now on a question at THIS terminal is answered as a
+    /// terminal that has gone answers it, and a view that is to be
+    /// presented here is not ([`App::settle`]).
+    pub fn leaves(&mut self, driver: &mut Driver, said: bool) -> bool {
+        let terminal = driver.terminal(self.seat);
+        let again = std::mem::replace(&mut terminal.quit, true);
+        self.settings.changing_to().is_none() || (said && again)
+    }
+
+    /// Why a choice of the settings was not written, where it came to its
+    /// end while this terminal was leaving: once. It is said on the plain
+    /// terminal, after the screen is put back.
+    pub fn last_words(&mut self) -> Option<String> {
+        self.last_words.take()
     }
 
     /// The terminal has gone and the driver goes on without it (a broker
@@ -603,6 +698,47 @@ impl App {
             let signin = self.sign_in_screen(driver, driver.accounts(), &then);
             self.signin = Some(signin);
         }
+        // A view asked for the client's own settings screen
+        // (`term::screen::Api::settings`). ONLY THE VIEW THE PERSON IS IN IS
+        // HEARD, AND ONLY AFTER A KEY THEY GAVE IT: the one in front, their
+        // last key its own, with no sign-in screen over it, and not a view
+        // brought up for another app's decision. What any other view asked,
+        // and what a view asks of itself, is dropped here, and nothing is
+        // kept for later: asked for over and over, it is the one screen,
+        // and once that is left only a key of the person's brings another.
+        let asked = std::mem::take(&mut driver.terminal(self.seat).settings_asked);
+        let heard = self
+            .front
+            .as_ref()
+            .is_some_and(|front| asked.contains(front) && self.keyed.as_ref() == Some(front));
+        if heard && self.signin.is_none() && self.presenting.is_none() {
+            self.settings_shown(driver);
+        }
+        // THIS TERMINAL IS LEAVING and waits only for a choice of the settings that is on its
+        // way ([`App::leaves`]): nobody is at it any more. Its settings screen is over, and a
+        // question that is open here, or comes up, is answered as a terminal that has gone
+        // answers it: the wait for the choice's end is never a wait for a person.
+        let leaving = driver.term(self.seat).quit;
+        if leaving && self.settings.changing_to().is_some() {
+            self.settings_left(driver);
+            while driver.question(self.seat).is_some() {
+                driver.answer(self.seat, Answer::Gone);
+            }
+        }
+        // The client's own settings: what their screen asked for has come, or not yet; and A
+        // CHOICE ON ITS WAY is carried on, with the screen shown or not. Where it ends badly
+        // with no screen to say so, the sentence the screen would have shown is said on the
+        // frame, where the client's own sentences are said; or, where this terminal is
+        // leaving, kept for its plain screen (there is no frame after it).
+        if let Some(why) = self.settings.settle(driver) {
+            match leaving {
+                true => self.last_words = Some(why),
+                false => {
+                    self.notice = format!("settings: {why}");
+                    self.settings_said = self.notice.clone();
+                }
+            }
+        }
         // The account's key was replaced: said on the frame, and the
         // client's sign-in screen comes up for signing in again.
         if std::mem::take(&mut driver.terminal(self.seat).key_replaced)
@@ -649,11 +785,12 @@ impl App {
             if already {
                 continue;
             }
-            if self
-                .left
-                .contains(&(presentation.app.clone(), presentation.request.clone()))
+            if driver.term(self.seat).quit
+                || self
+                    .left
+                    .contains(&(presentation.app.clone(), presentation.request.clone()))
             {
-                // The user walked away from this one: it waits in its app.
+                // The user walked away from this one, or is leaving clpsi: it waits in its app.
                 driver
                     .broker
                     .presentation_undecided(&presentation.app, &presentation.request);
@@ -665,6 +802,8 @@ impl App {
             let back = self.front.clone();
             match self.open(driver, &presentation.app) {
                 Ok(()) => {
+                    // (The person is taken to that view: the client's settings screen is over.)
+                    self.settings_left(driver);
                     let body =
                         psio::to_pssz(&(presentation.route.clone(), presentation.request.clone()));
                     driver.tell_view(self.seat, &presentation.app, "present", body);
@@ -850,6 +989,12 @@ impl App {
     /// A key: to the open question if there is one, and to nobody else then;
     /// clpsi's own (F1: the home screen); otherwise to the view in front.
     pub fn key(&mut self, driver: &mut Driver, key: Key) {
+        // (Until this key is handed to a view, the person's last key went to none.)
+        self.keyed = None;
+        // (This terminal is leaving: nothing typed here goes anywhere any more.)
+        if driver.term(self.seat).quit {
+            return;
+        }
         // The home's session changed elsewhere: nothing typed here goes to
         // a view, a question or a command any more (it was meant for the
         // session that is over). Enter goes on, and not a key that was
@@ -886,6 +1031,26 @@ impl App {
                 self.told.pop_front();
                 return;
             }
+            // The client's own settings screen takes every key while shown:
+            // no view is sent one. The home key and Esc lead back to where
+            // the person was.
+            if self.settings.shown() {
+                let step = self.settings.key(driver, &key);
+                if home_key || step == crate::settings_screen::Step::Leave {
+                    self.settings_left(driver);
+                }
+                // (A choice is on its way: what the bar says of an earlier one that was not
+                // written is over.)
+                if self.settings.changing_to().is_some() {
+                    let said = std::mem::take(&mut self.settings_said);
+                    if self.notice == said {
+                        self.notice.clear();
+                    }
+                }
+                // (What the key asked for is carried, and what came is looked at.)
+                self.settle(driver);
+                return;
+            }
             if home_key {
                 if !self.direct {
                     self.toggle_home(driver);
@@ -901,6 +1066,7 @@ impl App {
                     let app = self.front.clone().unwrap_or_default();
                     let before = (key.code == "Esc")
                         .then(|| driver.term(self.seat).frames.get(&app).cloned());
+                    self.keyed = Some(app.clone());
                     driver.tell_view(self.seat, &view, "key", psio::to_pssz(&(key,)));
                     self.settle(driver);
                     match before {
@@ -973,8 +1139,29 @@ impl App {
         }
     }
 
+    /// The client's own settings screen comes up, over whatever is in
+    /// front (which stays as it is behind it). One at a time: asked for
+    /// while it is shown, it is the one that is shown.
+    fn settings_shown(&mut self, driver: &mut Driver) {
+        if !self.settings.shown() {
+            self.settings.show(driver);
+            // (What it asked for is carried, and what came is looked at.)
+            self.settle(driver);
+        }
+    }
+
+    /// The settings screen is left: what was in front is in front again.
+    /// (A choice on its way stays this terminal's: [`App::settle`].)
+    fn settings_left(&mut self, driver: &mut Driver) {
+        if self.settings.leave(driver) {
+            // (The key that brought it up has had its screen.)
+            self.keyed = None;
+        }
+    }
+
     /// The home screen's keys: an app by its row or its number; `u`: the
-    /// next account of the vault; `o`: sign out; `q`: leave.
+    /// next account of the vault; `t`: the settings; `o`: sign out; `q`:
+    /// leave.
     fn home_key(&mut self, driver: &mut Driver, key: &Key) {
         use term::numbered::{self, Meant};
         let count = self.available.len();
@@ -1010,6 +1197,7 @@ impl App {
                     driver.terminal(self.seat).quit = true;
                 }
             }
+            ("t", _) => self.settings_shown(driver),
             ("o", _) if !driver.user.is_empty() => {
                 driver.terminal(self.seat).switch = Some(None);
                 driver.terminal(self.seat).quit = true;
@@ -1059,8 +1247,14 @@ impl App {
     }
 
     pub fn mouse(&mut self, driver: &mut Driver, kind: &str, x: u16, y: u16) {
-        if self.moved.is_some() {
+        // (The home's session changed elsewhere, or this terminal is leaving: a press goes nowhere.)
+        if self.moved.is_some() || driver.term(self.seat).quit {
             return;
+        }
+        // (A press is the person's act as a key is: their last key is the last no more. A press
+        // on a region a view declared is handed on as that key, below.)
+        if kind == "down" {
+            self.keyed = None;
         }
         // The chooser of files declares its rows as a view does.
         if let Some((_, picker)) = self.chooser.as_ref().filter(|_| {
@@ -1119,6 +1313,11 @@ impl App {
                     );
                 }
             }
+            return;
+        }
+        // The client's own settings screen is the keys': a press in it does
+        // nothing, and reaches no view behind it.
+        if self.settings.shown() {
             return;
         }
         match self.view() {
@@ -1181,8 +1380,12 @@ impl App {
         let app = self.bar_name();
         let (home, _, account) = screen::bar_regions(&app, &driver.user, &self.network);
         if home.contains(&x) {
-            if self.signin.take().is_none() && !self.direct {
-                self.toggle_home(driver);
+            if self.signin.take().is_none() {
+                if self.settings.shown() {
+                    self.settings_left(driver);
+                } else if !self.direct {
+                    self.toggle_home(driver);
+                }
             }
             self.signin_wake(driver);
         } else if account.contains(&x) && self.signin.is_none() {
@@ -1207,6 +1410,7 @@ impl App {
     fn bar_name(&self) -> String {
         match (&self.signin, &self.front) {
             (Some(_), _) => "sign in".to_string(),
+            _ if self.settings.shown() => "settings".to_string(),
             (None, Some(service)) => service.clone(),
             (None, None) => "home".to_string(),
         }
@@ -1304,6 +1508,12 @@ impl App {
     }
 
     pub fn grid(&self, driver: &Driver) -> Grid {
+        // THIS TERMINAL IS LEAVING, and a choice of the settings is on its way: the whole
+        // screen says what clpsi waits for, and how to leave without waiting.
+        if let (true, Some(to)) = (driver.term(self.seat).quit, self.settings.changing_to()) {
+            let lines = crate::settings_screen::leaving(to);
+            return screen::host_notice(self.size.0, self.size.1, &lines);
+        }
         if let Some((what, how, _)) = &self.moved {
             return screen::host_notice(
                 self.size.0,
@@ -1322,6 +1532,9 @@ impl App {
                 .question(self.seat)
                 .is_some_and(|question| question.is_chooser())
         });
+        // The client's own settings screen, for the view's region, while it is shown.
+        let (_, _, view_cols, view_rows) = screen::view_region(self.size.0, self.size.1);
+        let settings = self.settings.frame(view_cols, view_rows);
         let (name, frame, hint) = match (&self.signin, &self.front) {
             // The client's chooser of files, in the view's region.
             _ if chooser.is_some() => {
@@ -1335,6 +1548,8 @@ impl App {
                 home = signin.frame(cols, rows);
                 ("sign in", Some(&home), signin.hint())
             }
+            // The client's own settings screen, in the view's region.
+            _ if settings.is_some() => ("settings", settings.as_ref(), self.settings.hint()),
             (None, front) => match front {
                 Some(service) => (
                     service.as_str(),
@@ -1348,14 +1563,14 @@ impl App {
                 ),
                 None => {
                     home = self.home(driver);
-                    ("home", Some(&home), "↑↓ and Enter, or a number: open an app   u switch account   o sign out   q quit")
+                    ("home", Some(&home), "↑↓ and Enter, or a number: open an app   u switch account   t settings   o sign out   q quit")
                 }
             },
         };
         // The way out is always said, and is always the client's.
         let leave = if self.presenting.is_some() {
             "F1 back, undecided".to_string()
-        } else if self.signin.is_some() {
+        } else if self.signin.is_some() || self.settings.shown() {
             "Esc back  Ctrl-C leaves".to_string()
         } else if self.direct {
             "Ctrl-C leaves".to_string()
@@ -1555,6 +1770,25 @@ pub fn terminal_size() -> Result<(u16, u16)> {
 
 /// clpsi, full screen, until the user leaves it (or asks to be somebody else).
 pub async fn interactive(mut app: Seat) -> Result<Outcome> {
+    let outcome = full_screen(&mut app).await;
+    // (The screen is put back: what is said now stays on the plain terminal.)
+    said_at_the_end(&mut app, &mut std::io::stderr());
+    outcome
+}
+
+/// WHAT IS SAID ON THE PLAIN TERMINAL WHEN A SESSION HAS ENDED: why a
+/// choice of the settings was not written, where it came to its end while
+/// the terminal was leaving (in the sentence the settings screen would
+/// have shown). A choice that was written says nothing.
+pub(crate) fn said_at_the_end(app: &mut Seat, plain: &mut impl Write) {
+    if let Some(why) = app.last_words() {
+        let _ = writeln!(plain, "clpsi: settings: {why}");
+    }
+}
+
+/// The session on the terminal's whole screen, which is put back however
+/// this ends.
+async fn full_screen(app: &mut Seat) -> Result<Outcome> {
     crossterm::terminal::enable_raw_mode()?;
     let _restore = Restore;
     let mut out = std::io::stdout();
@@ -1586,7 +1820,7 @@ pub async fn interactive(mut app: Seat) -> Result<Outcome> {
         .lock()
         .await;
 
-    attended(&mut app, &mut rx, &mut out).await
+    attended(app, &mut rx, &mut out).await
 }
 
 /// THE LOOP OF AN ATTENDED TERMINAL. The screen is painted where it
@@ -1615,14 +1849,22 @@ pub(crate) async fn attended(
         tokio::select! {
             _ = app.step(crate::driver::NO_LIMIT) => {}
             event = events.recv() => {
-                let Some(event) = event else { return Ok(app.leave()) };
-                if terminal_event(app, event) {
-                    return Ok(app.leave());
-                }
-                while let Ok(event) = events.try_recv() {
+                // (The terminal itself is gone: nobody presses anything any more.)
+                let Some(event) = event else { return Ok(app.gone().await) };
+                // THE KEY THAT LEAVES ends the session now; or, where a choice of the
+                // settings is on its way, when that is at its end (the loop goes on until
+                // then, and the key pressed again ends it now).
+                let mut ended = match terminal_event(app, event) {
+                    true => app.leaving(),
+                    false => None,
+                };
+                while let (None, Ok(event)) = (&ended, events.try_recv()) {
                     if terminal_event(app, event) {
-                        return Ok(app.leave());
+                        ended = app.leaving();
                     }
+                }
+                if let Some(outcome) = ended {
+                    return Ok(outcome);
                 }
             }
         }
@@ -1767,10 +2009,14 @@ pub async fn headless(mut app: Seat, script: &str) -> Result<Outcome> {
         }
     }
     write!(out, "{}", app.grid().to_text())?;
-    Ok(match ended {
+    let outcome = match ended {
         Some(outcome) => outcome,
-        None => app.leave(),
-    })
+        // (The script is at its end: a choice of the settings that is on its way is carried
+        // to its end before the session is.)
+        None => app.gone().await,
+    };
+    said_at_the_end(&mut app, &mut std::io::stderr());
+    Ok(outcome)
 }
 
 #[cfg(test)]
@@ -2198,6 +2444,697 @@ mod tests {
         seat.key(key("Down"));
         let text = seat.grid().to_text();
         assert!(!text.contains("changed in another terminal"), "{text}");
+    }
+
+    /// THE SETTINGS SCREEN IS THE CLIENT'S OWN, reached from the person's
+    /// place on clpsi's own list with `t`: the bar names it, it shows what
+    /// is kept, EVERY KEY AND PRESS IS ITS OWN (none reaches the list
+    /// behind it), a choice made in it is written, and Esc, the home key or
+    /// a press on the bar's `clpsi` leads back. A view presented for a
+    /// decision takes its place.
+    #[test]
+    fn t_on_clpsis_own_list_brings_up_the_settings_screen_and_esc_or_the_home_key_leads_back() {
+        use crate::settings::tests::{alices_of, vector, AUTO, DARK};
+        let mut alice = alices_of("tui-settings", true);
+        alice.keeps(DARK);
+        // (One app on the list, its view open already: a key or a press that reached the list behind
+        // would bring it to the front, and no network is needed for that.)
+        alice.driver.open_view(1, "shop", Box::new(Fake::default()));
+        let mut app = App::new(
+            &mut alice.driver,
+            1,
+            false,
+            vec!["shop".to_string()],
+            "psibase.test",
+            (160, 24),
+        );
+        app.open.push("shop".to_string());
+        let text = |app: &App, driver: &Driver| app.grid(driver).to_text();
+        let bar = |text: &str| text.lines().next().unwrap_or_default().to_string();
+        // The home screen says the key, in the person's place.
+        let home = text(&app, &alice.driver);
+        assert!(
+            home.contains("u switch account   t settings   o sign out"),
+            "{home}"
+        );
+        press(&mut app, &mut alice.driver, &["t"]);
+        let shown = text(&app, &alice.driver);
+        assert!(
+            bar(&shown).contains("clpsi  settings │ alice")
+                && shown.contains("appearance: Dark")
+                && shown.contains("↑↓ or a number, then Enter: choose")
+                && shown.contains("Esc back"),
+            "{shown}"
+        );
+        // EVERY KEY AND PRESS IS THE SCREEN'S: `q` does not leave clpsi, a number opens no app (here it
+        // marks what is chosen already), and a press where the list behind has its row opens nothing.
+        let (vx, vy, _, _) = screen::view_region(160, 24);
+        press(&mut app, &mut alice.driver, &["q", "1"]);
+        app.mouse(&mut alice.driver, "down", vx + 4, vy + HOME_FIRST_ROW);
+        assert_eq!(
+            (alice.driver.terminal(1).quit, app.front.clone()),
+            (false, None)
+        );
+        // A choice made here is written, and the line is the new one.
+        press(&mut app, &mut alice.driver, &["Down", "Enter"]);
+        let shown = text(&app, &alice.driver);
+        assert!(
+            shown.contains("appearance: Auto") && alice.kept() == Ok(vector(AUTO)),
+            "{shown}"
+        );
+        // Esc leads back to the list; so do the home key and a press on the bar's `clpsi`.
+        press(&mut app, &mut alice.driver, &["Esc"]);
+        let after_esc = text(&app, &alice.driver);
+        press(&mut app, &mut alice.driver, &["t", "F1"]);
+        let after_home = text(&app, &alice.driver);
+        press(&mut app, &mut alice.driver, &["t"]);
+        let (clpsi, _, _) = screen::bar_regions("settings", "alice", "psibase.test");
+        app.mouse(&mut alice.driver, "down", clpsi.start, 0);
+        let after_press = text(&app, &alice.driver);
+        assert!(
+            bar(&after_esc).contains("clpsi  home") && after_esc.contains("Your apps"),
+            "{after_esc}"
+        );
+        assert_eq!(
+            (after_home == after_esc, after_press == after_esc),
+            (true, true),
+            "{after_home}\n{after_press}"
+        );
+        // The bar's own regions are where the bar is drawn while this screen is shown: a press on the
+        // account's last cell is the sign-in screen's, as from any other place.
+        press(&mut app, &mut alice.driver, &["t"]);
+        let (_, _, account) = screen::bar_regions("settings", "alice", "psibase.test");
+        app.mouse(&mut alice.driver, "down", account.end - 1, 0);
+        assert!(app.signin.take().is_some());
+        press(&mut app, &mut alice.driver, &["Esc"]);
+        // A view presented for a decision takes the screen's place: the person is taken to that view,
+        // and what the screen had asked for (it has not come yet) is kept for nobody when it comes.
+        alice.home.takes_its_time();
+        press(&mut app, &mut alice.driver, &["t"]);
+        alice
+            .driver
+            .terminal(1)
+            .presentations
+            .push_back(psibase_broker::Presentation {
+                app: "shop".to_string(),
+                route: "decide".to_string(),
+                request: "r1".to_string(),
+                asker: "home".to_string(),
+                origin: "home".to_string(),
+            });
+        app.settle(&mut alice.driver);
+        let presented = text(&app, &alice.driver);
+        assert!(
+            presented.contains("You are now in shop") && !presented.contains("appearance:"),
+            "{presented}"
+        );
+        alice.home.answers(&mut alice.driver);
+        assert_eq!(alice.driver.own_waiting(), (0, 0));
+    }
+
+    /// A CHOICE MADE WITH ENTER IS THE TERMINAL'S, NOT THE SCREEN'S: the
+    /// screen left while the write is on its way, the terminal's loop
+    /// carries the choice to its end. An end that is good says nothing. AN
+    /// END THAT IS BAD IS SAID ON THE BAR, where the client's own sentences
+    /// are said, in the sentence the screen would have shown. It stays
+    /// there while the screen is looked at again, and a choice made after
+    /// it takes it off.
+    #[test]
+    fn a_choice_whose_screen_was_left_ends_in_the_terminals_loop_and_a_bad_end_is_said_on_the_bar()
+    {
+        use crate::settings::tests::{alices_of, vector, DARK, LIGHT, NO_FOLDER_SAID};
+        let mut alice = alices_of("tui-settings-left", true);
+        alice.keeps(DARK);
+        let mut app = App::new(
+            &mut alice.driver,
+            1,
+            false,
+            Vec::new(),
+            "psibase.test",
+            (300, 24),
+        );
+        let bar = |app: &App, driver: &Driver| {
+            let text = app.grid(driver).to_text();
+            text.lines().next().unwrap_or_default().to_string()
+        };
+        // Light is chosen, and the screen is left while Home takes its time over the write.
+        press(&mut app, &mut alice.driver, &["t", "3"]);
+        alice.home.takes_its_time();
+        press(&mut app, &mut alice.driver, &["Enter", "Esc"]);
+        let left = bar(&app, &alice.driver);
+        // It is written with nobody at the screen: nothing is said.
+        alice.home.answers(&mut alice.driver);
+        app.settle(&mut alice.driver);
+        assert_eq!(
+            (
+                left.contains("clpsi  home │ alice"),
+                bar(&app, &alice.driver).contains('✉'),
+                alice.kept()
+            ),
+            (true, false, Ok(vector(LIGHT)))
+        );
+        // Dark is chosen, the screen is left, and Home refuses the write: the bar says so, in the
+        // sentence the screen would have shown.
+        press(&mut app, &mut alice.driver, &["t", "1"]);
+        alice.home.takes_its_time();
+        alice.home.refuses_a_write(Some(NO_FOLDER_SAID));
+        press(&mut app, &mut alice.driver, &["Enter", "Esc"]);
+        alice.home.answers(&mut alice.driver);
+        app.settle(&mut alice.driver);
+        let said = "✉ settings: not changed: Home has no folder in your Files to keep it in. Allow Home its folder again in Files, under Apps, then choose again";
+        let refused = bar(&app, &alice.driver);
+        // It stays while the screen is looked at again, and a choice made then takes it off (Home
+        // writes now).
+        press(&mut app, &mut alice.driver, &["t"]);
+        let looked = bar(&app, &alice.driver);
+        alice.home.refuses_a_write(None);
+        press(&mut app, &mut alice.driver, &["1", "Enter"]);
+        assert_eq!(
+            (
+                refused.contains(said),
+                looked.contains(said),
+                bar(&app, &alice.driver).contains('✉'),
+                alice.kept()
+            ),
+            (true, true, false, Ok(vector(DARK)))
+        );
+    }
+
+    /// CLPSI LEFT WHILE A CHOICE IS ON ITS WAY: the session is not over
+    /// until the choice is at its end. Meanwhile the whole screen says what
+    /// is waited for and how to leave without waiting, and NOBODY IS AT
+    /// THE TERMINAL ANY MORE: nothing typed goes anywhere, a question that
+    /// is open at it is answered as a terminal that has gone answers it,
+    /// and a view that is to be presented at it is not. When the choice is
+    /// written the session is over, and nothing is left to say.
+    #[test]
+    fn a_terminal_left_with_a_choice_on_its_way_is_over_when_the_choice_is_at_its_end() {
+        use crate::settings::tests::{alices_of, vector, DARK, LIGHT};
+        use psibase_client_plugin::envelope::ERROR;
+        let mut alice = alices_of("tui-settings-quit", true);
+        alice.keeps(DARK);
+        let view = Fake::default();
+        alice.driver.open_view(1, "shop", Box::new(view.clone()));
+        let mut app = App::new(
+            &mut alice.driver,
+            1,
+            false,
+            vec!["shop".to_string()],
+            "psibase.test",
+            (160, 24),
+        );
+        app.open.push("shop".to_string());
+        press(&mut app, &mut alice.driver, &["t", "3"]);
+        alice.home.takes_its_time();
+        // Light is chosen, the screen is left, and `q` on the list leaves clpsi: not yet.
+        press(&mut app, &mut alice.driver, &["Enter", "Esc", "q"]);
+        let waiting = app.grid(&alice.driver).to_text();
+        assert!(
+            !app.over(&alice.driver)
+                && waiting.contains(
+                    "clpsi: the appearance you chose (Light) is being written to your settings."
+                )
+                && waiting.contains("clpsi leaves when it is written.")
+                && waiting.contains("Ctrl-C leaves now: the choice may then not be written."),
+            "{waiting}"
+        );
+        // NOTHING TYPED GOES ANYWHERE: `t` brings no screen up, a number and a press on the list's
+        // row open no app.
+        let (vx, vy, _, _) = screen::view_region(160, 24);
+        press(&mut app, &mut alice.driver, &["t", "1"]);
+        app.mouse(&mut alice.driver, "down", vx + 4, vy + HOME_FIRST_ROW);
+        assert_eq!(
+            (
+                app.settings.shown(),
+                app.front.clone(),
+                app.grid(&alice.driver).to_text() == waiting
+            ),
+            (false, None, true)
+        );
+        // A QUESTION THAT COMES UP AT IT is answered as a terminal that has gone answers it, and A
+        // VIEW THAT IS TO BE PRESENTED AT IT is not presented: the wait is for the choice alone.
+        let serving = the_view_asks(&mut alice.driver, &alice.shop, &view, 1);
+        let question = host::Question {
+            title: "Really?".to_string(),
+            text: "buy it".to_string(),
+            choices: vec!["Yes".to_string(), "No".to_string()],
+        };
+        asks_host(
+            &mut alice.driver,
+            &alice.shop,
+            "shop",
+            Some(serving),
+            20,
+            "ask",
+            &(question,),
+        );
+        let asked = alice.driver.question(1).is_some();
+        alice
+            .driver
+            .terminal(1)
+            .presentations
+            .push_back(psibase_broker::Presentation {
+                app: "shop".to_string(),
+                route: "decide".to_string(),
+                request: "r1".to_string(),
+                asker: "home".to_string(),
+                origin: "home".to_string(),
+            });
+        app.settle(&mut alice.driver);
+        let answered: Vec<String> = alice
+            .shop
+            .replies(20)
+            .into_iter()
+            .map(|(method, _)| method)
+            .collect();
+        assert_eq!(
+            (
+                asked,
+                alice.driver.question(1).is_none(),
+                answered,
+                app.presenting.is_none(),
+                app.over(&alice.driver)
+            ),
+            (true, true, vec![ERROR.to_string()], true, false)
+        );
+        // THE CHOICE IS WRITTEN: the session is over, as the person's `q` said, and nothing is
+        // left to say.
+        alice.home.answers(&mut alice.driver);
+        app.settle(&mut alice.driver);
+        assert_eq!(
+            (
+                app.over(&alice.driver),
+                app.last_words(),
+                alice.kept(),
+                matches!(app.outcome(&mut alice.driver), Outcome::Quit)
+            ),
+            (true, None, Ok(vector(LIGHT)), true)
+        );
+    }
+
+    /// A CHOICE THAT ENDS BADLY WHILE CLPSI IS BEING LEFT has no frame to
+    /// be said on: the sentence the screen would have shown is kept for the
+    /// plain terminal, once, and the bar is not made to say it. And NOBODY
+    /// IS KEPT WHO WILL NOT WAIT: the person's word said again ends the
+    /// session now, while a terminal that is merely gone says nothing
+    /// twice. With no choice on its way a terminal leaves at once.
+    #[test]
+    fn a_bad_end_while_clpsi_is_left_is_for_the_plain_terminal_and_who_will_not_wait_is_not_kept() {
+        use crate::settings::tests::{alices_of, DARK, NO_FOLDER_SAID};
+        let terminal = |name: &str| {
+            let mut alice = alices_of(name, true);
+            alice.keeps(DARK);
+            let app = App::new(
+                &mut alice.driver,
+                1,
+                false,
+                Vec::new(),
+                "psibase.test",
+                (160, 24),
+            );
+            (alice, app)
+        };
+        // Light is chosen, and the person leaves (their own word: Ctrl-C) with the settings screen
+        // still shown. Home refuses the write.
+        let (mut alice, mut app) = terminal("tui-settings-leaving-bad");
+        press(&mut app, &mut alice.driver, &["t", "3"]);
+        alice.home.takes_its_time();
+        alice.home.refuses_a_write(Some(NO_FOLDER_SAID));
+        press(&mut app, &mut alice.driver, &["Enter"]);
+        let first = app.leaves(&mut alice.driver, true);
+        app.settle(&mut alice.driver);
+        let shown = app.settings.shown();
+        alice.home.answers(&mut alice.driver);
+        app.settle(&mut alice.driver);
+        assert_eq!(
+            (
+                first,
+                shown,
+                app.over(&alice.driver),
+                app.last_words().as_deref(),
+                app.last_words(),
+                app.notice.as_str()
+            ),
+            (
+                false,
+                false,
+                true,
+                Some("not changed: Home has no folder in your Files to keep it in. Allow Home its folder again in Files, under Apps, then choose again"),
+                None,
+                ""
+            )
+        );
+        // The person's word said again: over now. A terminal that is gone says nothing twice.
+        let mut said = Vec::new();
+        for words in [[true, true], [false, false], [false, true]] {
+            let (mut alice, mut app) = terminal(&format!("tui-settings-leaving-{}", said.len()));
+            press(&mut app, &mut alice.driver, &["t", "3"]);
+            alice.home.takes_its_time();
+            press(&mut app, &mut alice.driver, &["Enter"]);
+            said.push(words.map(|word| app.leaves(&mut alice.driver, word)));
+        }
+        // With no choice on its way: at once, by the person's word or because the terminal is gone.
+        let (mut alice, mut app) = terminal("tui-settings-leaving-nothing");
+        let (mut other, mut gone) = terminal("tui-settings-gone-nothing");
+        assert_eq!(
+            (
+                said,
+                app.leaves(&mut alice.driver, true),
+                gone.leaves(&mut other.driver, false)
+            ),
+            (
+                vec![[false, true], [false, false], [false, true]],
+                true,
+                true
+            )
+        );
+    }
+
+    /// A terminal whose session runs in its own process, alice signed in,
+    /// Home's plugin played and keeping Dark; on its settings screen Light
+    /// is marked, and Home takes its time from now on.
+    fn a_local_terminal_about_to_choose(
+        name: &str,
+    ) -> (
+        Seat,
+        crate::settings::tests::PlayedHome,
+        crate::driver::tests::OwnHome,
+    ) {
+        use crate::settings::tests::{alices_of, DARK};
+        let alice = alices_of(name, false);
+        alice.keeps(DARK);
+        let (mut driver, home, dir) = alice.parts();
+        driver.attend();
+        let mut seat = Seat::local(driver, None, Vec::new(), "psibase.test", (160, 24)).unwrap();
+        if let Seat::Local(app, driver) = &mut seat {
+            press(app, driver, &["t", "3"]);
+        }
+        home.takes_its_time();
+        (seat, home, dir)
+    }
+
+    /// THE KEY THAT LEAVES, WITH A CHOICE ON ITS WAY (a terminal whose
+    /// session runs in its own process): the session does not end at the
+    /// key, and the whole screen says what is waited for. When the choice
+    /// is at its end the session is over; AN END THAT IS BAD IS SAID ON THE
+    /// PLAIN TERMINAL, in the sentence the screen would have shown, once.
+    #[tokio::test]
+    async fn the_key_that_leaves_waits_for_a_choice_on_its_way_and_a_bad_end_is_said_on_the_plain_terminal(
+    ) {
+        use crate::settings::tests::NO_FOLDER_SAID;
+        let (mut seat, home, _dir) = a_local_terminal_about_to_choose("tui-settings-key-leaves");
+        home.refuses_a_write(Some(NO_FOLDER_SAID));
+        if let Seat::Local(app, driver) = &mut seat {
+            press(app, driver, &["Enter"]);
+        }
+        let first = seat.leaving().is_none();
+        let waits = seat.over().is_none()
+            && seat
+                .grid()
+                .to_text()
+                .contains("clpsi leaves when it is written.");
+        // Home answers (it refuses): the session is over at the loop's next turn.
+        if let Seat::Local(_, driver) = &mut seat {
+            home.answers(driver);
+        }
+        seat.step(Duration::from_millis(20)).await;
+        let ended = matches!(seat.over(), Some(Outcome::Quit));
+        let mut plain = Vec::new();
+        said_at_the_end(&mut seat, &mut plain);
+        said_at_the_end(&mut seat, &mut plain);
+        assert_eq!(
+            (first, waits, ended, String::from_utf8(plain).unwrap().as_str()),
+            (
+                true,
+                true,
+                true,
+                "clpsi: settings: not changed: Home has no folder in your Files to keep it in. Allow Home its folder again in Files, under Apps, then choose again\n"
+            )
+        );
+    }
+
+    /// THE WAIT FOR A CHOICE ON ITS WAY HAS AN END. A terminal that is gone
+    /// (or a script at its end) waits for the choice's end and for nothing
+    /// else; a write that Home never answers ends with the broker's time
+    /// for a module's answer, and then the session is over and the bad end
+    /// is the plain terminal's to say.
+    #[tokio::test]
+    async fn the_wait_of_a_terminal_that_is_gone_ends_with_the_brokers_time_for_an_answer() {
+        use psibase_broker::broker::REQUEST_TIMEOUT_MS;
+        let (mut seat, _home, _dir) = a_local_terminal_about_to_choose("tui-settings-gone");
+        if let Seat::Local(app, driver) = &mut seat {
+            press(app, driver, &["Enter"]);
+            // (Home does not answer, and the broker's time for its answer is over.)
+            driver.time_passes(REQUEST_TIMEOUT_MS + 1);
+        }
+        let ended = tokio::time::timeout(Duration::from_secs(20), seat.gone()).await;
+        let mut plain = Vec::new();
+        said_at_the_end(&mut seat, &mut plain);
+        assert_eq!(
+            (
+                matches!(ended, Ok(Outcome::Quit)),
+                String::from_utf8(plain).unwrap().as_str()
+            ),
+            (true, "clpsi: settings: timed out\n")
+        );
+    }
+
+    /// THE LOOP OF AN ATTENDED TERMINAL GOES ON AFTER THE KEY THAT LEAVES
+    /// WHILE A CHOICE IS ON ITS WAY: it paints what is waited for, and
+    /// waits. THE KEY AGAIN ends it now: nobody is kept who will not wait.
+    #[tokio::test]
+    async fn the_loop_goes_on_after_the_key_that_leaves_while_a_choice_is_on_its_way_and_ends_at_the_key_again(
+    ) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        /// What the loop painted, seen from outside it.
+        struct Painted(Rc<RefCell<Vec<u8>>>);
+        impl Write for Painted {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.borrow_mut().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (mut seat, _home, _dir) = a_local_terminal_about_to_choose("tui-settings-loop");
+        if let Seat::Local(app, driver) = &mut seat {
+            press(app, driver, &["Enter"]);
+        }
+        let (terminal, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let painted = Rc::new(RefCell::new(Vec::new()));
+        let mut out = Painted(painted.clone());
+        let looped = async move { attended(&mut seat, &mut events, &mut out).await };
+        let leave = || ct::Event::Key(ct::KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        let outside = async {
+            let looped = tokio::task::spawn_local(looped);
+            // The key that leaves: the loop paints what it waits for, and has not ended.
+            terminal.send(leave()).unwrap();
+            let says = "clpsi leaves when it is written.";
+            let shown = tokio::time::timeout(Duration::from_secs(10), async {
+                while !String::from_utf8_lossy(&painted.borrow()).contains(says) {
+                    tokio::task::yield_now().await;
+                }
+            });
+            let waits = shown.await.is_ok() && !looped.is_finished();
+            // The key again: it ends now.
+            terminal.send(leave()).unwrap();
+            let ended = tokio::time::timeout(Duration::from_secs(10), looped).await;
+            assert_eq!(
+                (waits, matches!(ended, Ok(Ok(Ok(Outcome::Quit))))),
+                (true, true)
+            );
+        };
+        tokio::task::LocalSet::new().run_until(outside).await;
+    }
+
+    /// A VIEW ASKS FOR THE SETTINGS SCREEN (`settings`: the landing page's
+    /// `t`). The client hears it ONLY FROM THE VIEW THE PERSON IS IN, AND
+    /// ONLY AFTER A KEY THEY GAVE THAT VIEW: what another view asked, and
+    /// what a view asks of itself, is dropped and not kept for later.
+    /// Asked for again it is the one screen, and once that is left nothing
+    /// brings another but a key of the person's: a view in a loop cannot
+    /// keep the screen coming back. And the view is told NOTHING of it: not
+    /// that the screen came up, none of its keys, not what was chosen, not
+    /// that it was left.
+    #[test]
+    fn a_view_brings_up_the_settings_screen_only_in_front_after_a_key_once_and_is_told_nothing() {
+        use crate::settings::tests::{alices_of, read, vector, DARK, LIGHT};
+        use psibase_client_plugin::envelope::HOST;
+        let mut alice = alices_of("tui-settings-asked", true);
+        alice.keeps(DARK);
+        let (shop, bank) = (Fake::default(), Fake::default());
+        alice.driver.open_view(1, "shop", Box::new(shop.clone()));
+        alice.driver.open_view(1, "bank", Box::new(bank.clone()));
+        let listed = vec!["shop".to_string(), "bank".to_string()];
+        let mut app = App::new(
+            &mut alice.driver,
+            1,
+            false,
+            listed.clone(),
+            "psibase.test",
+            (160, 24),
+        );
+        app.open = listed;
+        app.front = Some("shop".to_string());
+        app.settle(&mut alice.driver);
+        // What the client's bar says is in front, and for whom.
+        let bar = |app: &App, driver: &Driver| {
+            let text = app.grid(driver).to_text();
+            let first = text.lines().next().unwrap_or_default().trim();
+            first.trim_end_matches(" @ psibase.test").to_string()
+        };
+        // The view will ask for the settings screen, `times` times, when it is next told anything.
+        fn will_ask(view: &Fake, times: usize) {
+            for _ in 0..times {
+                view.will_send(HOST, 0, "settings", b"");
+            }
+        }
+        // The view asks OF ITSELF: it is told something that is no key of the person's.
+        fn asks(app: &mut App, driver: &mut Driver, view: &Fake, name: &str) {
+            will_ask(view, 1);
+            driver.tell_view(1, name, "poke", vec![]);
+            app.settle(driver);
+        }
+        // A press on the bar's `clpsi`: the home key, by the pointer.
+        fn bar_pressed(app: &mut App, driver: &mut Driver) {
+            let name = app.bar_name();
+            let (home, _, _) = screen::bar_regions(&name, "alice", "psibase.test");
+            app.mouse(driver, "down", home.start, 0);
+        }
+
+        // NOT IN FRONT: a view behind asks while the person's key goes to the one in front. Nothing
+        // comes up, nothing is read, and nothing is kept for when that view is in front and is
+        // given a key.
+        will_ask(&bank, 1);
+        alice.driver.tell_view(1, "bank", "poke", vec![]);
+        press(&mut app, &mut alice.driver, &["x"]);
+        let behind = bar(&app, &alice.driver);
+        app.open(&mut alice.driver, "bank").unwrap();
+        press(&mut app, &mut alice.driver, &["x"]);
+        let later = bar(&app, &alice.driver);
+        assert_eq!(
+            (behind.as_str(), later.as_str(), alice.home.asked()),
+            (
+                "clpsi  shop │ alice",
+                "clpsi  bank │ alice",
+                Vec::<String>::new()
+            )
+        );
+
+        // OF ITSELF: the key this view was given counts no more once the person did anything else.
+        // They went home and back with the home key, and then by a press on the bar: what the view
+        // asks after either brings nothing up.
+        press(&mut app, &mut alice.driver, &["F1", "F1"]);
+        asks(&mut app, &mut alice.driver, &bank, "bank");
+        let after_the_home_key = bar(&app, &alice.driver);
+        press(&mut app, &mut alice.driver, &["x"]);
+        bar_pressed(&mut app, &mut alice.driver);
+        bar_pressed(&mut app, &mut alice.driver);
+        asks(&mut app, &mut alice.driver, &bank, "bank");
+        assert_eq!(
+            (
+                after_the_home_key.as_str(),
+                bar(&app, &alice.driver).as_str(),
+                alice.home.asked()
+            ),
+            (
+                "clpsi  bank │ alice",
+                "clpsi  bank │ alice",
+                Vec::<String>::new()
+            )
+        );
+
+        // AFTER A KEY THE PERSON GAVE IT the screen comes up. ASKED FOR AGAIN, in the same turn or
+        // while it is shown, it is the one screen: what is kept was read once.
+        let heard = bank.got().len();
+        will_ask(&bank, 3);
+        press(&mut app, &mut alice.driver, &["t"]);
+        asks(&mut app, &mut alice.driver, &bank, "bank");
+        press(&mut app, &mut alice.driver, &["3"]);
+        let shown = app.grid(&alice.driver).to_text();
+        assert!(
+            shown.contains("clpsi  settings │ alice") && shown.contains("▸ 3  Light"),
+            "{shown}"
+        );
+        assert_eq!(alice.home.asked(), read(1));
+
+        // THE VIEW IS TOLD NOTHING: not that the screen came up, none of its keys, not what was
+        // chosen, not that the screen was left: it heard the one key the person gave it and this
+        // test's poke, and no more. Esc leads back to it.
+        press(&mut app, &mut alice.driver, &["Enter", "Esc"]);
+        let told: Vec<String> = bank
+            .got()
+            .iter()
+            .skip(heard)
+            .map(|told| told.method.clone())
+            .collect();
+        // IN A LOOP: the screen was left, and the view asks again of itself. Nothing comes up.
+        asks(&mut app, &mut alice.driver, &bank, "bank");
+        assert_eq!(
+            (
+                bar(&app, &alice.driver).as_str(),
+                told,
+                alice.kept() == Ok(vector(LIGHT))
+            ),
+            (
+                "clpsi  bank │ alice",
+                vec!["key".to_string(), "poke".to_string()],
+                true
+            )
+        );
+
+        // NOT UNDER THE CLIENT'S OWN SIGN-IN SCREEN: the view asked for both with the one key; the
+        // sign-in screen comes up, and the settings are not there when it is left.
+        alice.driver.terminal(1).sign_in_request = Some(String::new());
+        will_ask(&bank, 1);
+        press(&mut app, &mut alice.driver, &["x"]);
+        let signing_in = app.signin.take().is_some();
+        assert_eq!(
+            (signing_in, bar(&app, &alice.driver).as_str()),
+            (true, "clpsi  bank │ alice")
+        );
+
+        // A SCREEN THAT A VIEW BROUGHT UP FOR A DECISION TOOK THE PLACE OF IS OVER: the decision is
+        // made with no key of the person's, and what the view behind asks of itself after it brings
+        // nothing back.
+        let decision = |request: &str| psibase_broker::Presentation {
+            app: "shop".to_string(),
+            route: "decide".to_string(),
+            request: request.to_string(),
+            asker: "home".to_string(),
+            origin: "home".to_string(),
+        };
+        will_ask(&bank, 1);
+        press(&mut app, &mut alice.driver, &["t"]);
+        let asked_for = bar(&app, &alice.driver);
+        let terminal = alice.driver.terminal(1);
+        terminal.presentations.push_back(decision("r1"));
+        app.settle(&mut alice.driver);
+        alice.driver.terminal(1).dismissed.push_back(decision("r1"));
+        app.settle(&mut alice.driver);
+        asks(&mut app, &mut alice.driver, &bank, "bank");
+        assert_eq!(
+            (asked_for.as_str(), bar(&app, &alice.driver).as_str()),
+            ("clpsi  settings │ alice", "clpsi  bank │ alice")
+        );
+
+        // NOT FROM A VIEW BROUGHT UP FOR ANOTHER APP'S DECISION, whatever key it is given: the
+        // person is there to decide.
+        alice
+            .driver
+            .terminal(1)
+            .presentations
+            .push_back(decision("r2"));
+        app.settle(&mut alice.driver);
+        will_ask(&shop, 1);
+        press(&mut app, &mut alice.driver, &["x"]);
+        let presented = app.grid(&alice.driver).to_text();
+        assert!(
+            presented.contains("You are now in shop") && !presented.contains("appearance:"),
+            "{presented}"
+        );
     }
 
     /// A plugin's request for the user's files brings up clpsi's OWN

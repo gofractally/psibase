@@ -1,5 +1,5 @@
 // THE VAULT SEALS AND OPENS AN APP'S DATA FOR ITS USER (decided 2026-12-10; ../../DOCK-APPS.md, "An app's
-// settings"; common-lib `settings.ts` is what an app uses).
+// settings"; common-lib `settings-open.ts` is what an app uses).
 //
 // A page asks its supervisor's frame `seal` / `unseal` (common-lib messaging/client-plugin.ts). THE KEY IS THE
 // VAULT'S, made from the account's passkey for ONE app, and is never handed out: bytes go in, bytes come back.

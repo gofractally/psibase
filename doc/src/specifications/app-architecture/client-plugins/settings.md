@@ -30,13 +30,22 @@ account, the app and the name into what it seals. The key comes from the passkey
 secret is `H(8, root, account)` since 2026-12-10), so the settings follow the account to every
 device that has the passkey. Browser storage is the cache for the first picture, never the store
 of record; the store is an interface (Files on the network now; a provider's store, or the
-person's own local app, later). The shared library's `openSettings` is the one implementation:
-a pjson document; `get` at once from the cache; one write after a burst of `set`s (a write is a
-transaction the user's fuel pays for); `load` reconciles with the file, which is the truth
-unless the device holds a change it never wrote; a locked vault never holds the page up. The
+person's own local app, later). WHAT IS SEALED IS ONE TYPED PACKED RECORD the app declares with
+psio, in its plugin's interface crate and again in its page: its first member is `v`, every
+member after it is optional, and it declares its cap (the rules, once:
+`rust/psibase_client_plugin/src/settings.rs`). The file is read with the id it has and written
+only over what was read; the shared library's `openSettingsRecord` keeps what the person
+changed as a change, puts it into what another writer wrote where its own write was not taken,
+and tells the person after three writes that were each outrun. `get` at once from the device's
+copy; one write after a burst of `set`s (a write is a transaction the user's fuel pays for); a
+locked vault never holds the page up. Home's settings are kept so (2026-12-22). (The library's
+first helper, `openSettings`, which kept a pjson document written whole, left with its last
+caller, 2026-12-23; Chat's seed is no setting, and its file keeps its form through a helper of
+Chat's own.) The
 user-wide preferences above are Home's settings file (`@<user>/apps/home/preferences`): the dock
 is where they are chosen and what tells every other page; no other app can read that file, by
-design.
+design. In a terminal, where the dock has no view, the client shows a person's settings itself
+([Terminal host](terminal.md), "A person's settings are the host's own screen too").
 
 _Not built (the helper keeps the device's copy only until they are):_ the supervisor's call
 that carries an app's bytes to the vault's `ks/seal` / `ks/open` and back (the app named by its

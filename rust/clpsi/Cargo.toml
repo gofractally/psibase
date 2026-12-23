@@ -13,6 +13,9 @@ anyhow.workspace = true
 clap = { workspace = true, features = ["env"] }
 psibase.workspace = true
 psibase_client_plugin = { path = "../psibase_client_plugin" }
+# Home's settings record and the interface of Home's client plugin: what
+# `clpsi settings` reads and writes (the same bytes as Home's page).
+home-client-api = { path = "../../packages/user/Home/client-plugin/api" }
 psibase_broker = { path = "../psibase_broker" }
 psibase_vault = { path = "../psibase_vault" }
 # What a sender computes for a key in an app: the tests seal to it.

@@ -2,7 +2,7 @@
 // approved, and what an app, a service or a page supplied is set apart as its own. Each test names what it holds.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { HOST_WORDS, MAX_REASON, approvalBody, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
+import { HOST_WORDS, MAX_REASON, approvalBody, blockOffer, hostQuestion, layerWords, notAsked, refusalSaid, refusedBy, refusedPlainly } from "./approvals";
 import { MAX_CLAIMANTS } from "./hosts-core";
 import { ALLOWING_MEANS } from "./outside";
 import { type Entered, type Relay, approvalOf, relayStart } from "./roles-core";
@@ -61,9 +61,53 @@ describe("a host for an app's files: the dock's question", () => {
         expect(question(asked, true).slice(1).map((answer) => answer.attrs.disabled)).toEqual(["", ""]);
         expect(HOST_WORDS.kept).toBe("This is for this device and browser. You can take it back in Settings.");
     });
+    it("where a \"Don't allow\" cannot be kept, the line that says so stands in the question, after what allowing means; the two answers are as ever", () => {
+        const UNKEPT = "“Don't allow” will not be remembered: your settings cannot be read.";
+        const [kept, unkept] = [question(asked), hostQuestion(el, asked, false, UNKEPT) as unknown as Made[]];
+        const smalls = (of: Made[]) => (of[0].kids.filter((kid) => typeof kid !== "string" && kid.tag === "small") as Made[]).map((small) => [small.attrs.id, read(small)]);
+        expect(smalls(kept)).toEqual([["host-means", `${ALLOWING_MEANS} This is for this device and browser. You can take it back in Settings.`]]);
+        expect(smalls(unkept)).toEqual([
+            ["host-means", `${ALLOWING_MEANS} This is for this device and browser. You can take it back in Settings.`],
+            ["host-unkept", UNKEPT],
+        ]);
+        // (The line is the last thing of the sentence's own place, and nothing else of the question is another.)
+        expect([(unkept[0].kids.at(-1) as Made).attrs.id, unkept[0].kids.slice(0, -1), unkept.slice(1)]).toEqual(["host-unkept", kept[0].kids, kept.slice(1)]);
+    });
     it("the dock's bar is filled with that question, and the press that answers it is the same as before", () => {
-        expect(main).toContain('bar.replaceChildren(...hostQuestion(el, { app: hostWanted.app, name: appOf(hostWanted.app)?.name ?? "", domain: hostWanted.domain, claimants: hostWanted.claimants, ...(underRoot(hostWanted.domain, here) ? {} : { outside: brand.name ?? networkName ?? "this network" }) }, hostHeld()));');
+        expect(main).toContain('bar.replaceChildren(...hostQuestion(el, { app: hostWanted.app, name: appOf(hostWanted.app)?.name ?? "", domain: hostWanted.domain, claimants: hostWanted.claimants, ...(underRoot(hostWanted.domain, here) ? {} : { outside: brand.name ?? networkName ?? "this network" }) }, hostHeld(), settingsOffWords()?.deny));');
         expect(main).toMatch(/case HOST_YES:\s*return answerHost\(true\);\s*case HOST_NO:\s*return answerHost\(false\);/);
+    });
+});
+
+describe("an app that asked again at once: the dock's offer to block it", () => {
+    const shop = { app: "shop", name: "Corner Shop" };
+    const offer = (narrow: boolean, off?: Parameters<typeof blockOffer>[3]) => blockOffer(el, shop, narrow, off) as unknown as Made[];
+    const OFF = { said: (who: string) => `Blocking ${who} is off:`, then: "your settings cannot be read.", go: "Settings" };
+
+    it("the dock's question, Block, and Not now; on a phone the short question and a close control", () => {
+        expect(offer(false)).toEqual([
+            { tag: "span", attrs: { class: "grow", id: "block-offer" }, kids: [{ tag: "b", attrs: {}, kids: ['Block @shop ("Corner Shop") from making requests?'] }, " ", "You can re-enable it in Settings."] },
+            { tag: "button", attrs: { class: "press", type: "button", "data-do": "block-yes" }, kids: ["Block"] },
+            { tag: "button", attrs: { class: "press quiet", type: "button", "data-do": "block-no" }, kids: ["Not now"] },
+        ]);
+        expect(offer(true)).toEqual([
+            { tag: "span", attrs: { class: "grow", id: "block-offer" }, kids: [{ tag: "b", attrs: {}, kids: ["Block @shop?"] }, " ", "Re-enable in Settings."] },
+            { tag: "button", attrs: { class: "press", type: "button", "data-do": "block-yes" }, kids: ["Block"] },
+            { tag: "button", attrs: { class: "bar-x", type: "button", "data-do": "block-no", "aria-label": "Not now", title: "Not now" }, kids: ["×"] },
+        ]);
+    });
+    it("where a block could not be kept there is NO Block to press: the line says why, and its one press leads to Settings", () => {
+        expect(offer(false, OFF)).toEqual([
+            { tag: "span", attrs: { class: "grow", id: "block-offer", role: "status" }, kids: [{ tag: "b", attrs: {}, kids: ['Blocking @shop ("Corner Shop") is off:'] }, " ", "your settings cannot be read."] },
+            { tag: "button", attrs: { class: "press", type: "button", "data-do": "block-go" }, kids: ["Settings"] },
+            { tag: "button", attrs: { class: "press quiet", type: "button", "data-do": "block-no" }, kids: ["Not now"] },
+        ]);
+        // (A phone: the account alone, and the close control as ever.)
+        expect(offer(true, OFF)).toEqual([
+            { tag: "span", attrs: { class: "grow", id: "block-offer", role: "status" }, kids: [{ tag: "b", attrs: {}, kids: ["Blocking @shop is off:"] }, " ", "your settings cannot be read."] },
+            { tag: "button", attrs: { class: "press", type: "button", "data-do": "block-go" }, kids: ["Settings"] },
+            { tag: "button", attrs: { class: "bar-x", type: "button", "data-do": "block-no", "aria-label": "Not now", title: "Not now" }, kids: ["×"] },
+        ]);
     });
 });
 

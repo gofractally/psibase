@@ -27,11 +27,7 @@
 // THE STATES A FRAGMENT OF THE ADDRESS OPENS (each is the same however the page was left before):
 //   (none)                 the sample: a folder, two pages, and three apps open behind Home
 //   #plain                 the launcher as a new person meets it: nothing kept, no app open
-//   #starred               a person who had starred apps before the home screen could be arranged, and never arranged
-//                          it: their starred apps first, in their starred order (starred.ts); no app open
-//   #starred-arranged      the same person once they arranged it: their layout rules, and the two apps they got since
-//                          stand at its end in the store's order, whatever was starred
-//                          (these three are read when the page is loaded, not when the fragment changes)
+//                          (read when the page is loaded, not when the fragment changes)
 //   #ask                   an app asks
 //   #ask-long              an app with a long name asks, with the longest reason an app can give
 //   #ask-two               two apps ask, one after the other
@@ -40,6 +36,26 @@
 //   #acts                  an app that may submitted a transaction in the background
 //   #acts-many             one app submitted three (one was refused), another one
 //   #ask-refused           an app asks, and the answer cannot be kept (this browser keeps nothing): the sheet says so
+//   #settings/general      Settings: how things look, kept as the account's settings record (settings-kept.ts) in
+//                          the sample's settings file. No file yet: Auto holds, and nothing is written until a choice
+//   #settings/general/retry    the file was written from somewhere else since this page read it (Dark, on another
+//                          device): a choice here is not taken at first, is put into what is there now and written
+//   #settings/general/outrun   the file is written from somewhere else before each write of this page: after three
+//                          writes the person is told, and nothing was written
+//   #settings/general/later    a later version wrote the file (Light): it is shown, every choice is off, and the
+//                          reason stands beside them
+//   #settings/general/refused  what the file holds is no settings record (what the dock kept before the record):
+//                          nothing of it is shown, and under the reason is the one press "Start with new settings"
+//                          (settings-anew.ts): Home's question, and after a yes the new settings are written
+//   #settings/general/refused-changed  the same, and another device writes its settings (Dark) before this page's
+//                          write: nothing is written over them, they are shown, and one line says so
+//   #settings/general/refused-failed   the same, and the write is not taken (no fuel): one line says why
+//   #settings/general/refused-newer    what the file holds is a later version's: the reason, and no such press
+//   #fixed-later           the home screen, where a later version wrote the settings file: nothing is arranged; a
+//                          long press, a second button or Space on an icon says why in one line, and its press
+//                          leads to Settings, "General"; a folder's name is no field, and the line stands under it
+//   #fixed-refused         the same, where what the file holds is no settings record: Settings, "General" has the
+//                          press that starts with new settings, and after it the home screen is arranged as ever
 //   #settings/apps         Settings: three apps that asked to act in the background (on, off, on); one of them may
 //                          also see your activity (its second switch), and one more app has only that switch
 //   #settings/apps/none    Settings: nobody asked
@@ -67,7 +83,11 @@
 //   #signed-missed-more    more were than the supervisor lists (120; it lists 50); and twenty are told of now
 //   #signed-missed-asked   one was, and an app's page reads the record: Home's question stands over the notice
 //   #host-ask, #role-approve, #role-layer, #role-refused (each also with -long): what the dock itself asks a person
-//                          to approve, as pictures (approvals-mock.ts)
+//                          to approve, as pictures (approvals-mock.ts); and there too #host-ask-unkept, #block-offer,
+//                          #block-offer-off: the bar where the settings cannot be changed
+import vectors from "../../client-plugin/api/settings-vectors.txt?raw";
+
+import type { SettingsCopy } from "../../../CommonApi/common/packages/common-lib/src/settings-open";
 import { approvalsState } from "./approvals-mock";
 import { namedApp } from "./arrive";
 import { mountBackground } from "./background";
@@ -85,17 +105,19 @@ import { type Books, openApps } from "./open-apps";
 import { pressHold } from "./press-hold";
 import { settingsView } from "./settings";
 import { shownFor } from "./settings-core";
+import { anewPress, askAnew } from "./settings-anew";
+import { type HomeKept, cannotChange, notChanged, offWords, openHomeSettings } from "./settings-kept";
+import { HomeRecord, noHomeSettings } from "./settings-record";
+import { ANEW_DO, LOOK_DO, type Look, SAID_OK, anewRow, appearanceRow, lookOf, offLine, saidLine } from "./settings-rows";
 import { sheetTurns } from "./sheet-turns";
 import { mountNotices, mountSigned } from "./signed";
 import { type SignedSwitches, signedSwitches } from "./signed-core";
 import { SIGNED_AGAIN, SIGNED_DO, signedBeside, signedRows } from "./signed-settings";
-import { seeded } from "./starred";
 import { STORE_APP, type StoreCard } from "./store";
+import { asked } from "./watch";
 import { websiteRow } from "./website";
 
 const hooks = dummy.hooks;
-/** `#starred-arranged` in the address (read when the page is loaded): a person who arranged their home screen, had starred apps before, and got two apps since. */
-const ARRANGED_SINCE = location.hash === "#starred-arranged";
 const $ = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...kids: (Node | string)[]) => {
     const made = document.createElement(tag);
@@ -191,13 +213,9 @@ const NETWORK = "Psibase";
 const SITE = { protocol: "https:", host: "home.psibase.example" };
 /** The apps that are open behind Home when the sample is first shown, the one most recently in front first. */
 const OPEN_AT_START = ["mail", "forum", "tokens"];
-/** What the person had starred before (the old setting, in the order they starred), in the states that say so; and the apps they got since they arranged their home screen, in the store's order. */
-const STARS = ["psitube", "activity", "forum"];
-const GOT_SINCE = ["names", "polls"];
-const STARS_ARRANGED = ["polls", ...STARS];
 const seed = () => {
     for (const one of MORE) if (!dummy.data.listing.some((c) => c.account === one.account)) dummy.data.listing.push(one);
-    dummy.data.mine = [...L.appsOf(START), ...(ARRANGED_SINCE ? GOT_SINCE : [])];
+    dummy.data.mine = [...L.appsOf(START)];
     dummy.data.background = ASKED();
     dummy.said("myApps");
     dummy.said("apps");
@@ -207,10 +225,8 @@ const seed = () => {
 // ---------------------------------------------------------------------------------------------------------
 // WHAT IS KEPT. In Home the layout is the person's setting; here, this browser's store.
 const KEPT = "home.launcher.mock.v1";
-/** `#plain` in the address: as a new person meets it, with no layout kept (every app on one page, in the store's order). `#starred`: the same, for a person who had starred apps before. */
-const PLAIN = location.hash === "#plain" || location.hash === "#starred";
-/** The stars of before, as the person's settings would still hold them (starred.ts): only in the two states that say so. */
-const starred: readonly string[] | undefined = location.hash === "#starred" ? STARS : ARRANGED_SINCE ? STARS_ARRANGED : undefined;
+/** `#plain` in the address: as a new person meets it, with no layout kept (every app on one page, in the store's order). */
+const PLAIN = location.hash === "#plain";
 const read = (): L.Layout | undefined => {
     try {
         const stored: unknown = JSON.parse(localStorage.getItem(KEPT) ?? "null");
@@ -299,7 +315,7 @@ const openAtStart = () => {
     for (const app of [...books.frames.keys()]) open.drop(app);
     open.clear();
     places.clear();
-    if (PLAIN || ARRANGED_SINCE) return;
+    if (PLAIN) return;
     for (const app of OPEN_AT_START) load(app);
     // (The last of them was loaded behind and has not been in front, as an app the dock loads for somebody who reaches
     // the person: it stands after those that were.)
@@ -426,11 +442,129 @@ const act = (app: string, how: { applied?: boolean } = {}) => {
 };
 /** The apps that may, by name: only they can act. */
 const actors = () => dummy.data.background.filter((row) => row.on).map((row) => row.app).sort();
+// ---------------------------------------------------------------------------------------------------------
+// THE ACCOUNT'S SETTINGS, as Home's page keeps them (settings-kept.ts): ONE RECORD in the sample's settings file, read
+// with the id the file has and written only over what was read (hooks-dummy.ts `settingsFile`, `settingsWriteIf`).
+// THE MOCK HAS NO VAULT: the file's bytes are the record's own, not sealed, and the device's copy lasts as long as
+// the page. Of the record, how things look is drawn here (Settings, "General"); the home screen's layout is the
+// mock's own, above. What the settings are at is noted on the page (`data-settings`).
+let settingsCopy: SettingsCopy | null = null;
+let settings: HomeKept | undefined;
+/** What is said of a change that was not kept, until the person presses OK or a change is kept. */
+let settingsSaid: string | undefined;
+/** (The last word of the settings themselves about a change that was let go: said once.) */
+let settingsNoticed: HomeKept["notice"];
+/** Why nothing of the settings can be changed now (settings-kept.ts `cannotChange`), or undefined. */
+const settingsOff = () => (settings ? cannotChange(settings.state) : undefined);
+const drawSettingsSaid = () => {
+    const line = $("settings-said");
+    line.hidden = settingsSaid === undefined;
+    line.replaceChildren(...(settingsSaid === undefined ? [] : saidLine(el, settingsSaid)));
+    document.documentElement.dataset.settings = JSON.stringify({
+        state: settings?.state.kind ?? null,
+        look: settings ? lookOf(settings.get()) : null,
+        chosen: settings?.get().appearance ?? null,
+        unwritten: settings?.unwritten ?? null,
+        writes: dummy.done.filter((one) => one.did === "settingsWriteIf").length,
+        said: settingsSaid ?? null,
+        anew: settings?.anewOffered ?? null,
+        busy: anew.busy,
+    });
+};
+/** The person starts with new settings (settings-anew.ts), as Home's page has it: its question, and one write for a yes. */
+const anew = anewPress({
+    settings: () => settings,
+    ask: () => askAnew(el, document),
+    say: (words) => {
+        settingsSaid = words;
+        drawSettingsSaid();
+    },
+    draw: () => {
+        settingsUi.draw();
+        drawSettingsSaid();
+    },
+});
+/** The file was read, or a write was taken or was not: Settings is drawn again, and a change that was let go is said once. */
+const settingsTold = (mine: HomeKept) => {
+    if (settings !== mine) return;
+    if (mine.notice && mine.notice !== settingsNoticed) {
+        settingsNoticed = mine.notice;
+        settingsSaid = notChanged(mine.notice);
+    }
+    drawSettingsSaid();
+    settingsUi.draw();
+    // (Whether they can be changed turned: the home screen can or cannot be arranged.)
+    if (settingsOff() !== settingsOffDrawn) {
+        settingsOffDrawn = settingsOff();
+        draw();
+    }
+};
+/** (What the home screen was last drawn with, of why nothing can be changed.) */
+let settingsOffDrawn: string | undefined;
+/** The settings are opened over the sample's file as it is now: nothing of before is kept on the device. */
+const openSettings = () => {
+    settingsCopy = null;
+    settingsSaid = undefined;
+    settingsNoticed = undefined;
+    settingsOffDrawn = undefined;
+    const mine = (settings = openHomeSettings({
+        copy: { read: () => settingsCopy, write: (copy) => void (settingsCopy = copy) },
+        seal: { seal: async (plain) => plain, open: async (sealed) => sealed },
+        store: {
+            read: () => asked(hooks.settingsFile),
+            writeIf: async (bytes, was) => {
+                const wrote = await hooks.settingsWriteIf(bytes, was);
+                if (wrote.state === "refused") throw new Error(wrote.refused ?? "not written");
+                return wrote.state === "written" ? { written: wrote.id } : { changed: wrote.id };
+            },
+        },
+    }));
+    mine.watch(() => settingsTold(mine));
+    void mine
+        .load()
+        .catch(() => false)
+        .then(() => settingsTold(mine));
+};
+/** A look is chosen: shown at once and written after a moment; where nothing can be written, or the change cannot be kept, the person is told. */
+const choose = (look: Look) => {
+    if (!settings) return;
+    const set = settings.set({ appearance: look });
+    settingsSaid = set.ok ? undefined : (settingsOff() ?? notChanged({ kind: "not-saved", refused: set.refused }));
+    drawSettingsSaid();
+    settingsUi.draw();
+    // (The choice that holds keeps the keyboard: the rows were drawn anew.)
+    document.querySelector<HTMLElement>(`#settings [data-do="${LOOK_DO}${lookOf(settings.get())}"]`)?.focus();
+};
+/** The bytes of the line `name` of the dock's vectors file: a record as the dock's Rust declaration writes it (Home client-plugin/api). */
+const recordOfLine = (name: string) => {
+    const line = vectors.split("\n").find((one) => one.startsWith(`${name} `)) ?? "";
+    return Uint8Array.from(line.slice(line.lastIndexOf(" ") + 1).match(/../g) ?? [], (pair) => parseInt(pair, 16));
+};
+/** What the dock wrote before its settings were a record: a document as text. No settings record. */
+const OLD_TEXT = () => new TextEncoder().encode(JSON.stringify({ v: 1, at: 5, values: { appearance: "light" } }));
+/** A record of the version after this one: another version's, to this build. */
+const NEWER = () => HomeRecord.encodeChecked({ ...noHomeSettings(), v: 2 });
+/** The sample's settings file as a state of Settings, "General", has it (`how`: what follows `#settings/general/`), and the settings opened over it. */
+const settingsState = (how: string) => {
+    const holds = how === "later" ? recordOfLine("later") : how === "refused-newer" ? NEWER() : how.startsWith("refused") ? OLD_TEXT() : how === "retry" || how === "outrun" ? recordOfLine("appearance-dark") : undefined;
+    if (holds) dummy.settingsElsewhere(holds);
+    else {
+        dummy.data.settingsFile = null;
+        dummy.said("settingsFile");
+    }
+    // (Another writer before this page's write: the same bytes again, or, where this page starts anew, settings of its own.)
+    if (how === "refused-changed") dummy.settingsOutrun(1, recordOfLine("appearance-dark"));
+    else dummy.settingsOutrun(how === "retry" ? 1 : how === "outrun" ? 3 : 0);
+    dummy.answer("settingsWriteIf", how === "refused-failed" ? { state: "refused", refused: "Not enough fuel." } : { state: "applied" });
+    openSettings();
+};
 const settingsUi = settingsView(el, {
     shown: () => shownFor({ word: section }, document.body.dataset.width === "narrow", false),
     // (Of Home's settings only these rows are here: the other sections are empty in the mock.)
     rows: (of) =>
-        of === "apps"
+        of === "general"
+            ? [appearanceRow(el, settings?.get(), settingsOff()), ...offLine(el, settingsOff()), ...anewRow(el, !!settings?.anewOffered, anew.busy)]
+            : of === "apps"
             ? [
                   // (An app's switch "Can see your activity" stands under its switch here where it has both; the apps that have only that one have rows of their own after these.)
                   ...backgroundRows(el, switches.rows(), switches.said(), (app) => ({ name: nameOf(app), mark: mark(app, nameOf(app)) }), signedBeside(el, reads.lines(), reads.said(), readRow)),
@@ -555,9 +689,9 @@ const draw = () => {
             open: (app) => show(app),
         },
     );
+    const off = settings ? offWords(settings.state) : undefined;
     launcher.draw(`${dummy.data.account} ${turn}`, {
-        // (Never arranged, by a person who had starred apps before: those first. starred.ts.)
-        apps: seeded(apps, { ...(kept ? { launcher: kept } : {}), ...(starred ? { favourites: starred } : {}) }),
+        apps,
         kept,
         store: STORE_APP,
         offer: net,
@@ -579,6 +713,8 @@ const draw = () => {
             }
             draw();
         },
+        // (Where the settings cannot be changed the layout could not be kept: nothing is arranged, and a line says why. Its press leads to Settings, "General".)
+        ...(off ? { fixed: { why: off.arrange, go: off.go, onGo: () => (([view, section] = ["settings", "general"]), draw()) } } : {}),
     });
 };
 
@@ -648,6 +784,14 @@ document.addEventListener("click", (event) => {
     const sees = target.closest<HTMLElement>(`#settings [data-do="${SIGNED_DO}"]`);
     if (sees?.dataset.app) return void reads.press(sees.dataset.app);
     if (target.closest(`#settings [data-do="${SIGNED_AGAIN}"]`)) return reads.again();
+    // (How things look: one of the three is chosen. And the OK of what was said of a change that was not kept.)
+    const look = target.closest<HTMLElement>(`#settings [data-do^="${LOOK_DO}"]`);
+    if (look?.dataset.do) return choose(look.dataset.do.slice(LOOK_DO.length) as Look);
+    if (target.closest(`#settings [data-do="${ANEW_DO}"]`)) return void anew.press();
+    if (target.closest(`#settings-said [data-do="${SAID_OK}"]`)) {
+        settingsSaid = undefined;
+        return drawSettingsSaid();
+    }
     if (target.closest("#mock-ask")) {
         const next = nextAsker();
         if (next) ask(...next);
@@ -680,6 +824,7 @@ document.addEventListener("click", (event) => {
         }
         dummy.reset();
         seed();
+        openSettings();
         kept = read();
         keeps = 0;
         net = true;
@@ -705,7 +850,7 @@ window.addEventListener("resize", () => {
 const toState = () => {
     // (The dock's own approvals, as pictures: approvals-mock.ts says the states.)
     approvalsState(location.hash, el, mark);
-    const [, word, rest] = /^#(ask|settings|acts|signed-ask|signed-elsewhere|signed-missed)(.*)$/.exec(location.hash) ?? [];
+    const [, word, rest] = /^#(ask|settings|acts|signed-ask|signed-elsewhere|signed-missed|fixed)(.*)$/.exec(location.hash) ?? [];
     if (!word) return;
     // (The same state however the page was left: the questions that were up are over, and the sample's three apps have asked.)
     for (const one of dummy.backgroundAsking) dummy.backgroundOver(one.ask);
@@ -742,6 +887,8 @@ const toState = () => {
     noteSeen();
     acted.length = 0;
     actTurn = 0;
+    // (The settings file is the state's own too: none, but where Settings is opened to show what one holds.)
+    settingsState(word === "settings" && rest.startsWith("/general/") ? rest.slice("/general/".length) : word === "fixed" ? rest.slice(1) : "");
     if (word === "settings") {
         view = "settings";
         section = rest.split("/")[1] ?? "";
@@ -807,6 +954,7 @@ hooks.apps(
     draw();
 });
 settingsUi.mount($("settings"));
+openSettings();
 draw();
 toState();
 document.documentElement.dataset.ready = "1";

@@ -13,7 +13,8 @@ use crate::views::{SeatId, Views};
 use anyhow::{anyhow, Result};
 use psibase::{AccountNumber, MethodNumber, TimePointSec, Transaction};
 use psibase_broker::broker::{
-    Asker, Broker, HostCall, Kind, Presentation, Submit, TxAction, DISMISS, PRESENT,
+    AppSealCall, Asker, Broker, HostCall, Kind, Presentation, Submit, TxAction, DISMISS, DOCK_APP,
+    PRESENT,
 };
 use psibase_client_plugin::envelope::{NEXT, OK};
 use psibase_client_plugin::host::{self, api::args, Evidence};
@@ -1233,6 +1234,11 @@ pub struct Terminal {
     /// screen (with the app to open afterwards): until the terminal acts.
     pub open_request: Option<String>,
     pub sign_in_request: Option<String>,
+    /// The apps whose views asked for the client's own settings screen
+    /// (`settings`), each once however often its view asked, until the
+    /// terminal looks: it hears the view the person is in and no other,
+    /// and keeps none for later (`tui::App::settle`).
+    pub settings_asked: Vec<String>,
     /// The apps the terminal can open, and those it has opened: what a
     /// view is told when it asks (`apps`). The terminal keeps them.
     pub listed: Vec<String>,
@@ -1457,6 +1463,17 @@ pub struct Driver {
     /// view module. For such an app "a view of the app is open" holds for
     /// as long as the command runs ([`Driver::view_open`]).
     stands_in: std::collections::HashSet<String>,
+    /// WHAT THE CLIENT'S OWN SCREENS ASKED AS THE DOCK'S VIEW
+    /// ([`Driver::ask_as_the_dock`]), by the broker's number of each
+    /// request: the terminal whose screen asked and whether the screen
+    /// still waits for the answer, while the request is open; and its
+    /// answer, from when it came until the screen took it.
+    own_asked: HashMap<u64, (SeatId, bool)>,
+    own_answers: HashMap<u64, psibase_broker::Outside>,
+    /// With a broker of its own: what came out of the broker for somebody
+    /// outside it while an answer of the client's own was looked for, kept
+    /// for the terminal to hear ([`Driver::heard`]).
+    unheard: Vec<psibase_broker::Outside>,
     /// THE WAKES (`wake_at`; [`crate::background`]): for an app, the one
     /// that is pending.
     plugin_wakes: HashMap<String, PluginWake>,
@@ -1594,8 +1611,9 @@ impl Driver {
     /// root themselves, first).
     fn whose(&self, root: u64) -> Option<SeatId> {
         match &self.views {
-            Some(views) => views
-                .seat_of(root)
+            Some(_) => self
+                .asked_by(root)
+                .map(|(seat, _)| seat)
                 .filter(|seat| self.terminals.contains_key(seat)),
             None => self.terminals.contains_key(&0).then_some(0),
         }
@@ -1645,10 +1663,10 @@ impl Driver {
         if call.root == 0 {
             return Err(none());
         }
-        let Some(views) = &self.views else {
+        if self.views.is_none() {
             return self.whose(call.root).ok_or_else(none);
-        };
-        match views.asked_by(call.root) {
+        }
+        match self.asked_by(call.root) {
             Some((seat, app)) if self.terminals.contains_key(&seat) => {
                 if app != call.origin {
                     return Err(format!(
@@ -1667,6 +1685,92 @@ impl Driver {
     // -----------------------------------------------------------------
     // Sending in the background ([`crate::background`];
     // packages/user/Supervisor/BACKGROUND-SEND.md is the rule)
+
+    /// IN A BROKER PROCESS, WHO MADE THE REQUEST `root`, STILL OPEN: the
+    /// terminal and the app it asked as. A view this process runs
+    /// ([`Views`]), or the client's own screen at a terminal, which asks
+    /// as the dock's view and as no other ([`Driver::ask_as_the_dock`]).
+    fn asked_by(&self, root: u64) -> Option<(SeatId, &str)> {
+        match self.own_asked.get(&root) {
+            Some((seat, _)) => Some((*seat, DOCK_APP)),
+            None => self.views.as_ref()?.asked_by(root),
+        }
+    }
+
+    /// THE CLIENT'S OWN SCREEN AT THE TERMINAL `seat` ASKS THE DOCK'S
+    /// PLUGIN, AS THE DOCK'S VIEW. The dock has no view of its own in a
+    /// terminal: what its page does in a browser (the person's settings)
+    /// the client's own screen does here, and `clpsi settings` from a
+    /// command line. The request is THAT TERMINAL'S: a transaction the
+    /// plugin makes for it is signed for whoever sits there, as a view's
+    /// own request is, for as long as the request is open and no longer.
+    /// Its answer is kept for the screen ([`Driver::own_answer`]) and
+    /// handed to no view.
+    ///
+    /// `as_app` is what the screen says it asks as. ANYTHING BUT THE DOCK
+    /// IS REFUSED, in the words the shell's one door to the vault has for
+    /// it ([`AppSealCall::of_the_shell`]): the client's own screens are no
+    /// way to ask another app's plugin as that app's view.
+    pub fn ask_as_the_dock(
+        &mut self,
+        seat: SeatId,
+        as_app: &str,
+        method: &str,
+        body: Vec<u8>,
+    ) -> std::result::Result<u64, String> {
+        // (The refusal is the door's own: nothing is sealed or opened by asking for it.)
+        AppSealCall::of_the_shell(&self.user, as_app, false, "the-docks-view", Vec::new())?;
+        let from = psibase_client_plugin::envelope::view_address(DOCK_APP);
+        let id = self.broker.request_as(&from, DOCK_APP, method, body);
+        self.own_asked.insert(id, (seat, true));
+        Ok(id)
+    }
+
+    /// The answer to what the client's own screen asked as `id`
+    /// ([`Driver::ask_as_the_dock`]), once: none while it has not come.
+    pub fn own_answer(&mut self, id: u64) -> Option<psibase_broker::Outside> {
+        if self.views.is_none() && !self.own_answers.contains_key(&id) {
+            // (A broker of its own: nobody else takes what comes out of it. What is not the
+            // client's own answer is the terminal's to hear.)
+            let outside = self.broker.take_outside();
+            let rest = self.keep_own(outside);
+            self.unheard.extend(rest);
+        }
+        self.own_answers.remove(&id)
+    }
+
+    /// The client's own screen no longer waits for what it asked as `id`
+    /// (the screen was left): the answer, when it comes, is dropped. THE
+    /// REQUEST STAYS THE TERMINAL'S UNTIL THEN: what the person asked for
+    /// with their own key is still done, and signed for them. (It ends
+    /// with the terminal: [`Driver::detach`].)
+    pub fn own_let_go(&mut self, id: u64) {
+        self.own_answers.remove(&id);
+        if let Some((_, waits)) = self.own_asked.get_mut(&id) {
+            *waits = false;
+        }
+    }
+
+    /// Out of what came from the broker for somebody outside it: the
+    /// answers to the client's own requests are kept for the screens that
+    /// asked, and their requests are over. The rest is given back.
+    fn keep_own(&mut self, outside: Vec<psibase_broker::Outside>) -> Vec<psibase_broker::Outside> {
+        let mut rest = Vec::new();
+        for message in outside {
+            match message
+                .in_reply_to
+                .and_then(|id| Some((id, self.own_asked.remove(&id)?)))
+            {
+                Some((id, (_, true))) => {
+                    self.own_answers.insert(id, message);
+                }
+                // (Nobody waits for it any more.)
+                Some((_, (_, false))) => {}
+                None => rest.push(message),
+            }
+        }
+        rest
+    }
 
     /// This run's own command makes the requests `app`'s view would
     /// (`crate::reflect`): from now on it stands in for that view.
@@ -1806,7 +1910,7 @@ impl Driver {
             return None;
         }
         match &self.views {
-            Some(views) => views
+            Some(_) => self
                 .asked_by(call.root)
                 .filter(|(_, app)| *app == call.app)
                 .map(|(seat, _)| seat),
@@ -1819,11 +1923,7 @@ impl Driver {
     /// still waits for the call, and, in a broker process, the view's
     /// request is still on this process's own record.
     fn asked_in_open(&self, call: u64, root: u64) -> bool {
-        self.broker.is_open(call)
-            && self
-                .views
-                .as_ref()
-                .is_none_or(|views| views.asked_by(root).is_some())
+        self.broker.is_open(call) && (self.views.is_none() || self.asked_by(root).is_some())
     }
 
     /// `app`'s wake for `at_ms` on this driver's clock, for the plugin's
@@ -2032,9 +2132,23 @@ impl Driver {
                     .presentation_undecided(&presentation.app, &presentation.request);
             }
         }
-        // Its views, where this process runs them, are over with it.
+        // Its views, where this process runs them, are over with it; and
+        // what the client's own screens asked for it.
         if let Some(views) = self.views.as_mut() {
             views.end_seat(seat);
+        }
+        let own: Vec<u64> = self
+            .own_asked
+            .iter()
+            .filter(|(_, (at, _))| *at == seat)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in own {
+            // (Over with the terminal: whoever serves it is told, and nothing is signed for it.)
+            self.own_asked.remove(&id);
+            self.own_answers.remove(&id);
+            let from = psibase_client_plugin::envelope::view_address(DOCK_APP);
+            self.broker.cancel_as(&from, id);
         }
         self.settle();
     }
@@ -2200,6 +2314,9 @@ impl Driver {
             views: None,
             listened: std::collections::HashSet::new(),
             stands_in: std::collections::HashSet::new(),
+            own_asked: HashMap::new(),
+            own_answers: HashMap::new(),
+            unheard: Vec::new(),
             plugin_wakes: HashMap::new(),
             plugin_wake_turn: 0,
         }
@@ -2349,7 +2466,11 @@ impl Driver {
                 .get_mut(&seat)
                 .map(|terminal| std::mem::take(&mut terminal.heard))
                 .unwrap_or_default(),
-            None => self.broker.take_outside(),
+            None => {
+                let mut outside = std::mem::take(&mut self.unheard);
+                outside.extend(self.broker.take_outside());
+                self.keep_own(outside)
+            }
         }
     }
 
@@ -2376,6 +2497,8 @@ impl Driver {
             return false;
         };
         let (rest, delivered) = views.take(self.broker.take_outside());
+        // (The answers to the client's own screens are kept for them.)
+        let rest = self.keep_own(rest);
         // (Nobody's replies are dropped; events are every terminal's to hear.)
         for message in rest
             .into_iter()
@@ -2500,9 +2623,23 @@ impl Driver {
         });
     }
 
-    /// The vault, for the client's own sign-in screen.
+    /// The vault, for the client's own screens (signing in; the settings).
     pub fn vault(&self) -> &VaultClient {
         &self.vault
+    }
+
+    /// A test's own vault in place of the home's vault process.
+    #[cfg(test)]
+    pub(crate) fn with_vault(&mut self, vault: VaultClient) {
+        self.vault = vault;
+    }
+
+    /// For a test: how many requests of the client's own screens a screen
+    /// still waits for, and how many answers are kept for one.
+    #[cfg(test)]
+    pub(crate) fn own_waiting(&self) -> (usize, usize) {
+        let waited = self.own_asked.values().filter(|(_, waits)| *waits);
+        (waited.count(), self.own_answers.len())
     }
 
     /// The network's root with its port, for a link a browser opens.
@@ -2595,6 +2732,12 @@ impl Driver {
     /// This driver's clock, in milliseconds: the system's.
     fn now(&self) -> u64 {
         now_ms() + self.ahead_ms
+    }
+
+    /// For a test: this driver's clock is `ms` further on.
+    #[cfg(test)]
+    pub(crate) fn time_passes(&mut self, ms: u64) {
+        self.ahead_ms += ms;
     }
 
     /// Tells the broker the time, and fails what is late. Time a person
@@ -3047,6 +3190,16 @@ impl Driver {
                     .map(|a| a.then)
                     .unwrap_or_default();
                 terminal.sign_in_request = Some(then);
+                return Ok(vec![]);
+            }
+            // The client's own settings screen. Which app's view asked is
+            // noted at its terminal, once however often it asks; whether
+            // anything comes up is the terminal's to say. Nothing is
+            // answered: the view learns nothing by asking.
+            "settings" => {
+                if !terminal.settings_asked.iter().any(|asked| asked == app) {
+                    terminal.settings_asked.push(app.to_string());
+                }
                 return Ok(vec![]);
             }
             "switch_to" | "sign_out" => {
@@ -6564,7 +6717,7 @@ pub(crate) mod tests {
     fn open_request_of(driver: &Driver, seat: SeatId) -> u64 {
         let views = driver.views.as_ref().expect("a broker process");
         let open: Vec<u64> = (1..10_000)
-            .filter(|number| views.seat_of(*number) == Some(seat))
+            .filter(|number| views.asked_by(*number).map(|(of, _)| of) == Some(seat))
             .collect();
         assert_eq!(open.len(), 1, "terminal {seat} has one open request");
         open[0]
@@ -8364,6 +8517,265 @@ pub(crate) mod tests {
         driver.settle();
         assert!(driver.term(2).quit && driver.term(2).switch == Some(None));
         assert!(!driver.term(1).quit && driver.term(1).switch.is_none());
+    }
+
+    /// A VIEW ASKS FOR THE CLIENT'S OWN SETTINGS SCREEN (`settings`, a
+    /// notification): the terminal it is on is told which app's view
+    /// asked, ONCE however often it asks, and no other terminal is told.
+    /// A CALL THE CLIENT DOES NOT KNOW (what `settings` is to a clpsi from
+    /// before the call) is refused as any unknown call of a view: a
+    /// request is answered with the refusal, a notification with nothing,
+    /// and nothing is noted for either.
+    #[test]
+    fn a_views_call_for_the_settings_screen_is_noted_once_at_its_terminal_and_an_unknown_call_is_refused(
+    ) {
+        let (mut driver, _shop, _one, two, _home) = two_terminals("settings-asked");
+        // (Three times in one turn, as a view in a loop would.)
+        for _ in 0..3 {
+            two.will_send(HOST, 0, "settings", b"");
+        }
+        driver.tell_view(2, "shop", "poke", vec![]);
+        driver.settle();
+        assert_eq!(
+            (
+                driver.term(1).settings_asked.clone(),
+                driver.term(2).settings_asked.clone()
+            ),
+            (Vec::<String>::new(), vec!["shop".to_string()])
+        );
+        // A call this client does not know, as a notification and as a request.
+        driver.terminal(2).settings_asked.clear();
+        two.will_send(HOST, 0, "settings_of", b"");
+        two.will_send(HOST, 31, "settings_of", b"");
+        let heard = two.got().len();
+        driver.tell_view(2, "shop", "poke", vec![]);
+        driver.settle();
+        let refused: Vec<String> = two
+            .replies(31)
+            .iter()
+            .map(|(method, body)| {
+                let said = psio::from_pssz::<String>(body).unwrap_or_default();
+                format!("{method}: {said}")
+            })
+            .collect();
+        assert_eq!(
+            (
+                refused,
+                two.got().len() - heard,
+                driver.term(2).settings_asked.len()
+            ),
+            (
+                vec!["error: a view asks the host for nothing but its screen".to_string()],
+                2,
+                0
+            )
+        );
+    }
+
+    /// THE CLIENT'S OWN SCREEN ASKS AS THE DOCK'S VIEW
+    /// ([`Driver::ask_as_the_dock`]): the dock's plugin is asked as its own
+    /// view and no other app's plugin can be; the request is the terminal's
+    /// whose screen asked; its answer is kept for that screen, once.
+    #[test]
+    fn the_clients_own_screen_asks_the_docks_plugin_as_the_docks_view_for_its_terminal_and_no_other_app(
+    ) {
+        use psibase_client_plugin::envelope::CANCEL;
+        let (mut driver, shop, _one, _two, _home) = two_terminals("own-ask");
+        // (A plugin of the contract that is told when a request is let go of.)
+        let dock = Fake::streams();
+        driver.broker.add_plugin(DOCK_APP, Box::new(dock.clone()));
+        driver.settle();
+        let says = |plugin: &Fake, driver: &mut Driver, envelope: Envelope| {
+            plugin.will_say(Envelope {
+                instance: plugin.instance(),
+                ..envelope
+            });
+            driver.broker.notify(DOCK_APP, "poke", vec![]);
+            driver.settle();
+        };
+        // The plugin asks the person something while it serves `serving`, as its request `number`.
+        let asks = |plugin: &Fake, driver: &mut Driver, serving: u64, number: u64| {
+            let question = host::Question {
+                title: "Really?".to_string(),
+                text: "keep it".to_string(),
+                choices: vec!["Yes".to_string(), "No".to_string()],
+            };
+            let envelope = Envelope {
+                request: number,
+                to: HOST.to_string(),
+                method: "ask".to_string(),
+                body: psio::to_pssz(&(question,)),
+                on_behalf_of: Some(serving),
+                ..Envelope::default()
+            };
+            says(plugin, driver, envelope);
+        };
+        let answers = |plugin: &Fake, driver: &mut Driver, serving: u64, body: &[u8]| {
+            let envelope = Envelope {
+                in_reply_to: Some(serving),
+                method: OK.to_string(),
+                body: body.to_vec(),
+                ..Envelope::default()
+            };
+            says(plugin, driver, envelope);
+        };
+
+        // As another app: refused in the words of the shell's one door, and its plugin is asked nothing.
+        let before = shop.got().len();
+        let refused = driver.ask_as_the_dock(2, "shop", "buy", vec![]);
+        driver.settle();
+        assert_eq!(
+            (
+                refused.map_err(|why| psibase_client_plugin::failure_parts(&why).1.to_string()),
+                shop.got().len() - before
+            ),
+            (
+                Err("the shell has the data of `home` sealed and opened, and no other app's: not `shop`'s".to_string()),
+                0
+            )
+        );
+
+        // As the dock, from terminal 2's own screen: its plugin is asked as the dock's own view.
+        let id = driver
+            .ask_as_the_dock(2, DOCK_APP, "settings_read", vec![])
+            .unwrap();
+        driver.settle();
+        let got = dock.got().last().unwrap().clone();
+        assert_eq!(
+            (got.from.as_str(), got.method.as_str()),
+            ("home/view", "settings_read")
+        );
+        // THE REQUEST IS THAT TERMINAL'S: what the plugin asks a person while it serves it is asked there.
+        asks(&dock, &mut driver, got.request, 20);
+        assert_eq!(
+            (driver.question(1).is_some(), driver.question(2).is_some()),
+            (false, true)
+        );
+        // WHAT IS SIGNED FOR IT IS SIGNED FOR THAT TERMINAL, AND AS THE DOCK'S: a transaction said to
+        // start at another app inside it is refused.
+        assert_eq!(
+            (
+                driver.view_that_asked(&a_submit_of(DOCK_APP, id)),
+                driver.view_that_asked(&a_submit_of("shop", id))
+            ),
+            (
+                Ok(2),
+                Err(
+                    "a view of home asked, and the transaction is said to start at shop"
+                        .to_string()
+                )
+            )
+        );
+        driver.answer(2, Answer::Choice(0));
+        driver.settle();
+        // ITS ANSWER IS KEPT FOR THE SCREEN, and is taken once.
+        answers(&dock, &mut driver, got.request, b"the file");
+        assert_eq!(
+            (
+                driver.own_answer(id).map(|message| message.body),
+                driver.own_answer(id).map(|message| message.body)
+            ),
+            (Some(b"the file".to_vec()), None)
+        );
+        // (Answered: the request is over, and nothing more is signed for it.)
+        assert!(driver.view_that_asked(&a_submit_of(DOCK_APP, id)).is_err());
+
+        // THE SCREEN WAS LEFT while a request of its own was open: the request is still the terminal's (what
+        // the person chose with their own key is still done), and its answer is nobody's when it comes.
+        let left = driver
+            .ask_as_the_dock(2, DOCK_APP, "settings_write", vec![])
+            .unwrap();
+        driver.settle();
+        let got = dock.got().last().unwrap().clone();
+        driver.own_let_go(left);
+        asks(&dock, &mut driver, got.request, 21);
+        assert!(driver.question(2).is_some());
+        driver.answer(2, Answer::Choice(0));
+        driver.settle();
+        answers(&dock, &mut driver, got.request, b"written");
+        assert_eq!(driver.own_answer(left).map(|message| message.body), None);
+
+        // THE TERMINAL LEFT while a request of its own screen was open: the plugin is told that nobody
+        // waits, and a terminal that comes with the same number has nothing of it.
+        let open = driver
+            .ask_as_the_dock(2, DOCK_APP, "settings_read", vec![])
+            .unwrap();
+        driver.settle();
+        let told = |dock: &Fake| dock.got().iter().filter(|e| e.method == CANCEL).count();
+        let before = told(&dock);
+        driver.detach(2);
+        driver.attach(2, None, None, crate::keep::Kept::Nothing, 0);
+        assert_eq!(
+            (
+                told(&dock) - before,
+                driver.view_that_asked(&a_submit_of(DOCK_APP, open)).is_ok()
+            ),
+            (1, false)
+        );
+    }
+
+    /// ONLY THE PERSON'S COMMAND STANDS IN FOR THE DOCK'S VIEW
+    /// (`clpsi settings`, for as long as it runs: [`Driver::stand_in`]).
+    /// What the settings screen asks leaves no such mark: in a clpsi with a
+    /// broker of its own it would outlast the screen, and the dock's
+    /// plugin would count as having a view open for the rest of the run.
+    #[tokio::test]
+    async fn only_the_settings_command_stands_in_for_the_docks_view_and_the_screens_question_does_not(
+    ) {
+        let mut alice = crate::settings::tests::alices_of("own-stand-in", false);
+        // As the screen asks for what is kept.
+        crate::settings::read(&mut alice.driver, 0).unwrap();
+        let after_the_screen = alice.driver.view_open(DOCK_APP);
+        // The command (it ends without a network: the played plugin answers at once).
+        let (who, vault) = (crate::settings::Who::of(&alice.driver), alice.vault.clone());
+        let command = crate::settings::run(&mut alice.driver, &vault, &who, None);
+        tokio::time::timeout(Duration::from_secs(60), command)
+            .await
+            .expect("the command ends");
+        assert_eq!(
+            (after_the_screen, alice.driver.view_open(DOCK_APP)),
+            (None, Some(0))
+        );
+    }
+
+    /// With a broker of its own nobody but the driver takes what comes out
+    /// of the broker: what came while an answer of the client's own was
+    /// looked for is still the terminal's to hear, and the answer is the
+    /// screen's: the terminal does not hear it.
+    #[test]
+    fn with_a_broker_of_its_own_an_own_answer_is_the_screens_and_the_rest_is_still_heard() {
+        let (mut driver, plugin, _home) = a_driver("own-heard", false);
+        let dock = Fake::default();
+        driver.broker.add_plugin(DOCK_APP, Box::new(dock.clone()));
+        driver.broker.listen("shop");
+        let id = driver
+            .ask_as_the_dock(0, DOCK_APP, "settings_read", vec![])
+            .unwrap();
+        driver.settle();
+        let asked = dock.got().last().unwrap().request;
+        // A plugin tells its views something, and the screen looks for its answer, which has not come.
+        plugin.will_send(VIEWS, 0, "notice", &psio::to_pssz(&("paid".to_string(),)));
+        driver.broker.notify("shop", "poke", vec![]);
+        driver.settle();
+        driver.own_answer(id);
+        assert_eq!(driver.heard(0).len(), 1);
+        // The answer comes, and the terminal's loop is the first to take what came out of the broker.
+        dock.will_say(Envelope {
+            instance: dock.instance(),
+            in_reply_to: Some(asked),
+            method: OK.to_string(),
+            body: b"the file".to_vec(),
+            ..Envelope::default()
+        });
+        driver.broker.notify(DOCK_APP, "poke", vec![]);
+        driver.settle();
+        assert_eq!(
+            (
+                driver.heard(0).len(),
+                driver.own_answer(id).map(|message| message.body)
+            ),
+            (0, Some(b"the file".to_vec()))
+        );
     }
 
     #[test]

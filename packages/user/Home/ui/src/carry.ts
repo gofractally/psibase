@@ -100,6 +100,7 @@ import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // Nothing here touches the document: `post` sends to the supervisor's
 // frame, `tell` to a page's window, so that this is tested without a
 // browser.
+import { packBeside, unpackBeside } from "../../../CommonApi/common/packages/common-lib/src/messaging/client-plugin";
 import { actedOf, askedOf, overOf, rowsOf, saidOf, whyOf } from "./background-wire";
 import type { BackgroundActed, BackgroundAnswer, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy, SignedAnswer, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedSaid, SignedWhy } from "./hooks";
 import { eventBlockOf, failureOf, SESSION_ENDED } from "./roles-core";
@@ -226,8 +227,12 @@ export interface Carrier {
      * to an app's plugin the supervisor then has nothing signed, no key used, no outside host reached and nobody
      * shown anything for it, whatever the plugin tries while it answers. So it is safe to ask of ANY app, also one
      * the dock's code never named. (A live query, `live`, only reads too.)
+     * BYTE VALUES, as for a page's call (common-lib messaging `Beside`): a `Uint8Array` among the arguments goes
+     * beside their JSON as bytes, and the answer's byte values then come as `Uint8Array` too. `inKind`: the call
+     * gives no byte value and its answer's are wanted as bytes all the same (it says `beside`, with none in it).
+     * A call that gives none and does not say so is answered as JSON alone, a byte value as the plugin's hex.
      */
-    ask(app: string, method: string, args?: object): Promise<unknown>;
+    ask(app: string, method: string, args?: object, inKind?: true): Promise<unknown>;
     /**
      * WHAT THE PERSON DOES IN THE DOCK'S OWN UI, done by `app`'s client plugin: `ask`, WITH THE WORD THAT A PRESS OF
      * THE PERSON IS BEHIND IT (`intent: true`). The supervisor then takes the call as it takes that app's own page's:
@@ -727,9 +732,15 @@ export const carrier = (deps: {
      * said to the supervisor as `intent: true`; without the word the call only reads there (`ask`). The word is
      * posted HERE and nowhere else.
      */
-    const asked = (app: string, method: string, args: object | undefined, pressed: boolean): Promise<unknown> =>
+    const asked = (app: string, method: string, args: object | undefined, pressed: boolean, inKind = false): Promise<unknown> =>
         new Promise((resolve, reject) => {
             if (!APP.test(app) || !deps.who() || !deps.asks(app)) return reject(new Error("not asked"));
+            // THE ARGUMENTS AS THEY ARE NOW: their JSON, and every `Uint8Array` among them BESIDE it, as bytes (the
+            // page library's own packing: one marker format, common-lib messaging `packBeside`). More than a call
+            // carries: it throws, in words, before anything is opened or posted, and the call fails with them.
+            const packed = packBeside(args ?? {});
+            // (Only a call that gives byte values, or asks for its answer's as bytes, says so: any other is the message it was.)
+            const beside = inKind || packed.beside.bytes.length > 0;
             const { channel, of } = ownChannel(app);
             const id = ++askId;
             const mine = of;
@@ -738,7 +749,7 @@ export const carrier = (deps: {
                 reject(new Error("no answer"));
             }, ASK_WAIT_MS);
             of.waiting.set(id, { resolve, reject, timer });
-            deps.post({ type: REQUEST, channel, action: "call", id, method, args: JSON.stringify(args ?? {}), ...(pressed ? { intent: true } : {}) });
+            deps.post({ type: REQUEST, channel, action: "call", id, method, args: packed.json, ...(beside ? { beside: packed.beside } : {}), ...(pressed ? { intent: true } : {}) });
         });
     /** Every live query open on a channel of the dock's own is over: each is told once, and none is open any more. */
     const endLives = (of: Own, why: string) => {
@@ -965,8 +976,8 @@ export const carrier = (deps: {
                 deps.post({ type: REQUEST, channel, action, id, ...named, ...(action === "outside-add" && line ? { asked: { ...named, shown_ms: line.shown_ms ?? 0 } } : {}) });
             });
         },
-        ask(app, method, args) {
-            return asked(app, method, args, false);
+        ask(app, method, args, inKind) {
+            return asked(app, method, args, false, inKind);
         },
         intent(app, method, args) {
             return asked(app, method, args, true);
@@ -1237,8 +1248,12 @@ export const carrier = (deps: {
                     mine.waiting.delete(said.id);
                     clearTimeout(waits.timer);
                     try {
-                        if (said.ok === true && typeof said.json === "string") waits.resolve(JSON.parse(said.json));
-                        else waits.reject(new Error(typeof said.message === "string" ? said.message.slice(0, 200) : "refused"));
+                        // (An answer's byte values come BESIDE its JSON where the call said so: each is put at its place, as bytes.)
+                        const beside = (m.payload as { beside?: unknown }).beside;
+                        if (said.ok !== true || typeof said.json !== "string") waits.reject(new Error(typeof said.message === "string" ? said.message.slice(0, 200) : "refused"));
+                        else if (beside === undefined) waits.resolve(JSON.parse(said.json));
+                        else if (!isBeside(beside)) waits.reject(new Error("what came with the answer is not its byte values"));
+                        else waits.resolve(unpackBeside(said.json, beside));
                     } catch {
                         waits.reject(new Error("the answer could not be read"));
                     }

@@ -28,10 +28,14 @@ transaction it signs. This file is the contract between the crates; the README i
   A scalar is the 32 HKDF bytes with a counter byte in the info, counter raised until the bytes are a valid scalar.
 - WHERE THE SEED COMES FROM (stand-in, flagged): the vault has no ECDH/sign-for-an-app call a page or client plugin
   can reach (only `seal`/`unseal` of bytes under the app's passkey-derived settings key). So the seed is 32 random
-  bytes made once, kept as the app's settings file `identity` in the account's Files, sealed by the vault (common-lib
-  `openSettings`): every device with the passkey opens the same seed. The page opens it and hands it to the plugin
-  (`unlock`). The chain's key row is the arbiter if two devices make a seed at once: the one whose `setKeys` lands
-  wins, the other reads the file again.
+  bytes made once, kept as the app's file `identity` in the account's Files, sealed by the vault (the page's own
+  `vaultSeedStore`, `ui/src/identity.ts`): every device with the passkey opens the same seed. The page opens it and
+  hands it to the plugin (`unlock`). THE SEED IS NOT A SETTING: its file is the text
+  `{"v":1,"at":<ms>,"values":{"seed":"<64 hex>"}}` it has been from the first seed on, and A SEED IS WRITTEN ONLY
+  WHERE THE FILE, READ FOR THAT WRITE, HOLDS NONE: one that is there is taken as the account's, and never written
+  over. The write does not name the file that was read (`settings_write` replaces the file), so two devices that
+  each find none in the same moment both write; the chain's key row is the arbiter then: the one whose `setKeys`
+  lands wins, the other reads the file again.
 - The chain row (service `chat`, table Keys): `{ account, version, enc_key, sign_key, set_at }`, set by `setKeys`
   in a transaction the account signs. Peers PIN `(version, enc_key, sign_key)` per account on first use; a later
   version is accepted and the conversation shows "safety info changed" until the user acknowledges it.

@@ -370,10 +370,9 @@ await step("3. each section by the list's own row: General, Apps, Published keys
     const general = await page.evaluate(() => {
         const r = document.querySelector('#settings .st-pane[data-section="general"]');
         const text = (sel) => (r?.querySelector(sel)?.textContent ?? "").replace(/\s+/g, " ").trim();
-        return { looks: r?.querySelectorAll('#me-appearance [role="radio"]').length ?? 0, favourites: text('[data-do="net-all"]'), ways: text("#me-ways"), forget: text('[data-do="forget-places"]'), kept: text("#me-kept"), install: text("#pwa-install, #pwa-reload, .pwa-steps, [data-pwa]") };
+        return { looks: r?.querySelectorAll('#me-appearance [role="radio"]').length ?? 0, ways: text("#me-ways"), forget: text('[data-do="forget-places"]'), kept: text("#me-kept"), install: text("#pwa-install, #pwa-reload, .pwa-steps, [data-pwa]") };
     });
     check(general.looks === 3, `Appearance has ${general.looks} choices`);
-    check(general.favourites === "", `General still has a row for favourite apps ("${general.favourites}")`);
     check(general.ways.startsWith("Ways to use"), `no "Ways to use the network" row ("${general.ways}")`);
     check(general.forget.startsWith("Forget where each app was"), `no "Forget where each app was" row ("${general.forget}")`);
     check(general.kept.startsWith("Kept "), `where the settings are kept is not said ("${general.kept}")`);

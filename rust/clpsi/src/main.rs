@@ -35,6 +35,8 @@ mod pql;
 mod reflect;
 mod refusal;
 mod screen;
+mod settings;
+mod settings_screen;
 mod signin;
 mod told;
 mod tui;
@@ -194,6 +196,11 @@ enum Command {
         #[command(subcommand)]
         command: Option<BackgroundCommand>,
     },
+    /// Your settings on this network: the appearance, and where it is kept (`clpsi settings appearance dark` chooses one)
+    Settings {
+        #[command(subcommand)]
+        command: Option<SettingsCommand>,
+    },
     /// Forget who is signed in
     Logout {
         /// On another network this terminal is signed in on: its address
@@ -329,6 +336,15 @@ enum OutsideCommand {
         host: String,
         #[arg(long)]
         via: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum SettingsCommand {
+    /// Choose how pages look: dark, light, or auto (as each device is set)
+    Appearance {
+        /// dark, auto or light
+        look: String,
     },
 }
 
@@ -925,6 +941,40 @@ async fn run(cli: Cli) -> Result<()> {
                 }
             }
             Ok(())
+        }
+        Command::Settings { command } => {
+            let word = command.map(|SettingsCommand::Appearance { look }| look);
+            let mut context = context(&cli.node)?;
+            let who = settings::Who {
+                user: context.session.user.clone().unwrap_or_default(),
+                api: context.args.api.clone(),
+                chain: context.session.chain.clone().unwrap_or_default(),
+            };
+            // Refused before a node, a vault or a plugin is asked anything: a word that is no
+            // appearance, and a command of nobody's (`settings::run` refuses them too, whoever
+            // calls it).
+            if let Err(why) = settings::accepted(&who.user, word.as_deref()) {
+                bail!("{why}");
+            }
+            let mut driver = driver(&mut context).await?;
+            // `clpsi settings` approves nothing: it reads. A choice is the person's own command:
+            // the transaction that writes it is theirs (one more where another writer changed
+            // the file first, three at most), and they are not asked about it again.
+            driver.terminal(0).unattended = Some(Unattended {
+                approve: word.is_some(),
+            });
+            driver.terminal(0).kept = own_kept(&context.home);
+            let vault = VaultClient::new(&context.home);
+            let said = settings::run(&mut driver, &vault, &who, word.as_deref()).await;
+            said_applied(&context, &driver);
+            driver.run_ended();
+            for line in &said.lines {
+                println!("{line}");
+            }
+            match said.failed {
+                Some(why) => bail!("{why}"),
+                None => Ok(()),
+            }
         }
         Command::Background { command } => {
             let home = Home::locate()?;

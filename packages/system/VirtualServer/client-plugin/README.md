@@ -51,9 +51,10 @@ copy: this plugin reads it in `top_up`, the page and the terminal view read
 and write it through `auto_fill`/`set_auto_fill`, and the host reads the same
 row from its own table when it bounds a fill before signing
 (`Supervisor/ui/src/host/consent.ts`, `readAutoFill`). The page goes through
-the shared settings helper (`openSettings`) with a store that is this row, a
+a small settings helper of its own (`ui/src/lib/device-settings.ts`: the
+shared library's first helper as it stood) with a store that is this row, a
 seal that seals nothing and a cache that is the page's memory
-(`ui/src/lib/auto-fill.ts`): the helper itself has no device-only store.
+(`ui/src/lib/auto-fill.ts`).
 
 **With nothing kept:** on, below 20%, up to the INITIAL AMOUNT.
 

@@ -95,6 +95,160 @@ fn a_number_and_its_text_are_the_shared_coders() {
     assert_eq!(u64::from(AccountNumber::from(7u64 << 8)), 7 << 8);
 }
 
+/// IN A RECORD an account is its number: 8 bytes, low byte first, and
+/// nothing around them. In JSON it is the number's own text, and only the
+/// text of an account is read back. A schema names it as the custom type
+/// the chain's own crates name.
+#[test]
+fn an_account_number_packs_as_its_eight_bytes_and_is_its_text_in_json() {
+    for row in &vectors().names {
+        let n = AccountNumber::new(number(&row.number));
+        let bytes = n.value.to_le_bytes();
+        assert_eq!(
+            (psio::to_pssz(&n), psio::from_pssz::<AccountNumber>(&bytes)),
+            (bytes.to_vec(), Ok(n)),
+            "{}",
+            row.spelling
+        );
+        let text = format!("\"{}\"", row.text);
+        assert_eq!(psio::to_ijson(&n), text, "{}", row.spelling);
+        assert_eq!(
+            psio::from_ijson::<AccountNumber>(&text).ok(),
+            Some(n),
+            "{text}"
+        );
+    }
+    // The null account is the empty text, both ways.
+    let nobody = AccountNumber::default();
+    assert_eq!(
+        (
+            psio::to_ijson(&nobody),
+            psio::from_ijson::<AccountNumber>("\"\"").ok()
+        ),
+        ("\"\"".to_string(), Some(nobody))
+    );
+    // No account's text is no number.
+    for text in ["\"Alice\"", "\"a--b\"", "\"alice+0\"", "\"#nothing\""] {
+        assert_eq!(psio::from_ijson::<AccountNumber>(text).ok(), None, "{text}");
+    }
+    // The schema: the custom type `AccountNumber` over its one member, a
+    // record whose definition will not change.
+    let (schema, _) = psio::pssz::schema_ir::schema_for::<AccountNumber>().expect("a schema");
+    assert_eq!(
+        psio::to_json(&schema.types),
+        concat!(
+            r#"[{"name":"AccountNumber","type":{"value":[11,{"type":{"value":[1,{"members":"#,
+            r#"[{"name":"value","type":{"value":[13,{"type":"@1"}]},"attributes":[]}],"#,
+            r#""attributes":[{"name":"definitionWillNotChange","value":""}]}]},"#,
+            r#""id":"AccountNumber"}]},"attributes":[]},"#,
+            r#"{"name":"@1","type":{"value":[8,{"bits":64,"isSigned":false}]},"attributes":[]}]"#
+        )
+    );
+}
+
+/// THE NUMBERS 1 TO 255 HAVE NO NAME: they are the numbered accounts of
+/// the null account. Their text is the `#` text of 0 with `+N`, and it is
+/// read back as the number.
+#[test]
+fn the_numbers_with_no_name_are_their_text_and_are_read_back() {
+    for n in 1..=255u64 {
+        let text = format!("\"#aaaaaaaaaaaaa+{n}\"");
+        assert_eq!(
+            (
+                psio::to_ijson(&AccountNumber::new(n)),
+                psio::from_ijson::<AccountNumber>(&text).ok()
+            ),
+            (text.clone(), Some(AccountNumber::new(n)))
+        );
+    }
+}
+
+/// The largest number there is: hashed, the last numbered account, and
+/// eight bytes that are all ones.
+#[test]
+fn the_largest_number_is_its_text_and_its_eight_bytes() {
+    let largest = AccountNumber::new(u64::MAX);
+    assert_eq!(
+        (
+            psio::to_ijson(&largest),
+            psio::from_ijson::<AccountNumber>("\"#p7777777777ya+255\"").ok(),
+            psio::to_pssz(&largest)
+        ),
+        (
+            "\"#p7777777777ya+255\"".to_string(),
+            Some(largest),
+            vec![0xff; 8]
+        )
+    );
+}
+
+/// In JSON a number is a text and nothing else: not a number, a list, an
+/// object, a truth or nothing. (That refusal is psio's, for every type
+/// with a text form.)
+#[test]
+fn only_a_text_is_an_account_number_in_json() {
+    let read = |json: &str| psio::from_ijson::<AccountNumber>(json).ok();
+    assert_eq!(
+        [
+            read("\"alice\""),
+            read("5"),
+            read("[\"alice\"]"),
+            read("{}"),
+            read("true"),
+            read("null")
+        ],
+        [
+            AccountNumber::from_text("alice"),
+            None,
+            None,
+            None,
+            None,
+            None
+        ]
+    );
+}
+
+/// Packed, a number is its eight bytes: one byte short and one byte over
+/// are no number. (psio's refusal, for a record whose bytes are fixed.)
+#[test]
+fn only_eight_bytes_are_an_account_number() {
+    let read = |length: usize| psio::from_pssz::<AccountNumber>(&vec![1u8; length]).ok();
+    assert_eq!(
+        [read(7), read(8), read(9)],
+        [None, Some(AccountNumber::new(0x0101_0101_0101_0101)), None]
+    );
+}
+
+/// THE EMPTY TEXT IS NO ACCOUNT'S: `AccountNumber::from_text` answers
+/// none for it. Only in JSON is it a number's text, the null account's:
+/// that is psio's `TextForm::from_text` on the type, a function of the
+/// same name. A path to the type finds the type's own, with the trait in
+/// scope too, so the two answers stay apart.
+#[test]
+fn the_empty_text_is_no_account_and_is_the_null_account_in_json_only() {
+    use psio::json::TextForm;
+    assert_eq!(
+        (
+            AccountNumber::from_text(""),
+            psio::from_ijson::<AccountNumber>("\"\"").ok(),
+            AccountNumber::from_text("alice").map(|n| n.text())
+        ),
+        (None, Some(AccountNumber::new(0)), Some("alice".to_string()))
+    );
+    assert_eq!(
+        (
+            <AccountNumber as TextForm>::from_text(""),
+            <AccountNumber as TextForm>::from_text("alice"),
+            <AccountNumber as TextForm>::from_text("Alice")
+        ),
+        (
+            Some(AccountNumber::new(0)),
+            AccountNumber::from_text("alice"),
+            None
+        )
+    );
+}
+
 /// Every case of the vector file against the played host (the rule as it
 /// is, with a node that has the rows the case gives it).
 #[test]

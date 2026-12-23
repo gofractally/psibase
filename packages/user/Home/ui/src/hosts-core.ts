@@ -146,14 +146,3 @@ export const ownHosts = (claimants: string[], mine: string[]): string[] => {
     return claimants.filter((account) => own.has(account));
 };
 
-/** What is taken of approvals read from anywhere: apps that are apps, domains that are domains. */
-export const cleanApproved = (value: unknown, isApp: (name: string) => boolean): Approved | undefined => {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-    return Object.fromEntries(
-        Object.entries(value as Record<string, unknown>)
-            .filter((entry): entry is [string, unknown[]] => isApp(entry[0]) && Array.isArray(entry[1]))
-            .map(([app, domains]) => [app, [...new Set(domains.filter(isHostDomain))].slice(0, MAX_HOSTS)] as const)
-            .filter(([, domains]) => domains.length > 0)
-            .slice(0, 64),
-    );
-};

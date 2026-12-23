@@ -15,7 +15,6 @@ to run here is in `../Supervisor/DOCK-APPS.md`.
 | Addresses (`/@<app>/<the app's own path>`), what is kept per account (open apps, places, a welcome in progress), fuel as one number, the welcome's steps | `ui/src/desk.ts` |
 | The open apps: which are open, in what order, and the one way an app's frame is taken away (a close; an app that left the list) | `ui/src/open-apps.ts` |
 | The network's panel as drawn: the open apps with their closes, Home, "Get more apps", the website | `ui/src/net-panel.ts` |
-| The stars of before: the order of a home screen that was never arranged; never written | `ui/src/starred.ts` |
 | The landing page and the welcome's itinerary | `ui/src/main.ts` ("the landing page", "the welcome") |
 | The welcome's three pages, each its app's own | `Profiles/ui/welcome.html`, `Contacts/ui/welcome.html`, `Favor/ui/welcome.html` (and `src/welcome.ts` beside each) |
 | The one supervisor for every app, what is carried to it, and the dock's own questions for its bar | `ui/src/carry.ts` |
@@ -113,17 +112,10 @@ Each with the alternative that was not taken.
    Dropdown menu currently shows "Favorites", but it should really show
    Open apps, and the home screen is where people organize their
    favorites"; "yes, users should be able to close apps".
-   UNTIL THEN the panel listed the account's "favourite" apps, starred in
-   a list of every app ("Edit" / "All apps") and kept as one of the
-   account's settings (`favourites`). The stars, that list and its row in
-   Settings are gone ("All apps" listed the apps the home screen shows),
-   and nothing writes the setting. What an account's settings hold of it
-   stays as it is, and is read for one thing: A HOME SCREEN THAT WAS NEVER
-   ARRANGED starts with the apps the person had starred, in their starred
-   order, then the rest (`starred.ts` `seeded`, worked out each time from
-   the apps and the old value, with no write; the owner: "Home screen
-   order can be seeded by any favorites the user may have"). Once the
-   person arranges the home screen their layout is kept and rules.
+   IT IS DECIDED THAT A HOME SCREEN THAT WAS NEVER ARRANGED IS NOT SEEDED
+   FROM OLD STARS: the "favourite" apps the panel listed until then are
+   gone with everything that read, wrote or carried them, and such a home
+   screen starts in the store's order.
    Alternative not taken: the list of every installed app always
    on screen, as a column at the left with a dot beside the loaded ones
    (what this was until 2026-12-10); with each app's own header under the
@@ -312,10 +304,9 @@ Each with the alternative that was not taken.
     account in memory would show it to the next.
 19. **"Settings" in the account's panel is the dock's own settings**: how
     things look (decision 24), and forgetting where each app was. The
-    first is one of the account's settings (`desk.ts HomeSettings`, kept
-    through common-lib `settings.ts`); the second is an action on what the
-    dock keeps on this device of where each app was, not a setting. (Which
-    apps are favourites was a third until 2026-12-20: decision 3.)
+    first is one of the account's settings (`desk.ts HomeSettings`: the
+    page's view of the account's settings record, decision 35); the second is an action on what the
+    dock keeps on this device of where each app was, not a setting.
     Alternative not taken: a link to an app of settings; there is none.
 20. **The fuel link opens "Get resources" in the Resources app,
     `/@vserver/#get`** (`main.ts GET_RESOURCES`; 2026-12-10). That section
@@ -503,9 +494,10 @@ Each with the alternative that was not taken.
     is in already, and otherwise in the callbacks of the frame that first
     uses it, which run before the frame's styles (`makeSheetWatch`);
     nothing runs per frame once every sheet has loaded, nor under Auto. WHERE IT IS
-    KEPT: as the account's settings (`settings.ts`; DOCK-APPS.md section 11:
+    KEPT: as the account's settings (`settings-kept.ts`; DOCK-APPS.md section 11:
     a sealed file of the user's own in Files, with a copy on the device),
-    read and written since 2026-12-11 (decision 35); the cookie is the
+    read and written since 2026-12-11 (decision 35; a look that was never
+    chosen is not written, and shows as Auto); the cookie is the
     device's carrier to the other pages, not the store. ALTERNATIVES NOT TAKEN: (a) one look, the dock's, dark for
     everything (this decision until the evening of 2026-12-10: it needed no
     light palettes, and made the person's device setting mean nothing);
@@ -809,13 +801,63 @@ Each with the alternative that was not taken.
 35. **The account's settings are a sealed file in the account's own Files,
     and follow the account to every device** (2026-12-11; the owner's rule,
     DOCK-APPS.md section 11). `@<user>/apps/home/preferences`: the
-    appearance and the rest of `HomeSettings`, as one pjson document, sealed by the
+    appearance and the rest of the account's settings, as ONE TYPED PACKED
+    RECORD (since 2026-12-22; a pjson document until then, which is no
+    record and is not read: such a file is left as it is and Settings says
+    so). The record is declared once, in Rust
+    (`client-plugin/api/src/settings.rs` `HomeSettings`: `v`, how things
+    look, what each app may do app by app, the domains refused, the home
+    screen; at most 65,535 bytes), and again for the page
+    (`ui/src/settings-record.ts`), held to it by the vectors file and the
+    schema beside the crate. It is sealed by the
     vault with the dock's own key for that account (`carry.ts seal`, on the
     dock's own channel: the supervisor takes the app from the dock's
-    origin) and read and written through THE DOCK'S CLIENT PLUGIN
-    (`client-plugin/`: `settings_read`, `settings_write`), which asks the
-    Files app's plugin as one app asks another. The device's copy
-    (`localStorage`) is the first picture; the file is read when the
+    origin), READ WITH THE ID THE FILE HAS AND WRITTEN ONLY OVER WHAT WAS
+    READ, through THE DOCK'S CLIENT PLUGIN
+    (`client-plugin/`: `settings_file`, `settings_write_if`; there is no
+    other write), which asks the
+    Files app's plugin as one app asks another. MORE THAN ONE WRITER
+    CHANGES THE FILE (each device's page, the terminal): the page keeps
+    what the person changed AS A CHANGE (member by member, and app by app
+    for what is kept per app), and where its write was not taken it reads
+    again, puts the change into what is there now and writes again; after
+    three writes that were each outrun it says "Not changed: …" in its own
+    corner and nothing was written (`ui/src/settings-kept.ts`, over
+    common-lib `settings-open.ts`). A file a LATER version wrote is shown
+    and every control that would write it is off, with the reason beside
+    it; a file that is no record of this version's is not shown and not
+    written. WHERE SUCH A FILE CANNOT BE A LATER VERSION'S (the document
+    form of before, or bytes that are no record), Settings, General has ONE
+    press under the reason, "Start with new settings". Home's own question
+    comes first and says what goes (the look, how the home screen is
+    arranged, and what each app may do, one line each) and what stays (the
+    accounts, the apps, the files); a yes is ONE write, of settings with
+    nothing set, only over the file as it was read
+    (`ui/src/settings-anew.ts`). Where somebody wrote meanwhile nothing is
+    written: what is there now is shown, and one line says so. What a
+    later version may have written (a `v` above this one's, a record that
+    is too large) has no such press. IN BOTH STATES NOTHING OF HOME'S THAT
+    WOULD WRITE THE SETTINGS CAN BE STARTED, in Settings or outside it
+    (`ui/src/settings-kept.ts` `offWords`: one short line each, and the
+    press "Settings", which leads to Settings, General, where the whole
+    reason is). THE HOME SCREEN IS NOT ARRANGED: a long press, a mouse's
+    second button and the Space bar on an icon start nothing, and the line
+    "Arranging is off: a newer version wrote your settings." (or "… your
+    settings cannot be read.") comes over the screen with that press; a
+    folder opens as ever, its name is off, and the same line stands under
+    it. "Remove" is reached by arranging, so it is not reached from the
+    home screen then. If the file
+    turns so WHILE the icons are being arranged, arranging ends there and
+    what was arranged and not kept is let go (`ui/src/launcher.tsx`
+    `fixed`). THE BAR does not offer to block an app that asked again at
+    once: in place of "Block" it says "Blocking @app is off: …" with the
+    same press. THE QUESTION ABOUT A HOST for an app's files says, before
+    the press, "“Don't allow” will not be remembered: …"; the answer is
+    taken as ever, for this once (`ui/src/approvals.ts`). The device's copy
+    (`localStorage`, `home.settings.v2.<account>`: the record's bytes as
+    they were read, the id they were read at, and the record with what is
+    not written yet; what the document form kept under its key is not
+    read) is the first picture; the file is read when the
     supervisor's frame says it runs as the dock's account, and again when
     the person comes back to the page (not more than every 30 s once
     read). A change is written once, 1.5 s after the last of a burst, from
@@ -837,6 +879,9 @@ Each with the alternative that was not taken.
     than the risk; it shows under Apps in Files and can be ended there,
     and the dock then keeps the device's copy and does not ask for it
     back. THAT DEFAULT IS A PROPOSAL, not yet the owner's decision.
+    (The plugin takes a file of up to 131,326 bytes, the record at its cap
+    once sealed: twice the default. A record of more than about 32,000
+    bytes does not fit the folder as the install makes it. Open.)
     The same carrier serves every app in the dock: a page's `seal` /
     `unseal` go to the one supervisor on that page's channel (the dock's
     hello says `carries: ["seal"]`).

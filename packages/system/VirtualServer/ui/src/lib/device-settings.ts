@@ -1,49 +1,14 @@
-// AN APP'S SETTINGS FOR A USER (decided 2026-12-10; packages/user/Supervisor/DOCK-APPS.md, "An app's settings").
+// A SETTING KEPT AS ONE DOCUMENT, with a copy on the page and one write after a burst of changes: what ./auto-fill.ts
+// keeps the account's auto-fill setting with.
 //
-// THE RULE: what an app keeps for a user is A FILE IN THE USER'S OWN FILES, at
-// `files.<network>/@<user>/apps/<app>/<name>` (`settingsPath`), SEALED BY THE VAULT WITH A KEY OF THAT APP'S OWN for
-// that account. A user's files are readable by anybody, so the file is ciphertext. ALL ENCRYPTION AND DECRYPTION IS
-// DONE IN THE VAULT AND THE RESULT PASSED BACK (the owner, 2026-12-10): no app, and not this file, ever holds the
-// key. The vault takes the key from WHO ASKS (the app's origin, as the supervisor's host reports it), so an app
-// cannot name another app, and binds the account, the app and the file's name into what it seals, so a file is
-// good only where it was written for. Because the key comes from the passkey and the file is the account's, the
-// settings follow the account to every device. Not a store of the browser, and not a table on chain.
+// THIS IS THE HELPER THE PAGE HAD FROM THE SHARED LIBRARY (common-lib `settings.ts`, `openSettings`), AS IT STOOD,
+// under a name of this package's own: the library's left with its last caller, and auto-fill is kept exactly as it
+// was. Nothing was changed on the way here, so what it says of a vault and of a file in the user's files is what the
+// library's said: HERE the "seal" seals nothing and the "file" is the plugin's row on this device (./auto-fill.ts).
 //
-// THIS FILE is the one way an app does that: `openSettings(...)` gives `get / set / subscribe`. It
-//   - answers `get()` AT ONCE from a copy kept on the device (the cache), so that a page draws with the settings
-//     before anything is fetched or the vault is asked anything;
-//   - reads the file as the page loads and reconciles (`load`): the file is the truth, unless this device has a
-//     change of its own that was never written, which is then written. A VAULT THAT IS LOCKED, or a file that
-//     cannot be read, never stops the page: `load` resolves `false`, the device's copy stands, and the next load
-//     tries again. Reading asks the person nothing;
-//   - ASKS THE VAULT ONLY WHEN THE FILE CHANGED: the device's copy remembers which sealed bytes it was last made
-//     equal to (`seen`: a digest of the file as stored, which anybody can compute), so a page that loads and finds
-//     the same file opens nothing, and a locked vault is then no obstacle at all;
-//   - writes ONCE for a burst of changes (`set` waits `debounceMs` after the last one): a write is a transaction
-//     that the user's fuel pays for.
-//
-// THE TWO THINGS IT IS GIVEN, each an interface so that this file holds no knowledge of the vault or of Files:
-//   - `seal`: the vault's two calls for this app's data (`seal` and `open` of bytes), through the supervisor;
-//   - `store`: the one file (`read` / `write` of its bytes): Files on the network now; a provider's store or the
-//     person's own local app later.
-// WHERE EITHER IS ABSENT (`remote` false) NOTHING IS WRITTEN ANYWHERE BUT THE DEVICE, and what was changed stays
-// marked as not written, so that the first load that has both writes it. That is the state of things while the
-// platform's parts are not built (DOCK-APPS.md says exactly which): it is not the rule, and no app should build
-// on the device copy as if it were.
-//
-// THE DOCUMENT is pjson: `{ "v": 1, "at": <ms>, "values": { ... } }`, as UTF-8 text. What the vault makes of it is
-// the vault's (Vault `session.ts sealFor`: pjson too). Nothing here packs bytes by hand, and nothing here encrypts.
+// THE DOCUMENT is pjson: `{ "v": 1, "at": <ms>, "values": { ... } }`, as UTF-8 text.
 //
 // This file imports nothing.
-
-/**
- * WHERE AN APP'S FILES ARE IN A USER'S FILES: the folder `apps` of the account's own files is kept for that, one
- * folder an app (the design book's Files page, IP-R15). ONE constant: the owner also said `@<user>/<app>/…`, without
- * this level, and which holds is being asked; a store is given the path by `settingsPath` and nothing else spells it.
- */
-export const APPS_FOLDER = "apps";
-/** The path of an app's settings file in the account's files: `/apps/<app>/<name>`. */
-export const settingsPath = (app: string, name: string) => `/${APPS_FOLDER}/${app}/${name}`;
 
 /**
  * THE VAULT'S TWO CALLS for this app's data of this account under this name: bytes in, bytes out. The key stays in
@@ -68,7 +33,7 @@ export interface SettingsCache {
 }
 
 export interface SettingsOptions<T extends object> {
-    /** Whose, which app's, and the file's name: `@<account>/apps/<app>/<name>` (`settingsPath`). */
+    /** Whose, which app's, and the file's name: `@<account>/apps/<app>/<name>`. */
     account: string;
     app: string;
     name: string;
@@ -138,8 +103,8 @@ const documentOf = (text: string | null): Cached | undefined => {
 
 const textOf = (document: { v: 1; at: number; values: Record<string, unknown> }) => new TextEncoder().encode(JSON.stringify({ v: 1, at: document.at, values: document.values }));
 
-/** An app's settings for one account (see the top of this file). */
-export const openSettings = <T extends object>(options: SettingsOptions<T>): Settings<T> => {
+/** A setting kept as one document, for one account (see the top of this file). */
+export const openDeviceSettings = <T extends object>(options: SettingsOptions<T>): Settings<T> => {
     const { app, name, defaults, cache, seal, store } = options;
     const now = options.now ?? (() => Date.now());
     const later = options.later ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));

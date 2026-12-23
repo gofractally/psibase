@@ -62,13 +62,13 @@ describe("what the frame shows for an address", () => {
 });
 
 describe("where the settings the frame shows are kept on this device", () => {
-    it("the person's own: the one place the dock has always kept them", () => {
-        expect(settingsStoreFor("alice7", [])).toBe("home.settings.v1.alice7");
+    it("the person's own: the one place the dock keeps the device's copy of their record", () => {
+        expect(settingsStoreFor("alice7", [])).toBe("home.settings.v2.alice7");
     });
 
     it("in a role: a place of that person in that role, never the person's own and never another person's", () => {
         const inRole = settingsStoreFor("alice7", ROLE);
-        expect(inRole).toBe("home.settings.v1.alice7/roles/acme1");
+        expect(inRole).toBe("home.settings.v2.alice7/roles/acme1");
         expect(inRole).not.toBe(settingsStoreFor("alice7", []));
         expect(inRole).not.toBe(settingsStoreFor("bob8", ROLE));
     });

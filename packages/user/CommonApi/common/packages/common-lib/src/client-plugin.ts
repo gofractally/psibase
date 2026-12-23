@@ -396,7 +396,8 @@ export interface ClientPlugin<
      * At most 262,144 bytes. NOBODY IS ASKED ANYTHING: where the account's vault is locked in this browser it
      * rejects with code "locked" (keep the device's copy, try again later); "another-account": this page's host
      * does not run as `account`; "refused"; "unavailable" (no vault to ask, or a supervisor that has no such
-     * call). `openSettings` (./settings.ts) is the helper built on this pair: use that for an app's settings.
+     * call). FOR AN APP'S SETTINGS use the helper built on this pair: `openSettingsRecord` (./settings-open.ts),
+     * which keeps one typed packed record and writes it only over what was read.
      */
     seal(name: string, bytes: Uint8Array, account: string): Promise<Uint8Array>;
     /** What `seal` sealed, opened. Rejects as `seal` does; "refused" where the bytes were not sealed for this app, account and name, or were changed. */

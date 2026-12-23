@@ -5,6 +5,8 @@
     :root { --sh-ink: #1b1e26; --sh-dim: #515a6b; --sh-line: #a4acba; --sh-card: #f1f2f5; --sh-acc: #3a4bd1; }
 }
 #stage { bottom: var(--mock-h); }
+/* (What Home says in its corner stands over the strip, not under it. Where the page is narrow it is said at the top.) */
+body:not([data-width="narrow"]) #settings-said { bottom: calc(var(--mock-h) + 12px); }
 #mock-foot { position: fixed; left: 0; right: 0; bottom: 0; height: var(--mock-h); padding: 0 calc(10px + env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) calc(10px + env(safe-area-inset-left, 0px)); display: flex; align-items: center; gap: 10px; background: var(--sh-card); border-top: 1px dashed var(--sh-line); color: var(--sh-ink); font-size: 13px; }
 #mock-foot b { font-variant-caps: all-small-caps; letter-spacing: .07em; font-size: 14px; color: var(--sh-dim); }
 #mock-foot button { min-height: 28px; padding: 0 9px; border: 1px solid var(--sh-line); border-radius: 7px; background: none; color: var(--sh-ink); }

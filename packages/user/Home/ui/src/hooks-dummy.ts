@@ -14,7 +14,7 @@
 // hand), its refusals, its notice of a transaction this browser did not send (`signedSeen`), its rows of those the
 // person was not told of (`signedFound`: one found while Home was closed), and what its frame's hello names (`names`).
 import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
-import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, ChangedKey, Fuel, HomeHooks, Money, Receipt, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedWhy, Watch } from "./hooks";
+import type { BackgroundActed, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundWhy, ChangedKey, Fuel, HomeHooks, Money, Receipt, SettingsFile, SettingsWritten, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedRow, SignedWhy, Watch } from "./hooks";
 import type { Role } from "./roles-hooks";
 import { elsewhereOf } from "./signed-wire";
 import type { StoreCard } from "./store";
@@ -24,7 +24,7 @@ export type Watched = "fuel" | "money" | "changedKeys" | "rolesOf" | "myApps" | 
 /** What is read once. */
 export type ReadOnce = "categories" | "claimants" | "myHosts" | "madeMe";
 /** What the person does. */
-export type Done = "addApp" | "removeApp" | "adoptKey" | "dismissKey" | "writeSettings" | "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet" | "signedMissed" | "signedTold";
+export type Done = "addApp" | "removeApp" | "adoptKey" | "dismissKey" | "settingsWriteIf" | "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet" | "signedMissed" | "signedTold";
 /** What is answered by the supervisor's own word (hooks.ts `BackgroundSaid`, `SignedSaid`, `SignedMissed`). */
 export type Turned = "backgroundAnswer" | "backgroundSet" | "signedAnswer" | "signedSet" | "signedMissed" | "signedTold";
 /** The supervisor's own word for a refusal of each. */
@@ -63,7 +63,8 @@ const sample = () => ({
     featured: ["forum", "exchange"],
     categories: ["money", "social", "productivity", "network"],
     changedKeys: { keys: [{ account: "bob22", app: "chat", was: "3f9a 11c0 7e52 a8d4", now: "b071 5c2e 9d10 44fa", answer: true }] as ChangedKey[], more: false, full: [] as string[] },
-    settingsFile: null as Uint8Array | null,
+    /** The account's settings file as the Files app keeps it: its sealed bytes and its id. None. */
+    settingsFile: null as SettingsFile | null,
     /** The accounts each account may act as. */
     roles: { alice1: [role("bakery5", "approve", { waiting: 2 }), role("choir7", "propose"), role("street-news3", "view", { public: true })] } as Record<string, Role[]>,
     contacts: ["bob22", "carol3"],
@@ -151,6 +152,19 @@ export const hooksDummy = () => {
     const said = (value: Watched) => {
         for (const hand of [...(open.get(value) ?? [])]) hand();
     };
+    /** The settings file's ids, as the Files app gives a file one each time it is written: 36 bytes that say which write of this sample made it (nothing reads them). */
+    let fileWrites = 0;
+    const nextFileId = () => new Uint8Array(36).fill(++fileWrites);
+    const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, at) => byte === b[at]);
+    /** How many of the next conditional writes of the settings file find it written from somewhere else just before them. */
+    let outruns = 0;
+    /** What the other writer writes at those: these bytes; undefined: what the file holds already, again. */
+    let outrunWith: Uint8Array | undefined;
+    /** The settings file is written from somewhere else (another device, the terminal): whatever is there is replaced, and whoever watches is handed it. */
+    const writtenElsewhere = (bytes: Uint8Array) => {
+        data.settingsFile = { id: nextFileId(), bytes: bytes.slice() };
+        said("settingsFile");
+    };
     const watch =
         <T>(value: Watched, answer: () => T): Watch<T> =>
         (onItem) => {
@@ -211,7 +225,7 @@ export const hooksDummy = () => {
         featured: watch("featured", () => cards(data.featured)),
         app: (account) => watch("app", () => data.listing.find((c) => c.account === account) ?? null),
         categories: () => once("categories", () => [...data.categories]),
-        settingsFile: watch("settingsFile", () => data.settingsFile),
+        settingsFile: watch("settingsFile", () => data.settingsFile && { id: data.settingsFile.id.slice(), bytes: data.settingsFile.bytes.slice() }),
         isContact: (account) => watch("isContact", () => data.contacts.includes(account)),
         provider: (account) => watch("provider", () => data.providers[account] ?? ""),
         claimants: (domain) => once("claimants", () => [...(data.claimants[domain] ?? [])]),
@@ -229,11 +243,24 @@ export const hooksDummy = () => {
             }),
         adoptKey: (key) => settle("adoptKey", key),
         dismissKey: (key) => settle("dismissKey", key),
-        writeSettings: (bytes) =>
-            did("writeSettings", bytes, () => {
-                data.settingsFile = bytes;
-                said("settingsFile");
-            }),
+        // WRITTEN ONLY OVER WHAT WAS READ, as the Files app does it: the file's id now is compared with the one the
+        // writer names, and a write that names another is answered `changed`, with nothing changed. A refusal set
+        // for it (`answer`) is said before anything is compared.
+        settingsWriteIf: (bytes, was) => {
+            done.push({ did: "settingsWriteIf", with: { bytes, was } });
+            const set = answers.get("settingsWriteIf");
+            if (set && set.state !== "applied") return Promise.resolve<SettingsWritten>({ state: "refused", ...(set.refused === undefined ? {} : { refused: set.refused }) });
+            // (Another writer that comes between this writer's read and its write: `settingsOutrun`.)
+            if (outruns > 0 && data.settingsFile) {
+                outruns--;
+                writtenElsewhere(outrunWith ?? data.settingsFile.bytes);
+            }
+            const now = data.settingsFile?.id ?? null;
+            if (!(was === null ? now === null : now !== null && sameBytes(was, now))) return Promise.resolve<SettingsWritten>({ state: "changed", id: now && now.slice() });
+            const file = (data.settingsFile = { id: nextFileId(), bytes: bytes.slice() });
+            said("settingsFile");
+            return Promise.resolve<SettingsWritten>({ state: "written", id: file.id.slice() });
+        },
 
         // ---- acting in the background, as the supervisor keeps it (Supervisor BACKGROUND-SEND.md, "For Home") ----
         backgroundAsks: (onEvent) => {
@@ -342,6 +369,22 @@ export const hooksDummy = () => {
             answers.set(did, receipt);
         },
         /**
+         * ANOTHER WRITER WRITES THE SETTINGS FILE (another device of the person's, the terminal): `bytes` are what the
+         * file holds from now, under an id of its own. A write that names the id of before is answered `changed`.
+         */
+        settingsElsewhere(bytes: Uint8Array) {
+            writtenElsewhere(bytes);
+        },
+        /**
+         * THE NEXT `times` CONDITIONAL WRITES ARE EACH OUTRUN: just before each, another writer writes the file again
+         * (the same bytes, under a new id), so that the write is answered `changed` however fresh its read was. (Of
+         * a file that is there: where there is none, no other writer has anything to write again.) `bytes`: what
+         * the other writer writes instead of the same bytes (its own settings, where this writer's were none).
+         */
+        settingsOutrun(times: number, bytes?: Uint8Array) {
+            [outruns, outrunWith] = [times, bytes];
+        },
+        /**
          * AN APP'S PAGE ASKS to act in the background, with its reason (the plugin's `background_ask`). An app that was
          * asked before is answered from its row, with no question: undefined. An app whose question is up asks nobody
          * a second time: that question's number. Else the question is put to whoever listens, and its number said.
@@ -438,6 +481,7 @@ export const hooksDummy = () => {
         /** As at the start: the sample, every value answered, nothing done. Whoever watches is handed it. */
         reset() {
             data = sample();
+            outruns = 0;
             named = NAMES;
             shown.clear();
             answers.clear();

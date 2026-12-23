@@ -8,11 +8,6 @@ export default defineConfig({
     resolve: {
         alias: [
             { find: /^@\//, replacement: `${path.resolve(__dirname, "src")}/` },
-            // The supervisor's library loads only in a browser: the tests have the parts of it that are plain code.
-            {
-                find: /^@psibase\/common-lib$/,
-                replacement: path.resolve(__dirname, "src/test/common-lib.ts"),
-            },
             {
                 find: /^@shared\//,
                 replacement: `${path.resolve(__dirname, "../../../shared-ui")}/`,

@@ -118,11 +118,10 @@ describe("each value in each state a view must draw (put)", () => {
 });
 
 describe("what the person does changes the sample, and whoever watches is handed it", () => {
-    it("an app added is among the account's apps; a changed key settled is gone from the list; the settings written are the file's bytes", async () => {
+    it("an app added is among the account's apps; a changed key settled is gone from the list", async () => {
         const dummy = hooksDummy();
         const apps = watching(dummy.hooks.myApps);
         const keys = watching(dummy.hooks.changedKeys);
-        const file = watching(dummy.hooks.settingsFile);
         expect(await dummy.hooks.addApp("forum")).toEqual({ state: "applied" });
         expect(apps.items[1].data?.map((card) => card.name)).toEqual(["Wallet", "Chat", "Files", "Contacts", "Profile", "Resources", "Forum"]);
         // (Added twice, or an app the store does not list: the list is what it was.)
@@ -140,11 +139,104 @@ describe("what the person does changes the sample, and whoever watches is handed
         expect(keys.items[keys.items.length - 1].data?.keys).toEqual([key]);
         expect(await dummy.hooks.adoptKey(key)).toEqual({ state: "applied" });
         expect(keys.items[keys.items.length - 1].data?.keys).toEqual([]);
-        const bytes = new Uint8Array([0, 0xff, 0x80]);
-        expect(await dummy.hooks.writeSettings(bytes)).toEqual({ state: "applied" });
-        expect(file.items[1].data).toBe(bytes);
-        expect(dummy.done.map((one) => one.did)).toEqual(["addApp", "addApp", "addApp", "removeApp", "removeApp", "dismissKey", "adoptKey", "writeSettings"]);
+        expect(dummy.done.map((one) => one.did)).toEqual(["addApp", "addApp", "addApp", "removeApp", "removeApp", "dismissKey", "adoptKey"]);
         expect(dummy.done[0].with).toBe("forum");
+    });
+    // THE SETTINGS FILE, as the Files app keeps it for the dock's plugin: read with its id, and written only by a
+    // writer that names the id the file has.
+    const ONE = new Uint8Array([0, 0xff, 0x80]);
+    const TWO = new Uint8Array([1, 2]);
+    const hex = (bytes: Uint8Array | null | undefined) => bytes && [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    it("the settings file is made by a write that names no file, and whoever watches is handed its bytes with its id; a second write that names none is not done", async () => {
+        const dummy = hooksDummy();
+        const file = watching(dummy.hooks.settingsFile);
+        const made = await dummy.hooks.settingsWriteIf(ONE, null);
+        const now = file.items[1].data;
+        expect([made.state, made.state === "written" && made.id.length, hex(now?.bytes), hex(now?.id) === hex(made.state === "written" ? made.id : null)]).toEqual(["written", 36, "00ff80", true]);
+        expect(await dummy.hooks.settingsWriteIf(TWO, null)).toEqual({ state: "changed", id: now?.id });
+        expect([file.items.length, hex(dummy.data.settingsFile?.bytes), dummy.done.map((one) => one.did)]).toEqual([2, "00ff80", ["settingsWriteIf", "settingsWriteIf"]]);
+    });
+    it("a write that names the id the file has is done, under another id; one that names the id of before is not, and is told the id the file has", async () => {
+        const dummy = hooksDummy();
+        const first = await dummy.hooks.settingsWriteIf(ONE, null);
+        if (first.state !== "written") throw new Error("not written");
+        const second = await dummy.hooks.settingsWriteIf(TWO, first.id);
+        if (second.state !== "written") throw new Error("not written");
+        expect([hex(second.id) === hex(first.id), hex(dummy.data.settingsFile?.bytes)]).toEqual([false, "0102"]);
+        // (And one that names an id which differs from the file's in its last byte only.)
+        const near = second.id.slice();
+        near[35] ^= 1;
+        expect([await dummy.hooks.settingsWriteIf(ONE, first.id), await dummy.hooks.settingsWriteIf(ONE, near), hex(dummy.data.settingsFile?.bytes)]).toEqual([{ state: "changed", id: second.id }, { state: "changed", id: second.id }, "0102"]);
+        // (A write that names a file where there is none: not done, and told there is none.)
+        expect(await hooksDummy().hooks.settingsWriteIf(ONE, first.id)).toEqual({ state: "changed", id: null });
+    });
+    it("what is handed and what is kept are copies: bytes changed afterwards by the writer or the reader change nothing", async () => {
+        const dummy = hooksDummy();
+        const file = watching(dummy.hooks.settingsFile);
+        const mine = ONE.slice();
+        const made = await dummy.hooks.settingsWriteIf(mine, null);
+        if (made.state !== "written") throw new Error("not written");
+        const id = made.id.slice();
+        mine[0] = 9;
+        file.items[1].data!.bytes[1] = 9;
+        file.items[1].data!.id[0] ^= 0xff;
+        made.id[1] ^= 0xff;
+        // (The file is what was written, under the id it was given: a write that names that id is taken.)
+        const again = watching(dummy.hooks.settingsFile).items[0].data;
+        expect([hex(again?.bytes), hex(again?.id) === hex(id), (await dummy.hooks.settingsWriteIf(TWO, id)).state]).toEqual(["00ff80", true, "written"]);
+    });
+    it("another writer's write replaces the file under an id of its own: whoever watches is handed it, and a write over what was read before is not done", async () => {
+        const dummy = hooksDummy();
+        const file = watching(dummy.hooks.settingsFile);
+        const first = await dummy.hooks.settingsWriteIf(ONE, null);
+        dummy.settingsElsewhere(TWO);
+        const theirs = file.items[2].data;
+        expect([hex(theirs?.bytes), hex(theirs?.id) === hex(first.state === "written" ? first.id : null)]).toEqual(["0102", false]);
+        expect(await dummy.hooks.settingsWriteIf(ONE, first.state === "written" ? first.id : null)).toEqual({ state: "changed", id: theirs?.id });
+    });
+    it("outrun: each of the next writes finds the file written again from elsewhere, the same bytes under a new id, however fresh its read; then writes are taken again", async () => {
+        const dummy = hooksDummy();
+        const file = watching(dummy.hooks.settingsFile);
+        await dummy.hooks.settingsWriteIf(ONE, null);
+        dummy.settingsOutrun(2);
+        const fresh = () => file.items[file.items.length - 1].data!;
+        const tries = [];
+        for (let n = 0; n < 3; ++n) tries.push([(await dummy.hooks.settingsWriteIf(TWO, fresh().id)).state, hex(fresh().bytes)]);
+        expect([tries, file.items.length]).toEqual([[["changed", "00ff80"], ["changed", "00ff80"], ["written", "0102"]], 5]);
+        // (Where there is no file, no other writer has anything to write again: the write that makes it is taken, and the next is outrun.)
+        const none = hooksDummy();
+        none.settingsOutrun(1);
+        const made = await none.hooks.settingsWriteIf(ONE, null);
+        expect([made.state, made.state === "written" && (await none.hooks.settingsWriteIf(TWO, made.id)).state]).toEqual(["written", "changed"]);
+    });
+    it("outrun by a writer with bytes of its own: the write finds THOSE in the file; an outrun after it that names none writes what is there, again", async () => {
+        const dummy = hooksDummy();
+        const file = watching(dummy.hooks.settingsFile);
+        const fresh = () => file.items[file.items.length - 1].data!;
+        await dummy.hooks.settingsWriteIf(ONE, null);
+        const THEIRS = Uint8Array.of(7, 7);
+        dummy.settingsOutrun(1, THEIRS);
+        expect([(await dummy.hooks.settingsWriteIf(TWO, fresh().id)).state, hex(fresh().bytes)]).toEqual(["changed", "0707"]);
+        const taken = await dummy.hooks.settingsWriteIf(TWO, fresh().id);
+        dummy.settingsOutrun(1);
+        expect([taken.state, (await dummy.hooks.settingsWriteIf(ONE, fresh().id)).state, hex(fresh().bytes)]).toEqual(["written", "changed", "0102"]);
+    });
+    it("a write that is refused says why, and nothing is written or compared", async () => {
+        const dummy = hooksDummy();
+        dummy.answer("settingsWriteIf", { state: "refused", refused: "Not enough fuel." });
+        expect([await dummy.hooks.settingsWriteIf(ONE, null), dummy.data.settingsFile]).toEqual([{ state: "refused", refused: "Not enough fuel." }, null]);
+        dummy.answer("settingsWriteIf", { state: "refused" });
+        expect(await dummy.hooks.settingsWriteIf(ONE, null)).toStrictEqual({ state: "refused" });
+        dummy.answer("settingsWriteIf", { state: "applied" });
+        expect((await dummy.hooks.settingsWriteIf(ONE, null)).state).toBe("written");
+    });
+    it("the start again: no file, and no write is outrun", async () => {
+        const dummy = hooksDummy();
+        await dummy.hooks.settingsWriteIf(ONE, null);
+        dummy.settingsOutrun(5);
+        dummy.reset();
+        const made = await dummy.hooks.settingsWriteIf(ONE, null);
+        expect([made.state, made.state === "written" && (await dummy.hooks.settingsWriteIf(TWO, made.id)).state]).toEqual(["written", "written"]);
     });
     it("a press that is answered otherwise changes nothing: refused with its reason, or one the person must still be asked about", async () => {
         const dummy = hooksDummy();

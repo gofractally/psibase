@@ -6,12 +6,18 @@
 //
 // THE STATES (a fragment of the address; each with `-long` for long names and long words):
 //   #host-ask        an app asks for a host for its files
+//   #host-ask-unkept the same, where the account's settings cannot be changed: a "Don't allow" is not kept, and the
+//                    question says so before the press
+//   #block-offer     an app asked again at once: the dock's offer to block it
+//   #block-offer-off the same, where the account's settings cannot be changed: no "Block"; the line says why, and
+//                    its press leads to Settings
 //   #role-approve    a send in a role: the dock's own sheet, before a key is used
 //   #role-layer      a send in a role: the page of the account's own sign-in service is up
 //   #role-refused    a send in a role that the account's service refused, with the reason it gave
-import { approvalBody, hostQuestion, layerWords, refusalSaid, refusedBy } from "./approvals";
+import { approvalBody, blockOffer, hostQuestion, layerWords, refusalSaid, refusedBy } from "./approvals";
 import { namedApp } from "./arrive";
 import { type Entered, type Relay, approvalOf, pathWords, relayStart, stripOf } from "./roles-core";
+import { offWords } from "./settings-kept";
 import "./roles.css";
 
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string>, ...kids: (Node | string)[]) => HTMLElementTagNameMap[K];
@@ -26,13 +32,19 @@ const LAYER_PAGE = `<!doctype html><meta name="color-scheme" content="dark light
 export const approvalsState = (hash: string, el: El, mark: (account: string, label: string) => Node): void => {
     document.getElementById("bar")?.remove();
     document.getElementById("ask")?.remove();
-    const [, word, long] = /^#(host-ask|role-approve|role-layer|role-refused)(-long)?$/.exec(hash) ?? [];
+    const [, word, long] = /^#(host-ask-unkept|host-ask|block-offer-off|block-offer|role-approve|role-layer|role-refused)(-long)?$/.exec(hash) ?? [];
     if (!word) return;
     const asker = long ? LONG_APP : { app: "psitube", name: "PsiTube Video" };
-    if (word === "host-ask") {
+    // (Where the account's settings cannot be changed: here, a later version wrote them; and what the file holds is no record.)
+    const [later, none] = [offWords({ kind: "later" }), offWords({ kind: "refused", refused: { kind: "pssz", why: "" } })];
+    if (word === "host-ask" || word === "host-ask-unkept") {
         const claimants = long ? ["hosting-co1", "files4all", "store-it-99", "big-disks-7", "more1", "more2"] : ["hosting-co1"];
-        const bar = el("div", { id: "bar" }, ...hostQuestion(el, { ...asker, domain: long ? "files.a-rather-long-name-of-a-host.example.org" : "files.example.org", claimants, outside: "Psibase" }, false));
+        const bar = el("div", { id: "bar" }, ...hostQuestion(el, { ...asker, domain: long ? "files.a-rather-long-name-of-a-host.example.org" : "files.example.org", claimants, outside: "Psibase" }, false, word === "host-ask-unkept" ? later?.deny : undefined));
         return void document.body.append(bar);
+    }
+    if (word === "block-offer" || word === "block-offer-off") {
+        const off = word === "block-offer-off" && none ? { ...none.block, go: none.go } : undefined;
+        return void document.body.append(el("div", { id: "bar" }, ...blockOffer(el, asker, document.body.dataset.width === "narrow", off)));
     }
     const account = long ? LONG_ACCOUNT : "Larimer LLC";
     const shop: Entered = { account: "larimer-llc1", name: account, level: "approve", ownedBy: "alice" };
