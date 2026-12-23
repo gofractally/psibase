@@ -1,7 +1,144 @@
 // When the supervisor's frame under an app's page asks the vault's frame who the app was entered as (signed-mark.ts).
 import { afterEach, describe, expect, it } from "vitest";
 
-import { asksVault, takenUp, takenUpKey, takesUp } from "./signed-mark";
+import { asksVault, markOwnPage, markSigned, seesOwnPage, signed, signedButApart, takenUp, takenUpKey, takesUp, vaultSaid } from "./signed-mark";
+
+// WHOSE STORAGE A DOCUMENT OF THIS ORIGIN SEES (gofractally/psibase#3190). Each test is one browser: what its pages
+// and frames keep is this window's storage and cookies, and "a frame" is this window with another window at the top.
+describe("whose storage a frame sees: the mark this origin's own pages leave, and nothing else", () => {
+    const top = Object.getOwnPropertyDescriptor(window, "top");
+    const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    /** This document is a page of its own: the top of its tab. */
+    const asPage = () => void Object.defineProperty(window, "top", { configurable: true, value: window });
+    /** This document is framed: another window is at the top. */
+    const asFrame = () => void Object.defineProperty(window, "top", { configurable: true, value: { name: "the page above" } });
+    /** The sign-in pages' record, as a frame under the dock's page writes one of its own: the account listed, the dock left. */
+    const RECORD = JSON.stringify({ accounts: [{ name: "alice", signedOut: true }], current: "alice", apps: { home: "" } });
+    const MARK = "psibase.own-page.v1";
+    afterEach(() => {
+        if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+        // (The cookie and the storage are emptied; then the window is as it was found. The cookie by a date long past:
+        // this test document keeps one whose life ended within the same millisecond until its clock moves.)
+        document.cookie = "SIGNED=1; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT";
+        window.localStorage.clear();
+        if (top) Object.defineProperty(window, "top", top);
+        else delete (window as unknown as { top?: unknown }).top;
+    });
+
+    it("A FRAME THAT KEEPS A RECORD OF ITS OWN UNDER THE SIGN-IN PAGES' NAME IS KEPT APART ALL THE SAME: it sees the signed-in cookie, and no mark of a page", () => {
+        // (A page of this origin signed the browser in; the frame's storage is another: nothing of the page's is in it.)
+        asPage();
+        markSigned(true);
+        window.localStorage.clear();
+        asFrame();
+        window.localStorage.setItem("psibase.accounts.v1", RECORD);
+        expect(signed()).toBe(true);
+        expect(seesOwnPage()).toBe(false);
+        expect(signedButApart()).toBe(true);
+        // (And with no record of its own, as under any app's page.)
+        window.localStorage.removeItem("psibase.accounts.v1");
+        expect(signedButApart()).toBe(true);
+    });
+
+    it("a frame that finds the page's mark sees the page's storage: not kept apart, whether a record is there or not", () => {
+        asPage();
+        markSigned(true);
+        asFrame();
+        expect(seesOwnPage()).toBe(true);
+        expect(signedButApart()).toBe(false);
+        window.localStorage.setItem("psibase.accounts.v1", RECORD);
+        expect(signedButApart()).toBe(false);
+    });
+
+    it("a page of its own sees its own storage with no mark in it, and is never kept apart", () => {
+        asPage();
+        markSigned(true);
+        window.localStorage.clear();
+        expect(signed()).toBe(true);
+        expect(seesOwnPage()).toBe(true);
+        expect(signedButApart()).toBe(false);
+    });
+
+    it("THE MARK IS LEFT BY A PAGE AND NEVER BY A FRAME OF ITSELF: not when it is asked to, and not when it says the browser is signed in", () => {
+        asFrame();
+        markOwnPage();
+        markSigned(true);
+        expect(window.localStorage.length).toBe(0);
+        expect(signed()).toBe(true);
+        expect(signedButApart()).toBe(true);
+        asPage();
+        markOwnPage();
+        expect(window.localStorage.getItem(MARK)).not.toBeNull();
+        expect(window.localStorage.length).toBe(1);
+    });
+
+    it("a page that says the browser is signed in has left its mark: a frame that shares its storage sees both; saying it is signed out leaves none", () => {
+        asPage();
+        markSigned(false);
+        expect(window.localStorage.length).toBe(0);
+        markSigned(true);
+        expect(window.localStorage.getItem(MARK)).not.toBeNull();
+        asFrame();
+        expect(signed()).toBe(true);
+        expect(signedButApart()).toBe(false);
+    });
+
+    it("THE VAULT'S FRAME'S WORD: only `partition: false` (it is not kept apart) lets a frame leave the mark; kept apart, no answer, or anything else leaves none", () => {
+        asPage();
+        markSigned(true);
+        window.localStorage.clear();
+        asFrame();
+        for (const answer of [{ partition: true, accounts: ["alice"], at: 5 }, undefined, null, {}, { partition: "false" }, { partition: 0 }, { accounts: [] }, "false", false]) {
+            vaultSaid(answer);
+            expect(window.localStorage.length, JSON.stringify(answer)).toBe(0);
+            expect(signedButApart(), JSON.stringify(answer)).toBe(true);
+        }
+        vaultSaid({ partition: false });
+        expect(window.localStorage.getItem(MARK)).not.toBeNull();
+        expect(signedButApart()).toBe(false);
+    });
+
+    it("a page needs no word of the vault's frame: nothing is written for one", () => {
+        asPage();
+        vaultSaid({ partition: false });
+        expect(window.localStorage.length).toBe(0);
+    });
+
+    it("nobody is signed in on this browser: no frame is kept apart from anything, mark or no mark", () => {
+        asFrame();
+        expect(signed()).toBe(false);
+        expect(signedButApart()).toBe(false);
+        vaultSaid({ partition: false });
+        expect(signedButApart()).toBe(false);
+    });
+
+    it("asking writes nothing", () => {
+        asPage();
+        markSigned(true);
+        window.localStorage.clear();
+        asFrame();
+        seesOwnPage();
+        signedButApart();
+        expect(window.localStorage.length).toBe(0);
+    });
+
+    it("the browser refuses the storage: a frame finds no mark (kept apart, if the browser is signed in), a page is still its own, and nothing is thrown", () => {
+        asPage();
+        markSigned(true);
+        Object.defineProperty(globalThis, "localStorage", {
+            configurable: true,
+            get: () => {
+                throw new Error("storage is refused");
+            },
+        });
+        expect(seesOwnPage()).toBe(true);
+        expect(() => markOwnPage()).not.toThrow();
+        asFrame();
+        expect(seesOwnPage()).toBe(false);
+        expect(signedButApart()).toBe(true);
+        expect(() => vaultSaid({ partition: false })).not.toThrow();
+    });
+});
 
 describe("whether a frame asks the vault's frame who the app was entered as (a signed-in browser)", () => {
     it("always where the frame does not see the sign-in pages' record", () => {

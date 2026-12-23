@@ -69,7 +69,7 @@ import { noteKeyMissing, noteVaultLocked } from "./vault-locked";
 import { aboutTo, progressFor, progressOver, waitingOn } from "./progress";
 import { namedApps, refused, warmApps, whyNot } from "./warm";
 import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
-import { asksVault, signed, signedButApart, takenUpKey } from "./signed-mark";
+import { asksVault, signed, signedButApart, takenUpKey, vaultSaid } from "./signed-mark";
 import { DOCK_APP, underDock } from "./host/origin";
 import { MAY_ONLY_READ, markSent } from "./host/failure";
 
@@ -1333,6 +1333,8 @@ export class Supervisor implements AppInterface {
         if (!asksVault(apart, apart ? undefined : (await import("./sign-in/device")).accountFor(app) || undefined, before.user)) return;
         const answer = await vaultRequest("host", "host", { op: "ks/held", app });
         const held = answer.ok ? (answer.value as { partition?: boolean; accounts?: unknown; at?: unknown }) : undefined;
+        // (Where the vault's frame says it is not kept apart, neither is this one: said once, by the mark. signed-mark.ts `vaultSaid`.)
+        vaultSaid(held);
         const accounts = held?.partition === true && Array.isArray(held.accounts) ? held.accounts.filter((a): a is string => typeof a === "string") : [];
         // The account whose keys were placed here last: who the app was last entered as.
         const latest = accounts[0];

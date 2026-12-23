@@ -37,7 +37,7 @@ import { siblingUrl } from "@psibase/common-lib";
 
 import { DOCK_APP, ofThisNetwork, serviceFromOrigin } from "./host/origin";
 import { type GuestProof, keepArrival, redeem } from "./arrived-list";
-import { markSigned } from "./signed-mark";
+import { markSigned, vaultSaid } from "./signed-mark";
 import { lifeOf } from "./token-life";
 import { vaultRequest } from "./vault-client";
 
@@ -112,6 +112,8 @@ const finish = async (appOrigin: string, app: string): Promise<"done" | "nothing
     // Who the app is entered as, for the plugins; and the account, for the sign-in pages (arrived-list.ts).
     try {
         const held = await vaultRequest("host", "host", { op: "ks/held", app });
+        // (Where the vault's frame says it is not kept apart, neither is this one: its storage is the sign-in pages', and the mark says so. signed-mark.ts `vaultSaid`.)
+        if (held.ok) vaultSaid(held.value);
         const apart = held.ok && (held.value as { partition?: boolean }).partition === true;
         // This frame's storage IS the sign-in pages': recorded at once, with the guest's session. KEPT APART (the
         // app's partition): for the sign-in pages the guest login goes on UNEXCHANGED in the note (no token is put
