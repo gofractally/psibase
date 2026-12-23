@@ -30,6 +30,14 @@ pub const MAX_ROOM_NAME: usize = 32;
 pub const MAX_ROOM_TEXT: usize = 2000;
 /// Earlier messages a line of a public room names (`RoomLineSigned::after`).
 pub const MAX_ROOM_AFTER: usize = 3;
+/// A line or a note of a public room that arrives as it is written is taken
+/// within this of the receiver's clock, either way; and however it arrives,
+/// not if it is dated later than the clock by more (`crate::room`).
+pub const ROOM_LIVE_WINDOW_MS: u64 = 120_000;
+/// What one writer says in a room, as it is written: this many at once,
+/// then one each `ROOM_RATE_EVERY_MS`.
+pub const ROOM_RATE_BURST: u64 = 10;
+pub const ROOM_RATE_EVERY_MS: u64 = 1000;
 /// The most bytes of a packed `Frame`.
 pub const MAX_FRAME: usize = 16 * 1024;
 /// The most bytes of a signalling event's data (`chat::signal`).
@@ -695,7 +703,7 @@ pub struct RoomNoteSigned {
 /// A note on a message of a PUBLIC room: that it is taken back, or that it
 /// is the pinned one. Clear and signed by its author's chat signing key, as
 /// a line is, and like a line never on chain. The signature says who wrote
-/// the note, not that they may.
+/// the note, not that they may: that is `crate::room::judge_note`.
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct RoomNote {
     pub note: RoomNoteSigned,

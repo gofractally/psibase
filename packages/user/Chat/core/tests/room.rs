@@ -1,9 +1,14 @@
 //! A public room beyond its lines: the signed note that a message is taken
-//! back or is the pinned one (`chat_core::clear`).
+//! back or is the pinned one (`chat_core::clear`), and what a device that
+//! receives a line or a note believes of it (`chat_core::room`).
 
 mod common;
-use chat_core::clear::{make_room_note, verify_room_note, ClearError};
-use chat_core::keys::{digest, verify_digest};
+use chat_core::clear::{make_room_line, make_room_note, verify_room_note, ClearError};
+use chat_core::keys::{digest, verify_digest, PinnedKey};
+use chat_core::room::{
+    judge_line, judge_note, Arrival, Dropped, Judged, Pinned, Rate, Reception, Room, Standing,
+    RIGHT_DELETE, RIGHT_PIN,
+};
 use chat_core::schema::{self, Carrier, ChatWire};
 use chat_core::wire::*;
 use common::*;
@@ -162,4 +167,662 @@ fn a_room_note_is_clear_and_signed_by_its_author_under_a_label_of_its_own() {
         schema::open(Carrier::Room, &packed),
         Ok((ChatWire::RoomNote(largest), None))
     );
+}
+
+// ------------------------------------------------- what a device believes
+
+const ROOM: &str = "lobby";
+const NOW: u64 = 1_700_000_000_000;
+/// A moderator's rights, as the chain keeps them: delete, ban, invite. Not
+/// pin.
+const MODERATOR: u32 = 2 | 4 | 8;
+
+fn member() -> Standing {
+    Standing {
+        member: true,
+        joined_ms: 0,
+        removed: false,
+        rights: 0,
+    }
+}
+
+/// What a device knows when something of a member's reaches it live, now,
+/// in a room where everybody writes at once: with `key`, the writer's.
+fn reception(key: &PinnedKey) -> Reception<'_> {
+    Reception {
+        room: Room {
+            name: ROOM,
+            admins_only: false,
+            wait_ms: 0,
+        },
+        key,
+        standing: member(),
+        arrival: Arrival::Live,
+        now_ms: NOW,
+        seen: false,
+        rate: Rate::default(),
+    }
+}
+
+fn line(by: &Who, at_ms: u64) -> RoomLine {
+    make_room_line(
+        &by.id,
+        ROOM,
+        MESSAGE,
+        by.account,
+        by.version,
+        at_ms,
+        "hello",
+        None,
+        &[],
+    )
+    .unwrap()
+}
+
+fn note_at(by: &Who, at_ms: u64, what: RoomNoteWhat) -> RoomNote {
+    make_room_note(&by.id, ROOM, NOTE, by.account, by.version, at_ms, what).unwrap()
+}
+
+/// The rate of a writer after one line at `NOW` and none before.
+fn once() -> Judged {
+    Judged::Accepted(Rate {
+        clear_at_ms: NOW + ROOM_RATE_EVERY_MS,
+    })
+}
+
+/// The same, for what comes later from a device that kept it.
+fn as_history(at: Reception) -> Reception {
+    Reception {
+        arrival: Arrival::History,
+        ..at
+    }
+}
+
+/// What a verdict on a writer's first, written at `NOW`, is when it comes as
+/// history: the same, but that no rate is counted.
+fn kept(live: Judged) -> Judged {
+    match live {
+        Judged::Accepted(_) => Judged::Accepted(Rate::default()),
+        dropped => dropped,
+    }
+}
+
+#[test]
+fn a_line_is_accepted_from_a_member_and_dropped_for_each_thing_that_is_not_so() {
+    let (alice, bob) = (who(1), who(2));
+    let (key, other) = (alice.pin(), bob.pin());
+    let mut later = alice.pin();
+    later.version = 2;
+    let at = reception(&key);
+    let good = line(&alice, NOW);
+    assert_eq!(judge_line(&good, &at), once());
+    let mut changed = good.clone();
+    changed.line.text.push('!');
+    let gone = Standing {
+        removed: true,
+        ..member()
+    };
+    let stranger = Standing {
+        member: false,
+        ..member()
+    };
+    let elsewhere = Room {
+        name: "other",
+        ..at.room
+    };
+    for (what, line, at, why) in [
+        (
+            "its id was seen",
+            &good,
+            Reception { seen: true, ..at },
+            Dropped::Seen,
+        ),
+        (
+            "another account's key",
+            &good,
+            Reception { key: &other, ..at },
+            Dropped::Unsigned(ClearError::WrongSender),
+        ),
+        (
+            "another version of the key row",
+            &good,
+            Reception { key: &later, ..at },
+            Dropped::Unsigned(ClearError::WrongKeyVersion),
+        ),
+        (
+            "changed after it was signed",
+            &changed,
+            at,
+            Dropped::Unsigned(ClearError::BadSignature),
+        ),
+        (
+            "signed for another room",
+            &good,
+            Reception {
+                room: elsewhere,
+                ..at
+            },
+            Dropped::OtherRoom,
+        ),
+        (
+            "its author was removed",
+            &good,
+            Reception {
+                standing: gone,
+                ..at
+            },
+            Dropped::Removed,
+        ),
+        (
+            "its author is no member",
+            &good,
+            Reception {
+                standing: stranger,
+                ..at
+            },
+            Dropped::NotMember,
+        ),
+    ] {
+        let judged = judge_line(line, &at);
+        assert_eq!(judged, Judged::Dropped(why), "{what}");
+        // History skips the clock's earlier side and the rate, and nothing else.
+        let later = judge_line(line, &as_history(at));
+        assert_eq!(later, Judged::Dropped(why), "{what}, as history");
+    }
+}
+
+#[test]
+fn what_is_dropped_is_not_passed_on() {
+    assert!(once().passed_on());
+    let passed: Vec<Dropped> = [
+        Dropped::Seen,
+        Dropped::Unsigned(ClearError::BadSignature),
+        Dropped::OtherRoom,
+        Dropped::Removed,
+        Dropped::NotMember,
+        Dropped::Waiting,
+        Dropped::AdminsOnly,
+        Dropped::NoRight,
+        Dropped::NotHeld,
+        Dropped::OutOfTime,
+        Dropped::TooFast,
+    ]
+    .into_iter()
+    .filter(|why| Judged::Dropped(*why).passed_on())
+    .collect();
+    assert_eq!(passed, Vec::<Dropped>::new());
+}
+
+#[test]
+fn a_line_written_sooner_after_joining_than_the_rooms_wait_is_dropped_by_its_own_time() {
+    let alice = who(1);
+    let key = alice.pin();
+    let wait = 600_000;
+    let joined = NOW - wait;
+    let at = Reception {
+        room: Room {
+            wait_ms: wait,
+            ..reception(&key).room
+        },
+        standing: Standing {
+            joined_ms: joined,
+            ..member()
+        },
+        ..reception(&key)
+    };
+    // Live: at the wait's end, and one millisecond before it.
+    assert_eq!(judge_line(&line(&alice, joined + wait), &at), once());
+    assert_eq!(
+        judge_line(&line(&alice, joined + wait - 1), &at),
+        Judged::Dropped(Dropped::Waiting)
+    );
+    // As history, a day on: the same two lines, the same two answers. The line's time decides, not the reader's.
+    let later = Reception {
+        arrival: Arrival::History,
+        now_ms: NOW + 86_400_000,
+        ..at
+    };
+    assert_eq!(
+        [
+            judge_line(&line(&alice, joined + wait), &later),
+            judge_line(&line(&alice, joined + wait - 1), &later)
+        ],
+        [
+            Judged::Accepted(Rate::default()),
+            Judged::Dropped(Dropped::Waiting)
+        ]
+    );
+}
+
+#[test]
+fn where_only_administrators_write_a_members_line_is_dropped() {
+    let alice = who(1);
+    let key = alice.pin();
+    let good = line(&alice, NOW);
+    let at = Reception {
+        room: Room {
+            admins_only: true,
+            ..reception(&key).room
+        },
+        ..reception(&key)
+    };
+    // As it is written, and as history.
+    assert_eq!(
+        [judge_line(&good, &at), judge_line(&good, &as_history(at))],
+        [Judged::Dropped(Dropped::AdminsOnly); 2]
+    );
+    // Any right makes an administrator.
+    let judged = [RIGHT_PIN, RIGHT_DELETE, MODERATOR, 1, 1 << 31].map(|rights| {
+        let admin = Reception {
+            standing: Standing { rights, ..member() },
+            ..at
+        };
+        judge_line(&good, &admin)
+    });
+    assert_eq!(judged, [once(); 5]);
+}
+
+#[test]
+fn a_live_line_is_held_to_the_receivers_clock_and_history_to_its_later_side_only() {
+    let alice = who(1);
+    let key = alice.pin();
+    let live = reception(&key);
+    let window = ROOM_LIVE_WINDOW_MS;
+    assert_eq!(window, 120_000);
+    let judged = |at_ms: u64, at: &Reception| judge_line(&line(&alice, at_ms), at);
+    assert_eq!(
+        [
+            judged(NOW - window - 1, &live),
+            judged(NOW - window, &live),
+            judged(NOW + window, &live),
+            judged(NOW + window + 1, &live),
+        ],
+        [
+            Judged::Dropped(Dropped::OutOfTime),
+            once(),
+            once(),
+            Judged::Dropped(Dropped::OutOfTime),
+        ]
+    );
+    // HISTORY: a year old is taken, and the writer's rate is as it was; dated ahead of the clock and the window
+    // it is dropped all the same.
+    let rate = Rate {
+        clear_at_ms: NOW + 5000,
+    };
+    let history = Reception {
+        arrival: Arrival::History,
+        rate,
+        ..live
+    };
+    assert_eq!(
+        [
+            judged(NOW - 365 * 86_400_000, &history),
+            judged(NOW + window, &history),
+            judged(NOW + window + 1, &history),
+        ],
+        [
+            Judged::Accepted(rate),
+            Judged::Accepted(rate),
+            Judged::Dropped(Dropped::OutOfTime),
+        ]
+    );
+}
+
+/// What a writer's lines, one at each of `times` (the receiver's clock; the
+/// line dated then), come to: for each, whether it was accepted. The rate
+/// goes from one to the next as a device keeps it.
+fn run(by: &Who, start: Rate, times: &[u64]) -> (Vec<bool>, Rate) {
+    let key = by.pin();
+    let mut rate = start;
+    let taken = times
+        .iter()
+        .map(|&now_ms| {
+            let at = Reception {
+                now_ms,
+                rate,
+                ..reception(&key)
+            };
+            match judge_line(&line(by, now_ms), &at) {
+                Judged::Accepted(next) => {
+                    rate = next;
+                    true
+                }
+                Judged::Dropped(why) => {
+                    assert_eq!(why, Dropped::TooFast);
+                    false
+                }
+            }
+        })
+        .collect();
+    (taken, rate)
+}
+
+#[test]
+fn a_writer_has_ten_lines_at_once_and_then_one_a_second() {
+    assert_eq!((ROOM_RATE_BURST, ROOM_RATE_EVERY_MS), (10, 1000));
+    let alice = who(1);
+    // Twelve at one moment: ten are taken. Then one each second, and not a
+    // millisecond sooner; what was dropped cost nothing. Left alone for an
+    // hour, it has ten at once again, and no more.
+    let again = NOW + 3_600_000;
+    let times = [
+        vec![NOW; 12],
+        vec![NOW + 999, NOW + 1000, NOW + 1000, NOW + 1999, NOW + 2000],
+        vec![again; 11],
+    ]
+    .concat();
+    let (taken, rate) = run(&alice, Rate::default(), &times);
+    let as_said = [
+        vec![true; 10],
+        vec![false; 2],
+        vec![false, true, false, false, true],
+        vec![true; 10],
+        vec![false],
+    ]
+    .concat();
+    assert_eq!(taken, as_said);
+    // A line that comes as history is taken whatever the rate, and does not count in it.
+    let key = alice.pin();
+    let history = Reception {
+        arrival: Arrival::History,
+        now_ms: again,
+        rate,
+        ..reception(&key)
+    };
+    assert_eq!(
+        judge_line(&line(&alice, again), &history),
+        Judged::Accepted(rate)
+    );
+}
+
+#[test]
+fn a_note_is_believed_of_an_author_who_may_say_it() {
+    // The rights, as the chain keeps an administrator's.
+    assert_eq!((RIGHT_DELETE, RIGHT_PIN), (2, 16));
+    let (alice, bob) = (who(1), who(2));
+    let key = alice.pin();
+    let at = reception(&key);
+    let with = |rights: u32| Reception {
+        standing: Standing { rights, ..member() },
+        ..at
+    };
+    let delete = note_at(&alice, NOW, RoomNoteWhat::Delete(MESSAGE));
+    let pin = note_at(&alice, NOW, RoomNoteWhat::Pin(Some(MESSAGE)));
+    let unpin = note_at(&alice, NOW, RoomNoteWhat::Pin(None));
+    let (mine, theirs) = (Some(alice.account), Some(bob.account));
+    let no = Judged::Dropped(Dropped::NoRight);
+    for (what, note, at, wrote, judged) in [
+        ("its own message", &delete, at, mine, once()),
+        ("another's, with no right", &delete, at, theirs, no),
+        (
+            "another's, with the right to pin only",
+            &delete,
+            with(RIGHT_PIN),
+            theirs,
+            no,
+        ),
+        (
+            "another's, with the right to delete",
+            &delete,
+            with(RIGHT_DELETE),
+            theirs,
+            once(),
+        ),
+        (
+            "one not held, with the right to delete",
+            &delete,
+            with(RIGHT_DELETE),
+            None,
+            once(),
+        ),
+        (
+            "one not held, with no right",
+            &delete,
+            at,
+            None,
+            Judged::Dropped(Dropped::NotHeld),
+        ),
+        ("a pin, with no right", &pin, at, mine, no),
+        ("a pin by a moderator", &pin, with(MODERATOR), mine, no),
+        (
+            "a pin, with the right to pin",
+            &pin,
+            with(RIGHT_PIN),
+            theirs,
+            once(),
+        ),
+        ("a pin of one not held", &pin, with(RIGHT_PIN), None, once()),
+        ("no pin, by a moderator", &unpin, with(MODERATOR), None, no),
+        (
+            "no pin, with the right to pin",
+            &unpin,
+            with(RIGHT_PIN | MODERATOR),
+            None,
+            once(),
+        ),
+    ] {
+        assert_eq!(judge_note(note, &at, wrote), judged, "{what}");
+        // As history its author must have the same right.
+        let later = judge_note(note, &as_history(at), wrote);
+        assert_eq!(later, kept(judged), "{what}, as history");
+    }
+}
+
+#[test]
+fn a_note_is_held_to_what_a_line_is_but_takes_back_a_line_where_only_administrators_write() {
+    let (alice, bob) = (who(1), who(2));
+    let (key, other) = (alice.pin(), bob.pin());
+    let at = reception(&key);
+    let delete = note_at(&alice, NOW, RoomNoteWhat::Delete(MESSAGE));
+    let mine = Some(alice.account);
+    // Where only administrators write, a member takes back a line of its own.
+    let quiet = Reception {
+        room: Room {
+            admins_only: true,
+            ..at.room
+        },
+        ..at
+    };
+    assert_eq!(judge_note(&delete, &quiet, mine), once());
+    // Everything else a line is held to. First, what holds however it arrives.
+    let mut changed = delete.clone();
+    changed.note.what = RoomNoteWhat::Delete(NOTE);
+    let early = note_at(&alice, NOW - 1, RoomNoteWhat::Delete(MESSAGE));
+    let old = note_at(
+        &alice,
+        NOW - ROOM_LIVE_WINDOW_MS - 1,
+        RoomNoteWhat::Delete(MESSAGE),
+    );
+    let ahead = note_at(
+        &alice,
+        NOW + ROOM_LIVE_WINDOW_MS + 1,
+        RoomNoteWhat::Delete(MESSAGE),
+    );
+    let spent = Rate {
+        clear_at_ms: NOW + ROOM_RATE_BURST * ROOM_RATE_EVERY_MS,
+    };
+    for (what, note, at, why) in [
+        (
+            "its id was seen",
+            &delete,
+            Reception { seen: true, ..at },
+            Dropped::Seen,
+        ),
+        (
+            "another account's key",
+            &delete,
+            Reception { key: &other, ..at },
+            Dropped::Unsigned(ClearError::WrongSender),
+        ),
+        (
+            "changed after it was signed",
+            &changed,
+            at,
+            Dropped::Unsigned(ClearError::BadSignature),
+        ),
+        (
+            "signed for another room",
+            &delete,
+            Reception {
+                room: Room {
+                    name: "other",
+                    ..at.room
+                },
+                ..at
+            },
+            Dropped::OtherRoom,
+        ),
+        (
+            "its author was removed",
+            &delete,
+            Reception {
+                standing: Standing {
+                    removed: true,
+                    ..member()
+                },
+                ..at
+            },
+            Dropped::Removed,
+        ),
+        (
+            "its author is no member",
+            &delete,
+            Reception {
+                standing: Standing {
+                    member: false,
+                    ..member()
+                },
+                ..at
+            },
+            Dropped::NotMember,
+        ),
+        (
+            "written within the room's wait",
+            &early,
+            Reception {
+                standing: Standing {
+                    joined_ms: NOW - 1000,
+                    ..member()
+                },
+                room: Room {
+                    wait_ms: 1000,
+                    ..at.room
+                },
+                ..at
+            },
+            Dropped::Waiting,
+        ),
+    ] {
+        assert_eq!(judge_note(note, &at, mine), Judged::Dropped(why), "{what}");
+        let later = judge_note(note, &as_history(at), mine);
+        assert_eq!(later, Judged::Dropped(why), "{what}, as history");
+    }
+    // Then the clock and the rate, by the way it arrives.
+    for (what, note, at, why) in [
+        ("older than the window, live", &old, at, Dropped::OutOfTime),
+        (
+            "ahead of the window, as history",
+            &ahead,
+            as_history(at),
+            Dropped::OutOfTime,
+        ),
+        (
+            "faster than its writer's rate",
+            &delete,
+            Reception { rate: spent, ..at },
+            Dropped::TooFast,
+        ),
+    ] {
+        assert_eq!(judge_note(note, &at, mine), Judged::Dropped(why), "{what}");
+    }
+    // A note counts in its writer's one rate, as a line does; and as history it is taken whatever the rate.
+    assert_eq!(
+        [
+            judge_note(
+                &delete,
+                &Reception {
+                    rate: Rate {
+                        clear_at_ms: spent.clear_at_ms - 1000
+                    },
+                    ..at
+                },
+                mine
+            ),
+            judge_note(
+                &old,
+                &Reception {
+                    arrival: Arrival::History,
+                    rate: spent,
+                    ..at
+                },
+                mine
+            ),
+        ],
+        [Judged::Accepted(spent), Judged::Accepted(spent)]
+    );
+}
+
+fn pin_note(id: u8, at_ms: u64, what: RoomNoteWhat) -> RoomNoteSigned {
+    RoomNoteSigned {
+        room: ROOM.into(),
+        id: [id; 16],
+        author: 1001,
+        author_version: 1,
+        at_ms,
+        what,
+    }
+}
+
+#[test]
+fn the_newest_believed_pin_holds_in_whatever_order_they_come() {
+    let (a, b, c) = ([1; 16], [2; 16], [3; 16]);
+    let first = pin_note(5, 1000, RoomNoteWhat::Pin(Some(a)));
+    let later = pin_note(4, 2000, RoomNoteWhat::Pin(Some(b)));
+    let twin = pin_note(6, 2000, RoomNoteWhat::Pin(Some(c)));
+    let unpin = pin_note(1, 3000, RoomNoteWhat::Pin(None));
+    let delete = pin_note(9, 9000, RoomNoteWhat::Delete(a));
+    let held = |note: &RoomNoteSigned, message: Option<[u8; 16]>| Pinned {
+        at_ms: note.at_ms,
+        note: note.id,
+        message,
+    };
+    let mut pin = Pinned::default();
+    let mut step = |note: &RoomNoteSigned| (pin.take(note), pin);
+    assert_eq!(
+        [
+            step(&first),
+            step(&first),
+            step(&later),
+            step(&first),
+            step(&delete),
+            step(&unpin),
+            step(&later),
+        ],
+        [
+            (true, held(&first, Some(a))),
+            (false, held(&first, Some(a))),
+            (true, held(&later, Some(b))),
+            (false, held(&later, Some(b))),
+            (false, held(&later, Some(b))),
+            (true, held(&unpin, None)),
+            (false, held(&unpin, None)),
+        ]
+    );
+    // In every order of the three that pin, the same one holds at the end:
+    // the later, and of the two of one time the one with the larger id.
+    let notes = [&first, &later, &twin];
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut pin = Pinned::default();
+        for n in order {
+            pin.take(notes[n]);
+        }
+        assert_eq!(pin, held(&twin, Some(c)), "{order:?}");
+    }
 }
