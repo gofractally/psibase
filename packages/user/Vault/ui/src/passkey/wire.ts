@@ -113,6 +113,9 @@ export type PasskeyOp =
      * for its own page, once and for two minutes (enter/again.ts), which
      * gives the app's pages again what they were given before, where its
      * own records say the same. Never sent for a press: that is `pk/chosen`.
+     * Answers `{ mark }`: the note's mark, which the sign-in page puts in the
+     * one address it sends the tab to (`en`), so that the note is that
+     * visit's and no other's.
      */
     | { op: "pk/entered"; app: string; account: string }
     /**

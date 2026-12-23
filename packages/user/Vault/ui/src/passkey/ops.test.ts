@@ -34,11 +34,14 @@ describe("the sign-in page's word that ITS record has an app entered as an accou
         });
         return asked;
     };
-    it("is left with the node for the vault's own page under its OWN slot, never the one a press is noted under, and says that app and that account", async () => {
+    it("is left with the node for the vault's own page under its OWN slot, never the one a press is noted under, and says that app and that account; the sign-in page is answered the note's own mark, and nothing else", async () => {
         const asked = node();
-        expect(await passkeyOp({ op: "pk/entered", app: "tokens", account: "4you" })).toEqual({});
+        const answer = (await passkeyOp({ op: "pk/entered", app: "tokens", account: "4you" })) as { mark?: unknown };
         expect(asked.map((a) => a.what)).toEqual(["PUT /common/transit/entered"]);
         expect(readChosen(asked[0].body)).toMatchObject({ app: "tokens", account: "4you" });
+        const left = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(asked[0].body.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)))) as { mark?: unknown };
+        expect(left.mark).toMatch(/^[A-Za-z0-9_-]{22}$/);
+        expect(answer).toEqual({ mark: left.mark });
     });
     it("what is no app's name or no account's name is refused, and nothing is left", async () => {
         const asked = node();

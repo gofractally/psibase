@@ -736,8 +736,9 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
         });
         // THIS PAGE'S RECORD HAD THE APP ENTERED AS THE ACCOUNT, and nobody pressed for the round: the vault is told
         // so for this one visit to its own page, which gives the app's pages again what they were given before,
-        // where its own records say the same, and asks as ever where they do not (Vault enter/again.ts).
-        if (entry && tellsVault(entry.round)) await tellVaultEntered(destination.app, account);
+        // where its own records say the same, and asks as ever where they do not (Vault enter/again.ts). The note's
+        // mark goes in the address below and nowhere else: the note is that visit's.
+        const entered = entry && tellsVault(entry.round) ? await tellVaultEntered(destination.app, account) : undefined;
         const handle = lastHandle();
         // (In place of this page: Back from the app is not to land in the middle of the round.)
         window.location.replace(
@@ -750,6 +751,7 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
                 active: record ? String(record.active.seq) : undefined,
                 keyFile: loadDevice().accounts.find((a) => a.name === account)?.source === "imported",
                 quiet: isQuiet(),
+                entered,
             }),
         );
         return new Promise<void>(() => undefined);

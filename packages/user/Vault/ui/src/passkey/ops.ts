@@ -308,8 +308,7 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             await noteChosen(String(request.app), String(request.account));
             return {};
         case "pk/entered":
-            await noteEntered(String(request.app), String(request.account));
-            return {};
+            return { mark: await noteEntered(String(request.app), String(request.account)) };
         case "pk/enter-as": {
             // Only where this frame keeps the account's signing key itself
             // (under the sign-in page, in a browser that keeps this

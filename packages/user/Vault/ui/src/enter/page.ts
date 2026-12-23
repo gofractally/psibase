@@ -66,9 +66,9 @@ import { whoseIs } from "../passkey/whose";
 import { adopt } from "../passkey/ops";
 import { chainId, idOf, rootHost } from "../session";
 import * as store from "../store";
-import { givenAgain, takeEntered } from "./again";
+import { givenAgain, markOf } from "./again";
 import { noteAnswered, takeAnswered } from "./answered";
-import { takeChosen } from "./chosen";
+import { chosenFor } from "./chosen";
 import { epochs } from "./epoch";
 import { enteredByGroup } from "./groups";
 import { grantFor } from "./make-grant";
@@ -331,11 +331,11 @@ const start = async () => {
     // FIRST: whatever happens next, it is used.
     const request = decodeRequest(query.get("enter"));
     const wanted = request !== undefined && !request.shared;
-    // (Taken whether or not there is anything to hand over: it also says the passkey may be used with no question.)
-    const noted = await takeChosen(app, account);
-    // And the sign-in page's note that ITS OWN record has this app entered as this account, where it came on by
-    // itself (again.ts): taken as the other is, so it is used once whatever happens next.
-    const entered = await takeEntered(app, account);
+    // (Taken whether or not there is anything to hand over: it also says the passkey may be used with no question.
+    // Not asked for in a round nobody pressed for, which has no press behind it: chosen.ts `chosenFor`.)
+    const noted = await chosenFor(app, account, query.get("quiet") === "1");
+    // (The sign-in page's OTHER note, that its own record has this app entered as this account, is not asked for
+    // here: only where it decides, and last. `givenAgain`, below.)
     // And this page's own note that the visitor answered its question, or had chosen, before it sent them to their
     // passkey: they are back from there (answered.ts).
     const answered = takeAnswered(window.sessionStorage, app, account);
@@ -391,8 +391,10 @@ const start = async () => {
         const chainHex = bytesToHex(await chainId());
         const given = await store.getRecord<{ epoch?: unknown }>(`partition:${chainHex}:${account}:${app}`);
         first = !given;
-        if (givenAgain({ withoutPasskey: whole, given, epoch: epochs()[account], entered })) {
-            // THE SAME GRANT AGAIN (again.ts): nothing is asked, and there is nothing new to say.
+        if (await givenAgain({ withoutPasskey: whole, given, epoch: epochs()[account], mark: markOf(query.get("en")) }, app, account)) {
+            // THE SAME GRANT AGAIN (again.ts): nothing is asked, and there is nothing new to say. (The sign-in
+            // page's note was taken for it, last: the node is asked for it only where all the rest held and this
+            // visit's address carries the note's mark.)
         } else if (chosen || approved || (await enteredByGroup(chainHex, app))) {
             screen(`${appHost} can now use ${account}`, `Pages of ${appHost} can sign as ${account} on this device, until you sign out.`);
             await new Promise((r) => setTimeout(r, SHOWN_MS));

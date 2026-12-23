@@ -2,7 +2,7 @@
 // A quiet round into an app this page's record has entered as the account (quiet-entry.ts; gofractally/psibase#3208).
 import { describe, expect, it } from "vitest";
 
-import { forWantOfKey, goesOnWithoutLogin, goesStraightBack, takesLoginBack, tellsVault } from "./quiet-entry";
+import { forWantOfKey, goesOnWithoutLogin, goesStraightBack, noteMark, takesLoginBack, tellsVault } from "./quiet-entry";
 
 /** The round that puts back what was there: nobody pressed, and this page's record has the app entered as the account. */
 const back = { quiet: true, entered: true };
@@ -21,6 +21,18 @@ describe("whether the vault is told that this page's record has the app entered 
     it("NOT where the record does not have the app entered as the account (the app was logged out of on its own page, is entered as another account, or was never chosen for)", () => {
         expect(tellsVault(stranger)).toBe(false);
         expect(tellsVault({ quiet: false, entered: false })).toBe(false);
+    });
+});
+
+describe("the mark of the vault's note, out of what the vault's frame answered when it was told (`noteMark`)", () => {
+    const MARK = "AAECAwQFBgcICQoLDA0ODw";
+    it("is the answer's `mark` where that is one: 22 characters of A-Z a-z 0-9 - _", () => {
+        expect(noteMark({ mark: MARK })).toBe(MARK);
+        expect(noteMark({ mark: "abcdefghijklmnopqrst-_", more: 1 })).toBe("abcdefghijklmnopqrst-_");
+    });
+    it("is nothing where the answer holds none (a vault that leaves notes without marks answers `{}`), or holds what is not one: the address then says nothing of a note", () => {
+        for (const answer of [{}, undefined, null, "", MARK, { mark: undefined }, { mark: null }, { mark: 7 }, { mark: "" }, { mark: MARK.slice(1) }, { mark: `${MARK}A` }, { mark: `${MARK.slice(1)}&` }, { mark: `${MARK.slice(1)}=` }, { mark: `${MARK.slice(1)} ` }, { Mark: MARK }])
+            expect(noteMark(answer), JSON.stringify(answer)).toBeUndefined();
     });
 });
 

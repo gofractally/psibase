@@ -21,22 +21,40 @@
 //   3. THE SIGN-IN PAGE SAID SO FOR THIS VISIT: that ITS OWN record has the
 //      app entered as the account (`noteEntered`, carried as the note of a
 //      press is, enter/chosen.ts: through the node, for this app and this
-//      account, good for two minutes, gone once taken).
+//      account, good for two minutes, gone once taken). AND THE NOTE IS
+//      THIS VISIT'S OWN: it holds a mark made with it, which the sign-in
+//      page puts in the one address it sends the tab to (`en`) and nowhere
+//      else.
 //
 // Anything else is as it was: the question, or, for a round nobody pressed
 // for, nothing at all.
 //
+// THE NOTE IS ASKED FOR LAST, AND ONLY WHERE IT DECIDES (`givenAgain`). The
+// node says that nothing is in transit with a 404, which a browser lists as
+// a failed request (transit.ts, "NOTHING IS ASKED FOR WHERE NOTHING CAN
+// BE"). So 1 and 2, which this page knows by itself, are worked out first,
+// and the address must carry a mark: only then can the note change what the
+// page does, and only then is the node asked. A round a person pressed for
+// carries no mark, and makes no such request.
+//
+// A NOTE THAT IS NOT TAKEN (1 or 2 did not hold in its round, or the tab
+// never came) stays with the node until its two minutes are up. It is of no
+// use to any other visit: no other address carries its mark, an address is
+// all a page of another origin can write, and the next round that leaves a
+// note leaves it in this one's place.
+//
 // WHAT ENDS IT. The app's own "Log out": the sign-in page's record no
 // longer has the app entered as the account, and no note is sent (3).
 // "Sign out" in the dock, which raises the account's epoch: the kept key
-// goes (1), and the record is behind (2). A raised epoch, and a key that
-// was forgotten, the same way.
+// goes (1), and the record is behind (2); and what is in transit on this
+// host goes with it (passkey/ops.ts `pk/forget-account`). A raised epoch,
+// and a key that was forgotten, the same way.
 import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { put, take } from "../transit";
 import { readChosen, stands } from "./chosen";
-import { toB64Url } from "./transport";
+import { fromB64Url, toB64Url } from "./transport";
 
-/** What the vault's own page knows as it decides. */
+/** What the vault's own page knows BY ITSELF as it decides: nothing of it is asked of the node. */
 export interface Asked {
     /** Its own copy of the account's vault and signing key was whole: the passkey was not needed in this visit. */
     withoutPasskey: boolean;
@@ -44,31 +62,66 @@ export interface Asked {
     given: { epoch?: unknown } | undefined;
     /** The account's epoch now (enter/epoch.ts `epochs`); undefined: it has none here, or it cannot be read. */
     epoch: number | undefined;
-    /** The sign-in page's note for this app and this account was there, and is taken. */
-    entered: boolean;
+    /** The mark of the sign-in page's note, as this visit's address carries it (`en`, read with `markOf`); undefined: it carries none. */
+    mark: string | undefined;
 }
+
+/** A mark: 16 bytes of the browser's own making, as text. */
+const MARK = /^[A-Za-z0-9_-]{22}$/;
+
+/** `text`, if it is a note's mark; else nothing. */
+export const markOf = (text: unknown): string | undefined => (typeof text === "string" && MARK.test(text) ? text : undefined);
+
+/**
+ * Whether the sign-in page's note can change what the page does: everything
+ * the page knows by itself says "the grant that was given before" (the
+ * record's epoch is the standing one itself, a number: one that says none,
+ * or anything else, is not it), and this visit's address carries a mark.
+ */
+export const noteDecides = (it: Asked): it is Asked & { mark: string } =>
+    it.withoutPasskey && it.given !== undefined && it.epoch !== undefined && it.given.epoch === it.epoch && markOf(it.mark) !== undefined;
 
 /**
  * Whether the grant is the one that was given before, to be given again
- * with no question. (The record's epoch is the standing one itself, a
- * number: one that says none, or anything else, is not it.)
+ * with no question. The note is taken LAST, and only where it decides: the
+ * node is asked nothing anywhere else. `entered`: how the note is taken
+ * (`takeEntered`).
  */
-export const givenAgain = (it: Asked): boolean => it.withoutPasskey && it.entered && it.given !== undefined && it.epoch !== undefined && it.given.epoch === it.epoch;
+export const givenAgain = async (it: Asked, app: string, account: string, entered: typeof takeEntered = takeEntered): Promise<boolean> =>
+    noteDecides(it) && (await entered(app, account, it.mark));
 
 /**
  * For the vault's frame in the sign-in page (passkey/ops.ts `pk/entered`):
  * that page's own record has `app` entered as `account`, and it goes on by
- * itself. Not a press: the note of a press is `noteChosen`.
+ * itself. Not a press: the note of a press is `noteChosen`. Answers the
+ * note's mark, for the one address the tab is sent to.
  */
-export const noteEntered = async (app: string, account: string): Promise<void> => {
+export const noteEntered = async (app: string, account: string): Promise<string> => {
     if (!appNamePattern.test(app) || !accountNamePattern.test(account)) throw new Error("not an app and an account");
-    await put("entered", toB64Url(new TextEncoder().encode(JSON.stringify({ v: 1, app, account, at: Date.now() }))));
+    const mark = toB64Url(crypto.getRandomValues(new Uint8Array(16)));
+    await put("entered", toB64Url(new TextEncoder().encode(JSON.stringify({ v: 1, app, account, at: Date.now(), mark }))));
+    return mark;
+};
+
+/** The mark a note holds; nothing if it holds none, or is no note. */
+const markIn = (value: string | undefined): string | undefined => {
+    if (!value) return undefined;
+    try {
+        return markOf((JSON.parse(new TextDecoder().decode(fromB64Url(value))) as { mark?: unknown }).mark);
+    } catch {
+        return undefined;
+    }
 };
 
 /**
  * Takes the note (it is gone from then on, whatever it said) and says
- * whether the sign-in page said just now that it has `app` entered as
- * `account`. Absent, another app, another account, taken before, or too
- * old: no.
+ * whether the sign-in page said just now, FOR THE VISIT THAT CARRIES `mark`,
+ * that it has `app` entered as `account`. Absent, another app, another
+ * account, another visit's, taken before, or too old: no. Without a mark
+ * nothing is asked, and nothing is taken.
  */
-export const takeEntered = async (app: string, account: string): Promise<boolean> => stands(readChosen(await take("entered")), app, account);
+export const takeEntered = async (app: string, account: string, mark: string): Promise<boolean> => {
+    if (markOf(mark) === undefined) return false;
+    const value = await take("entered");
+    return stands(readChosen(value), app, account) && markIn(value) === mark;
+};

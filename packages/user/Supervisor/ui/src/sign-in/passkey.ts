@@ -40,6 +40,7 @@ import {
 import { shareVaultFrame, vaultRequest, warmVault } from "../vault-client";
 import { bytesToHex, hexToBytes } from "./key-format";
 import { leave, topAddress } from "./in-dock";
+import { noteMark } from "./quiet-entry";
 
 export {
     type PasskeyLabel,
@@ -154,13 +155,15 @@ export const tellVaultChosen = (app: string, account: string): Promise<void> =>
  * called for a press: that is `tellVaultChosen`. The vault's own page gives
  * the app's pages again what they were given before, where its own records
  * say the same (gofractally/psibase#3208, Vault enter/again.ts). Where the
- * vault could not be told, its page asks as ever.
+ * vault could not be told, its page asks as ever. Answers the mark of the
+ * vault's note, for the address of that one visit (quiet-entry.ts
+ * `noteMark`); nothing where it was not told.
  */
-export const tellVaultEntered = (app: string, account: string): Promise<void> =>
-    ask<unknown>({ op: "pk/entered", app, account }).then(
-        () => undefined,
-        (e) => console.warn("The vault was not told that the app is entered as the account:", e),
-    );
+export const tellVaultEntered = (app: string, account: string): Promise<string | undefined> =>
+    ask<unknown>({ op: "pk/entered", app, account }).then(noteMark, (e) => {
+        console.warn("The vault was not told that the app is entered as the account:", e);
+        return undefined;
+    });
 
 /**
  * On the way into `app` as `account`, where the vault's frame under the

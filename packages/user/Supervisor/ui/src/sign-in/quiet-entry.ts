@@ -63,6 +63,19 @@ export const forWantOfKey = (failure: unknown): boolean => /No key for this acco
 export const tellsVault = (round: QuietEntry): boolean => round.quiet && round.entered;
 
 /**
+ * THE NOTE'S MARK, out of what the vault's frame answered when it was told
+ * (`pk/entered`): it goes in the one address this page sends the tab to
+ * (enter.ts `vaultPageAddress`), so that the vault's own page takes the
+ * note for that visit and no other, and asks the node for none where no
+ * address says one was left (Vault enter/again.ts). Nothing where the
+ * answer holds none: the vault's page then asks as ever.
+ */
+export const noteMark = (answer: unknown): string | undefined => {
+    const mark = (answer as { mark?: unknown } | null | undefined)?.mark;
+    return typeof mark === "string" && /^[A-Za-z0-9_-]{22}$/.test(mark) ? mark : undefined;
+};
+
+/**
  * Whether the round goes on although the app's login could not be made
  * (`failure`). `apart`: the vault's frame in this page does not see the
  * vault's own storage, so there is a vault's own page to go by.
