@@ -7,6 +7,14 @@
 //
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=<the chain's CA> node home-signed-in.mjs <port> [name]
 //
+// THE ACCOUNT'S NAME IS DRAWN OF THE READABLE KIND, ON PURPOSE (Tokens ui/e2e/
+// names.mjs `readableName`, which asks the tree's own account coder). The walk
+// holds a session's subject, and what a page says, against the name's text;
+// of an account whose name is stored hashed the node's answer is `#` and
+// thirteen characters, never the name. That the sign-in walks hold for a
+// hashed name too is gofractally/psibase#3248, not this walk: a name given as
+// [name] has to be a readable one, and the first step says which kind it is.
+//
 // (What this walk no longer holds: that the network's front page, `www`, is
 // entered as the account that is signed in, and stays public where it cannot
 // be. `www` is one static page now, the same for everyone, and keeps no
@@ -58,9 +66,10 @@
 //     wallet's host taking the browser for nobody.
 //
 // Every step prints "ok" or "FAIL"; the first failure ends the run.
-import { S, SIGN_IN, T, check, done, person, prompts, rand, root, sessionSub, signUp, step, visible, wallet, welcome } from "./signin-lib.mjs";
+import { kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
+import { S, SIGN_IN, T, check, done, person, prompts, root, sessionSub, signUp, step, visible, wallet, welcome } from "./signin-lib.mjs";
 
-const A = process.argv[3] ?? `ha${rand()}1`;
+const A = process.argv[3] ?? readableName("ha7");
 const p = await person("a", true);
 
 /** How often the passkey was asked for since the step began (or since `p.log` was last emptied). */
@@ -137,15 +146,8 @@ await step(p, `${A} signs up on the way to the wallet`, async (page) => {
     await welcome(page);
     // A first account: the sign-up service's page, the invite's page where the name is chosen, its passkey.
     await signUp(p, A, { host: `${wallet}.${root}` });
-    // (The wallet's host may hold another session for a moment after the tab is there, until the supervisor's frame
-    // in the wallet has made the account's login: waited for, and said where it was not there at once.)
-    const first = await sessionSub(p, wallet);
-    const from = Date.now();
-    while ((await sessionSub(p, wallet)) !== A) {
-        if (Date.now() - from > T) throw new Error(`the wallet's session is ${await sessionSub(p, wallet)}`);
-        await page.waitForTimeout(100);
-    }
-    return first === A ? "" : `the wallet's host held another session at first (${first ?? "none"}), and ${A}'s ${Date.now() - from} ms later`;
+    check((await sessionSub(p, wallet)) === A, `the wallet's session is ${await sessionSub(p, wallet)} (${kindOf(A)})`);
+    return kindOf(A);
 });
 
 await step(p, 'an app that sends the visitor straight back does not cost them the sign-in, and "Try again" makes the app\'s login anew: with a key kept, no passkey', async (page) => {
