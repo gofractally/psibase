@@ -63,7 +63,11 @@
 //        the vault's own page asked nothing. (B came through a sign-in page long ago: its record has B.)
 //   7.3  The wallet's own address, opened then: its page never says B, and the vault's own page was not come to.
 //        The wallet's "Log out" ended what the wallet had; Safari's restart gives it back to nobody.
-//   7.4  B presses Home's "Sign out"; Safari ends and is started again: Home stays nobody's (whatever it is told
+//   7.4  Safari ends again, and THIS TIME THE ROUND INTO HOME IS ONE A PERSON PRESSED FOR (the sign-in page's
+//        address as a page's own "Sign in" writes it, `asked=1`). The sign-in page goes on as B with no press of
+//        its own, as before, and THE VAULT'S OWN PAGE ASKS before Home's pages are given B's keys: it gives again
+//        unasked only in a round nobody pressed for, on the sign-in page's word for that round.
+//   7.5  B presses Home's "Sign out"; Safari ends and is started again: Home stays nobody's (whatever it is told
 //        when it asks whether this browser is signed in), the sign-in page offers B only with its passkey, and THE
 //        PASSKEY IS ASKED FOR before Home is B's. What 6.4 to 6.6 hold, with Safari's end between.
 //   8.1  C signs up in the same browser.  8.2  Safari ends AT ONCE, THE NOTE OF C'S ARRIVAL STILL HELD
@@ -76,6 +80,9 @@
 //        another account", its name and its passkey. The line says what it took.
 //   9.4  Safari ends once more, D having come back through the sign-in page: Home acts as D, nothing pressed,
 //        nothing asked.
+//   9.5  THE SIGN-IN PAGES' OWN SESSION IS GONE (it ran out: removed from the supervisor's own page's storage);
+//        Safari ends. Home goes through the sign-in page by itself ONCE, IS SENT STRAIGHT BACK and rests at its
+//        note for D: the tab does not rest on the sign-in page's first screen, which nobody pressed for.
 //   AND EACH TIME HOME CAME BACK BY ITSELF its tab keeps no note of the round it made (common-lib account.ts: the
 //   note holds a second round back while this device says nobody, and is let go once the frame says the account).
 //   WHERE HOME DOES NOT COME BACK BY ITSELF the walk goes on as a person would (the dock's note and its press, the
@@ -1035,14 +1042,15 @@ try {
      * sign-in page's row for the account, or, for one it does not list, "Log in to another account", the name typed
      * and the form's button; the one control of the vault's passkey page. (The vault's page that asks whether an app
      * may use an account is the loader's to press; where it asks is counted, `questions`.) What it took.
+     * (`load`: how the tab sets out, where it is not by Home's address.)
      */
-    const backInHome = async (tab, who, what) => {
+    const backInHome = async (tab, who, what, load = () => tab.goto(`${HOME}/`)) => {
         const from = { presses: p.presses, asked: p.asked.length, questions: questions.length };
         const seen = { met: [], acted: "" };
         const did = new Set();
         const homeNow = () => homeSays(tab);
         p.page = tab;
-        await tab.goto(`${HOME}/`).catch(() => {});
+        await load().catch(() => {});
         try {
             await until(
                 what,
@@ -1168,6 +1176,21 @@ try {
         },
         { fatal: false },
     );
+    await walked(
+        "7.4",
+        `Safari ends and is started again; this time the round into Home is one a person pressed for (the sign-in page's address as a page's own "Sign in" writes it): the sign-in page goes on as ${B.name} with no press of its own, and the vault's own page ASKS before Home's pages are given ${B.name}'s keys`,
+        async () => {
+            const ended = await safariEnded();
+            // (The address common-lib's `account.signIn` leaves for: `asked=1` says a person pressed, and such a round is never the quiet one.)
+            const pressed = `${originOf("supervisor")}/sign-in.html?${new URLSearchParams({ app: "home", path: "/", asked: "1" })}`;
+            const back = await backInHome(tabOfB, B, `Home as ${B.name}, by a round a person pressed for`, () => tabOfB.goto(pressed));
+            const cost = `on the way: ${back.met.join("; ") || "nothing was met"}; ${back.presses} press(es); the passkey was asked ${back.asked.join(", ") || "nothing"}; the vault's own page asked ${back.questions.join(", ") || "nothing"}`;
+            check(back.questions.length === 1, `THE VAULT'S OWN PAGE ASKED ${back.questions.length} TIME(S) whether Home may use ${B.name}, in a round a person pressed for: it gives again unasked only on the sign-in page's word, which is given for a round nobody pressed for. ${cost}`);
+            check(back.presses === 0 && back.asked.length === 0, `more was needed than the vault's own question: ${cost}`);
+            return `${ended}; Home acts as ${B.name} again; the vault's own page asked once (${back.questions[0]}), which the walk's browser answers; nothing was pressed on the sign-in page and nothing asked of the passkey`;
+        },
+        { fatal: false },
+    );
     // (What Home's page in this tab is told when it asks whether this browser is signed in: the supervisor's /signed-in.html, framed by Home's page.)
     const told = [];
     await tabOfB.exposeBinding("__walkTold", (source, signedIn) => void (source.frame === tabOfB.mainFrame() && told.push(signedIn)));
@@ -1175,7 +1198,7 @@ try {
         if (window.top === window) window.addEventListener("message", (event) => event.data?.type === "PSIBASE_SIGNED_IN" && window.__walkTold?.(event.data.signedIn === true));
     });
     await walked(
-        "7.4",
+        "7.5",
         `${B.name} presses Home's "Sign out"; Safari ends and is started again: Home, opened by its address, stays nobody's, the sign-in page offers ${B.name} only with its passkey, and the passkey is asked for before Home is ${B.name}'s`,
         async () => {
             await backInHome(tabOfB, B, `Home as ${B.name}, before its "Sign out"`);
@@ -1307,6 +1330,32 @@ try {
         async () => {
             const ended = await safariEnded();
             return `${ended}; ${unasked(D, await backInHome(windowOfD, D, `Home as ${D.name} after Safari was started again`))}`;
+        },
+        { fatal: false },
+    );
+    await walked(
+        "9.5",
+        `the sign-in pages' own session is gone (it ran out); Safari ends and is started again; Home, opened by its address, goes through the sign-in page by itself once, is sent straight back and rests at its note for ${D.name}: the tab does not rest on the sign-in page, and nothing is pressed or asked`,
+        async () => {
+            // (The sign-in pages' session for this browser, in the supervisor's own page's storage: removed, as when its time is over.)
+            await broom.goto(`${originOf("supervisor")}/common/whoami`).catch(() => {});
+            check(hostOf(broom) === `supervisor.${ROOT}`, `the tab could not be taken to the supervisor's host: it is at ${hostOf(broom)}`);
+            const had = await broom.evaluate(() => {
+                const there = window.localStorage.getItem("psibase.guest-session.v1") !== null;
+                window.localStorage.removeItem("psibase.guest-session.v1");
+                return there;
+            });
+            check(had, `the sign-in pages held no session of their own before this line: it would show nothing of a session that ran out`);
+            const ended = await safariEnded();
+            const from = { presses: p.presses, asked: p.asked.length, approvals };
+            const rest = await restsAtItsNote(windowOfD, D, `Home at rest at its note for ${D.name}, the sign-in pages' own session gone`).catch((e) => {
+                if (e instanceof Error) e.message = `${e.message}; THE TAB RESTS AT ${hostOf(windowOfD)}${new URL(windowOfD.url()).pathname}, where nobody pressed to be`;
+                throw e;
+            });
+            const cost = `${p.presses - from.presses} press(es); the passkey was asked ${askedSince(from.asked).join(", ") || "nothing"}; the vault's own page was come to ${approvals - from.approvals} time(s)`;
+            check(rest.rounds === 1, `Home set out for the sign-in page ${rest.rounds} time(s) by itself, not once. ${cost}`);
+            check(p.presses === from.presses && p.asked.length === from.asked && approvals === from.approvals, `something was pressed, asked of the passkey or asked of the vault's own page while Home came to rest: ${cost}`);
+            return `${ended}; the sign-in pages' own session removed; Home set out for the sign-in page ${rest.rounds} time(s) by itself, was sent straight back and rests at its note "${rest.says}"; ${cost}`;
         },
         { fatal: false },
     );
