@@ -480,18 +480,20 @@ fn quote_then_rows(chain: Chain, alone: bool) {
         // WHAT IS OWED AFTER: her row's part of the debt's row, by the model's `owed`.
         let owed_after = model::margin::owed(position.units, debt.sd, debt.shares);
         assert_eq!(number(&m["owesToken"]), position.token as u64, "{said}");
-        // The quote is of the time the picture is of: what the rows said was owed then, and what the order
-        // borrows and pays back.
+        // THE QUOTE IS OF THE EARLIEST TIME THE NEXT BLOCK CAN HAVE, and here the press lands in that very
+        // block (the blocks of this world come a second apart): the interest of the second between is in
+        // the quote as it is in the rows, and the rows after say what the quote said, to the atom.
         assert_eq!(
             number(&m["owesAfter"]),
-            owed_before + number(&m["borrows"]) - number(&m["repays"]),
-            "{side}: what the quote says is owed after is not what the service's rows said was owed, with what it borrows and pays back: {said}"
+            owed_after,
+            "{side}: what the quote says is owed after is not what the service's rows then say: {said}"
         );
-        // The press lands in a later block, and the interest of the seconds between is charged before it
-        // (rounded up to an atom): the rows after say what the quote said, or one atom more.
+        // (And it is what the rows said was owed before with what the order borrows and pays back, or an
+        // atom more: the second's interest, rounded up.)
+        let plain = owed_before + number(&m["borrows"]) - number(&m["repays"]);
         assert!(
-            owed_after == number(&m["owesAfter"]) || owed_after == number(&m["owesAfter"]) + 1,
-            "{side}: what the quote says is owed after is not what the service's rows then say ({owed_after}): {said}"
+            owed_after == plain || owed_after == plain + 1,
+            "{side}: {owed_after} is not {plain} with at most an atom of interest: {said}"
         );
         // WHAT THE ACCOUNT HOLDS AFTER, and the collateral in it: the token service's rows.
         let account = her_account(rig, base, quote);
