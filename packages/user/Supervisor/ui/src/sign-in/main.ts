@@ -60,6 +60,7 @@ import { DOCK_ORIGIN, fromDock, inDock, keysOpened, leave } from "./in-dock";
 import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
 import { QUIET_KEY, isQuietRound } from "./quiet";
 import { type Login, type QuietEntry, goesOnWithoutLogin, goesStraightBack, takesLoginBack, tellsVault } from "./quiet-entry";
+import { noteTryAgain, onceMore, pressedAddress, refusedWords, takeTryAgain, tryAgainKey } from "./once-more";
 import type { GuestSigner } from "./signup";
 import {
     NETWORK_KEY,
@@ -918,21 +919,28 @@ const retriedRecently = (): boolean => {
     return Date.now() - at < 4 * BOUNCE_WINDOW_MS;
 };
 
+// The person's own press of "Try again" on the screen below, for the one
+// load that follows it (once-more.ts).
+const TRY_AGAIN_KEY = tryAgainKey(destination.app);
+
 /**
- * The visitor is signed in and the app still sent them back. Nothing they
- * can do with a passkey changes that, so none is asked for: the page says
- * what happened and offers to try again or to go to their accounts.
+ * The visitor is signed in and the app still sent them back. The page says
+ * what happened and offers to try again or to go to their accounts; it ends
+ * nothing by itself. `keyKept`: whether the vault's frame here keeps a key
+ * of the account, which decides whether the passkey is said not to be
+ * needed (once-more.ts `refusedWords`). "TRY AGAIN" IS THE PERSON'S OWN
+ * PRESS: it is noted for the one load that follows, which is a round they
+ * pressed for and makes the app's login anew (`loginAnew`).
  */
-const showRefused = (account: string) => {
+const showRefused = (account: string, keyKept: boolean | undefined) => {
     document.title = `Signed in · ${rootName}`;
     $("refused-title").textContent = `You are signed in as ${account}`;
-    $("refused-detail").textContent =
-        `${servedAt}.${rootName} did not accept the sign-in and sent you back here. ` +
-        "Your passkey is not needed again.";
+    $("refused-detail").textContent = refusedWords(`${servedAt}.${rootName}`, keyKept);
     $("btn-refused-retry").onclick = () => {
         window.sessionStorage.removeItem(BOUNCE_KEY);
         window.sessionStorage.removeItem(RETRY_KEY);
-        window.location.reload();
+        noteTryAgain(window.sessionStorage, TRY_AGAIN_KEY, Date.now());
+        window.location.replace(pressedAddress(window.location.pathname, window.location.search));
     };
     $("btn-refused-accounts").onclick = () => go("manage");
     show("refused");
@@ -1001,6 +1009,26 @@ const keyAgain = async (e: unknown, account: string): Promise<boolean> => {
     $<HTMLInputElement>("start-name").value = account;
     await signIn();
     return true;
+};
+
+/**
+ * THE APP'S SESSION IS ENDED AND ITS LOGIN MADE ANEW (once-more.ts): by the
+ * page itself only where a key of the account is kept (`onceMore`), and on
+ * the person's own press of "Try again". Where the login cannot be signed
+ * for want of the key, the account's passkey is asked for, once
+ * (`keyAgain`); where that does not help, the page says so.
+ */
+const loginAnew = async (session: GuestSession, account: string, keyKept: boolean | undefined) => {
+    working("Welcome back", `Opening ${destination.app}.${rootName}`);
+    await logoutFor(destination.app).catch((e) => console.warn(e));
+    try {
+        await enterApp(session, account);
+        return;
+    } catch (e) {
+        console.warn(e);
+        if (await keyAgain(e, account)) return;
+    }
+    showRefused(account, keyKept);
 };
 
 /**
@@ -2179,6 +2207,18 @@ const start = async () => {
             await runAccountStep(pageContext(session));
             return;
         }
+        // THE PERSON PRESSED "TRY AGAIN" on this page's screen for an app that
+        // sent them back (once-more.ts): this is the one load that follows
+        // the press. Their word, where an address is not: the app's session
+        // is ended and its login made anew, with the passkey where no key is
+        // kept.
+        if (takeTryAgain(window.sessionStorage, TRY_AGAIN_KEY, Date.now())) {
+            const account = accountFor(destination.app) || undefined;
+            if (account && window.location.protocol !== "http:" && (await sessionAccepted(session))) {
+                await loginAnew(session, account, await vaultKeepsKey(account));
+                return;
+            }
+        }
         if (returnedRecently()) {
             // We sent them to the app and it sent them straight back: the
             // app's host did not take the sign-in. Whether this browser's
@@ -2186,36 +2226,39 @@ const start = async () => {
             // While the node honours it, a passkey would prove nothing new
             // and is not asked for (gofractally/psibase#2326).
             const account = accountFor(destination.app) || undefined;
-            if (window.location.protocol !== "http:" && (await sessionAccepted(session))) {
-                if (!account) {
-                    await toAccountStep(session);
-                    return;
-                }
-                if (!retriedRecently()) {
-                    // Once more, with a login made now: the one kept for
-                    // this app may be one the node no longer takes.
-                    window.sessionStorage.setItem(RETRY_KEY, String(Date.now()));
-                    working("Welcome back", `Opening ${destination.app}.${rootName}`);
-                    await logoutFor(destination.app).catch((e) => console.warn(e));
-                    try {
-                        await enterApp(session, account);
-                        return;
-                    } catch (e) {
-                        console.warn(e);
-                        if (await keyAgain(e, account)) return;
-                    }
-                }
-                showRefused(account);
+            if (window.location.protocol === "http:" || !(await sessionAccepted(session))) {
+                clearGuestSession();
+                renderWelcome();
+                setNotice(
+                    window.location.protocol === "http:"
+                        ? "This browser did not keep the sign-in for this app. Safari only keeps it over a secure (https) connection; over http, use Chrome."
+                        : "Your earlier sign-in is no longer valid here. Use your passkey to continue.",
+                );
                 return;
             }
-            clearGuestSession();
-            renderWelcome();
-            setNotice(
-                window.location.protocol === "http:"
-                    ? "This browser did not keep the sign-in for this app. Safari only keeps it over a secure (https) connection; over http, use Chrome."
-                    : "Your earlier sign-in is no longer valid here. Use your passkey to continue.",
-            );
-            return;
+            if (!account) {
+                await toAccountStep(session);
+                return;
+            }
+            // WHETHER A KEY OF THE ACCOUNT IS KEPT where a new login would be
+            // signed is asked BEFORE anything is ended (once-more.ts,
+            // gofractally/psibase#3237): an address that brings the tab here
+            // twice is not the person's word.
+            const keyKept = await vaultKeepsKey(account);
+            const what = onceMore(retriedRecently(), keyKept);
+            if (what === "stops") {
+                showRefused(account, keyKept);
+                return;
+            }
+            window.sessionStorage.setItem(RETRY_KEY, String(Date.now()));
+            if (what === "anew") {
+                // Once more, with a login made now: the one kept for this
+                // app may be one the node no longer takes.
+                await loginAnew(session, account, keyKept);
+                return;
+            }
+            // (NOTHING IS ENDED: the visit goes on below, by the ordinary
+            // road, with the session the app has.)
         }
         // An app sent the visitor here because the supervisor inside it
         // had no session, although this page has one. Find out which side
