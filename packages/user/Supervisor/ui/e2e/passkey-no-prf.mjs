@@ -18,9 +18,18 @@ const passwordFieldsAt = async (page) =>
     page.evaluate(() => (document.querySelector('input[type="password"]') ? location.host : ""));
 // OPEN IN THE SAFARI STORAGE MODE (open-lines.mjs; gofractally/psibase#3252): there the first entry into the app
 // after the sign-up asks for the password that was shown once a moment before, although the vault's own pages
-// hold the account's key. As any browser nothing is open.
+// hold the account's key. And (gofractally/psibase#3190, TO BE CONFIRMED ON THE PACKS OF #3198, its mend, which
+// head does not have): the sign-in page's "Sign out" takes the account's key from the place under the sign-in pages
+// and leaves the one in the vault's own pages' place. As any browser nothing is open.
 import { held, openOn } from "./signin-lib.mjs";
-openOn(process.env.VAULT_PARTITIONED === "1" && process.env.FRAMES_PARTITIONED === "1" ? { "no-password-at-the-first-entry": { issue: "3252", says: [/^the visitor had to: how, (provider-page, )?name, keep-password, to-app, continue, enter-password$/] } } : {});
+openOn(
+    process.env.VAULT_PARTITIONED === "1" && process.env.FRAMES_PARTITIONED === "1"
+        ? {
+              "no-password-at-the-first-entry": { issue: "3252", says: [/^the visitor had to: how, (provider-page, )?name, keep-password, to-app, continue, enter-password$/] },
+              "signed-out-the-vault-keeps-nothing": { issue: "3190", note: "to be confirmed on the packs of #3198", says: [/^the vault keeps \[\{"place":"psibase-vault","id":"k1:[0-9a-f]{66}","account":"[^"]+"\}\]$/] },
+          }
+        : {},
+);
 
 await step(c, `${C} signs up with a passkey that gives no secret: after the username, the vault's page shows the password once, in a form a password manager saves; the account is made without asking for it again`, async (page) => {
     await toFirstScreen(page);
@@ -100,7 +109,7 @@ await step(c, "a mistyped password is said to be wrong on the vault's page, wher
     const wrong = await notice(page);
     check(/password/i.test(wrong) && wrong.includes(C) && !/WIF|check digits|private key/i.test(wrong), `the page said: "${wrong}"`);
     check((await sessionSub(c)) === undefined, `somebody was signed in: ${await sessionSub(c)}`);
-    check((await vaultKeys(c)).length === 0, `the vault keeps ${JSON.stringify(await vaultKeys(c))}`);
+    held("signed-out-the-vault-keeps-nothing", (await vaultKeys(c)).length === 0, `the vault keeps ${JSON.stringify(await vaultKeys(c))}`);
     return `"${mistyped}" then "${wrong}"`;
 });
 

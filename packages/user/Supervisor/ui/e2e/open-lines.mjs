@@ -15,12 +15,16 @@
 // A line that is listed and was walked without being judged at all is a failure too (`unjudged`): the list is then
 // not what the walk showed.
 //
-// (sign-out-kept-apart.mjs holds its own open lines by the same rules, in lines of its own: OPEN_ON_HEAD.)
+// NOT YET ON THIS MODULE, AND NOT FORGOTTEN: sign-out-kept-apart.mjs holds its open lines by the same rules in lines
+// of its own (OPEN_ON_HEAD), which another branch is rewriting. It moves onto this module on whichever of the two
+// branches lands second.
 
 /**
- * The open lines of one walk. `listed`: { <the line's id>: { issue: "<number>", says: [<RegExp>, ...] } }: `says`
- * are the words the line fails with, each of which must be among its failures, and none of its failures may be
- * other than one of them. An empty list (a mode in which nothing is open) judges every line as any other.
+ * The open lines of one walk. `listed`: { <the line's id>: { issue: "<number>", says: [<RegExp>, ...], note } }:
+ * `says` are the words the line fails with, each of which must be among its failures, and none of its failures may
+ * be other than one of them; `note`, where there is one, is said with the issue wherever the line is printed as open
+ * (what is still to be confirmed of it). An empty list (a mode in which nothing is open) judges every line as any
+ * other.
  */
 export const openLines = (listed = {}) => {
     /** The ids that failed as listed, in the order they were walked. */
@@ -53,7 +57,7 @@ export const openLines = (listed = {}) => {
             return { open: line.issue };
         },
         /** What stands where "FAIL" would, for a line that failed as listed. */
-        mark: (id) => `OPEN (issue ${listed[id].issue})`,
+        mark: (id) => `OPEN (issue ${listed[id].issue}${listed[id].note ? `, ${listed[id].note}` : ""})`,
         /** The lines that failed as listed. */
         seen: () => [...open],
         /** Of the listed lines among `walked` (ids), those that were never judged. */
