@@ -270,7 +270,8 @@ fn the_surcharge_grows_by_bands_to_its_cap() {
         [1, 4, 5, 6, 7, 8, 12, 16, 20, 23, 24, 200].map(by),
         [0, 0, 189, 414, 681, 1_000, 3_000, 7_000, 15_000, 25_908, 30_000, 30_000]
     );
-    // Fee and surcharge together, under the cap; a cap under the fee is the rate.
+    // Fee and surcharge together, under the cap; under a cap that is under the fee, the fee
+    // (until 22 Dec, 17:12 the cap: 2,000; `no_band_pays_less_than_the_markets_fee` below).
     assert_eq!(
         [
             rate(1_000, 4, 30_000),
@@ -279,7 +280,7 @@ fn the_surcharge_grows_by_bands_to_its_cap() {
             rate(3_000, 1, 2_000),
             rate(400_000, 9, 900_000)
         ],
-        [1_000, 2_000, 30_000, 2_000, 500_000]
+        [1_000, 2_000, 30_000, 3_000, 500_000]
     );
     // The usual pool at its average, one deviation at its floor (2,500 * 6,196), a buy.
     let (x, y) = (1_000_000_000u64, 100_000_000_000u64);
@@ -310,6 +311,57 @@ fn the_surcharge_grows_by_bands_to_its_cap() {
     let sell = schedule(k, slow_at(x, y), 15_490_000, (1_000, 30_000, 0), true);
     assert_eq!((sell.bands[1], sell.stop), ((1_001_250_715, 1_189), None));
     assert_eq!(Schedule::flat(1_000).at(7), (1_000, None));
+}
+
+/// THE MARKET'S FEE IS THE LEAST A BAND PAYS (the owner, 22 Dec, 17:12: "a trade never pays
+/// less than the market's fee. Wherever the fee is under the cap this is the same as
+/// tested."): the larger of the fee and (fee plus surcharge, held to the cap). These are the
+/// functions the service's action and the query service's quote lay their bands out with.
+/// Planted by hand in `src/clock.rs` (the least taken out; the larger of the fee and the
+/// cap in its place): CONTRACT-NOTES.md, the section of 22 Dec, 17:12, has each red line.
+#[test]
+fn no_band_pays_less_than_the_markets_fee() {
+    // A fee of 5% under the default cap of 3%: the fee in every band, near and far (the
+    // tested figure alone was the cap, 30,000, in each of them).
+    assert_eq!(
+        [1, 4, 5, 8, 24, 200].map(|outer| rate(50_000, outer, 30_000)),
+        [50_000; 6]
+    );
+    // A cap set to nothing, or anywhere under the fee: the fee (the tested figure alone was
+    // 0, and 400).
+    assert_eq!(
+        [1, 5, 24].map(|outer| (rate(1_000, outer, 0), rate(1_000, outer, 400))),
+        [(1_000, 1_000); 3]
+    );
+    // A fee AT the cap pays the cap, which is the fee: no band can pay more.
+    assert_eq!(
+        [1, 5, 24].map(|outer| rate(30_000, outer, 30_000)),
+        [30_000; 3]
+    );
+    // A fee one under the cap is the tested figure: the fee, then the cap as soon as a band
+    // has any surcharge (29,999 * 0.1892 = 5,676 over the fee in the fifth band).
+    assert_eq!(
+        [1, 4, 5, 24].map(|outer| rate(29_999, outer, 30_000)),
+        [29_999, 29_999, 30_000, 30_000]
+    );
+    // The bands of such a market are the fee alone at every reserve, on both sides; the
+    // speed limit's stop is where it was.
+    let (x, y) = (1_000_000_000u64, 100_000_000_000u64);
+    let k = x as u128 * y as u128;
+    for base_in in [false, true] {
+        let sc = schedule(k, slow_at(x, y), 15_490_000, (50_000, 30_000, 0), base_in);
+        assert_eq!(sc.bands, vec![(0, 50_000)], "fee over the cap");
+        let sc = schedule(k, slow_at(x, y), 15_490_000, (1_000, 0, 0), base_in);
+        assert_eq!(sc.bands, vec![(0, 1_000)], "no cap at all");
+    }
+    let sc = schedule(
+        k,
+        slow_at(x, y),
+        15_490_000,
+        (50_000, 30_000, 50_000),
+        false,
+    );
+    assert_eq!(sc.stop, Some(102_531_376_354));
 }
 
 /// Part 1 (d): THE GRID. Within 1% of the average a price may use all ten bits of its

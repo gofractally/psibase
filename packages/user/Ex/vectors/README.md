@@ -6,6 +6,21 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-22 (fifth): THE MARKET'S FEE IS THE LEAST A POOL LEG PAYS (`../model/CONTRACT-NOTES.md`,
+  the section of 22 Dec, 17:12; the owner that day: "a trade never pays less than the market's
+  fee. Wherever the fee is under the cap this is the same as tested."). What a band charges is
+  the larger of the market's fee and (fee plus surcharge, held to `surchargeCapPpm`). ONE FILE
+  MOVED, `stage2/surcharge-fee-over-cap` (fee 50,000 ppm, cap 30,000): its buy away from the
+  average pays 5,268,427 on top of 100,100,101 quote, the fee, where it paid the cap, 3,095,880;
+  its sell back pays 26,316 base as before; a third step is new, 10,000,000 base more, far out,
+  at the fee still (53,216,684 on 1,011,116,978). ONE FILE IS NEW, `stage2/surcharge-cap-under-fee`
+  (5 steps; rules 9b, 21, P): the usual market with `surchargeCapPpm` set to 0: the same buy pays
+  the fee, 100,201, where the tested figure alone charged nothing; far out 1,013,148 on
+  1,012,134,480; the sell back 501 base. No other file moved: wherever the fee is at or under
+  the cap every figure is the one it was. Planted, of the family `surcharge`: `FeeFloorOff` (the
+  least taken out: these two files fail and no other) and `FeeFloorAtCap` (the cap where the fee
+  must stand: a fee under the cap is raised to it; every file of the family fails, the nine
+  that were there before with the two).
 - 2026-12-22 (fourth): WHAT NO GROUP COUNTS GOES BACK TO HIS WALLET, ALSO AT THE FIGURE A COVER
   WROTE (`../model/CONTRACT-NOTES.md`, the section of 22 Dec, 11:30; the owner, 18 Dec: "margin
   to wallet is also allowed on same invariants"; in the tested design atoms that reach no
@@ -442,7 +457,11 @@ is `[open, built]`; a take's result gains `stopped` and `surcharge` (the part of
 the surcharge pot). Since part 1 (c) a pool leg far from the slow average pays by bands (the
 `surcharge` files): `fee` is all the taker pays on top, `surcharge` the part of it that is not the
 market's; `enterPool`'s and `placeLimit`'s `fee` include what their pool legs paid in the same way
-and have no field for the part, event 9 says the pot. The surcharge pot's atoms are in the pool's
+and have no field for the part, event 9 says the pot. NO POOL LEG PAYS LESS THAN THE MARKET'S FEE
+(the owner, 22 Dec): what a band charges is the larger of the market's fee and (fee plus
+surcharge, held to `surchargeCapPpm`); with a fee over the cap, or a cap set under the fee (0
+included), every leg pays the fee and none of it is surcharge (`surcharge-fee-over-cap`,
+`surcharge-cap-under-fee`). The surcharge pot's atoms are in the pool's
 token row with the reserve and the fee pot, and a share's worth counts all three: `quoteEnter`,
 an entry, an exit and a slice of the exit queue read or move a part of each, each rounded by
 itself. The hand-over between the pool and an order knows the fee (the `surcharge-hand-over`

@@ -8247,6 +8247,8 @@ A CONSEQUENCE OF THE TESTED ARITHMETIC, NOT A RULING: a leg pays `min(fee + surc
 30,000): where the cap is UNDER the market's fee, a leg away from the average pays the cap,
 less than the fee, and a leg toward it the fee. The tested model never runs a fee over its
 cap. A condition tying the two would be a new rule; none is made here.
+(ANSWERED BY THE OWNER, 22 Dec, 17:12: no leg pays less than the market's fee. The section of
+that hour, at the end of this file.)
 
 ## 20 Dec, 17:42: PART 1, (c) SECOND PIECE: a pool leg pays by the bands; the surcharge's pot
 
@@ -8332,6 +8334,8 @@ PINNED DEPARTURES, each with its reason:
    to the fee pot), a sell of 500,000 toward it pays 26,316 base (the fee). With "a trade
    never pays less than the market's fee" the buy would pay 5,268,427. The question is with
    the owner; that one vector and `clock::rate` change with his answer.
+   (ANSWERED, 22 Dec, 17:12: it pays 5,268,427. This departure from the tested arithmetic is
+   the owner's, and acts only where the fee is over the cap: the section of that hour.)
 
 FAULTS (family `surcharge`), each caught by a `surcharge-*` vector and held by hand:
 `SurchargeToFeePot` (all of it in the fee pot: 841,448 and 0), `BandRateOfBandBefore`,
@@ -12471,3 +12475,124 @@ judge whole, printers too: 59 green. `ex-vec gen`: the one new file, no other mo
 not covered. `faults`: 197 caught, none uncaught; `OutOff` and `OutCountedAtom` each by
 `cover-withdrawal-after-covers` alone; `DpOff` now fails three vectors (the three of this
 day), one of its family.
+
+## 22 Dec, 17:12: THE MARKET'S FEE IS THE LEAST A POOL LEG PAYS (the owner: "a trade never pays less than the market's fee. Wherever the fee is under the cap this is the same as tested.")
+
+**THE QUESTION AND THE ANSWER.** Asked on 20 Dec (17:14 above, "a consequence of the tested
+arithmetic, not a ruling"; pinned departure 5 of 17:42): a market's fee may be up to 100,000
+ppm and `surchargeCapPpm` is 30,000 by default, and the tested arithmetic, `min(fee +
+surcharge, cap, 500,000)`, makes a pool leg AWAY from the average pay the cap where the fee
+is over it: less than the market's fee, which a leg TOWARD the average pays. The owner's
+answer of 22 Dec, 17:12 is the first option, word for word: "Yes: a trade never pays less
+than the market's fee. Wherever the fee is under the cap this is the same as tested."
+
+**THE RULE AS IT IS NOW.** What a band charges is THE LARGER OF THE MARKET'S FEE AND (fee plus
+surcharge, held to the cap):
+
+    rate = max(fee, min(fee + surcharge, cap, 500,000))
+
+- Fee at or under the cap: `fee + surcharge` is never under the fee and the cap is not
+  either, so the larger of the two is the tested figure. No figure moves.
+- Fee over the cap (a market made with a fee over 30,000 ppm): every band pays the fee, at
+  any distance from the average. No part of it is surcharge: all of it is the market's and
+  goes to the fee pot.
+- A cap SET under a market's fee by `setParams`, 0 included (rule 21 has no least for the
+  cap): the same. As tested a cap of 0 made a leg away from the average pay NOTHING on top.
+
+NO SECOND READING GIVES OTHER FIGURES. "Each band is held to the fee" and "the cap is lifted
+to the fee where the fee is over it" are the same number in every band: over the cap both
+are the fee; at or under it both are the tested figure. The ceiling of 500,000 cannot meet
+the least: `bad fee` holds a market's fee to 100,000.
+
+**WHERE IT IS.** One function, `clock::rate`, which `clock::schedule` lays the bands out
+with. Every pool leg goes through it: a take's, a limit order's, the conversion of a
+one-sided entry, a forced cover's, and the read `Model::bands`. Outside the model the
+service's action and the query service's quote (on the margin service's line; not in this
+tree, whose service is stage 1's) lay their bands out with the same `clock::schedule`,
+compiled in from this crate: they have no arithmetic of their own for the rate, so the
+figure quoted and the figure charged change together when that line takes this commit.
+`rate_over` and `schedule_over` (crate-only) are the same two with the least stated, for
+the planted faults; `rate` and `schedule` call them with the market's fee.
+
+NOT CHANGED, and why: `surcharge` (the tested function); the no chase bands (`fee + what
+brings the price back`, at most 900,000: never under the fee); an order's fill (the
+market's fee alone, as ever); the split of what a leg pays between the fee pot and the
+surcharge pot (`floor(fee * feePpm / rate)` is the market's where the rate is over the
+fee, all of it where it is not: with the least the rate is never under the fee).
+
+**THIS IS A DEPARTURE FROM THE TESTED ARITHMETIC, AND THE OWNER'S.** The tested `DirFee::rate`
+has no least. The two differ only where the fee is over the cap, a case the tested model
+never runs (its `cap_ppm` is 30,000 and its streams trade at a fee of 1,000 ppm): the
+judge's `the_bands_are_the_tested_models_on_its_own_pool_average_and_deviation` holds
+`schedule` to the tested schedule band for band as before.
+
+**THE PLAYS.**
+- `surcharge-fee-over-cap` MOVED (fee 50,000 ppm, cap 30,000; the usual pool, 1,000,000,000
+  base and 100,000,000,000 quote). (1) Bob buys 1,000,000 base from the average, away from
+  it: the pool gets 100,100,101 quote and he pays 5,268,427 on top, ceil(100,100,101 *
+  50,000 / 950,000): 5% of the 105,368,528 he hands over. It was 3,095,880, the cap: 3% of
+  103,195,981. (2) His sell of 500,000 back toward the average pays 26,316 base on top, as
+  it did (5% of 526,316). (3) NEW STEP: 10,000,000 base more, far out (the quote reserve
+  to 101,061,141,991, 1.06% over the average, where a market at the usual fee has been at
+  its cap since 0.72%): the fee still, 53,216,684 on top of 1,011,116,978. The fee pots
+  hold 26,316 base and 58,485,111 quote; the surcharge pots nothing.
+- `surcharge-cap-under-fee` NEW (5 steps; rules 9b, 21, P): the usual market, fee 1,000
+  ppm; `ex` sets its `surchargeCapPpm` to 0. The same first buy pays 100,201 on top of
+  100,100,101 (ceil(100,100,101 * 1,000 / 999,000)), where the tested figure alone charged
+  0; 10,000,000 base more, far out, pay 1,013,148 on top of 1,012,134,480, no surcharge;
+  the sell of 500,000 back pays 501 base.
+- No other file moved.
+
+**THE CHECKS, each with what turns it red.**
+- `tests/clock.rs`, `no_band_pays_less_than_the_markets_fee`: the rate of a fee of 50,000
+  under a cap of 30,000 at the first band, the fourth, the fifth, the eighth, the 24th and
+  the 200th is 50,000; a fee of 1,000 under a cap of 0 and of 400 is 1,000; a fee at the
+  cap is the cap; a fee one under the cap, 29,999, is 29,999 through the fourth band and
+  30,000 after; the bands of such a market are one, `(0, fee)`, on both sides.
+- `tests/clock.rs`, `the_surcharge_grows_by_bands_to_its_cap`: ONE FIGURE OF IT PINNED THE
+  RULE BEFORE and is changed: a fee of 3,000 under a cap of 2,000 was 2,000 and is 3,000.
+- `tests/hand2.rs`, `a_pool_leg_never_pays_less_than_the_markets_fee`: the figures of the
+  two plays by hand, and `surcharge-buy`'s first buy as it was.
+- Planted in the model (`Fault`, family `surcharge`): `FeeFloorOff` (the tested figure
+  alone: the rule before) makes the first play's buys pay 3,095,880 and 31,271,660 and the
+  second's nothing, and leaves `surcharge-buy` as it is; `FeeFloorAtCap` (the least is the
+  cap: a fee under the cap is raised to it) makes `surcharge-buy`'s first buy pay
+  12,420,818 with 12,006,791 of surcharge where it pays 841,448 with 439,002.
+- Planted in the source of `rate_over` itself, the file put back by copy and compared
+  after each. (1) THE LEAST TAKEN OUT: red are the two tests of `tests/clock.rs` ("left:
+  [30000, 30000, 30000, 30000, 30000, 30000] right: [50000, ...]"; "left: [1000, 2000,
+  30000, 2000, 500000] right: [1000, 2000, 30000, 3000, 500000]"), the test of
+  `tests/hand2.rs` ("left: [100100101, 3095880, 0] right: [100100101, 5268427, 0]") and
+  the vectors ("surcharge-cap-under-fee: differs at .steps[2].expect.result.fee: expected
+  "100201", the model has "0""; "surcharge-fee-over-cap: the file differs from what the
+  model writes"). (2) THE LEAST WHERE IT MUST NOT ACT (the larger of the fee and the cap, so
+  that a fee under the cap is raised to it): the tests that were there before turn red, in
+  ten of the suite's files, among them `a_pool_leg_pays_the_rate_of_each_band_it_crosses`
+  ("left: (12420818, 12006791) right: (841448, 439002)"),
+  `the_pool_is_left_for_an_order_where_its_band_charges_more`, the forced cover's
+  `the_price_of_play_a_long_and_short` and the vectors ("band-beyond-toward: differs at
+  .steps[1].expect.result.fee: expected "61303008", the model has "78289991""); and the
+  judge, against the tested model's own schedule
+  (`the_bands_are_the_tested_models_on_its_own_pool_average_and_deviation`:
+  "tested-surcharge-buy, step 0 (Buy(2, 4000000)), token 0 handed in: band 1 here
+  Some((999999999, 30000)) of 2, tested Some((1001250715, 1189)) of 21").
+
+**NOT SHOWN HERE.**
+- THE SERVICE. This tree's service is stage 1's and has no bands. That the figure the query
+  service QUOTES for the 5% market's buy is the figure the trade is then CHARGED (5,268,427
+  on 100,100,101, no surcharge) is owed where the margin service's line meets this one;
+  both lay their bands out with `clock::schedule` and neither has arithmetic of its own for
+  the rate.
+- The two plays are spot takes. A limit order's pool leg, an entry's conversion and a
+  forced cover's pool leg in a market whose fee is over its cap go through the same
+  `schedule` and are played by no vector and by no random stream: the streams that run
+  with the bands open trade at fees of 0, 1,000 and 3,000 ppm and none of them sets the
+  cap.
+
+**WHAT RAN.** The model's suite whole: 185 green (16 more are printers, `--ignored`). The
+judge whole, printers too: 59 green, the bands held to the tested schedule as before.
+`ex-vec gen`: one file moved, one new, no other. `check`: 207 vectors, none failed.
+`coverage`: 36 rules and 28 refusals looked for, none not covered. `faults`: 199 caught,
+none uncaught; `FeeFloorOff` fails the two plays of this hour and no other file;
+`FeeFloorAtCap` fails 68, the 11 of its family among them (the nine that were there before
+and the two).
