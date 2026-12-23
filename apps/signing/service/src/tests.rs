@@ -12,7 +12,9 @@ use psibase::*;
 const APP: AccountNumber = Wrapper::SERVICE;
 /// A provider's secret, as its daemon would hold it (never on the chain).
 const SEED: &str = "0707070707070707070707070707070707070707070707070707070707070707";
-const DIGEST: &str = "abababababababababababababababababababababababababababababababab";
+/// (No two of its bytes are the same: a digest said with its bytes moved,
+/// or with one of them repeated, is then another digest.)
+const DIGEST: &str = "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf";
 
 /// Why a call failed, in the service's own words.
 fn refused<T: std::fmt::Debug>(result: Result<T, psibase::Error>) -> String {
@@ -213,7 +215,7 @@ fn a_request_is_said_as_a_provable_event(chain: psibase::Chain) -> Result<(), ps
     let value = said.value;
 
     // THE VALUE, each part spelled out here and not taken from the row.
-    let digest: [u8; 32] = [0xab; 32];
+    let digest: [u8; 32] = core::array::from_fn(|at| 0xa0 + at as u8);
     let public_key = signing_core::child_public(&root, &[0, 9]).unwrap();
     let expected = signing_core::Requested {
         id: 1,
@@ -256,6 +258,92 @@ fn a_request_is_said_as_a_provable_event(chain: psibase::Chain) -> Result<(), ps
         (second.id, second.path.0.len(), second.digest),
         (2, 0, [0xcd; 32])
     );
+    Ok(())
+}
+
+/// A WAITING REQUEST IS SAID AGAIN, BY ANYONE, IN THE SAME BYTES
+/// (gofractally/psibase#2732). A daemon proves a request from the
+/// producers it has followed to; a request whose first event can no
+/// longer be proven is said again in a block of today, and the daemon
+/// that reads the second event reads the first one's request.
+///
+/// The faults this catches: a second event that says anything else than
+/// the first (another digest, path or key would be signed on the chain's
+/// word); one said for a request that is answered, or for none (an event
+/// nobody is waiting for); a row changed by the asking (the request's own
+/// block is what `publishSig` holds a signature back for); and an action
+/// only the owner can call (the owner is an app: it has no hand to ask
+/// with when a provider's daemon falls behind).
+#[psibase::test_case(packages("Signing"))]
+fn a_waiting_request_is_said_again_by_anyone_in_the_same_bytes(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, bob, bridge) = chain_with_providers(&chain)?;
+    let passer_by = account!("carol");
+    chain.new_account(passer_by)?;
+    let key = Wrapper::push_from(&chain, bridge).newKey(alice).get()?;
+    made_final(&chain);
+    Wrapper::push_from(&chain, alice)
+        .publishKey(key, signing_core::public_key(SEED, key).unwrap())
+        .get()?;
+    let asked = Wrapper::push_from(&chain, bridge).requestHash(key, vec![0, 9], DIGEST.to_string());
+    let first = merkle_events(&asked.trace);
+    let request = asked.get()?;
+    assert_eq!(first.len(), 1);
+    let row = |chain: &Chain| {
+        let r = Wrapper::push_from(chain, bridge)
+            .getRequest(request)
+            .get()
+            .unwrap();
+        (
+            r.id,
+            r.key,
+            r.provider,
+            r.path,
+            r.hash,
+            r.public_key,
+            r.requested_block,
+            r.signature,
+            r.complete,
+        )
+    };
+    let before = row(&chain);
+    made_final(&chain);
+
+    // Somebody who owns nothing here asks, some blocks later: one event,
+    // by this service, and every byte of the first one's call (the
+    // partition, the key, the value, the days).
+    let again = Wrapper::push_from(&chain, passer_by).sayAgain(request);
+    let second = merkle_events(&again.trace);
+    again.get()?;
+    assert_eq!(second, first);
+    assert_eq!(second[0].0, APP);
+    // The row is as it was: the block it names is still the first one's.
+    assert_eq!(row(&chain), before);
+    // And again, as often as it is asked.
+    let third = Wrapper::push_from(&chain, bob).sayAgain(request);
+    assert_eq!(merkle_events(&third.trace), first);
+    third.get()?;
+
+    // No request: refused.
+    assert!(refused(
+        Wrapper::push_from(&chain, passer_by)
+            .sayAgain(request + 1)
+            .get()
+    )
+    .contains("Unknown hash request"));
+
+    // An answered request is not said again.
+    let signature = signing_core::sign(SEED, key, &[0, 9], DIGEST).unwrap();
+    Wrapper::push_from(&chain, alice)
+        .publishSig(request, signature)
+        .get()?;
+    assert!(refused(
+        Wrapper::push_from(&chain, passer_by)
+            .sayAgain(request)
+            .get()
+    )
+    .contains("Signing request is not waiting"));
     Ok(())
 }
 
