@@ -742,3 +742,51 @@ fn a_daemon_obtains_every_one_of_9216_waiting_requests_256_a_look(
     assert_eq!(waiting, bobs);
     Ok(())
 }
+
+/// THE SNAPSHOT'S LAST IRREVERSIBLE BLOCK ON A CHAIN WITH MORE THAN ONE
+/// PRODUCER. A daemon acts on a row only once the block it was asked in
+/// is at or below the snapshot's `commit_num`. The snapshot took that
+/// number from the block its own query runs in, which is no block of the
+/// chain: with one producer it carries the head's number, and with more
+/// it carries 0. So on any chain with two producers nothing was ever
+/// final for a daemon, and it published no key and no signature. The
+/// snapshot says the head block's own numbers.
+///
+/// The fault this catches: `commit_num` read from the query's block (0
+/// here, while the chain's head says what is final).
+#[psibase::test_case(packages("Signing"))]
+fn the_snapshot_says_what_is_final_on_a_chain_with_two_producers(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, _, bridge) = chain_with_providers(&chain)?;
+    let second = account!("prod2");
+    chain.new_account(second)?;
+    let producer = |name| Producer {
+        name,
+        auth: Claim::default(),
+        finality: None,
+    };
+    services::producers::Wrapper::push_from(&chain, services::producers::SERVICE)
+        .setProducers(vec![producer(PRODUCER_ACCOUNT), producer(second)])
+        .get()?;
+    // (A change of producers takes office some blocks later.)
+    for _ in 0..4 {
+        chain.start_block();
+    }
+
+    let key = Wrapper::push_from(&chain, bridge).newKey(alice).get()?;
+    made_final(&chain);
+    let said = snapshot(&chain, alice);
+    let asked_in = said["keys"][0]["requested_block"].as_u64().unwrap();
+    let head = said["block_num"].as_u64().unwrap();
+    let last_final = said["commit_num"].as_u64().unwrap();
+    assert!(
+        asked_in <= last_final && last_final <= head,
+        "the key was asked in block {asked_in}; the snapshot says the head is {head} and the last final block {last_final}"
+    );
+    // What a daemon publishes on that word, the service takes.
+    Wrapper::push_from(&chain, alice)
+        .publishKey(key, signing_core::public_key(SEED, key).unwrap())
+        .get()?;
+    Ok(())
+}
