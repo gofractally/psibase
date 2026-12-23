@@ -2106,20 +2106,25 @@ fn a_refusal_that_offers_no_most_says_no_smallest_order() {
     assert_eq!(said(&q), no(refusal::OWES_OTHER), "{q}");
 }
 
-/// The most of an order from the margin account, as a form opens it
-/// before anything is typed: a limit order at `at`, or (`taking`) a market
-/// order whose worst price `at` is.
+/// The most of an order from the margin account, as a form asks it when
+/// "Max" is pressed, before anything is typed: a limit order at `at`, or
+/// (`taking`) a market order whose worst price `at` is.
 fn most_text(side: u8, at: (u64, u64), taking: bool) -> String {
     let name = if side == SELL { "SELL" } else { "BUY" };
     format!(
-        "{{ orderMost(market: 1, side: \"{name}\", limitQuote: {}, limitBase: {}, taking: {taking}) }}",
+        "{{ orderMost(market: 1, side: \"{name}\", limitQuote: {}, limitBase: {}, taking: {taking}) {{ most refused }} }}",
         at.0, at.1
     )
 }
 
-/// What it is answered now.
+/// What it is answered now: the amount.
 fn most(host: &mut Host, side: u8, at: (u64, u64), taking: bool) -> u64 {
-    n(&host.now(&most_text(side, at, taking))["orderMost"])
+    n(&host.now(&most_text(side, at, taking))["orderMost"]["most"])
+}
+
+/// What it is answered now: why no order can be had (null: one can).
+fn why_none(host: &mut Host, side: u8, at: (u64, u64), taking: bool) -> Value {
+    host.now(&most_text(side, at, taking))["orderMost"]["refused"].clone()
 }
 
 /// Any price, as a market order's form has it.
@@ -2182,6 +2187,11 @@ fn the_most_of_an_order_is_said_before_anything_is_typed_and_the_chain_makes_it_
         let _view = host.open(POSITION);
         let said = most(&mut host, side, at, taking);
         let of = format!("side {side} at {at:?}, at the market: {taking}: {said} is said");
+        assert_eq!(
+            why_none(&mut host, side, at, taking),
+            Value::Null,
+            "{of}: an order can be had, and no reason why none can is said"
+        );
         if let Err(why) = chain_would(&host, "alice", &chains_order(side, said, at, taking)) {
             panic!("{of}, and the chain refuses the order of it: {why}");
         }
@@ -2236,6 +2246,11 @@ fn the_most_of_an_order_is_nought_until_the_smallest_order_passes() {
     let _view = host.open(POSITION);
     let least = none_passes(&mut host, SELL, Some(at));
     assert_eq!(most(&mut host, SELL, at, false), 0);
+    // WHY NONE: what the chain refuses the smallest order with (`none_passes` held it to the chain).
+    assert_eq!(
+        why_none(&mut host, SELL, at, false),
+        json!(margin::text::UNDER_OPENING)
+    );
     for _ in 0..200 {
         if most(&mut host, SELL, at, false) != 0 {
             break;
@@ -2243,6 +2258,7 @@ fn the_most_of_an_order_is_nought_until_the_smallest_order_passes() {
         collateral(&mut host, QUOTE, 1);
     }
     assert_eq!(most(&mut host, SELL, at, false), least);
+    assert_eq!(why_none(&mut host, SELL, at, false), Value::Null);
     assert_eq!(most_offered(&mut host, SELL, Some(at)), least);
 }
 
@@ -2301,6 +2317,56 @@ fn where_no_order_on_a_loan_passes_the_most_is_the_largest_that_needs_none() {
         margin::text::UNDER_OPENING,
         "the scene: a sale that needs the least loan"
     );
+}
+
+/// WHERE NO ORDER CAN BE HAD AND THE SMALLER ONES ONLY LACK A LOAN LARGE
+/// ENOUGH, THE REASON IS THE LARGER ONES'. The margin account holds 500,000
+/// of the quote token and none of the base, and the least loan is
+/// 1,000,000. A sale at a price where it waits needs a loan of all it
+/// sells: under 1,000,000 the chain refuses it as a loan too small, from
+/// 1,000,000 on for its collateral. No amount passes, and what is said is
+/// why no larger one does: the collateral.
+#[test]
+fn the_most_is_nought_and_the_reason_is_the_one_of_the_first_order_with_a_loan_large_enough() {
+    let at = (9, 4);
+    let mut host = world(ALL);
+    least_loan(&mut host, 1_000_000);
+    collateral(&mut host, QUOTE, 500_000);
+    let _view = host.open(POSITION);
+    assert_eq!(
+        chain_would(&host, "alice", &margin_order(SELL, 999_999, at)).unwrap_err(),
+        margin::text::BORROW_SMALL,
+        "the scene: a sale that needs a loan under the least loan"
+    );
+    assert_eq!(
+        chain_would(&host, "alice", &margin_order(SELL, 1_000_000, at)).unwrap_err(),
+        margin::text::UNDER_OPENING,
+        "the scene: the first sale whose loan is large enough"
+    );
+    assert_eq!(most(&mut host, SELL, at, false), 0);
+    assert_eq!(
+        why_none(&mut host, SELL, at, false),
+        json!(margin::text::UNDER_OPENING)
+    );
+}
+
+/// A MARKET ORDER WHOSE WORST PRICE THE MARKET IS BEYOND GETS NOTHING, AND
+/// IS TOLD SO. A purchase no worse than a thousandth of the market's
+/// price, with collateral for a loan in the account: the chain refuses the
+/// order of any amount as one that does nothing; the most is nought and
+/// that is the reason said.
+#[test]
+fn the_most_of_a_market_order_the_market_gives_nothing_for_is_nought_and_says_so() {
+    let worst = (1, 1_000);
+    let mut host = world(ALL);
+    least_loan(&mut host, 1);
+    collateral(&mut host, BASE, 10_000_000);
+    let _view = host.open(POSITION);
+    let chains =
+        chain_would(&host, "alice", &chains_order(BUY, 1_000_000, worst, true)).unwrap_err();
+    assert_eq!(chains, "nothing done", "the scene");
+    assert_eq!(most(&mut host, BUY, worst, true), 0);
+    assert_eq!(why_none(&mut host, BUY, worst, true), json!(chains));
 }
 
 /// NOBODY SIGNED IN HAS NO MARGIN ACCOUNT: the most of an order fails as

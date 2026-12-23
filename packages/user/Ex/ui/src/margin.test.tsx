@@ -67,8 +67,8 @@ describe("the margin screens name a token one way: the page's component", () => 
         // the account: 4,000 USD owed (its interest is a rate: no token in it); 0.1 BTC held, and the balance's other line: none of the USD
         expect([toks(doc, "#mowed"), toks(doc, "#mcoll")]).toEqual([[usd], [btc, usd]]);
         expect([one(doc, "#mowed [data-owed]").textContent, [...doc.querySelectorAll("#mcoll .of")].map((line) => line.textContent)]).toEqual(["4,000 USD", ["0.1 BTC", "0 USD"]]);
-        // the fields: the price and the total in the quote token, the amount and the most of it in the base token
-        expect([toks(doc, "#f-price em"), toks(doc, "#mmax"), toks(doc, "#amount ~ em"), toks(doc, "#f-total em")]).toEqual([[usd], [btc], [btc], [usd]]);
+        // the fields: the price and the total in the quote token, the amount in the base token
+        expect([toks(doc, "#f-price em"), toks(doc, "#amount ~ em"), toks(doc, "#f-total em")]).toEqual([[usd], [btc], [usd]]);
         // the lines: what it borrows, what is owed after it, and what it pays
         expect([toks(doc, "#borrows"), toks(doc, "#owedafter"), toks(doc, "#est")]).toEqual([[usd], [usd], [usd]]);
         // (every name drawn is the market's own short name for the token, with its coin)
@@ -236,18 +236,40 @@ describe("the account pane's row of tabs", () => {
     });
 });
 
-describe("Max and the parts of it, in the mock-up", () => {
-    it("are off, and no Max is written, where they would fill nothing that passes (too little collateral for the smallest order; a small collateral whose loan would be under the least loan), with an amount typed and with none; where an amount passes they are on", async () => {
-        const parts = (doc: Document) => [...doc.querySelectorAll<HTMLButtonElement>("#form .pct button")].map((b) => b.disabled);
-        for (const [query, says] of [["margin=waiting&type=limit&amount=0.01", "Too little in margin for the smallest order (0.00122101 BTC)"], ["margin=small&type=market&amount=0.01", "0.002125 BTC more collateral needed"], ["margin=waiting&type=limit", "Enter an amount"], ["margin=small&type=market", "Enter an amount"]]) {
+describe("Max and the parts of it, over the sample", () => {
+    const parts = (doc: Document) => [...doc.querySelectorAll<HTMLButtonElement>("#form .pct button")].map((b) => b.disabled);
+    const typed = (doc: Document) => (one(doc, "#amount") as HTMLInputElement).value;
+    it("are off where the refusal of the order as typed says that no amount passes (too little collateral for the smallest order; a small collateral whose loan would be under the least loan); no most is written anywhere", async () => {
+        for (const [query, says] of [["margin=waiting&type=limit&amount=0.01", "Too little in margin for the smallest order (0.00122101 BTC)"], ["margin=small&type=market&amount=0.01", "0.002125 BTC more collateral needed"]]) {
             const doc = await page(query);
             await until("the button's reason: " + query, () => one(doc, "#go").textContent === says);
-            expect([query, parts(doc), one(doc, "#mmax").textContent]).toEqual([query, [true, true, true, true], "—"]);
+            expect([query, parts(doc), doc.querySelector("#mmax")]).toEqual([query, [true, true, true, true], null]);
             await act(async () => root?.unmount());
         }
-        const doc = await page("margin=long&type=limit&amount=0.01");
-        await until("the most", () => one(doc, "#mmax").textContent !== "—");
-        expect([parts(doc), toks(doc, "#mmax").length]).toEqual([[false, false, false, false], 1]);
+    });
+    it("with no amount typed they are on; a press that finds nothing can be had writes nothing into Amount and says the exchange's reason under the button", async () => {
+        for (const [query, reason] of [["margin=waiting&type=limit", "Under the opening margin"], ["margin=small&type=market", "Borrow too small"]]) {
+            const doc = await page(query);
+            await until("the button's reason: " + query, () => one(doc, "#go").textContent === "Enter an amount");
+            expect([query, parts(doc), doc.querySelector("#mmax")]).toEqual([query, [false, false, false, false], null]);
+            await act(async () => (one(doc, '#form .pct [data-pct="100"]') as HTMLElement).click());
+            await until("the reason: " + query, () => (one(doc, "#msg").textContent ?? "") !== "");
+            expect([query, typed(doc), one(doc, "#msg").textContent]).toEqual([query, "", reason]);
+            await act(async () => root?.unmount());
+        }
+    });
+    it("where an amount passes a press fills it: Max the most, an amount whose order the sample takes; a half, half of it, cut", async () => {
+        const doc = await page("margin=long&type=limit");
+        await until("the form's price", () => (one(doc, "#price") as HTMLInputElement).value !== "");
+        expect([parts(doc), doc.querySelector("#mmax")]).toEqual([[false, false, false, false], null]);
+        await act(async () => (one(doc, '#form .pct [data-pct="100"]') as HTMLElement).click());
+        await until("the amount", () => typed(doc) !== "");
+        const most = typed(doc);
+        await until("the order would go", () => one(doc, "#go").textContent === "Buy BTC");
+        await act(async () => (one(doc, '#form .pct [data-pct="50"]') as HTMLElement).click());
+        await until("half of it", () => typed(doc) !== most);
+        const half = Number(typed(doc));
+        expect([Number(most) > 0, half <= Number(most) / 2, half >= Number(most) / 2 - 1e-8]).toEqual([true, true, true]);
     });
 });
 

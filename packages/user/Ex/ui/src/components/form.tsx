@@ -7,12 +7,12 @@
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { Balance, Level, Market, Mode, OrderInput, OrderKind, Ppm, Price, Quantity, Quote, Ratio, Side } from "../hooks";
-import { clean, fieldText, parseAmount, pct, shortStamp, stamp, typedStamp, typedTime, units } from "../lib/num";
+import { clean, fieldText, parseAmount, pct, shortStamp, stamp, totalOf, totalText, typedStamp, typedTime } from "../lib/num";
 import { heldHeight } from "../lib/held";
 import { quoteFloor, withinReach } from "../lib/price";
 import { first } from "../lib/history";
 import { unreadSaid } from "../lib/failure";
-import { useKept, useLive } from "../lib/use";
+import { useKept, useLive, useNarrow } from "../lib/use";
 import { CHECKING, type Pending, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, noBalances, prices, stopWords, tokenLabel, usePage, words } from "../view";
 import { Answer, type Answered, calmly, useUnread } from "./answer";
 import { Figure } from "./figure";
@@ -74,13 +74,15 @@ const keep = (box: HTMLElement | null) => {
  * the best offer's price: the pool may trade before the book, at another price, and the box would say a figure the
  * order does not have. THE AMOUNT TYPED: the box is the quote's figure, and follows it. THE TOTAL TYPED: the amount is
  * what that total trades for at the quote's own average price, worked out again from the quote of each amount (a few
- * times at the most) until it stands. `last`: which of the two the person gave last.
+ * times at the most) until it stands. `last`: which of the two the person gave last. `write`: the quote's figure as
+ * the box writes it, from the figure itself and through no number (`lib/num.ts` `totalText`: a total that is not
+ * nought never reads 0, and is never rounded up).
  */
-export function useMarketTotal(on: boolean, q: Quote | null | undefined, form: { last: { current: "amount" | "total" | null }; amount: Quantity; total: string; bp: number; qp: number; write: (v: number) => string; setAmount: (text: string) => void; setTotal: (text: string) => void }) {
+export function useMarketTotal(on: boolean, q: Quote | null | undefined, form: { last: { current: "amount" | "total" | null }; amount: Quantity; total: string; bp: number; qp: number; write: (atoms: Quantity) => string; setAmount: (text: string) => void; setTotal: (text: string) => void }) {
     const tries = useRef({ of: "", n: 0 });
     useEffect(() => {
         if (!on || !q) return;
-        if (form.last.current === "amount") return form.setTotal(q.base > 0n ? form.write(units(q.quote, form.qp)) : "");
+        if (form.last.current === "amount") return form.setTotal(q.base > 0n ? form.write(q.quote) : "");
         if (form.last.current !== "total") return;
         if (tries.current.of !== form.total) tries.current = { of: form.total, n: 0 };
         const want = parseAmount(form.total, form.qp);
@@ -153,6 +155,9 @@ export function useKeptBox() {
  * box is left alone. No timer.
  * `toWindow` false (this form's): the window holds nothing, and the form scrolls under its button as it did; only a
  * line more than the places have room for is scrolled to (below: the room is never more than the places').
+ * HOW MANY WHOLE LINES THE HELD BOX SHOWS is said on it (`data-room`): what a form keeps at the foot of that room
+ * (margin.css: on a phone the margin form's money lines) leaves one line of it at least to the others, so that every
+ * line can be scrolled to.
  */
 export function useHeldLines(toWindow = true) {
     const lines = useRef<HTMLDivElement>(null);
@@ -168,6 +173,9 @@ export function useHeldLines(toWindow = true) {
         if (now.current && Math.floor(room()) === now.current.room && el.scrollHeight === now.current.holds) return;
         const at = el.scrollTop;
         el.style.maxHeight = "";
+        // (and what the room said of the lines' order goes with the hold: a form may begin a list held to few lines
+        // with the lines that leave last, margin.css; the lines are measured as they stand in their own order)
+        el.removeAttribute("data-room");
         // (where each line ends, from the box's top, with nothing held: the box ends at the foot of one of them, never across one)
         const box = el.getBoundingClientRect(), style = getComputedStyle(el), under = (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0); // prettier-ignore
         const drawn = [...el.children].map((line) => ({ box: line.getBoundingClientRect(), extra: line.hasAttribute("data-extra") })).filter((line) => line.box.height > 0);
@@ -177,8 +185,9 @@ export function useHeldLines(toWindow = true) {
         const gap = parseFloat(style.rowGap) || 0, more = drawn.filter((line) => line.extra).reduce((sum, line) => sum + line.box.height + gap, 0); // prettier-ignore
         const space = Math.min(room(), box.height - more), high = heldHeight(ends, space); // prettier-ignore
         el.toggleAttribute("data-held", high !== null);
-        if (high === null) return void (el.removeAttribute("tabindex"), (now.current = null));
+        if (high === null) return void (el.removeAttribute("tabindex"), el.removeAttribute("data-room"), (now.current = null));
         el.style.maxHeight = `${Math.round(high * 100) / 100}px`;
+        el.setAttribute("data-room", String(ends.filter((end) => end <= high + 0.5).length));
         el.tabIndex = 0;
         el.scrollTop = at;
         now.current = { room: Math.floor(room()), holds: el.scrollHeight };
@@ -198,6 +207,59 @@ export function useHeldLines(toWindow = true) {
     }, [measure]);
     return lines;
 }
+/**
+ * ON A PHONE "ADVANCED" IS A PRESS AT THE RIGHT END OF THE ROW OF THE KINDS OF ORDER (Limit, Market, ...): the same
+ * word and chevron, and no line of its own; what it opens stands where it stood, under the fields. WHERE THE ROW
+ * HOLDS IT: no press of the row is drawn smaller or cut for it. In a window too narrow for all of them on one row,
+ * or with more kinds in the row than fit beside it, the fold keeps its own line, as in a wide window.
+ * MEASURED BY THE FORM ITSELF: the kinds as they are drawn, and the press as it was last drawn in the row; after
+ * every drawing of the form and when the window changes its size. No timer.
+ * `has`: the kind of order chosen has a fold (a stop has none: no press then).
+ * Answers the row's ref, and whether the press stands in the row.
+ */
+export function useFoldInRow(narrow: boolean, has: boolean) {
+    const row = useRef<HTMLDivElement>(null), takes = useRef(0); // prettier-ignore
+    const [fits, setFits] = useState(true);
+    useLayoutEffect(() => {
+        const measure = () => {
+            const el = row.current;
+            if (!el || !narrow) return;
+            const style = getComputedStyle(el), room = el.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0), between = parseFloat(style.columnGap) || 0; // prettier-ignore
+            let kinds = 0, n = 0; // prettier-ignore
+            for (const press of el.children) {
+                const wide = press.getBoundingClientRect().width;
+                if (press.id === "adv") takes.current = wide;
+                else { kinds += wide; n++; } // prettier-ignore
+            }
+            // (never drawn in the row yet: it is tried there, and measured at that drawing, before anything is painted)
+            setFits(room <= 0 || takes.current === 0 || kinds + n * between + takes.current <= room);
+        };
+        measure();
+        window.addEventListener("resize", measure);
+        return () => window.removeEventListener("resize", measure);
+    });
+    return [row, narrow && has && fits] as const;
+}
+/**
+ * The Advanced fold's press (both forms'). `says`: its words, the first "Advanced", then what is set inside the fold
+ * while it is closed (each a piece that is not broken in two).
+ */
+export function FoldPress({ open, says, set }: { open: boolean; says: string[]; set: (open: boolean) => void }) {
+    return (
+        <button className="fold" id="adv" aria-expanded={open} aria-controls="advbox" onClick={() => set(!open)}>
+            {says.map((s, i) => <Fragment key={s}>{i > 0 && " "}<span className={i ? "set" : undefined}>{s}{i < says.length - 1 && " ·"}</span></Fragment>)}
+        </button>
+    );
+}
+/**
+ * WHAT IS SET INSIDE THE FOLD, SAID WHERE THE FOLD'S LINE STOOD, while the fold is closed and its press stands in the
+ * row of kinds (a phone): nothing a person chose is out of sight there either. A line of text, no press; with nothing
+ * set inside there is no line.
+ */
+export function FoldSet({ says }: { says: string[] }) {
+    return says.length ? <div className="foldset" id="advset">{says.map((s, i) => <Fragment key={s}>{i > 0 && " "}<span>{s}{i < says.length - 1 && " ·"}</span></Fragment>)}</div> : null;
+}
+
 /**
  * WHAT A PRESS OR A CHOICE HAS JUST OPENED IS BROUGHT INTO VIEW (the fields of Advanced, the date of "A date", the
  * fields an order type adds): no further than it needs, and wholly above the kept box (the window's scroll padding).
@@ -252,6 +314,12 @@ export function OrderForm(props: {
     const [busy, setBusy] = useState(false);
     const nextKey = useRef(1);
     const kept = useKeptBox(), lines = useHeldLines(false); // prettier-ignore
+    // ON A PHONE THE AMOUNT AND THE TOTAL STAND SIDE BY SIDE, their boxes of one width (ex.css `.half`): each box holds
+    // its figure alone, and the token stands on the label's line, beside the label. (A stop has no total: its amount
+    // has the form's whole width, the token in the box as everywhere else.)
+    const narrow = useNarrow(), halves = narrow && type !== "stop"; // prettier-ignore
+    // (and Advanced is a press at the end of the row of kinds there, where the row holds it: `useFoldInRow`)
+    const [kinds, foldInRow] = useFoldInRow(narrow, type !== "stop");
     useShown("adv", type === "stop" ? "" : "fold");
     useShown("advbox", adv && type !== "stop" ? type : "");
     useShown("f-expat", adv && type === "limit" && expires === "custom" ? "date" : "");
@@ -259,9 +327,11 @@ export function OrderForm(props: {
 
     const bestOf = (s: "BUY" | "SELL") => book.find((l) => l.side === s)?.price ?? null;
     const bestNumber = (s: "BUY" | "SELL") => { const p = bestOf(s); return p ? px.num(p) : 0; }; // prettier-ignore
-    // (A price has the places that say something at its size, whatever the quote token's own; a total is an amount of the quote token.)
+    // (A price has the places that say something at its size, whatever the quote token's own; a total is an amount of the
+    // quote token, written with the places it needs: at least a price's, and more where it would else read 0. `lib/num.ts`.)
     const priceField = (v: number) => (v ? String(+v.toFixed(Math.max(px.decimals, 2))) : "");
-    const totalField = (v: number) => (v ? String(+v.toFixed(Math.min(px.qp, Math.max(px.decimals, 2)))) : "");
+    const totalPlaces = Math.max(px.decimals, 2);
+    const totalField = (amount: number, at: number) => totalOf(amount, at, px.qp, totalPlaces);
     /** The person has typed a price: it is theirs, and is not replaced. */
     const typed = useRef(false);
     /** Which of the amount and the total the person gave last: the other is worked out from it. */
@@ -286,7 +356,7 @@ export function OrderForm(props: {
         typed.current = true;
         setPrice(priceField(v));
         const a = Number(amountText) || 0;
-        if (a) setTotal(totalField(a * v));
+        if (a) setTotal(totalField(a, v));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [props.picked?.n]);
     // The (i)'s note is closed by a press anywhere else. (Not every browser gives a pressed button the focus: that the
@@ -386,7 +456,7 @@ export function OrderForm(props: {
         typed.current = true;
         setPrice(v); setMsg(""); // prettier-ignore
         const a = Number(amountText) || 0;
-        if (a) setTotal(totalField(a * (Number(v) || 0)));
+        if (a) setTotal(totalField(a, Number(v) || 0));
     };
     // (a market order's total is its quote's, `useMarketTotal`: the page works none out at the best offer's price)
     /** The reading that has the order's figures: of an order that must fill whole and does not, the one of as far as it goes. */
@@ -395,7 +465,7 @@ export function OrderForm(props: {
         const v = clean(text, px.bp);
         last.current = "amount";
         setAmount(v); setMsg(""); // prettier-ignore
-        if (type !== "market") setTotal(totalField((Number(v) || 0) * refPrice()));
+        if (type !== "market") setTotal(totalField(Number(v) || 0, refPrice()));
         else if (!(Number(v) > 0)) setTotal("");
     };
     const typeTotal = (text: string) => {
@@ -413,10 +483,10 @@ export function OrderForm(props: {
         const a = Number(amountText) || 0;
         if (!a || type === "stop") return;
         last.current = "amount";
-        if (type === "limit") setTotal(totalField(a * (Number(price) || 0)));
+        if (type === "limit") setTotal(totalField(a, Number(price) || 0));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [type]);
-    useMarketTotal(type === "market", said, { last, amount, total, bp: px.bp, qp: px.qp, write: totalField, setAmount, setTotal });
+    useMarketTotal(type === "market", said, { last, amount, total, bp: px.bp, qp: px.qp, write: (atoms) => totalText(atoms, px.qp, totalPlaces), setAmount, setTotal });
 
     // ---- what the person has
     const held = (id: number) => props.balances.find((b) => b.token.id === id)?.spot ?? 0n;
@@ -444,7 +514,7 @@ export function OrderForm(props: {
             const v = Math.floor(most * (part / 100) * 1e6) / 1e6;
             last.current = "amount";
             setAmount(v ? String(v) : "");
-            if (type !== "market" || !v) setTotal(totalField(v * p));
+            if (type !== "market" || !v) setTotal(totalField(v, p));
             setMsg("");
         };
         let most = Math.floor(a * 1e6) / 1e6;
@@ -460,7 +530,8 @@ export function OrderForm(props: {
 
     // ---- the preview
     // (what the trade is charged, in the token handed over: a purchase the quote token, a sale the base)
-    const charged = (atoms: Quantity) => (buy ? <>{px.quote(atoms, px.qp)} <span className="tn">{quote}</span></> : <>{px.base(atoms, px.bp)} <span className="tn">{base}</span></>); // prettier-ignore
+    // (A TOKEN IS ITS COIN AND ITS NAME, ONCE IN ITS CELL, in every line of the list alike: `Tok`.)
+    const charged = (atoms: Quantity) => (buy ? <>{px.quote(atoms, px.qp)} <Tok t={market.quote} m={market} /></> : <>{px.base(atoms, px.bp)} <Tok t={market.base} m={market} /></>); // prettier-ignore
     // (a limit order: something of it trades now; something of it waits, or it is not known yet that nothing does)
     const fills = type === "limit" && amount > 0n && !!q && q.base > 0n, rests = type === "limit" && !!parsed && (!q || q.rests > 0n || amount === 0n); // prettier-ignore
     // YOU PAY IS THE QUOTE'S: what the order takes, as the plugin says it (the trade, the fee and what is charged over
@@ -560,7 +631,7 @@ export function OrderForm(props: {
               ? [worstTyped && worst && worst !== autoWorst ? `worst price ${px.text(Number(worst))}` : "", whole ? "all or nothing" : ""]
               : [];
     // (the line's words: each a piece that is not broken in two, where the line is too short for all of them)
-    const advSays = ["Advanced", ...(adv ? [] : setInside.filter((s) => s))];
+    const setSays = adv ? [] : setInside.filter((s) => s);
     useEffect(() => {
         if (offFolded) setAdv(true);
     }, [offFolded]);
@@ -628,10 +699,11 @@ export function OrderForm(props: {
                 <button className="b" aria-pressed={buy} onClick={() => { setSide("BUY"); setMsg(""); setWorstTyped(false); }}>Buy</button>
                 <button className="s" aria-pressed={!buy} onClick={() => { setSide("SELL"); setMsg(""); setWorstTyped(false); }}>Sell</button>
             </div>
-            <div className="types">
+            <div className="types" ref={kinds}>
                 <button aria-pressed={type === "limit"} onClick={() => { setType("limit"); setMsg(""); }}>Limit</button>
                 <button aria-pressed={type === "market"} onClick={() => { setType("market"); setMsg(""); }}>Market</button>
                 {features.stage2 && <button aria-pressed={type === "stop"} onClick={() => { setType("stop"); setMsg(""); }}>Stop</button>}
+                {foldInRow && <FoldPress open={adv} says={["Advanced"]} set={setAdv} />}
             </div>
             {type !== "market" && (
                 <label className="fld" id="f-price">
@@ -639,22 +711,22 @@ export function OrderForm(props: {
                     <div className="inp"><Figure id="price" placeholder="0" value={price} set={typePrice} places={px.typed} /><em><Tok t={market.quote} m={market} /></em></div>
                 </label>
             )}
-            <label className="fld">
-                <span>Amount</span>
-                <div className="inp"><Figure id="amount" placeholder="0" value={amountText} set={typeAmount} places={px.bp} /><em><Tok t={market.base} m={market} /></em></div>
+            <label className={halves ? "fld half" : "fld"} id="f-amount">
+                <span>Amount{halves && <em><Tok t={market.base} m={market} /></em>}</span>
+                <div className="inp"><Figure id="amount" placeholder="0" value={amountText} set={typeAmount} places={px.bp} />{!halves && <em><Tok t={market.base} m={market} /></em>}</div>
             </label>
             <div className="pct">
                 {[25, 50, 75, 100].map((p) => <button key={p} data-pct={p} disabled={!!lost} onClick={() => void fill(p)}>{p === 100 ? "Max" : p + "%"}</button>)}
             </div>
             {type !== "stop" && (
-                <label className="fld" id="f-total">
-                    <span>Total</span>
-                    <div className="inp"><Figure id="total" placeholder="0" value={total} set={typeTotal} places={px.qp} /><em><Tok t={market.quote} m={market} /></em></div>
+                <label className={halves ? "fld half" : "fld"} id="f-total">
+                    <span>Total{halves && <em><Tok t={market.quote} m={market} /></em>}</span>
+                    <div className="inp"><Figure id="total" placeholder="0" value={total} set={typeTotal} places={px.qp} />{!halves && <em><Tok t={market.quote} m={market} /></em>}</div>
                 </label>
             )}
             {type !== "stop" && (
                 <>
-                    <button className="fold" id="adv" aria-expanded={adv} aria-controls="advbox" onClick={() => setAdv(!adv)}>{advSays.map((s, i) => <Fragment key={s}>{i > 0 && " "}<span className={i ? "set" : undefined}>{s}{i < advSays.length - 1 && " ·"}</span></Fragment>)}</button>
+                    {foldInRow ? <FoldSet says={setSays} /> : <FoldPress open={adv} says={["Advanced", ...setSays]} set={setAdv} />}
                     <div id="advbox" hidden={!adv}>
                         {adv && type === "limit" && (
                             <>
@@ -731,7 +803,7 @@ export function OrderForm(props: {
                 {type === "market" && <div id="r-avg"><span>Avg. price</span><b id="avg">{q && q.base > 0n ? px.text(px.ratio(q)) : "—"}</b></div>}
                 {type === "market" && reachText && <div id="r-reach"><span>One order reaches to</span><b id="reach">{reachText} now</b></div>}
                 {type !== "stop" && (
-                    <div id="r-est"><span id="l-est">{buy ? "You pay" : "You get"}</span><b id="est">{amount && q && sum > 0n ? <>{(type === "market" ? "≈ " : "") + px.quote(sum, px.qp)} <span className="tn">{quote}</span></> : "—"}</b></div>
+                    <div id="r-est"><span id="l-est">{buy ? "You pay" : "You get"}</span><b id="est">{amount && q && sum > 0n ? <>{(type === "market" ? "≈ " : "") + px.quote(sum, px.qp)} <Tok t={market.quote} m={market} /></> : "—"}</b></div>
                 )}
                 {type !== "stop" && <FeeLines q={amount ? q : null} rate={market.fee_ppm} write={charged} dash room={spare} />}
                 {handsBack && <div id="r-returned" data-extra={spare && !surcharged ? undefined : ""}><span>Returned</span><b id="returned">{px.base(q.returned)} <Tok t={market.base} m={market} /></b></div>}

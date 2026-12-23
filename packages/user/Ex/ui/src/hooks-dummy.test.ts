@@ -43,14 +43,16 @@ describe("the mock-up's margin account", () => {
         expect([long.refusal!.kind, long.refusal!.most! >= long.minimum, long.refusal!.most_borrow! > 0n, long.refusal!.least_order]).toEqual(["UNDER_OPENING", true, true, null]);
     });
 
-    it("the mock-up's Max is an amount whose order would be accepted, or there is none: none under the smallest order, none whose loan is under the least loan; where there is one its order passes", async () => {
+    it("the sample's most of an order is an amount whose order would be accepted, with no reason; or nought, with the exchange's own reason: what it refuses the smallest order for where the account does not carry even that one, what it refuses the most's own order for where its loan is under the least loan; never that the amount is too small", async () => {
         const most = (d: Dummy, taking: boolean, at = "60000") => now(d.order_most!(1, "BUY", price(at, "BUY"), taking));
         const order = (amount: bigint, taking: boolean, at = "60000"): [OrderInput, bigint | null] => [{ market: 1, mode: "MARGIN", side: "BUY", amount, limit: price(at, "BUY"), kind: "STANDARD", expires: null, auto: false }, taking ? 0n : null];
-        expect([await most(dummy({ margin: "waiting" }), false), await most(dummy({ margin: "small" }), false), await most(dummy({ margin: "small" }), true, "70000")]).toEqual([0n, 0n, 0n]);
+        expect([await most(dummy({ margin: "waiting" }), false), await most(dummy({ margin: "small" }), false), await most(dummy({ margin: "small" }), true, "70000")]).toEqual([{ most: 0n, refused: "under the opening margin" }, { most: 0n, refused: "collateral in use" }, { most: 0n, refused: "borrow too small" }]);
         for (const taking of [false, true]) {
             const d = dummy({ margin: "long" }), max = await most(d, taking, taking ? "70000" : "60000");
-            expect([taking, max > 0n, (await now(d.quote(...order(max, taking, taking ? "70000" : "60000")))).refused]).toEqual([taking, true, null]);
+            expect([taking, max.most > 0n, max.refused, (await now(d.quote(...order(max.most, taking, taking ? "70000" : "60000")))).refused]).toEqual([taking, true, null, null]);
         }
+        // (nobody signed in: nought, and nothing is said of an account there is none of)
+        expect(await most(dummy({ margin: "long", show: "signedout" }), false)).toEqual({ most: 0n, refused: null });
     });
 
     it("a move into margin and back to the exchange balance each leave the history line the plugin leaves, a MOVE that says where to; out to the wallet leaves two, the move to the exchange balance and the withdrawal", async () => {
@@ -962,7 +964,7 @@ describe("the contract's shape", () => {
     });
     it("`network`: the flags are a network's (the live hooks' own: hooks-live.test.ts holds those to the same), over the same figures; the first market's margin is open and no other's", async () => {
         const d = dummy({ margin: "long", network: true });
-        expect(await now(d.features)).toEqual({ stage2: false, margin: true, margin_level: true });
+        expect(await now(d.features)).toEqual({ stage2: false, margin: true, margin_level: true, order_most: true });
         expect([(await now(d.margin_market(1)))?.open, (await now(d.margin_market(2)))?.open, (await now(dummy({ network: true }).margin_market(1)))?.open]).toEqual([true, false, undefined]);
         // (without the option: the mock-up's own flags, stage 2 with them)
         expect((await now(dummy({ margin: "long" }).features)).stage2).toBe(true);

@@ -18,8 +18,9 @@
 
 use crate::picture::{MarketP, Open, Side};
 use ex_client_api::live::{
-    CurvePoint, Depth, MarginMarket, MarginQuote, MarginSide, MoveQuote, Owes, OwesDetails, Pair,
-    ParsedPrice, PoolEntry, Price as LivePrice, Quote, Ratio as LiveRatio, Refusal, BUY, SELL,
+    CurvePoint, Depth, MarginMarket, MarginQuote, MarginSide, MoveQuote, OrderMost, Owes,
+    OwesDetails, Pair, ParsedPrice, PoolEntry, Price as LivePrice, Quote, Ratio as LiveRatio,
+    Refusal, BUY, SELL,
 };
 use ex_client_api::refusal as said;
 use ex_model::cover::{forced_cover, ForcedCover};
@@ -281,6 +282,8 @@ const INSUFFICIENT: &str = "insufficient funds";
 /// The text the service refuses an order under the smallest of its kind with (a limit order under the
 /// minimum at its price, a market order that would hand over less than the least).
 const TOO_SMALL: &str = "order too small";
+/// The text the service refuses an action that would do nothing with.
+const NOTHING_DONE: &str = "nothing done";
 /// The text the service refuses a market's short name with.
 pub const BAD_NAME: &str = "bad name";
 
@@ -817,7 +820,8 @@ pub fn quote(
 /// atoms, said before anything is typed: the largest amount whose order
 /// the service takes as the person's account stands. `taking`: a market
 /// order, `limit` its worst price; else a limit order at `limit`. 0: none
-/// is taken.
+/// is taken, and `refused` then says why in the service's own text: what
+/// the smallest order that is not too small a thing is refused with.
 ///
 /// The order is run on the pictured market, an amount at a time, as
 /// [`quote`] runs the one that is typed. An order can be refused for being
@@ -834,9 +838,13 @@ pub fn quote(
 /// A MARKET ORDER is lent what its trade lacks, not what was asked, and
 /// gives back what the market does not take up to its worst price: its
 /// most is what the order of that amount would trade.
-pub fn order_most(open: &Open, side: &str, limit: (u64, u64), taking: bool, me: &Me) -> u64 {
+pub fn order_most(open: &Open, side: &str, limit: (u64, u64), taking: bool, me: &Me) -> OrderMost {
+    let none = |why: String| OrderMost {
+        most: 0,
+        refused: Some(why),
+    };
     let Some(side) = side_number(side) else {
-        return 0;
+        return none("bad side".into());
     };
     let limit = Ratio {
         quote: limit.0,
@@ -849,23 +857,36 @@ pub fn order_most(open: &Open, side: &str, limit: (u64, u64), taking: bool, me: 
     };
     let small_order = |why: &String| why.ends_with(TOO_SMALL);
     let small_loan = |why: &String| why.ends_with(margin::text::BORROW_SMALL);
-    let top = math::largest(AMPLE, |a| {
+    let first = math::largest(AMPLE, |a| {
         a == 0 || !run(a).is_err_and(|why| !small_order(&why) && !small_loan(&why))
     });
-    let top = if run(top).is_err_and(|why| small_loan(&why)) {
-        math::largest(top, |a| {
+    let top = if run(first).is_err_and(|why| small_loan(&why)) {
+        math::largest(first, |a| {
             a == 0 || !run(a).is_err_and(|why| !small_order(&why))
         })
     } else {
-        top
+        first
     };
-    match run(top) {
+    let most = match run(top) {
         Ok((_, done)) => match done.result {
             Answer::Take(t) => t.base,
             _ => top,
         },
         Err(_) => 0,
+    };
+    if most > 0 {
+        return OrderMost {
+            most,
+            refused: None,
+        };
     }
+    // WHY NONE: the first amount that is refused for more than being too small a thing is one atom over the
+    // largest that is not, and what it is refused with is why no order can be had. (No such amount: every
+    // order is too small a thing, or the market gives nothing for it.)
+    let why = run(first.saturating_add(1))
+        .err()
+        .or_else(|| run(top.max(1)).err());
+    none(why.unwrap_or_else(|| NOTHING_DONE.into()))
 }
 
 /// What moving `amount` of `token` between two of the person's places

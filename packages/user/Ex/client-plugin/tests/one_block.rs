@@ -29,7 +29,7 @@ const ORDERS: &str = "{ orders(market: 1) { id mode remaining cancelRepays claim
 const MOVE: &str = "{ marginMove(market: 1, token: 1, amount: 1000, from: \"MARGIN\", to: \"SPOT\") { most heldAfter { base quote } owesAfter refused } }";
 const MARGIN_QUOTE: &str = "{ quote(market: 1, mode: \"MARGIN\", side: \"SELL\", amount: 100000, limitQuote: 1, limitBase: 1000, atLeast: 0) { base quote refused margin { uses borrows repays heldAfter { base quote } owesAfter } } }";
 const MOST: &str =
-    "{ orderMost(market: 1, side: \"SELL\", limitQuote: 1, limitBase: 1000, taking: true) }";
+    "{ orderMost(market: 1, side: \"SELL\", limitQuote: 1, limitBase: 1000, taking: true) { most refused } }";
 const SPOT_QUOTE: &str = "{ quote(market: 1, mode: \"SPOT\", side: \"SELL\", amount: 100000, limitQuote: 1, limitBase: 1000, atLeast: 0) { base quote refused } }";
 const BALANCES: &str = "{ balances(tokens: [1, 2]) { token { id } spot inOrders } }";
 const MARKET: &str = "{ market(id: 1) { pool { base quote } } }";

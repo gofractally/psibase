@@ -167,12 +167,14 @@ type Query {
   whose order the service takes as the account stands. `side`: BUY or
   SELL. `taking` false: a limit order at `limitQuote / limitBase`;
   true: a market order with that as its worst price, whose most is
-  what the order would trade. 0: none is taken. Null: not held yet.
-  (Worked out of what the module holds: nothing is asked of the
-  node. Open, it is said anew when the market or the account
-  changes.)
+  what the order would trade. `most` 0: none is taken, and `refused`
+  says why in the service's own text. Null: not held yet. (Worked
+  out of what the module holds: nothing is asked of the node. A form
+  asks it when "Max" or a part of it is pressed and lets go at the
+  first answer; kept open, it is said anew when the market or the
+  account changes.)
   """
-  orderMost(market: Int!, side: String!, limitQuote: UInt64!, limitBase: UInt64!, taking: Boolean!): UInt64
+  orderMost(market: Int!, side: String!, limitQuote: UInt64!, limitBase: UInt64!, taking: Boolean!): OrderMost
 }
 
 """
@@ -802,4 +804,18 @@ One point of a pool's curve: the price the pool would be at after
 type CurvePoint {
   base: UInt64!
   quote: UInt64!
+}
+
+"""
+The most a margin order of one side can be now (`orderMost`), as a
+form asks when "Max" or a part of it is pressed. `most`: in base
+atoms, an amount whose order is taken as the account stands; of a
+market order, what the order would trade. 0: no order is taken, and
+`refused` says why in the service's own text (what the smallest
+order that is not too small a thing is refused with). `refused` is
+null where an order can be had.
+"""
+type OrderMost {
+  most: UInt64!
+  refused: String
 }

@@ -5,7 +5,7 @@
 // POLLING"): at the earliest time an order of the person is to be
 // cancelled it calls `tick`, which reads nothing from the node.
 import { hooks } from "#hooks";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Account, type AccountTab, HISTORY_PAGE } from "./components/account";
 import { zoomFor } from "./components/charts";
@@ -29,6 +29,44 @@ const NO_FEATURES: Features = { stage2: false };
 const NEW_ASK = ["sheet", "shares", "amount"], TRANSFER_ASK = ["sheet", "dir", "place", "token"]; // prettier-ignore
 // (What the address ASKED FOR as the page was loaded, beyond the view: a dialog, once. The view itself is lib/address.ts.)
 const asked = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
+
+/** The clear space between the word at the foot of the page and the order button's box, where the word is moved over it. */
+const NOTICE_CLEAR = 8;
+/**
+ * THE WORD AT THE FOOT OF THE PAGE ("Bought …", "Transferred") NEVER LIES ON THE ORDER BUTTON NOR ON ITS BOX. It
+ * stands at the window's foot (ex.css `#toast`), and so does the button's box wherever the form is taller than the
+ * window (a phone; a short window): the word would cover the button's lower edge and the room under it, where what a
+ * refusal offers is pressed. So where the two would meet, the word stands clear of the box: under it, where the
+ * window has the room there (a form that ends above the window's foot); else over it. Measured as the word is drawn,
+ * and again while it stands whenever the box could have moved under it: the page scrolled, the window resized, the
+ * box another height (an answer or an offer came into it). No timer.
+ */
+function Notice({ text }: { text: string }) {
+    const ref = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+        const el = ref.current, box = document.getElementById("gobox"); // prettier-ignore
+        if (!el) return;
+        const place = () => {
+            // (from where the style sheet puts it: only a word that would meet the box is moved)
+            el.style.bottom = "";
+            const kept = document.getElementById("gobox")?.getBoundingClientRect(), own = el.getBoundingClientRect(); // prettier-ignore
+            if (!kept || kept.height <= 0 || own.left >= kept.right || own.right <= kept.left || own.bottom <= kept.top || own.top >= kept.bottom) return;
+            const under = window.innerHeight - kept.bottom >= own.height + 2 * NOTICE_CLEAR;
+            el.style.bottom = `${under ? NOTICE_CLEAR : Math.ceil(window.innerHeight - kept.top) + NOTICE_CLEAR}px`;
+        };
+        place();
+        const sized = typeof ResizeObserver === "undefined" || !box ? null : new ResizeObserver(place);
+        if (box) sized?.observe(box);
+        window.addEventListener("scroll", place, true);
+        window.addEventListener("resize", place);
+        return () => {
+            sized?.disconnect();
+            window.removeEventListener("scroll", place, true);
+            window.removeEventListener("resize", place);
+        };
+    }, [text]);
+    return <div id="toast" role="status" ref={ref}>{text}</div>; // prettier-ignore
+}
 
 export function App() {
     const session = useLive("session", () => hooks.session);
@@ -238,7 +276,7 @@ export function App() {
         [features, settings, user, markets, say, unreadRows, go],
     );
 
-    const toasted = toast && <div id="toast" role="status" key={toast.n}>{toast.text}</div>;
+    const toasted = toast && <Notice key={toast.n} text={toast.text} />;
     // (No answer yet: nothing is said of the markets.)
     if (!markets) return <main id="app" data-ntab={ntab} />;
     // A NETWORK WITH NO MARKET YET: said, with the one thing to do about it.

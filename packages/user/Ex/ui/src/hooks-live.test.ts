@@ -143,15 +143,20 @@ describe("each query of the contract is one prepared live query, and its answer 
         expect(new Set([asks("MARGIN", "SPOT"), asks("MARGIN", "WALLET"), asks("SPOT", "MARGIN"), asks("WALLET", "MARGIN")]).size).toBe(4);
     });
 
-    it("the most of an order: the plugin's figure in whole atoms; each side, price and kind of order is another asking; not said, the page is handed nought", () => {
+    it("the most of an order: the plugin's figure in whole atoms, and where nothing can be had the exchange's own reason, handed on as it came; each side, price and kind of order is another asking; not said, the page is handed nought and no reason", () => {
+        type Said = { most: string | number; refused: string | null };
         const at = { quote: 9n, base: 4n };
+        const said = cases["order-most"].data.orderMost as Said;
         const most = answered("order-most", hooks.order_most!(1, "SELL", at, false));
-        expect(most.value).toBe(BigInt(cases["order-most"].data.orderMost as string | number));
-        expect(most.value > 0n).toBe(true);
+        expect(most.value).toEqual({ most: BigInt(said.most), refused: null });
+        expect([most.value.most > 0n, said.refused]).toEqual([true, null]);
         const asks = (side: H.Side, limit: H.Ratio, taking: boolean) => answered("order-most", hooks.order_most!(1, side, limit, taking)).request;
         expect(new Set([asks("SELL", at, false), asks("BUY", at, false), asks("SELL", { quote: 9n, base: 5n }, false), asks("SELL", at, true)]).size).toBe(4);
+        // (nothing can be had: nought, with the reason as the exchange worded it)
+        const none = cases["order-most-refused"].data.orderMost as Said;
+        expect([typeof none.refused === "string" && none.refused !== "", answered("order-most-refused", hooks.order_most!(1, "SELL", at, false)).value]).toEqual([true, { most: 0n, refused: none.refused }]);
         // (the wallet could not say the account: the field failed, and no figure of an account that was read is shown)
-        expect(answered("order-most-unread", hooks.order_most!(1, "SELL", at, false)).value).toBe(0n);
+        expect(answered("order-most-unread", hooks.order_most!(1, "SELL", at, false)).value).toEqual({ most: 0n, refused: null });
     });
 
     it("the stamp: the block the plugin says, and live as the answer's own `followed` says", () => {
@@ -600,7 +605,7 @@ describe("an intent", () => {
         let features: H.Features | undefined;
         hooks.features((f) => (features = f));
         // (on a network the margin screens are on; what the plugin has no answer for is off, each by its own flag)
-        expect(features).toEqual({ stage2: false, margin: true, margin_level: true });
+        expect(features).toEqual({ stage2: false, margin: true, margin_level: true, order_most: true });
     });
 
     it("says the account it pays from: a market order of the margin account, and one of the exchange balance; a deposit straight into a market's margin account; each move by its own call", async () => {

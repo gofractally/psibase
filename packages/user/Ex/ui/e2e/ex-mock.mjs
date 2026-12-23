@@ -195,34 +195,54 @@ function walker(page, narrow) {
             await w.until(`the button to press: ${what}`, async () => /^(Buy|Sell) /.test(await w.text("#go")) && (await w.text("#msg")) === "" && !(await page.isDisabled("#go")));
         },
         /**
-         * THE ORDER FORM'S ADVANCED FOLD, `state`: "closed" or "open", and its line saying `says`. The line is a button
-         * a screen reader is told the state of, as wide as the form's fields and at least 44 px high, its words whole
-         * inside it; it stands under the form's fields and over what the order does and the button. Closed, none of
-         * the fold's controls is on the page; open, those of the order's type are shown inside it.
+         * THE ORDER FORM'S ADVANCED FOLD, `state`: "closed" or "open", and its words `says` ("Advanced", then what is
+         * set inside it while it is closed). It is a button a screen reader is told the state of, at least 44 px high,
+         * its words whole inside it. Closed, none of the fold's controls is on the page; open, those of the order's
+         * type are shown inside it, under the form's fields and over what the order does and the button.
+         * IN A WIDE WINDOW IT IS A LINE OF ITS OWN, as wide as the form's fields, between the fields and what the
+         * order does, and says all of `says`. ON A PHONE IT IS A PRESS AT THE RIGHT END OF THE ROW OF KINDS (Limit,
+         * Market, ...): it says "Advanced" alone, on the kinds' own line and of their height, its right end the
+         * fields' right end, and no kind of the row is cut or lies under it; what is set inside the closed fold is
+         * a line of text where the fold's line stood, whole, between the fields and what the order does.
          */
         async fold(state, says) {
             const open = state === "open";
-            await w.until(`the Advanced fold ${state}, saying: ${says}`, async () => (await w.count("#adv")) === 1 && (await page.getAttribute("#adv", "aria-expanded")) === String(open) && (await page.locator("#adv").evaluate((e) => e.textContent)) === says);
+            const said = () => page.evaluate(() => { const adv = document.querySelector("#adv"); return adv ? { open: adv.getAttribute("aria-expanded"), says: [adv.textContent, ...(adv.closest(".types") ? [document.querySelector("#advset")?.textContent ?? ""] : [])].filter((x) => x).join(" · ") } : null; }); // prettier-ignore
+            await w.until(`the Advanced fold ${state}, saying: ${says}`, async () => { const now = (await w.count("#adv")) === 1 ? await said() : null; return !!now && now.open === String(open) && now.says === says; }); // prettier-ignore
             const r = await page.evaluate(() => {
                 const line = document.querySelector("#adv"), b = line.getBoundingClientRect(), box = document.querySelector("#advbox"), words = document.createRange(); // prettier-ignore
                 words.selectNodeContents(line);
-                const text = words.getBoundingClientRect(), field = document.querySelector("#amount").closest(".inp").getBoundingClientRect(); // prettier-ignore
+                // (A FIELD'S WIDTH: the amount's box; on a phone, where the amount and the total stand side by side in two
+                // boxes of half that, the two together, from the left edge of the one to the right edge of the other)
+                const amount = document.querySelector("#amount").closest(".inp").getBoundingClientRect(), beside = document.querySelector("#amount").closest(".fld.half") ? document.querySelector("#total")?.closest(".inp").getBoundingClientRect() : null; // prettier-ignore
+                const text = words.getBoundingClientRect(), field = { width: (beside ? beside.right : amount.right) - amount.left, right: beside ? beside.right : amount.right }; // prettier-ignore
                 const shown = (e) => { const q = e.getBoundingClientRect(); return q.width > 0 && q.height > 0; }; // prettier-ignore
                 const market = !document.querySelector("#f-price");
+                const between = (q) => q.top >= document.querySelector("#amount").getBoundingClientRect().bottom - 0.5 && q.top >= document.querySelector(".pct").getBoundingClientRect().bottom - 0.5 && q.bottom <= document.querySelector("#r-avail").getBoundingClientRect().top + 0.5 && q.bottom <= document.querySelector("#go").getBoundingClientRect().top + 0.5; // prettier-ignore
+                // (in the row of kinds: the kinds beside it, each whole, on one line with it and none under it; what is set inside, said where the line stood)
+                const row = line.closest(".types"), kinds = row ? [...row.children].filter((k) => k !== line).map((k) => { const q = k.getBoundingClientRect(); return { says: k.textContent, top: q.top, bottom: q.bottom, right: q.right, cut: k.scrollWidth > k.clientWidth }; }) : [], set = document.querySelector("#advset"), sb = set?.getBoundingClientRect(); // prettier-ignore
                 return {
                     tag: line.tagName, controls: line.getAttribute("aria-controls"), boxHidden: box.hidden, boxShown: shown(box), // prettier-ignore
                     w: b.width, h: b.height, field: field.width, cut: text.left < b.left - 0.5 || text.right > b.right + 0.5 || text.top < b.top - 0.5 || text.bottom > b.bottom + 0.5, // prettier-ignore
-                    under: b.top >= document.querySelector("#amount").getBoundingClientRect().bottom - 0.5 && b.top >= document.querySelector(".pct").getBoundingClientRect().bottom - 0.5, // prettier-ignore
-                    over: b.bottom <= document.querySelector("#r-avail").getBoundingClientRect().top + 0.5 && b.bottom <= document.querySelector("#go").getBoundingClientRect().top + 0.5, // prettier-ignore
+                    between: between(b), inRow: !!row, says: line.textContent, atEnd: Math.abs(b.right - field.right) <= 1, // prettier-ignore
+                    kinds: kinds.length > 0 && kinds.every((k) => !k.cut && Math.abs(k.top - b.top) <= 0.5 && Math.abs(k.bottom - b.bottom) <= 0.5 && k.right <= b.left + 0.5), // prettier-ignore
+                    set: set && sb ? { says: set.textContent, between: between(sb), cut: set.scrollWidth > set.clientWidth, press: !!set.closest("button, a") || set.querySelector("button, a") !== null } : null, // prettier-ignore
                     there: ["#kind", "#kindinfo", "#expires", "#worst", "#whole"].filter((s) => document.querySelector(s)).join(" "),
                     inside: (market ? ["#worst", "#whole"] : ["#kind", "#kindinfo", "#expires"]).filter((s) => { const e = document.querySelector(s); return e && shown(e) && box.contains(e); }).join(" "),
                     want: market ? "#worst #whole" : "#kind #kindinfo #expires",
                 };
             });
             ok(r.tag === "BUTTON" && r.controls === "advbox", `the fold's line is no button that names what it opens (${r.tag}, ${r.controls})`);
-            ok(r.h >= 43.5 && Math.abs(r.w - r.field) <= 1, `the fold's line is ${Math.round(r.w)}x${Math.round(r.h)} px: not as wide as a field (${Math.round(r.field)}) or under 44 px high`);
             ok(!r.cut, `the fold's words are cut off: "${says}"`);
-            ok(r.under && r.over, "the fold's line is not between the form's fields and what the order does");
+            ok(r.inRow === narrow, narrow ? "on a phone Advanced is not a press in the row of the kinds of order" : "in a wide window Advanced is not a line of its own");
+            if (r.inRow) {
+                const inside = says.split(" · ").slice(1).join(" · ");
+                ok(r.says === "Advanced" && r.h >= 43.5 && r.w >= 43.5 && r.atEnd && r.kinds, `Advanced in the row of kinds: it does not say "Advanced" alone (${r.says}), is under 44 px (${Math.round(r.w)}x${Math.round(r.h)}), does not end where the fields end, or a kind of the row is cut, lies under it or is not on its line`);
+                ok(inside === "" ? r.set === null : !!r.set && r.set.says === inside && r.set.between && !r.set.cut && !r.set.press, `what is set inside the closed fold ("${inside}") is not said whole on a line of text between the form's fields and what the order does (or a line stands there with nothing set)`, r.set);
+            } else {
+                ok(r.h >= 43.5 && Math.abs(r.w - r.field) <= 1, `the fold's line is ${Math.round(r.w)}x${Math.round(r.h)} px: not as wide as a field (${Math.round(r.field)}) or under 44 px high`);
+                ok(r.between, "the fold's line is not between the form's fields and what the order does");
+            }
             if (open) ok(!r.boxHidden && r.boxShown && r.there === r.want && r.inside === r.want, `the fold is open and shows inside it "${r.inside}" (on the page: "${r.there}"), not "${r.want}"`);
             else ok(r.boxHidden && !r.boxShown && r.there === "", `the fold is closed, and on the page are: ${r.there || "its box"}`);
         },
@@ -483,11 +503,17 @@ async function stage1(context, narrow, scheme, tag) {
     await w.press("#go");
     await w.toast("Order placed");
     await w.until("one more open order", async () => Number(await w.text("#n-orders")) === before + 1);
-    // the whole line is the control: pressed at its left end it opens, at its right end it closes
-    const line = await page.locator("#adv").boundingBox();
-    await page.mouse.click(line.x + 5, line.y + line.height / 2);
+    // the whole line is the control (on a phone the whole press at the end of the row of kinds): pressed at its left
+    // end it opens, at its right end it closes. (Each end is pressed where the line then stands, in view and on top
+    // there: in a low window the form brings what the fold holds into view when it opens, and the line moves with it.)
+    const lineEnd = async (end) => {
+        const line = await page.locator("#adv").boundingBox(), x = end === "left" ? line.x + 5 : line.x + line.width - 5, y = line.y + line.height / 2; // prettier-ignore
+        ok(await page.evaluate(([x, y]) => y >= 0 && y <= innerHeight && !!document.elementFromPoint(x, y)?.closest("#adv"), [x, y]), `the Advanced line's ${end} end is not in view and on top, to be pressed there`);
+        await page.mouse.click(x, y);
+    };
+    await lineEnd("left");
     await w.fold("open", "Advanced");
-    await page.mouse.click(line.x + line.width - 5, line.y + line.height / 2);
+    await lineEnd("right");
     await w.fold("closed", "Advanced");
     // opened: the order's kinds, with the (i) that says what they are, and its time: "Until cancelled" to begin with
     await w.press("#adv");
@@ -496,8 +522,10 @@ async function stage1(context, narrow, scheme, tag) {
     ok((await page.locator("#kind option").allInnerTexts()).join("|") === "Standard|Post only", "the order kinds are not Standard and Post only");
     await w.press("#kindinfo");
     ok((await w.count("#kindpop div")) === 2 && (await w.text("#kindpop")).includes("Only waits"), "the (i) does not say what the kinds are");
-    // (the note is closed by a press anywhere else: it does not stay over the fold's line, whatever the browser does with the focus)
-    await w.press("#amount");
+    // (the note is closed by a press anywhere else: it does not stay over the fold's line, whatever the browser does with the focus.
+    // On a phone the fold has no line of its own and the note, which opens upward, lies over the amount meanwhile: the press
+    // goes to the price, the field over it.)
+    await w.press(narrow ? "#price" : "#amount");
     ok((await w.count("#kindpop")) === 0, "the (i)'s note stays open after a press elsewhere");
     await w.targets("the limit form, its fold open");
     // POST ONLY, FOR A DAY, set through the fold. Closed again, its line says both, and the order placed is that one:
@@ -583,24 +611,38 @@ async function stage1(context, narrow, scheme, tag) {
     await w.fold("open", "Advanced");
     const tab = context.browser().browserType().name() === "webkit" ? "Alt+Tab" : "Tab";
     const focused = () => page.evaluate(() => document.activeElement?.id || document.activeElement?.textContent?.trim().slice(0, 12));
+    // (ON A PHONE THE FOLD'S PRESS STANDS IN THE ROW OF KINDS, before the fields: the keys begin at the row there, and
+    // after the press they go through the fields; what the fold holds comes after the fields, before the button)
+    const inRow = await page.evaluate(() => !!document.querySelector("#adv")?.closest(".types"));
+    if (inRow) await page.focus(".types button");
     const reached = [];
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < (inRow ? 16 : 12); i++) {
         await page.keyboard.press(tab);
         reached.push(await focused());
     }
     ok(["amount", "adv", "kind", "expires", "go"].every((id) => reached.includes(id)), `the keys reach only: ${reached.join(", ")}`);
-    // THE FOLD BY KEYS. Enter on its line closes it, and the next key is on the button: nothing of the fold is there
-    // to be reached. Space opens it, and the next key is on the order's kind.
+    /** What the keys reach from the fold's press on, up to the button. */
+    const after = async () => {
+        const went = [];
+        for (let i = 0; i < 14 && went.at(-1) !== "go"; i++) {
+            await page.keyboard.press(tab);
+            went.push(await focused());
+        }
+        return went;
+    };
+    // THE FOLD BY KEYS. Enter on its line closes it, and the next key is on the button (on a phone: on the form's
+    // fields and then on the button): nothing of the fold is there to be reached. Space opens it, and the next key
+    // is on the order's kind (on a phone: after the fields, before the button).
     await page.focus("#adv");
     await page.keyboard.press("Enter");
     await w.fold("closed", "Advanced");
-    await page.keyboard.press(tab);
-    ok((await focused()) === "go", `with the fold closed the key after its line is on "${await focused()}", not on the button`);
+    const shut = await after();
+    ok(inRow ? shut.at(-1) === "go" && shut.includes("amount") && !shut.includes("kind") && !shut.includes("expires") : shut[0] === "go", `with the fold closed the keys after its ${inRow ? "press" : "line"} go: ${shut.join(", ")}: ${inRow ? "not through the fields to the button, or to something of the fold" : "not to the button"}`);
     await page.focus("#adv");
     await page.keyboard.press("Space");
     await w.fold("open", "Advanced");
-    await page.keyboard.press(tab);
-    ok((await focused()) === "kind", `with the fold open the key after its line is on "${await focused()}", not on the order's kind`);
+    const wide = await after();
+    ok(inRow ? wide.at(-1) === "go" && wide.indexOf("amount") >= 0 && wide.indexOf("kind") > wide.indexOf("amount") && wide.indexOf("expires") > wide.indexOf("kind") : wide[0] === "kind", `with the fold open the keys after its ${inRow ? "press" : "line"} go: ${wide.join(", ")}: ${inRow ? "not through the fields to the order's kind and its time and then to the button" : "not to the order's kind"}`);
     await page.focus("#adv");
     await page.keyboard.press("Enter");
     await w.fold("closed", "Advanced");

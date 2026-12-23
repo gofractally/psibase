@@ -116,6 +116,43 @@ describe("the page", () => {
         await until(() => !!doc.querySelector("#fills") && !!doc.querySelector("#rests"));
         expect([doc.querySelector("#fills")?.textContent, doc.querySelector("#rests")?.textContent]).toEqual(["64,500.00", "64,453.125"]);
     });
+    it("the Total of an order that is not nought never reads 0, and never says more than the amount at its price", async () => {
+        const doc = await page("");
+        const total = () => (doc.querySelector("#total") as HTMLInputElement).value;
+        await type(doc.querySelector("#price") as HTMLInputElement, "65000");
+        // 0.00000001 BTC at 65,000 is 0.00065 USD: of the four places USD has, cut, 0.0006. (The fault: "0", at the price's two places.)
+        await type(doc.querySelector("#amount") as HTMLInputElement, "0.00000001");
+        expect(total()).toBe("0.0006");
+        // 0.0123 BTC at 65,000.79 is 799.509717 USD: 799.5 where a total of that size is read with two places, never 799.51.
+        await type(doc.querySelector("#price") as HTMLInputElement, "65000.79");
+        await type(doc.querySelector("#amount") as HTMLInputElement, "0.0123");
+        expect(total()).toBe("799.5");
+        // (the price changed under an amount that stands: the same rule)
+        await type(doc.querySelector("#price") as HTMLInputElement, "65000.89");
+        expect(total()).toBe("799.51");
+        await type(doc.querySelector("#amount") as HTMLInputElement, "");
+        expect(total()).toBe("");
+    });
+    it("the spot form's You pay, You get and Fee name their token as every line of the page does: by its coin and its name, once", async () => {
+        const doc = await page("");
+        const until = async (done: () => boolean) => {
+            for (let i = 0; i < 300 && !done(); i++) await act(async () => new Promise((r) => setTimeout(r, 10)));
+        };
+        /** What a line's figure says of its token: how many tokens, how many coins, the name, and how often the name is written in the cell. */
+        const names = (id: string) => {
+            const cell = doc.querySelector(id)!, name = cell.querySelector(".tok .nm")?.textContent ?? "";
+            return [cell.querySelectorAll(".tok").length, cell.querySelectorAll(".tok .coin").length, name, name ? cell.textContent!.split(name).length - 1 : 0, /\d/.test(cell.textContent ?? "")];
+        };
+        await act(async () => (doc.querySelector(".types button:nth-child(2)") as HTMLButtonElement).click());
+        await type(doc.querySelector("#amount") as HTMLInputElement, "0.01");
+        await until(() => /\d/.test(doc.querySelector("#est")?.textContent ?? "") && /\d/.test(doc.querySelector("#fee")?.textContent ?? ""));
+        // (a purchase pays, and is charged, in USD)
+        expect([doc.querySelector("#l-est")?.textContent, names("#est"), names("#fee")]).toEqual(["You pay", [1, 1, "USD", 1, true], [1, 1, "USD", 1, true]]);
+        // (a sale gets USD and is charged in BTC)
+        await act(async () => (doc.querySelector(".sides .s") as HTMLButtonElement).click());
+        await until(() => doc.querySelector("#l-est")?.textContent === "You get" && /\d/.test(doc.querySelector("#est")?.textContent ?? "") && /\d/.test(doc.querySelector("#fee")?.textContent ?? ""));
+        expect([doc.querySelector("#l-est")?.textContent, names("#est"), names("#fee")]).toEqual(["You get", [1, 1, "USD", 1, true], [1, 1, "BTC", 1, true]]);
+    });
     it("a market order is held by the exchange's least alone, and the button says that figure: what a limit order's minimum would refuse is sold; under the least, the minimum of the token paid with is the off button's words and nothing is sent", async () => {
         const doc = await page("");
         const mock = (globalThis as unknown as { exMock: Dummy }).exMock;

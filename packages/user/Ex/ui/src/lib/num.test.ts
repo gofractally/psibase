@@ -1,7 +1,7 @@
 // An amount is read exactly, whatever its size.
 import { describe, expect, it } from "vitest";
 
-import { about, amount, atMost, clean, cleanAt, fieldText, fixed, grouped, parseAmount, priceDecimals, priceText, typedFigure } from "./num";
+import { about, amount, atMost, clean, cleanAt, fieldText, fixed, grouped, parseAmount, priceDecimals, priceText, totalOf, totalText, typedFigure } from "./num";
 
 describe("an amount for reading", () => {
     it("is exact past 2^53 of its smallest units: nothing of a 64-bit balance is lost", () => {
@@ -67,6 +67,43 @@ describe("a price, and a figure that is worked out", () => {
             const typed = parseAmount(atMost(atoms, places), places);
             expect([atoms, typed <= atoms, typed > 0n]).toEqual([atoms, true, true]);
         }
+    });
+});
+
+describe("an order's total, as its field writes it", () => {
+    it("a total that is not nought never reads 0: it has the places it needs, at least the market's and never more than its token has", () => {
+        // (0.0002 of a token of eight places, in a market whose totals are read with three: the fault read "0")
+        expect(totalText(20_000n, 8, 3)).toBe("0.0002");
+        expect(totalText(1n, 8, 2)).toBe("0.00000001");
+        expect(totalText(1n, 4, 2)).toBe("0.0001");
+        // (a total of some size keeps the market's places and no more: 13,000.55 is not written to eight)
+        expect(totalText(1_300_055_000_000n, 8, 2)).toBe("13000.55");
+        expect(totalText(1_300_000_000_000n, 8, 2)).toBe("13000");
+        // (a token of no places has none)
+        expect(totalText(5n, 0, 2)).toBe("5");
+        // (nought, or less: nothing is written)
+        expect([totalText(0n, 8, 2), totalText(-5n, 8, 2)]).toEqual(["", ""]);
+    });
+    it("is cut, never rounded up: the field never says more than there is", () => {
+        expect(totalText(129_999_999n, 8, 2)).toBe("1.299");
+        expect(totalText(1_300_055_999_999n, 8, 2)).toBe("13000.55");
+        expect(totalText(29_999n, 8, 3)).toBe("0.0002999");
+        // (typed back as it reads, it is not more than the total)
+        for (const [atoms, places] of [[129_999_999n, 8], [29_999n, 8], [999_999n, 4], [18446744073709551615n, 8]] as [bigint, number][]) expect(parseAmount(totalText(atoms, places, 2), places) <= atoms).toBe(true); // prettier-ignore
+    });
+    it("a total the page works out is the amount at its price, the two figures multiplied as they are written: exact, and cut at the token's smallest unit, never brought up to it", () => {
+        expect(totalOf(0.0002, 1, 8, 3)).toBe("0.0002");
+        // (a machine's product of these is 0.30000000000000004, and 56.99999999999999: neither is what the figures say)
+        expect([totalOf(0.1, 3, 4, 2), totalOf(0.57, 100, 4, 2)]).toEqual(["0.3", "57"]);
+        expect(totalOf(0.02, 64000, 4, 2)).toBe("1280");
+        expect(totalOf(0.00001, 0.5, 8, 2)).toBe("0.000005");
+        // (0.00000001 at 63,900 is 0.000639 of a token of four places: 0.0006, never 0; at 65,000 it is 0.00065: 0.0006 still, never 0.0007)
+        expect([totalOf(0.00000001, 63900, 4, 2), totalOf(0.00000001, 65000, 4, 2), totalOf(0.00000001, 69999.9999, 4, 2)]).toEqual(["0.0006", "0.0006", "0.0006"]);
+        // (785.08996 is 785.08 where totals are read with two places: the nearest unit of the token, 785.0900, would make it 785.09)
+        expect(totalOf(0.01, 78508.996, 4, 2)).toBe("785.08");
+        // (figures at their largest: eight places of each, and nothing is lost of their product)
+        expect(totalOf(12345.12345678, 99999.99999999, 8, 2)).toBe("1234512345.67");
+        expect([totalOf(0, 5, 8, 2), totalOf(5, 0, 8, 2), totalOf(NaN, 5, 8, 2), totalOf(5, Infinity, 8, 2), totalOf(-1, 5, 8, 2)]).toEqual(["", "", "", "", ""]);
     });
 });
 

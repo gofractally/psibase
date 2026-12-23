@@ -205,7 +205,7 @@ export const hooks: H.ExHooks = {
         say();
         return preferences.subscribe(say);
     },
-    features: fixed<H.Features>({ stage2: false, margin: true, margin_level: true }),
+    features: fixed<H.Features>({ stage2: false, margin: true, margin_level: true, order_most: true }),
     now: () => Math.floor(Date.now() / 1000),
     sign_in: () => void account.signIn(),
     refresh: () => void flag("refresh"),
@@ -222,15 +222,16 @@ export const hooks: H.ExHooks = {
             undefined,
             () => null,
         ),
-    // (The most of an order is a figure of the plugin's own working, said anew when the account or the market changes.
-    // Where it is not said (the account not held yet, the wallet could not say it) the page is handed nought: no Max.)
+    // (The most of an order is a figure of the plugin's own working, with the exchange's own reason where nothing can
+    // be had. The page asks at a press and closes the question at its first answer. Where it is not said (the account
+    // not held yet, the wallet could not say it) the page is handed nought with no reason.)
     order_most: (market, side, limit, taking) => (handler) =>
-        watch<object, { orderMost?: string | number | null }, H.Quantity>(
+        watch<object, { orderMost?: { most: string | number; refused?: string | null } | null }, H.OrderMost>(
             orderMostQuery,
             { market, side, limitQuote: u64(limit.quote), limitBase: u64(limit.base), taking },
-            (data) => (data.orderMost === undefined || data.orderMost === null ? undefined : BigInt(data.orderMost)),
+            (data) => (data.orderMost ? { most: BigInt(data.orderMost.most), refused: data.orderMost.refused ?? null } : undefined),
             handler,
-            0n,
+            { most: 0n, refused: null },
         ),
 
     // ---- the mock-up's alone: on no network

@@ -1316,10 +1316,12 @@ impl Root {
     /// whose order the service takes as the account stands. `side`: BUY or
     /// SELL. `taking` false: a limit order at `limitQuote / limitBase`;
     /// true: a market order with that as its worst price, whose most is
-    /// what the order would trade. 0: none is taken. Null: not held yet.
-    /// (Worked out of what the module holds: nothing is asked of the
-    /// node. Open, it is said anew when the market or the account
-    /// changes.)
+    /// what the order would trade. `most` 0: none is taken, and `refused`
+    /// says why in the service's own text. Null: not held yet. (Worked
+    /// out of what the module holds: nothing is asked of the node. A form
+    /// asks it when "Max" or a part of it is pressed and lets go at the
+    /// first answer; kept open, it is said anew when the market or the
+    /// account changes.)
     fn order_most(
         &self,
         market: u32,
@@ -1327,7 +1329,7 @@ impl Root {
         limit_quote: u64,
         limit_base: u64,
         taking: bool,
-    ) -> Result<Option<u64>, String> {
+    ) -> Result<Option<OrderMost>, String> {
         self.signed_in()?;
         let found = self.open(market, |w, open| {
             Ok::<_, String>(self.me_in(w, open)?.map(|me| {
