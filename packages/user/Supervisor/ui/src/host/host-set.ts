@@ -3,10 +3,10 @@
 // A change of the account in front (person to role, role to role, back to the person, sign-out) is a change of
 // host: every plugin is started anew for the account now in front, and what ran for the one before ENDS. So a host
 // is kept here exactly as long as a page of this frame is on it. When its last page leaves (it was closed, or it
-// follows another account), the entry is deleted and the host is let go (`release`: for a shared worker the frame's
-// port is closed and its lock given up, so the worker, with every plugin instance it started, ends once no frame is
-// on it: remote.ts). Entering that account again later is a new start of its plugins; what they saved is in their
-// store, not in memory.
+// follows another account), the entry is deleted and the host is let go (`release`: for a shared worker the frame
+// says `bye`, its port is closed and its lock given up, so the worker, with every plugin instance it started, ends
+// once every frame has left it so: remote.ts). Entering that account again later is a new start of its plugins;
+// what they saved is in their store, not in memory.
 //
 // It is kept apart from frame.ts so that it can be held to that rule without a browser (host-set.test.ts).
 
