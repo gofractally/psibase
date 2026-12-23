@@ -570,7 +570,7 @@ fn every_query_file_of_the_page_is_in_the_joins_list() {
     );
 }
 
-const PAGE: [(&str, &str, &str, &str); 27] = [
+const PAGE: [(&str, &str, &str, &str); 28] = [
     page!("auto-permission", "auto-permission", "{}"),
     page!("balances", "balances", "{}"),
     page!("balances of two", "balances", r#"{"tokens":[1,3]}"#),
@@ -627,6 +627,11 @@ const PAGE: [(&str, &str, &str, &str); 27] = [
     ),
     page!("positions", "positions", "{}"),
     page!("positions of a market", "positions", r#"{"market":1}"#),
+    page!(
+        "order-most",
+        "order-most",
+        r#"{"market":1,"side":"SELL","limitQuote":"1","limitBase":"1000","taking":true}"#
+    ),
     page!("wallet-tokens", "wallet-tokens", "{}"),
     // (The person's history is the LAST: the test below reads it there.)
     page!("history-state", "history-state", "{}"),
