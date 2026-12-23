@@ -28,6 +28,8 @@ const EVERY_POSITION: &str =
 const ORDERS: &str = "{ orders(market: 1) { id mode remaining cancelRepays claimRepays } }";
 const MOVE: &str = "{ marginMove(market: 1, token: 1, amount: 1000, from: \"MARGIN\", to: \"SPOT\") { most heldAfter { base quote } owesAfter refused } }";
 const MARGIN_QUOTE: &str = "{ quote(market: 1, mode: \"MARGIN\", side: \"SELL\", amount: 100000, limitQuote: 1, limitBase: 1000, atLeast: 0) { base quote refused margin { uses borrows repays heldAfter { base quote } owesAfter } } }";
+const MOST: &str =
+    "{ orderMost(market: 1, side: \"SELL\", limitQuote: 1, limitBase: 1000, taking: true) }";
 const SPOT_QUOTE: &str = "{ quote(market: 1, mode: \"SPOT\", side: \"SELL\", amount: 100000, limitQuote: 1, limitBase: 1000, atLeast: 0) { base quote refused } }";
 const BALANCES: &str = "{ balances(tokens: [1, 2]) { token { id } spot inOrders } }";
 const MARKET: &str = "{ market(id: 1) { pool { base quote } } }";
@@ -411,8 +413,9 @@ fn a_deposit_from_outside_is_said_though_no_event_of_the_exchange_says_it() {
 
 /// EVERY ANSWER THAT IS WORKED OUT OF THE MARGIN ACCOUNT AND THE LOAN
 /// TOGETHER WAITS, AND NOTHING ELSE DOES. While the wallet's answer of the
-/// purchase's block is on its way: a move's quote, a margin order's quote
-/// and the orders (what a cancel would pay back) are not said, to a view
+/// purchase's block is on its way: a move's quote, a margin order's quote,
+/// the most of a margin order and the orders (what a cancel would pay
+/// back) are not said, to a view
 /// that had them open and to one that opens them now; a spot order's
 /// quote, the balances and the market are said at once. With the wallet's
 /// answer each is said, as a view that opens it then is told.
@@ -450,7 +453,7 @@ fn what_is_worked_out_of_the_margin_account_waits_and_what_is_not_goes_on() {
     // (The market is the picture's alone: its pool after the purchase is said with the block.)
     let (block, _, _) = host.answers(&market).pop().expect("the market");
     assert_eq!(block, at + 1, "the market waits for nothing");
-    let waiting = [MOVE, MARGIN_QUOTE].map(|text| (host.open(text), text));
+    let waiting = [MOVE, MARGIN_QUOTE, MOST].map(|text| (host.open(text), text));
     for (query, text) in &waiting {
         assert!(host.quiet(query), "said before the wallet said: {text}");
     }
@@ -460,12 +463,13 @@ fn what_is_worked_out_of_the_margin_account_waits_and_what_is_not_goes_on() {
         host.close(query);
     }
     host.held_arrives(None);
-    let [(a_move, _), (a_quote, _)] = &waiting;
+    let [(a_move, _), (a_quote, _), (a_most, _)] = &waiting;
     for (query, text) in [
         (&view, POSITION),
         (&orders, ORDERS),
         (a_move, MOVE),
         (a_quote, MARGIN_QUOTE),
+        (a_most, MOST),
     ] {
         let was_told = host
             .answers(query)

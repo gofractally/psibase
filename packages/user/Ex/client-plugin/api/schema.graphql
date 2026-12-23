@@ -160,6 +160,18 @@ type Query {
   depth(market: Int!): [Depth!]
   "Points of the open market's pool curve around where it stands."
   poolCurve(market: Int!, points: Int): [CurvePoint!]
+  """
+  THE MOST an order from the person's margin account of `market` can
+  be now, in base atoms, before anything is typed: the largest amount
+  whose order the service takes as the account stands. `side`: BUY or
+  SELL. `taking` false: a limit order at `limitQuote / limitBase`;
+  true: a market order with that as its worst price, whose most is
+  what the order would trade. 0: none is taken. Null: not held yet.
+  (Worked out of what the module holds: nothing is asked of the
+  node. Open, it is said anew when the market or the account
+  changes.)
+  """
+  orderMost(market: Int!, side: String!, limitQuote: UInt64!, limitBase: UInt64!, taking: Boolean!): UInt64
 }
 
 """

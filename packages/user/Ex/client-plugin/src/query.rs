@@ -1303,4 +1303,38 @@ impl Root {
             })?
             .unwrap_or_default())
     }
+
+    /// THE MOST an order from the person's margin account of `market` can
+    /// be now, in base atoms, before anything is typed: the largest amount
+    /// whose order the service takes as the account stands. `side`: BUY or
+    /// SELL. `taking` false: a limit order at `limitQuote / limitBase`;
+    /// true: a market order with that as its worst price, whose most is
+    /// what the order would trade. 0: none is taken. Null: not held yet.
+    /// (Worked out of what the module holds: nothing is asked of the
+    /// node. Open, it is said anew when the market or the account
+    /// changes.)
+    fn order_most(
+        &self,
+        market: u32,
+        side: String,
+        limit_quote: u64,
+        limit_base: u64,
+        taking: bool,
+    ) -> Result<Option<u64>, String> {
+        self.signed_in()?;
+        let found = self.open(market, |w, open| {
+            Ok::<_, String>(self.me_in(w, open)?.map(|me| {
+                self.joins(w, open);
+                preview::order_most(open, &side, (limit_quote, limit_base), taking, &me)
+            }))
+        })?;
+        // (Where the wallet could not say the person's rows the most is not "not held yet": it fails, in the
+        // wallet's words.)
+        let found = found.transpose()?.flatten();
+        if found.is_none() {
+            // (The person's part is wanted with the market.)
+            self.mine(|_, _| ())?;
+        }
+        Ok(found)
+    }
 }

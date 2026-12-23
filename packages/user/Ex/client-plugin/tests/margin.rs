@@ -2097,6 +2097,225 @@ fn a_refusal_that_offers_no_most_says_no_smallest_order() {
     assert_eq!(said(&q), no(refusal::OWES_OTHER), "{q}");
 }
 
+/// The most of an order from the margin account, as a form opens it
+/// before anything is typed: a limit order at `at`, or (`taking`) a market
+/// order whose worst price `at` is.
+fn most_text(side: u8, at: (u64, u64), taking: bool) -> String {
+    let name = if side == SELL { "SELL" } else { "BUY" };
+    format!(
+        "{{ orderMost(market: 1, side: \"{name}\", limitQuote: {}, limitBase: {}, taking: {taking}) }}",
+        at.0, at.1
+    )
+}
+
+/// What it is answered now.
+fn most(host: &mut Host, side: u8, at: (u64, u64), taking: bool) -> u64 {
+    n(&host.now(&most_text(side, at, taking))["orderMost"])
+}
+
+/// Any price, as a market order's form has it.
+fn any(side: u8) -> (u64, u64) {
+    if side == SELL {
+        (1, 1_000)
+    } else {
+        (1_000, 1)
+    }
+}
+
+/// The chain's own action of the same order.
+fn chains_order(side: u8, amount: u64, at: (u64, u64), taking: bool) -> Action {
+    if taking {
+        Action::Take {
+            market: 1,
+            mode: 1,
+            side,
+            amount,
+            worst_price: Ratio {
+                quote: at.0,
+                base: at.1,
+            },
+            at_least: 0,
+        }
+    } else {
+        margin_order(side, amount, at)
+    }
+}
+
+/// What the chain trades of a market order, base atoms.
+fn trades(host: &Host, who: &str, order: &Action) -> u64 {
+    match chain_would(host, who, order)
+        .unwrap_or_else(|why| panic!("the chain refuses the order: {why}"))
+        .result
+    {
+        ex_model::Answer::Take(trade) => trade.base,
+        _ => panic!("the scene: a take's answer"),
+    }
+}
+
+/// THE MOST OF AN ORDER IS SAID BEFORE ANYTHING IS TYPED, AND IT IS THE
+/// CHAIN'S. With collateral for a loan in the margin account and nothing
+/// owed: a sale and a purchase, each at a price where it waits and at the
+/// market. The chain makes the order of the amount said and refuses the
+/// order of one atom more for its collateral; and the amount said is the
+/// one a refusal offers when more is typed.
+#[test]
+fn the_most_of_an_order_is_said_before_anything_is_typed_and_the_chain_makes_it_and_not_an_atom_more(
+) {
+    for (side, gives, at, taking) in [
+        (SELL, QUOTE, (9, 4), false),
+        (BUY, BASE, (7, 4), false),
+        (SELL, QUOTE, any(SELL), true),
+        (BUY, BASE, any(BUY), true),
+    ] {
+        let mut host = world(ALL);
+        least_loan(&mut host, 1);
+        collateral(&mut host, gives, 1_000_000);
+        let _view = host.open(POSITION);
+        let said = most(&mut host, side, at, taking);
+        let of = format!("side {side} at {at:?}, at the market: {taking}: {said} is said");
+        if let Err(why) = chain_would(&host, "alice", &chains_order(side, said, at, taking)) {
+            panic!("{of}, and the chain refuses the order of it: {why}");
+        }
+        assert_eq!(
+            chain_would(&host, "alice", &chains_order(side, said + 1, at, taking)).unwrap_err(),
+            margin::text::UNDER_OPENING,
+            "{of}: the order of one atom more"
+        );
+        let typed = asked(&mut host, side, said + 1_000_000, (!taking).then_some(at));
+        assert_eq!(n(&typed["refusal"]["most"]), said, "{of}: {typed}");
+    }
+}
+
+/// A MARKET ORDER'S MOST IS WHAT IT WOULD TRADE. At a worst price close to
+/// the market the pool gives less than the account could pay for (at any
+/// price it is told more). The chain's order of twice the amount said
+/// trades exactly the amount said and gives the rest back, and the order
+/// of the amount said trades all of it.
+#[test]
+fn a_market_orders_most_is_what_the_market_gives_up_to_its_worst_price() {
+    let mut host = world(ALL);
+    least_loan(&mut host, 1);
+    collateral(&mut host, BASE, 10_000_000);
+    let _view = host.open(POSITION);
+    let worst = (201, 100);
+    let said = most(&mut host, BUY, worst, true);
+    assert!(
+        most(&mut host, BUY, any(BUY), true) > said,
+        "the scene: the account could pay for more than the pool gives up to 2.01"
+    );
+    assert_eq!(
+        trades(&host, "alice", &chains_order(BUY, 2 * said, worst, true)),
+        said,
+        "what the chain trades of twice the amount said"
+    );
+    assert_eq!(
+        trades(&host, "alice", &chains_order(BUY, said, worst, true)),
+        said,
+        "what the chain trades of the amount said"
+    );
+}
+
+/// THE MOST IS NOUGHT WHERE THE SMALLEST ORDER IS TOO LARGE, AND THE
+/// SMALLEST ORDER ONCE THAT PASSES: the scene of the limit sale on loan
+/// above. With collateral for less than the smallest order at its price no
+/// amount passes: 0. Collateral then comes an atom at a time: the first
+/// amount said is the smallest order itself, which the chain makes.
+#[test]
+fn the_most_of_an_order_is_nought_until_the_smallest_order_passes() {
+    let at = (9, 4);
+    let mut host = small_orders(QUOTE, 10);
+    let _view = host.open(POSITION);
+    let least = none_passes(&mut host, SELL, Some(at));
+    assert_eq!(most(&mut host, SELL, at, false), 0);
+    for _ in 0..200 {
+        if most(&mut host, SELL, at, false) != 0 {
+            break;
+        }
+        collateral(&mut host, QUOTE, 1);
+    }
+    assert_eq!(most(&mut host, SELL, at, false), least);
+    assert_eq!(most_offered(&mut host, SELL, Some(at)), least);
+}
+
+/// WHO HOLDS WHAT WAS BOUGHT ON A LOAN IS TOLD HOW MUCH OF IT CAN BE SOLD,
+/// where a refusal offers nothing. In the join's loan world alice owes the
+/// quote token and holds the base she bought with it. The most of her sale
+/// at the market is said: the chain makes the sale of that amount, all of
+/// which trades, and refuses one atom more, which would need a loan of the
+/// base token while the quote token is owed. Typed, that larger sale is
+/// refused as such and offers no most.
+#[test]
+fn the_most_of_a_sale_of_what_was_bought_on_a_loan_is_what_the_account_can_sell() {
+    let mut host = loan_world("alice");
+    host.sign_in("alice");
+    let _view = host.open(POSITIONS);
+    let said = most(&mut host, SELL, any(SELL), true);
+    assert_eq!(trades(&host, "alice", &margin_take(SELL, said)), said);
+    assert_eq!(
+        chain_would(&host, "alice", &margin_take(SELL, said + 1)).unwrap_err(),
+        margin::text::OWES_OTHER,
+        "the sale of one atom more than the {said} said"
+    );
+    let typed = asked(&mut host, SELL, said + 1, None);
+    assert_eq!(
+        (typed["refusal"]["kind"].as_str(), &typed["refusal"]["most"]),
+        (Some(refusal::OWES_OTHER), &Value::Null),
+        "{typed}"
+    );
+}
+
+/// WHERE NO ORDER ON A LOAN PASSES, THE MOST IS THE LARGEST THAT NEEDS
+/// NONE. The margin account holds 500,000 of the base token and nothing a
+/// loan of it could stand on, and the least loan is 1,000,000. A sale at a
+/// price where it waits: the chain makes the sale of the amount said; one
+/// atom more would need a loan under the least loan, and the chain refuses
+/// it as that; a sale that needs the least loan it refuses for its
+/// collateral.
+#[test]
+fn where_no_order_on_a_loan_passes_the_most_is_the_largest_that_needs_none() {
+    let at = (9, 4);
+    let mut host = world(ALL);
+    least_loan(&mut host, 1_000_000);
+    collateral(&mut host, BASE, 500_000);
+    let _view = host.open(POSITION);
+    let said = most(&mut host, SELL, at, false);
+    if let Err(why) = chain_would(&host, "alice", &margin_order(SELL, said, at)) {
+        panic!("{said} is said, and the chain refuses the sale of it: {why}");
+    }
+    assert_eq!(
+        chain_would(&host, "alice", &margin_order(SELL, said + 1, at)).unwrap_err(),
+        margin::text::BORROW_SMALL,
+        "the sale of one atom more than the {said} said"
+    );
+    assert_eq!(
+        chain_would(&host, "alice", &margin_order(SELL, said + 1_000_000, at)).unwrap_err(),
+        margin::text::UNDER_OPENING,
+        "the scene: a sale that needs the least loan"
+    );
+}
+
+/// NOBODY SIGNED IN HAS NO MARGIN ACCOUNT: the most of an order fails as
+/// not signed in. (It is not nought: "no amount passes" is an answer about
+/// an account.)
+#[test]
+fn nobody_signed_in_is_told_no_most_of_an_order() {
+    let mut host = loan_world("alice");
+    host.sign_in("");
+    let view = host.open(&most_text(SELL, any(SELL), true));
+    let said = host.latest_response(&view);
+    assert_eq!(
+        (
+            said["errors"][0]["message"].clone(),
+            said["data"]["orderMost"].clone()
+        ),
+        (
+            json!(ex_client_plugin::api::live::NOT_SIGNED_IN),
+            Value::Null
+        ),
+        "{said}"
+    );
+}
+
 /// THE PLAYS' WORLD of the model (`scenarios2::PLAY_WORLD`): a token of 8
 /// decimals for BTC and one of 4 for USD, 1,000 BTC and 54,000,000 USD in
 /// the pool at a fee of 0.1%, every part open, every parameter at its
@@ -3772,6 +3991,25 @@ fn a_margin_move_whose_rows_the_wallet_could_not_say_fails_in_its_words_under_a_
 fn a_margin_move_whose_rows_the_wallet_could_not_say_fails_in_its_words_under_a_name_that_is_hashed(
 ) {
     a_margin_move_unread(HASHED);
+}
+
+/// THE MOST OF AN ORDER from the margin account (as a move's quote: not
+/// null, "not held yet", and not nought, for as long as the wallet could
+/// not say).
+fn an_orders_most_unread(who: &str) {
+    fails_unread_and_is_true_once_read(who, &most_text(SELL, any(SELL), true), "orderMost");
+}
+
+#[test]
+fn the_most_of_an_order_whose_rows_the_wallet_could_not_say_fails_in_its_words_under_a_name_that_is_spelled(
+) {
+    an_orders_most_unread("alice");
+}
+
+#[test]
+fn the_most_of_an_order_whose_rows_the_wallet_could_not_say_fails_in_its_words_under_a_name_that_is_hashed(
+) {
+    an_orders_most_unread(HASHED);
 }
 
 /// THE PERSON'S ORDERS ARE THE EXCHANGE'S ROWS, AND ARE SAID WHERE THE
