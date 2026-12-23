@@ -1,5 +1,6 @@
 //! A module's schema read back: its methods called with JSON arguments, its
-//! results and events as JSON, its interface as text or as TypeScript.
+//! results and events as JSON (with their byte values in the JSON as text,
+//! or beside it as bytes), its interface as text or as TypeScript.
 //!
 //! This is what lets a tool, a script or a web page use any client plugin
 //! with no code written for it, and with no packing of its own.
@@ -34,7 +35,8 @@ use psio::IJson as Json;
 // place the JSON holds a MARKER: a string of 40 upper-case hex digits, the
 // 16 bytes the sender chose for this one message and the value's number
 // in the list beside (4 bytes, most significant first). The same form
-// carries a result's byte values back.
+// carries a result's byte values back, and an event's arguments to the
+// views that take them in kind (EVENTS IN KIND below).
 //
 // The schema decides what a marker is, through psio's own reader: only
 // where the method takes bytes does the marker's text become a byte value,
@@ -55,14 +57,25 @@ use psio::IJson as Json;
 // the count that came (`misfit`); bytes written as hex text in the JSON of
 // such a call are judged the same way.
 
-/// The most the byte values of one call, or of one result, may be together.
+/// The most the byte values of one call, of one result, or of one event
+/// given in kind, may be together.
 pub const MAX_BESIDE_BYTES: usize = 8 * 1024 * 1024;
-/// The most byte values one call, or one result, may hold.
+/// The most byte values one CALL may hold: what a page hands in. What comes
+/// out (a result, an event given in kind) holds as many as the plugin
+/// answered: its sizes bound it (`MAX_BESIDE_BYTES`, `MAX_BESIDE_JSON`),
+/// and no count does.
 pub const MAX_BESIDE_VALUES: usize = 64;
+/// The most the JSON of one result, or of one event given in kind, may be
+/// with its byte values beside it: the text as it is handed over, each
+/// marker in its place (what hex makes of `MAX_BESIDE_BYTES`). Many small
+/// byte values make that text many times what the plugin packed, a marker
+/// each.
+pub const MAX_BESIDE_JSON: usize = 16 * 1024 * 1024;
 /// The digits of what the sender chose, in a marker.
 pub const MARKER_CHOSEN_DIGITS: usize = 32;
 
-/// A result as JSON with its byte values beside it.
+/// A result, or an event's arguments, as JSON with its byte values beside
+/// it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Beside {
     pub json: String,
@@ -70,6 +83,85 @@ pub struct Beside {
     pub marker: String,
     /// The byte values, by the number their marker holds.
     pub bytes: Vec<Vec<u8>>,
+}
+
+impl Beside {
+    /// `null`, and no byte value.
+    fn null() -> Beside {
+        Beside {
+            json: "null".to_string(),
+            marker: upper_hex(&marker_bytes(0)),
+            bytes: Vec::new(),
+        }
+    }
+}
+
+// EVENTS IN KIND. An event a plugin sends its views reaches a host as its
+// name and its arguments. A view takes the arguments in one of two forms,
+// and a host says which forms the views of an app take (`wasm`:
+// `events_as`):
+//
+//   as JSON (`EVENTS_AS_JSON`): bytes are hex text in it (`event_args_json`).
+//     This is what a caller with no library reads, and what every host got
+//     before there was a choice.
+//   in kind (`EVENTS_IN_KIND`): the byte values are BESIDE the JSON, each at
+//     its marker, by the rules of a result's (`event_args_json_beside`): NO
+//     BYTE VALUE OF IT IS TEXT.
+//
+// An event comes out once for each form asked for (`event_args`), and a
+// form that is not asked for is not made: where only JSON is taken, nothing
+// is done for an event that was not done before.
+
+/// A view takes an event's arguments as JSON, bytes as hex text in it.
+pub const EVENTS_AS_JSON: u32 = 1;
+/// A view takes an event's arguments with their byte values in kind:
+/// beside the JSON, each at its marker.
+pub const EVENTS_IN_KIND: u32 = 2;
+
+/// Whether `forms` says forms an event comes out in, and nothing else:
+/// none (0), `EVENTS_AS_JSON`, `EVENTS_IN_KIND`, or both.
+pub fn are_event_forms(forms: u32) -> bool {
+    forms & !(EVENTS_AS_JSON | EVENTS_IN_KIND) == 0
+}
+
+/// One event's arguments, in each form that was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventArgs {
+    /// For the views that take JSON.
+    pub json: Option<String>,
+    /// For the views that take byte values in kind.
+    pub in_kind: Option<Beside>,
+    /// Why `in_kind` is `null` with no byte value, where the event could
+    /// not be given in kind (`Reflect::event_args_json_beside`).
+    pub refused: Option<String>,
+}
+
+/// The arguments of the event `name` with the packed arguments `body`, in
+/// each of the `forms` asked for (see EVENTS IN KIND); `plugin` is the
+/// interface of the app whose plugin sent it (none: `null`, in each form).
+/// An event that cannot be given in kind is `null` there, with no byte
+/// value, and `refused` says why: it is never text instead.
+pub fn event_args(plugin: Option<&Reflect>, name: &str, body: &[u8], forms: u32) -> EventArgs {
+    let json = (forms & EVENTS_AS_JSON != 0).then(|| {
+        plugin.map_or("null".to_string(), |plugin| {
+            plugin.event_args_json(name, body)
+        })
+    });
+    let mut refused = None;
+    let in_kind = (forms & EVENTS_IN_KIND != 0).then(|| {
+        let found = plugin.map_or(Ok(Beside::null()), |plugin| {
+            plugin.event_args_json_beside(name, body)
+        });
+        found.unwrap_or_else(|why| {
+            refused = Some(format!("{why:#}"));
+            Beside::null()
+        })
+    });
+    EventArgs {
+        json,
+        in_kind,
+        refused,
+    }
 }
 
 fn upper_hex(bytes: &[u8]) -> String {
@@ -95,6 +187,8 @@ fn chosen(marker: &str) -> Result<[u8; 16]> {
     Ok(out)
 }
 
+/// That a call's byte values are no more than a call holds, by their count
+/// and together.
 fn within(bytes: &[Vec<u8>]) -> Result<()> {
     if bytes.len() > MAX_BESIDE_VALUES {
         return Err(anyhow!(
@@ -102,6 +196,11 @@ fn within(bytes: &[Vec<u8>]) -> Result<()> {
             bytes.len()
         ));
     }
+    within_together(bytes)
+}
+
+/// That byte values are together no more than is taken, however many.
+fn within_together(bytes: &[Vec<u8>]) -> Result<()> {
     let total: usize = bytes.iter().map(Vec::len).sum();
     if total > MAX_BESIDE_BYTES {
         return Err(anyhow!(
@@ -126,7 +225,7 @@ fn each_leaf(value: &mut Value, visit: &mut impl FnMut(&mut Value) -> Result<()>
 
 /// Whether `ty` is a bytes place (psio's `hex`: a list, a bounded list or a
 /// fixed count of bytes), alone or inside optionals.
-fn holds_bytes(schema: &Schema, ty: &AnyType) -> bool {
+pub(crate) fn holds_bytes(schema: &Schema, ty: &AnyType) -> bool {
     match schema.resolve(ty).map(|ty| &ty.value) {
         Ok(AnyValue::Custom(custom)) => custom.id == "hex",
         Ok(AnyValue::Option(inner)) => holds_bytes(schema, &inner.r#type),
@@ -189,7 +288,7 @@ fn any_count(schema: &Schema) -> Schema {
 
 /// What a bytes place takes, by its own rule.
 #[derive(Clone, Copy)]
-enum Takes {
+pub(crate) enum Takes {
     Exactly(u64),
     AtMost(u64),
     AtLeast(u64),
@@ -224,7 +323,7 @@ fn not_taken(place: &str, rules: &[Takes], came: usize) -> Option<String> {
 
 /// A member's own rule for its count (`lengthBound`: `max=N`, `exact=N`,
 /// `min=N`, separated by commas).
-fn member_rules(member: &Member) -> Vec<Takes> {
+pub(crate) fn member_rules(member: &Member) -> Vec<Takes> {
     member
         .attributes
         .iter()
@@ -597,19 +696,41 @@ impl Reflect {
     /// with no result.
     pub fn result_json_beside(&self, method: &str, body: &[u8]) -> Result<Beside> {
         let (_, func) = self.method(method)?;
-        let of = |e: anyhow::Error| anyhow!("the result of {method}: {e}");
-        let Some(result) = &func.result else {
-            return Ok(Beside {
-                json: "null".to_string(),
-                marker: upper_hex(&marker_bytes(0)),
-                bytes: Vec::new(),
-            });
-        };
-        let mut value = decode_compatible::<Pssz>(&self.schema, result, body)
-            .map_err(|e| of(anyhow!("{e}")))?
+        match &func.result {
+            None => Ok(Beside::null()),
+            Some(result) => self
+                .json_beside(result, body)
+                .map_err(|e| anyhow!("the result of {method}: {e}")),
+        }
+    }
+
+    /// An event's arguments, packed to JSON (an object by parameter name)
+    /// with their byte values BESIDE it (see BYTE VALUES BESIDE THE JSON):
+    /// what `event_args_json` gives, with a marker at each bytes place and
+    /// no byte value as text. `null` and none for an event the schema does
+    /// not know, as there. Arguments that cannot be given so (they are not
+    /// read by the schema, or they are over a bound of what comes out:
+    /// `MAX_BESIDE_BYTES`, `MAX_BESIDE_JSON`) are refused in words.
+    pub fn event_args_json_beside(&self, name: &str, body: &[u8]) -> Result<Beside> {
+        let known = self
+            .func(name, true)
+            .and_then(|(interface, _)| self.arguments(interface, name).ok());
+        match known {
+            None => Ok(Beside::null()),
+            Some(arguments) => self
+                .json_beside(arguments, body)
+                .map_err(|e| anyhow!("the arguments of the event {name}: {e}")),
+        }
+    }
+
+    /// What is packed in `body` as `ty` (a method's result, an event's
+    /// arguments), to JSON with its byte values BESIDE it.
+    pub(crate) fn json_beside(&self, ty: &AnyType, body: &[u8]) -> Result<Beside> {
+        let mut value = decode_compatible::<Pssz>(&self.schema, ty, body)
+            .map_err(|e| anyhow!("{e}"))?
             .value;
-        // What marks this result's byte values is in none of its texts: a
-        // text of the plugin's is never taken for a marker.
+        // What marks these byte values is in none of the texts: a text of
+        // the plugin's is never taken for a marker.
         let mut texts: Vec<String> = Vec::new();
         each_leaf(&mut value, &mut |leaf| {
             if let Value::String(text) = leaf {
@@ -625,15 +746,26 @@ impl Reflect {
                 let digits = upper_hex(c);
                 !texts.iter().any(|t| t.contains(&digits))
             })
-            .ok_or_else(|| of(anyhow!("its byte values could not be marked")))?;
+            .ok_or_else(|| anyhow!("its byte values could not be marked"))?;
         // WHICH VALUES ARE BYTE VALUES IS THE SCHEMA'S TO SAY, through psio's
         // own writer: it hands over the bytes of each bytes place, in the
         // order of the text, and leaves the place empty in the text. (A
         // number of 256 bits is 32 bytes too, and is no byte value.)
         let mut bytes: Vec<Vec<u8>> = Vec::new();
-        let text = value_to_json_beside::<Json>(&self.schema, result, &value, None, &mut bytes)
-            .map_err(|e| of(anyhow!("{e}")))?;
-        within(&bytes).map_err(of)?;
+        let text = value_to_json_beside::<Json>(&self.schema, ty, &value, None, &mut bytes)
+            .map_err(|e| anyhow!("{e}"))?;
+        // WHAT COMES OUT IS BOUNDED BY ITS SIZES, AND BY NO COUNT: its byte
+        // values together, and the text that is handed over, which is this
+        // one with a marker in each empty place. Both are judged before
+        // that text is made.
+        within_together(&bytes)?;
+        let handed = text.len() + bytes.len() * (MARKER_CHOSEN_DIGITS + 8);
+        if handed > MAX_BESIDE_JSON {
+            return Err(anyhow!(
+                "its JSON of {handed} bytes, with the markers of its {} byte values, is more than is handed over ({MAX_BESIDE_JSON} bytes)",
+                bytes.len()
+            ));
+        }
         if bytes.is_empty() {
             return Ok(Beside {
                 json: text,
@@ -645,7 +777,7 @@ impl Reflect {
         // the markers for the bytes, and written with them as the text they
         // are; both by the form in which a bytes place takes any count (a
         // marker is 20 bytes, whatever its place takes).
-        let (loose, write_as) = self.any_count(result);
+        let (loose, write_as) = self.any_count(ty);
         let mut marker_of = |n: usize| -> std::result::Result<Vec<u8>, PsszError> {
             let mut mark = chosen.to_vec();
             mark.extend_from_slice(&(n as u32).to_be_bytes());
@@ -653,9 +785,8 @@ impl Reflect {
         };
         let (marked, _) =
             json_to_value_beside::<Json>(loose, &write_as, text.as_bytes(), None, &mut marker_of)
-                .map_err(|e| of(anyhow!("{e}")))?;
-        let json =
-            value_to_json::<Json>(loose, &write_as, &marked).map_err(|e| of(anyhow!("{e}")))?;
+                .map_err(|e| anyhow!("{e}"))?;
+        let json = value_to_json::<Json>(loose, &write_as, &marked).map_err(|e| anyhow!("{e}"))?;
         Ok(Beside {
             json,
             marker: upper_hex(&chosen),
@@ -695,7 +826,9 @@ impl Reflect {
         }
     }
 
-    /// An event's arguments as JSON; `null` for one the schema does not know.
+    /// An event's arguments as JSON, bytes as hex text in it; `null` for
+    /// one the schema does not know, or whose packed arguments it does not
+    /// read.
     pub fn event_args_json(&self, name: &str, body: &[u8]) -> String {
         self.func(name, true)
             .and_then(|(interface, _)| self.arguments(interface, name).ok())
