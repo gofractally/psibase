@@ -2492,6 +2492,9 @@ for (const engine of ENGINES) {
                 }
                 const offer = (await taken(page)).frames.at(-1), figure = /^Max ([\d.,]+) /.exec(again.most ?? "")?.[1]?.replaceAll(",", "") ?? null; // prettier-ignore
                 /** A plain decimal cut to its first four digits that say something, zeros at its end dropped: what "Max" writes of an amount. */
+                // (NOT HELD HERE: that the cut is at FOUR digits and not at three. The sample's most has a zero for its
+                // fourth digit, so both read alike on this page: a fault planted for it passes this walk. It is held by
+                // the unit test of the figure alone, src/lib/num.test.ts.)
                 const cut4 = (text) => {
                     const [whole, part = ""] = text.split("."), lead = whole.replace(/^0+/, "").length, kept = part.slice(0, lead > 0 ? Math.max(0, 4 - lead) : part.match(/^0*/)[0].length + 4).replace(/0+$/, ""); // prettier-ignore
                     return (whole.replace(/^0+(?=\d)/, "") || "0") + (kept ? "." + kept : "");
@@ -2748,6 +2751,9 @@ for (const engine of ENGINES) {
             // or where it fills to; what is paid; the fee, which says a dash where nothing is charged (an order that
             // only waits). The list is as high and the button stands at one place with nothing typed, with an order
             // that waits and with one that trades.
+            // (NOT HELD HERE: that with nothing typed the one place says where the order rests even if the plugin
+            // answers that an order of nothing trades. The sample's plugin never answers so, and a fault planted for
+            // it passes this walk. It is held by the unit test of the list's places, src/margin-live.test.tsx.)
             {
                 const page = await fresh("flags=network&form=spot");
                 await page.waitForSelector("#form #avail", { state: "attached" });
