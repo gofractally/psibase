@@ -2259,10 +2259,24 @@ fn surcharge() -> Vec<(String, Value)> {
             .done(),
     );
     out.push(
-        s2("surcharge-fee-over-cap", &["9b", "P"], "THE PLAY, NOT A RULING (a question with the owner, 20 Dec): a market whose fee, 50,000 ppm, is OVER `surchargeCapPpm` (the default 30,000). The tested arithmetic is `min(fee + surcharge, cap)`, and it is kept exactly. (1) A buy from the average, AWAY from it, pays the cap: 3,095,880 on top of 100,100,101 quote (30,000 ppm of what bob hands over), all of it to the fee pot, none to the surcharge pot. (2) A sell back, TOWARD the average, pays the market's fee: 26,316 on top of 500,000 base (50,000 ppm). So in such a market trading away from the average is cheaper than trading toward it. If the answer is that a trade never pays less than the market's fee, (1) pays 5,268,427 and this vector changes with it.", BAND)
+        s2("surcharge-fee-over-cap", &["9b", "P"], "A MARKET WHOSE FEE IS OVER THE CAP (the owner, 22 Dec: \"a trade never pays less than the market's fee. Wherever the fee is under the cap this is the same as tested.\"). What a pool leg pays is THE LARGER OF THE MARKET'S FEE AND (fee plus surcharge, held to `surchargeCapPpm`). Here the fee is 50,000 ppm and the cap the default 30,000: fee and surcharge held to the cap would be 30,000, under the fee, so every pool leg pays the fee, 50,000 ppm, at any distance from the average, and no part of it is surcharge. (1) A buy of 1,000,000 base from the average, AWAY from it: 5,268,427 on top of 100,100,101 quote (50,000 ppm of the 105,368,528 bob hands over), all of it to the fee pot. (The tested figure alone, `min(fee + surcharge, cap)`, charged 3,095,880 here: the cap, less than the fee.) (2) A sell of 500,000 back, TOWARD the average, pays the fee as it always did: 26,316 on top of 500,000 base. (3) 10,000,000 base more, far out (the quote reserve at 101,061,141,991, 1.06% over the average, where a market at the usual fee has long been at its cap): the fee still, 53,216,684 on top of 1,011,116,978, and the surcharge pot stays empty. A cap set under a market's fee, 0 included, gives the fee in the same way: `surcharge-cap-under-fee`.", BAND)
             .people()
             .step("alice", create(1, 2, 1_000_000_000, 100_000_000_000, 50_000))
             .step("bob", take(1, BUY, 1_000_000, ANY_BUY, 0))
+            .same()
+            .step("bob", take(1, SELL, 500_000, ANY_SELL, 0))
+            .same()
+            .step("bob", take(1, BUY, 10_000_000, ANY_BUY, 0))
+            .done(),
+    );
+    out.push(
+        s2("surcharge-cap-under-fee", &["9b", "21", "P"], "A CAP SET UNDER THE MARKET'S FEE GIVES THE FEE, 0 included (the owner, 22 Dec: \"a trade never pays less than the market's fee\"; what a pool leg pays is the larger of the market's fee and (fee plus surcharge, held to `surchargeCapPpm`)). The usual market, fee 1,000 ppm. (1) `ex` sets the market's `surchargeCapPpm` to 0 (rule 21 accepts it: the cap has no least). (2) Bob buys 1,000,000 base from the average, AWAY from it: 100,201 on top of 100,100,101 quote, the market's fee (1,000 ppm of the 100,200,302 he hands over). (The tested figure alone charged nothing on top here: fee and surcharge held to a cap of 0.) (3) 10,000,000 base more, far out: the fee still, 1,013,148 on top of 1,012,134,480, and no surcharge: with the cap under the fee there is none in this market. (4) A sell of 500,000 back toward the average: the fee, 501 base. The same in a market whose fee is over the default cap: `surcharge-fee-over-cap`.", BAND)
+            .usual()
+            .step("ex", set_params(1, &[("surchargeCapPpm", 0)]))
+            .same()
+            .step("bob", take(1, BUY, 1_000_000, ANY_BUY, 0))
+            .same()
+            .step("bob", take(1, BUY, 10_000_000, ANY_BUY, 0))
             .same()
             .step("bob", take(1, SELL, 500_000, ANY_SELL, 0))
             .done(),

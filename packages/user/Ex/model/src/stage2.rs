@@ -678,7 +678,17 @@ impl Run {
             m2.params.surcharge_cap_ppm
         };
         let one = m2.dev.one(m2.params.deviation_floor_ppm);
-        let mut sc = clock::schedule(self.book(mk).2, slow, one, (fee_ppm, cap, 0), base_in);
+        let (k, fees) = (self.book(mk).2, (fee_ppm, cap, 0));
+        // No band pays less than the market's fee (`clock::rate`).
+        // PLANTED (FeeFloorOff): the tested figure alone, fee and surcharge held to the cap.
+        // PLANTED (FeeFloorAtCap): the least is the cap, also where the fee is under it.
+        let mut sc = if f.has(Fault::FeeFloorOff) {
+            clock::schedule_over(k, slow, one, fees, base_in, 0)
+        } else if f.has(Fault::FeeFloorAtCap) {
+            clock::schedule_over(k, slow, one, fees, base_in, cap as u64)
+        } else {
+            clock::schedule(k, slow, one, fees, base_in)
+        };
         if f.has(Fault::BandRateOfBandBefore) {
             // PLANTED: every band pays the rate of the band before it.
             for i in (1..sc.bands.len()).rev() {

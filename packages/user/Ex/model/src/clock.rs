@@ -334,13 +334,25 @@ pub fn surcharge(fee_ppm: u32, outer: u64, cap_ppm: u32) -> u64 {
     ((fee_ppm as u128 * (f - (1 << 32))) >> 32).min(cap_ppm as u128) as u64
 }
 
-/// What a pool leg pays in a band, in ppm of what it hands the pool (the tested
-/// `DirFee::rate`): the market's fee and the band's surcharge TOGETHER, at most `cap`, at most
-/// 500,000.
+/// What a pool leg pays in a band, in ppm of what it hands the pool: the market's fee and
+/// the band's surcharge TOGETHER, at most `cap`, at most 500,000 (the tested
+/// `DirFee::rate`), AND NEVER LESS THAN THE MARKET'S FEE (the owner, 22 Dec: "a trade never
+/// pays less than the market's fee. Wherever the fee is under the cap this is the same as
+/// tested."). So: the larger of the market's fee and (fee plus surcharge, held to the cap).
+/// Where the fee is at or under the cap that is the tested figure. Where the fee is over
+/// the cap, or the cap was set under it (0 is a cap), every band pays the fee and there is
+/// no surcharge.
 pub fn rate(fee_ppm: u32, outer: u64, cap_ppm: u32) -> u64 {
+    rate_over(fee_ppm, outer, cap_ppm, fee_ppm as u64)
+}
+
+/// [`rate`] with the least a band pays stated. It is the market's fee: anything else is a
+/// planted fault's.
+pub(crate) fn rate_over(fee_ppm: u32, outer: u64, cap_ppm: u32, least: u64) -> u64 {
     (fee_ppm as u64 + surcharge(fee_ppm, outer, cap_ppm))
         .min(cap_ppm as u64)
         .min(500_000)
+        .max(least)
 }
 
 /// What a pool leg pays over the pool's reserve of the token HANDED IN (the tested `Sched`,
@@ -402,7 +414,8 @@ impl Schedule {
 /// and up to it the market's fee; band `j` beyond it begins where the reserve is
 /// `exp2_int((e0 + j * one / 4) >> 1)` and pays `rate(fee, j + 1, cap)`, `one` being one
 /// deviation ([`Deviation::one`]); the list ends with the first band at the cap. `speed` over
-/// 0: the stop of [`stops`].
+/// 0: the stop of [`stops`]. No band pays less than the market's fee ([`rate`]): with a fee
+/// over the cap the list is the fee alone.
 pub fn schedule(
     k: u128,
     slow: i64,
@@ -410,13 +423,26 @@ pub fn schedule(
     (fee_ppm, cap_ppm, speed): (u32, u32, u32),
     base_in: bool,
 ) -> Schedule {
+    let fees = (fee_ppm, cap_ppm, speed);
+    schedule_over(k, slow, one, fees, base_in, fee_ppm as u64)
+}
+
+/// [`schedule`] with the least a band pays stated ([`rate_over`]).
+pub(crate) fn schedule_over(
+    k: u128,
+    slow: i64,
+    one: u64,
+    (fee_ppm, cap_ppm, speed): (u32, u32, u32),
+    base_in: bool,
+    least: u64,
+) -> Schedule {
     let lk = log2_q32(k) as i128;
     let s = (slow >> 16) as i128;
     let e0 = if base_in { lk - s } else { lk + s };
     let max = u64::MAX as u128;
     let mut sc = Schedule::flat(fee_ppm);
     for j in 0..4096i128 {
-        let r = rate(fee_ppm, j as u64 + 1, cap_ppm);
+        let r = rate_over(fee_ppm, j as u64 + 1, cap_ppm, least);
         let u = exp2_int(
             (e0 + j * one as i128 / BANDS_PER_DEVIATION as i128) >> 1,
             max,

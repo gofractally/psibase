@@ -382,6 +382,8 @@ faults! {
     OutSlackDropped = "", "a move out that leaves him on the group he stood on drops the atoms the group keeps for its members' roundings";
     OutLadderFirst = "", "a move out of what no group counts files him on the ladder's own step, under the figure a cover wrote, wherever that step is not past the line";
     OutUp = "", "a move out of what no group counts files him on a higher step where what his row still holds reaches one";
+    FeeFloorOff = "surcharge", "a pool leg pays the tested figure alone, fee and surcharge held to the cap: less than the market's fee where the fee is over the cap or the cap was set under it (the rule before 22 Dec, 17:12)";
+    FeeFloorAtCap = "surcharge", "the least a pool leg pays beyond the average is the cap, not the market's fee: a fee under the cap is raised to it";
 }
 
 /// A set of planted faults. Run 5, 19 Dec (the coordinator's "widening the planted-fault
