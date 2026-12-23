@@ -66,7 +66,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { CHAIN, OUT, handOff, keeper, pushAsProducer } from "./chain-lib.mjs";
 import { ENGINE, T, check, closeBrowser, counts, frameOf, freeName, homeState, note, notes, openApp, person, press, red, reds, scrolled, shot, signUp, step, until, words } from "./walk-lib.mjs";
-import { PB, PQ, PLACES, SCALE, SETUP, addFromStore, answerWallet, atoms, ex, gold, inWallet, moved, namedByHome, offers, own, sends, sent, sentence, silver, takeToken, tally, tokens, walletAsk } from "./ex-page.mjs"; // prettier-ignore
+import { PB, PQ, PLACES, SCALE, SETUP, addFromStore, answerWallet, atoms, ex, gold, historyLines, inWallet, moved, namedByHome, offers, own, sends, sent, sentence, silver, takeToken, tally, tokens, walletAsk } from "./ex-page.mjs"; // prettier-ignore
 
 const EX_VEC = process.env.EX_VEC;
 if (!EX_VEC || !fs.existsSync(EX_VEC)) throw new Error("EX_VEC: the model's tool, built from this tree (cargo build -p ex-model --bin ex-vec)");
@@ -946,6 +946,52 @@ try {
             hold(p, has.join() === want.join(), `(5) THE WALLET'S BALANCE IS NOT WHAT WAS SENT, LESS WHAT WAS PAID IN, PLUS WHAT CAME BACK, TO THE LAST UNIT: its own page says ${has.join(" and ")} atoms; that sum is ${want.join(" and ")}`);
             hold(p, waits === "", `(5) SOMETHING WAITS IN THE WALLET TO BE ACCEPTED after the transfers out of Margin: "${waits.slice(0, 300)}"`);
             return `the wallet's own page: ${has[0]} atoms of aurum and ${has[1]} of argent, as sent, less what was paid in, plus what came back; waiting to be accepted: ${waits ? `"${waits.slice(0, 160)}"` : "nothing"}; back at the exchange, ${await balances(p, x, who, "with everything back in the wallet")}`;
+        }, { fatal: false });
+        // WHAT THE PERSON DID, AS THE HISTORY SAYS IT. What moved between the wallet, the exchange balance and Margin is
+        // read from the wallet's record of the person's own transfers; a loan made and a loan paid back are the
+        // exchange's own lines. A transfer from the wallet to Margin is two transfers on the chain and reads as two
+        // lines (Deposit, then Moved to margin); one from Margin to the wallet as two (Moved to spot, then Withdraw).
+        await step(p, `8 History says what ${N} did: each transfer into Margin (${putText} ${putName}, then ${plan.part} and ${plan.all} argent) as Deposit and Moved to margin, the purchase with what it borrowed, the loan paid back in two parts that come to it and its interest, and each token out as Moved to spot and Withdraw`, async () => {
+            const lines = (await historyLines(x)).reverse(); // oldest first
+            hold(p, (await x.count("#acct #unread")) === 0, `(8) THE HISTORY IS NOT READ: it is marked "${await x.text("#acct .badge").catch(() => "")}"`);
+            // (Under a line, on lines of their own: what it borrowed, and how much of what it paid was interest.)
+            const under = await x.scope.locator("#hlines tr").evaluateAll((rows) => {
+                const by = {};
+                let seq = null;
+                for (const row of rows) {
+                    if (row.dataset.seq) seq = row.dataset.seq;
+                    else if (seq) (by[seq] ??= []).push((row.innerText ?? "").replace(/\s+/g, " ").trim());
+                }
+                return by;
+            });
+            const NAMES = { ARGENT: PQ, AURUM: PB };
+            const amount = (text) => {
+                const m = String(text ?? "").match(/([\d,]+(?:\.\d+)?)\s+(ARGENT|AURUM)$/);
+                return m ? [m[2], atoms(m[1], NAMES[m[2]])] : ["?", -1n];
+            };
+            const read = (l) => [l.cells[1], ...amount(l.cells[3])].join(" ");
+            const kinds = (list) => ["DEPOSIT", "MOVE", "FILL", "REPAY", "WITHDRAW"].map((what) => `${list.filter((l) => l.what === what).length} ${what}`).join(", ");
+            hold(p, kinds(lines) === "3 DEPOSIT, 5 MOVE, 1 FILL, 2 REPAY, 2 WITHDRAW" && lines.length === 13, `(8) THE HISTORY'S LINES ARE NOT THE THIRTEEN OF WHAT ${N} DID: ${lines.length} lines (${kinds(lines)}): ${lines.map((l) => l.cells[1]).join(", ")}`);
+            // The person's own transfers, in the order they were made.
+            const own = lines.filter((l) => ["DEPOSIT", "MOVE", "WITHDRAW"].includes(l.what)).map(read);
+            const into = [[putName.toUpperCase(), atoms(putText, putPlaces)], ["ARGENT", silver(plan.part)], ["ARGENT", silver(plan.all)]].flatMap(([name, n]) => [`Deposit ${name} ${n}`, `Moved to margin ${name} ${n}`]);
+            hold(p, own.slice(0, 6).join(" | ") === into.join(" | "), `(8) THE THREE TRANSFERS INTO MARGIN ARE NOT EACH A DEPOSIT AND A MOVE TO MARGIN OF WHAT WAS TYPED: the history says ${own.slice(0, 6).join(" | ") || "nothing"}; typed: ${into.join(" | ")}`);
+            const out = own.slice(6);
+            const pairs = [0, 2].map((i) => [out[i] ?? "", out[i + 1] ?? ""]);
+            const paired = pairs.every(([moved, taken]) => moved.startsWith("Moved to spot ") && taken === moved.replace("Moved to spot ", "Withdraw ") && !moved.endsWith(" -1") && !moved.endsWith(" 0"));
+            hold(p, out.length === 4 && paired && pairs.map(([moved]) => moved.split(" ")[3]).sort().join() === "ARGENT,AURUM", `(8) WHAT LEFT MARGIN FOR THE WALLET IS NOT, FOR EACH TOKEN, A MOVE TO SPOT AND A WITHDRAWAL OF THE SAME: ${out.join(" | ") || "nothing"}`);
+            // The loan: what the purchase borrowed is what the two payments paid back, less the interest in them.
+            const figureOf = (l, word) => {
+                const text = (under[l.seq] ?? []).find((t) => t.startsWith(`${word} `));
+                return text ? amount(text) : ["ARGENT", 0n];
+            };
+            const bought = lines.find((l) => l.what === "FILL");
+            const borrowed = bought ? figureOf(bought, "Borrowed") : ["?", -1n];
+            const paid = lines.filter((l) => l.what === "REPAY").map((l) => ({ word: l.cells[1], repaid: amount(l.cells[3]), interest: figureOf(l, "of which interest") }));
+            const sum = (list) => list.reduce((n, [, a]) => n + a, 0n);
+            hold(p, borrowed[0] === "ARGENT" && borrowed[1] > 0n && paid.length === 2 && paid.every((r) => r.word === "Repaid" && r.repaid[0] === "ARGENT" && r.repaid[1] > 0n) && sum(paid.map((r) => r.repaid)) === borrowed[1] + sum(paid.map((r) => r.interest)), `(8) THE TWO PAYMENTS DO NOT COME TO THE LOAN AND ITS INTEREST: borrowed ${borrowed.join(" ")}; paid back: ${paid.map((r) => `"${r.word}" ${r.repaid.join(" ")}, of which interest ${r.interest[1]}`).join("; ") || "no line"}`);
+            await shot(p, p.page, "8-history");
+            return `${lines.length} lines (${kinds(lines)}); into Margin: ${into.filter((_, i) => i % 2).join(", ")}; borrowed ${borrowed[1]} atoms of argent, paid back ${paid.map((r) => `${r.repaid[1]} (interest ${r.interest[1]})`).join(" and ")}; out: ${pairs.map(([moved]) => moved.replace("Moved to spot ", "")).join(", ")}`;
         }, { fatal: false });
     };
     for (const [p, who] of [[one, "one"], [two, "two"]]) if (p) await borrower(p, who); // prettier-ignore
