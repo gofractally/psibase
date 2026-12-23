@@ -1121,6 +1121,69 @@ pub struct Activity {
     pub seq: u64,
 }
 
+/// ONE TRANSFER AN APP TOOK PART IN, as that app's own plugin is told it
+/// (`transfers_with_app`, a live query's `transfersWith`): the entry of
+/// the signed-in person's history as the token service's log holds it,
+/// with nothing worked out from it. The asking app is a party of it: the
+/// trustee or the beneficiary of `from` or of `to`.
+///
+/// A transfer that waits is two entries, as in the person's own list: the
+/// one that sent it (`to.kind` 1, `to.tag` its own number) and the one
+/// that ended it (`from` is that address).
+///
+/// ITS ACCOUNTS ARE TEXT (the two of each address, and `by`): compare
+/// them by NUMBER ([`same_account`]), never as text. In a call's answer
+/// an account is the text of its number; in a live answer a hashed
+/// account is written by its spelling where the host has one.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct AppTransfer {
+    /// THE TRANSFER'S NUMBER (the service's `Seq`): its id, its cursor and
+    /// its place in the person's history; a later transfer has a larger
+    /// one.
+    pub seq: u64,
+    /// The time of the block it was made in: whole seconds since 1970
+    /// (the high half of `seq`).
+    pub time: u32,
+    /// The number of the token that moved.
+    pub token_id: u32,
+    /// The address the funds left (its `name` is empty here).
+    pub from: Address,
+    /// The address the funds are at after the movement (its `name` is
+    /// empty here).
+    pub to: Address,
+    /// What moved, in the token's smallest unit.
+    pub units: u64,
+    /// The same as decimal text with the token's places.
+    pub amount: String,
+    /// The transfer's flags, as the service's bits: 1, a merkle event was
+    /// asked for; 2, it was asked to wait for the receiver; 128, it is
+    /// the token's issuer's own account of a movement in books it keeps.
+    pub flags: u8,
+    /// The account whose act it was.
+    pub by: String,
+    /// What whoever made the transfer said; at most 80 bytes.
+    pub memo: String,
+    /// The bytes the transfer carried (pjson); at most 256, empty for
+    /// none.
+    pub data: Vec<u8>,
+    /// For an entry that ended a transfer that waited: what its sender
+    /// said when it was sent, WHERE THE ASKING APP IS A PARTY OF THE
+    /// ADDRESS IT WAITED AT (`from`). Empty otherwise: an app is not told
+    /// the words of a transfer it was no party of.
+    pub sent_memo: String,
+}
+
 /// Where a command is.
 pub mod status {
     /// Recorded; the user has not approved it yet, or it is being signed.
@@ -3912,6 +3975,38 @@ interface! {
         /// and nothing is answered for it. Fails `not-signed-in` with
         /// nobody signed in.
         fn held_by_app(token: u32, page: Page) -> Connection<Held>;
+        /// THE SIGNED-IN ACCOUNT'S TRANSFERS THE ASKING APP TOOK PART IN:
+        /// the entries of the account's own history that are transfers in
+        /// which the app whose plugin asks is the trustee or the
+        /// beneficiary of the address the funds left or of the one they
+        /// went to (a deposit with an exchange, a take-out, a payout, a
+        /// move between two of the app's rows), newest first, each as the
+        /// log holds it ([`AppTransfer`]). Nothing of the account's other
+        /// transfers, and no entry that is not a transfer.
+        ///
+        /// For another app's plugin, WITH NO GRANT AND NO QUESTION, and
+        /// whichever page began the chain of calls, as `held_by_app`:
+        /// WHICH app is not an argument, it is the sender the broker
+        /// stamps on the call. The token service answers every transfer
+        /// to each of its parties' own accounts (`transfersOf`), so the
+        /// app's plugin is told nothing its own account cannot read. So
+        /// there is no way to ask this about another app, or about the
+        /// person's other transfers: those are the wallet's own view's
+        /// (`history`).
+        ///
+        /// Read from the account's history at the node, a page at a time,
+        /// forward only: of the `page.first` entries (at most 100) after
+        /// `page.after` (none: from the newest). THE SERVICE'S LIST TAKES
+        /// NO FILTER: the app's transfers are kept from the page read, so
+        /// an answer can hold fewer than `page.first` entries, or none,
+        /// with `page_info.has_next_page` true where older entries were
+        /// not read. An entry's cursor is its number in the account's
+        /// history, as decimal digits (the cursors of `history`);
+        /// `page_info.end_cursor` is the last entry READ, which can be
+        /// past the last one answered: give it as the next `page.after`.
+        /// `token` 0 is every token. The log keeps an entry 18 months.
+        /// Fails `not-signed-in` with nobody signed in.
+        fn transfers_with_app(token: u32, page: Page) -> Connection<AppTransfer>;
 
         // ---- the person's own list: on this device, no transaction ----
         // (gofractally/psibase#2848. What these keep is one row of the
