@@ -846,15 +846,6 @@ impl Bench {
             .map_or((0, 0), |r| (r.base, r.quote))
     }
 
-    /// The kind an order's row keeps (a margin order's: its own and 2).
-    pub fn order_kind(&self, id: u64) -> Option<u8> {
-        self.chain
-            .open::<OrderRow, OrderTable>()
-            .get_index_pk()
-            .get(&id)
-            .map(|o| o.kind)
-    }
-
     /// A token's debt in a market: its row, as it lies.
     pub fn debt(&self, market: u32, token: u32) -> Option<DebtRow> {
         self.chain

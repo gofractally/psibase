@@ -1291,7 +1291,7 @@ fn the_pool_does_not_lend_what_its_row_does_not_hold(chain: Chain) -> Result<(),
     assert_eq!(moved.error_text(), None);
     let pool_row = crate::rules::pool_row(EX, market);
     assert_eq!(b.at(base, pool_row.clone()), 1_000_000_000);
-    let mut ask = |b: &mut Bench, amount: u64| {
+    let ask = |b: &mut Bench, amount: u64| {
         b.place_limit(
             bob,
             crate::OrderInput {
