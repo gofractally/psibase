@@ -65,6 +65,10 @@
 //   [ROLES_FUEL_AMOUNT=<ten-thousandths of psi given to each account made, default 10000 = 1 psi: the least that was seen to do; the treasury is read first and the walk refuses to start where it is too low>]
 //   node roles.mjs <port>
 // It ends "all held" or "<n> failed".
+// A RED SAYS WHAT WAS HEARD: under a FAIL line, and where the walk stops ("FAILED AT"), come the lines the hosts of
+// client plugins wrote to their own console since the walk's line before (host-console.mjs; Chromium alone tells)
+// and, under a FAIL, the lines of the page's console that read like a failure. What reads like a session's token is
+// not printed.
 //
 // FAULTS IT IS KNOWN TO CATCH, each planted in the packages INSTALLED ON THE CHAIN and the walk run against them
 // (2026-12-14; the line that failed is named):
@@ -92,6 +96,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { HOME, person, signUpAtWww, rand, shots, T, browser, frameOf, root } from "./lib.mjs";
 import { walkLimit } from "./walk-limit.mjs";
+import { hearHosts } from "./host-console.mjs";
 import { kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 import { acceptInvitation } from "../../../../system/MultiAuth/ui/e2e/accept-invite.mjs";
 const need = (name) => process.env[name] || (console.error(`roles: ${name} is not set (see the top of this file)`), process.exit(2));
@@ -178,7 +183,36 @@ const { page } = p;
 let failed = 0;
 // (THE WALK ENDS: a limit on the whole of it and on each step, walk-limit.mjs. Each line said starts the next step's.)
 const limit = walkLimit({ name: "roles", page, log: p.log, failed: () => failed });
-const say = (ok, words) => (ok || failed++, limit.said(words), console.log(ok ? "ok  " : "FAIL", words));
+/** What the hosts of client plugins wrote to their own console (host-console.mjs); null: this engine does not tell. */
+const hostsHeard = await hearHosts(browser);
+let heardAtLastLine = 0;
+let loggedAtLastLine = 0;
+/** A line heard, as it is printed: on one line, cut, and with nothing that reads like a session's token. */
+const plain = (text) => String(text).replace(/\s+/g, " ").replace(/eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*/g, "<a token>").slice(0, 300);
+/** What the hosts wrote since the walk's line before: said after a red, a FAIL line's or the walk's stop. */
+const saysHosts = () => {
+    const hosts = hostsHeard?.lines.slice(heardAtLastLine) ?? [];
+    console.log(hostsHeard ? `     the hosts' own console since the line before (${hosts.length}):` : "     (the hosts' own console is not heard in this engine)");
+    for (const l of hosts.slice(-40)) console.log(`       ${new Date(l.at).toISOString().slice(11, 23)} ${l.host} [${l.type}] ${plain(l.text)}`);
+};
+/**
+ * One line of the walk. A FAIL SAYS WHAT WAS HEARD SINCE THE LINE BEFORE IT, so that a red tells why without a run
+ * of its own: every line the hosts wrote to their own console (which reaches no page), and the lines of the page's
+ * console that read like a failure.
+ */
+const say = (ok, words) => {
+    ok || failed++;
+    limit.said(words);
+    console.log(ok ? "ok  " : "FAIL", words);
+    if (!ok) {
+        saysHosts();
+        const read = p.log.slice(loggedAtLastLine).filter((l) => /\[console\.(error|warning)\]|\[failed\]|could not|refused/i.test(l));
+        console.log(`     the page's console since the line before, the lines that read like a failure (${read.length}):`);
+        for (const l of read.slice(-20)) console.log(`       ${plain(l)}`);
+    }
+    heardAtLastLine = hostsHeard?.lines.length ?? 0;
+    loggedAtLastLine = p.log.length;
+};
 const shot = (step) => page.screenshot({ path: path.join(shots, `roles-${step}.png`) });
 const rolePath = () => page.evaluate(() => window.__home.role?.path ?? null);
 const within = (promise, ms, otherwise) => Promise.race([promise, new Promise((r) => setTimeout(() => r(otherwise), ms))]);
@@ -721,6 +755,7 @@ try {
 } catch (e) {
     failed++;
     console.log("FAILED AT", String(e).slice(0, 500));
+    saysHosts();
     // (Asked of a page that may be hung: each with a limit of its own.)
     console.log("role:", JSON.stringify(await limit.within(rolePath(), 5000, "(no answer in 5 s)")), "| ask:", await limit.within(strip(), 5000, "(no answer in 5 s)"), "| the console's last lines:\n" + p.log.slice(-25).join("\n").slice(0, 3500));
     console.log(limit.pending());
