@@ -306,6 +306,12 @@ export const keptPath = (text: string | null): Entered[] => {
 
 /** Why the dock's ask of an app's plugin is failed when the host's session changed under it (carry.ts). */
 export const SESSION_ENDED = "the session ended";
+/**
+ * Why a call of the dock's WITH A PRESS BEHIND IT is not sent while its channel has not been told which account its
+ * host runs as (carry.ts `asked`): the call could not name the account, and the host the channel is put on first
+ * need not be the one of the account in use at the press.
+ */
+export const ACCOUNT_NOT_KNOWN = "the account in use is not known yet: nothing was done";
 /** How often in all a read is asked where the session ended under it (a change of role is told as two states: starting, then live). */
 export const READ_TRIES = 3;
 /**

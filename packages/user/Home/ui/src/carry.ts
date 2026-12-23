@@ -102,7 +102,7 @@ import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // browser.
 import { actedOf, askedOf, overOf, rowsOf, saidOf, whyOf } from "./background-wire";
 import type { BackgroundActed, BackgroundAnswer, BackgroundAsked, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy, SignedAnswer, SignedAsked, SignedElsewhere, SignedLine, SignedMissed, SignedOver, SignedSaid, SignedWhy } from "./hooks";
-import { eventBlockOf, failureOf, SESSION_ENDED } from "./roles-core";
+import { ACCOUNT_NOT_KNOWN, eventBlockOf, failureOf, SESSION_ENDED } from "./roles-core";
 import { TOLD_MAX, elsewhereOf, isSentId, linesOf, missedOf, signedAskedOf, signedOverOf, signedSaidOf, signedWhyOf } from "./signed-wire";
 
 export const REQUEST = "CLIENT_PLUGIN_REQUEST";
@@ -434,6 +434,24 @@ export const userOfState = (payload: unknown): string | undefined => {
     return state.user;
 };
 
+/** What a `state` of the supervisor's says of a channel's session: its number (0: "starting", on no host yet) and the account its host is told. */
+export type SessionTold = { session: number; user: string };
+/**
+ * WHETHER A STATE SAYS THAT WHAT IS OPEN ON A CHANNEL IS OVER. The page library's rule (common-lib client-plugin.ts,
+ * SESSIONS) and no other, for everything the dock has open on a channel of its own: what it asked, and its live
+ * queries.
+ *   - A NUMBERED SESSION THAT CHANGES is over: to another number, or to "starting" (0: the channel is being moved to
+ *     another host).
+ *   - THE NEXT HOST'S FIRST NUMBER AFTER "STARTING" IS NO CHANGE. What was asked in between was asked of that host:
+ *     the supervisor's frame keeps it for that host, which carries it out and answers. Ended here, a call with a
+ *     press behind it was told "the session ended" and was done all the same.
+ *   - A CHANGE OF THE ACCOUNT TOLD is over, also while no session is numbered ("starting" as one account, then
+ *     "starting" as another): what was asked in between was asked as the account before.
+ * `before`: what the state before this one said; undefined: this is the first, and nothing was open under another.
+ */
+export const sessionOver = (before: SessionTold | undefined, now: SessionTold): boolean =>
+    before !== undefined && ((before.session !== 0 && before.session !== now.session) || before.user !== now.user);
+
 export const carrier = (deps: {
     /** To the supervisor's frame. */
     post(message: object): void;
@@ -703,9 +721,8 @@ export const carrier = (deps: {
         waiting: Map<number, { resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>;
         /** The live queries open on it, by the id each was asked with (the ids of `ask`: one sequence). */
         lives: Map<number, { onItem(item: LiveItem): void; onEnd(reason?: string): void }>;
-        session: number | undefined;
-        /** The session the channel's host last said, 0 ("starting": on no host yet) included; undefined: it has said none. */
-        said: number | undefined;
+        /** What the channel's state last said of its session, "starting" (0, on no host yet) included; undefined: none has said any. */
+        told: SessionTold | undefined;
     };
     const asks = new Map<string, Own>();
     const listeners = new Map<string, Map<string, Set<(block: number | undefined, record: unknown) => void>>>();
@@ -715,7 +732,7 @@ export const carrier = (deps: {
         const channel = `dock/${app}`;
         let of = asks.get(channel);
         if (!of) {
-            asks.set(channel, (of = { app, waiting: new Map(), lives: new Map(), session: undefined, said: undefined }));
+            asks.set(channel, (of = { app, waiting: new Map(), lives: new Map(), told: undefined }));
             // (The dock's own plugin: this page IS that app's page, by its origin. A channel that named `home` as a
             // view would be the dock speaking for an app, and the dock has no app's page to speak for there.)
             deps.post({ type: REQUEST, channel, action: "open", ...(app === DOCK ? {} : { view: app }) });
@@ -726,11 +743,21 @@ export const carrier = (deps: {
      * A call of `app`'s plugin on the dock's channel to it. `pressed`: A PRESS OF THE PERSON IS BEHIND IT (`intent`),
      * said to the supervisor as `intent: true`; without the word the call only reads there (`ask`). The word is
      * posted HERE and nowhere else.
+     *
+     * EVERY CALL NAMES THE ACCOUNT ITS CHANNEL WAS LAST TOLD (`as`), a read and a press alike: the supervisor's frame
+     * has it carried out by a host that runs as exactly that account, or not at all (Supervisor host/call-as.ts). A
+     * call can reach the frame after the frame began to move the channel to another account's host and before the
+     * dock heard of it: unnamed, that next host carried it out (gofractally/psibase#3183).
+     *
+     * BEFORE THE CHANNEL'S FIRST STATE no account can be named. A READ is sent unnamed, and the host the channel is
+     * put on first answers it. A PRESS IS NOT SENT: it fails at once (`ACCOUNT_NOT_KNOWN`), and the channel is opened
+     * all the same, so that its state comes.
      */
     const asked = (app: string, method: string, args: object | undefined, pressed: boolean): Promise<unknown> =>
         new Promise((resolve, reject) => {
             if (!APP.test(app) || !deps.who() || !deps.asks(app)) return reject(new Error("not asked"));
             const { channel, of } = ownChannel(app);
+            if (pressed && !of.told) return reject(new Error(ACCOUNT_NOT_KNOWN));
             const id = ++askId;
             const mine = of;
             const timer = setTimeout(() => {
@@ -738,7 +765,7 @@ export const carrier = (deps: {
                 reject(new Error("no answer"));
             }, ASK_WAIT_MS);
             of.waiting.set(id, { resolve, reject, timer });
-            deps.post({ type: REQUEST, channel, action: "call", id, method, args: JSON.stringify(args ?? {}), ...(pressed ? { intent: true } : {}) });
+            deps.post({ type: REQUEST, channel, action: "call", id, method, args: JSON.stringify(args ?? {}), ...(pressed ? { intent: true } : {}), ...(of.told ? { as: of.told.user } : {}) });
         });
     /** Every live query open on a channel of the dock's own is over: each is told once, and none is open any more. */
     const endLives = (of: Own, why: string) => {
@@ -1204,7 +1231,9 @@ export const carrier = (deps: {
             const mine = asks.get(m.channel);
             if (mine) {
                 const said = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; json?: unknown; message?: unknown; name?: unknown; block?: unknown; state?: { session?: unknown } };
-                const runsAs = entered(userOfState(m.payload));
+                /** (The account the state names, as it names it: in a role that is the role's, which `entered` takes for the person.) */
+                const toldUser = userOfState(m.payload);
+                const runsAs = entered(toldUser);
                 const status = said.kind === "state" ? (said.state as { status?: unknown } | undefined)?.status : undefined;
                 if (typeof status === "string") deps.hostState?.(mine.app, status, typeof said.state?.session === "number" ? said.state.session : undefined);
                 // THE HOST SAYS IT IS NOT LIVE (its connection to the network is lost, the node is not live, or this
@@ -1216,20 +1245,21 @@ export const carrier = (deps: {
                     for (const id of [...mine.lives.keys()]) deps.post({ type: REQUEST, channel: m.channel, action: "live-stop", id });
                     endLives(mine, typeof reason === "string" && reason ? reason.slice(0, 200) : "the host is not live");
                 }
-                if (runsAs !== undefined) {
+                if (runsAs !== undefined && toldUser !== undefined) {
                     deps.device(runsAs);
-                    // (Another session of the host: what was asked of the last one is not answered any more.)
+                    // WHAT WAS OPEN UNDER A SESSION THAT IS OVER ENDS WITH IT, each thing told once: what was asked
+                    // (the host that was asked answers it no more) and the live queries (the host that answered them
+                    // let go of them: Supervisor host.ts `detach`, `end`). ONE RULE SAYS WHEN FOR BOTH (`sessionOver`,
+                    // the page library's): so a call made, or a query opened again, between "starting" and the next
+                    // host's first number, which that next host serves, stays open.
                     const session = typeof said.state?.session === "number" ? said.state.session : undefined;
-                    if (mine.session !== undefined && session !== undefined && session !== mine.session) endAsks(mine, SESSION_ENDED);
-                    if (session) mine.session = session;
-                    // THE LIVE QUERIES OF THE SESSION THAT IS OVER END WITH IT (the host that answered them let go of
-                    // them: Supervisor host.ts `detach`, `end`), each told once. The rule is the page library's
-                    // (common-lib client-plugin.ts): a session's number changed. "Starting" (0) after a number ends
-                    // them; the next host's first number after "starting" does not, so that a query opened again in
-                    // between, which that next host serves, stays open.
                     if (session !== undefined) {
-                        if (mine.said !== undefined && mine.said !== 0 && mine.said !== session) endLives(mine, SESSION_ENDED);
-                        mine.said = session;
+                        const now = { session, user: toldUser };
+                        if (sessionOver(mine.told, now)) {
+                            endAsks(mine, SESSION_ENDED);
+                            endLives(mine, SESSION_ENDED);
+                        }
+                        mine.told = now;
                     }
                 } else if (said.kind === "reply" && typeof said.id === "number") {
                     const waits = mine.waiting.get(said.id);
