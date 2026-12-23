@@ -2,9 +2,9 @@
 // person's own label; else the name the market's maker gave it there; else its issuer's name, or its handle: `view.ts`
 // `tokenShown`). FULL, once on a page (the market's strip) and where a token is picked from a list: its coin, its name,
 // and THE HANDLE WRITTEN WHOLE. A short name too long for its place is cut with "…": it never makes its place wider
-// and never takes a second line. The whole of it, with the handle, shows under the pointer (the title) and at a press
-// on the token. THE COIN TURNS OVER to its issuer's picture: under the pointer, and at that same press. (On touch a
-// token is pressed over at least 44 px each way: the style sheet.)
+// and never takes a second line (History alone writes every name whole: ex.css). The whole of it, with the handle,
+// shows under the pointer (the title) and at a press on the token. THE COIN TURNS OVER to its issuer's picture: under
+// the pointer, and at that same press. (On touch a token is pressed over at least 44 px each way: the style sheet.)
 //
 // (The turning coin is the page's own here: the wallet's is not in this tree. It stands behind `Coin`, so that the
 // wallet's takes its place in one file.)
@@ -50,8 +50,10 @@ const Handle = ({ text, alone }: { text: string; alone?: boolean }) => (
     <span className={alone ? "hd alone" : "hd"}>{text.length <= WHOLE ? text : pieces(text).map((part, i) => <Fragment key={i}>{i > 0 && <wbr />}{part}</Fragment>)}</span>
 ); // prettier-ignore
 
-/** The most letters of a name that is short: where names give way to make room (ex.css, History's lines), such a name is never cut. */
+/** The most letters of a name that is short: where names give way to make room (the style sheets), such a name does not. */
 const SHORT = 5;
+/** The most letters of a name that stays on ONE line where names are written whole (ex.css, History): only a longer one, a person's own label of several words, may go onto more lines there, at its spaces. */
+const ONE_LINE = 14;
 /** What a press on a token is not: a press on the control the token stands in. */
 const CONTROL = "button,a,label,summary,[role=option]";
 
@@ -97,7 +99,7 @@ export function Tok({ t, m, full }: { t: TokenInfo; m?: Within | null; full?: bo
     return (
         <span ref={ref} className={"tok" + (full ? " full" : "") + (at ? " turned" : "")} data-tok={t.id} title={full ? undefined : whole} onClick={press}>
             <Coin t={t} />
-            {full ? <span className="nh">{label !== s.handle && <span className="nm">{label}</span>}<Handle text={s.handle} alone={label === s.handle} /></span> : <><span className={s.name.length > SHORT ? "nm" : "nm short"}>{s.name}</span>{mark}</>}
+            {full ? <span className="nh">{label !== s.handle && <span className="nm">{label}</span>}<Handle text={s.handle} alone={label === s.handle} /></span> : <><span className={s.name.length <= SHORT ? "nm short" : s.name.length > ONE_LINE ? "nm long" : "nm"}>{s.name}</span>{mark}</>}
             {at && !full && <span className="whole" role="tooltip" style={at}>{label !== s.handle && <b>{label}</b>}<Handle text={s.handle} /></span>}
         </span>
     ); // prettier-ignore

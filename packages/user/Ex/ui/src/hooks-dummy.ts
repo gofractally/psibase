@@ -71,6 +71,13 @@ export type DummyOptions = {
      * shares of its pool and a trade.
      */
     markets?: "none" | "alike" | "twin";
+    /**
+     * "wide": THE HISTORY AT ITS WIDEST, above the sample's own lines: figures of thirteen whole digits and of eight
+     * places, of both tokens of the first market; a fee beside each trade; a pool entered and left (two such figures in
+     * one cell); what a margin account moved, borrowed and paid back, with the interest in it on a line of its own; a
+     * deposit and a withdrawal. For the layout walk: no name and no figure of a line may be cut, whatever the width.
+     */
+    history?: "wide";
     stage2?: boolean;
     /**
      * THE FLAGS A NETWORK HAS: `features` answers what the live hooks answer (hooks-live.ts: `margin`, its level and
@@ -557,6 +564,19 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             log("FORCED_COVER", { market: MARGIN_MARKET, side: "SELL", token: 2, amount: quote, incoming: false, base, quote, fee: B(cover.charge * unit(3)), fee_token: 3, avg: { quote, base }, mode: "MARGIN", borrowed: 0n, repaid: quote, interest: null, loan_token: 2 }, cover.time);
         }
         if (options.markets === "twin") log("FILL", { market: 8, side: "BUY", token: 3, amount: 2_000_000n, incoming: true, base: 2_000_000n, quote: 12_802_000n, fee: 38_406n }, NOW - 2000);
+        if (options.history === "wide") {
+            // (a trillion and a ten-thousandth of USD, which has four places; 123,456,789.12345678 and 39.29762873 BTC, which has eight)
+            const most = 1_000_000_000_000_0001n, long = 123_456_789_12345678n, eight = 39_29762873n; // prettier-ignore
+            log("DEPOSIT", { token: 2, amount: most, incoming: true }, NOW - 1900);
+            log("MOVE", { market: 1, token: 2, amount: most, incoming: true, mode: "MARGIN", to: "MARGIN" }, NOW - 1800);
+            log("FILL", { market: 1, side: "BUY", token: 3, amount: long, incoming: true, base: long, quote: most, fee: 3_400_000_000_0001n, mode: "MARGIN", borrowed: most, repaid: 0n, interest: 0n, loan_token: 2 }, NOW - 1700);
+            log("FILL", { market: 1, side: "SELL", token: 2, amount: 2_514_650_1234n, incoming: true, base: eight, quote: 2_514_650_1234n, fee: 3_929_763n }, NOW - 1600);
+            pooled("ENTER", M_(1), eight, most, 5_000_000n, NOW - 1500);
+            pooled("EXIT", M_(1), long, most, 5_000_000n, NOW - 1400);
+            log("REPAY", { market: 1, token: 3, amount: 60_70238253n, incoming: false, mode: "MARGIN", borrowed: 0n, repaid: 60_70238253n, interest: 86n, loan_token: 3, to: "MARGIN" }, NOW - 1300);
+            log("MOVE", { market: 1, token: 3, amount: eight, incoming: false, mode: "MARGIN", to: "SPOT" }, NOW - 1200);
+            log("WITHDRAW", { token: 3, amount: eight, incoming: false }, NOW - 1100);
+        }
     }
     seeding = false;
     /** A record is final when its time is not after that of the last final block: here, two seconds back. */

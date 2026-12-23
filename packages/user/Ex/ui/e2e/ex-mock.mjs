@@ -1144,9 +1144,10 @@ async function tokens(context, narrow, scheme, tag) {
             await w.atab(tab);
             await w.tokenAreas(`the account's ${tab}`);
         }
-        // TOKENS OF THE SHORTEST NAMES (a letter: here every name is cut to that width): 44 px still, and no pane is wider for
-        // it. In a table a token's press box grows away from the table's edge.
-        const shortest = await page.addStyleTag({ content: ".tok>.nm{max-width:1ch!important}" });
+        // TOKENS OF THE SHORTEST NAMES (a letter: here every name is cut to that width, History's too, which by itself
+        // cuts none): 44 px still, and no pane is wider for it. In a table a token's press box grows away from the
+        // table's edge.
+        const shortest = await page.addStyleTag({ content: ".tok>.nm{max-width:1ch!important;overflow:hidden!important}" });
         for (const tab of ["history", "balances"]) {
             await w.atab(tab);
             await w.tokenAreas(`names of one letter, the account's ${tab}`);

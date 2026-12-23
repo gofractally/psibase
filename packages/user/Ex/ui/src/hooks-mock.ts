@@ -15,6 +15,9 @@
 //   ?markets=none                                 a network with no market yet
 //   ?markets=alike                                one market more that reads as the first does (BTC/USD) and is another
 //   ?markets=twin                                 one market more of the first market's two tokens, at another fee
+//   ?history=wide                                 the history at its widest, above the sample's lines: figures of
+//                                                 thirteen whole digits and of eight places, a fee, a pool entered and
+//                                                 left, a loan paid back with interest: for the layout check
 //   ?stage2=on                                    lending, stops and the pool's exit over 24 h (dummy data); no margin
 //   ?margin=none | empty | small | long | edge | risk | short | waiting | stops | covered | both | wide
 //                                                 the margin form, the Positions tab and their sheets (turns stage2 on;
@@ -84,6 +87,7 @@ export const hooks = makeDummy({
     margin,
     tokens: query.get("tokens") === "long" ? "long" : query.get("tokens") === "longest" ? "longest" : undefined,
     markets: query.get("markets") === "none" ? "none" : query.get("markets") === "alike" ? "alike" : query.get("markets") === "twin" ? "twin" : undefined,
+    ...(query.get("history") === "wide" ? { history: "wide" as const } : {}),
     scheme: scheme === "dark" || scheme === "light" ? (scheme as Scheme) : "auto",
     delay: 250,
     tick: pace(query.get("tick")),

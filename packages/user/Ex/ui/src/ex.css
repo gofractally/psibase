@@ -421,16 +421,30 @@ td.wrap{white-space:normal}
 .tok .nm{min-width:0;max-width:var(--tokw,14ch);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* an amount and the token it is of, in a line of more than one: never on two lines */
 .of{white-space:nowrap}
-/* HISTORY: A FIGURE AND ITS TOKEN ARE ONE LINE, in every column (`Of`); a line of two such (what a pool took or gave)
-   breaks between the two and nowhere else. IN ITS LINES, where the table is short of room, the day goes over the time
-   of day, and then it is the NAMES that give way, in every column alike (cut with "…"; the whole of a name shows at a
-   press or under the pointer): the table is never wider than its pane, and no figure is cut. A SHORT name (token.tsx
-   `short`) is never cut: "B…" says nothing. (A name that may be cut to any length is a name that may break anywhere,
-   of which one line is shown.) In the orders that rest above the lines it is the market's column that gives way. */
-#hlines td .of{display:inline-flex;align-items:center;gap:.3em;min-width:0;max-width:100%;vertical-align:middle}
-#hlines td .tok .nm:not(.short){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;white-space:normal;word-break:break-all}
-#hlines td :is(.tok:has(>.nm.short),.nm.short){flex:none}
-#acct #hlines td.tk{max-width:none;width:auto;white-space:nowrap}
+/* HISTORY: NO NAME AND NO FIGURE IS CUT, AT ANY WIDTH, in its lines and in the orders that rest above them. A figure
+   is one piece, and so is a token: its coin and its name, once in its cell. Where a table is short of room it is THE
+   LINE THAT GIVES WAY, never what it says:
+   - the day goes over the time of day;
+   - A TOKEN GOES UNDER ITS FIGURE (`Of`: the figure, and its token under it at the same edge);
+   - A MARKET'S SECOND NAME GOES UNDER ITS FIRST (the stroke stays with the first: it stands in room the first name
+     keeps for it, at the end of that name's last line, so it is never alone on a line);
+   - a line of two figures (what a pool took or gave) breaks between the two;
+   - what a line is (its tag: "Moved to margin") goes onto two lines at its spaces;
+   - last, A LONG NAME (token.tsx `long`: a person's own label of more than fourteen letters) goes onto more lines
+     at its spaces. A name of up to fourteen letters stays on one line, and no word of a name is broken.
+   So the least a column takes is its longest figure, its longest name of up to fourteen letters, or the longest
+   word of a longer one; where the columns' least together is more than the pane, the table is wider than the pane
+   and the pane scrolls sideways: still nothing is cut. (At 1280 wide, where the pane is at its narrowest for six
+   columns, figures of thirteen whole digits with a fee of ten and names of seventeen letters still fit.) */
+#acct :is(#hlines,#hresting) td .of{display:inline-flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:0 .3em;min-width:0;max-width:100%;vertical-align:middle}
+#acct :is(#hlines,#hresting) td .tok .nm{max-width:none;overflow:visible;text-overflow:clip}
+#acct :is(#hlines,#hresting) td .tok .nm.long{white-space:normal;overflow-wrap:break-word}
+#acct :is(#hlines,#hresting) td :is(.tok:has(>.nm:not(.long)),.nm:not(.long)){flex:none}
+#acct :is(#hlines,#hresting) td.tk{max-width:none;width:auto;overflow:visible;white-space:normal}
+#acct :is(#hlines,#hresting) td.tk .pair{--stroke:.5em;--between:.15em;flex-wrap:wrap;gap:0 var(--between);white-space:normal}
+#acct :is(#hlines,#hresting) td.tk .pair>.tok:first-child{padding-right:calc(var(--stroke) + var(--between))}
+#acct :is(#hlines,#hresting) td.tk .pair>.sl{flex:none;align-self:flex-end;width:var(--stroke);margin-left:calc(-1*(var(--stroke) + var(--between)));text-align:center}
+#hlines td .tag{white-space:normal;border-radius:10px;text-align:left}
 @media (min-width:1101px) and (max-width:1499px){ #hlines td[data-time]{width:1%} }
 .tok.full{gap:.5em;white-space:normal}
 .tok.full .nh{display:flex;flex-direction:column;min-width:0;line-height:1.2}

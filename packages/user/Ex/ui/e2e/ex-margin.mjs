@@ -24,9 +24,11 @@
 //   - "total": A MARKET ORDER'S TOTAL IS THE TRADE'S OWN FIGURE, in both forms: with the amount typed, the Total, the
 //     fee and "You pay" / "You get" agree, and the total is not the amount at the best offer's price; with the total
 //     typed, the amount is what trades for it;
-//   - "history": IN HISTORY A FIGURE AND ITS TOKEN ARE ONE LINE (the lines and the orders that rest above them), a
-//     pool's two amounts break only between the two, a short name is never cut, a name that is cut says the whole of
-//     itself to the pointer, the time of day is never broken, and no table is wider than its pane;
+//   - "history": NO NAME AND NO FIGURE OF THE HISTORY IS CUT (the lines and the orders that rest above them), at 1280
+//     wide, at 768 and on a phone (390 and 402), with the sample's lines and with the history at its widest, with
+//     short names and long ones: a name whole (up to fourteen letters on one line), a figure one piece, an amount's
+//     token once by its coin and its name, after the figure or under it, a market's stroke right after its first
+//     name, a tag whole, the time of day never broken, no table wider than its pane, which scrolls down only;
 //   - "sheet": THE CLOSE SHEET OPENS WITH THE FOCUS ON THE PART THAT IS CHOSEN (All), and no part that is not chosen
 //     has a ring, as it opens and after another part is pressed;
 //   - "coin": A COIN SHOWS ONE FACE: the front before it is turned over and the back after (the pointer over it, a
@@ -260,11 +262,11 @@ for (const engine of ENGINES) {
             ok(it.there && it.under <= 0 && it.top >= 0 && it.onTop, `${selector} is pressed but is not in view`, it);
             if (it.there) await page.locator(selector).first().click();
         };
-        /** A page of the mock at an address, as soon as its form is there (no wait of a fixed time; `there`: what is waited for instead, on a network with no market, which has no form). `high`: in a window of that height. */
-        const fresh = async (query, { tab = "order", high = height, device = null, there = "#form #go" } = {}) => {
+        /** A page of the mock at an address, as soon as its form is there (no wait of a fixed time; `there`: what is waited for instead, on a network with no market, which has no form). `high`, `wide`: in a window of that height, of that width. */
+        const fresh = async (query, { tab = "order", high = height, wide = width, device = null, there = "#form #go" } = {}) => {
             const page = await context.newPage();
             page.on("pageerror", (e) => ok(false, `a page error at ${query}`, e.message));
-            if (high !== height) await page.setViewportSize({ width, height: high });
+            if (high !== height || wide !== width) await page.setViewportSize({ width: wide, height: high });
             // (the device's own scheme, where a walk says one: the page honours it while the person has set none)
             if (device) await page.emulateMedia({ colorScheme: device });
             await page.goto(`file://${FILE}?tick=off&${query}${narrow ? `&tab=${tab}` : ""}`);
@@ -386,84 +388,146 @@ for (const engine of ENGINES) {
             }
         }
 
-        // ---- "history": IN HISTORY A FIGURE AND ITS TOKEN ARE ONE LINE, in the lines and in the orders that rest above
-        // them: the figure whole, its token right after it on the same line, both within their cell and the pane. What a
-        // pool took or gave is two such, on one line or two, never more. A SHORT NAME IS NEVER CUT, and is whole within
-        // its cell; a name that is cut says the whole of itself to the pointer. The time of day is never broken. No
-        // table is wider than the pane, which does not scroll sideways. Where names are cut (three columns), neither the
-        // time's column nor the market's has room to spare. (The premises: the short-names state has a pool's line, an
-        // order that rests and a name of more than five letters; with long names a name is cut.)
+        // ---- "history": NO NAME AND NO FIGURE OF THE HISTORY IS CUT, in its lines and in the orders that rest above them,
+        // at 1280 wide, at 768 and on a phone (390 and 402): with the sample's own lines and with THE HISTORY AT ITS
+        // WIDEST (`history=wide`: figures of thirteen whole digits and of eight places, of both tokens of a market; a
+        // fee; a pool entered and left; what a margin account moved, borrowed and paid back, with the interest in it),
+        // with short names and with long ones. In every cell that is shown: A NAME IS WHOLE (all of it drawn, within its
+        // cell and the pane; a name of up to fourteen letters stands on one line, only a longer one, a person's own
+        // label of several words, may stand on more); A FIGURE IS ONE PIECE on one line, within its cell and the pane (an amount, a price, a fee, an order's
+        // number); AN AMOUNT'S TOKEN STANDS ONCE, BY ITS COIN AND ITS NAME, right after the figure on its line or under
+        // it at the same edge, and nowhere else in the cell; a market is its two tokens, each by its coin and its name,
+        // the stroke right after the first name on that name's last line; what a line is (its tag) is whole within its cell,
+        // on two lines at the most; the time of day is never broken. NO TABLE IS WIDER THAN THE PANE and the pane does
+        // not scroll sideways; it scrolls down, and only where what it holds is more than its height. With short names
+        // and the sample's own lines a pool's line is its two amounts on one line or two. (The premises: the
+        // short-names state has a pool's line, an order that rests and a name of more than five letters; with long
+        // names a name is longer than the page shows elsewhere; the widest has its long figures, a fee, both pool
+        // lines and the interest's line, and at 1280 wide a token that went under its figure.)
         if (part("history") && !keptOnly) {
-            for (const [state, query, long] of [["short names", "atab=history", false], ["a position", "margin=long&atab=history", false], ["long names", "tokens=long&atab=history", true], ["long names, a cover", "margin=covered&tokens=long&atab=history", true]]) {
-                const page = await fresh(query, { tab: "account" });
-                await page.waitForSelector("#hlines tbody tr");
-                await page.evaluate(() => document.fonts.ready.then(() => true));
-                const read = await page.evaluate(() => {
-                    const pane = document.querySelector("#acct"), edge = pane.getBoundingClientRect();
-                    const boxes = (node) => { const r = document.createRange(); r.selectNodeContents(node); return [...r.getClientRects()].filter((b) => b.width > 0); }; // prettier-ignore
-                    const mid = (b) => (b.top + b.bottom) / 2;
-                    const split = [], out = [], shortCut = [], untold = [], broken = [], pool = [];
-                    let amounts = 0, cut = 0, longNames = 0;
-                    for (const tok of pane.querySelectorAll("#hlines td .tok, #hresting td .tok")) {
-                        const t = tok.getBoundingClientRect(), cell = tok.closest("td").getBoundingClientRect(), name = tok.querySelector(".nm"), text = name?.textContent ?? ""; // prettier-ignore
-                        if (!t.width || !name) continue;
-                        // (the name: cut or whole)
-                        const n = name.getBoundingClientRect(), isCut = name.scrollWidth > name.clientWidth + 1 || name.scrollHeight > name.clientHeight + 1; // prettier-ignore
-                        if (text.length > 5) longNames++;
-                        if (isCut) cut++;
-                        if (text.length <= 5 && (isCut || n.left < cell.left - 0.5 || n.right > cell.right + 0.5)) shortCut.push(tok.closest("td").textContent);
-                        if (isCut && !tok.title.includes(text)) untold.push(`${text}: ${tok.title}`);
-                        // (the figure the token is of: the text right before it; the two tokens of a market's name have none)
-                        let before = tok.previousSibling;
-                        while (before && !(before.nodeType === 3 && /\d/.test(before.textContent))) before = before.nodeType === 3 ? before.previousSibling : null;
-                        if (!before) continue;
-                        amounts++;
-                        const f = boxes(before), says = before.textContent + " " + text;
-                        if (f.length !== 1 || Math.abs(mid(f[0]) - mid(t)) > 6 || f[0].right > t.left + 1) split.push(says);
-                        else if (f[0].left < cell.left - 0.5 || t.right > cell.right + 0.5 || t.right > edge.right + 0.5 || f[0].left < edge.left - 0.5) out.push(says);
+            const STATES = [["short names", "atab=history"], ["a position", "margin=long&atab=history"], ["long names", "tokens=long&atab=history"], ["long names, a cover", "margin=covered&tokens=long&atab=history"], ["at its widest", "flags=network&margin=long&history=wide&atab=history"], ["at its widest, long names", "flags=network&margin=long&history=wide&tokens=long&atab=history"]]; // prettier-ignore
+            // (the widths: this window's, and beside 1280 the 768 of a tablet, beside 390 the 402 of the frame under Home's bar)
+            for (const wide of width === 1280 ? [1280, 768] : narrow ? [width, 402] : [width]) {
+                for (const [state, query] of STATES) {
+                    const cell = `History at ${wide} wide, ${state}`;
+                    const page = await fresh(query, { tab: "account", wide });
+                    await page.waitForSelector("#hlines tbody tr");
+                    await page.evaluate(() => document.fonts.ready.then(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)))));
+                    const read = await page.evaluate(() => {
+                        const pane = document.querySelector("#acct"), edge = pane.getBoundingClientRect();
+                        const boxes = (node) => { const r = document.createRange(); r.selectNodeContents(node); return [...r.getClientRects()].filter((b) => b.width > 0); }; // prettier-ignore
+                        const mid = (b) => (b.top + b.bottom) / 2, shown = (e) => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0; }; // prettier-ignore
+                        const within = (b, c) => b.left >= c.left - 0.5 && b.right <= c.right + 0.5 && b.top >= c.top - 0.5 && b.bottom <= c.bottom + 0.5;
+                        const inPane = (b) => b.left >= edge.left - 0.5 && b.right <= edge.right + 0.5;
+                        /** The figure an amount's piece holds: its own text with a digit in it (none: the piece is no amount). */
+                        const figureOf = (piece) => [...piece.childNodes].find((n) => n.nodeType === 3 && /\d/.test(n.textContent)) ?? null;
+                        const names = [], figures = [], amounts = [], cells = [], tags = [], broken = [], pool = []; // prettier-ignore
+                        for (const table of pane.querySelectorAll("#hresting, #hlines")) {
+                            const heads = [...table.querySelectorAll("thead th")].map((h) => h.textContent), of = table.id === "hlines" ? "a line" : "an order that rests"; // prettier-ignore
+                            for (const row of table.querySelectorAll("tbody tr")) {
+                                [...row.children].forEach((cell, i) => {
+                                    if (!shown(cell)) return;
+                                    const c = cell.getBoundingClientRect(), column = heads[i], says = cell.textContent.replace(/\s+/g, " ").trim().slice(0, 60); // prettier-ignore
+                                    const toks = [...cell.querySelectorAll(".tok")];
+                                    // A NAME: all of it drawn (not cut at its edge, not held to one line of more), within its cell and the pane
+                                    for (const tok of toks) {
+                                        const name = tok.querySelector(".nm"), coin = tok.querySelector(".coin"), text = name?.textContent ?? "", drawn = name ? boxes(name) : []; // prettier-ignore
+                                        names.push({
+                                            of, column, text, in: says, coin: !!coin && coin.getBoundingClientRect().width > 0, told: tok.title.includes(text), lines: new Set(drawn.map((b) => Math.round(b.top))).size,
+                                            cut: !name || name.scrollWidth > name.clientWidth + 1 || name.scrollHeight > name.clientHeight + 1 || drawn.length === 0,
+                                            whole: drawn.every((b) => within(b, c) && inPane(b)) && within(tok.getBoundingClientRect(), c),
+                                        }); // prettier-ignore
+                                    }
+                                    if (cell.hasAttribute("data-time")) return;
+                                    // A FIGURE (an amount, a price, a fee, an order's number: every text of the cell with a digit in it
+                                    // that is not a token's name or a tag's word): one piece on one line, within its cell and the pane
+                                    const texts = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+                                    for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+                                        if (!/\d/.test(node.textContent) || node.parentElement.closest(".tok, .tag") || !shown(node.parentElement)) continue;
+                                        const f = boxes(node);
+                                        figures.push({ of, column, says: node.textContent.trim(), in: says, one: f.length === 1, whole: f.length > 0 && f.every((b) => within(b, c) && inPane(b)) });
+                                    }
+                                    // AN AMOUNT AND ITS TOKEN: the token once, right after the figure on its line or under it at the same edge
+                                    const pieces = [...cell.querySelectorAll(".of")].filter((piece) => figureOf(piece));
+                                    for (const piece of pieces) {
+                                        const text = figureOf(piece), own = [...piece.querySelectorAll(".tok")], f = boxes(text), b = f[0] ?? null, t = own[0]?.getBoundingClientRect() ?? null; // prettier-ignore
+                                        const after = f.length === 1 && !!t && Math.abs(mid(b) - mid(t)) <= 6 && b.right <= t.left + 1, under = f.length === 1 && !!t && t.top >= b.bottom - 4 && Math.abs(t.right - b.right) <= 1.5; // prettier-ignore
+                                        amounts.push({ of, column, says: `${text.textContent.trim()} ${own[0]?.querySelector(".nm")?.textContent ?? "(no token)"}`, digits: text.textContent.trim().length, places: (/\.(\d+)/.exec(text.textContent)?.[1] ?? "").length, tokens: own.length, place: after ? "after" : under ? "under" : "apart" });
+                                    }
+                                    // THE CELL: every token of it belongs to an amount of it or to the market's name, each by its coin and
+                                    // its name; no token's name is written a second time in words; nothing of it is wider than it; a
+                                    // market's stroke stands right after the first name, on that name's line, before the second name
+                                    const pair = cell.querySelector(".pair"), market = !!pair;
+                                    if (toks.length || pieces.length) {
+                                        const bare = cell.cloneNode(true);
+                                        for (const tok of bare.querySelectorAll(".tok")) tok.remove();
+                                        const words = bare.textContent;
+                                        let stroke = true;
+                                        if (market) {
+                                            const [first, second] = [...pair.querySelectorAll(".tok")], sl = pair.querySelector(".sl")?.getBoundingClientRect() ?? null; // prettier-ignore
+                                            const name = first?.querySelector(".nm") ?? null, box = name?.getBoundingClientRect() ?? null, last = name ? boxes(name).at(-1) ?? null : null, next = second?.getBoundingClientRect() ?? null; // prettier-ignore
+                                            // (on the last line of the first name, no further from the name than a letter is wide, and
+                                            // the second name after it or on a line under it)
+                                            stroke = !!sl && sl.width > 0 && !!last && !!next && Math.abs(mid(sl) - mid(last)) <= 8 && sl.left >= box.right - 0.5 && sl.left - box.right <= 6 && (next.top >= sl.bottom - 4 || next.left >= sl.right - 0.5);
+                                        }
+                                        cells.push({
+                                            of, column, says, market, stroke, coins: toks.every((tok) => tok.querySelector(".coin")?.getBoundingClientRect().width > 0 && (tok.querySelector(".nm")?.textContent ?? "") !== ""),
+                                            once: market ? toks.length === 2 && pieces.length === 0 : toks.length === pieces.length && pieces.every((piece) => piece.querySelectorAll(".tok").length === 1),
+                                            twice: toks.some((tok) => { const name = tok.querySelector(".nm")?.textContent ?? ""; return name !== "" && words.includes(name); }),
+                                            wider: cell.scrollWidth > cell.clientWidth + 1,
+                                        }); // prettier-ignore
+                                    }
+                                    // WHAT A LINE IS (its tag): all of its words drawn, within its cell and the pane
+                                    for (const tag of cell.querySelectorAll(".tag")) { const b = tag.getBoundingClientRect(); if (b.width > 0) tags.push({ of, says: tag.textContent, whole: within(b, c) && inPane(b) && tag.scrollWidth <= tag.clientWidth + 1 && boxes(tag).every((w) => within(w, b)), lines: new Set(boxes(tag).map((w) => Math.round(w.top))).size }); } // prettier-ignore
+                                });
+                            }
+                        }
+                        // (the time of day: one piece)
+                        for (const cell of pane.querySelectorAll("#hlines tbody td:first-child")) {
+                            const walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+                            for (let node = walk.nextNode(); node; node = walk.nextNode()) if (/\d:\d\d/.test(node.textContent) && boxes(node).length !== 1) broken.push(node.textContent);
+                        }
+                        // (a pool's line: the lines its two amounts stand on)
+                        for (const row of pane.querySelectorAll('#hlines tr[data-what="ENTER"], #hlines tr[data-what="EXIT"]')) {
+                            // (the lines of the cell: the middles of its pieces, each amount with its token and the sign between
+                            // them; a new line where one is 10 px lower)
+                            const mids = [...row.children[3].childNodes].flatMap((piece) => (piece.nodeType === 3 ? boxes(piece) : [piece.getBoundingClientRect()])).filter((b) => b.width > 0).map(mid).sort((a, b) => a - b); // prettier-ignore
+                            pool.push({ what: row.dataset.what, tokens: row.children[3].querySelectorAll(".tok").length, lines: mids.filter((m, i) => i === 0 || m - mids[i - 1] > 10).length, high: Math.round(row.getBoundingClientRect().height) });
+                        }
+                        // (what the pane holds, from its top to the foot of the last thing in it, against its own height)
+                        const tables = [...pane.querySelectorAll("table")].map((t) => t.getBoundingClientRect()), foot = Math.max(...[...pane.children].map((e) => e.getBoundingClientRect().bottom)); // prettier-ignore
+                        return {
+                            names, figures, amounts, cells, tags, pool, broken: [...new Set(broken)], resting: pane.querySelectorAll("#hresting tbody tr").length,
+                            tables: tables.map((t) => Math.ceil(t.width)), pane: pane.clientWidth, scrolls: pane.scrollWidth - pane.clientWidth,
+                            holds: pane.clientHeight, high: Math.round(foot - edge.top - pane.clientTop + pane.scrollTop), down: pane.scrollHeight - pane.clientHeight, own: getComputedStyle(pane).overflowY,
+                            interest: pane.querySelectorAll('#hlines tr.hloan[data-loan-line="of which interest"]').length,
+                        }; // prettier-ignore
+                    });
+                    const widest = /widest/.test(state), long = /long names/.test(state), cols = (name) => read.amounts.filter((f) => f.of === "a line" && f.column === name), bad = (all, is) => all.filter(is).slice(0, 4), lines = (what) => read.pool.filter((l) => l.what === what).length; // prettier-ignore
+                    ok(read.names.length > 5 && read.names.every((n) => !n.cut && n.whole), `${cell}: a name is cut, or is not whole within its cell and the pane`, bad(read.names, (n) => n.cut || !n.whole));
+                    ok(read.names.every((n) => n.coin && n.told), `${cell}: a token stands without its coin, or does not say the whole of itself to the pointer`, bad(read.names, (n) => !n.coin || !n.told));
+                    ok(read.names.every((n) => n.text.length > 14 || n.lines === 1), `${cell}: a name of up to fourteen letters stands on more than one line`, bad(read.names, (n) => n.text.length <= 14 && n.lines !== 1));
+                    ok(read.figures.length > 5 && read.figures.every((f) => f.one && f.whole), `${cell}: a figure is broken over two lines, or is not whole within its cell and the pane`, bad(read.figures, (f) => !f.one || !f.whole));
+                    ok(read.amounts.length > 5 && read.amounts.every((f) => f.tokens === 1 && f.place !== "apart"), `${cell}: an amount's token does not stand once, right after the figure on its line or under it at the same edge`, bad(read.amounts, (f) => f.tokens !== 1 || f.place === "apart"));
+                    ok(read.cells.every((c) => c.once && c.coins && !c.twice && !c.wider), `${cell}: a cell does not name each token once, by its coin and its name (an amount with no token, a name written again in words), or holds more than its width`, bad(read.cells, (c) => !(c.once && c.coins && !c.twice && !c.wider)));
+                    ok(read.cells.every((c) => c.stroke), `${cell}: a market's stroke does not stand right after its first name, on that name's last line`, bad(read.cells, (c) => !c.stroke));
+                    ok(read.tags.length > 3 && read.tags.every((t) => t.whole && t.lines <= 2), `${cell}: what a line is (its tag) is not whole within its cell, or stands on more than two lines`, bad(read.tags, (t) => !t.whole || t.lines > 2));
+                    ok(read.broken.length === 0, `${cell}: the time of day is broken over two lines`, read.broken.slice(0, 4));
+                    ok(read.tables.every((t) => t <= read.pane) && read.scrolls <= 0, `${cell}: a table is wider than the pane, or the pane scrolls sideways`, { tables: read.tables, pane: read.pane, scrolls: read.scrolls });
+                    ok(read.own === "auto" && (read.high > read.holds ? read.down > 0 : read.down <= 0), `${cell}: the pane does not scroll down, or scrolls where what it holds is no more than its height`, { holds: read.holds, high: read.high, down: read.down, own: read.own });
+                    if (!widest && !long) ok(read.pool.every((l) => l.tokens === 2 && l.lines <= 2), `${cell}: a pool's line is not its two amounts on one line or two`, read.pool);
+                    if (state === "short names") ok(read.pool.length > 0 && read.resting > 0 && read.amounts.some((f) => f.of !== "a line") && read.names.some((n) => n.text.length > 5), `${cell}: the walk's premise, a pool's line, an order that rests with an amount and a name of more than five letters`, { pool: read.pool, resting: read.resting, names: [...new Set(read.names.map((n) => n.text))] });
+                    if (long) ok(read.names.some((n) => n.text.length > 14) && read.names.some((n) => n.of !== "a line" && n.text.length > 5), `${cell}: the walk's premise, a name longer than the page shows elsewhere (over 14 letters), and a name of more than five letters in an order that rests`, [...new Set(read.names.map((n) => `${n.of}: ${n.text}`))]);
+                    if (widest) {
+                        // (THE PREMISES of the widest: thirteen whole digits, eight places, both pool lines, the interest's line; where
+                        // the window shows them, both tokens of a market and a fee; and at 1280 wide, where the pane is at its
+                        // narrowest for six columns, a token that went under its figure)
+                        ok(cols("Amount").some((f) => f.digits >= 22) && cols("Amount").some((f) => f.places === 8) && lines("ENTER") > 0 && lines("EXIT") > 0 && read.interest > 0, `${cell}: the walk's premise, a figure of thirteen whole digits and one of eight places, a pool entered and one left, and a loan's interest on its own line`, { figures: [...new Set(cols("Amount").map((f) => f.says))].slice(0, 12), pool: read.pool, interest: read.interest });
+                        if (wide > 700) ok(cols("Fee").some((f) => f.digits >= 13) && read.cells.some((c) => c.of === "a line" && c.market), `${cell}: the walk's premise, a fee of thirteen characters or more and a market by its two tokens`, { fees: cols("Fee").map((f) => f.says).slice(0, 6), markets: read.cells.filter((c) => c.market).map((c) => c.says).slice(0, 3) });
+                        if (wide === 1280) ok(read.amounts.some((f) => f.place === "under"), `${cell}: the walk's premise, at 1280 wide a token stands under its figure (the line gave way, not what it says)`, read.amounts.filter((f) => f.digits >= 13).slice(0, 6));
                     }
-                    // (the time of day: one piece)
-                    for (const cell of pane.querySelectorAll("#hlines tbody td:first-child")) {
-                        const walk = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
-                        for (let node = walk.nextNode(); node; node = walk.nextNode()) if (/\d:\d\d/.test(node.textContent) && boxes(node).length !== 1) broken.push(node.textContent);
-                    }
-                    // (the room a column has over what stands in it: the time's, over the wider of its two pieces; the
-                    // market's, over the widest of its names as they are drawn)
-                    const inner = (cell) => { const c = getComputedStyle(cell); return cell.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight); }; // prettier-ignore
-                    let timeSpare = null, marketSpare = null, twoLines = false;
-                    for (const cell of pane.querySelectorAll("#hlines tbody td:first-child")) {
-                        const pieces = [...cell.children].map((e) => e.getBoundingClientRect());
-                        if (pieces.length !== 2) continue;
-                        twoLines ||= pieces[1].top > pieces[0].top + 6;
-                        timeSpare = Math.min(timeSpare ?? Infinity, Math.round(inner(cell) - Math.max(pieces[0].width, pieces[1].width)));
-                    }
-                    for (const cell of pane.querySelectorAll("#hlines tbody td:nth-child(3)")) {
-                        const names = cell.querySelector(".pair")?.getBoundingClientRect();
-                        if (names?.width) marketSpare = Math.min(marketSpare ?? Infinity, Math.round(inner(cell) - names.width));
-                    }
-                    // (a pool's line: the lines its two amounts stand on)
-                    for (const row of pane.querySelectorAll('#hlines tr[data-what="ENTER"], #hlines tr[data-what="EXIT"]')) {
-                        // (the lines of the cell: the middles of its pieces, each amount with its token and the sign between
-                        // them; a new line where one is 10 px lower)
-                        const mids = [...row.children[3].childNodes].flatMap((piece) => (piece.nodeType === 3 ? boxes(piece) : [piece.getBoundingClientRect()])).filter((b) => b.width > 0).map(mid).sort((a, b) => a - b); // prettier-ignore
-                        pool.push({ tokens: row.children[3].querySelectorAll(".tok").length, lines: mids.filter((m, i) => i === 0 || m - mids[i - 1] > 10).length, high: Math.round(row.getBoundingClientRect().height) });
-                    }
-                    const tables = [...pane.querySelectorAll("table")].map((t) => Math.ceil(t.getBoundingClientRect().width));
-                    return { split, out, shortCut, untold, broken: [...new Set(broken)], pool, amounts, cut, longNames, timeSpare, marketSpare, twoLines, resting: pane.querySelectorAll("#hresting tbody tr").length, tables, pane: pane.clientWidth, scrolls: pane.scrollWidth - pane.clientWidth };
-                });
-                ok(read.amounts > 5 && read.split.length === 0, `History, ${state}: a figure and its token are not on one line`, read.split.slice(0, 4));
-                ok(read.out.length === 0, `History, ${state}: a figure or its token is outside its cell or the pane`, read.out.slice(0, 4));
-                ok(read.shortCut.length === 0, `History, ${state}: a short name is cut`, read.shortCut.slice(0, 4));
-                ok(read.untold.length === 0, `History, ${state}: a name that is cut does not say the whole of itself to the pointer`, read.untold.slice(0, 4));
-                ok(read.broken.length === 0, `History, ${state}: the time of day is broken over two lines`, read.broken.slice(0, 4));
-                ok(read.pool.every((l) => l.tokens === 2 && l.lines <= 2), `History, ${state}: a pool's line is not its two amounts on one line or two`, read.pool);
-                ok(read.tables.every((t) => t <= read.pane) && read.scrolls <= 0, `History, ${state}: a table is wider than the pane`, { tables: read.tables, pane: read.pane, scrolls: read.scrolls });
-                // (three columns, where the table is short of room: the time stands on two lines in a column of no more
-                // than they need, and the market's column has no more than its names need: the room goes to the names)
-                if (width > 1100 && width < 1500 && read.cut > 0) ok(read.twoLines && read.timeSpare !== null && read.timeSpare <= 2 && read.marketSpare !== null && read.marketSpare <= 2, `History, ${state}: names are cut while the time's or the market's column has room to spare`, { time: read.timeSpare, market: read.marketSpare, twoLines: read.twoLines });
-                if (long) ok(read.cut > 0, `History, ${state}: the walk's premise, a long name is cut`, read);
-                else if (state === "short names") ok(read.pool.length > 0 && read.resting > 0 && read.longNames > 0, `History, ${state}: the walk's premise, a pool's line, an order that rests and a name of more than five letters`, read);
-                await page.close();
+                    await page.close();
+                }
             }
         }
         // ---- "sheet": THE CLOSE SHEET OPENS WITH THE FOCUS ON THE PART THAT IS CHOSEN. The browser gives the focus to a

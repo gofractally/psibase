@@ -466,7 +466,8 @@ function History(props: { /** The market the page shows. */ market: Market; tail
                             // (A POOL'S LINE says what was pooled of the market's two tokens: its own token and amount are the
                             // pool's shares, which no line shows.)
                             const pooled = e.what === "ENTER" || e.what === "EXIT";
-                            // (A FIGURE AND ITS TOKEN ARE ONE: `Of` keeps them on one line, whatever room the table has)
+                            // (A FIGURE AND ITS TOKEN ARE ONE PIECE EACH: `Of` keeps the figure whole and its token right after
+                            // it, or under it where the table is short of room; no name and no figure is cut: ex.css)
                             // (a line that names no market, a deposit or a withdrawal, names its token as her balances do: `namedIn`)
                             const own: ReactNode = pooled ? "—" : t ? <Of>{amount(e.amount, t.precision)} <Tok t={t} m={m ?? namedIn(t, props.market, page.markets)} /></Of> : String(e.amount);
                             let amt: ReactNode = own, price = "—", fee: ReactNode = "—", what = WHAT[e.what] ?? e.what, cls = ""; // prettier-ignore
@@ -504,7 +505,7 @@ function History(props: { /** The market the page shows. */ market: Market; tail
                                     {/* (the day and the time of day are each one, and stand on two lines where the table is short of room) */}
                                     <td className="dim wrap" data-time><Of>{dayText(e.time)},</Of> <Of>{timeText(e.time)}</Of></td>
                                     <td className="wrap" style={{ textAlign: "left" }}><span className={"tag " + cls}>{what}</span>{(e.what === "PAYOUT" || line?.order) && e.order !== null && <> <span className="dim" data-order>#{String(e.order)}</span></>}</td>
-                                    {/* (the market's column gives way: two long names are cut in it, and the table is never wider than its pane) */}
+                                    {/* (the market's column gives way: its second name goes under its first; no name is cut) */}
                                     <td className="hide-n wrap tk">{m ? <Pair m={m} /> : "—"}</td>
                                     <td className="wrap">{amt}</td>
                                     <td className="hide-n" data-price>{price}</td>
