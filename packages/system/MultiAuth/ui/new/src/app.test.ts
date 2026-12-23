@@ -31,6 +31,21 @@ const go = async (hash: string) => {
     await settle();
 };
 
+/**
+ * FROM NOW ON NOBODY WHO LISTENS AFTERWARDS IS TOLD THAT THE FRAGMENT CHANGED (`hashchange` is stopped here, ahead of
+ * a page mounted after this): what such a page then draws, it draws by itself. (A counter would not do: this DOM
+ * says `hashchange` at `pushState` and `replaceState` too, which no browser does.)
+ */
+const deafen = () => {
+    const silence = (event: Event) => event.stopImmediatePropagation();
+    window.addEventListener("hashchange", silence);
+    listening.push(() => window.removeEventListener("hashchange", silence));
+};
+let listening: (() => void)[] = [];
+
+/** The address without its origin, as it is written: a fragment that is there and empty is seen (`#`). */
+const address = () => window.location.href.slice(window.location.origin.length);
+
 /** What marks each view, where it is drawn. */
 const VIEWS = { list: "#list, #welcome", form: "#new-account", guide: "#guide", details: "#details", separate: "#separate" };
 
@@ -38,7 +53,7 @@ const VIEWS = { list: "#list, #welcome", form: "#new-account", guide: "#guide", 
  * `create`: how the network answers an account that is asked for (not said: as the dummy does). `starting`: while it
  * answers true the hooks do not know yet who is signed in.
  */
-type Opened = { starting?: () => boolean; create?: (dummy: Dummy) => AppHooks["making"]["create"]; drawn?: Drawn | (() => Drawn); env?: Partial<Env> };
+type Opened = { starting?: () => boolean; create?: (dummy: Dummy) => AppHooks["making"]["create"]; drawn?: Drawn | (() => Drawn); env?: Partial<Env>; /** The page is told of no change of the fragment (`deafen`). */ deaf?: boolean };
 
 /** The page opened at `hash`. `options.user: ""`: nobody is signed in. */
 const open = async (hash = "", options: DummyOptions = {}, opened: Opened = {}) => {
@@ -61,6 +76,7 @@ const open = async (hash = "", options: DummyOptions = {}, opened: Opened = {}) 
         };
     };
     const say = (told: Session) => [...heard].forEach((handler) => handler(told));
+    if (opened.deaf) deafen();
     const app = mountApp(page, dummy as Dummy & AppHooks, opened.drawn ?? {}, { account: ACCOUNT, ...opened.env });
     await settle();
     const q = <T extends HTMLElement = HTMLElement>(selector: string) => page.querySelector<T>(selector);
@@ -78,12 +94,29 @@ const open = async (hash = "", options: DummyOptions = {}, opened: Opened = {}) 
         q<HTMLFormElement>("#new-account")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
         await settle();
     };
+    /**
+     * A press on what `selector` finds, as a pointer makes one (`how`: a modifier key held, another button). Answers
+     * whether THE PAGE took the press for its own (`preventDefault`), as whoever hears the press after the page finds
+     * it. The browser's own following of a link is kept out of the test: what this page leaves to the browser is left
+     * undone here.
+     */
+    const press = (selector: string, how: MouseEventInit = {}) => {
+        let taken: boolean | undefined;
+        const after = (event: Event) => {
+            taken = event.defaultPrevented;
+            event.preventDefault();
+        };
+        document.addEventListener("click", after);
+        q(selector)!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...how }));
+        document.removeEventListener("click", after);
+        return taken;
+    };
     /** The rows of the list: each account and how it stands. */
     const rows = () => [...page.querySelectorAll<HTMLElement>("#accounts [data-account]")].map((row) => `${row.dataset.account} ${row.dataset.state}`);
     const href = (selector: string) => q(selector)?.getAttribute("href");
     const signIns = () => dummy.calls.filter((call) => call === "sign-in").length;
     const owners = () => [...page.querySelectorAll<HTMLElement>("#owners [data-owner]")].map((row) => row.dataset.owner);
-    return { page, dummy, app, say, q, views, type, submit, rows, owners, href, signIns, view: () => document.body.dataset.view };
+    return { page, dummy, app, say, q, views, type, submit, press, rows, owners, href, signIns, view: () => document.body.dataset.view };
 };
 
 let up: { stop(): void }[] = [];
@@ -101,6 +134,8 @@ beforeEach(async () => {
 afterEach(() => {
     for (const app of up) app.stop();
     up = [];
+    for (const end of listening) end();
+    listening = [];
     vi.restoreAllMocks();
 });
 
@@ -204,6 +239,88 @@ describe("the page, for whoever is signed in", () => {
         await go("#new");
         await go("");
         expect.soft([page.rows()[0], page.dummy.calls.length]).toEqual(["weekend-trip making", 1]);
+    });
+
+    it("leaves the form for the list IN PLACE once an account is asked for: the address has no fragment, the list is drawn at once, no entry is added, and no change of the fragment is needed for it", async () => {
+        const page = await opening("#new", {}, { deaf: true, create: (dummy) => (draft) => (dummy.calls.push(`create ${draft.name}`), new Promise(() => {})) });
+        const start = address();
+        expect.soft(start.endsWith("#new")).toBe(true);
+        const list = start.slice(0, -"#new".length);
+        const pushed = vi.spyOn(window.history, "pushState");
+        page.type(`#${CALLED.id}`, "weekend-trip");
+        page.q<HTMLFormElement>("#new-account")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        expect.soft([address(), page.views(), page.rows()[0]]).toEqual([list, ["list"], "weekend-trip making"]);
+        await settle();
+        // (The form's entry became the list's: none was added.)
+        expect.soft([pushed.mock.calls.length, address(), page.views()]).toEqual([0, list, ["list"]]);
+    });
+
+    it("goes from view to view ITSELF at a press on one of its own links: the address is the view's, the view is drawn at once, an entry is added for it, and no change of the fragment is needed", async () => {
+        const page = await opening("", {}, { deaf: true });
+        const pushed = vi.spyOn(window.history, "pushState");
+        const walked: unknown[] = [];
+        // The list's one action, the form's way back, "How it works", the long text, and back from each.
+        for (const link of ["#new", "#back", "#guide-link", "#details-link", "#back", "#back"]) walked.push([page.press(link), window.location.hash, address().endsWith("#"), page.views()]);
+        expect.soft(walked).toEqual([
+            [true, "#new", false, ["form"]],
+            [true, "", true, ["list"]],
+            [true, "#how", false, ["guide"]],
+            [true, "#details", false, ["details"]],
+            [true, "#how", false, ["guide"]],
+            [true, "", true, ["list"]],
+        ]);
+        await settle();
+        expect.soft([pushed.mock.calls.length, page.views()]).toEqual([6, ["list"]]);
+    });
+
+    it("adds no second entry for a link to the address the page is at: the view is drawn, and that is all", async () => {
+        const note = () => {
+            const view = document.createElement("section");
+            view.id = "note";
+            const self = document.createElement("a");
+            self.id = "self";
+            self.href = "#note";
+            const on = document.createElement("a");
+            on.id = "on";
+            on.href = "#new";
+            view.append(self, on);
+            return view;
+        };
+        const page = await opening("#note", {}, { deaf: true, env: { other: (hash) => (hash === "#note" ? note() : null) } });
+        const pushed = vi.spyOn(window.history, "pushState");
+        const first = page.q("#note");
+        expect.soft([page.press("#self"), window.location.hash, pushed.mock.calls.length, !!page.q("#note"), page.q("#note") === first]).toEqual([true, "#note", 0, true, false]);
+        // (And a link of that view to another address is followed as any is.)
+        expect.soft([page.press("#on"), window.location.hash, pushed.mock.calls.length, page.views()]).toEqual([true, "#new", 1, ["form"]]);
+    });
+
+    it("leaves a press with a modifier key or with another button to the browser, and a link that is not to one of its views", async () => {
+        const page = await opening("", {}, { deaf: true });
+        const pushed = vi.spyOn(window.history, "pushState");
+        const left = ([{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }] as MouseEventInit[]).map((how) => page.press("#new", how));
+        expect.soft([left, window.location.hash, page.views(), pushed.mock.calls.length]).toEqual([[false, false, false, false, false], "", ["list"], 0]);
+        // (An account's own page is another page: its row is a link the page does not follow.)
+        expect.soft([page.href('[data-account="savings22"]')?.startsWith("/#/savings22/"), page.press('[data-account="savings22"]'), page.views(), pushed.mock.calls.length]).toEqual([true, false, ["list"], 0]);
+        // (The same link as the first, pressed plainly: the page's.)
+        expect.soft([page.press("#new"), page.views()]).toEqual([true, ["form"]]);
+    });
+
+    it("draws the view of the address Back leads to: told that the tab moved (popstate), with no change of the fragment said", async () => {
+        const page = await opening("", {}, { deaf: true });
+        expect.soft([page.press("#new"), page.views()]).toEqual([true, ["form"]]);
+        // BACK, as a browser does it for an entry the page added itself: the address is the entry's before, and the
+        // page is told that the tab moved. (Stood in for here: the address put back with no word to the page, and
+        // then the browser's word.)
+        const real = Object.getPrototypeOf(window.history).replaceState as History["replaceState"];
+        real.call(window.history, null, "", `${window.location.pathname}${window.location.search}`);
+        expect.soft(page.views()).toEqual(["form"]);
+        window.dispatchEvent(new Event("popstate"));
+        expect.soft([window.location.hash, page.views()]).toEqual(["", ["list"]]);
+        // (Told again of the address it is drawn for: not drawn anew. What is typed stays.)
+        expect.soft(page.press("#new")).toBe(true);
+        page.type(`#${CALLED.id}`, "half-typed");
+        window.dispatchEvent(new Event("popstate"));
+        expect.soft(page.q<HTMLInputElement>(`#${CALLED.id}`)!.value).toBe("half-typed");
     });
 
     it("opens the form filled in with the refused one its address names, and Edit on the list leads there", async () => {
