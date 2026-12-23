@@ -21,10 +21,18 @@
 // WHAT IT SAYS, for each fault: "RED AT ITS STEP" and the walk's line; or what was wrong: "GREEN" (the walk did not
 // see it), "RED AT ANOTHER STEP" (the first step that failed is not the one named), "NOT BUILT".
 // AT THE END Home and the app are built once more with nothing planted and put on the chain.
+//
+// A BUILD THAT FAILED IS NEVER TAKEN AS BUILT: FAULT_PUT and FAULT_BUILD are run by the build step of every fault run
+// here (fault-build.mjs). Ended with anything but 0, ended by a signal, not started, WHETHER OR NOT IT SAID ANYTHING:
+// the fault is said by name (NOT BUILT, and how the command ended), nothing is walked for it, and the run ends with 1.
+// WHAT IS ON THE CHAIN is not looked at here: that the walk walks what this fault's command put there rests on that
+// command's own exit. Held by mock-faults.selftest.mjs (FAULT_STAND_INS, below).
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { buildStep } from "./fault-build.mjs";
 
 const tree = process.env.FAULT_TREE ?? path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -53,7 +61,7 @@ const PROMPT = `void navigator.credentials.get({ publicKey: { challenge: new Uin
  * `step`: the step of background.mjs the fault must turn red (its first red). `find` stands exactly once in `file`;
  * `put` takes its place. `more`: further places of the same fault (each in `file`, or in a file of its own).
  */
-const FAULTS = [
+const OWN = [
     // ---- step 2: the app is added and opened from Home's grid; never asked, its plugin's own send is refused ----
     { step: 2, name: "an icon of the home screen opens nothing", file: MAIN, find: `            tryAgain(app);\n            show(app, undefined, true, undefined, "pressed");\n        },\n        onRemove:`, put: `            tryAgain(app);\n        },\n        onRemove:` },
     { step: 2, name: "adding an app asks the passkey", file: MAIN, find: "    adding = app;\n    drawStore();\n    void hooks\n        .addApp(app)", put: `    adding = app;\n    drawStore();\n    ${PROMPT}\n    void hooks\n        .addApp(app)` },
@@ -101,6 +109,8 @@ const FAULTS = [
     { step: 8, name: `"Allow" is said as Not now`, file: TSX, find: `onClick={() => questions.answer("allow")}>`, put: `onClick={() => questions.answer("not-now")}>` },
 ];
 
+// (FAULT_STAND_INS: for mock-faults.selftest.mjs and nobody else. A folder whose faults.json is the faults.)
+const FAULTS = process.env.FAULT_STAND_INS ? JSON.parse(readFileSync(path.join(process.env.FAULT_STAND_INS, "faults.json"), "utf8")) : OWN;
 // (Several parts of names: "a|b".)
 const chosen = only ? FAULTS.filter((fault) => only.split("|").some((part) => fault.name.includes(part))) : FAULTS;
 if (!chosen.length) {
@@ -116,7 +126,14 @@ const putBack = () => {
     for (const [file, text] of planted) writeFileSync(file, text);
     planted = new Map();
 };
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => (putBack(), process.exit(130)));
+/** The build that is running now, if one is. */
+const running = new Set();
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"])
+    process.on(signal, () => {
+        for (const child of running) child.kill("SIGKILL");
+        putBack();
+        process.exit(130);
+    });
 const plant = (fault) => {
     for (const edit of editsOf(fault)) {
         const text = readFileSync(edit.file, "utf8");
@@ -126,11 +143,8 @@ const plant = (fault) => {
 };
 
 const run = (command, env = {}) => spawnSync("bash", ["-c", command], { encoding: "utf8", env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024 });
-/** Null, or why the command did not do its part: its last lines. */
-const made = (command) => {
-    const ran = run(command);
-    return ran.status === 0 ? null : `${ran.stdout}${ran.stderr}`.trim().split("\n").slice(-8).join(" | ").slice(0, 1500) || `it ended with ${ran.status ?? ran.signal} and said nothing`;
-};
+/** A command that builds (and, FAULT_PUT, puts on the chain), run by THE BUILD STEP (fault-build.mjs). Null: done; else why it is not taken as built. */
+const made = (command) => buildStep({ command: "bash", argv: ["-c", command], running });
 /** One run of the walk: its steps that passed, the lines of those that failed, the step of the first that failed, and whether it came to its end. */
 const walk = (stop) => {
     const ran = run(process.env.FAULT_WALK, stop ? { STOP: String(stop) } : {});
@@ -153,9 +167,9 @@ try {
         for (const fault of chosen) {
             plant(fault);
             try {
-                const failed = made(process.env.FAULT_BUILD);
-                if (failed) wrong++;
-                console.log(failed ? `NOT BUILT     ${fault.name}: ${failed}` : `built         ${fault.name}`);
+                const failed = await made(process.env.FAULT_BUILD);
+                if (failed !== null) wrong++;
+                console.log(failed !== null ? `NOT BUILT     ${fault.name}: ${failed}` : `built         ${fault.name}`);
             } finally {
                 putBack();
             }
@@ -163,16 +177,16 @@ try {
         console.log(wrong ? `\n${wrong} of ${chosen.length} faults were NOT built` : `\nevery fault is built with its fault planted (${chosen.length}): nothing was put on a chain or walked`);
     } else {
         // ---- no fault planted: the walk is green ----
-        let failed = made(process.env.FAULT_PUT);
-        if (failed) throw new Error(`Home and the app could not be built and put on the chain with nothing planted: ${failed}`);
+        let failed = await made(process.env.FAULT_PUT);
+        if (failed !== null) throw new Error(`Home and the app could not be built and put on the chain with nothing planted: ${failed}`);
         const whole = walk();
         console.log(whole.red.length || !whole.ended ? `no fault planted: NOT GREEN\n   ${whole.red.join("\n   ") || whole.tail}` : `no fault planted: every step green (${whole.ok} lines)`);
         if (whole.red.length || !whole.ended) throw new Error("the walk is not green with no fault planted: nothing below would say anything");
         for (const fault of chosen) {
             plant(fault);
             try {
-                failed = made(process.env.FAULT_PUT);
-                if (failed) {
+                failed = await made(process.env.FAULT_PUT);
+                if (failed !== null) {
                     wrong++;
                     console.log(`NOT BUILT           ${fault.name}: ${failed}`);
                     continue;
@@ -198,9 +212,9 @@ try {
     putBack();
     if (mode !== "plantable") {
         // ---- as it was: with nothing planted, built (and, for a walk, on the chain) again ----
-        const failed = made(mode === "build" ? process.env.FAULT_BUILD : process.env.FAULT_PUT);
-        console.log(failed ? `WITH NOTHING PLANTED, HOME AND THE APP COULD NOT BE ${mode === "build" ? "BUILT" : "PUT BACK ON THE CHAIN"}: ${failed}` : `Home and the app with nothing planted are ${mode === "build" ? "built" : "on the chain"} again`);
-        if (failed) wrong++;
+        const failed = await made(mode === "build" ? process.env.FAULT_BUILD : process.env.FAULT_PUT);
+        console.log(failed !== null ? `WITH NOTHING PLANTED, HOME AND THE APP COULD NOT BE ${mode === "build" ? "BUILT" : "PUT BACK ON THE CHAIN"}: ${failed}` : `Home and the app with nothing planted are ${mode === "build" ? "built" : "on the chain"} again`);
+        if (failed !== null) wrong++;
     }
 }
 process.exit(wrong ? 1 : 0);

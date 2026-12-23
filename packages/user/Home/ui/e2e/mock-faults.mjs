@@ -20,35 +20,24 @@
 // says after its words. What the walk says when it cannot press something ("... is not shown") is no check of the
 // list: such lines are counted under the fault and held against nothing.
 //
-// A BUILD THAT FAILED IS NEVER TAKEN AS BUILT (`unbuilt`, below): one that ends with anything but 0, one that is
-// ended by a signal (this run's own limit among them) and one that cannot be started, WHETHER OR NOT IT SAID
-// ANYTHING; and one that ends with 0 and wrote no page. The page's folder is emptied before each build, so the page
-// that is walked under a fault was written by the build made for that fault, never by one before it. A fault whose
-// page is not built is said by name (NOT BUILT, and how its build ended), nothing is walked for it, the faults after
-// it are run, and the run ends with 1. Held by mock-faults.selftest.mjs, which hands in a stand-in for the build and
-// one for the walk.
+// A BUILD THAT FAILED IS NEVER TAKEN AS BUILT (the build step and its rule are fault-build.mjs, which every fault run
+// of this folder builds by): one that ends with anything but 0, one that is ended by a signal (this run's own limit
+// among them) and one that cannot be started, WHETHER OR NOT IT SAID ANYTHING; and one that ends with 0 and wrote no
+// page. The page's folder is emptied before each build, so the page that is walked under a fault was written by the
+// build made for that fault, never by one before it. A fault whose page is not built is said by name (NOT BUILT, and
+// how its build ended), nothing is walked for it, the faults after it are run, and the run ends with 1. Held by
+// mock-faults.selftest.mjs, which hands in a stand-in for the build and one for the walk.
 //
 // ONE ENGINE A RUN. --jobs=N (4 at most): N copies, each with its own build and its own walk, at a time.
 // --json=<file>: what each check was turned red by is written there too (of the faults that were run).
-import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { buildStep, toItsEnd } from "./fault-build.mjs";
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pkg = path.join(here, "..");
-
-/**
- * WHY A BUILD IS NOT TAKEN AS BUILT; null where it is. BUILT: the command ended by itself with 0, and the page is
- * there. Whatever else has a reason, AND THE REASON IS NEVER EMPTY, whatever the build did or did not say. `made`:
- * how the command ended (`status`; the `signal` that ended it; `error`: it could not be started) and what it
- * printed (`out`).
- */
-export const unbuilt = (made, pageThere) => {
-    const said = made.out.trim().split("\n").slice(-6).join(" | ");
-    const how = made.error ? `could not be started (${made.error})` : made.signal ? `was ended by ${made.signal}` : made.status !== 0 ? `ended with ${made.status}` : pageThere ? null : "ended with 0 and wrote no page";
-    return how === null ? null : `the build ${how}${said ? `: ${said}` : ", and said nothing"}`;
-};
 
 /**
  * `faults`: each `{ name, file, find, put }` (`find` stands exactly once in `file`; `put` takes its place), and
@@ -93,24 +82,6 @@ export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName, bu
             process.exit(130);
         });
 
-    /** A command of this run's own, to its end: what it printed, and how it ended (`signal`: what ended it, this run's limit among them; `error`: it could not be started). */
-    const run = (command, argv, env, limit) =>
-        new Promise((done) => {
-            const child = spawn(command, argv, { cwd: pkg, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
-            running.add(child);
-            let out = "";
-            let error;
-            child.stdout.on("data", (chunk) => (out += chunk));
-            child.stderr.on("data", (chunk) => (out += chunk));
-            const tooLong = setTimeout(() => child.kill("SIGKILL"), limit);
-            child.on("error", (failed) => (error = String(failed?.message ?? failed)));
-            child.on("close", (status, signal) => {
-                clearTimeout(tooLong);
-                running.delete(child);
-                done({ out, status, signal, error });
-            });
-        });
-
     /** A check's words without what it measured: the brackets at its end (whatever stands in them, brackets too). */
     const plain = (line) => {
         const text = line.replace(/\s+/g, " ").trim();
@@ -130,17 +101,14 @@ export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName, bu
         cpSync(path.join(pkg, "src"), path.join(root, "src"), { recursive: true });
         return { root, page };
     };
-    /** The page built from a copy as the copy is now. Null: built; else why it is not taken as built (`unbuilt`). */
-    const build = async ({ root, page }) => {
-        // (The page's folder is this run's own, in its scratch. It is emptied first: a page that is there when the
-        // build has ended was written by THIS build, and a build that wrote none leaves none to be walked.)
-        rmSync(path.dirname(page), { recursive: true, force: true });
-        const made = await run(BUILD.command, BUILD.argv, { HOME_MOCK_ROOT: root, HOME_MOCK_OUT: path.dirname(page) }, 180_000);
-        return unbuilt(made, existsSync(page));
-    };
+    /**
+     * The page built from a copy as the copy is now, by THE BUILD STEP (fault-build.mjs). Null: built; else why it is
+     * not taken as built. (The page's folder, which the step empties first, is this run's own, in its scratch.)
+     */
+    const build = ({ root, page }) => buildStep({ command: BUILD.command, argv: BUILD.argv, cwd: pkg, env: { HOME_MOCK_ROOT: root, HOME_MOCK_OUT: path.dirname(page) }, limit: 180_000, running, page });
     /** The walk on a copy's page: its green checks, and its reds in order (`first`: the first red of its part of the walk). */
     const walk = async ({ page }) => {
-        const ran = await run(process.execPath, [path.resolve(here, WALK), engine, page, "none"], STOP ? { WALK_STOP: "1" } : { WALK_STOP: "" }, 330_000);
+        const ran = await toItsEnd(process.execPath, [path.resolve(here, WALK), engine, page, "none"], { cwd: pkg, env: { WALK_STOP: STOP ? "1" : "" }, limit: 330_000, running });
         const ok = [];
         const red = [];
         let clean = true;
