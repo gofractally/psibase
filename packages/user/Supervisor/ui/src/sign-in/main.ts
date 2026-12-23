@@ -59,6 +59,7 @@ import { nobodyInFront } from "./front";
 import { DOCK_ORIGIN, fromDock, inDock, keysOpened, leave } from "./in-dock";
 import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
 import { QUIET_KEY, isQuietRound } from "./quiet";
+import { type Login, type QuietEntry, goesOnWithoutLogin, goesStraightBack, takesLoginBack, tellsVault } from "./quiet-entry";
 import type { GuestSigner } from "./signup";
 import {
     NETWORK_KEY,
@@ -83,6 +84,7 @@ import {
     signedOutAccounts,
     loadDevice,
     loginFor,
+    tokenFor,
 } from "./device";
 import {
     Cancelled,
@@ -109,6 +111,7 @@ import {
     warmForLogIn,
     readPasskey,
     tellVaultChosen,
+    tellVaultEntered,
     vaultHoldsRequestFor,
     vaultEnterAs,
 } from "./passkey";
@@ -633,8 +636,12 @@ const signOutEverywhere = async () => {
  * `visitorOnly`: the app already holds an account's session, so only the
  * network-wide identity that usage is counted under is set, and the app's
  * own session is left as it is.
+ *
+ * `entry`: what kind of round this is and what became of the app's login in
+ * it (quiet-entry.ts), for the visit to the vault's own page and the way
+ * back from it.
  */
-const submitSession = async (session: GuestSession, visitorOnly = false, account?: string, grant?: SealedGrant) => {
+const submitSession = async (session: GuestSession, visitorOnly = false, account?: string, grant?: SealedGrant, entry?: { round: QuietEntry; login: Login }) => {
     // THROUGH THE VAULT'S OWN PAGE FIRST, in a browser where the vault's
     // frame in this page does not see the vault's own storage (it keeps a
     // framed origin's storage apart per site: gofractally/psibase#2376).
@@ -724,7 +731,14 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
             entering: fromEnteringPage(),
             again: last.again,
             back: back.href,
+            // (A login this round did not make is not taken back where the vault's page gives nothing: quiet-entry.ts.)
+            ...(entry && !takesLoginBack(entry.round, entry.login) ? { loginStays: true } : {}),
         });
+        // THIS PAGE'S RECORD HAD THE APP ENTERED AS THE ACCOUNT, and nobody pressed for the round: the vault is told
+        // so for this one visit to its own page, which gives the app's pages again what they were given before,
+        // where its own records say the same, and asks as ever where they do not (Vault enter/again.ts). The note's
+        // mark goes in the address below and nowhere else: the note is that visit's.
+        const entered = entry && tellsVault(entry.round) ? await tellVaultEntered(destination.app, account) : undefined;
         const handle = lastHandle();
         // (In place of this page: Back from the app is not to land in the middle of the round.)
         window.location.replace(
@@ -737,6 +751,7 @@ const submitSession = async (session: GuestSession, visitorOnly = false, account
                 active: record ? String(record.active.seq) : undefined,
                 keyFile: loadDevice().accounts.find((a) => a.name === account)?.source === "imported",
                 quiet: isQuiet(),
+                entered,
             }),
         );
         return new Promise<void>(() => undefined);
@@ -790,9 +805,10 @@ const resumeHandOver = async (): Promise<boolean> => {
     if (error === "quiet") {
         // The app sent the visitor here by itself and the vault's page would have had to ask:
         // nothing was asked or given, and the visitor goes back to the page they opened.
+        // (The app's login is taken back only where this round made it: `loginStays`, quiet-entry.ts.)
         window.sessionStorage.removeItem(BOUNCE_KEY);
         window.sessionStorage.removeItem(QUIET_KEY);
-        await undoLogin();
+        if (!kept.loginStays) await undoLogin();
         window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`);
         return true;
     }
@@ -801,7 +817,7 @@ const resumeHandOver = async (): Promise<boolean> => {
         // page could not): nobody is signed in to the app. The accounts are
         // shown, to choose again or not.
         window.sessionStorage.removeItem(BOUNCE_KEY);
-        await undoLogin();
+        if (!kept.loginStays) await undoLogin();
         go("account");
         return true;
     }
@@ -939,12 +955,29 @@ const enterApp = async (
         return;
     }
     window.sessionStorage.setItem(BOUNCE_KEY, String(Date.now()));
-    if (!signedIn) await loginFor(destination.app, account);
-    // This app, and no other: different apps may be different accounts,
-    // and each keeps its own until it is switched there
-    // (gofractally/psibase#2328).
-    rememberChoice(destination.app, account);
-    await submitSession(session, true, account, grant);
+    // WHAT KIND OF ROUND THIS IS (quiet-entry.ts): whether nobody pressed for it, and whether this page's own record
+    // has the app entered as the account, read AS IT STANDS, before the round's own choice is written below.
+    const round: QuietEntry = { quiet: isQuiet(), entered: choiceFor(destination.app) === account };
+    // (Whether the plugins here held the app's session as the account BEFORE the login below: asked only where the
+    // answer is used, in a round that would put back what was there. One that cannot be asked: not held.)
+    const held = !signedIn && tellsVault(round) && (await tokenFor(destination.app, account).catch(() => undefined)) !== undefined;
+    let login: Login = "none";
+    try {
+        if (!signedIn) await loginFor(destination.app, account);
+        // This app, and no other: different apps may be different accounts,
+        // and each keeps its own until it is switched there
+        // (gofractally/psibase#2328).
+        rememberChoice(destination.app, account);
+        if (!signedIn) login = held ? "held" : "made";
+    } catch (e) {
+        // NO KEY HERE TO SIGN THE LOGIN WITH (the browser ended, and with it what the vault's frame in this page
+        // kept), in a round nobody pressed for, into an app this page's record has entered as the account: the
+        // round goes on without one, and the record stands as it is. The vault's own page decides what the app's
+        // pages are given. (Whether there is a vault's own page to go by is asked only for such a round.)
+        const apart = tellsVault(round) && window.top === window && !(await vaultSharesStorage());
+        if (!goesOnWithoutLogin(round, apart, e)) throw e;
+    }
+    await submitSession(session, true, account, grant, { round, login });
 };
 
 /**
@@ -2075,6 +2108,15 @@ const start = async () => {
         return;
     }
 
+    // NOBODY PRESSED FOR THIS ROUND, and this page holds no session of its own to go on with (quiet-entry.ts
+    // `goesStraightBack`): the visitor is sent back to the page they opened, as every quiet round that would take a
+    // question is. They are not left on the first screen, which they did not ask for. (The round is over: its note
+    // for this tab goes, so that what next brings the visitor here is taken for what it is.)
+    if (destination.explicit && goesStraightBack(isQuiet(), !!session)) {
+        window.sessionStorage.removeItem(QUIET_KEY);
+        window.location.replace(`${await resolveAppOrigin(destination.app)}${destination.path}`);
+        return;
+    }
     if (session) {
         const device = loadDevice();
         const who = device.current ?? "No account yet";

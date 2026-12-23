@@ -58,6 +58,19 @@ describe("the address of the vault's own page", () => {
         expect(address.searchParams.has("pk")).toBe(false);
         expect(address.searchParams.has("owner")).toBe(false);
     });
+    it("carries the mark of the vault's note where the vault was told that this page's record has the app entered as the account (`en`), as it was answered; and says nothing of a note where the vault was not told: a round a person pressed for, or one whose note was not left", () => {
+        const mark = "AAECAwQFBgcICQoLDA0ODw";
+        const told = new URL(vaultPageAddress(VAULT, q({ app: "tokens", enter: REQUEST }), { ...to, quiet: true, entered: mark }));
+        expect(told.searchParams.get("en")).toBe(mark);
+        expect(told.searchParams.get("quiet")).toBe("1");
+        for (const not of [{ ...to }, { ...to, quiet: true }, { ...to, quiet: true, entered: undefined }, { ...to, entered: "" }, { ...to, handle: "ab".repeat(24), owner: "0", active: "3" }]) {
+            const address = new URL(vaultPageAddress(VAULT, q({ app: "tokens", enter: REQUEST }), not));
+            expect(address.searchParams.has("en"), JSON.stringify(not)).toBe(false);
+        }
+        // (The mark is in the address's query, not its fragment: the vault's page reads it as it reads the rest.)
+        expect(told.hash).toBe("");
+        expect(Object.fromEntries(told.searchParams)).toEqual({ account: "alice", app: "tokens", enter: REQUEST, quiet: "1", en: mark, return: to.back });
+    });
 });
 
 describe("what is taken from an address", () => {

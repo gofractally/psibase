@@ -9,6 +9,7 @@
 import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { forgetAccountKey, keepAccountKey, keepsAccountKey, signAsAccount } from "../keystore";
 import { openWith } from "../session";
+import { noteEntered } from "../enter/again";
 import { noteChosen } from "../enter/chosen";
 import { presentEpoch, raiseEpoch } from "../enter/epoch";
 import { dropGrant } from "../enter/kept";
@@ -306,6 +307,8 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
         case "pk/chosen":
             await noteChosen(String(request.app), String(request.account));
             return {};
+        case "pk/entered":
+            return { mark: await noteEntered(String(request.app), String(request.account)) };
         case "pk/enter-as": {
             // Only where this frame keeps the account's signing key itself
             // (under the sign-in page, in a browser that keeps this

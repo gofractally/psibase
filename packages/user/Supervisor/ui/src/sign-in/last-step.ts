@@ -70,6 +70,8 @@ export interface HandOver {
     again?: boolean;
     /** The address the vault's page was asked to come back to. */
     back?: string;
+    /** The app's login is not this round's (quiet-entry.ts `takesLoginBack`): it stays where the vault's page gave the app's pages nothing. */
+    loginStays?: boolean;
 }
 
 export const keepForVaultReturn = (kept: HandOver) => window.sessionStorage.setItem(RETURN_KEY, JSON.stringify(kept));

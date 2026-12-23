@@ -45,6 +45,13 @@
 // supplied. And a grant is bound to its app twice: the name is inside it,
 // and the seal is over it; the frame that opens it refuses one that is not
 // for the page it is under.
+//
+// THE SAME GRANT AGAIN is the one case with no question and nothing shown
+// to wait on (gofractally/psibase#3208, again.ts): this page's own copy
+// was whole, its record says this app was given this account at the epoch
+// that still stands, and the sign-in page said for this visit that its own
+// record has the app entered as the account. It is what the frame under the
+// app's pages would still hold, had the browser kept a frame's storage.
 import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { bytesToHex } from "@noble/hashes/utils";
 
@@ -59,8 +66,9 @@ import { whoseIs } from "../passkey/whose";
 import { adopt } from "../passkey/ops";
 import { chainId, idOf, rootHost } from "../session";
 import * as store from "../store";
+import { givenAgain, markOf } from "./again";
 import { noteAnswered, takeAnswered } from "./answered";
-import { takeChosen } from "./chosen";
+import { chosenFor } from "./chosen";
 import { epochs } from "./epoch";
 import { enteredByGroup } from "./groups";
 import { grantFor } from "./make-grant";
@@ -197,9 +205,11 @@ const seqOf = (name: string): bigint | undefined => {
 
 /**
  * Step 1: the account's vault, unlocked, and its signing key, in this
- * page's storage. Returns V (the caller wipes it).
+ * page's storage. Returns V (the caller wipes it), and whether it was all
+ * HERE ALREADY: the vault, its kept unlock and a signing key that still
+ * stands, so that nothing of a passkey was needed in this visit.
  */
-const ownCopy = async (beforePasskey: () => Promise<void>): Promise<Uint8Array | undefined> => {
+const ownCopy = async (beforePasskey: () => Promise<void>): Promise<{ v: Uint8Array | undefined; whole: boolean }> => {
     const id = await idOf(account);
     let record = await store.load(id);
     let v = record ? await store.recall(id) : undefined;
@@ -231,7 +241,7 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<Uint8Array |
         // this page was not come by then. The chain names the key kept
         // beside it, so the account exists and the vault is its own.
         if (record.provisional && chain && keptId !== undefined && keptId === safeKeyId(chain.active.key)) await store.confirm(id);
-        return v;
+        return { v, whole: true };
     }
     v?.fill(0);
     // Not here, or not whole: from what the account's passkey unlocked.
@@ -253,7 +263,7 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<Uint8Array |
         // all that was wanted. Where it does not, the key is under the
         // sign-in page only and an app's pages have none: such an account
         // cannot sign under an app there. That is not built.)
-        if (!record && query.get("keyfile") === "1") return undefined;
+        if (!record && query.get("keyfile") === "1") return { v: undefined, whole: false };
         if (query.get("tried") === "1")
             return stop("Your passkey is needed", `This browser's vault has no key for ${account} yet. Its passkey puts it there.`, {
                 label: "Use your passkey",
@@ -302,7 +312,7 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<Uint8Array |
     }
     const opened = await store.recall(id);
     if (!opened) return stop("The vault was not opened", `${account}'s vault could not be opened in this browser.`, { label: "Use your passkey", run: toPasskey });
-    return opened;
+    return { v: opened, whole: false };
 };
 
 const start = async () => {
@@ -321,8 +331,11 @@ const start = async () => {
     // FIRST: whatever happens next, it is used.
     const request = decodeRequest(query.get("enter"));
     const wanted = request !== undefined && !request.shared;
-    // (Taken whether or not there is anything to hand over: it also says the passkey may be used with no question.)
-    const noted = await takeChosen(app, account);
+    // (Taken whether or not there is anything to hand over: it also says the passkey may be used with no question.
+    // Not asked for in a round nobody pressed for, which has no press behind it: chosen.ts `chosenFor`.)
+    const noted = await chosenFor(app, account, query.get("quiet") === "1");
+    // (The sign-in page's OTHER note, that its own record has this app entered as this account, is not asked for
+    // here: only where it decides, and last. `givenAgain`, below.)
     // And this page's own note that the visitor answered its question, or had chosen, before it sent them to their
     // passkey: they are back from there (answered.ts).
     const answered = takeAnswered(window.sessionStorage, app, account);
@@ -368,7 +381,7 @@ const start = async () => {
         }
         noteAnswered(window.sessionStorage, app, account);
     };
-    const v = await ownCopy(beforePasskey);
+    const { v, whole } = await ownCopy(beforePasskey);
     try {
         // No request, or the frame said it sees this page's storage: there
         // is nothing to hand over. (If that was not true, the frame finds
@@ -376,8 +389,13 @@ const start = async () => {
         // request that does not say it.) Nor for an account with no vault.
         if (!v || !request || !wanted) return leave();
         const chainHex = bytesToHex(await chainId());
-        first = !(await store.getRecord(`partition:${chainHex}:${account}:${app}`));
-        if (chosen || approved || (await enteredByGroup(chainHex, app))) {
+        const given = await store.getRecord<{ epoch?: unknown }>(`partition:${chainHex}:${account}:${app}`);
+        first = !given;
+        if (await givenAgain({ withoutPasskey: whole, given, epoch: epochs()[account], mark: markOf(query.get("en")) }, app, account)) {
+            // THE SAME GRANT AGAIN (again.ts): nothing is asked, and there is nothing new to say. (The sign-in
+            // page's note was taken for it, last: the node is asked for it only where all the rest held and this
+            // visit's address carries the note's mark.)
+        } else if (chosen || approved || (await enteredByGroup(chainHex, app))) {
             screen(`${appHost} can now use ${account}`, `Pages of ${appHost} can sign as ${account} on this device, until you sign out.`);
             await new Promise((r) => setTimeout(r, SHOWN_MS));
         } else {

@@ -183,6 +183,68 @@ describe("who is given P: the grant the vault's own page makes (enter/make-grant
     });
 });
 
+describe("the vault's own record that an app was given an account (enter/make-grant.ts; gofractally/psibase#3208)", () => {
+    /** The vault's own storage with bob's vault open and a signing key kept, the cookies of its host, and the making of a grant for a frame's request. */
+    const own = async () => {
+        const place = browser();
+        place.use();
+        await open(passkey(0x2a, "bob"), "bob");
+        const jar = new Map<string, string>();
+        vi.stubGlobal("document", {
+            get cookie() {
+                return [...jar].map(([n, v]) => `${n}=${v}`).join("; ");
+            },
+            set cookie(value: string) {
+                const [pair] = value.split(";");
+                jar.set(pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1));
+            },
+        });
+        await (await import("./keystore")).keepAccountKey("bob", signing());
+        const { newRequestKey } = await import("./enter/transport");
+        /** `spoiled`: the frame's request names no key anything can be sealed to. */
+        const give = async (app: string, spoiled = false) => {
+            const frame = await newRequestKey();
+            const request = { publicHalf: spoiled ? new Uint8Array(5) : frame.publicHalf, nonce: frame.nonce, shared: false, held: [] };
+            const v = (await store.recall(`${hex(CHAIN)}:bob`))!;
+            return (await import("./enter/make-grant")).sealedGrantFor(v, request, "bob", app);
+        };
+        const record = (app: string) => place.rows.get(`partition:${hex(CHAIN)}:bob:${app}`) as { secret: Uint8Array; epoch?: number } | undefined;
+        return { jar, give, record };
+    };
+    it("says the EPOCH THE GRANT WAS MADE AT, for that app and no other: the account's first is 1", async () => {
+        const { give, record } = await own();
+        expect(record("tokens")).toBeUndefined();
+        await give("tokens");
+        expect(record("tokens")?.epoch).toBe(1);
+        expect(record("notes")).toBeUndefined();
+    });
+    it("after the account was signed out of this browser (its epoch raised) the record still says the epoch that no longer stands, until a grant is made again: then the new one, under the same partition secret", async () => {
+        const { jar, give, record } = await own();
+        await give("tokens");
+        const secret = hex(record("tokens")!.secret);
+        (await import("./enter/epoch")).raiseEpoch("bob");
+        expect(jar.get("__Host-VE-bob")).toBe("2");
+        expect(record("tokens")?.epoch).toBe(1);
+        await give("notes");
+        expect(record("tokens")?.epoch).toBe(1);
+        expect(record("notes")?.epoch).toBe(2);
+        await give("tokens");
+        expect(record("tokens")?.epoch).toBe(2);
+        expect(hex(record("tokens")!.secret)).toBe(secret);
+    });
+    it("a grant that COULD NOT BE MADE is not recorded as given: a first one leaves a record with no epoch, a later one leaves the epoch of the grant that was made", async () => {
+        const { give, record } = await own();
+        await expect(give("tokens", true)).rejects.toThrow();
+        expect(record("tokens")).toBeDefined();
+        expect(record("tokens")).not.toHaveProperty("epoch");
+        await give("tokens");
+        expect(record("tokens")?.epoch).toBe(1);
+        (await import("./enter/epoch")).raiseEpoch("bob");
+        await expect(give("tokens", true)).rejects.toThrow();
+        expect(record("tokens")?.epoch).toBe(1);
+    });
+});
+
 describe("under the dock's pages, where the browser keeps the vault's own storage apart", () => {
     it("WHAT THE VAULT'S OWN STORAGE ANSWERS IS ANSWERED THERE, the same to the byte: the roots, the account's keys, an app's keys, what opens a box, a signature", async () => {
         const k = passkey(0x2a, "bob");

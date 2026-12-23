@@ -19,6 +19,9 @@ import { presentEpoch } from "./epoch";
 import { MAX_SEALED_TEXT, encodeGrant } from "./grant";
 import { type Request, type Sealed, sealFor } from "./transport";
 
+/** This browser's vault's record of an app's partition for an account: its secret, and the epoch the app was last given the account at (none: not given since that was kept). */
+type Partition = { id: string; secret: Uint8Array; epoch?: number };
+
 /**
  * The grant of `account`'s keys for `app`'s pages, sealed to the frame that
  * asked (`request`); the sealed one-time key is left with the node for that
@@ -50,9 +53,10 @@ export const sealedGrantFor = async (v: Uint8Array, request: Request, account: s
     // knows the app's partition, so that what the frame there asks of this
     // page later can be told from a forgery.
     const partition =
-        (await store.getRecord<{ id: string; secret: Uint8Array }>(partitionId)) ??
-        ({ id: partitionId, secret: crypto.getRandomValues(new Uint8Array(32)) } as { id: string; secret: Uint8Array });
+        (await store.getRecord<Partition>(partitionId)) ?? ({ id: partitionId, secret: crypto.getRandomValues(new Uint8Array(32)) } as Partition);
     await store.putRecord(partition);
+    // (The epoch the grant is made at, and, once it is made, the one its record says: below.)
+    const epoch = presentEpoch(account);
     const contents = await store.readContents(await idOf(account), stateKey(v, scope));
     const own = <T>(all: Record<string, T> | undefined): [string, T][] =>
         Object.entries(all ?? {})
@@ -66,7 +70,7 @@ export const sealedGrantFor = async (v: Uint8Array, request: Request, account: s
         chainId: chain,
         account,
         app,
-        epoch: presentEpoch(account),
+        epoch,
         time: Math.floor(Date.now() / 1000),
         partitionSecret: partition.secret,
         signingKey,
@@ -82,6 +86,9 @@ export const sealedGrantFor = async (v: Uint8Array, request: Request, account: s
     try {
         const sealed = await sealFor(request, "grant", app, plain);
         if (sealed.message.length > MAX_SEALED_TEXT) throw new Error("What this app keeps in the vault is more than can be handed to its pages at once.");
+        // THE APP WAS GIVEN THE ACCOUNT, AT THIS EPOCH: said by the partition's record from here on, and not before
+        // the grant is made (one that could not be made leaves the record as it was). enter/again.ts reads it.
+        await store.putRecord({ ...partition, epoch });
         return sealed;
     } finally {
         plain.fill(0);
