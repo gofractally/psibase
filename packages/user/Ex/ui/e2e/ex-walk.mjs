@@ -344,7 +344,7 @@ try {
     // ---------------------------------------------------------------- B2: the network's first market, made on the page
     const bare = await until("the page: no market yet, or a market", async () => ((await exOne.count("#nomarkets")) ? "none" : (await exOne.count("#strip #pair")) ? "some" : undefined));
     if (bare === "none") {
-        await step(one, "B2 no market on the network yet: the page says so, with its one button; ONE makes the first from the page, of two tokens the wallet lists, paid in from the wallet with the market (1,000,000 aurum and 10 argent)", async () => {
+        await step(one, "B2 no market on the network yet: the page says so, with its one button; ONE makes the first from the page, of two tokens the wallet lists, paid in from the wallet with the market (1,000,000 aurum and 10 argent): the wallet asks TWICE, once for each token, for as long as it has no one question for the several transfers of one action (issue 3230)", async () => {
             const { page } = one;
             one.markPrompts();
             const pushes = one.pushes.length;
@@ -373,7 +373,11 @@ try {
             await exOne.send("#ok", "the sheet: Create");
             const asked = await sends(one, exOne, "Market created");
             presses += 1 + asked.length + asked.offered;
-            check(asked.length === 2 && moved(asked[0], "aurum", PB) === FIRST.gold && moved(asked[1], "argent", PQ) === FIRST.silver, `the wallet's pages said: ${asked.map(sentence).join(" then ") || "nothing"}`);
+            // TWO QUESTIONS OF THE WALLET FOR THE ONE ACTION, and so Home's offer to block may follow: the wallet's call
+            // takes one transfer, and the market's two tokens are two calls. ONE question is the rule (one wallet
+            // question for an action); it waits for the wallet's call that carries several transfers (issue 3230).
+            // When that call is used here this line is "exactly one", and two is the fault.
+            check(asked.length === 2 && moved(asked[0], "aurum", PB) === FIRST.gold && moved(asked[1], "argent", PQ) === FIRST.silver, `the wallet's pages said: ${asked.map(sentence).join(" then ") || "nothing"} (two are expected, one for each token: issue 3230)`);
             purse.one.gold -= FIRST.gold;
             purse.one.silver -= FIRST.silver;
             paidIn("one", 1, FIRST.gold);
@@ -395,7 +399,7 @@ try {
             kept.market = M1;
             fs.writeFileSync(SETUP, JSON.stringify(kept));
             one.read = true;
-            return `${left}; the page said "${says}"; the sheet's tokens, the wallet's: ${listed.join(", ")}; ${presses} PRESSES (New market, the wallet's Let @ex read these, ${presses - asked.offered > 5 ? "the tokens chosen, " : ""}Create, the wallet's Approve twice${asked.offered ? `, and Not now to Home's bar, which offered to block the app for asking twice at once: "${offers.at(-1)}"` : ""}); the wallet: "${read.slice(0, 90)}…", then ${asked.map(sentence).join(" and ")}; fee ${fee / 1e4}%; market ${M1}, its shares token ${share}; the model: ${said}; ${tally(one, pushes)}`;
+            return `${left}; the page said "${says}"; the sheet's tokens, the wallet's: ${listed.join(", ")}; ${presses} PRESSES (New market, the wallet's Let @ex read these, ${presses - asked.offered > 5 ? "the tokens chosen, " : ""}Create, the wallet's Approve twice (one question for each token: issue 3230)${asked.offered ? `, and Not now to Home's bar, which offered to block the app for asking twice at once: "${offers.at(-1)}"` : ""}); the wallet: "${read.slice(0, 90)}…", then ${asked.map(sentence).join(" and ")}; fee ${fee / 1e4}%; market ${M1}, its shares token ${share}; the model: ${said}; ${tally(one, pushes)}`;
         });
     } else note(one.tag, `the network has a market already (run ${kept.runs} on this chain): the page for a network with none, and the first market made from it, were not walked in this run`);
     await step(one, "B2 the page draws the market: its name, its price, its fee, Live", async () => {
