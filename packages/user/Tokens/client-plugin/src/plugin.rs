@@ -1870,10 +1870,17 @@ pub(crate) async fn transfers_with(
     at_least: u32,
 ) -> Result<AsOf<Connection<api::AppTransfer>>> {
     let app = own_data_app()?;
-    signed_in()?;
     let user = host::user();
+    if user.is_empty() {
+        // (By its kind, which an app's plugin can tell apart; the
+        // sentence after it is the wallet's own.)
+        return Err(Error::of(
+            psibase_client_plugin::kind::NOT_SIGNED_IN,
+            crate::errors::ErrorType::NotSignedIn,
+        ));
+    }
     let (size, forward) = page.size()?;
-    if !forward || page.before.is_some() {
+    if !forward {
         return Err(Error::new(
             "an app's transfers are read from the newest back: `first` and `after`",
         ));

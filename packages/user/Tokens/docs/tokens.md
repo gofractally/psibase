@@ -5579,6 +5579,7 @@ wallet's own page. Another app asks through the methods meant for it, and the pe
 | `refuel` | `OtherApp` | another app's plugin, for its own page | the plugin of `vserver` only | `callers.rs:188` |
 | `first_fuel` | `OwnData` | another app's plugin, about that app's own account | the plugin of `vserver` only | `callers.rs:192` |
 | `held_by_app` | `OwnData` | another app's plugin, about that app's own account |  | `callers.rs:195` |
+| `transfers_with_app` | `OwnData` | another app's plugin, about that app's own account |  | `callers.rs` |
 
 Notes to the table.
 
@@ -8144,6 +8145,45 @@ app's holdings, or about the person's own balance: those are read under the pers
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:3009`;
 `packages/user/Tokens/client-plugin/src/plugin.rs:5031`;
 `packages/user/Tokens/client-plugin/src/callers.rs`
+
+##### `transfers_with_app` (plugin method)
+
+`transfers_with_app(token: u32, page: Page) -> Connection<AppTransfer>`
+
+The signed-in account's transfers that the asking app itself took part in.
+
+A transfer is one of the app's where the app whose plugin asks is the trustee or the beneficiary
+of the address the funds left or of the one they went to: a deposit into what the app holds for
+the account, a take-out of it, a payout the app sent. Each is told as the token service's log
+holds it (`AppTransfer`: `seq`, `time`, `token_id`, `from`, `to`, `units` and `amount`, `flags`,
+`by`, `memo`, `data`, `sent_memo`), newest first. Which app is not an argument: it is the sender
+the broker stamps on the call. The service's list of an account's history takes no filter, so a
+page of that history is read at the node and the app's transfers are kept from it: the page can
+hold fewer entries than were read, or none. Nothing else of the page is told: not the account's
+transfers with anybody else, no entry that is no transfer, and `sent_memo` (what the sender of a
+transfer that waited said) only where the app is a party of the address the funds waited at.
+A transfer has no terms in the log, and none are told.
+
+- Arguments: `token` one token, or 0 for every token; `page` forward only, newest first: `first`
+  entries of the account's history (at most 100) after the entry whose number is `after`.
+- Result: an edge's cursor is the entry's number in decimal digits; `page_info.has_next_page`
+  says older entries were not read, and `page_info.end_cursor` is then the number of the last
+  entry READ (which may be one the page left out): give it as the next `after`.
+- Caller: another app's plugin, about its own account's transfers, with no grant and no question,
+  and whichever page began the chain of calls; signed in. Class `OwnData`.
+- On chain: nothing; one query of the node (and one more for each token of the app's transfers
+  that the wallet's tables do not hold, for its decimal places).
+- Emits: nothing.
+- Refused when: not another app's plugin; nobody signed in (the kind `not-signed-in`); a page
+  that is not forward: ``an app's transfers are read from the newest back: `first` and `after` ``;
+  a cursor that is not an entry's number.
+- See also: `held_by_app`; the live field `transfersWith`, which is this call as a query that is
+  answered again when the wallet takes a movement that names the account (its newest page only).
+
+Source: `packages/user/Tokens/client-plugin/api/src/lib.rs`;
+`packages/user/Tokens/client-plugin/src/plugin.rs` (`transfers_with`);
+`packages/user/Tokens/plugin/src/logic.rs` (`RawHistory::with_app`);
+`packages/user/Tokens/client-plugin/tests/callers.rs`
 
 ##### `to_units` (plugin method)
 

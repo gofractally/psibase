@@ -2943,3 +2943,203 @@ fn a_tokens_details_say_whether_it_keeps_a_record_of_its_transfers() {
     assert!(token(24).issuer_sees_all && token(24).keeps_history);
     assert!(!token(0).keeps_history);
 }
+
+/// A page of alice's history as the service answers an app's read of it
+/// ([`app_history_query`]): entries newest first, each given whole.
+fn app_page_json(edges: &[serde_json::Value], more: bool, end: u64) -> String {
+    serde_json::json!({ "data": {
+        "history": { "edges": edges, "pageInfo": { "hasPreviousPage": more, "endCursor": end.to_string() } },
+        "headBlock": 9,
+    }})
+    .to_string()
+}
+
+/// One transfer of such a page: an address is (trustee, beneficiary,
+/// kind, tag); `waited`: what the sender of the transfer it ended said.
+#[allow(clippy::too_many_arguments)]
+fn app_edge(
+    seq: u64,
+    token: u32,
+    from: (&str, &str, u8, u64),
+    to: (&str, &str, u8, u64),
+    amount: u64,
+    memo: &str,
+    data: &str,
+    waited: Option<&str>,
+) -> serde_json::Value {
+    let place = |a: (&str, &str, u8, u64)| serde_json::json!({ "trustee": a.0, "beneficiary": a.1, "kind": a.2, "tag": a.3.to_string() });
+    serde_json::json!({ "cursor": seq.to_string(), "node": { "seq": seq.to_string(), "transfer": {
+        "time": "2026-12-05T00:00:00Z", "tokenId": token, "from": place(from), "to": place(to),
+        "amount": amount.to_string(), "flags": 2, "memo": memo, "by": "alice", "data": data,
+        "waited": waited.map(|memo| serde_json::json!({ "memo": memo })),
+    }}})
+}
+
+/// AN APP'S OWN READ KEEPS OF A PAGE THE TRANSFERS THE APP IS A PARTY OF
+/// (gofractally/psibase#3209): the trustee or the beneficiary of the
+/// address the funds left or of the one they went to. The page is the
+/// user's history as the wallet's own list asks it, with the data each
+/// transfer carried; the service takes no filter.
+///
+/// The faults this catches: a transfer with nobody's app, or with another
+/// app, kept; a party matched on the trustee alone, or on one address
+/// alone; the empty name (nobody) matched as a party; an entry that is no
+/// transfer counted; the token details of a transfer that is not the
+/// app's asked for; the data left as text, or text that is not bytes
+/// taken; the words of a transfer that waited told to an app that was no
+/// party of the address it waited at; the page going on from the last
+/// entry KEPT.
+#[test]
+fn an_app_keeps_of_a_page_the_transfers_it_is_a_party_of() {
+    // As the wallet's own list asks it, and the data.
+    assert_eq!(
+        app_history_query("alice", 3, 500, "42").unwrap(),
+        history_query("alice", 3, 500, "42")
+            .unwrap()
+            .replace("memo by waited", "memo by data waited")
+    );
+    assert!(app_history_query("alice", 3, 500, "42")
+        .unwrap()
+        .contains(r#"history(user: "alice", last: 100, tokenId: 3, before: "42")"#));
+    assert!(app_history_query("alice", 0, 10, "4\"2").is_err());
+
+    let (alice, bob) = (("alice", "alice", 0, 0), ("bob", "bob", 0, 0));
+    let at_exchange = ("exchange", "alice", 16, 0);
+    let edges = [
+        app_edge(30, 1, alice, at_exchange, 500, "in", "0a1f", None),
+        app_edge(29, 2, alice, bob, 7, "lunch", "", None),
+        serde_json::json!({ "cursor": "28", "node": { "seq": "28", "transfer": null } }),
+        // What carol sent alice had waited; alice took it INTO what the
+        // exchange holds for her. Carol's words are not the exchange's.
+        app_edge(
+            27,
+            2,
+            ("carol", "alice", kind::WAITING, 20),
+            at_exchange,
+            7,
+            "",
+            "",
+            Some("carol's words"),
+        ),
+        // A payout the exchange sent alice had waited: its own words.
+        app_edge(
+            26,
+            1,
+            ("exchange", "alice", kind::WAITING, 19),
+            alice,
+            250,
+            "",
+            "",
+            Some("payout"),
+        ),
+        // The billing service is the BENEFICIARY of where these went.
+        app_edge(
+            25,
+            3,
+            alice,
+            ("alice", "vserver", kind::WAITING, 25),
+            1,
+            "to the service",
+            "ff",
+            None,
+        ),
+        // An address the answer writes with no account in it.
+        app_edge(24, 4, ("", "", 2, 0), alice, 9, "minted", "", None),
+    ];
+    let page = |more: bool| history_from_json(&app_page_json(&edges, more, 24)).unwrap();
+    let precisions = BTreeMap::from([(1, 2), (2, 0)]);
+
+    // WHICH TOKENS' DETAILS ARE NEEDED: those of the app's own transfers.
+    for (app, tokens) in [
+        ("exchange", vec![1, 2]),
+        ("vserver", vec![3]),
+        ("bob", vec![2]),
+        ("carol", vec![2]),
+        ("alice", vec![1, 2, 3, 4]),
+        ("", vec![]),
+    ] {
+        assert_eq!(page(true).token_ids_with(app).unwrap(), tokens, "{app}");
+    }
+
+    let kept = page(true).with_app("exchange", &precisions).unwrap();
+    assert_eq!(
+        kept.items,
+        [
+            AppTransferLine {
+                seq: 30,
+                token_id: 1,
+                from: ("alice".into(), "alice".into(), 0, 0),
+                to: ("exchange".into(), "alice".into(), 16, 0),
+                units: 500,
+                amount: "5.00".into(),
+                flags: 2,
+                by: "alice".into(),
+                memo: "in".into(),
+                data: vec![0x0a, 0x1f],
+                sent_memo: String::new(),
+            },
+            AppTransferLine {
+                seq: 27,
+                token_id: 2,
+                from: ("carol".into(), "alice".into(), kind::WAITING, 20),
+                to: ("exchange".into(), "alice".into(), 16, 0),
+                units: 7,
+                amount: "7".into(),
+                flags: 2,
+                by: "alice".into(),
+                memo: String::new(),
+                data: vec![],
+                sent_memo: String::new(),
+            },
+            AppTransferLine {
+                seq: 26,
+                token_id: 1,
+                from: ("exchange".into(), "alice".into(), kind::WAITING, 19),
+                to: ("alice".into(), "alice".into(), 0, 0),
+                units: 250,
+                amount: "2.50".into(),
+                flags: 2,
+                by: "alice".into(),
+                memo: String::new(),
+                data: vec![],
+                sent_memo: "payout".into(),
+            },
+        ]
+    );
+    // The page goes on from the last entry the service READ, and ends
+    // where the service says no page comes before it.
+    assert_eq!((kept.next.as_str(), kept.block), ("24", 9));
+    assert_eq!(
+        page(false).with_app("exchange", &precisions).unwrap().next,
+        ""
+    );
+    // The beneficiary of an address is a party as its trustee is; nobody
+    // (the empty name) is a party of nothing, and an app with no transfer
+    // on the page is told an empty page that still goes on.
+    let of = |app: &str| -> Vec<u64> {
+        page(true)
+            .with_app(app, &precisions)
+            .unwrap()
+            .items
+            .iter()
+            .map(|line| line.seq)
+            .collect()
+    };
+    assert_eq!(of("vserver"), [25]);
+    assert_eq!(of("carol"), [27]);
+    assert_eq!(of(""), [0u64; 0]);
+    assert_eq!(of("dave"), [0u64; 0]);
+    assert_eq!(page(true).with_app("dave", &precisions).unwrap().next, "24");
+
+    // The data is hex digits in an answer written as text: anything else
+    // is not taken for bytes; and an entry with no number is no entry.
+    for bad in ["0a1", "zz", "0x"] {
+        let one = [app_edge(30, 1, alice, at_exchange, 500, "in", bad, None)];
+        let page = history_from_json(&app_page_json(&one, false, 30)).unwrap();
+        assert!(page.with_app("exchange", &precisions).is_err(), "{bad}");
+    }
+    let mut unnumbered = app_edge(30, 1, alice, at_exchange, 500, "in", "", None);
+    unnumbered["cursor"] = serde_json::json!("thirty");
+    let page = history_from_json(&app_page_json(&[unnumbered], false, 30)).unwrap();
+    assert!(page.with_app("exchange", &precisions).is_err());
+}
