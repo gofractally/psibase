@@ -17,6 +17,7 @@ The asking app is `A` (the bridge, an exchange).
 |---|---|---|
 | To read balances and acceptances | `request_read`, then the reads | Yes: a record by id, `needs-user`, `approve.html`, a grant kept per (user, app), taken back in Settings |
 | A payment from the user's balance to any address, in the app's transaction | `request_payment(tx, token, amount, from, to, memo, standing, back)` | Yes: a one-time approval of exactly that request, or a standing permission for (app, token, destination); else a record and `needs-user` |
+| The several payments of one action of the app (2 to 4), in the app's transaction | `request_payments(tx, payments, back)` | Yes: ONE record and one approval for all of them or none, of exactly those transfers in their order; never a standing permission |
 | A payment to the app's own balance under a standing permission | `request_permission`, `pay` | Yes |
 | A deposit into what the app holds for the user, or a withdrawal out of it | `request_payment` with that holding as `to` or as `from` | Yes: the same request, record and approval as any payment |
 | Accepting a token | `accept_into(tx, token, back)` | Yes: a request of kind `accept`, decided once on the wallet's page |

@@ -16,7 +16,9 @@ const VIEW: &str = "tokens/view";
 
 const SNAPSHOT: &str = r#"{"data":{
   "mine":{"edges":[{"node":{"tokenId":1,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0","amount":"1000000","terms":3,"orders":0,
-    "token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"psi"}}}],
+    "token":{"id":1,"precision":4,"flags":0,"issuer":"psi","issued":"10000000","retired":"0","maxIssued":"1000000000","icon":null,"name":"psi"}}},
+    {"node":{"tokenId":2,"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0","amount":"5000","terms":3,"orders":0,
+    "token":{"id":2,"precision":2,"flags":0,"issuer":"carol","issued":"100000","retired":"0","maxIssued":"1000000","icon":null,"name":"gold"}}}],
     "pageInfo":{"hasNextPage":false}},
   "heldByMe":{"edges":[],"pageInfo":{"hasNextPage":false}},
   "tokens":[]}}"#;
@@ -307,6 +309,11 @@ fn account(name: &str) -> psibase::AccountNumber {
 
 /// The service's transfer of token 1, packed as the service's own wrapper packs it.
 fn transfer(from: &str, to: &str, units: u64, memo: &str) -> Vec<u8> {
+    transfer_of(1, from, to, units, memo)
+}
+
+/// The same of any token.
+fn transfer_of(token: u32, from: &str, to: &str, units: u64, memo: &str) -> Vec<u8> {
     use psibase::ServiceWrapper;
     let memo = psibase::Memo::try_from(memo.to_string()).unwrap();
     let (from, to) = (
@@ -315,7 +322,7 @@ fn transfer(from: &str, to: &str, units: u64, memo: &str) -> Vec<u8> {
     );
     tokens::Wrapper::pack()
         .transfer(
-            1,
+            token,
             from,
             to,
             psibase::services::token_types::Quantity::new(units),
@@ -1665,5 +1672,504 @@ fn once_decided_a_request_says_the_limits_the_user_set_and_never_the_asked_ones(
     assert_eq!(
         (declined.state.as_str(), declined.standing),
         ("declined", None)
+    );
+}
+
+// ---- THE SEVERAL TRANSFERS OF ONE ACTION, UNDER ONE QUESTION
+// ---- (`request_payments`, gofractally/psibase#3230)
+
+/// One transfer of a set: `amount` of `token` from the user's balance to
+/// `to`'s own.
+fn part(token: u32, amount: &str, to: &str, memo: &str) -> api::Payment {
+    api::Payment {
+        token,
+        amount: amount.to_string(),
+        from: Address::default(),
+        to: Address::own(to),
+        memo: memo.to_string(),
+    }
+}
+
+/// Tea in psi to the shop and gold to the bank: one action of the shop's.
+fn tea_and_gold() -> [api::Payment; 2] {
+    [
+        part(1, "2.5", "shop", "tea"),
+        part(2, "3", "bank", "gold for the pool"),
+    ]
+}
+
+fn pays_together(
+    store: &mut Store,
+    from: &str,
+    set: &[api::Payment],
+    back: &str,
+) -> (Result<bool, String>, Vec<Envelope>) {
+    let body = psio::to_pssz(&(TX, set.to_vec(), back.to_string()));
+    let (reply, out) = asks(store, from, "request_payments", body);
+    (
+        reply.map(|body| psio::from_pssz::<bool>(&body).unwrap()),
+        out,
+    )
+}
+
+/// The app asks for a set, and is told the user has to decide: the ONE
+/// request's id, after one question and nothing added.
+fn recorded_together(store: &mut Store, from: &str, set: &[api::Payment]) -> String {
+    let (reply, out) = pays_together(store, from, set, "");
+    let id = needed(&reply.unwrap_err());
+    assert!(
+        !out.iter().any(|e| e.method.starts_with("tx_add")),
+        "nothing is added to any transaction before the user decided"
+    );
+    let presents: Vec<_> = out.iter().filter(|e| e.method == "present").collect();
+    assert_eq!(presents.len(), 1, "ONE question for the set: {out:?}");
+    let a = psio::from_pssz::<args::present>(&presents[0].body).unwrap();
+    assert_eq!(
+        (a.route.as_str(), a.request.as_str()),
+        ("request", id.as_str())
+    );
+    id
+}
+
+/// The actions the wallet added to the caller's transaction, in the order
+/// added: each the wallet's own `transfer`, each WITH ITS WORD that the
+/// user allowed it once, none plainly.
+fn added_together(out: &[Envelope]) -> Vec<Vec<u8>> {
+    assert!(
+        !out.iter().any(|e| e.method == "tx_add"),
+        "a payment is never added without the wallet's word: {out:?}"
+    );
+    out.iter()
+        .filter(|e| e.method == "tx_add_allowed")
+        .map(|e| {
+            let add = psio::from_pssz::<args::tx_add_allowed>(&e.body).unwrap();
+            assert_eq!(Allowed::from_wire(add.how), Some(Allowed::Once));
+            assert_eq!(add.handle, TX, "into the transaction the caller opened");
+            assert_eq!(
+                (add.actions.len(), add.actions[0].method.as_str()),
+                (1, "transfer")
+            );
+            add.actions[0].data.clone()
+        })
+        .collect()
+}
+
+/// The faults this catches: a set asked as several questions (a record, or
+/// a page, for each transfer); a transfer of the set left out of what the
+/// user is shown, or shown other than recorded; an approval adding fewer
+/// actions than were approved, in another order, or without the wallet's
+/// word; the approval used twice.
+#[test]
+fn the_transfers_of_one_action_are_one_request_and_one_approval_adds_them_all_in_order() {
+    let mut store = wallet_of_alice();
+    let set = tea_and_gold();
+    let (reply, _) = pays_together(&mut store, "shop", &set, "");
+    let said = reply.unwrap_err();
+    let id = needed(&said);
+    assert!(
+        said.contains("to move 2.5000 psi and 3.00 carol.gold."),
+        "the asking app's page says all of it: {said}"
+    );
+    assert_eq!(rows(&store, "Asked"), 1, "one record for the set");
+    // The same set asked again while it waits: the same record.
+    assert_eq!(recorded_together(&mut store, "shop", &set), id);
+    assert_eq!(rows(&store, "Asked"), 1);
+
+    // What the wallet's own view is given: every transfer, as recorded.
+    let r = request(&mut store, &id).unwrap();
+    assert_eq!(
+        (
+            r.what.as_str(),
+            r.asker.as_str(),
+            r.sender.as_str(),
+            r.user.as_str(),
+            r.state.as_str()
+        ),
+        ("payments", "shop", "shop", "alice", "pending")
+    );
+    assert_eq!(
+        r.payments,
+        vec![
+            api::RequestedPayment {
+                token: 1,
+                amount: "2.5000".into(),
+                units: "25000".into(),
+                from: Address::own("alice"),
+                to: Address::own("shop"),
+                memo: "tea".into(),
+            },
+            api::RequestedPayment {
+                token: 2,
+                amount: "3.00".into(),
+                units: "300".into(),
+                from: Address::own("alice"),
+                to: Address::own("bank"),
+                memo: "gold for the pool".into(),
+            },
+        ]
+    );
+    // (The members of ONE payment say nothing for a set.)
+    assert_eq!(
+        (
+            r.token,
+            r.amount.as_str(),
+            r.units.as_str(),
+            r.memo.as_str()
+        ),
+        (0, "", "", "")
+    );
+    assert_eq!((r.standing.clone(), r.back.clone()), (None, None));
+    assert_eq!(r.expires, r.made + api::PAYMENT_WITHIN);
+    assert_eq!((r.first_time, r.first_approved), (true, None));
+    // In the list of what waits it is one line, of no one token.
+    let list: Connection<api::Asking> = psio::from_pssz(
+        &asks(
+            &mut store,
+            VIEW,
+            "decisions",
+            psio::to_pssz(&(Page::first(10),)),
+        )
+        .0
+        .unwrap(),
+    )
+    .unwrap();
+    let lines: Vec<_> = list.nodes().filter(|a| a.id == id).collect();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(
+        (
+            lines[0].what.as_str(),
+            lines[0].token.as_str(),
+            lines[0].amount.clone()
+        ),
+        ("payments", "", None)
+    );
+
+    // One decision, for all of it.
+    let (reply, out) = asks(
+        &mut store,
+        VIEW,
+        "decide",
+        psio::to_pssz(&(id.clone(), true)),
+    );
+    reply.unwrap();
+    assert!(
+        !out.iter().any(|e| e.method.starts_with("tx_add")),
+        "deciding adds nothing"
+    );
+    assert_eq!(request(&mut store, &id).unwrap().state, "approved");
+
+    // The asker's retry, the same set: the wallet adds ITS actions, every
+    // one, in the order asked, and says yes.
+    let (reply, out) = pays_together(&mut store, "shop", &set, "");
+    assert_eq!(reply, Ok(true));
+    assert_eq!(
+        added_together(&out),
+        vec![
+            transfer_of(1, "alice", "shop", 25000, "tea"),
+            transfer_of(2, "alice", "bank", 300, "gold for the pool"),
+        ],
+        "exactly what was recorded and shown, in its order"
+    );
+    // Used up, whole.
+    assert_eq!(request(&mut store, &id).unwrap_err(), NO_REQUEST);
+    assert_eq!(rows(&store, "Asked"), 0);
+    assert_ne!(
+        recorded_together(&mut store, "shop", &set),
+        id,
+        "asked once more, it is a new request for the user"
+    );
+}
+
+/// The faults this catches: an approval of a set answering for other
+/// transfers (another amount, another destination, another memo, another
+/// order, one transfer more or fewer, another app); an approval of a set
+/// answering for one payment, or one payment's for a set.
+#[test]
+fn an_approval_of_a_set_is_of_exactly_those_transfers_in_that_order() {
+    let mut store = wallet_of_alice();
+    let set = tea_and_gold();
+    let id = recorded_together(&mut store, "shop", &set);
+    decide(&mut store, &id, true).unwrap();
+    let others: [(&str, Vec<api::Payment>); 6] = [
+        ("shop", vec![set[1].clone(), set[0].clone()]),
+        ("shop", vec![part(1, "2.6", "shop", "tea"), set[1].clone()]),
+        (
+            "shop",
+            vec![set[0].clone(), part(2, "3", "carol", "gold for the pool")],
+        ),
+        (
+            "shop",
+            vec![set[0].clone(), part(2, "3", "bank", "other words")],
+        ),
+        (
+            "shop",
+            vec![set[0].clone(), set[1].clone(), part(1, "1", "bob", "")],
+        ),
+        ("bank", set.to_vec()),
+    ];
+    for (from, other) in &others {
+        let (reply, out) = pays_together(&mut store, from, other, "");
+        assert_ne!(needed(&reply.unwrap_err()), id, "{other:?}");
+        assert!(
+            !out.iter().any(|e| e.method.starts_with("tx_add")),
+            "{other:?}"
+        );
+    }
+    // One of its transfers asked alone is a request of its own.
+    let (reply, out) = pays(
+        &mut store,
+        "shop",
+        &Buy {
+            memo: "tea",
+            ..buy("2.5", "shop")
+        },
+    );
+    let alone = needed(&reply.unwrap_err());
+    assert!(!out.iter().any(|e| e.method.starts_with("tx_add")));
+    // ... and its approval is not the set's: a set of it and one more is
+    // asked anew.
+    decide(&mut store, &alone, true).unwrap();
+    let (reply, out) = pays_together(
+        &mut store,
+        "shop",
+        &[set[0].clone(), part(1, "9", "bob", "")],
+        "",
+    );
+    needed(&reply.unwrap_err());
+    assert!(!out.iter().any(|e| e.method.starts_with("tx_add")));
+    // The set's approval stood through all of that, and is used by the set.
+    assert_eq!(request(&mut store, &id).unwrap().state, "approved");
+    let (reply, out) = pays_together(&mut store, "shop", &set, "");
+    assert_eq!(reply, Ok(true));
+    assert_eq!(added_together(&out).len(), 2);
+}
+
+/// The fault this catches: a declined set adding any of its transfers, or
+/// being heard as a decline of the next request too.
+#[test]
+fn a_declined_set_adds_nothing_and_is_declined_once() {
+    let mut store = wallet_of_alice();
+    let set = tea_and_gold();
+    let id = recorded_together(&mut store, "shop", &set);
+    decide(&mut store, &id, false).unwrap();
+    assert_eq!(rows(&store, "Approved"), 0, "a decline notes no approval");
+    let (reply, out) = pays_together(&mut store, "shop", &set, "");
+    assert_eq!(reply, Ok(false));
+    assert!(!out.iter().any(|e| e.method.starts_with("tx_add")));
+    assert_eq!(rows(&store, "Asked"), 0, "heard, it is gone");
+    assert_ne!(recorded_together(&mut store, "shop", &set), id);
+}
+
+/// The faults this catches: one transfer, or more than the most, taken as
+/// a set; a set recorded (and the user asked) though one of its transfers
+/// is one no app may ask: not the user's tokens, to itself, out of what
+/// another app holds, an amount with more places than the token has, a
+/// token nobody knows; a return path on another origin.
+#[test]
+fn a_set_is_two_to_four_transfers_each_held_to_the_rules_of_one_payment() {
+    let mut store = wallet_of_alice();
+    let good = part(1, "1", "shop", "");
+    let five: Vec<api::Payment> = ["1", "2", "3", "4", "5"]
+        .iter()
+        .map(|amount| part(1, amount, "shop", ""))
+        .collect();
+    assert_eq!(five.len(), api::MAX_TOGETHER + 1);
+    let refused: Vec<(Vec<api::Payment>, &str)> = vec![
+        (vec![], "2 to 4 transfers"),
+        (vec![good.clone()], "2 to 4 transfers"),
+        (five.clone(), "2 to 4 transfers"),
+        (
+            vec![
+                good.clone(),
+                api::Payment {
+                    from: Address::own("bob"),
+                    ..part(1, "1", "shop", "")
+                },
+            ],
+            "the user's own tokens",
+        ),
+        (vec![good.clone(), part(1, "1", "alice", "")], "to itself"),
+        (
+            vec![
+                good.clone(),
+                api::Payment {
+                    from: Address {
+                        trustee: "bank".into(),
+                        beneficiary: "alice".into(),
+                        kind: 16,
+                        tag: 0,
+                        name: String::new(),
+                    },
+                    ..part(1, "1", "alice", "")
+                },
+            ],
+            "not out of what bank holds for you",
+        ),
+        (vec![good.clone(), part(1, "1.00001", "shop", "")], ""),
+    ];
+    for (set, why) in &refused {
+        let (reply, out) = pays_together(&mut store, "shop", set, "");
+        let said = reply.unwrap_err();
+        assert!(
+            !said.starts_with("needs-user") && said.contains(why),
+            "{set:?}: {said}"
+        );
+        assert!(
+            !out.iter().any(|e| e.method == "present"),
+            "the user is not asked: {set:?}"
+        );
+    }
+    let (reply, out) = pays_together(
+        &mut store,
+        "shop",
+        &[good.clone(), part(1, "2", "shop", "")],
+        "https://elsewhere.example/x",
+    );
+    assert!(!reply.unwrap_err().starts_with("needs-user"));
+    assert!(!out.iter().any(|e| e.method == "present"));
+    assert_eq!(rows(&store, "Asked"), 0, "nothing was recorded");
+    // The most is a set, and the asking app's page is told every amount.
+    let most = &five[..api::MAX_TOGETHER];
+    recorded_together(&mut store, "shop", most);
+    let said = pays_together(&mut store, "shop", most, "").0.unwrap_err();
+    assert!(
+        said.ends_with("wants to move 1.0000 psi, 2.0000 psi, 3.0000 psi and 4.0000 psi."),
+        "{said}"
+    );
+}
+
+/// The faults this catches: a set waiting as several requests, or outside
+/// the most one app may have waiting (in either direction: sets filling
+/// the table past single payments, or single payments past sets).
+#[test]
+fn a_set_waits_as_one_of_the_apps_requests() {
+    let mut store = wallet_of_alice();
+    let amounts = ["1", "2", "3", "4", "5", "6", "7", "8"];
+    assert_eq!(amounts.len(), api::MAX_WAITING);
+    let set_of = |amount: &str| [part(1, amount, "shop", ""), part(2, "1", "bank", "")];
+    // Four sets and four single payments wait: eight requests.
+    for amount in &amounts[..4] {
+        recorded_together(&mut store, "shop", &set_of(amount));
+    }
+    for amount in &amounts[4..] {
+        recorded(&mut store, "shop", &buy(amount, "bob"));
+    }
+    assert_eq!(rows(&store, "Asked"), api::MAX_WAITING);
+    // No ninth, of either kind.
+    for (reply, out) in [
+        pays_together(&mut store, "shop", &set_of("9"), ""),
+        pays(&mut store, "shop", &buy("9", "bob")),
+    ] {
+        let said = reply.unwrap_err();
+        assert!(
+            !said.starts_with("needs-user") && said.contains("8 requests waiting"),
+            "{said}"
+        );
+        assert!(!out.iter().any(|e| e.method == "present"));
+    }
+    assert_eq!(rows(&store, "Asked"), api::MAX_WAITING);
+    // Another app has its own count.
+    recorded_together(&mut store, "bank", &set_of("9"));
+}
+
+/// The fault this catches: a set, or its approval, outliving a payment's
+/// time (an approval nobody came back for would stand for good).
+#[test]
+fn a_set_and_its_approval_run_out_as_a_payments_do() {
+    let mut store = wallet_of_alice();
+    let set = tea_and_gold();
+    let id = recorded_together(&mut store, "shop", &set);
+    broker::advance(api::PAYMENT_WITHIN * 1000 - 5_000);
+    assert_eq!(request(&mut store, &id).unwrap().state, "pending");
+    decide(&mut store, &id, true).unwrap();
+    broker::advance(10_000);
+    assert_eq!(
+        request(&mut store, &id).unwrap_err(),
+        NO_REQUEST,
+        "past its time the view has no such request"
+    );
+    assert_eq!(rows(&store, "Asked"), 0, "and it left the table");
+    // The retry is asked anew.
+    let (reply, out) = pays_together(&mut store, "shop", &set, "");
+    assert_ne!(needed(&reply.unwrap_err()), id);
+    assert!(!out.iter().any(|e| e.method.starts_with("tx_add")));
+}
+
+/// The faults this catches: a standing permission given on a set (it has
+/// no one token and destination to be for); "you approved this before"
+/// said of a set with a destination the user never approved; a
+/// destination of a set not noted by its approval.
+#[test]
+fn a_set_is_approved_once_as_asked_and_its_destinations_are_each_noted() {
+    let mut store = wallet_of_alice();
+    let set = tea_and_gold();
+    let id = recorded_together(&mut store, "shop", &set);
+    let (reply, _) = decide_standing(&mut store, &id, "10", "100", 30);
+    assert!(
+        reply.unwrap_err().contains("not for a standing permission"),
+        "a set is approved as asked, once"
+    );
+    assert_eq!(request(&mut store, &id).unwrap().state, "pending");
+    assert_eq!(rows(&store, "Standing") + rows(&store, "StandingTo"), 0);
+
+    decide(&mut store, &id, true).unwrap();
+    assert_eq!(rows(&store, "Approved"), 2, "one note for each destination");
+    let when = request(&mut store, &id).unwrap().first_approved;
+    assert!(when.is_some());
+    assert_eq!(pays_together(&mut store, "shop", &set, "").0, Ok(true));
+
+    // Later: the same two destinations are known, since that day.
+    broker::advance(86_400_000);
+    let known = [part(1, "7", "shop", ""), part(1, "8", "bank", "")];
+    let again = recorded_together(&mut store, "shop", &known);
+    let r = request(&mut store, &again).unwrap();
+    assert_eq!((r.first_time, r.first_approved), (false, when));
+    // One destination the user never approved for this app: the first.
+    let with_new = [part(1, "7", "shop", ""), part(1, "8", "carol", "")];
+    let newer = recorded_together(&mut store, "shop", &with_new);
+    let r = request(&mut store, &newer).unwrap();
+    assert_eq!((r.first_time, r.first_approved), (true, None));
+    // Approved a day later: since then all of ITS destinations are known.
+    decide(&mut store, &newer, true).unwrap();
+    assert_eq!(rows(&store, "Approved"), 3, "carol's alone is new");
+    let r = request(&mut store, &newer).unwrap();
+    assert!(!r.first_time && r.first_approved > when, "{r:?}");
+}
+
+/// The fault this catches: where the user returns after a set is decided
+/// lost, or told before the decision.
+#[test]
+fn a_set_returns_the_user_to_the_askers_path_once_decided() {
+    let mut store = wallet_of_alice();
+    let set = tea_and_gold();
+    let (reply, _) = pays_together(&mut store, "shop", &set, "/markets/new");
+    let id = needed(&reply.unwrap_err());
+    assert_eq!(request(&mut store, &id).unwrap().back, None);
+    let (reply, out) = asks(
+        &mut store,
+        VIEW,
+        "decide",
+        psio::to_pssz(&(id.clone(), true)),
+    );
+    reply.unwrap();
+    let told: Vec<(String, String, String)> = out
+        .iter()
+        .filter(|e| e.method == "dismiss_to")
+        .map(|e| psio::from_pssz(&e.body).unwrap())
+        .collect();
+    assert_eq!(
+        told,
+        vec![(id.clone(), "shop".to_string(), "/markets/new".to_string())],
+        "the host is told where the person goes back to"
+    );
+    assert_eq!(
+        request(&mut store, &id).unwrap().back.as_deref(),
+        Some("/markets/new")
+    );
+    // (Where to return is not part of what is paid: the retry with
+    // another path is the same set.)
+    assert_eq!(
+        pays_together(&mut store, "shop", &set, "/elsewhere").0,
+        Ok(true)
     );
 }

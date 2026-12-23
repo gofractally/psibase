@@ -155,6 +155,14 @@
                 font-size: 1.15rem;
                 margin: 1.1rem 0 0.2rem;
             }
+            /* The transfers of a set: one line each, under the line that counts them. */
+            #parts {
+                margin: 0.4rem 0 0.2rem;
+                padding-left: 1.2rem;
+            }
+            #parts li {
+                margin: 0.35rem 0 0;
+            }
             #meaning,
             #memo,
             #left,
@@ -250,6 +258,7 @@
                 <p id="asker" data-testid="approve-asker"></p>
                 <p id="through" hidden></p>
                 <p id="asks" data-testid="approve-asks"></p>
+                <ul id="parts" data-testid="approve-parts" hidden></ul>
                 <p id="meaning"></p>
                 <p id="memo" hidden></p>
                 <p id="left" data-testid="approve-left" hidden></p>

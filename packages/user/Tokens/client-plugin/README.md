@@ -190,7 +190,7 @@ failure `not-the-caller`, and nothing is read, written or asked.
 | class | the stamps | methods |
 |---|---|---|
 | `OwnView` | sender `tokens/view` AND origin `tokens` | every command, every setting, every read of what the account holds, did or decided; what the person makes of their own list (`name_token`, `move_token`, `move_issuer`, `group_by_issuer`, `fold_issuer`) |
-| `OtherApp` | sender another app's plugin AND origin that same app | the read grant and its reads, `pay`, `my_permission`, `give_up`, `request_permission`, `request_payment`, `accept_into`, `cancel_request`; `card` (the landing page); `refuel` (the resource app). Each then goes by its own rule: the grant, a question to the person, the named app |
+| `OtherApp` | sender another app's plugin AND origin that same app | the read grant and its reads, `pay`, `my_permission`, `give_up`, `request_permission`, `request_payment`, `request_payments`, `accept_into`, `cancel_request`; `card` (the landing page); `refuel` (the resource app). Each then goes by its own rule: the grant, a question to the person, the named app |
 | `OwnData` | sender another app's plugin; the origin is not asked | `held_by_app` (what the asking app holds for the signed-in account in a token), `transfers_with_app` (the signed-in account's transfers the asking app took part in), `first_fuel` (the resource app: the first movement into the fuel it holds). Only addresses the SENDER's own account is a party of; no grant, no question |
 | `Anyone` | any | `token`, `token_stats`, `find_token`, `to_units`, `to_decimal` |
 | `Host` | sender `host` | `login` |
@@ -236,8 +236,8 @@ without a line in `CALLERS` is not answered, and `tests/callers.rs` fails.
   app holds for them: `request_read` and the reads under it
   (`../APP-READ-GRANT.md`), for the asking app's own page only.
 - **Anything that moves funds or asks the person** (`refuel`,
-  `request_payment`, `pay`, `accept_into`, `request_permission`): the
-  asking app's own page only, as before.
+  `request_payment`, `request_payments`, `pay`, `accept_into`,
+  `request_permission`): the asking app's own page only, as before.
 
 A method of the class `OwnData` must read by the sender
 (`callers::own_data_app()`), and must not take the account in an argument.
@@ -293,7 +293,7 @@ IN THE WALLET'S OWN VIEW: the request is a row of the persistent table `Asked`,
 the caller is answered `needs-user`, the client brings the wallet's view
 forward and the broker delivers the call again when `decide` was given; the
 view's `decisions`, `request`, `decide`, `readers`, `forget_reader`), `request_payment`
-(below), `pay`,
+and `request_payments` (below), `pay`,
 `my_permission`, `give_up`,
 `to_units`, `to_decimal`, `accept_into`, `balance_of_user`, `issued_by_user`,
 `acceptance` (whether the signed-in user has accepted the one token the app
@@ -346,6 +346,38 @@ What the asking app's VIEW needs to send a browser to the wallet's page: the id 
 the same account the wallet's plugin recorded, since both serve the same page). The address
 is the views' and the hosts' affair; the plugin gives no address.
 
+### The several transfers of one action, under one question (`request_payments`)
+
+One action of an app can move the user's tokens more than once (an exchange's first funds
+of a market are of two tokens). Asked one at a time, the user answers one page after
+another, and may approve the first and then meet a second they refuse, or cannot pay.
+`request_payments(tx, payments, back) -> bool` asks them together (gofractally/psibase#3230):
+
+- `payments`: 2 to 4 transfers (`MAX_TOGETHER`), each `{token, amount, from, to, memo}`
+  and each held to every rule of one `request_payment` (whose tokens, out of whose escrow,
+  the memo). One transfer is asked with `request_payment`, and is refused here in words.
+- ONE row of `Asked` (`what: payments`, the transfers in `payments`, in the order asked),
+  one id, one `needs-user` failure whose sentence names every amount
+  (`... wants to move 2.5000 psi and 3.00 carol.gold.`; three: `a, b and c`), the same 15 minutes, and one of
+  the app's 8 waiting requests. The same set asked again is the same row.
+- ONE decision (`decide(id, allow)`). Approved, the asker's retry of THE SAME transfers IN
+  THE SAME ORDER uses the approval up (a conditional erase) and the wallet adds its
+  `transfer` actions to `tx`, each with its word (`Allowed::Once`), in the order asked;
+  any other set (an amount, a destination, a memo, the order, one more or fewer) is a new
+  request. Declined: `false`, heard once.
+- NO STANDING PERMISSION answers for a set, and none is asked for with one
+  (`decide_standing` refuses it as any request that is not for one): a set is asked every
+  time. A permission the app already has still answers each `request_payment` it makes.
+- Nothing is accepted for the user here: a transfer into a token the user has not accepted
+  waits as any other does.
+
+`request(id)` answers a set with `what: payments` and `payments: [{token, amount, units,
+from, to, memo}]` (the LAST member of `Requested`); `token`, `amount`, `units` and `memo`
+say nothing for it. `first_time` is true while ANY of its destinations is new to the user
+from that asker, and an approval notes every one of them. Both views show every transfer
+as the payment it is, what is left of each token counting every transfer of it (the page),
+and one approve button or key naming every amount; neither offers "in future".
+
 ### Requests another app made that the user decides
 
 One persistent table (`Asked`), and what a view may show of it and nothing else:
@@ -360,8 +392,8 @@ One persistent table (`Asked`), and what a view may show of it and nothing else:
 | `cancel_request(id)` | the plugin of the app that asked | withdraws its own waiting request (`overtaken`) |
 
 An `Asking` says: `app` and `origin` (as the broker gave them when it was asked), `what`
-(`permission`, `balances`, `payment`; `deposit` is a reserved name that nothing
-records), `token_id` and `token` (its label), `each` / `total` / `days` as asked while it
+(`permission`, `balances`, `payment`, `payments`; `deposit` is a reserved name that
+nothing records), `token_id` and `token` (its label; none for `payments`), `each` / `total` / `days` as asked while it
 waits (a proposal) and as the USER set them once a permission is allowed, `amount` (for a payment), `asked_of`, `asked_at`, `decide_by` (asked +
 `DECIDE_WITHIN`, one day) and `status`: `waiting`, `allowed`, `declined`, `expired`,
 `overtaken`. Nothing a view passes but the id is believed. A request is decided at most
