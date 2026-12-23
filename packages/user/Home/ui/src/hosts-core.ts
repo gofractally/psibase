@@ -1,4 +1,5 @@
 import { accountNamePattern } from "../../../../shared-ui/lib/account-form.ts";
+import { held } from "./hold";
 // A HOST, for an app in the dock (main.ts, "a host"). ONE RULE: an app's
 // plugin reaches a host, under the network's root or outside it, only where
 // the person's list at the supervisor has a line for (the app, the host)
@@ -89,8 +90,9 @@ export const pressedNow = (nav: { userActivation?: { isActive?: unknown } | null
  *   - THE ACCOUNT IN FRONT CHANGED: the question GOES, at once. The moment its buttons take no press is against a
  *     page that times a press, not a reason to keep it: left up, a press would write a line for the NEW account,
  *     for a host the one before listed as its own.
- *   - A PRESS: while the buttons are held, nothing; for another account than the one asked (the question outlived
- *     it some other way), the question goes and nothing is written; else it is answered.
+ *   - A PRESS: while the buttons are held (hold.ts `held`, the one rule of the dock's holds), nothing; for another
+ *     account than the one asked (the question outlived it some other way), the question goes and nothing is
+ *     written; else it is answered.
  * "go": the question is taken down, the app is told no, and NOTHING is kept (nobody refused).
  */
 export type QuestionStep = "keep" | "go" | "answer";
@@ -98,7 +100,7 @@ export const questionStep = (asked: { as: string; since: number } | undefined, w
     if (!asked) return "keep";
     if ("account" in what) return "go";
     if (what.who !== asked.as) return "go";
-    return what.now - asked.since < what.holdMs ? "keep" : "answer";
+    return held(asked.since, what.now, what.holdMs) ? "keep" : "answer";
 };
 
 /** The most accounts the question names for one domain. */

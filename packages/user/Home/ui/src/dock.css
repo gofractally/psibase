@@ -273,6 +273,10 @@ body[data-width="narrow"] #lead { width: calc(100% - 32px); margin-top: 20px; }
 
 .press { display: inline-block; padding: 9px 16px; border-radius: 10px; border: 1px solid transparent; background: var(--go); color: var(--on-acc); font-weight: 600; text-decoration: none; text-align: center; }
 .press.quiet { background: none; border-color: var(--line); color: inherit; font-weight: 400; }
+/* AN ANSWER OF THE DOCK'S OWN THAT A HOLD KEEPS OFF (hold.ts `HELD`: it is `disabled` as well) is drawn as the dock
+   draws a button that is off, for the moment the hold lasts. Nothing of its box changes: what is around it stays
+   where it is when it comes on. */
+button[data-held] { opacity: 0.6; cursor: default; }
 body[data-width="narrow"] .press { min-height: 44px; padding: 10px 16px; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .hint { font-size: 12.5px; margin: 12px 0 0; }
@@ -331,7 +335,8 @@ body[data-width="narrow"] #ask .ask-x { width: 44px; height: 44px; }
 .waiting { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding: 20px; background: var(--card); }
 .waiting p { margin: 0; font-weight: 600; }
 .waiting p.hint { font-weight: 400; }
-/* The approval page that was just put on top takes no press for a moment (main.ts ASK_HOLD_MS). */
+/* The approval page that was just put on top takes no press for a moment (main.ts ASK_HOLD_MS). (The page is its
+   app's own, in a frame: the dock cannot turn its answers off, and keeps the frame from the pointer.) */
 #ask.hold iframe { pointer-events: none; }
 #ask.hold #ask-body { cursor: progress; }
 /* THE DOCK'S SMALL BAR (`#bar`, below) HAS ROOM OF ITS OWN OVER THE SHEET, on any width: the sheet starts under it, as
@@ -339,7 +344,8 @@ body[data-width="narrow"] #ask .ask-x { width: 44px; height: 44px; }
    so that the sheet's title bar, the dock's line of who asks, is never under the bar. The dimmed ground still begins
    at the stage's top. */
 #ask, body[data-width="narrow"] #ask { padding-top: var(--bar-room, 0px); }
-/* A sheet that was moved while it is up takes no press for a moment, as after it comes up (bar-room.ts `MOVED`). */
+/* A sheet that was moved while it is up takes no press for a moment, as after it comes up (bar-room.ts `MOVED`). The
+   dock's own buttons in it are off meanwhile (`button[data-held]`, above); a page in a frame is kept from the pointer. */
 #ask[data-moved] > * { pointer-events: none; }
 
 /* ---- the dock's own question before a page of another network is opened: under the bar ---- */

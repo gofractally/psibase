@@ -1470,8 +1470,10 @@ const windowUp = async () => {
  */
 const declineIt = async () => {
     await page.waitForTimeout(1500);
-    // (Nor does the window take a press for a moment after the dock's small bar moved it, coming or going: src/bar-room.ts.)
-    await page.waitForSelector("#ask:not(.hold):not([data-moved])", { timeout: T });
+    // (Nor does the window take a press for a moment after the dock's small bar moved it, coming or going: src/bar-room.ts.
+    // WAITED FOR AS A PERSON SEES IT: the window's own close is off for that moment, and on again when it is over. The
+    // moment after the window comes up has nothing of the dock's to see: the answers are the wallet's own page.)
+    await page.waitForSelector("#ask:not(.hold) #ask-x:enabled", { timeout: T });
     await approval().getByTestId("approve-no").click();
     const result = await bought();
     await page.waitForSelector("#ask", { state: "hidden", timeout: T });

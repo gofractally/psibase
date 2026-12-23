@@ -58,7 +58,11 @@ describe("a host for an app's files: the dock's question", () => {
             { tag: "button", attrs: { class: "press", type: "button", "data-do": "host-yes" }, kids: ["Allow"] },
             { tag: "button", attrs: { class: "press quiet", type: "button", "data-do": "host-no" }, kids: ["Don't allow"] },
         ]);
-        expect(question(asked, true).slice(1).map((answer) => answer.attrs.disabled)).toEqual(["", ""]);
+        // (Held: both are off, and marked as held, so that they are drawn as a button that is off. The rest of them is as it was.)
+        expect(question(asked, true).slice(1)).toEqual([
+            { tag: "button", attrs: { class: "press", type: "button", "data-do": "host-yes", disabled: "", "data-held": "" }, kids: ["Allow"] },
+            { tag: "button", attrs: { class: "press quiet", type: "button", "data-do": "host-no", disabled: "", "data-held": "" }, kids: ["Don't allow"] },
+        ]);
         expect(HOST_WORDS.kept).toBe("This is for this device and browser. You can take it back in Settings.");
     });
     it("the dock's bar is filled with that question, and the press that answers it is the same as before", () => {

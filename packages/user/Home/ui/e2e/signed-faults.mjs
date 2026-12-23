@@ -38,7 +38,12 @@ const REFUSED_ROW = `    return refused ? [made, el("p", { class: "said", id: "s
 const FAILED_SAID = `            el("p", { class: "said", id: "signed-failed", role: "alert" }, said.failed.why ? \`\${SIGNED_WORDS.notRead} \${SIGNED_WORDS.whySwitch[said.failed.why]}\` : SIGNED_WORDS.notRead),\n`;
 const NOTICE_GROUND = "border: 1px solid var(--line); border-radius: 12px; background: var(--bar); color: var(--text);";
 const SHEET_GROUND = "padding: 16px 14px 0; background: var(--bar); color: var(--text);";
-const HELD = "#signed-ask .row .press { animation: signed-held 1.25s steps(1, end); }";
+/** The one rule of the dock's holds, the sheet's use of it, and how an answer that is held is drawn and written. */
+const RULE = "src/hold.ts";
+const USE = "src/use-hold.ts";
+const OFF_LOOK = "button[data-held] { opacity: 0.6; cursor: default; }";
+const ALLOW_HELD = `<button id="signed-ask-allow" className="press" type="button" disabled={held} data-held={held ? "" : undefined}`;
+const NOT_NOW_HELD = `<button id="signed-ask-not-now" className="press quiet" type="button" disabled={held} data-held={held ? "" : undefined}`;
 const RAISED = "const seen = signedNotices(hooks, account, (sentence) => void raiseOnDevice(typeof Notification === \"undefined\" ? undefined : Notification, account, sentence));";
 /** Whether the person can see the notice's line, as the view says it (signed.tsx); and what the notice does when its line has been in view (signed-core.ts). */
 const IN_VIEW = `const say = () => notices.seen(within && document.visibilityState === "visible" && !drawn.closest("[inert]"));`;
@@ -104,9 +109,16 @@ const FAULTS = [
     { name: "an error is thrown when a sheet comes up, after it is drawn", file: TSX, find: "        under.current(true);\n", put: `        under.current(true);\n        ${THROW}` },
     // ---- the answers ----
     { name: "closed, the supervisor is told nothing", file: CORE, find: `                if (ask) void hooks.signedAnswer(ask, "deny", shown).catch(() => undefined);\n`, put: "" },
-    { name: "the answers are never drawn dim", file: CSS, find: HELD, put: "" },
-    { name: "the answers are drawn whole before they are taken", file: CSS, find: HELD, put: "#signed-ask .row .press { animation: signed-held .3s steps(1, end); }" },
-    { name: "an answer is taken at once", file: CORE, find: "            if (!ask || shown < SIGNED_HOLD_MS) return false;\n", put: "            if (!ask) return false;\n" },
+    // (issue 3037: while the question is held its answers are off, look it, and come on by themselves)
+    { name: "no hold is ever on: by the rule nothing is ever left of one", file: RULE, find: "    return left <= 0 ? 0 : left < ms ? left : ms;\n", put: "    return left <= 0 ? 0 : 0;\n" },
+    { name: `"Allow" is held and not off: it is drawn pale, and the keyboard stands on it`, file: TSX, find: ALLOW_HELD, put: ALLOW_HELD.replace(" disabled={held}", "") },
+    { name: `"Not now" is off and not marked as held: it is drawn as ever`, file: TSX, find: NOT_NOW_HELD, put: NOT_NOW_HELD.replace(` data-held={held ? "" : undefined}`, "") },
+    { name: "the answers are off and drawn as ever", file: DOCK, find: OFF_LOOK, put: "" },
+    { name: "the answers are off and pale, with the hand over them", file: DOCK, find: OFF_LOOK, put: "button[data-held] { opacity: 0.6; }" },
+    { name: "an answer that is off is bigger than one that is on", file: DOCK, find: OFF_LOOK, put: "button[data-held] { opacity: 0.6; cursor: default; padding: 9px 22px; }" },
+    { name: "the answers never come on", file: USE, find: "() => setOver(moment)", put: "() => undefined" },
+    { name: "the answers come on while a press is still not taken", file: USE, find: "afterHold(() => of.left(), inAWhile,", put: "afterHold(() => of.left() - 900, inAWhile," },
+    { name: "the answers of a question that comes up later are on from the start", file: USE, find: "    return over !== moment;\n", put: "    return over === undefined;\n" },
     { name: "the moment is counted from when the question came, not from when it came into view", file: CORE, find: "            if (!visible || !line[0]) return;\n            hold();\n", put: "            if (!visible || !line[0]) return;\n" },
     { name: "how long the question was in view is not told", file: CORE, find: `.signedAnswer(ask, press === "allow" ? "allow" : "deny", shown)`, put: `.signedAnswer(ask, press === "allow" ? "allow" : "deny", 0)` },
     { name: `"Allow" is said as Not now`, file: TSX, find: `onClick={() => questions.answer("allow")}>`, put: `onClick={() => questions.answer("not-now")}>` },
@@ -128,7 +140,6 @@ const FAULTS = [
     { name: "the sheet says that it was refused, and not for which app", file: TSX, find: "{SIGNED_WORDS.notKept(app.name)} {SIGNED_WORDS.why[refused]}", put: `{SIGNED_WORDS.notKept("")} {SIGNED_WORDS.why[refused]}` },
     { name: "the refusal in the sheet is not announced", file: TSX, find: `<p id="signed-ask-refused" role="alert">`, put: `<p id="signed-ask-refused">` },
     { name: `"Close" is not drawn as the sheet's one press`, file: TSX, find: `<button id="signed-ask-done" className="press" type="button"`, put: `<button id="signed-ask-done" className="press quiet" type="button"` },
-    { name: `"Close" is drawn dim for a moment, as an answer is`, file: CSS, find: "#signed-ask .row.done .press { animation: none; }", put: "" },
     { name: "the keyboard is nowhere once the sheet says the line was not written", file: TSX, find: "    }, [which, refused]);", put: "    }, [which]);" },
     { name: `"Close" does nothing`, file: TSX, find: `<button id="signed-ask-done" className="press" type="button" onClick={() => questions.answer("closed")}>`, put: `<button id="signed-ask-done" className="press" type="button" onClick={() => undefined}>` },
     { name: "closing a question whose line was refused tells the supervisor once more", file: CORE, find: "                    entry.refused = word.why;\n                    entry.asks = [];\n", put: "                    entry.refused = word.why;\n" },

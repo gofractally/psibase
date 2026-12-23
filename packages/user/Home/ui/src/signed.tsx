@@ -9,7 +9,8 @@
 //                   (its account first), what it would read, that it is all or none, and where this is changed.
 //                   NO TEXT OF THE APP'S IS IN THE SHEET: Home has no way to check anything an app says
 //   two presses     "Allow" (the one primary) and "Not now"; for a moment after the sheet comes into view neither is
-//                   taken, and they are drawn so
+//                   taken: both are off (`disabled`, and drawn as a button that is off), and on by themselves when
+//                   the moment is over (hold.ts, `useHold`)
 //   closing it      the × and Escape: the sheet goes at once (the supervisor writes a line that says no, its rule)
 //   refused         the supervisor did not write the line: the body says so in Home's own words, and its one press
 //                   is "Close"
@@ -36,6 +37,7 @@ import { Mark } from "./launcher";
 import { type SheetTurns, whichOf } from "./sheet-turns";
 import "./signed.css";
 import { SIGNED_WORDS, type SignedNotices, type SignedQuestions, raiseOnDevice, signedNotices, signedQuestions, signedWay } from "./signed-core";
+import { useHold } from "./use-hold";
 
 /** This sheet's name among the dock's own (sheet-turns.ts). */
 export const SIGNED_SHEET = "signed";
@@ -63,6 +65,8 @@ export function SignedSheet(props: SignedProps) {
     const { up, refused, moment } = useSyncExternalStore(questions.subscribe, questions.snapshot, questions.snapshot);
     const turns = props.turns ?? ALONE;
     useSyncExternalStore(turns.subscribe, turns.snapshot, turns.snapshot);
+    // (The two answers take no press yet: off from their first picture, on by themselves when the hold is over.)
+    const held = useHold(questions, moment);
     // (Not this sheet's turn: another sheet's question came first, and is asked first.)
     const covered = props.covered === true || (up !== undefined && props.turns !== undefined && !props.turns.mine(SIGNED_SHEET, whichOf(up)));
     const head = useRef<HTMLElement>(null);
@@ -125,7 +129,7 @@ export function SignedSheet(props: SignedProps) {
                     <p id="signed-ask-refused" role="alert">
                         {SIGNED_WORDS.notKept(app.name)} {SIGNED_WORDS.why[refused]}
                     </p>
-                    <div className="row done">
+                    <div className="row">
                         <button id="signed-ask-done" className="press" type="button" onClick={() => questions.answer("closed")}>
                             {SIGNED_WORDS.close}
                         </button>
@@ -136,12 +140,12 @@ export function SignedSheet(props: SignedProps) {
                     <p id="signed-ask-asks">{SIGNED_WORDS.asks(app.name)}</p>
                     <p id="signed-ask-all">{SIGNED_WORDS.all}</p>
                     <p id="signed-ask-change">{SIGNED_WORDS.change(signedWay())}</p>
-                    {/* (Another question's buttons, and this one's when it comes into view again, are other elements: their moment of taking no press starts anew, and is drawn anew.) */}
-                    <div className="row" key={`${which} ${moment}`}>
-                        <button id="signed-ask-allow" className="press" type="button" onClick={() => questions.answer("allow")}>
+                    {/* (Another question's answers, and this one's when it comes into view again, are held anew: off from the first picture of that hold, `useHold`.) */}
+                    <div className="row">
+                        <button id="signed-ask-allow" className="press" type="button" disabled={held} data-held={held ? "" : undefined} onClick={() => questions.answer("allow")}>
                             {SIGNED_WORDS.allow}
                         </button>
-                        <button id="signed-ask-not-now" className="press quiet" type="button" onClick={() => questions.answer("not-now")}>
+                        <button id="signed-ask-not-now" className="press quiet" type="button" disabled={held} data-held={held ? "" : undefined} onClick={() => questions.answer("not-now")}>
                             {SIGNED_WORDS["not-now"]}
                         </button>
                     </div>

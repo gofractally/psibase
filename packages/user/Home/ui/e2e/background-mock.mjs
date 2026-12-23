@@ -22,6 +22,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { allOff, allOn, answersAre, answersOn, boxesOf } from "./held-steps.mjs";
 import { icon, pressOn, seen, until } from "./launcher-steps.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -114,9 +115,14 @@ const up = async (page) => (await sheetNow(page))?.app ?? null;
 /** The question of the app Home calls `name` is up, alone, and its sheet has come down (it is no longer sliding). */
 const upIs = (page, name) => until(page, (name) => document.querySelectorAll("#bg-ask").length === 1 && document.getElementById("bg-ask-app")?.textContent === name && ["#bg-ask > header", "#bg-ask-body"].every((part) => document.querySelector(part).getAnimations().length === 0), name);
 const gone = (page) => until(page, () => !document.getElementById("bg-ask"));
-/** The two answers are drawn dim (true), whole (false). */
-const dim = (page) => page.evaluate(() => ["bg-ask-allow", "bg-ask-not-now"].every((id) => Number(getComputedStyle(document.getElementById(id)).opacity) < 0.9));
-const whole = (page) => until(page, () => ["bg-ask-allow", "bg-ask-not-now"].every((id) => document.getElementById(id) && getComputedStyle(document.getElementById(id)).opacity === "1"));
+/** The question's two answers. */
+const ANSWERS = ["#bg-ask-allow", "#bg-ask-not-now"];
+/** The two answers are held: they say they are off, and are drawn so (held-steps.mjs). */
+const held = async (page) => allOff(await answersAre(page, ANSWERS));
+/** The two answers can be pressed, as a person sees it: they are on (waited for). */
+const on = (page) => answersOn(page, ANSWERS);
+/** Whether the keyboard is on one of the two answers (`where`: `focusWhere`). */
+const onAnAnswer = (where) => ANSWERS.some((answer) => where === `sheet ${answer.slice(1)}`);
 /** What the supervisor was told, in order (the page notes it: `data-sent`). */
 const sent = (page) => page.evaluate(() => JSON.parse(document.documentElement.dataset.sent ?? "[]"));
 const focusId = (page) => page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName.toLowerCase() || null);
@@ -233,14 +239,15 @@ async function oneAsks(t) {
     check(same(now.presses.map((press) => press.says), ["×", "Allow", "Not now"]) && same(filled, ["Allow"]), `two answers, "Allow" and "Not now", and one primary press: "Allow" alone is filled (${JSON.stringify(filled)})`);
     await sheetLook(t);
 
-    // ---- the keyboard: on the title bar; Tab stays out of what is under the sheet ----
+    // ---- the keyboard: on the title bar; and, the answers on, Tab stays out of what is under the sheet ----
     check((await focusWhere(page)) === "sheet header", `the keyboard is on the sheet's title bar, not on an answer (${await focusWhere(page)})`);
+    await on(page);
     const stops = [];
     for (let n = 0; n < 5; n++) {
         await page.keyboard.press(t.tab);
         stops.push(await focusWhere(page));
     }
-    check(same(stops.slice(0, 3), ["sheet bg-ask-x", "sheet bg-ask-allow", "sheet bg-ask-not-now"]) && !stops.some((stop) => stop.startsWith("under")), `Tab goes over the sheet's own presses and never to what is under the sheet (${stops.join(", ")})`);
+    check(same(stops.slice(0, 3), ["sheet bg-ask-x", "sheet bg-ask-allow", "sheet bg-ask-not-now"]) && !stops.some((stop) => stop.startsWith("under")), `the answers on, Tab goes over the sheet's own presses and never to what is under the sheet (${stops.join(", ")})`);
 
     // ---- a press on the dimmed ground, over an icon of the launcher: nothing ----
     const under = await page.evaluate((selector) => {
@@ -259,15 +266,36 @@ async function oneAsks(t) {
     // ---- asked again; an answer pressed too soon is not taken; "Allow" ----
     await pressOn(t, "#mock-ask", `the mock's "Ask"`);
     check(await upIs(page, "Exchange"), `closed with nothing decided, nothing was kept: the app's page asks again, and the person is asked again (${await up(page)})`);
-    check(await dim(page), "for a moment after a question comes up its two answers are drawn dim");
-    await pressOn(t, "#bg-ask-allow", `"Allow", still dim`);
-    check((await up(page)) === "Exchange" && (await sent(page)).length === 1, `pressed in that moment, "Allow" is not taken: the sheet stays and nothing is answered`);
-    const drawnWhole = await whole(page);
+    const off = await answersAre(page, ANSWERS);
+    check(allOff(off), `for a moment after a question comes up its two answers are off: they say so, and are drawn pale with no hand over them (${JSON.stringify(off.map((one) => [one.off, one.pale, one.hand]))})`);
+    // ---- inside the hold, the keyboard: a key that was on its way, then Tab towards the answers ----
+    await page.keyboard.press("Enter");
+    const towards = [];
+    for (let n = 0; n < 2; n++) {
+        await page.keyboard.press(t.tab);
+        towards.push(await focusWhere(page));
+    }
+    // (A key answers from an answer and from nowhere else. Where the keyboard did come to stand on one, it is pressed there.)
+    if (onAnAnswer(towards[1])) {
+        await page.keyboard.press("Enter");
+        await page.keyboard.press("Space");
+    }
+    check(
+        (await held(page)) && towards[0] === "sheet bg-ask-x" && !towards.some(onAnAnswer) && (await up(page)) === "Exchange" && (await sent(page)).length === 1,
+        `while its answers are off no key answers: Enter the moment the sheet is up does nothing, Tab takes the keyboard to the × and on past both answers, never onto one, and nothing is answered (${towards.join(", ")}; told ${(await sent(page)).length})`,
+    );
+    // ---- inside the hold, the pointer ----
+    await pressOn(t, "#bg-ask-allow", `"Allow", while it is off`);
+    check((await up(page)) === "Exchange" && (await sent(page)).length === 1 && (await held(page)), `pressed while it is off, "Allow" is not taken: the sheet stays, nothing is answered, and the button says it is off`);
+    // ---- on again by itself, and nothing moves: one press, taken once ----
+    const cameOn = await on(page);
+    const cameAs = await answersAre(page, ANSWERS);
+    check(cameOn && allOn(cameAs) && same(boxesOf(cameAs), boxesOf(off)), `the two answers come on by themselves: they no longer say they are off, they are drawn whole with the hand over them, and each stands where it stood and is as big as it was (${JSON.stringify(boxesOf(off))} then ${JSON.stringify(boxesOf(cameAs))})`);
     await pressOn(t, "#bg-ask-allow", `"Allow"`);
     const went = await gone(page);
     said = await sent(page);
     const last = said[said.length - 1];
-    check(drawnWhole && went && said.length === 2 && last.answer === "allow" && last.shown_ms >= HOLD_MS, `pressed once it is drawn whole, "Allow" is taken: the sheet goes, and the supervisor is told "allow" and how long the question was up (${JSON.stringify(last)})`);
+    check(cameOn && went && said.length === 2 && last.answer === "allow" && last.shown_ms >= HOLD_MS, `the same button, once it is on, takes one press: the sheet goes, and the supervisor is told once, "allow" and how long the question was up (${JSON.stringify(last)})`);
 
     // ---- what was kept, in Settings ----
     await pressOn(t, "#mock-settings", `the mock's "Settings"`);
@@ -292,18 +320,19 @@ async function severalAsk(t) {
     await sheetLook(t);
 
     // ---- the page whose question is up gives up (once that question's own moment is over: the next one's is seen to start anew) ----
-    await whole(page);
+    await on(page);
     await pressOn(t, "#mock-over", `the mock's "Ends"`);
     const next = await upIs(page, "Chat");
     now = await sheetNow(page);
     check(next && now.sheets === 1 && now.reason === REASONS.Chat && (await sent(page)).length === 0, `the page whose question was up gave up: its question goes, nothing is answered for it, and the app that waited is asked about (${now?.app})`);
-    check(await dim(page), "the answers of the question that came up are dim anew: its moment is its own");
-    await pressOn(t, "#bg-ask-not-now", `"Not now", still dim`);
-    check((await up(page)) === "Chat" && (await sent(page)).length === 0, `pressed in that moment, "Not now" is not taken either`);
-    await whole(page);
+    check(await held(page), "the answers of the question that came up are off anew, and drawn so: its moment is its own");
+    await pressOn(t, "#bg-ask-not-now", `"Not now", while it is off`);
+    check((await up(page)) === "Chat" && (await sent(page)).length === 0 && (await held(page)), `pressed in that moment, "Not now" is not taken either`);
+    const cameOn = await on(page);
     await pressOn(t, "#bg-ask-not-now", `"Not now"`);
+    const went = await gone(page);
     let said = await sent(page);
-    check((await gone(page)) && said.length === 1 && said[0].answer === "not-now" && said[0].shown_ms >= HOLD_MS, `"Not now", once it is drawn whole: the sheet goes and the supervisor is told "not-now" (${JSON.stringify(said)})`);
+    check(cameOn && went && said.length === 1 && said[0].answer === "not-now" && said[0].shown_ms >= HOLD_MS, `"Not now", once it is on, takes one press: the sheet goes and the supervisor is told once, "not-now" (${JSON.stringify(said)})`);
 
     // ---- an app asks while another's question is up: it waits ----
     await pressOn(t, "#mock-ask", `the mock's "Ask"`);
@@ -311,7 +340,7 @@ async function severalAsk(t) {
     await pressOn(t, "#mock-ask", `the mock's "Ask", again`);
     now = await sheetNow(page);
     check(now?.sheets === 1 && now.app === "Exchange", `another app asks while a question is up: the sheet stays the first app's (${now?.app})`);
-    await whole(page);
+    await on(page);
     await pressOn(t, "#bg-ask-allow", `"Allow"`);
     check(await upIs(page, "Forum"), `answered, the app that waited is asked about (${await up(page)})`);
     await page.keyboard.press("Escape");
@@ -342,7 +371,7 @@ async function severalAsk(t) {
     // ---- an app is allowed while Settings is in front ----
     await pressOn(t, "#mock-ask", `the mock's "Ask"`);
     await upIs(page, "Forum");
-    await whole(page);
+    await on(page);
     await pressOn(t, "#bg-ask-allow", `"Allow"`);
     await gone(page);
     const there = await until(page, (selector) => Boolean(document.querySelector(selector)), rowOf("forum"));
@@ -386,7 +415,7 @@ async function longAt390(t) {
     check(Boolean(x && allow && not) && tall.every((height) => height >= 44) && now.presses[1].top === now.presses[2].top, `the ×, "Allow" and "Not now" are whole in sight, the two answers side by side, each at least 44 points tall (${tall.join(", ")})`);
     await sheetLook(t);
 
-    await whole(page);
+    await on(page);
     await pressOn(t, "#bg-ask-allow", `"Allow"`);
     await gone(page);
     await pressOn(t, "#mock-settings", `the mock's "Settings"`);
@@ -612,7 +641,7 @@ async function nothingKept(t) {
     const { page, check, scheme } = t;
     // ---- the answer is refused: the sheet says so, in Home's words ----
     await upIs(page, "Exchange");
-    await whole(page);
+    await on(page);
     await pressOn(t, "#bg-ask-allow", `"Allow"`);
     const said = await until(page, () => Boolean(document.getElementById("bg-ask-refused")));
     let now = await sheetNow(page);
@@ -623,9 +652,9 @@ async function nothingKept(t) {
     check(same(now.presses.map((press) => press.says), ["×", "Close"]) && same(filled, ["Close"]), `one press, "Close" (and the ×): no "Allow" is left to press again (${JSON.stringify(now.presses.map((press) => press.says))})`);
     const look = await page.evaluate(() => {
         const of = (selector) => getComputedStyle(document.querySelector(selector));
-        return { ground: of("#bg-ask-body").backgroundColor, words: of("#bg-ask-refused").color, close: Number(of("#bg-ask-done").opacity) };
+        return { ground: of("#bg-ask-body").backgroundColor, words: of("#bg-ask-refused").color };
     });
-    check(look.ground === LOOK[scheme].ground && Math.abs(lightOf(look.ground) - lightOf(look.words)) > 0.5 && look.close === 1, `in the device's scheme, ${scheme}: the sentence stands out from the sheet, and "Close" is drawn whole at once (${look.ground}, ${look.words})`);
+    check(look.ground === LOOK[scheme].ground && Math.abs(lightOf(look.ground) - lightOf(look.words)) > 0.5, `in the device's scheme, ${scheme}: the sentence stands out from the sheet (${look.ground}, ${look.words})`);
     check((await focusWhere(page)) === "sheet header", `the keyboard is on the sheet's title bar (${await focusWhere(page)})`);
     let sentNow = await sent(page);
     check(sentNow.length === 1 && sentNow[0].answer === "allow" && sentNow[0].shown_ms >= HOLD_MS, `the supervisor was told once (${JSON.stringify(sentNow)})`);

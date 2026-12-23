@@ -68,6 +68,7 @@ import { mountBackground } from "./background";
 import { BACKGROUND_SECTION, switchesWhileShown } from "./background-core";
 import { BACKGROUND_AGAIN, BACKGROUND_DO, backgroundRows } from "./background-settings";
 import { barRoom, inPage } from "./bar-room";
+import { afterHold, held, holdLeft, inAWhile } from "./hold";
 import { ownPage } from "./own-page";
 import { hostLink, placeShows } from "./host-link";
 import { type PressHold, pressHold } from "./press-hold";
@@ -955,16 +956,25 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
  * (dock.css `body[data-carried-hold]`), and the store's frame is not handed the keyboard until it is over.
  */
 let carriedHeld = 0;
+let carriedHolds = 0;
 const holdCarried = () => {
-    clearTimeout(carriedHeld);
+    // (Held anew before the hold is over: the wait of the one before ends nothing. The hold's number; 0: none runs.)
+    const mine = (carriedHeld = ++carriedHolds);
     document.body.toggleAttribute("data-carried-hold", true);
     const at = document.activeElement;
     if (at instanceof HTMLIFrameElement) at.blur();
-    carriedHeld = window.setTimeout(() => {
-        carriedHeld = 0;
-        document.body.toggleAttribute("data-carried-hold", false);
-        if (active) keyboardTo(active);
-    }, ASK_HOLD_MS);
+    const since = Date.now();
+    // (Over by the one rule of the dock's holds: hold.ts.)
+    afterHold(
+        () => holdLeft(since, Date.now(), ASK_HOLD_MS),
+        inAWhile,
+        () => {
+            if (carriedHeld !== mine) return;
+            carriedHeld = 0;
+            document.body.toggleAttribute("data-carried-hold", false);
+            if (active) keyboardTo(active);
+        },
+    );
 };
 
 /**
@@ -4494,12 +4504,18 @@ const ask = (asked: Asked) => {
     $("ask").classList.add("hold");
     frame.addEventListener("load", () => {
         if (asking !== mine) return;
-        window.setTimeout(() => {
-            if (asking !== mine) return;
-            $("ask").classList.remove("hold");
-            frame.focus();
-            frame.contentWindow?.focus();
-        }, ASK_HOLD_MS);
+        const since = Date.now();
+        // (Over by the one rule of the dock's holds: hold.ts.)
+        afterHold(
+            () => holdLeft(since, Date.now(), ASK_HOLD_MS),
+            inAWhile,
+            () => {
+                if (asking !== mine) return;
+                $("ask").classList.remove("hold");
+                frame.focus();
+                frame.contentWindow?.focus();
+            },
+        );
     });
     drawAsking();
     draw();
@@ -4732,7 +4748,8 @@ const fillBar = () => {
         // is not drawn for a domain no host registered, `askHost`, and it does not call anything "a host" on an
         // app's word); and WHAT ALLOWING MEANS, in sight (outside.ts `ALLOWING_MEANS`). A network with no name of its
         // own is "this network"; a host under the network's own root is asked about like any, and is not said to be
-        // outside. Neither answer takes a press for a moment after the question appears (`answerHost`).
+        // outside. Neither answer takes a press for a moment after the question appears (`answerHost`): both are
+        // off meanwhile, and drawn so (`hostHeld`; hold.ts).
         bar.replaceChildren(...hostQuestion(el, { app: hostWanted.app, name: appOf(hostWanted.app)?.name ?? "", domain: hostWanted.domain, claimants: hostWanted.claimants, ...(underRoot(hostWanted.domain, here) ? {} : { outside: brand.name ?? networkName ?? "this network" }) }, hostHeld()));
     } else if (offer) {
         // (A phone has no room for the sentence: the short one, and "Not now" is a close control of 44.)
@@ -4800,8 +4817,11 @@ type HostAsked = { id?: unknown; op?: unknown; domain?: unknown; ask?: unknown }
 let hostWanted: { app: string; id: number; domain: string; claimants: string[]; since: number; as: string } | undefined;
 /** An app's question the registry is being read for: no other is begun meanwhile. */
 let hostLooking = false;
-/** The question's buttons take no press yet: the asking page chose when it came up (as for `ASK_HOLD_MS`). */
-const hostHeld = () => !!hostWanted && Date.now() - hostWanted.since < ASK_HOLD_MS;
+/**
+ * The question's buttons take no press yet: the asking page chose when it came up (as for `ASK_HOLD_MS`). By the one
+ * rule of the dock's holds (hold.ts `held`, as `questionStep` goes by): what is drawn off is what takes no press.
+ */
+const hostHeld = () => !!hostWanted && held(hostWanted.since, Date.now(), ASK_HOLD_MS);
 
 /** The question is taken down and its app told no; nothing is kept, for nobody refused (hosts-core.ts `questionStep`). */
 const dropHost = () => {
@@ -4879,9 +4899,11 @@ const askHost = (app: string, m: HostAsked) => {
                 if (!registered.length) return no("not-registered");
                 const claimants = ownHosts(registered, mine);
                 if (!claimants.length) return no("not-your-host");
-                hostWanted = { app, id, domain, claimants, since: Date.now(), as };
-                window.setTimeout(draw, ASK_HOLD_MS + 20);
+                const since = Date.now();
+                hostWanted = { app, id, domain, claimants, since, as };
                 draw();
+                // (ITS TWO ANSWERS COME ON BY THEMSELVES: drawn again when the hold is over by the rule, and not before.)
+                afterHold(() => holdLeft(since, Date.now(), ASK_HOLD_MS), inAWhile, draw);
             });
     }
     // (A request to a host is not the dock's to make: a plugin's `host::outside` is the one path, XFILES.md.)

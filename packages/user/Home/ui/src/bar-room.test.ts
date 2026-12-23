@@ -1,7 +1,7 @@
 // THE DOCK'S SMALL BAR HAS ROOM OF ITS OWN OVER THE WINDOW OF AN APPROVAL (bar-room.ts): held to the rule with a
 // window and a page of this file's own. The page says how high the bar is drawn when the test says so (as a
-// browser does, whenever the bar's box changes), and keeps what it was asked to do later until the test lets that
-// time be up.
+// browser does, whenever the bar's box changes), has a clock the test moves, and keeps what it was asked to do later
+// until the test lets that time be up.
 import { describe, expect, it } from "vitest";
 
 import { BAR_ROOM, MOVED, barRoom } from "./bar-room";
@@ -21,19 +21,27 @@ const setup = (up = true) => {
     const bar = { id: "bar" };
     const heard: ((high: number) => void)[] = [];
     const waits: { does: () => void; ms: number }[] = [];
+    const clock = { now: 50_000 };
+    const off: unknown[] = [];
     barRoom(bar, ask, HOLD, {
         watch: (of, fn) => void (of === bar && heard.push(fn)),
         later: (does, ms) => void waits.push({ does, ms }),
+        now: () => clock.now,
+        answersOff: (of) => void off.push(of),
     });
     return {
         ask,
+        /** The page's clock: `clock.now += ms`, and so much time has passed. */
+        clock,
+        /** Whose own buttons the page was asked to keep off while it is held. */
+        off,
         /** Everything written to the window's style, in order. */
         written,
         /** The bar is drawn so high now (nothing: it is not drawn). */
         drawn: (high: number) => heard.forEach((fn) => fn(high)),
         /** Whether the window takes no press now. */
         held: () => marks.has(MOVED),
-        /** What was asked to be done later, in order; `pass(n)`: the time of the nth is up. */
+        /** What was asked to be done later, in order; `pass(n)`: the nth is done now (whatever the clock says). */
         waits,
         pass: (n: number) => waits[n]?.does(),
     };
@@ -68,39 +76,66 @@ describe("the window starts under the bar", () => {
 });
 
 describe("a window that is up and is moved takes no press for a moment", () => {
-    it("the bar comes while it is up: held for the time handed in, and no longer", () => {
+    it("the bar comes while it is up: held, for the time handed in, and no longer", () => {
         const page = setup();
         page.drawn(65);
-        expect(page.held()).toBe(true);
-        expect(page.waits.map((wait) => wait.ms)).toEqual([HOLD]);
+        const came = [page.held(), page.waits.map((wait) => wait.ms)];
+        page.clock.now += HOLD;
         page.pass(0);
-        expect(page.held()).toBe(false);
+        expect([came, page.held()]).toEqual([[true, [HOLD]], false]);
     });
 
-    it("the bar goes: held again", () => {
+    it("a wait that is up before the time is does not end the hold: the rest is waited, and then it is over", () => {
         const page = setup();
         page.drawn(65);
+        page.clock.now += HOLD - 1;
         page.pass(0);
-        page.drawn(0);
-        expect(page.held()).toBe(true);
-    });
-
-    it("moved again before the time is up: held until the LAST move's time is up", () => {
-        const page = setup();
-        page.drawn(65);
-        page.drawn(0);
-        page.pass(0);
-        expect(page.held()).toBe(true);
+        const early = [page.held(), page.waits.map((wait) => wait.ms)];
+        page.clock.now += 1;
         page.pass(1);
-        expect(page.held()).toBe(false);
+        expect([early, page.held()]).toEqual([[true, [HOLD, 1]], false]);
+    });
+
+    it("the bar goes: held again, for the whole time, and no longer", () => {
+        const page = setup();
+        page.drawn(65);
+        page.clock.now += HOLD;
+        page.pass(0);
+        page.drawn(0);
+        const gone = [page.held(), page.waits.map((wait) => wait.ms)];
+        page.clock.now += HOLD;
+        page.pass(1);
+        expect([gone, page.held()]).toEqual([[true, [HOLD, HOLD]], false]);
+    });
+
+    it("moved again before the time is up: held until the LAST move's time is up, and no longer", () => {
+        const page = setup();
+        page.drawn(65);
+        page.clock.now += 500;
+        page.drawn(0);
+        page.clock.now += HOLD - 500;
+        page.pass(0);
+        const first = [page.held(), page.waits.map((wait) => wait.ms)];
+        page.clock.now += 500;
+        page.pass(1);
+        expect([first, page.held()]).toEqual([[true, [HOLD, 500]], false]);
     });
 
     it("a bar that is only wider or narrower holds nothing", () => {
         const page = setup();
         page.drawn(65);
+        page.clock.now += HOLD;
         page.pass(0);
         page.drawn(65);
         expect(page.held()).toBe(false);
+    });
+
+    it("the page is asked, once and from the start, to keep the window's own buttons off while it is held", () => {
+        const page = setup();
+        const before = [...page.off];
+        page.drawn(65);
+        page.drawn(0);
+        expect([before, page.off]).toEqual([[page.ask], [page.ask]]);
     });
 
     it("a window that is not up is not held: nothing under anybody's hand moved", () => {

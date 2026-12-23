@@ -3,19 +3,29 @@
 // states (the dock's own sheet; a layer's own page; refused). Drawn with Home's own style sheets, by the builders
 // Home's page draws them with, on sample words. PICTURES: a press on them does nothing here, and the window's
 // frame is put together here as main.ts `drawRoleAsk` puts it together (its title bar, strip and foot are the page's).
+// BUT THE QUESTION ABOUT A HOST TAKES ITS ANSWER AS IN HOME: for a moment after it appears its two answers are held
+// (off, and drawn so), they come on by themselves, and the first press then is taken: by the rule and the builder
+// Home's page has (hold.ts; hosts-core.ts `questionStep`; approvals.ts `hostQuestion`), wired here as main.ts
+// `askHost` and `answerHost` wire them. What was answered is kept for a walk (`data-host-answered` on the page), and
+// the bar goes.
 //
 // THE STATES (a fragment of the address; each with `-long` for long names and long words):
 //   #host-ask        an app asks for a host for its files
 //   #role-approve    a send in a role: the dock's own sheet, before a key is used
 //   #role-layer      a send in a role: the page of the account's own sign-in service is up
 //   #role-refused    a send in a role that the account's service refused, with the reason it gave
-import { approvalBody, hostQuestion, layerWords, refusalSaid, refusedBy } from "./approvals";
+import { HOST_NO, HOST_YES, approvalBody, hostQuestion, layerWords, refusalSaid, refusedBy } from "./approvals";
 import { namedApp } from "./arrive";
+import { afterHold, held, holdLeft, inAWhile } from "./hold";
+import { questionStep } from "./hosts-core";
 import { type Entered, type Relay, approvalOf, pathWords, relayStart, stripOf } from "./roles-core";
 import "./roles.css";
 
 type El = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs?: Record<string, string>, ...kids: (Node | string)[]) => HTMLElementTagNameMap[K];
 
+/** How long the question about a host takes no answer after it appears: as long as in Home (main.ts `ASK_HOLD_MS`). And who it is put to. */
+const HOLD_MS = 1200;
+const ME = "alice";
 const LONG_APP = { app: "a-very-long-acct1", name: "The Longest Name An App's Listing Can Have, Give Or Take" };
 const LONG_ACCOUNT = "The Amalgamated Union of Longshore Workers, Local 2026";
 const LONG_REASON = "We do not send on a Sunday, nor on any day on which fewer than three of the five of us have read what is to be sent; ask again on Monday, and bring the minutes of the meeting with you. Thank you all the same.";
@@ -31,7 +41,17 @@ export const approvalsState = (hash: string, el: El, mark: (account: string, lab
     const asker = long ? LONG_APP : { app: "psitube", name: "PsiTube Video" };
     if (word === "host-ask") {
         const claimants = long ? ["hosting-co1", "files4all", "store-it-99", "big-disks-7", "more1", "more2"] : ["hosting-co1"];
-        const bar = el("div", { id: "bar" }, ...hostQuestion(el, { ...asker, domain: long ? "files.a-rather-long-name-of-a-host.example.org" : "files.example.org", claimants, outside: "Psibase" }, false));
+        const asked = { as: ME, since: performance.now() };
+        const bar = el("div", { id: "bar" });
+        const fill = () => bar.replaceChildren(...hostQuestion(el, { ...asker, domain: long ? "files.a-rather-long-name-of-a-host.example.org" : "files.example.org", claimants, outside: "Psibase" }, held(asked.since, performance.now(), HOLD_MS)));
+        fill();
+        afterHold(() => holdLeft(asked.since, performance.now(), HOLD_MS), inAWhile, fill);
+        bar.addEventListener("click", (event) => {
+            const does = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-do]")?.dataset.do : undefined;
+            if ((does !== HOST_YES && does !== HOST_NO) || questionStep(asked, { press: true, who: ME, now: performance.now(), holdMs: HOLD_MS }) !== "answer") return;
+            document.documentElement.dataset.hostAnswered = JSON.stringify([...(JSON.parse(document.documentElement.dataset.hostAnswered ?? "[]") as string[]), does]);
+            bar.remove();
+        });
         return void document.body.append(bar);
     }
     const account = long ? LONG_ACCOUNT : "Larimer LLC";

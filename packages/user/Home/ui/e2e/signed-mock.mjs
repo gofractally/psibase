@@ -37,6 +37,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { allOff, allOn, answersAre, answersOn, boxesOf } from "./held-steps.mjs";
 import { icon, pressOn, seen, until } from "./launcher-steps.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -120,10 +121,16 @@ const upIs = (page, account) => until(page, (title) => document.querySelectorAll
 const gone = (page) => until(page, () => !document.getElementById("signed-ask"));
 /** The other sheet (background transactions) is up for the app Home's mock calls `name`, alone, and has come down. */
 const otherIs = (page, name) => until(page, (name) => document.querySelectorAll("#bg-ask, #signed-ask").length === 1 && document.getElementById("bg-ask-app")?.textContent === name && ["#bg-ask > header", "#bg-ask-body"].every((part) => document.querySelector(part).getAnimations().length === 0), name);
-/** The two answers are drawn dim (true), whole (false). */
-const dim = (page) => page.evaluate(() => ["signed-ask-allow", "signed-ask-not-now"].every((id) => Number(getComputedStyle(document.getElementById(id)).opacity) < 0.9));
-const whole = (page) => until(page, () => ["signed-ask-allow", "signed-ask-not-now"].every((id) => document.getElementById(id) && getComputedStyle(document.getElementById(id)).opacity === "1"));
-const otherWhole = (page) => until(page, () => ["bg-ask-allow", "bg-ask-not-now"].every((id) => document.getElementById(id) && getComputedStyle(document.getElementById(id)).opacity === "1"));
+/** The question's two answers; and the other sheet's. */
+const ANSWERS = ["#signed-ask-allow", "#signed-ask-not-now"];
+const OTHER_ANSWERS = ["#bg-ask-allow", "#bg-ask-not-now"];
+/** The two answers are held: they say they are off, and are drawn so (held-steps.mjs). */
+const held = async (page) => allOff(await answersAre(page, ANSWERS));
+/** The two answers can be pressed, as a person sees it: they are on (waited for). */
+const on = (page) => answersOn(page, ANSWERS);
+const otherOn = (page) => answersOn(page, OTHER_ANSWERS);
+/** Whether the keyboard is on one of the two answers (`where`: `focusWhere`). */
+const onAnAnswer = (where) => ANSWERS.some((answer) => where === `sheet ${answer.slice(1)}`);
 /** What the supervisor was told about the record, in order (the page notes it: `data-reads`); and about acting in the background (`data-sent`). */
 const reads = (page) => page.evaluate(() => JSON.parse(document.documentElement.dataset.reads ?? "[]"));
 const sent = (page) => page.evaluate(() => JSON.parse(document.documentElement.dataset.sent ?? "[]"));
@@ -316,7 +323,8 @@ async function onePageReads(t) {
     await pressOn(t, "#find", "the search field");
     await t.address("#signed-ask");
     await upIs(page, "activity");
-    check((await focusWhere(page)) === "sheet header" && (await dim(page)), `the keyboard is on the sheet's title bar, not on an answer, and for a moment after the question comes up its two answers are drawn dim (${await focusWhere(page)})`);
+    const off = await answersAre(page, ANSWERS);
+    check((await focusWhere(page)) === "sheet header" && allOff(off), `the keyboard is on the sheet's title bar, not on an answer, and for a moment after the question comes up its two answers are off: they say so, and are drawn pale with no hand over them (${await focusWhere(page)}, ${JSON.stringify(off.map((one) => [one.off, one.pale, one.hand]))})`);
     const head = await seen(t, "#signed-ask > header", "the question's title bar");
     const place = await page.evaluate(() => {
         const box = (selector) => document.querySelector(selector).getBoundingClientRect();
@@ -333,13 +341,18 @@ async function onePageReads(t) {
     check(same(now.presses.map((press) => press.says), ["×", "Allow", "Not now"]) && same(filled, ["Allow"]), `two answers, "Allow" and "Not now", and one primary press: "Allow" alone is filled (${JSON.stringify(filled)})`);
     await sheetLook(t);
 
+    // ---- with nothing pressed the two answers come on, and nothing moves ----
+    const cameOn = await on(page);
+    const cameAs = await answersAre(page, ANSWERS);
+    check(cameOn && allOn(cameAs) && same(boxesOf(cameAs), boxesOf(off)), `the two answers come on by themselves: they no longer say they are off, they are drawn whole with the hand over them, and each stands where it stood and is as big as it was (${JSON.stringify(boxesOf(off))} then ${JSON.stringify(boxesOf(cameAs))})`);
+
     // ---- the keyboard: Tab stays out of what is under the sheet ----
     const stops = [];
     for (let n = 0; n < 5; n++) {
         await page.keyboard.press(t.tab);
         stops.push(await focusWhere(page));
     }
-    check(same(stops.slice(0, 3), ["sheet signed-ask-x", "sheet signed-ask-allow", "sheet signed-ask-not-now"]) && !stops.some((stop) => stop.startsWith("under")), `Tab goes over the sheet's own presses and never to what is under the sheet (${stops.join(", ")})`);
+    check(same(stops.slice(0, 3), ["sheet signed-ask-x", "sheet signed-ask-allow", "sheet signed-ask-not-now"]) && !stops.some((stop) => stop.startsWith("under")), `the answers on, Tab goes over the sheet's own presses and never to what is under the sheet (${stops.join(", ")})`);
 
     // ---- a press on the dimmed ground, over an icon of the launcher: nothing ----
     const under = await page.evaluate((selector) => {
@@ -350,11 +363,10 @@ async function onePageReads(t) {
     check((await sheetNow(page))?.title === TITLE_OF("activity") && (await reads(page)).length === 0 && (await inFront(page)) === "home", "a press on the dimmed ground beside the sheet does nothing: the sheet stays, the icon under it is not opened, nothing is answered");
 
     // ---- "Allow" ----
-    const drawnWhole = await whole(page);
     await pressOn(t, "#signed-ask-allow", `"Allow"`);
     const went = await gone(page);
     let said = await reads(page);
-    check(drawnWhole && went && said.length === 1 && said[0].answer === "allow" && said[0].shown_ms >= HOLD_MS, `pressed once it is drawn whole, "Allow" is taken: the sheet goes, and the supervisor is told to write the line that gives leave, with how long the question was in view (${JSON.stringify(said)})`);
+    check(cameOn && went && said.length === 1 && said[0].answer === "allow" && said[0].shown_ms >= HOLD_MS, `pressed once, now that it is on, "Allow" is taken: the sheet goes, and the supervisor is told once, to write the line that gives leave, with how long the question was in view (${JSON.stringify(said)})`);
     check((await focusId(page)) === "find", `the sheet gone, the keyboard is back where it was (${await focusId(page)})`);
 
     // ---- what was kept, in Settings: the app has a switch now, on, where Home's sentence said ----
@@ -376,19 +388,40 @@ async function saysNo(t) {
     const { page, check, scheme } = t;
     const accent = LOOK[scheme].accent;
     await upIs(page, "activity");
-    await pressOn(t, "#signed-ask-not-now", `"Not now", still dim`);
-    check((await sheetNow(page))?.title === TITLE_OF("activity") && (await reads(page)).length === 0, `pressed in the moment its answers are dim, "Not now" is not taken: the sheet stays and nothing is answered`);
-    await whole(page);
+    // ---- inside the hold, the keyboard: a key that was on its way, then Tab towards the answers ----
+    await page.keyboard.press("Enter");
+    const stops = [];
+    for (let n = 0; n < 2; n++) {
+        await page.keyboard.press(t.tab);
+        stops.push(await focusWhere(page));
+    }
+    // (A key answers from an answer and from nowhere else. Where the keyboard did come to stand on one, it is pressed there.)
+    if (onAnAnswer(stops[1])) {
+        await page.keyboard.press("Enter");
+        await page.keyboard.press("Space");
+    }
+    check(
+        (await held(page)) && stops[0] === "sheet signed-ask-x" && !stops.some(onAnAnswer) && (await sheetNow(page))?.title === TITLE_OF("activity") && (await reads(page)).length === 0,
+        `while its answers are off no key answers: Enter the moment the sheet is up does nothing, Tab takes the keyboard to the × and on past both answers, never onto one, and nothing is answered (${stops.join(", ")}; told ${(await reads(page)).length})`,
+    );
+    // ---- inside the hold, the pointer ----
+    await pressOn(t, "#signed-ask-not-now", `"Not now", while it is off`);
+    const after = await answersAre(page, ANSWERS);
+    check((await sheetNow(page))?.title === TITLE_OF("activity") && (await reads(page)).length === 0 && allOff(after), `pressed while it is off, "Not now" is not taken: the sheet stays, nothing is answered, and the button says it is off (${JSON.stringify(after.map((one) => one.off))})`);
+    // ---- on again by itself: one press, taken once ----
+    const cameOn = await on(page);
     await pressOn(t, "#signed-ask-not-now", `"Not now"`);
+    const went = await gone(page);
     let said = await reads(page);
-    check((await gone(page)) && said.length === 1 && said[0].answer === "deny" && said[0].shown_ms >= HOLD_MS, `"Not now", once it is drawn whole: the sheet goes, and the supervisor is told to write a line that says no (${JSON.stringify(said)})`);
+    check(cameOn && went && said.length === 1 && said[0].answer === "deny" && said[0].shown_ms >= HOLD_MS, `the same button, once it is on, takes one press: the sheet goes, and the supervisor is told once, to write a line that says no (${JSON.stringify(said)})`);
     await pressOn(t, "#mock-settings", `the mock's "Settings"`);
     check(await rowIs(page, "activity", false, accent), "in Settings the app has its switch, off");
 
     // ---- the ×, at once: a line that says no as well ----
     await t.address("#signed-ask");
     await upIs(page, "activity");
-    await pressOn(t, "#signed-ask-x", "the ×, while the answers are still dim");
+    check(await held(page), "asked about again, the question's two answers are off anew, and drawn so: each time it comes up its moment is its own");
+    await pressOn(t, "#signed-ask-x", "the ×, while the answers are still off");
     said = await reads(page);
     check((await gone(page)) && said.length === 2 && said[1].answer === "deny" && said[1].ask !== said[0].ask, `the × closes the sheet at once, and the supervisor is told to write a line that says no for that question (${JSON.stringify(said[1])})`);
 
@@ -419,16 +452,17 @@ async function takesTurns(t) {
     // ---- an app asked to act in the background first: that sheet is up, and this one waits ----
     await otherIs(page, "Exchange");
     check(same(await sheetsUp(page), ["bg-ask"]), `an app asked to act in the background, then another's page read the record: one sheet is up, the first that came (${(await sheetsUp(page)).join(", ")})`);
-    await otherWhole(page);
+    await otherOn(page);
     await pressOn(t, "#bg-ask-not-now", `the other sheet's "Not now"`);
     const next = await upIs(page, "activity");
-    check(next && same(await sheetsUp(page), ["signed-ask"]) && (await dim(page)), "answered, the question that waited comes up, and its moment starts then: its answers are drawn dim");
-    await pressOn(t, "#signed-ask-allow", `"Allow", still dim`);
-    check((await reads(page)).length === 0 && (await sheetNow(page)) !== null, "pressed in that moment it is not taken, though the question had waited longer than the moment");
-    await whole(page);
+    check(next && same(await sheetsUp(page), ["signed-ask"]) && (await held(page)), "answered, the question that waited comes up, and its moment starts then: its answers are off, and drawn so");
+    await pressOn(t, "#signed-ask-allow", `"Allow", while it is off`);
+    check((await reads(page)).length === 0 && (await sheetNow(page)) !== null && (await held(page)), "pressed in that moment it is not taken, though the question had waited longer than the moment");
+    const cameOn = await on(page);
     await pressOn(t, "#signed-ask-allow", `"Allow"`);
+    const went = await gone(page);
     const said = await reads(page);
-    check((await gone(page)) && said.length === 1 && said[0].answer === "allow" && said[0].shown_ms >= HOLD_MS, `once drawn whole it is (${JSON.stringify(said)})`);
+    check(cameOn && went && said.length === 1 && said[0].answer === "allow" && said[0].shown_ms >= HOLD_MS, `once it is on, one press is taken, once (${JSON.stringify(said)})`);
 
     // ---- this question is up first: an app that asks to act in the background waits ----
     await t.address("#signed-ask");
@@ -466,7 +500,7 @@ async function longAt390(t) {
     check(Boolean(x && allow && not) && tall.every((height) => height >= 44) && now.presses[1].top === now.presses[2].top, `the ×, "Allow" and "Not now" are whole in sight, the two answers side by side, each at least 44 points tall (${tall.join(", ")})`);
     await sheetLook(t);
 
-    await whole(page);
+    await on(page);
     await pressOn(t, "#signed-ask-allow", `"Allow"`);
     await gone(page);
     await pressOn(t, "#mock-settings", `the mock's "Settings"`);
@@ -490,7 +524,7 @@ async function longAt390(t) {
 async function nothingKept(t) {
     const { page, check, scheme } = t;
     await upIs(page, "activity");
-    await whole(page);
+    await on(page);
     await pressOn(t, "#signed-ask-allow", `"Allow"`);
     const said = await until(page, () => Boolean(document.getElementById("signed-ask-refused")));
     const now = await sheetNow(page);
@@ -501,9 +535,9 @@ async function nothingKept(t) {
     check(same(presses.map((press) => press.says), ["×", "Close"]) && same(filled, ["Close"]), `one press, "Close" (and the ×): no "Allow" is left to press again (${JSON.stringify(presses.map((press) => press.says))})`);
     const look = await page.evaluate(() => {
         const of = (selector) => (document.querySelector(selector) ? getComputedStyle(document.querySelector(selector)) : {});
-        return { ground: of("#signed-ask-body").backgroundColor, words: of("#signed-ask-refused").color, close: Number(of("#signed-ask-done").opacity) };
+        return { ground: of("#signed-ask-body").backgroundColor, words: of("#signed-ask-refused").color };
     });
-    check(look.ground === LOOK[scheme].ground && Math.abs(lightOf(look.ground) - lightOf(look.words)) > 0.5 && look.close === 1, `in the device's scheme, ${scheme}: the sentence stands out from the sheet, and "Close" is drawn whole at once (${look.ground}, ${look.words})`);
+    check(look.ground === LOOK[scheme].ground && Math.abs(lightOf(look.ground) - lightOf(look.words)) > 0.5, `in the device's scheme, ${scheme}: the sentence stands out from the sheet (${look.ground}, ${look.words})`);
     check((await focusWhere(page)) === "sheet header", `the keyboard is on the sheet's title bar (${await focusWhere(page)})`);
     await t.picture(`refused-${scheme}`);
     await pressOn(t, "#signed-ask-done", `"Close"`);
@@ -799,7 +833,7 @@ async function missedUnderSheet(t) {
     await inViewFor(page, "#signed-elsewhere", HOLD_MS + 300);
     let told = await toldSeen(page);
     check(one && told.length === 0 && same(await sheetsUp(page), ["signed-ask"]), `an app's page reads the record while the line of what was applied while Home was closed is up: under Home's question the line is not in view, and the supervisor is not told the person has seen it, however long (said ${told.length})`);
-    await whole(page);
+    await on(page);
     const pressed = await page.evaluate(() => performance.now());
     await pressOn(t, "#signed-ask-not-now", `"Not now"`);
     await gone(page);

@@ -14,6 +14,12 @@ const ROWS = "src/background-settings.ts";
 const DOCK = "src/dock.css";
 /** The dummy-hooks page's own: what it hands the rows of Settings. */
 const MOCK = "src/launcher-mock.tsx";
+/** The one rule of the dock's holds, the sheet's use of it, and how an answer that is held is drawn and written. */
+const RULE = "src/hold.ts";
+const USE = "src/use-hold.ts";
+const OFF_LOOK = "button[data-held] { opacity: 0.6; cursor: default; }";
+const ALLOW_HELD = `<button id="bg-ask-allow" className="press" type="button" disabled={held} data-held={held ? "" : undefined}`;
+const NOT_NOW_HELD = `<button id="bg-ask-not-now" className="press quiet" type="button" disabled={held} data-held={held ? "" : undefined}`;
 /** The block of the app's own words in the sheet, as the view writes it. */
 const BLOCK = `                    <blockquote id="bg-ask-reason" className="app-said">\n                        {up.reason}\n                    </blockquote>\n`;
 /** `find` stands exactly once in `file`; `put` takes its place. */
@@ -65,13 +71,19 @@ const FAULTS = [
     // ---- the answers ----
     { name: "closed, the supervisor is told nothing", file: CORE, find: "                for (const ask of entry.asks) void hooks.backgroundAnswer(ask, answer, shown).catch(() => undefined);\n", put: "" },
     { name: "closed is said as Not now", file: CORE, find: "void hooks.backgroundAnswer(ask, answer, shown).catch(() => undefined);", put: `void hooks.backgroundAnswer(ask, "not-now", shown).catch(() => undefined);` },
-    { name: "the answers are never drawn dim", file: CSS, find: "#bg-ask .row .press { animation: bg-held 1.25s steps(1, end); }", put: "" },
-    { name: "the answers are drawn whole before they are taken", file: CSS, find: "#bg-ask .row .press { animation: bg-held 1.25s steps(1, end); }", put: "#bg-ask .row .press { animation: bg-held .3s steps(1, end); }" },
-    { name: "an answer is taken at once", file: CORE, find: "            if (entry.refused !== undefined || shown < BACKGROUND_HOLD_MS) return false;\n", put: "            if (entry.refused !== undefined) return false;\n" },
+    // (issue 3037: while the question is held its answers are off, look it, and come on by themselves)
+    { name: "no hold is ever on: by the rule nothing is ever left of one", file: RULE, find: "    return left <= 0 ? 0 : left < ms ? left : ms;\n", put: "    return left <= 0 ? 0 : 0;\n" },
+    { name: `"Allow" is held and not off: it is drawn pale, and the keyboard stands on it`, file: TSX, find: ALLOW_HELD, put: ALLOW_HELD.replace(" disabled={held}", "") },
+    { name: `"Not now" is off and not marked as held: it is drawn as ever`, file: TSX, find: NOT_NOW_HELD, put: NOT_NOW_HELD.replace(` data-held={held ? "" : undefined}`, "") },
+    { name: "the answers are off and drawn as ever", file: DOCK, find: OFF_LOOK, put: "" },
+    { name: "the answers are off and pale, with the hand over them", file: DOCK, find: OFF_LOOK, put: "button[data-held] { opacity: 0.6; }" },
+    { name: "an answer that is off is bigger than one that is on", file: DOCK, find: OFF_LOOK, put: "button[data-held] { opacity: 0.6; cursor: default; padding: 9px 22px; }" },
+    { name: "the answers never come on", file: USE, find: "() => setOver(moment)", put: "() => undefined" },
+    { name: "the answers come on while a press is still not taken", file: USE, find: "afterHold(() => of.left(), inAWhile,", put: "afterHold(() => of.left() - 900, inAWhile," },
+    { name: "the answers of a question that comes up later are on from the start", file: USE, find: "    return over !== moment;\n", put: "    return over === undefined;\n" },
     { name: "the moment is counted from the first question that came", file: CORE, find: "        since = now();", put: "        since = since || now();" },
-    { name: "the next question's answers are drawn as the first's were", file: TSX, find: "<div className=\"row\" key={`${which} ${moment}`}>", put: `<div className="row">` },
     { name: `"Allow" is said as Not now`, file: TSX, find: `onClick={() => questions.answer("allow")}>`, put: `onClick={() => questions.answer("not-now")}>` },
-    { name: `"Not now" is said as Allow`, file: TSX, find: `<button id="bg-ask-not-now" className="press quiet" type="button" onClick={() => questions.answer("not-now")}>`, put: `<button id="bg-ask-not-now" className="press quiet" type="button" onClick={() => questions.answer("allow")}>` },
+    { name: `"Not now" is said as Allow`, file: TSX, find: `onClick={() => questions.answer("not-now")}>`, put: `onClick={() => questions.answer("allow")}>` },
     // ---- one at a time ----
     { name: "a question that comes takes the place of the one that is up", file: CORE, find: "        line = [...line, { shown: event, asks: [event] }];", put: "        line = [{ shown: event, asks: [event] }, ...line];" },
     { name: "a question that is over stays up", file: CORE, find: "            for (const entry of line) entry.asks = entry.asks.filter((ask) => !same(ask, event));\n", put: "" },
@@ -101,7 +113,6 @@ const FAULTS = [
     { name: "the sheet says that it was refused, and not for which app", file: TSX, find: "{BACKGROUND_WORDS.notKept(app.name)} {BACKGROUND_WORDS.why[refused]}", put: `{BACKGROUND_WORDS.notKept("")} {BACKGROUND_WORDS.why[refused]}` },
     { name: "the refusal in the sheet is not announced", file: TSX, find: `<p id="bg-ask-refused" role="alert">`, put: `<p id="bg-ask-refused">` },
     { name: `"Close" is not drawn as the sheet's one press`, file: TSX, find: `<button id="bg-ask-done" className="press" type="button"`, put: `<button id="bg-ask-done" className="press quiet" type="button"` },
-    { name: `"Close" is drawn dim for a moment, as an answer is`, file: CSS, find: "#bg-ask .row.done .press { animation: none; }", put: "" },
     { name: "the keyboard is nowhere once the sheet says the answer was refused", file: TSX, find: "    }, [which, refused]);", put: "    }, [which]);" },
     { name: `"Close" does nothing`, file: TSX, find: `<button id="bg-ask-done" className="press" type="button" onClick={() => questions.answer("undecided")}>`, put: `<button id="bg-ask-done" className="press" type="button" onClick={() => undefined}>` },
     { name: "closing a question whose answer was refused tells the supervisor once more", file: CORE, find: "                    entry.refused = why;\n                    entry.asks = [];\n", put: "                    entry.refused = why;\n" },

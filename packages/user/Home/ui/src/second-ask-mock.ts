@@ -8,10 +8,13 @@
 //   #second-ask        @ex asked for a second approval through @tokens at once
 //   #second-ask-long   the same with long names, and a page of the owning app's that is taller than the stage
 //
-// A PICTURE, BUT FOR ONE PRESS: the bar's "Not now" takes the bar away, as it does in Home; the window then stands
-// where it stands without a bar, and takes no press for a moment (`HOLD_MS`). The page in the window is a sample of
-// an app's own: it says how tall it is, as an app's page under the dock does, and the window's body is made that tall
-// (ask-sheet.ts).
+// A PICTURE, BUT FOR TWO PRESSES: the bar's "Not now" takes the bar away, as it does in Home; the window then stands
+// where it stands without a bar, and takes no press for a moment (`HOLD_MS`): its own close is off meanwhile, by
+// what turns it off in Home (bar-room.ts). And the window's close takes the window away, as it does in Home; how
+// often it was pressed is kept for a walk (`data-closed` on the page). THE BAR COMES AGAIN, the window up, when
+// the page is told the app asked once more (the event `mock-asks-again`: an app's doing, as in Home, and no press
+// of the person's). The page in the window is a sample of an app's own: it says how tall it is, as an app's page
+// under the dock does, and the window's body is made that tall (ask-sheet.ts).
 import { askingWords, blockWords } from "./arrive";
 import { sheetHeight } from "./ask-sheet";
 import { barRoom, inPage } from "./bar-room";
@@ -41,6 +44,7 @@ export const secondAsk = (el: El, mark: (account: string, label: string) => Node
         const { asker, owner } = long ? LONG : SHORT;
         const words = askingWords({ app: owner.app, name: owner.name, asker });
         const frame = el("iframe", { title: words.title, srcdoc: pageOf(asker.app, long ? 40 : 0) });
+        const close = el("button", { class: "ask-x", id: "ask-x", type: "button", "aria-label": words.close, title: words.close }, "×");
         const ask = el(
             "section",
             { id: "ask", role: "dialog", "aria-modal": "true", "aria-labelledby": "ask-app", "aria-describedby": "ask-why" },
@@ -49,10 +53,14 @@ export const secondAsk = (el: El, mark: (account: string, label: string) => Node
                 { tabindex: "-1" },
                 el("span", { id: "ask-mark" }, mark(owner.app, owner.name)),
                 el("div", { class: "grow" }, el("b", { id: "ask-app" }, words.app), el("small", { id: "ask-why" }, words.why)),
-                el("button", { class: "ask-x", id: "ask-x", type: "button", "aria-label": words.close, title: words.close }, "×"),
+                close,
             ),
             el("div", { id: "ask-body" }, frame),
         );
+        close.addEventListener("click", () => {
+            document.documentElement.dataset.closed = String(Number(document.documentElement.dataset.closed ?? "0") + 1);
+            ask.remove();
+        });
         // (HOW TALL THE PAGE IS, said once it is read: main.ts takes it from the page's `height` message.)
         frame.addEventListener("load", () => {
             const tall = sheetHeight(frame.contentDocument?.documentElement.scrollHeight);
@@ -71,5 +79,9 @@ export const secondAsk = (el: El, mark: (account: string, label: string) => Node
         barRoom(bar, ask, HOLD_MS, inPage);
     };
     window.addEventListener("hashchange", draw);
+    window.addEventListener("mock-asks-again", () => {
+        const bar = document.getElementById("bar");
+        if (bar && document.getElementById("block-offer")) bar.hidden = false;
+    });
     draw();
 };

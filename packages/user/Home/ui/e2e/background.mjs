@@ -136,8 +136,8 @@ const sheetNow = (page) =>
 /** A question is up, alone, and its sheet has come down (it is no longer sliding). */
 const sheetUp = (page) => page.evaluate(() => document.querySelectorAll("#bg-ask").length === 1 && ["#bg-ask > header", "#bg-ask-body"].every((part) => document.querySelector(part)?.getAnimations().length === 0));
 const sheetGone = (page) => until("Home's question gone", () => page.evaluate(() => !document.getElementById("bg-ask")), SOON);
-/** The two answers are drawn whole: until then Home takes neither (its moment of taking no press). */
-const answersWhole = (page) => until("the question's two answers drawn whole", () => page.evaluate(() => ["bg-ask-allow", "bg-ask-not-now"].every((id) => document.getElementById(id) && getComputedStyle(document.getElementById(id)).opacity === "1")), SOON);
+/** The two answers are on (no longer disabled), as a person sees it: until then Home takes neither (its moment of taking no press, src/hold.ts). */
+const answersWhole = (page) => until("the question's two answers on", () => page.evaluate(() => ["bg-ask-allow", "bg-ask-not-now"].every((id) => document.getElementById(id) && !document.getElementById(id).disabled)), SOON);
 /** The app's switch in Settings: as it says it is. Null: there is none. */
 const rowNow = (page) =>
     page.evaluate((selector) => {
