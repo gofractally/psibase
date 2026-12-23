@@ -118,6 +118,11 @@ psibase files list   ./todo-1 -S todo -a <node>     # reads profile.json, sends 
   of the listing changed.
   `appstore.refresh(app)`, which anyone may send, deletes a row that is
   not true; `appstore.unlist()` is the app taking itself out.
+  The store's page of an app it does not list (`/app/<account>`, from a
+  link or because the dock opens the store where it was) is not shown:
+  the store goes to its front page and says once, above the list, which
+  account was asked for. A read that failed is not that answer and stays
+  where it is, with its reason.
 - The name, summary and category are the developer's words, as the rest of
   the listing is. The chain reads no JSON and no file of the listing: the
   description, the pictures, the link and the terms are read from the
