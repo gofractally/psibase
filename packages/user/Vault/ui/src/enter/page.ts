@@ -49,7 +49,8 @@ import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib
 import { bytesToHex } from "@noble/hashes/utils";
 
 import { keyId, readRecord } from "../cli-login/chain-record";
-import { accountKeyEpoch, accountKeyPublicId, forgetAccountKey, keepsAccountKey } from "../keystore";
+import { accountKeyPublicId, forgetAccountKey, forgetStaleKeys, keepsAccountKey } from "../keystore";
+import { ownPageStarts } from "../own-page";
 import { take as takeHeld } from "../passkey/held";
 import { noteIntent } from "../passkey/intent";
 import { type WayOn, wayOn } from "../passkey/way-on";
@@ -203,12 +204,13 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<Uint8Array |
     let record = await store.load(id);
     let v = record ? await store.recall(id) : undefined;
     // A signing key kept before the account was signed out of this browser
-    // (its epoch has moved since, or cannot be read) is not handed on: it
-    // goes, the vault is locked, and the passkey is what brings both back.
-    const keptAt = await accountKeyEpoch(account);
-    if (keptAt !== undefined && !((epochs()[account] ?? Infinity) <= keptAt)) {
-        await forgetAccountKey(account);
-        await store.lock(id, false);
+    // (its epoch has moved since, or cannot be read, or the key was kept
+    // with none) is not handed on: it goes, the vault is locked, and the
+    // passkey is what brings both back. The rule is the one every page of
+    // the vault applies as it starts (keystore.ts `forgetStaleKeys`), made
+    // again here, at the moment the keys would be handed on: the account
+    // may have been signed out in another tab since this page was opened.
+    if ((await forgetStaleKeys(epochs())).includes(account)) {
         record = await store.load(id);
         v?.fill(0);
         v = undefined;
@@ -306,7 +308,8 @@ const ownCopy = async (beforePasskey: () => Promise<void>): Promise<Uint8Array |
 const start = async () => {
     $("brand-host").textContent = location.hostname;
     document.title = `Vault · ${rootName}`;
-    await store.markOwnPage();
+    // (The mark, and no key of an account that left since it was kept: own-page.ts.)
+    await ownPageStarts();
     if (!back || !NAME.test(account) || !appNamePattern.test(app) || app === "vault" || app === "supervisor")
         // (Never words alone: back where the address says the visitor came from, if this page accepts that, and
         // otherwise on to the network's own address. passkey/way-on.ts.)

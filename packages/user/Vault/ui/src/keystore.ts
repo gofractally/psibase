@@ -124,19 +124,6 @@ export const keepAccountKey = async (account: string, secret: PrivateKey, epoch?
 };
 
 /**
- * The epoch at which the signing key kept here for `account` was kept;
- * nothing if no key is kept for it, or the key was kept without one.
- */
-export const accountKeyEpoch = async (account: string): Promise<number | undefined> => {
-    const chain = bytesToHex(await chainId());
-    for (const id of await store.idsWith("key:")) {
-        const kept = await store.getRecord<Kept>(id);
-        if (kept?.account === account && kept.chain === chain) return kept.epoch;
-    }
-    return undefined;
-};
-
-/**
  * Forgets the active key kept for `account` on this chain, whichever key it
  * is: when the account is signed out of this browser. (By account, not by
  * public key: the key kept here may be one from before the account's
@@ -148,6 +135,46 @@ export const forgetAccountKey = async (account: string): Promise<void> => {
         const kept = await store.getRecord<Kept>(id);
         if (kept?.account === account && kept.chain === chain) await store.deleteRecord(id);
     }
+};
+
+/**
+ * WHETHER A SIGNING KEY KEPT AT THE EPOCH `keptAt` STILL STANDS, the account's present epoch being `now`
+ * (enter/epoch.ts: raised when the account is signed out of this browser, when its vault is locked by its holder,
+ * when keys of it are destroyed). Only while the epoch has not moved past the one the key was kept at. BEHIND, both:
+ * a key kept with NO epoch (the cookie could not be written when it was kept: nothing says it was kept since the
+ * account last left), and an epoch that CANNOT BE READ NOW (no cookie: "missing counts as behind", epoch.ts). Either
+ * costs one use of the passkey and gives nothing away.
+ */
+export const keptStands = (keptAt: number | undefined, now: number | undefined): boolean => keptAt !== undefined && now !== undefined && now <= keptAt;
+
+/**
+ * FORGETS EVERY ACCOUNT'S SIGNING KEY KEPT HERE THAT NO LONGER STANDS (`keptStands`, by `epochs`: each account's
+ * present epoch as the caller read it), AND LOCKS THAT ACCOUNT'S VAULT HERE: the passkey is what brings both back.
+ * The accounts whose key went.
+ *
+ * FOR EVERY PAGE OF THE VAULT, AS IT STARTS (own-page.ts), and for the page that hands an account's keys on, at the
+ * moment it does (enter/page.ts). Why every page (gofractally/psibase#3190): where a browser keeps the vault's frames
+ * apart (Safari), the frame that is told "the account signed out" does not see this storage. It raises the account's
+ * epoch, which is all that crosses, and the key lay here, sealed and of use to no page, until the one page that
+ * looked at the epoch was next opened FOR THAT ACCOUNT. Now it goes when any page of the vault is next opened.
+ *
+ * Only the keys of accounts on this chain: a key a caller handed in (it names no account) and what is kept for
+ * another chain are not looked at. Where nothing is kept the chain is not asked which it is.
+ */
+export const forgetStaleKeys = async (epochs: Epochs): Promise<string[]> => {
+    const ids = await store.idsWith("key:");
+    if (!ids.length) return [];
+    const chain = bytesToHex(await chainId());
+    const gone: string[] = [];
+    for (const id of ids) {
+        const kept = await store.getRecord<Kept>(id);
+        if (typeof kept?.account !== "string" || kept.chain !== chain) continue;
+        if (keptStands(kept.epoch, epochs[kept.account])) continue;
+        await store.deleteRecord(id);
+        await store.lock(store.vaultId(chain, kept.account), false);
+        if (!gone.includes(kept.account)) gone.push(kept.account);
+    }
+    return gone;
 };
 
 /**
