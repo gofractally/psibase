@@ -2706,7 +2706,10 @@ struct Sample {
     /// The time the billing service was told the transaction ran, and
     /// billed (`Billed::cpu_ns`): what the chain's limit is held against.
     billed_ns: u64,
-    /// The push as this test's clock saw it, in microseconds.
+    /// The push as this test's clock saw it, in microseconds. (Printed
+    /// with the sample and read nowhere else, which the compiler does not
+    /// count as a read.)
+    #[allow(dead_code)]
     wall_us: u128,
     /// The transaction's size, as billed.
     net_bytes: u64,
