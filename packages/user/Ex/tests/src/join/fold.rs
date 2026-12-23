@@ -548,8 +548,8 @@ macro_rules! page {
     };
 }
 
-/// The query files of the page's folder, by name: fixed when this is
-/// built (`service/build.rs`; a test module is given no folder listing).
+// The query files of the page's folder, by name: fixed when this is
+// built (`service/build.rs`; a test module is given no folder listing).
 include!(concat!(env!("OUT_DIR"), "/page_queries.rs"));
 
 /// EVERY QUERY FILE OF THE PAGE IS IN `PAGE`. A file the page gets and
