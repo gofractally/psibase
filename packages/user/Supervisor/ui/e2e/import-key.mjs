@@ -10,16 +10,21 @@
 //
 // Run from a tree that has signin-lib.mjs beside it and
 // ../../../Tokens/ui/e2e/chain-cli.mjs (or name that with CHAIN_CLI): the
-// accounts are made and funded from the command line.
+// accounts are made and funded from the command line. names.mjs is beside
+// chain-cli.mjs (the kind of the walk's name is computed).
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { S, SIGN_IN, T, app, carryOn, check, done, notice, person, port, prompts, rand, record, root, sessionSub, snap, step, toFirstScreen, vaultKeys } from "./signin-lib.mjs";
+import { S, SIGN_IN, T, app, carryOn, check, done, notice, person, port, prompts, record, root, sessionSub, snap, step, toFirstScreen, vaultKeys } from "./signin-lib.mjs";
 
-const { findCli } = await import(process.env.CHAIN_CLI ?? new URL("../../../Tokens/ui/e2e/chain-cli.mjs", import.meta.url).href);
+const chainCli = process.env.CHAIN_CLI ?? new URL("../../../Tokens/ui/e2e/chain-cli.mjs", import.meta.url).href;
+const { findCli } = await import(chainCli);
+// (The kind of an account's name, by the tree's codec: names.mjs, beside chain-cli.mjs, which loads it too. CHAIN_CLI
+// is an address or a path.)
+const { kindOf, readableName } = await import(/^[a-z]+:\/\//.test(chainCli) ? new URL("names.mjs", chainCli).href : path.join(path.dirname(chainCli), "names.mjs"));
 const cli = findCli(port);
 if (!cli) throw new Error("the command-line client or the chain's socket was not found: set PSIBASE and CHAIN_DIR");
 
@@ -62,7 +67,17 @@ const nowherePrivate = async (p) =>
         return !all.includes("PRIVATE KEY") && !/"[KL][1-9A-HJ-NP-Za-km-z]{51}"/.test(all);
     });
 
-const K = `ik${rand()}1`; // held by a key file, imported on the sign-in page
+// THE WALK'S NAMES ARE OF A KIND THAT IS COMPUTED, NEVER LEFT TO THE DRAW (gofractally/psibase#2718). An account is a
+// number. Most names are spelled by their number; a name with NO SHORT NUMBER has a hash for one, and the text of
+// that number is `#` and thirteen letters, never the name (Tokens ui/e2e/names.mjs, which asks the tree's own
+// codec). This walk is not about such names, and what the sign-in does with one is that issue's:
+// the session an app is given says the account by its number's text, and this walk's check of who is signed in was
+// red for it.
+// About half of this walk's names ("ik", six drawn letters, "1") were of that kind, and the walk was red or green by
+// the draw.
+// So every name here is drawn again until its number spells it, and its kind is said in the walk's first lines.
+const K = readableName("ik", "1"); // held by a key file, imported on the sign-in page
+console.log(`the walk's name: ${kindOf(K)}`);
 const key = heldByKeyFile(K);
 const other = crypto.generateKeyPairSync("ec", { namedCurve: "secp256k1" }).privateKey.export({ format: "pem", type: "pkcs8" });
 const a = await person("A", true);

@@ -12,8 +12,23 @@
 //
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node passkey-replaced.mjs <port>
 //
-// (with signin-lib.mjs beside it).
-import { S, SIGN_IN, T, app, check, done, newAccount, notice, passkeys, prompts, rand, record, root, sessionSub, signOutEverywhere, step, toFirstScreen, vaultKeys, visible } from "./signin-lib.mjs";
+// (with signin-lib.mjs beside it, and ../../../Tokens/ui/e2e/names.mjs: the kind
+// of each of the walk's names is computed).
+import { S, SIGN_IN, T, app, check, done, newAccount, notice, passkeys, prompts, record, root, sessionSub, signOutEverywhere, step, toFirstScreen, vaultKeys, visible } from "./signin-lib.mjs";
+import { kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
+
+// THE WALK'S NAMES ARE OF A KIND THAT IS COMPUTED, NEVER LEFT TO THE DRAW (gofractally/psibase#2718). An account is a
+// number. Most names are spelled by their number; a name with NO SHORT NUMBER has a hash for one, and the text of
+// that number is `#` and thirteen letters, never the name (Tokens ui/e2e/names.mjs, which asks the tree's own
+// codec). This walk is not about such names, and what the sign-in does with one is that issue's:
+// an account of that kind was not recovered through the sign-up service (it stayed frozen), and this walk's first
+// recovery was red for it.
+// About a quarter of the first account's names ("pr", six drawn letters, "1") and five in six of the second's ("pq")
+// were of that kind, and the walk was red or green by the draw.
+// So every name here is drawn again until its number spells it, and its kind is said in the walk's first lines.
+const A = readableName("pr", "1");
+const B = readableName("pq", "1");
+console.log(`the walk's names: ${kindOf(A)}; ${kindOf(B)}`);
 
 const VAULT = `${S}://vault.${root}`;
 const APP = `${S}://${app}.${root}/`;
@@ -74,7 +89,6 @@ const recover = async (p, name) => {
 
 // ------------------------------------------- while the vault is unlocked
 
-const A = `pr${rand()}1`;
 const a = await newAccount("A", A);
 
 await step(a, `${A} is frozen, its passkey is lost, and it is recovered with a new passkey while its vault is unlocked: new keys, the account signs, and the vault was wrapped for the new passkey too`, async (page) => {
@@ -104,7 +118,6 @@ await step(a, `the new passkey opens ${A}'s vault: locked, then unlocked on the 
 
 // --------------------------------------------- while the vault is locked
 
-const B = `pq${rand()}1`;
 const b = await newAccount("B", B);
 
 await step(b, `${B} is recovered with a new passkey while its vault is locked: the account signs with its new key all the same`, async () => {

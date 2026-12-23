@@ -34,7 +34,7 @@ screens. Issue: gofractally/psibase#2439. Branch: `claude/cli-web-terminal`.
 
 | What | By |
 |---|---|
-| The landing screen signed out; sign-in from the terminal with a passkey; the wallet from its card; psi's terms accepted and the welcome claimed; `:send prod 1.25 psi …` applied in a block; F1 and Esc; Resources with prices and the transfer's charge, its setting saved; Profile's name saved; Files: question, chooser, upload, list, unpin; an app with no view said to have none; the tile on `www`; another app's origin refused | `ui/e2e/terminal.mjs`, Chromium with a virtual passkey, against the running chain on the Rust node: 12 steps pass |
+| The landing screen signed out; sign-in from the terminal with a passkey; the wallet from its card; the welcome payment the account's own since its sign-up (100.0000 psi, nothing waiting); `:send prod 1.25 psi …` applied in a block; F1 and Esc; Resources with prices, its setting kept on the device; Files: question, chooser, upload, list, unpin; an app with no view said to have none; the terminal's icon on Home's home screen; another app's origin refused | `ui/e2e/terminal.mjs`, Chromium with a virtual passkey, against the running chain on the Rust node, the terminal in Home's frame. ITS PROFILE STEP IS RED, and the steps after it are reached only with that step taken out: the terminal page runs a view of contract 1 only (`ui/src/module.ts`), and Profiles' view is of contract 2 since it shows live queries, so the page says "profiles cannot be shown here" |
 | The page in a real browser without a chain: the terminal's own address hands the tab to Home with the terminal open at the same place, and starts nothing where it was typed; then, in Home's frame: drawing (WebGL), keys, pointer, what the page asks of Home for the account and that it goes nowhere for it (signing in from the bar's account and from the landing page's Sign in, signing out from the landing page's `o`), the terminal for nobody once Home has signed out, the window narrower and shorter then wide again, and the user's files (question, chooser inside the key press, read by number, refusal of a number nobody was given, a kept file saved) | `ui/e2e/page.mjs`, Chromium and Playwright's WebKit (which is not Safari), with Home stood in for |
 | The view file the web terminal ran is the file of the app's package on its site (SHA-256), for tokens, vserver, profiles, ipfs | `ui/e2e/terminal.mjs` (the hash the page computed of the bytes it started) |
 | The same five view files run in `clpsi`, from the sites of the same chain | `live/both-hosts.sh`: tokens, vserver, profiles, ipfs, www each "ok", with the same SHA-256 (tokens `59aabaa9728838e0…` in both) |
@@ -136,10 +136,11 @@ cd packages/user/Supervisor/ui && yarn vitest run src/host/shell.test.ts
 # a browser, no chain (needs the page's build, `yarn build` in Cli/ui, and the modules;
 # <dir> holds node_modules/playwright-core; WALK_BROWSER=webkit for Playwright's WebKit)
 PLAYWRIGHT_CORE=<dir> node packages/user/Cli/ui/e2e/page.mjs
-# a browser against the chain (from a directory with node_modules/playwright-core
-# and Supervisor/ui/e2e/signin-lib.mjs beside the script)
+# a browser against the chain (as it lies in the tree: it loads its helpers from
+# Supervisor/ui/e2e, Home/ui/e2e and Tokens/ui/e2e; playwright-core is found from
+# the tree's folder upwards)
 PSIBASE_HOST=cliweb.lvh.me NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca-lvh/ca.pem \
-PACKAGES=<build>/share/psibase/packages node terminal.mjs 8771
+PACKAGES=<build>/share/psibase/packages node packages/user/Cli/ui/e2e/terminal.mjs 8771
 # the same view files in clpsi, on the same chain
 PSIBASE_HOST=cliweb.lvh.me PSIBASE_CA=~/.psibase-dev-ca-lvh \
 packages/user/Cli/live/both-hosts.sh <build> 8771 <chain dir> <clpsi>
@@ -202,8 +203,8 @@ drift is that file; what cannot is everything drawn around a view.
   (`pick_files` and the calls that go with it).
 
 Tests that another origin is still refused: `host/shell.test.ts` (23), and
-the last step of the browser test (a page of `www` that names a view is
-answered nothing).
+the last step of the browser test (the wallet's page, in Home's frame, that
+names a view is answered nothing).
 
 ## The user's own files
 

@@ -18,16 +18,19 @@ export const isHashed = (name) => accountNumber(name) >= 1n << 63n;
 /** The text of the account's NUMBER: the name itself where it is readable, `#...` where it is hashed. */
 export const numberText = (name) => accountName(accountNumber(name));
 const letters = (n) => Array.from({ length: n }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
-const made = (prefix, hashed) => {
+const made = (prefix, hashed, end) => {
     for (let i = 0; i < 10000; i++) {
-        const name = prefix + letters(6);
+        const name = prefix + letters(6) + end;
         if (isHashed(name) === hashed) return name;
     }
     throw new Error(`no ${hashed ? "hashed" : "readable"} name was found under ${prefix} in 10000 tries`);
 };
-/** `prefix` and six random letters whose number reads back as the name. */
-export const readableName = (prefix) => made(prefix, false);
-/** `prefix` and six random letters whose number is a hash: on purpose. */
-export const hashedName = (prefix) => made(prefix, true);
+/**
+ * `prefix`, six random letters and `end`, whose number reads back as the name. (`end`: what a script's names end
+ * with, a digit where the name has to be one anybody may take: the kind is the whole name's.)
+ */
+export const readableName = (prefix, end = "") => made(prefix, false, end);
+/** `prefix`, six random letters and `end`, whose number is a hash: on purpose. */
+export const hashedName = (prefix, end = "") => made(prefix, true, end);
 /** One line for a script's output: the name and what kind it is. */
 export const kindOf = (name) => (isHashed(name) ? `${name} is HASHED (its number reads ${numberText(name)})` : `${name} is readable`);

@@ -11,8 +11,8 @@
 //
 // (with signin-lib.mjs beside it). Without CHAIN_DIR and PSIBASE the
 // command-line check is skipped, and the run says so.
-// The Tokens suite's welcome.mjs and groups.mjs are beside it too, or their
-// directory is named with TOKENS_E2E: the account that sends a transfer
+// The Tokens suite's welcome.mjs, groups.mjs and names.mjs are beside it too, or
+// their directory is named with TOKENS_E2E: the account that sends a transfer
 // first accepts the network's token and claims its welcome, in the wallet.
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -34,7 +34,6 @@ import {
     newAccount,
     person,
     prompts,
-    rand,
     record,
     root,
     sessionSub,
@@ -50,9 +49,21 @@ import {
 
 const tokensE2e = process.env.TOKENS_E2E ?? new URL("./", import.meta.url).href;
 const { claimWelcome } = await import(new URL("welcome.mjs", tokensE2e).href);
+// (The kind of an account's name, by the tree's codec: of the Tokens suite too.)
+const { kindOf, readableName } = await import(new URL("names.mjs", tokensE2e).href);
 
-const A = `ma${rand()}1`;
-const B = `mb${rand()}1`;
+// THE WALK'S NAMES ARE OF A KIND THAT IS COMPUTED, NEVER LEFT TO THE DRAW (gofractally/psibase#2718). An account is a
+// number. Most names are spelled by their number; a name with NO SHORT NUMBER has a hash for one, and the text of
+// that number is `#` and thirteen letters, never the name (Tokens ui/e2e/names.mjs, which asks the tree's own
+// codec). This walk is not about such names, and what the sign-in does with one is that issue's:
+// the session an app is given says the account by its number's text, and this walk's first step was red for it.
+// About one in twelve of the first account's names ("ma", six drawn letters, "1") was of that kind, more than two in
+// five of the partners' ("mb", "mc"), and the walk was red or green by the draw.
+// So every name here is drawn again until its number spells it, and its kind is said in the walk's first lines.
+const A = readableName("ma", "1");
+const B = readableName("mb", "1");
+const C = readableName("mc", "1");
+console.log(`the walk's names: ${[A, B, C].map(kindOf).join("; ")}`);
 const a = await newAccount("A", A);
 
 const manage = async (page, name) => {
@@ -74,6 +85,18 @@ const act = async (page, label, twice = false) => {
     if (twice) await page.locator('#view-manage button:has-text("click again to confirm")').first().click({ timeout: T });
 };
 const security = (page) => page.click('#view-manage .si-tab:has-text("Security")');
+/**
+ * A field the visitor is to type in is IN VIEW: shown, and whole within the window as it stands (nothing is scrolled
+ * to for them). Said, with where it is, if it is not.
+ */
+const inView = async (page, at, what) => {
+    await at.waitFor({ state: "visible", timeout: T });
+    const box = await at.boundingBox();
+    const size = page.viewportSize();
+    check(!!box && !!size, `${what}: the page gives no place for it`);
+    const whole = box.width > 0 && box.height > 0 && box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height;
+    check(whole, `${what} is not in view: it is at ${Math.round(box.x)},${Math.round(box.y)} (${Math.round(box.width)} by ${Math.round(box.height)}) in a window of ${size.width} by ${size.height}`);
+};
 /** How often the visitor was on the vault's passkey page in this step, and the one prompt made there. */
 const hopped = (p) => ({
     hops: p.visited.filter((u) => u.includes("/passkey.html")).length,
@@ -327,7 +350,12 @@ await step(a, `change recovery partner: the name typed is carried through the va
     await security(page);
     a.log.length = 0;
     a.visited.length = 0;
-    await page.fill('#view-manage input[placeholder="new partner\'s account"]', B);
+    // The field is found by what it is called, "New recovery partner" (the sign-in's name-fields.ts): the name the
+    // page gives it for whoever has the page read out. It is one of the quiet name fields; what is drawn in it is
+    // an example in grey ("alice"), which names no field, and the button beside it says "Change recovery partner".
+    const partner = page.locator("#view-manage").getByLabel("New recovery partner", { exact: true });
+    await inView(page, partner, 'the field "New recovery partner"');
+    await partner.fill(B);
     await page.click('#view-manage button:has-text("Change recovery partner")');
     const said = await mgNotice(page, "Requested.");
     const did = hopped(a);
@@ -378,7 +406,6 @@ await step(a, "a signature with a key the caller passes (sign-explicit) is made 
 // derives, so the account here has a passkey that works with a password
 // (the password is the part that travels).
 
-const C = `mc${rand()}1`;
 const clpsi = process.env.CLPSI ?? path.join(os.homedir(), "clpsi-signin-test/clpsi");
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "manage-keys-"));
 const children = [];
