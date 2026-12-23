@@ -36,6 +36,7 @@ const POSITIONS: &str = include_str!("../../../ui/src/queries/positions.graphql"
 const MARGIN_MARKET: &str = include_str!("../../../ui/src/queries/margin-market.graphql");
 const MARGIN_MOVE: &str = include_str!("../../../ui/src/queries/margin-move.graphql");
 const QUOTE: &str = include_str!("../../../ui/src/queries/quote.graphql");
+const ORDER_MOST: &str = include_str!("../../../ui/src/queries/order-most.graphql");
 
 /// THE PRICES AT WHICH A POSITION WOULD BE COVERED (`at`, `inADay` of a
 /// position; `atAfter`, `inADayAfter` of a quote). The plugin works them
@@ -264,7 +265,7 @@ fn her_position_as_the_plugin_says_it_is_the_services_own_rows(chain: Chain) -> 
 }
 
 /// (name, the query, its variables); `B` and `Q` stand for the tokens' numbers.
-const LOAN_PAGE: [(&str, &str, &str); 9] = [
+const LOAN_PAGE: [(&str, &str, &str); 11] = [
     ("positions", POSITIONS, "{}"),
     ("positions of the market", POSITIONS, r#"{"market":1}"#),
     ("margin-market", MARGIN_MARKET, r#"{"market":1}"#),
@@ -302,6 +303,17 @@ const LOAN_PAGE: [(&str, &str, &str); 9] = [
         "quote of a margin sale",
         QUOTE,
         r#"{"market":1,"mode":"MARGIN","side":"SELL","amount":"50000","limitQuote":"1","limitBase":"1000","atLeast":"0"}"#,
+    ),
+    // The most of each of those two orders, said before an amount is typed.
+    (
+        "the most of a margin purchase",
+        ORDER_MOST,
+        r#"{"market":1,"side":"BUY","limitQuote":"1000","limitBase":"1","taking":true}"#,
+    ),
+    (
+        "the most of a margin sale",
+        ORDER_MOST,
+        r#"{"market":1,"side":"SELL","limitQuote":"1","limitBase":"1000","taking":true}"#,
     ),
 ];
 
@@ -413,6 +425,13 @@ fn the_pages_margin_queries_over_a_loan_are_answered_over_the_chain_as_over_the_
                 "`{name}` is not said: {quoted}"
             );
         }
+    }
+    // THE MOST OF AN ORDER is said, and is no less than what an order that passes trades.
+    for (side, most, passes) in [("BUY", data(9), buys), ("SELL", data(10), sells)] {
+        assert!(
+            number(&most["orderMost"]) >= number(&passes["base"]) && number(&passes["base"]) > 0,
+            "{side}: the most of an order is less than an order that passes: {most}, {passes}"
+        );
     }
     Ok(())
 }

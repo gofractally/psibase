@@ -627,6 +627,11 @@ const PAGE: [(&str, &str, &str, &str); 28] = [
     ),
     page!("positions", "positions", "{}"),
     page!("positions of a market", "positions", r#"{"market":1}"#),
+    page!(
+        "order-most",
+        "order-most",
+        r#"{"market":1,"side":"SELL","limitQuote":"1","limitBase":"1000","taking":true}"#
+    ),
     page!("wallet-tokens", "wallet-tokens", "{}"),
     page!("history-state", "history-state", "{}"),
     // (Her deposits are her oldest lines: asked for by their kind, they are read however many newer lines
