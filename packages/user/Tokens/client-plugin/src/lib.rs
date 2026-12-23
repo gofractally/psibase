@@ -13,6 +13,9 @@
 //! - [`plugin`]: the methods of the interface (`tokens-client-api`).
 //! - [`named`]: the accounts of a live query's answer by their names,
 //!   from one table of which members are accounts.
+//! - [`display`]: what is registered with the token service to be shown
+//!   of a token (its issuer's words, mark and halves; a trustee's names
+//!   of its kinds of account), asked once and kept current by events.
 //! - [`own_list`]: what a person made of their list of tokens on this
 //!   device (their own names for tokens, their order, the groups by
 //!   issuer), kept by the host and never on chain.
@@ -37,6 +40,7 @@ pub mod standing;
 
 pub mod callers;
 pub mod coins;
+pub mod display;
 #[cfg(feature = "audit-faults")]
 pub mod faults;
 pub mod live;

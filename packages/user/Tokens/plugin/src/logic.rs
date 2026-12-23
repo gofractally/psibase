@@ -2769,6 +2769,156 @@ impl ActivityLine {
     }
 }
 
+// ---------------------------------------------------------------------
+// What is registered to be shown of a token (gofractally/psibase#2987)
+
+/// The most tokens, the most issuers and the most trustees one read of
+/// the display data names: the service's bound for each of its three
+/// lists. More is refused there, never cut.
+pub const MAX_DISPLAY_KEYS: usize = 64;
+
+/// What the issuers of `tokens` said of them, the marks of `issuers` and
+/// what `trustees` call the kinds of account they keep (accounts by
+/// their numbers): one query, of the lists that are not empty. At most
+/// [`MAX_DISPLAY_KEYS`] of each (the caller's to hold).
+pub fn display_query(tokens: &[u32], issuers: &[u64], trustees: &[u64]) -> String {
+    let accounts = |numbers: &[u64]| {
+        let names: Vec<String> = numbers
+            .iter()
+            .map(|number| format!("\"{}\"", account_name(*number)))
+            .collect();
+        format!("[{}]", names.join(","))
+    };
+    let mut fields = String::new();
+    if !tokens.is_empty() {
+        fields.push_str(&format!(
+            "tokensDisplay(ids: {}) {{ displayName description rim halves {{ a b }} }} ",
+            id_list(tokens)
+        ));
+    }
+    if !issuers.is_empty() {
+        fields.push_str(&format!("marks(issuers: {}) ", accounts(issuers)));
+    }
+    if !trustees.is_empty() {
+        fields.push_str(&format!(
+            "kindNames(trustees: {}) {{ trustee kind name }} ",
+            accounts(trustees)
+        ));
+    }
+    format!("query {{ {fields}}}")
+}
+
+/// What a token's issuer said of it, as the service answers it: NOT YET
+/// HELD TO ANY RULE of what is shown (the wallet's plugin does that).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SaidOfToken {
+    pub display_name: String,
+    pub description: String,
+    pub rim: String,
+    /// The two tokens it is said to stand for.
+    pub halves: Option<(u32, u32)>,
+}
+
+/// One answer of [`display_query`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Display {
+    /// For each token asked, in the order asked; none: nothing is said.
+    pub said: Vec<Option<SaidOfToken>>,
+    /// For each issuer asked, in the order asked; none: it has no mark.
+    pub marks: Vec<Option<tokens_core::Handle>>,
+    /// The names of kinds: the trustee's number, the kind, the name.
+    pub kinds: Vec<(u64, u8, String)>,
+}
+
+#[derive(Deserialize)]
+struct HalvesJson {
+    a: u32,
+    b: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TokenDisplayJson {
+    display_name: String,
+    description: String,
+    rim: String,
+    halves: Option<HalvesJson>,
+}
+
+#[derive(Deserialize)]
+struct NamedKindJson {
+    trustee: String,
+    kind: u8,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DisplayData {
+    #[serde(default)]
+    tokens_display: Vec<Option<TokenDisplayJson>>,
+    #[serde(default)]
+    marks: Vec<Option<String>>,
+    #[serde(default)]
+    kind_names: Vec<NamedKindJson>,
+}
+
+/// The answer of [`display_query`] for `tokens` tokens, `issuers`
+/// issuers and `trustees`. THE NODE IS HELD TO WHAT WAS ASKED: a list
+/// that has not one entry for each key asked, a mark that is no content
+/// id, and a name of a kind of an account that was not asked about or of
+/// a kind no trustee names (below 16) is a failed read, not a shorter
+/// answer.
+pub fn display_from_json(
+    json: &str,
+    tokens: usize,
+    issuers: usize,
+    trustees: &[u64],
+) -> Result<Display> {
+    let data: DisplayData = data(json)?;
+    if data.tokens_display.len() != tokens || data.marks.len() != issuers {
+        return Err(query_error("not what was asked of the display data"));
+    }
+    let said = data
+        .tokens_display
+        .into_iter()
+        .map(|said| {
+            said.map(|said| SaidOfToken {
+                display_name: said.display_name,
+                description: said.description,
+                rim: said.rim,
+                halves: said.halves.map(|halves| (halves.a, halves.b)),
+            })
+        })
+        .collect();
+    let marks = data
+        .marks
+        .into_iter()
+        .map(|mark| match mark {
+            None => Ok(None),
+            Some(text) => handle_from_text(&text)
+                .map(Some)
+                .ok_or_else(|| query_error("bad mark")),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let kinds = data
+        .kind_names
+        .into_iter()
+        .map(|named| {
+            let trustee = named
+                .trustee
+                .parse::<AccountNumber>()
+                .map(|account| account.value)
+                .unwrap_or(0);
+            if !trustees.contains(&trustee) || named.kind < kind::FIRST_FREE {
+                return Err(query_error("a name of a kind that was not asked about"));
+            }
+            Ok((trustee, named.kind, named.name))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Display { said, marks, kinds })
+}
+
 // (Its tests are `logic/tests.rs`, a module of the legacy plugin's crate
 // (`lib.rs`: `logic_tests`), not of this file: this file is also included
 // by path from the client plugin's crate, which has not the test model

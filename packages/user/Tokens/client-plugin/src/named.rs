@@ -118,7 +118,7 @@ named! {
     OneBalance {
         accounts: [],
         inside: [],
-        text: [text],
+        text: [text, waiting_text],
     }
     PendingTransfer {
         accounts: [creditor, debitor],
@@ -154,13 +154,31 @@ named! {
         // (`names`: as in `TokenFigures`.)
         accounts: [],
         inside: [token, figures],
-        text: [token_name, own_name, route, to_claim, status, names],
+        // (`display_name`, `description`: what its issuer says of it.
+        // Text beside the name, never an account and never read for
+        // one.)
+        text: [token_name, own_name, display_name, description, route, to_claim, status, names],
     }
     // (A coin: `svg` is a drawing, shown as an image and never read.)
+    // (`rim`: its issuer's words, text and never an account.)
     ShownCoin {
         accounts: [],
+        inside: [halves],
+        text: [svg, rim, back_svg],
+    }
+    // (`name`: the half's token as it is called, which `live` takes from
+    // the token's details AS THEY WERE WRITTEN: its issuer is spelled
+    // there already.)
+    CoinHalf {
+        accounts: [],
         inside: [],
-        text: [svg],
+        text: [name, svg],
+    }
+    // (What an issuer says of its token: text, never an account.)
+    TokenWords {
+        accounts: [],
+        inside: [],
+        text: [display_name, description],
     }
     Figure {
         accounts: [],

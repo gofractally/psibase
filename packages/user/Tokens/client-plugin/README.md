@@ -121,6 +121,37 @@ plugin is run or asked to show a token (`src/coins.rs`).
   what is kept is checked again each time it is read from there.
 - `set_icon` takes a drawing too and says the rule it breaks to the issuer.
 
+### What is registered of a token (`tokenWords`, `coins`, `tokenList`)
+
+gofractally/psibase#2848, #3036. What a token's issuer SAID of it (a
+display name, a description, the words on its coin's rim, the two tokens
+it stands for), its issuer's MARK and a trustee's NAMES of its kinds of
+account are rows of the token service (#2987). The wallet reads them
+(`src/display.rs`) and no issuer's or trustee's plugin is asked.
+
+- `tokenWords(tokens)`: each token's `displayName` and `description`, as
+  far as they are held now. `tokenList`'s rows have both, and a search
+  looks in them. `coins` has `rim`, `backSvg` / `backImage` (the issuer's
+  mark, a picture read as a token's own) and `halves` (the two tokens'
+  unique names and own pictures). A holding's `name` in `groups` is its
+  trustee's name of that kind.
+- WHOSE: only of a token the person accepted, or issues. Of a token that
+  was merely put in a person's list nothing registered is shown.
+- THE TEXT RULE (`api/src/words.rs`), when a text is taken in, whoever let
+  it through: what turns the direction of writing and what draws nothing
+  is taken out; a text over the service's bound, or of more than a line,
+  is not shown at all. Halves that are not two other tokens are none, and
+  a half that is no token any more leaves the coin as any other.
+- ASKED ONCE, TOGETHER (`tokensDisplay`, `marks`, `kindNames` in one
+  request, at most 64 keys a field), THEN KEPT CURRENT BY THE SERVICE'S
+  EVENTS, which carry what changed; `Described` names only the token, so
+  that token's words are read once more. A list is answered at once and
+  again when the node has answered; a token's rows wait for the names.
+- An answer that is not of the shape asked for is a failed read. A read
+  that fails is asked again when it is next shown, never because time
+  passed. A subscription that began again lets all of it go.
+- Nothing of it is kept on the device.
+
 ### The person's own list of their tokens (`tokenList`, `ownNames`)
 
 gofractally/psibase#2848, stage A. The list of the user's tokens is the
@@ -312,7 +343,7 @@ and the compile of `issued_by_user`: no second app calls it end to end yet).
 
 ### A payment another app asks for (`request_payment`)
 
-The flow of `.claude/skills/psibase-app/SKILL.md`, "Asking another app for something", for a
+The flow of `.agents/skills/psibase-app/references/asking-another-app.md`, "Asking another app for something", for a
 movement of the user's tokens. The plugin does not know which host it runs under: what
 differs between a terminal and a browser is in the views and the hosts.
 
@@ -507,10 +538,13 @@ SAYS is answered here, so that no view computes a word. Pure functions in
   whose issuer keeps its balances the issuer's answer). A row's NAME is
   what the address is for: `Fuel`; a payment that waits is
   `<what its sender wrote, cut to 18 characters> · waiting`, or
-  `Payment · waiting`; any other escrow is `Holding · type <n>`, or its
-  tag where that is a name (`deal-7 · type 20`); a sub-account is its
-  name. (The wallet knows no app's types: what an exchange calls its
-  trading balance is "Holding · type 16" until an app can say.) A row's
+  `Payment · waiting`; any other escrow is WHAT ITS TRUSTEE REGISTERED
+  for accounts of that kind (the token service's `nameKind`: an
+  exchange's "Trading balance"), with the tag's number where it has one
+  ("Trading balance 3"); where the trustee registered none it has no
+  name (the trustee's account stands alone), or is `Holding 3` with a
+  tag; a sub-account is its name. The kind's number is in no name. A
+  row's
   ACTIONS are drafts, done as any (`form`, `place`): `Claim`, `Accept
   <token>'s terms to claim` (the acceptance and the claim, one
   transaction: its form says whose terms), `Send back`, `Take back`,

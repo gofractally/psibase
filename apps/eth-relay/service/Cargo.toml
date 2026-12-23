@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[package.metadata.psibase]
+server = "ethrelay-query"
+
 [dependencies]
 psio.workspace = true
 psibase.workspace = true
@@ -18,3 +21,8 @@ ethrelay-core = { path = "../core" }
 [dev-dependencies]
 # The tests install the whole package on a simulated chain.
 ethrelay-pkg = { path = ".." }
+# One test makes evidence the fixture does not hold (a second finality for
+# one slot, which stops the relay) with the fixture's own generator
+# (../core/examples/make_fixture.rs): the test committee's key signs it.
+ethrelay-core = { path = "../core", features = ["bls"] }
+blst = { version = "=0.3.17", default-features = false, features = ["portable", "no-threads"] }

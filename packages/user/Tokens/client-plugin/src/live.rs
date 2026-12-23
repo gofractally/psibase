@@ -93,6 +93,7 @@ use crate::api::live_schema::MAX_TOKENS;
 use crate::api::{self, ApiHandler};
 use crate::callers;
 use crate::coins;
+use crate::display;
 use crate::named::Named;
 use crate::own_list;
 use crate::plugin::{self, AsOf, Tokens};
@@ -136,6 +137,25 @@ thread_local! {
 /// nothing else is read again: it is no change of the chain's.
 pub fn announce_coins() {
     let _ = COINS.try_with(|n| n.set(n.get() + 1));
+    let _ = CHANGED.try_with(Signal::notify_all);
+}
+
+thread_local! {
+    /// How many times a trustee's name of a kind of account was read, or
+    /// changed (`display`).
+    static KINDS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Says that something registered to be shown of a token was read, or
+/// changed (`display`): every open query is evaluated again and answers
+/// from what is held now. `kinds`: a trustee's name of a kind of account
+/// is among it; the rows of a token are worded with those, and are read
+/// again. Nothing else is read again: it is no change of the wallet's
+/// rows.
+pub fn announce_display(kinds: bool) {
+    if kinds {
+        let _ = KINDS.try_with(|n| n.set(n.get() + 1));
+    }
     let _ = CHANGED.try_with(Signal::notify_all);
 }
 
@@ -349,6 +369,9 @@ impl Need {
             // with every change, so that what an earlier list of tokens
             // was answered from is let go.)
             Need::Coins(_) => data().wrapping_add(COINS.with(Cell::get)),
+            // (Its holdings are called what their trustees named their
+            // kinds of account: `display`.)
+            Need::Groups { .. } => data().wrapping_add(KINDS.with(Cell::get)),
             _ => data(),
         }
     }
@@ -574,6 +597,71 @@ impl<'a> Root<'a> {
             .map(Option::flatten)
     }
 
+    /// WHOSE REGISTERED PICTURES AND WORDS ARE SHOWN (`coins`,
+    /// `tokenWords`): those of a token the person has ACCEPTED, or
+    /// ISSUES. Each of `tokens` with its details and that word; none at
+    /// a number that is no token's, or whose token cannot be read.
+    /// `None`: something of it is not read yet. A token that is in none
+    /// of the person's balances is known by its public details, as held
+    /// or as read.
+    #[allow(clippy::type_complexity)]
+    fn shown_of(
+        &self,
+        tokens: &[u32],
+        user: &str,
+    ) -> std::result::Result<Option<Vec<Option<(api::TokenInfo, bool)>>>, String> {
+        let Some(balances) =
+            self.get::<Connection<api::BalanceLine>>(Need::Balances(pcp::page::MAX_PAGE))?
+        else {
+            return Ok(None);
+        };
+        let mut known = Vec::with_capacity(tokens.len());
+        let mut all = true;
+        for token in tokens {
+            let line = balances
+                .edges
+                .iter()
+                .map(|edge| &edge.node)
+                .find(|line| line.token.id == *token);
+            let found = match line {
+                Some(line) => Some((line.token.clone(), line.accepted)),
+                None => match self.get::<Option<api::TokenInfo>>(Need::Token(*token)) {
+                    Ok(Some(info)) => info.map(|info| (info, false)),
+                    // (Not read yet: every read is noted before the
+                    // field says it waits.)
+                    Ok(None) => {
+                        all = false;
+                        None
+                    }
+                    // (Of a token that cannot be read nothing is shown.)
+                    Err(_) => None,
+                },
+            };
+            known.push(found.map(|(info, accepted)| {
+                let may = accepted || api::same_account(&info.issuer, user);
+                (info, may)
+            }));
+        }
+        Ok(all.then_some(known))
+    }
+
+    /// ONE OF THE TWO TOKENS A TOKEN STANDS FOR, as a coin shows it: its
+    /// unique name and its own registered picture's content id.
+    /// `Some(None)`: there is no such token (its record was removed
+    /// since the halves were said), or it cannot be read: the coin has
+    /// no halves then, and nothing fails. `None`: not read yet.
+    fn half(&self, id: u32) -> Option<Option<coins::Half>> {
+        match self.get::<Option<api::TokenInfo>>(Need::Token(id)) {
+            Ok(Some(Some(info))) => Some(Some(coins::Half {
+                token: id,
+                name: info.label,
+                icon: info.icon,
+            })),
+            Ok(Some(None)) | Err(_) => Some(None),
+            Ok(None) => None,
+        }
+    }
+
     /// A field of the wallet's own view: nobody else's.
     fn own(&self) -> std::result::Result<(), String> {
         match self.asker {
@@ -650,7 +738,8 @@ impl Root<'_> {
     /// The user's own balance (what it can spend) of each of these tokens
     /// (at most 100), in the order given: `units` in the token's smallest
     /// unit, `text` the same with the token's precision ("0" where the
-    /// user has no record of the token). A number that is no token's is
+    /// user has no record of the token), and `waiting` what waits for
+    /// the user to accept. A number that is no token's is
     /// null at its place. The list form of `balances`, for a view that
     /// shows given tokens (select `tokens(ids)` beside it for each one's
     /// name and precision). Answered again when one of them changes. Null
@@ -937,11 +1026,14 @@ impl Root<'_> {
 
     /// FOR ANOTHER APP'S PLUGIN, WITH THE PERSON'S READ GRANT: the
     /// person's own balance of each of these tokens (at most 100), in the
-    /// order given; a number that is no token's is null at its place.
-    /// Only for the asking app's own page, and only once the person let
-    /// that app read their balances: without the grant the field fails
-    /// with `not-granted` (the app asks with `request_read`; a query asks
-    /// the person nothing). It fails for the wallet's own view.
+    /// order given, and beside it what waits for the person to accept
+    /// (`waiting`: one sum, nothing of who sent it); a number that is no
+    /// token's is null at its place. Answered again when a balance or
+    /// what waits changes. Only for the asking app's own page, and only
+    /// once the person let that app read their balances: without the
+    /// grant the field fails with `not-granted` (the app asks with
+    /// `request_read`; a query asks the person nothing). It fails for
+    /// the wallet's own view.
     fn user_balances(
         &self,
         tokens: Vec<u32>,
@@ -983,26 +1075,46 @@ impl Root<'_> {
     /// first hundred of the user's tokens (`more` says there are others).
     /// `search`: what a person typed to find a token; a list of more
     /// than 8 tokens is narrowed to those whose own name or unique name
-    /// has it, or whose issuer is exactly the account typed (held by its
-    /// number); empty: the whole list. The names, the order and the
-    /// groups are kept on this device, by the account's number, and are
-    /// nowhere on chain. Answered again when the person changes one of
-    /// them, and when a token's row changes. Null and failing as
+    /// has it, or what its issuer says of it (below), or whose issuer is
+    /// exactly the account typed (held by its number); empty: the whole
+    /// list. The names, the order and the groups are kept on this
+    /// device, by the account's number, and are nowhere on chain. Each
+    /// token also has what its issuer says of it (`displayName`,
+    /// `description`: as `tokenWords`, and of the same tokens only), as
+    /// far as it is held now. Answered again when the person changes
+    /// one of the former, when a token's row changes, and when the node
+    /// has answered what an issuer says. Null and failing as
     /// `balances`.
     fn token_list(&self, search: String) -> std::result::Result<Option<api::TokenList>, String> {
         self.own()?;
         // (Both reads are noted before either is looked at.)
         let rows = self.get::<Connection<api::TokenFigures>>(Need::Figures(pcp::page::MAX_PAGE));
         let own = self.get::<own_list::OwnList>(Need::OwnList(pcp::names::kept::me()));
-        let (Some(rows), Some(own)) = (rows?, own?) else {
+        let balances =
+            self.get::<Connection<api::BalanceLine>>(Need::Balances(pcp::page::MAX_PAGE));
+        let (Some(rows), Some(own), Some(balances)) = (rows?, own?, balances?) else {
             return Ok(None);
         };
         let more = rows.page_info.has_next_page;
         let rows = rows.edges.into_iter().map(|edge| edge.node).collect();
-        Ok(Some(own_list::searched(
-            own_list::arrange(rows, more, &own)?,
-            &search,
-        )))
+        let mut list = own_list::arrange(rows, more, &own)?;
+        // WHAT ITS ISSUER SAYS OF EACH (`tokenWords`: only of a token the
+        // person accepted, or issues), as far as it is held now: beside
+        // the unique name, and what a search also looks in.
+        let user = host::user();
+        for token in list.groups.iter_mut().flat_map(|group| &mut group.tokens) {
+            let accepted = balances
+                .edges
+                .iter()
+                .any(|edge| edge.node.token.id == token.token.id && edge.node.accepted);
+            if accepted || api::same_account(&token.token.issuer, &user) {
+                if let Some(said) = display::said(token.token.id) {
+                    token.display_name = said.display_name;
+                    token.description = said.description;
+                }
+            }
+        }
+        Ok(Some(own_list::searched(list, &search)))
     }
 
     /// The person's own name for each of these tokens (at most 100), in
@@ -1023,23 +1135,29 @@ impl Root<'_> {
             .map(|own| tokens.into_iter().map(|token| own.name_of(token)).collect()))
     }
 
-    /// The front of the coin of each of these tokens (at most 100), in
-    /// the order given: the picture the token's issuer REGISTERED for it
-    /// (a file of the content store, by its content id: the token's
-    /// `icon`). Where the file is an SVG drawing that the wallet's allow
-    /// list passes, the drawing (`svg`); where it is or may be an image
-    /// of another kind, the word that a view may show it from the store
-    /// (`image`); else neither, and a view draws the wallet's own plain
-    /// disc. A VIEW SHOWS A DRAWING ONLY AS AN IMAGE (the `src` of an
-    /// `img`), never as markup of its own page, in a box whose size is
-    /// the view's own; and it says what the token is in its own text
-    /// beside it: a picture is its issuer's, and may look like another
-    /// token's. NO ISSUER'S CODE IS RUN OR ASKED. WHOSE PICTURE IS READ:
-    /// only that of a token the person accepted, or issues; nothing of
-    /// another token's picture is fetched. A picture is read once and
-    /// kept on this device by its content id (at most 200), so it is
-    /// never out of date and never asked for again. The field is
-    /// answered at once and again when a picture was read. It fails with
+    /// The coin of each of these tokens (at most 100), in the order
+    /// given, made of WHAT IS REGISTERED WITH THE TOKEN SERVICE: the
+    /// picture the token's issuer registered for it (its front), the
+    /// words it registered for the rim, the issuer's own registered mark
+    /// (its back), and, of a token its issuer says stands for two others
+    /// (a pool's share), those two tokens' own pictures. Each picture is
+    /// a file of the content store, by its content id. Where the file is
+    /// an SVG drawing that the wallet's allow list passes, the drawing;
+    /// where it is or may be an image of another kind, the word that a
+    /// view may show it from the store; else neither, and a view draws
+    /// the wallet's own plain disc. A VIEW SHOWS A DRAWING ONLY AS AN
+    /// IMAGE (the `src` of an `img`), never as markup of its own page,
+    /// in a box whose size is the view's own; and it says what the token
+    /// is in its own text beside it: a picture and a word are the
+    /// issuer's, and may look like another token's. NO ISSUER'S CODE IS
+    /// RUN OR ASKED. WHOSE IS READ: only what is registered of a token
+    /// the person accepted, or issues (its picture, its issuer's mark,
+    /// its two halves' pictures); of another token nothing is fetched. A
+    /// picture is read once and kept on this device by its content id
+    /// (at most 200), so it is never out of date and never asked for
+    /// again; the words and the mark's id are asked of the node once and
+    /// kept current by the service's events. The field is answered at
+    /// once and again when something of it was read. It fails with
     /// `not-signed-in` if nobody is signed in.
     fn coins(&self, tokens: Vec<u32>) -> std::result::Result<Option<Vec<api::ShownCoin>>, String> {
         self.own()?;
@@ -1050,44 +1168,37 @@ impl Root<'_> {
         if tokens.len() > MAX_TOKENS {
             return Err(format!("at most {MAX_TOKENS} tokens are read in one query"));
         }
-        let Some(balances) =
-            self.get::<Connection<api::BalanceLine>>(Need::Balances(pcp::page::MAX_PAGE))?
-        else {
+        let Some(known) = self.shown_of(&tokens, &user)? else {
             return Ok(None);
         };
-        // WHOSE PICTURE MAY BE READ (`coins`): a token's the person has
-        // accepted, or issues. A token that is in none of the person's
-        // balances is known by its public details, as held or as read.
         let mut wanted = Vec::with_capacity(tokens.len());
         let mut all = true;
-        for token in &tokens {
-            let line = balances
-                .edges
-                .iter()
-                .map(|edge| &edge.node)
-                .find(|line| line.token.id == *token);
-            let known = match line {
-                Some(line) => Some((line.token.clone(), line.accepted)),
-                None => match self.get::<Option<api::TokenInfo>>(Need::Token(*token)) {
-                    Ok(Some(info)) => info.map(|info| (info, false)),
-                    // (Not read yet: every read is noted before the
-                    // field says it waits.)
-                    Ok(None) => {
-                        all = false;
-                        None
-                    }
-                    // (A token that cannot be read has no picture here.)
-                    Err(_) => None,
-                },
-            };
+        for (token, known) in tokens.iter().zip(known) {
             let mut want = coins::Wanted {
                 token: *token,
                 ..coins::Wanted::default()
             };
-            if let Some((info, accepted)) = known {
-                let may = accepted || api::same_account(&info.issuer, &user);
-                if may && info.icon.len() == ipfs_client_api::apps::ID_BYTES {
-                    want.icon = info.icon;
+            // (Of a token the person neither accepted nor issues, and of
+            // a number that is no token's: nothing.)
+            if let Some((info, true)) = known {
+                want.icon = info.icon;
+                if let Some(mark) =
+                    pcp::names::kept::number_of(&info.issuer).and_then(display::mark)
+                {
+                    want.mark = mark;
+                }
+                if let Some(said) = display::said(*token) {
+                    want.rim = said.rim;
+                    if let Some((a, b)) = said.halves {
+                        // (Both are noted before either is looked at.)
+                        match (self.half(a), self.half(b)) {
+                            (Some(Some(a)), Some(Some(b))) => want.halves = vec![a, b],
+                            (None, _) | (_, None) => all = false,
+                            // (A half that is no token: the coin is
+                            // drawn as any other.)
+                            _ => {}
+                        }
+                    }
                 }
             }
             wanted.push(want);
@@ -1096,6 +1207,53 @@ impl Root<'_> {
             return Ok(None);
         }
         self.get::<Vec<api::ShownCoin>>(Need::Coins(wanted))
+    }
+
+    /// What the issuer of each of these tokens (at most 100) says of it,
+    /// in the order given: a display name and a description, REGISTERED
+    /// WITH THE TOKEN SERVICE (`describe`). NEITHER IS THE TOKEN'S NAME:
+    /// a view shows them as text BESIDE the token's unique name, never in
+    /// its place and never as an account. What is answered is held to
+    /// the wallet's own rule of what is shown (nothing that turns the
+    /// direction of writing, nothing that draws nothing, one line,
+    /// within the service's lengths). WHOSE IS READ: only what is said of
+    /// a token the person accepted, or issues; both are empty for any
+    /// other. Asked of the node once and kept current by the service's
+    /// events. The field is answered at once, with what is held, and
+    /// again when the node has answered. It fails with `not-signed-in`
+    /// if nobody is signed in.
+    fn token_words(
+        &self,
+        tokens: Vec<u32>,
+    ) -> std::result::Result<Option<Vec<api::TokenWords>>, String> {
+        self.own()?;
+        let user = host::user();
+        if user.is_empty() {
+            return Err(NOT_SIGNED_IN.to_string());
+        }
+        if tokens.len() > MAX_TOKENS {
+            return Err(format!("at most {MAX_TOKENS} tokens are read in one query"));
+        }
+        let Some(known) = self.shown_of(&tokens, &user)? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            tokens
+                .iter()
+                .zip(known)
+                .map(|(token, known)| {
+                    let said = match known {
+                        Some((_, true)) => display::said(*token).unwrap_or_default(),
+                        _ => display::Said::default(),
+                    };
+                    api::TokenWords {
+                        token: *token,
+                        display_name: said.display_name,
+                        description: said.description,
+                    }
+                })
+                .collect(),
+        ))
     }
 }
 
@@ -1119,10 +1277,10 @@ pub async fn evaluate(query: &[u8], asker: Asker, held: &mut Held) -> Result<Liv
     // (Each round makes the reads the round before noted. Most queries
     // select a fixed set of them, so the second round has them all; a
     // field may select a read by what another answered, and the longest
-    // such chain is of three (`coins`: the balances, then a token that
-    // is in none of them, then the pictures), which the fourth round
-    // has.)
-    for _ in 0..4 {
+    // such chain is of four (`coins`: the balances, then a token that
+    // is in none of them, then the two tokens a token stands for, then
+    // the pictures), which the fifth round has.)
+    for _ in 0..5 {
         let (answer, needs) = {
             let root = Root::new(asker, held);
             let answer =

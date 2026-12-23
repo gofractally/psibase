@@ -1,10 +1,19 @@
-//! A TOKEN'S COIN (gofractally/psibase#2848): the picture its issuer
-//! REGISTERED for it, as the wallet has it to show.
+//! A TOKEN'S COIN (gofractally/psibase#2848): the pictures REGISTERED
+//! for it, as the wallet has them to show.
 //!
 //! A token's picture is DATA. Its issuer stores a file in the content
 //! store and gives the token that file's content id (the token service's
 //! `setIcon`; the token's `icon`). NO ISSUER'S CODE IS RUN OR ASKED TO
 //! SHOW A TOKEN: the wallet reads the file, and draws.
+//!
+//! A COIN HAS UP TO FOUR PICTURES, all read and held the same way, each
+//! by its file's content id: its FRONT (the token's `icon`); its BACK
+//! (its issuer's mark: the token service's `setMark`); and, where its
+//! issuer says the token stands for two others (`setHalves`: a pool's
+//! share), the fronts of THOSE TWO, drawn as the two halves of its own
+//! front. Which ids those are is the caller's to have read (`display`,
+//! `live`'s `coins`); the words round the rim are passed through as the
+//! caller has them.
 //!
 //! A file that is a png, a jpeg or a webp is drawn by a view as an image
 //! from the content store, by its content id. A file that is an SVG
@@ -14,9 +23,10 @@
 //! holds them to the allow list (`api::drawing`), and hands a view the
 //! checked document, which the view shows only as an image.
 //!
-//! WHOSE PICTURE IS READ: that of a token the person ACCEPTED, or ISSUES
-//! (the caller's to have decided: `live`'s `coins`). Nothing of a token
-//! somebody merely sent, or that a link names, is fetched.
+//! WHOSE PICTURES ARE READ: those of a token the person ACCEPTED, or
+//! ISSUES (the caller's to have decided: `live`'s `coins`): its own, its
+//! issuer's mark, and its two halves' on its issuer's word. Nothing of a
+//! token somebody merely sent, or that a link names, is fetched.
 //!
 //! HOW IT IS READ ([`picture_bytes`], the one place): through the Files
 //! app's client plugin, the network's own, BY THE CONTENT ID THE TOKEN
@@ -101,14 +111,32 @@ pub struct PictureShelf {
 }
 table!(PictureShelf, persistent, u8, |row| row.key);
 
-/// A token a view shows a coin of, and what of its picture may be read.
+/// One of the two tokens a token stands for, as its coin shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Half {
+    pub token: u32,
+    /// The half's token as it is called: its unique name.
+    pub name: String,
+    /// The content id of its picture (36 bytes); empty: it has none.
+    pub icon: Id,
+}
+
+/// A token a view shows a coin of, and what of its pictures may be read.
+/// Everything but `token` is EMPTY where nothing of the token is to be
+/// fetched for this person (the module's head).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Wanted {
     pub token: u32,
-    /// The content id of the token's picture (36 bytes); EMPTY where the
-    /// token has none, or its picture is not to be fetched for this
-    /// person (the module's head).
+    /// The content id of the token's picture (36 bytes); empty where the
+    /// token has none.
     pub icon: Id,
+    /// The content id of its issuer's mark (36 bytes); empty: none.
+    pub mark: Id,
+    /// The words its issuer registered for the rim, as they are shown;
+    /// empty: none.
+    pub rim: String,
+    /// None, or the two tokens it stands for.
+    pub halves: Vec<Half>,
 }
 
 /// What this plugin knows of a file since it started.
@@ -155,35 +183,63 @@ fn see(id: &Id, had: Had) {
 pub async fn shown(wanted: &[Wanted]) -> Result<Vec<api::ShownCoin>> {
     let mut out = Vec::with_capacity(wanted.len());
     for want in wanted {
-        let mut coin = api::ShownCoin {
-            token: want.token,
-            ..api::ShownCoin::default()
-        };
-        if !want.icon.is_empty() {
-            match had(want).await? {
-                Had::Drawing(svg) => coin.svg = svg,
-                // (While it is read, and where it cannot be: a view asks
-                // the store, as it did before there were drawings; what
-                // is no image there draws nothing.)
-                Had::Image | Had::Reading | Had::Unread => coin.image = true,
-                Had::Refused => {}
-            }
+        let (svg, image) = side(&want.icon).await?;
+        let (back_svg, back_image) = side(&want.mark).await?;
+        let mut halves = Vec::with_capacity(want.halves.len());
+        for half in &want.halves {
+            let (svg, image) = side(&half.icon).await?;
+            halves.push(api::CoinHalf {
+                token: half.token,
+                name: half.name.clone(),
+                svg,
+                image: if image { half.icon.clone() } else { Vec::new() },
+            });
         }
-        out.push(coin);
+        out.push(api::ShownCoin {
+            token: want.token,
+            svg,
+            image,
+            rim: want.rim.clone(),
+            back_svg,
+            back_image: if back_image {
+                want.mark.clone()
+            } else {
+                Vec::new()
+            },
+            halves,
+        });
     }
     Ok(out)
+}
+
+/// ONE PICTURE AS A VIEW SHOWS IT, as far as it is had: the drawing, or
+/// the word that a view may show the file as an image from the content
+/// store; neither where there is no picture (`id` empty) and where the
+/// file begins as a drawing and is not an allowed one.
+async fn side(id: &Id) -> Result<(String, bool)> {
+    if id.is_empty() {
+        return Ok((String::new(), false));
+    }
+    Ok(match had(id).await? {
+        Had::Drawing(svg) => (svg, false),
+        // (While it is read, and where it cannot be: a view asks the
+        // store, as it did before there were drawings; what is no image
+        // there draws nothing.)
+        Had::Image | Had::Reading | Had::Unread => (String::new(), true),
+        Had::Refused => (String::new(), false),
+    })
 }
 
 /// One picture as far as it is had: what this plugin holds of it, else
 /// what the device keeps; and where neither has it, it is read, once, by
 /// a task of its own.
-async fn had(want: &Wanted) -> Result<Had> {
-    if let Some(known) = seen(&want.icon) {
+async fn had(id: &Id) -> Result<Had> {
+    if let Some(known) = seen(id) {
         return Ok(known);
     }
-    let kept = Table::<KeptPicture>::new().get(&want.icon).await?;
+    let kept = Table::<KeptPicture>::new().get(id).await?;
     // (Another query may have looked while the device answered.)
-    if let Some(known) = seen(&want.icon) {
+    if let Some(known) = seen(id) {
         return Ok(known);
     }
     let known = match kept {
@@ -195,9 +251,9 @@ async fn had(want: &Wanted) -> Result<Had> {
         Some(row) if row.kind == kind::IMAGE => Had::Image,
         _ => Had::Reading,
     };
-    see(&want.icon, known.clone());
+    see(id, known.clone());
     if known == Had::Reading {
-        pcp::spawn(read_in(want.clone()));
+        pcp::spawn(read_in(id.clone()));
     }
     Ok(known)
 }
@@ -216,8 +272,8 @@ fn told(bytes: &[u8]) -> Had {
 
 /// Reads one picture and keeps what it is. A failure of any kind is "not
 /// read": it stays so while this plugin runs.
-async fn read_in(want: Wanted) -> Result<()> {
-    let had = match picture_bytes(&want).await {
+async fn read_in(id: Id) -> Result<()> {
+    let had = match picture_bytes(&id).await {
         Ok(Some(bytes)) => told(&bytes),
         _ => Had::Unread,
     };
@@ -230,7 +286,7 @@ async fn read_in(want: Wanted) -> Result<()> {
         // (A device that cannot keep it still shows it while this
         // plugin runs.)
         let _ = keep(&KeptPicture {
-            id: want.icon.clone(),
+            id: id.clone(),
             kind,
             svg,
         })
@@ -239,20 +295,21 @@ async fn read_in(want: Wanted) -> Result<()> {
     // (Where it is an image, or was not read, what a view was told while
     // it was read stands: nobody is answered again for it.)
     let changed = matches!(had, Had::Drawing(_) | Had::Refused);
-    see(&want.icon, had);
+    see(&id, had);
     if changed {
         crate::live::announce_coins();
     }
     Ok(())
 }
 
-/// THE BYTES OF A TOKEN'S REGISTERED PICTURE, or none: the one place
-/// that says how they are read (the module's head). The file of the
-/// token's `icon`, by that content id, where it is at most the token
-/// service's size of an icon; and only bytes WHOSE CONTENT ID IS THE
-/// TOKEN'S are a token's picture.
-async fn picture_bytes(want: &Wanted) -> Result<Option<Vec<u8>>> {
-    let Ok(id) = <[u8; ID_BYTES]>::try_from(want.icon.as_slice()) else {
+/// THE BYTES OF A REGISTERED PICTURE, or none: the one place that says
+/// how they are read (the module's head). The file of a token's `icon`
+/// or of an issuer's mark, by that content id, where it is at most the
+/// token service's size of an icon (a mark is held to the same size
+/// there); and only bytes WHOSE CONTENT ID IS THE ONE REGISTERED are
+/// that picture.
+async fn picture_bytes(wanted: &Id) -> Result<Option<Vec<u8>>> {
+    let Ok(id) = <[u8; ID_BYTES]>::try_from(wanted.as_slice()) else {
         return Ok(None);
     };
     let Some(bytes) = files().app_read_id(id, logic::MAX_ICON_SIZE as u32).await? else {
@@ -263,7 +320,7 @@ async fn picture_bytes(want: &Wanted) -> Result<Option<Vec<u8>>> {
     if bytes.is_empty() || bytes.len() > logic::MAX_ICON_SIZE {
         return Ok(None);
     }
-    Ok((logic::icon_handle(&bytes).as_slice() == want.icon.as_slice()).then_some(bytes))
+    Ok((logic::icon_handle(&bytes).as_slice() == wanted.as_slice()).then_some(bytes))
 }
 
 /// The shelf with `id` put last, and what is past [`MOST_KEPT`] taken

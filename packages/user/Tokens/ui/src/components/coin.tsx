@@ -4,15 +4,27 @@ import {
     type MouseEvent,
     type ReactNode,
     useEffect,
+    useId,
     useState,
 } from "react";
 
 import { Said } from "@/components/balance-groups";
+import { IssuerWords } from "@/components/issuer-words";
 import { TokenIcon } from "@/components/token-icon";
 
 import { useCoin } from "@/hooks/use-coins";
 import { useOwnName } from "@/hooks/use-token-list";
-import { BACK_MS, type ShownCoin, coinSrc } from "@/lib/coins";
+import { type TokenWords, useTokenWords } from "@/hooks/use-token-words";
+import {
+    BACK_MS,
+    type CoinHalf,
+    type ShownCoin,
+    coinSrc,
+    discHue,
+    halfLetter,
+    halvesOf,
+} from "@/lib/coins";
+import { iconAddress } from "@/lib/host";
 import { termsUrl } from "@/lib/issuer";
 
 import { cn } from "@shared/lib/utils";
@@ -25,13 +37,18 @@ import {
 } from "@shared/shadcn/ui/dialog";
 
 // A TOKEN'S COIN, AS THE WALLET'S PAGE DRAWS IT (gofractally/psibase#2848).
-// Two sides. THE FRONT is the token's own picture: the one its issuer
-// REGISTERED for it (a file of the content store), as the wallet's plugin
-// answers it (`coins`: lib/coins.ts says the page's half; whose picture is
-// read and how it is checked is the plugin's, client-plugin/src/coins.rs):
-// a checked drawing, or an image of another kind from the store, or the
-// wallet's own lettered disc. THE BACK is the wallet's own lettered disc
-// of the token's issuer. No issuer's code is run or asked for either.
+// Two sides, both made of WHAT IS REGISTERED WITH THE TOKEN SERVICE, as
+// the wallet's plugin answers it (`coins`: lib/coins.ts says the page's
+// half; whose is read and how it is checked is the plugin's,
+// client-plugin/src/coins.rs and display.rs). THE FRONT is the token's own
+// picture, the one its issuer registered for it (a file of the content
+// store): a checked drawing, or an image of another kind from the store;
+// or, of a token its issuer says stands for two others, those two tokens'
+// pictures, a half each; or the wallet's own lettered disc. Over it, the
+// words its issuer registered for the rim. THE BACK is the issuer's own
+// registered mark, shown as a front's picture is; where it registered
+// none, the wallet's own lettered disc of the issuer. No issuer's code is
+// run or asked for either side.
 //
 // WHAT HOLDS AN ISSUER'S DRAWING HERE:
 // - It is shown ONLY as an image (`Drawing`: one `<img>`, its `src` the
@@ -45,6 +62,10 @@ import {
 //   unique name, always): an issuer WILL register a picture that looks
 //   like another token's, and a drawing's own lettering is in whatever
 //   fonts the device has, so no meaning is carried by reading a coin.
+// - THE WORDS ON THE RIM ARE WRITTEN BY THE WALLET (`Rim`): a text of the
+//   page, in the wallet's lettering, size and place. They are the
+//   issuer's words, held by the plugin to its rule of what is shown, and
+//   nothing is read from them.
 //
 // A coin that is turned shows its back for `BACK_MS` and then its front
 // again: a matter of what is on screen, and nothing is read, asked or
@@ -83,26 +104,129 @@ const Drawing = ({ svg }: { svg: string }) => (
 );
 
 /**
- * ONE SIDE OF A COIN: the registered drawing where the plugin answered
- * one (`coin`: the front's), or `children`: the wallet's own picture.
+ * AN IMAGE OF ANOTHER KIND (a png, a jpeg, a webp), from the content
+ * store by its content id, in the coin's box: only where the plugin named
+ * it. `children`: what is drawn where it does not load.
+ */
+const Stored = ({ id, children }: { id: string; children: ReactNode }) => {
+    const [failed, setFailed] = useState(false);
+    return failed ? (
+        children
+    ) : (
+        <img
+            src={iconAddress(id)}
+            alt=""
+            width={40}
+            height={40}
+            decoding="async"
+            draggable={false}
+            data-testid="coin-stored"
+            onError={() => setFailed(true)}
+            className="coin-img coin-stored"
+        />
+    );
+};
+
+/**
+ * ONE HALF OF A COIN THAT STANDS FOR TWO OTHER TOKENS (a pool's share):
+ * that token's own registered picture, cut to its half; else the wallet's
+ * own plain half, in the token's colour, with its letter.
+ */
+const Half = ({ half, right }: { half: CoinHalf; right?: boolean }) => {
+    const plain = (
+        <span
+            aria-hidden
+            className="coin-plain"
+            style={{ backgroundColor: `hsl(${discHue(half.token)} 55% 40%)` }}
+        >
+            <span className="coin-letter">{halfLetter(half)}</span>
+        </span>
+    );
+    return (
+        <span
+            className={cn("coin-half", right && "coin-half-right")}
+            data-testid="coin-half"
+            data-token={half.token}
+        >
+            {half.svg !== "" ? (
+                <Drawing svg={half.svg} />
+            ) : half.image !== "" ? (
+                <Stored key={half.image} id={half.image}>
+                    {plain}
+                </Stored>
+            ) : (
+                plain
+            )}
+        </span>
+    );
+};
+
+/** The sizes at which a rim's words can be read: they are not drawn smaller. */
+const RIM_AT: Record<CoinSize, boolean> = {
+    mark: false,
+    arrange: false,
+    row: true,
+    hero: true,
+    large: true,
+};
+
+/**
+ * THE WORDS ON A COIN'S RIM, WRITTEN BY THE WALLET: one line over the top
+ * of the coin, inside its edge, over whatever the front is. The lettering,
+ * its size and its place are the wallet's (wallet.css); the words are a
+ * text of this page, never markup.
+ */
+const Rim = ({ words }: { words: string }) => {
+    // (The line the words follow is this coin's own: named by an id no
+    // other element of the page has.)
+    const line = `rim${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
+    return (
+        <svg className="coin-rim" viewBox="0 0 64 64" aria-hidden data-testid="coin-rim">
+            {/* Round the whole coin, from its foot over its top: words
+                longer than the top's arc run on down the sides. */}
+            <path id={line} d="M32 56A24 24 0 1 1 32.01 56" fill="none" />
+            <text>
+                <textPath href={`#${line}`} startOffset="50%" textAnchor="middle">
+                    {words}
+                </textPath>
+            </text>
+        </svg>
+    );
+};
+
+/**
+ * THE FRONT OF A COIN: the registered drawing where the plugin answered
+ * one; or the two halves; or `children`: an image of the store, or the
+ * wallet's own picture. Over it, the words on its rim.
  */
 export const CoinFace = ({
     coin,
-    back,
+    size,
     children,
 }: {
     coin?: ShownCoin;
-    back?: boolean;
+    size: CoinSize;
     children: ReactNode;
 }) => {
     const drawn = coin !== undefined && coin.svg !== "";
+    const halves = halvesOf(coin);
     return (
         <span
-            className={cn("coin-face", back && "coin-face-back")}
-            data-testid={back ? "coin-back" : "coin-front"}
-            data-drawn={drawn ? "issuer" : "wallet"}
+            className="coin-face"
+            data-testid="coin-front"
+            data-drawn={drawn ? "issuer" : halves ? "halves" : "wallet"}
         >
-            {drawn ? <Drawing svg={coin.svg} /> : children}
+            {drawn ? (
+                <Drawing svg={coin.svg} />
+            ) : halves ? (
+                <span className="coin-halves">
+                    <Half half={halves[0]} />
+                    <Half half={halves[1]} right />
+                </span>
+            ) : (
+                children
+            )}
+            {coin !== undefined && coin.rim !== "" && RIM_AT[size] && <Rim words={coin.rim} />}
         </span>
     );
 };
@@ -127,6 +251,58 @@ export const IssuerDisc = ({ issuer, size }: { issuer: string; size: CoinSize })
         </span>
     );
 };
+
+/**
+ * AN ISSUER'S MARK: the one it REGISTERED, where the plugin answered it
+ * with a coin of that issuer's (a checked drawing, or an image of the
+ * store); else the wallet's own disc.
+ */
+const Mark = ({
+    coin,
+    issuer,
+    size,
+}: {
+    coin: ShownCoin | undefined;
+    issuer: string;
+    size: CoinSize;
+}) => {
+    const disc = <IssuerDisc issuer={issuer} size={size} />;
+    if (coin !== undefined && coin.backSvg !== "") return <Drawing svg={coin.backSvg} />;
+    if (coin !== undefined && coin.backImage !== "")
+        return (
+            <Stored key={coin.backImage} id={coin.backImage}>
+                {disc}
+            </Stored>
+        );
+    return disc;
+};
+
+/** Whose picture a mark is: the issuer's own, or the wallet's disc. */
+const markDrawn = (coin: ShownCoin | undefined) =>
+    coin !== undefined && coin.backSvg !== ""
+        ? "issuer"
+        : coin !== undefined && coin.backImage !== ""
+          ? "stored"
+          : "wallet";
+
+/** THE BACK OF A COIN: its issuer's mark. */
+const CoinBack = ({
+    coin,
+    issuer,
+    size,
+}: {
+    coin: ShownCoin | undefined;
+    issuer: string;
+    size: CoinSize;
+}) => (
+    <span
+        className="coin-face coin-face-back"
+        data-testid="coin-back"
+        data-drawn={markDrawn(coin)}
+    >
+        <Mark coin={coin} issuer={issuer} size={size} />
+    </span>
+);
 
 /** What a coin is drawn for: a token as the plugin gives it. */
 type Token = { id: number; name: string; issuer: string; icon: string };
@@ -171,18 +347,22 @@ export const CoinFront = ({
     className?: string;
 }) => (
     <span className={cn("coin", className)} data-testid="coin" data-size={size}>
-        <CoinFace coin={front}>
+        <CoinFace coin={front} size={size}>
             <OwnFront token={token} front={front} size={size} />
         </CoinFace>
     </span>
 );
 
-/** AN ISSUER'S MARK at the head of its group: the wallet's own disc. */
-export const IssuerMark = ({ issuer }: { issuer: string }) => (
+/**
+ * AN ISSUER'S MARK at the head of its group: the mark it registered,
+ * where the plugin answered it with one of the group's coins (`coin`:
+ * any coin of that issuer's); else the wallet's own disc.
+ */
+export const IssuerMark = ({ issuer, coin }: { issuer: string; coin?: ShownCoin }) => (
     <span className="coin" data-testid="issuer-mark" data-size="mark" aria-hidden>
-        <CoinFace>
-            <IssuerDisc issuer={issuer} size="mark" />
-        </CoinFace>
+        <span className="coin-face" data-testid="issuer-face" data-drawn={markDrawn(coin)}>
+            <Mark coin={coin} issuer={issuer} size="mark" />
+        </span>
     </span>
 );
 
@@ -250,12 +430,10 @@ export const Coin = ({
             onKeyDown={turn}
         >
             <span className="coin-turn">
-                <CoinFace coin={front}>
+                <CoinFace coin={front} size={size}>
                     <OwnFront token={token} front={front} size={size} />
                 </CoinFace>
-                <CoinFace back>
-                    <IssuerDisc issuer={token.issuer} size={size} />
-                </CoinFace>
+                <CoinBack coin={front} issuer={token.issuer} size={size} />
             </span>
         </span>
     );
@@ -279,19 +457,22 @@ const IssuerPage = ({ token }: { token: Token }) =>
  * THE COIN, LARGE: what a press on the coin at the head of a token's
  * screen opens. The same picture, in a larger box of the wallet's. Under
  * the coin, in the wallet's own words: what the token is called (the
- * person's own name, and always its unique name), who issued it, and the
- * way to the issuer's own page for it.
+ * person's own name, and always its unique name), what its issuer says
+ * of it (as the issuer's words), who issued it, and the way to the
+ * issuer's own page for it.
  */
 const CoinView = ({
     token,
     front,
     unique,
     own,
+    words,
 }: {
     token: Token;
     front: ShownCoin | undefined;
     unique: string;
     own: string;
+    words: TokenWords | undefined;
 }) => {
     const [over, setOver] = useTurn();
     const turn = (event: MouseEvent | KeyboardEvent) => {
@@ -316,12 +497,10 @@ const CoinView = ({
                 onKeyDown={turn}
             >
                 <span className="coin-turn">
-                    <CoinFace coin={front}>
+                    <CoinFace coin={front} size="large">
                         <OwnFront token={token} front={front} size="large" />
                     </CoinFace>
-                    <CoinFace back>
-                        <IssuerDisc issuer={token.issuer} size="large" />
-                    </CoinFace>
+                    <CoinBack coin={front} issuer={token.issuer} size="large" />
                 </span>
                 {/* How long the back still shows: drawn, never counted by the page. */}
                 <svg className="coin-ring" viewBox="0 0 100 100" aria-hidden>
@@ -342,6 +521,11 @@ const CoinView = ({
                                 {unique}
                             </div>
                         )}
+                        <IssuerWords
+                            displayName={words?.displayName ?? ""}
+                            description={words?.description ?? ""}
+                            className="mt-1.5 break-words text-[13.5px]"
+                        />
                     </>
                 )}
                 <div className="text-muted-foreground mt-1.5 text-[13.5px]">
@@ -377,6 +561,8 @@ export const HeroCoin = ({
     const front = useCoin(user, token.id);
     // (The person's own name for it, as the screen's head has it; empty: none.)
     const own = useOwnName(user, token.id).data ?? "";
+    // (What its issuer says of it, as the screen's head has it.)
+    const words = useTokenWords(user, token.id);
     return (
         <>
             <button
@@ -391,7 +577,7 @@ export const HeroCoin = ({
                 )}
             >
                 <span className="coin" data-testid="coin" data-size="hero">
-                    <CoinFace coin={front}>
+                    <CoinFace coin={front} size="hero">
                         <OwnFront token={token} front={front} size="hero" />
                     </CoinFace>
                 </span>
@@ -404,7 +590,15 @@ export const HeroCoin = ({
                             Its front is the token's own picture, its back its issuer's mark.
                         </DialogDescription>
                     </DialogHeader>
-                    {open && <CoinView token={token} front={front} unique={unique} own={own} />}
+                    {open && (
+                        <CoinView
+                            token={token}
+                            front={front}
+                            unique={unique}
+                            own={own}
+                            words={words}
+                        />
+                    )}
                 </DialogContent>
             </Dialog>
         </>

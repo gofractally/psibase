@@ -1,0 +1,62 @@
+[package]
+name = "ethereum-client-plugin"
+description = "The Ethereum bridge's client plugin (/client/client-plugin.wasm): the bridge, the signed-in account's deposits and withdrawals and the batches, kept and answered live, and what a user does"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+# cdylib: the wasm file. rlib: so the tests can link it natively.
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+ethereum-client-api = { path = "api" }
+# The service crate, for two things: the UI events the service says, as
+# the service itself declares them, and packing an action's arguments with
+# the service's own declaration.
+ethbridge = { path = "../service" }
+# The facts and witnesses of Ethereum evidence, as the bridge's service and
+# the relay's validator read them: the claim of a proof is the commitment
+# of its fact, computed by the same code. (A witness is checked on the
+# chain, by the validator, not here.)
+ethrelay-core = { path = "../../eth-relay/core" }
+# The bridge's own rules for reading the vault's events: a step that
+# registers a coin is held to be the vault's `Registered` event by the very
+# code the service reads it with, before anything is sent.
+ethbridge-core = { path = "../core" }
+# The relay's client plugin is ASKED to attach a proof to this plugin's
+# transaction (its `attach`): the evidence is for the relay's validator,
+# which a host takes from the relay's own plugin and from no other.
+ethrelay-client-api = { path = "../../eth-relay/client-plugin/api" }
+# The account's own Ethereum wallet: an address from a public key the vault
+# gave, and the `v` of a signature the vault made (it is recovered with
+# both ids). The same library, with the same features, that the bridge's
+# rules (`../core`) already link into the service and into this plugin.
+secp256k1 = { version = "0.29", features = ["recovery", "lowmemory"] }
+# The wallet's client plugin adds the user's payment into what the bridge
+# holds for them: a plugin adds only its own service's actions.
+tokens-client-api = { path = "../../../packages/user/Tokens/client-plugin/api" }
+psibase.workspace = true
+psibase_client_plugin.workspace = true
+psio.workspace = true
+# `pql_query!`: the queries of the wallet's plugin (what the bridge holds
+# for the account) and of the relay's plugin are prepared when the plugin
+# is built, against the schemas they publish (wallet-schema.bin and
+# relay-schema.bin, which ./build.sh puts here).
+psio-pql-macros.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# THE WALLET'S TESTS ONLY (none of this is in the wasm): the played vault
+# makes a known test phrase's keys and signs with them as the real vault
+# does, so that the plugin's addresses are held to the published ones and
+# what it signs to what Ethereum takes. Each is already in the app's lock
+# (the signing app's rules use them).
+bip32 = { version = "0.5", default-features = false, features = ["secp256k1", "std"] }
+k256 = { version = "0.13", features = ["ecdsa"] }
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"

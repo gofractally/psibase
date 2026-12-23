@@ -7,6 +7,7 @@ import { Link } from "react-router-dom";
 
 import { Said } from "@/components/balance-groups";
 import { Coin, CoinFront, IssuerMark } from "@/components/coin";
+import { IssuerWords } from "@/components/issuer-words";
 import { TokenName } from "@/components/info";
 
 import { useCoins } from "@/hooks/use-coins";
@@ -120,9 +121,11 @@ const Figures = ({ row }: { row: Row }) =>
 /**
  * What a token is called in the list: the person's own name first, where
  * they gave one, with the token's unique name always under it (a name a
- * person typed never stands for the token); else the unique name.
+ * person typed never stands for the token); else the unique name, and
+ * under it what its issuer says of it (`said`: not while the list is
+ * being arranged).
  */
-const Words = ({ row }: { row: Row }) => (
+export const RowWords = ({ row, said = false }: { row: Row; said?: boolean }) => (
     <div className="min-w-0 self-center">
         {row.own_name !== "" ? (
             <>
@@ -140,9 +143,18 @@ const Words = ({ row }: { row: Row }) => (
                 </div>
             </>
         ) : (
-            <div className="break-all text-[14.5px] font-bold leading-tight">
-                <TokenName tokenId={row.token.id} name={row.token_name} />
-            </div>
+            <>
+                <div className="break-all text-[14.5px] font-bold leading-tight">
+                    <TokenName tokenId={row.token.id} name={row.token_name} />
+                </div>
+                {said && (
+                    <IssuerWords
+                        displayName={row.display_name}
+                        description={row.description}
+                        className="mt-0.5 line-clamp-2 break-words text-[11.5px] leading-snug"
+                    />
+                )}
+            </>
         )}
         {row.waiting && (
             <span
@@ -273,6 +285,11 @@ export const YourTokens = ({
     );
     const fronts = useCoins(user, ids).data;
     const frontOf = (id: number) => fronts?.find((coin) => coin.token === id);
+    /** A coin of these rows that has its issuer's registered mark on its back. */
+    const markOf = (rows: readonly Row[]) =>
+        rows
+            .map((row) => frontOf(row.token.id))
+            .find((coin) => coin !== undefined && (coin.backSvg !== "" || coin.backImage !== ""));
 
     // (A row let go stays where it was dropped until the plugin answers
     // the list again: no row jumps back for the moment between the two.)
@@ -475,7 +492,7 @@ export const YourTokens = ({
                                                 data-testid="issuer-head"
                                                 className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5"
                                             >
-                                                <IssuerMark issuer={group.issuer} />
+                                                <IssuerMark issuer={group.issuer} coin={markOf(rows)} />
                                                 <span className="truncate text-[13.5px]">
                                                     <Said
                                                         text={account(group.issuer)}
@@ -494,7 +511,7 @@ export const YourTokens = ({
                                                 }
                                                 className="hover:bg-muted/60 flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left"
                                             >
-                                                <IssuerMark issuer={group.issuer} />
+                                                <IssuerMark issuer={group.issuer} coin={markOf(rows)} />
                                                 <span className="truncate text-[13.5px]">
                                                     <Said
                                                         text={account(group.issuer)}
@@ -557,7 +574,7 @@ export const YourTokens = ({
                                                             front={frontOf(row.token.id)}
                                                             size="arrange"
                                                         />
-                                                        <Words row={row} />
+                                                        <RowWords row={row} />
                                                         <Moves
                                                             what={row.token_name}
                                                             first={place === 0}
@@ -597,7 +614,7 @@ export const YourTokens = ({
                                                             size="row"
                                                             className="row-span-2"
                                                         />
-                                                        <Words row={row} />
+                                                        <RowWords row={row} said />
                                                         <Figures row={row} />
                                                         {/* Of a token not accepted yet: nothing of it is
                                                             the user's own, and this line, the row's whole

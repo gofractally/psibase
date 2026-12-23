@@ -7,7 +7,7 @@ replay tool (milestone M0). The database layer of this crate (T08, `db.rs`,
 `db_mode.rs`) is described in `../psinode-storage/NOTES.md`.
 
 "Verified" below means compared with what the C++ `psinode` 0.29.0 of
-`/Users/dlarimer/psibase-cpp-reference` produced (run in place, never
+`<home>/psibase-cpp-reference` produced (run in place, never
 written to). Everything ran on arm64 macOS, rustc 1.100.0.
 
 ## Result in one paragraph
@@ -398,9 +398,9 @@ database, which need the kept node directory):
 # this commit had built: --tools, --state-dump)
 C=/tmp/psinode-rs-exec-cap2
 perl -e 'alarm 880; exec @ARGV' python3 rust/node/psinode-difftest/capture/capture_chain.py \
-    --build /Users/dlarimer/psibase-cpp-reference --out $C/out --work $C/work --keep \
+    --build <home>/psibase-cpp-reference --out $C/out --work $C/work --keep \
     --scenario single --time-limit 820 --follow-seconds 15 --transfers 6
-for d in 0 1 2 3 4 5; do perl -e 'alarm 100; exec @ARGV' /Users/dlarimer/psibase-cpp-reference/psitest \
+for d in 0 1 2 3 4 5; do perl -e 'alarm 100; exec @ARGV' <home>/psibase-cpp-reference/psitest \
     <state-dump.wasm> $C/work/single/a $C/out/single/a.db$d.statedump $d; done
 # (the offline test's fixture was extracted from this capture then; with
 # the host API of doc/consensus/host-api.md its answers are written by this

@@ -944,6 +944,10 @@ async fn follow(answered: &mut bool) -> Result<String> {
                     s.issued_stale = true;
                     s.issued_for = None;
                 });
+                // (What is registered to be shown of a token is kept
+                // current by events too, and this answer is no event:
+                // some may have gone by unseen. `display`.)
+                crate::display::as_new();
             }
             None => {
                 // What somebody else did that concerns the user, in words,
@@ -1007,6 +1011,18 @@ async fn follow(answered: &mut bool) -> Result<String> {
                     None => Vec::new(),
                 });
                 issued_gone(removed).await?;
+                // What is registered to be shown of a token (its
+                // issuer's words, mark and halves, a trustee's names of
+                // its kinds of account) is in no row of the wallet's:
+                // the public events that change it fold into what
+                // `display` holds.
+                let said: Vec<tokens_core::events::Event> =
+                    STATE.with(|s| match s.borrow().view.as_ref() {
+                        Some(view) => logic::block_events(view, update.block, &update.events)
+                            .unwrap_or_default(),
+                        None => Vec::new(),
+                    });
+                crate::display::fold(update.block, &said);
                 let complete = STATE.with(|s| {
                     let mut s = s.borrow_mut();
                     let s = &mut *s;

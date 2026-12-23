@@ -7854,7 +7854,8 @@ called by the landing page's plugin.
 
 `request_read() -> String`
 
-An app asks the user to let it read their balances and which tokens they accepted or rejected.
+An app asks the user to let it read their balances, what waits for them to accept, and which
+tokens they accepted or rejected.
 
 This is the "read grant": one grant for a user and an app, decided once in the wallet's own view
 and kept on this device. Once the user has decided, the answer is `granted` or `refused`, and
@@ -7870,7 +7871,7 @@ forward, and the host delivers the call again when the user has decided.
 - Refused when: not another app's plugin; not signed in; the caller is not the app the user is in:
   `A payment is taken by the app the user is in, from the account its page showed`; not yet
   decided: `needs-user: tokens <id>: Wallet needs your OK: @<app> wants to read, on this device:
-  your balances; which tokens you have accepted or rejected.`
+  your balances; what waits for you to accept; which tokens you have accepted or rejected.`
 - See also: `decide`, `readers`, `balances_of_user`.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:2825`;
@@ -7968,7 +7969,8 @@ One of the user's balances, by its token, for an app with the read grant.
 
 `units` is the amount in the smallest unit; `text` the same as decimal text. From the tables where
 the token is there; otherwise one read of the node by the record's key. Where the user has no
-record of the token the answer is 0.
+record of the token the answer is 0. `waiting` is what waits for the user to accept of the token
+(see `OneBalance`), from the wallet's tables alone.
 
 - Arguments: `token` the number of the token whose balance of the signed-in user is asked.
 - Caller: another app's plugin with the read grant, signed in. Class `OtherApp` (`callers.rs:174`).
@@ -10314,8 +10316,10 @@ Used by: `Group.rows`, `Groups.balance`.
 
 - `party` is the trustee under "held for you" and the beneficiary under "held by you".
 - `name` examples: "Balance"; a sub-account's name; "Fuel"; "Payment · waiting"; for a
-  waiting payment with a memo, the memo's first 18 characters and " · waiting"; "Holding ·
-  type 16" for any other escrow, or its tag where that is a name ("deal-7 · type 20").
+  waiting payment with a memo, the memo's first 18 characters and " · waiting"; for any other
+  escrow what its trustee registered for accounts of that kind (`nameKind`: "Trading
+  balance", "Trading balance 3" with a tag), and where it registered none, nothing, or
+  "Holding 3" with a tag. The kind's number is in no name.
 - For fuel, where a `FuelSaid` was given, `amount` and `figure` are the credit and what
   waits together, and `detail` says each part.
 - `note` examples: "only @vserver moves it"; a sentence that the row is frozen; a sentence
@@ -10956,7 +10960,8 @@ Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:930`
 #### `read` (client plugin constants)
 
 The answers about the *read grant*: the user's permission for one app to read, on this
-device, their balances and which tokens they have accepted or rejected.
+device, their balances, what waits for them to accept, and which tokens they have accepted or
+rejected.
 
 | Constant | Value | Meaning |
 |---|---|---|
@@ -11062,9 +11067,18 @@ Used by: `balance_of_user(token)` returns it.
 |---|---|---|
 | `units` | u64 | The amount in the token's smallest unit |
 | `text` | text | The same as decimal text |
+| `waiting` | u64 or none | What waits for the user to accept: the sum of what was sent to the user of this token and is theirs to take now; 0 where nothing waits. None: the wallet cannot say (it does not hold all that is held for the user) |
+| `waiting_text` | text or none | `waiting` as decimal text |
 
 Where the user has no balance of the token, `units` is 0 and `text` is `"0"`, without the
 token's decimal places.
+
+`waiting` is one figure and says nothing of who sent it, in how many transfers, or with what
+words (gofractally/psibase#3034). It is not part of `units`: the user cannot spend it before
+they accept it, in the wallet. Not in it: a transfer the token's issuer froze, one the user has
+already decided (its transaction is on its way), what the user sent that waits on somebody
+else, and what an app or an account holds for the user otherwise. The live query's
+`userBalances(tokens)` and the wallet's own `balancesOf(tokens)` answer the same type.
 
 Source: `packages/user/Tokens/client-plugin/api/src/lib.rs:1057`; filled at
 `packages/user/Tokens/client-plugin/src/plugin.rs:4560`
@@ -12021,7 +12035,7 @@ dependency). The table lists every outside call the code makes. Paths without a 
 | WASI: `random_get` | 16 random bytes for a request's id | `plugin.rs:592` |
 | crate `client_picture` | a compiled query from memory | `lib.rs:57` |
 | Files app's plugin (`ipfs.apps`): `app_usage`, `app_request`, `app_write` | `set_icon`: whether the wallet may keep files for the user, asking for room (1 MiB) the first time, and storing the image as `apps/tokens/icons/<token>` | `plugin.rs:4179` |
-| Files app's plugin (`ipfs.apps`): `app_read_id` | the live field `coins`: a token's picture read by its content id, at most 32 KiB, for a token the person accepted or issues; the bytes are held to the id and, a drawing, to the allow list | `coins.rs:258` |
+| Files app's plugin (`ipfs.apps`): `app_read_id` | the live field `coins`: a picture read by its content id, at most 32 KiB (a token's own, its issuer's mark, and those of the two tokens it stands for), for a token the person accepted or issues; the bytes are held to the id and, a drawing, to the allow list | `coins.rs:315` |
 | profiles plugin: `profile` | `profile_of` | `plugin.rs:2780` |
 | tokens service actions | see the next table | |
 

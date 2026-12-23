@@ -1,7 +1,10 @@
 import { Pencil } from "lucide-react";
 import { type FormEvent, type ReactNode, useState } from "react";
 
+import { IssuerWords } from "@/components/issuer-words";
+
 import { useArrange, useOwnName } from "@/hooks/use-token-list";
+import { useTokenWords } from "@/hooks/use-token-words";
 import { OWN_NAME_MAX } from "@/lib/token-list";
 
 import { Button } from "@shared/shadcn/ui/button";
@@ -35,6 +38,7 @@ export const TokenHeading = ({
     children?: ReactNode;
 }) => {
     const own = useOwnName(user, tokenId).data ?? "";
+    const words = useTokenWords(user, tokenId);
     const arrange = useArrange(user);
     const [typed, setTyped] = useState<string | undefined>(undefined);
     const [busy, setBusy] = useState(false);
@@ -63,7 +67,7 @@ export const TokenHeading = ({
     };
 
     return (
-        <div className="min-w-0">
+        <div className="min-w-0" data-testid="token-heading">
             <div className="flex flex-wrap items-center justify-center gap-x-1.5 text-lg font-semibold lg:justify-start">
                 {own !== "" ? (
                     <span className="break-words" data-testid="token-own-name">
@@ -90,6 +94,12 @@ export const TokenHeading = ({
                     {title}
                 </div>
             )}
+            {/* What its issuer says of it: beside the unique name, never in its place. */}
+            <IssuerWords
+                displayName={words?.displayName ?? ""}
+                description={words?.description ?? ""}
+                className="mt-0.5 break-words text-[13.5px]"
+            />
             {editing && (
                 <form
                     onSubmit={save}

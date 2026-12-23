@@ -1573,7 +1573,7 @@ fn asks_to_read(store: &mut Store, app: &str) -> Result<String, String> {
         Err(said) => {
             assert!(said.starts_with("needs-user: tokens "), "{said}");
             // The question names the app and what would be shared, in words.
-            assert!(said.contains(&format!("Wallet needs your OK: @{app} wants to read, on this device: your balances; which tokens you have accepted or rejected.")), "{said}");
+            assert!(said.contains(&format!("Wallet needs your OK: @{app} wants to read, on this device: your balances; what waits for you to accept; which tokens you have accepted or rejected.")), "{said}");
             assert!(
                 out.iter().any(|e| e.method == "present"),
                 "the wallet's own view is brought forward"
@@ -1966,6 +1966,11 @@ fn an_app_reads_the_users_balances_and_accepted_tokens_only_under_the_users_gran
     )
     .unwrap();
     assert_eq!((one.units, one.text.as_str()), (1_000_000, "100.0000"));
+    // (Nothing waits for her to accept: said as 0.)
+    assert_eq!(
+        (one.waiting, one.waiting_text.as_deref()),
+        (Some(0), Some("0.0000"))
+    );
     // The tokens she has accepted, and one token by its number: the three answers.
     let list: Connection<api::AcceptanceOf> = psio::from_pssz(
         &asks(
@@ -5379,6 +5384,32 @@ fn a_tokens_groups_are_read_from_both_of_its_lists_at_a_block() {
         ERROR,
         psio::to_pssz(&"refused: not now".to_string()),
     );
+    // WHAT THE ROWS' TRUSTEES CALL THEIR KINDS OF ACCOUNT is asked before
+    // the rows are worded: ONE read for all of them together (the
+    // exchange, which keeps something for alice, and alice herself, who
+    // keeps something for carol), and of nobody else (not bob, whose
+    // payment only waits).
+    let asked = one(sent(), "read");
+    let text = String::from_utf8(
+        psio::from_pssz::<args::read>(&asked.body)
+            .unwrap()
+            .request
+            .body,
+    )
+    .unwrap();
+    assert_eq!(
+        text,
+        r#"query { kindNames(trustees: ["exchange","alice"]) { trustee kind name } }"#
+    );
+    broker::reply(
+        plugin,
+        asked.request,
+        OK,
+        psio::to_pssz(&psibase_client_plugin::stamp::Stamped {
+            body: br#"{"data":{"kindNames":[{"trustee":"exchange","kind":16,"name":"Trading balance"},{"trustee":"exchange","kind":17,"name":"Another kind"}]}}"#.to_vec(),
+            block: None,
+        }),
+    );
     let out = sent();
     assert!(
         out.iter()
@@ -5411,11 +5442,15 @@ fn a_tokens_groups_are_read_from_both_of_its_lists_at_a_block() {
             .iter()
             .map(|r| (r.party.as_str(), r.name.as_str()))
             .collect::<Vec<_>>(),
+        // (The exchange's holding by the name the exchange registered
+        // for its kind 16, and no type's number anywhere.)
         [
             ("bob", "Payment · waiting"),
-            ("exchange", "Holding · type 16")
+            ("exchange", "Trading balance")
         ]
     );
+    // (What alice holds for carol: she named none of her kinds.)
+    assert_eq!(g.held_by_you.rows[0].name, "");
     assert_eq!(g.held_for_you.rows[0].actions[0].label, "Claim");
     assert_eq!(g.held_by_you.rows[0].actions[0].label, "Take back");
     // The list of what she holds for others goes on: said, and no total claimed.
