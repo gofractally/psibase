@@ -370,7 +370,7 @@ impl PictureRef {
     /// What names `bytes`.
     pub fn of(bytes: &[u8], mime: &str) -> PictureRef {
         PictureRef {
-            hash: crate::keys::digest(b"", bytes),
+            hash: crate::keys::sha256(bytes),
             mime: mime.to_string(),
             size: bytes.len() as u32,
         }
@@ -379,7 +379,7 @@ impl PictureRef {
     pub fn names(&self, bytes: &[u8]) -> bool {
         !self.is_none()
             && bytes.len() == self.size as usize
-            && crate::keys::digest(b"", bytes) == self.hash
+            && crate::keys::sha256(bytes) == self.hash
     }
 }
 

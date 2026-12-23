@@ -18,6 +18,7 @@ pub mod conv;
 pub mod group;
 pub mod hello;
 pub mod keys;
+pub mod label;
 pub mod order;
 pub mod parts;
 pub mod receive;

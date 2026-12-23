@@ -6,7 +6,7 @@
 //! forgets the oldest for a new one (it has no clock: a caller that wants
 //! a time limit drops the assembler's sets with `clear`).
 
-use crate::keys::digest;
+use crate::keys::sha256;
 use crate::wire::{Part, MAX_PARTS, MAX_PART_BYTES, MAX_SEALED};
 use crate::Id;
 
@@ -23,7 +23,7 @@ pub enum PartError {
 
 /// The id of a whole: the first 16 bytes of its SHA-256.
 pub fn part_id(whole: &[u8]) -> Id {
-    let hash = digest(b"", whole);
+    let hash = sha256(whole);
     let mut id = [0u8; 16];
     id.copy_from_slice(&hash[..16]);
     id
