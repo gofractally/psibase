@@ -80,6 +80,21 @@ add_test(
 )
 set_tests_properties(privileged-accounts-coded PROPERTIES TIMEOUT 60)
 
+# The vectors that the tests of every language only READ are what the
+# programs beside them write: nobody edited a vectors file by hand, and
+# nobody changed a program without writing its file again. Each program is
+# hashlib and integers, shares no code with what it tests, and checks itself
+# against published values first. Reads two files; needs no build.
+add_test(
+    NAME secret-text-vectors-current
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/libraries/psibase/common/tests/secret-text-vectors.py --check
+)
+add_test(
+    NAME wif-vectors-current
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/libraries/psibase/common/tests/wif-vectors.py --check
+)
+set_tests_properties(secret-text-vectors-current wif-vectors-current PROPERTIES TIMEOUT 60)
+
 # The client-state compliance audit (tools/client-state/README.md): every
 # client plugin of the build's packages, held to the checks of the pattern.
 # It reads built artefacts only (the .psi files of the packages directory,
