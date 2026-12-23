@@ -20,6 +20,14 @@
 // says after its words. What the walk says when it cannot press something ("... is not shown") is no check of the
 // list: such lines are counted under the fault and held against nothing.
 //
+// A BUILD THAT FAILED IS NEVER TAKEN AS BUILT (`unbuilt`, below): one that ends with anything but 0, one that is
+// ended by a signal (this run's own limit among them) and one that cannot be started, WHETHER OR NOT IT SAID
+// ANYTHING; and one that ends with 0 and wrote no page. The page's folder is emptied before each build, so the page
+// that is walked under a fault was written by the build made for that fault, never by one before it. A fault whose
+// page is not built is said by name (NOT BUILT, and how its build ended), nothing is walked for it, the faults after
+// it are run, and the run ends with 1. Held by mock-faults.selftest.mjs, which hands in a stand-in for the build and
+// one for the walk.
+//
 // ONE ENGINE A RUN. --jobs=N (4 at most): N copies, each with its own build and its own walk, at a time.
 // --json=<file>: what each check was turned red by is written there too (of the faults that were run).
 import { spawn } from "node:child_process";
@@ -31,15 +39,29 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const pkg = path.join(here, "..");
 
 /**
+ * WHY A BUILD IS NOT TAKEN AS BUILT; null where it is. BUILT: the command ended by itself with 0, and the page is
+ * there. Whatever else has a reason, AND THE REASON IS NEVER EMPTY, whatever the build did or did not say. `made`:
+ * how the command ended (`status`; the `signal` that ended it; `error`: it could not be started) and what it
+ * printed (`out`).
+ */
+export const unbuilt = (made, pageThere) => {
+    const said = made.out.trim().split("\n").slice(-6).join(" | ");
+    const how = made.error ? `could not be started (${made.error})` : made.signal ? `was ended by ${made.signal}` : made.status !== 0 ? `ended with ${made.status}` : pageThere ? null : "ended with 0 and wrote no page";
+    return how === null ? null : `the build ${how}${said ? `: ${said}` : ", and said nothing"}`;
+};
+
+/**
  * `faults`: each `{ name, file, find, put }` (`find` stands exactly once in `file`; `put` takes its place), and
  * `unseen` where it is said that the walk cannot see it: the reason, or `{ <engine>: the reason }` where that is so
  * in one engine only. Such a fault is planted all the same, and what it did is said. `also`: the same fault's lines
  * in OTHER files, each `{ file, find, put }` (where two lines each hold what the check looks at, and the fault is
  * that neither does). `walk`: the walk's file in this folder, run as
  * `node <walk> <engine> <page> none`. `me`: the file that was started, for the usage line. `scratchName`: the
- * scratch folder's name begins with it.
+ * scratch folder's name begins with it. `build`: A STAND-IN FOR THE PAGE'S BUILD, `{ command, argv }`, handed in by
+ * mock-faults.selftest.mjs and by nobody else: it is run as the page's build is (HOME_MOCK_ROOT: the copy of the
+ * sources; HOME_MOCK_OUT: the folder its page, `index.html`, is to be written to).
  */
-export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName }) {
+export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName, build: BUILD = { command: "yarn", argv: ["vite", "build", "--config", "vite.mock.config.mts", "--logLevel", "error"] } }) {
     const args = process.argv.slice(2);
     const flag = (name) => args.find((arg) => arg === `--${name}` || arg.startsWith(`--${name}=`));
     const [engine, only] = args.filter((arg) => !arg.startsWith("--"));
@@ -71,19 +93,21 @@ export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName }) 
             process.exit(130);
         });
 
-    /** A command of this run's own, to its end: what it printed, and how it ended. */
+    /** A command of this run's own, to its end: what it printed, and how it ended (`signal`: what ended it, this run's limit among them; `error`: it could not be started). */
     const run = (command, argv, env, limit) =>
         new Promise((done) => {
             const child = spawn(command, argv, { cwd: pkg, env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
             running.add(child);
             let out = "";
+            let error;
             child.stdout.on("data", (chunk) => (out += chunk));
             child.stderr.on("data", (chunk) => (out += chunk));
             const tooLong = setTimeout(() => child.kill("SIGKILL"), limit);
-            child.on("close", (status) => {
+            child.on("error", (failed) => (error = String(failed?.message ?? failed)));
+            child.on("close", (status, signal) => {
                 clearTimeout(tooLong);
                 running.delete(child);
-                done({ out, status });
+                done({ out, status, signal, error });
             });
         });
 
@@ -106,13 +130,17 @@ export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName }) 
         cpSync(path.join(pkg, "src"), path.join(root, "src"), { recursive: true });
         return { root, page };
     };
+    /** The page built from a copy as the copy is now. Null: built; else why it is not taken as built (`unbuilt`). */
     const build = async ({ root, page }) => {
-        const made = await run("yarn", ["vite", "build", "--config", "vite.mock.config.mts", "--logLevel", "error"], { HOME_MOCK_ROOT: root, HOME_MOCK_OUT: path.dirname(page) }, 180_000);
-        return made.status === 0 ? null : made.out.trim().split("\n").slice(-6).join(" | ");
+        // (The page's folder is this run's own, in its scratch. It is emptied first: a page that is there when the
+        // build has ended was written by THIS build, and a build that wrote none leaves none to be walked.)
+        rmSync(path.dirname(page), { recursive: true, force: true });
+        const made = await run(BUILD.command, BUILD.argv, { HOME_MOCK_ROOT: root, HOME_MOCK_OUT: path.dirname(page) }, 180_000);
+        return unbuilt(made, existsSync(page));
     };
     /** The walk on a copy's page: its green checks, and its reds in order (`first`: the first red of its part of the walk). */
     const walk = async ({ page }) => {
-        const ran = await run(process.execPath, [path.join(here, WALK), engine, page, "none"], STOP ? { WALK_STOP: "1" } : { WALK_STOP: "" }, 330_000);
+        const ran = await run(process.execPath, [path.resolve(here, WALK), engine, page, "none"], STOP ? { WALK_STOP: "1" } : { WALK_STOP: "" }, 330_000);
         const ok = [];
         const red = [];
         let clean = true;
@@ -131,8 +159,8 @@ export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName }) 
     try {
         // ---- no fault planted: every check is green, and no two checks have the same words ----
         const first = copy(0);
-        const unbuilt = await build(first);
-        if (unbuilt) throw new Error(`the page could not be built from the copy: ${unbuilt}`);
+        const notBuilt = await build(first);
+        if (notBuilt !== null) throw new Error(`the page could not be built from the copy: ${notBuilt}`);
         const whole = await walk(first);
         console.log(whole.red.length || whole.status !== 0 ? `no fault planted: NOT GREEN\n   ${whole.red.map((red) => red.words).join("\n   ")}` : `no fault planted: every check green (${whole.ok.length})`);
         if (whole.red.length || whole.status !== 0) throw new Error("the walk is not green with no fault planted: nothing below would say anything");
@@ -162,7 +190,7 @@ export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName }) 
                 for (const change of changes) writeFileSync(change.at, change.text.replace(change.find, () => change.put));
                 try {
                     const failed = await build(made);
-                    if (failed) {
+                    if (failed !== null) {
                         wrong++;
                         said.set(fault, `NOT BUILT     ${fault.name}: ${failed}`);
                         continue;
