@@ -12,6 +12,8 @@
 //   sign-up, a transfer signed
 //   Resources (vserver), Profile, Files (upload from the browser's own
 //   chooser, list, unpin)
+//   Contacts, Accounts, psi: views that keep live queries open (contract 2,
+//   gofractally/psibase#3187), psi's countdown moving with no key pressed
 //   an app with no terminal view is said to have none
 //   Home's home screen: the terminal's icon among the person's apps
 //   ANOTHER APP'S ORIGIN that names a view is refused by the supervisor
@@ -137,7 +139,7 @@ const last = async () => (await screen()).split("\n").filter((l) => l.trim()).at
  * from (PACKAGES: <build>/share/psibase/packages). It is what `clpsi` fetches from the site and runs
  * (../../live/both-hosts.sh holds clpsi to the same file, by the hash clpsi keeps what it ran under).
  */
-const PACKAGE = { tokens: "Tokens", vserver: "VirtualServer", profiles: "Profiles", ipfs: "Ipfs", www: "Www", contacts: "Contacts" };
+const PACKAGE = { tokens: "Tokens", vserver: "VirtualServer", profiles: "Profiles", ipfs: "Ipfs", www: "Www", contacts: "Contacts", accounts: "Accounts", psi: "Psi" };
 // (In the package the file is under `site/` for an app whose site is kept in Files, `data/` for one in `sites`.
 // A site kept in Files carries a file that compresses as `<name>.br`, its Brotli stream, and serves it so: the
 // FILE is what that decodes to, which is what a browser's fetch hands the terminal and what clpsi decodes and runs.)
@@ -153,9 +155,10 @@ const sha = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
 /**
  * WHAT THE LANDING PAGE CALLS EACH APP THIS WALK OPENS. A card shows the app's name, the one the dock shows, and not
  * its account's ("a person reads the name": Www's terminal view): the wallet is found as a person finds it, by
- * "Wallet". (The bar over an app's own screen still says its account, `clpsi  tokens`.)
+ * "Wallet". (The bar over an app's own screen still says its account, `clpsi  tokens`.) An app that describes no
+ * card of its own is listed by its account's name: `accounts`, `psi`.
  */
-const CALLED = { tokens: "Wallet", vserver: "Resources", profiles: "Profile", ipfs: "Files" };
+const CALLED = { tokens: "Wallet", vserver: "Resources", profiles: "Profile", ipfs: "Files", contacts: "Contacts", accounts: "accounts", psi: "psi" };
 /** The number of an app's card on the landing page: the line that is the mark, a number and the app's name. */
 const cardOf = async (app) => {
     const text = await screen();
@@ -320,9 +323,55 @@ await step(p, "Files (ipfs): a file from the browser's own chooser is uploaded, 
     return `${row} ; then unpinned`;
 });
 
+await step(p, "Contacts: the account's contacts, and one added from the terminal, in the list with no key pressed after it is saved", async () => {
+    // WHAT THIS VIEW SHOWS IS WHAT ITS LIVE QUERIES ANSWER (gofractally/psibase#3187): how many contacts there are,
+    // and the list. Nothing is read again by the view after a change: its plugin answers the open queries anew.
+    await open("contacts", (t) => /Your contacts {3}0 contacts · kept on this device only/.test(t));
+    check(sha(onSite("contacts", "cli/cli.wasm")) === (await page.evaluate(() => window.__cli.views.contacts)), "the view is not the site's file");
+    await key("a");
+    await until((t) => t.includes("Add a contact") && t.includes("Tab the next field"), "the form, and its keys on the status bar");
+    await type("prod");
+    await key("Tab");
+    await type("the producer");
+    await key("Enter");
+    const text = await until((t) => /Your contacts {3}1 contact · kept on this device only/.test(t) && /^\s*.?\s*the producer\s+prod\b/m.test(t), "the contact in the list, and the count that says it", 90000);
+    await snap(p, "contacts");
+    return text.split("\n").find((l) => /the producer/.test(l))?.trim().replace(/\s+/g, " ");
+});
+
+await step(p, "Accounts: the account as it is signed in, and its Services tab by a key", async () => {
+    // (FOR AN ACCOUNT THAT NOTHING ASKS AND THAT TRUSTS NO APP THIS VIEW SHOWS THE SAME BEFORE ITS LIVE QUERIES ARE
+    // ANSWERED AS AFTER. The step shows that the view runs here, a module of contract 2, as the account, and takes
+    // keys; that a live query is answered, and answered anew, is Contacts' step and Profile's.)
+    await open("accounts", (t) => t.includes(`@${NAME}`) && /^\s*Signed in\s*$/m.test(t) && t.includes("[Profile]"));
+    check(sha(onSite("accounts", "cli/cli.wasm")) === (await page.evaluate(() => window.__cli.views.accounts)), "the view is not the site's file");
+    await key("ArrowRight");
+    const text = await until((t) => t.includes("[Services]") && t.includes("Apps you always trust") && t.includes("No app is trusted."), "the Services tab, and the apps the account trusts");
+    await snap(p, "accounts");
+    return ["[Services]", "No app is trusted."].map((w) => text.split("\n").find((l) => l.includes(w))?.trim().replace(/\s+/g, " ")).join(" ; ");
+});
+
+await step(p, "psi: the closing that is open, and its countdown moving with no key pressed (the view's own timer)", async () => {
+    // (ON A CHAIN WHERE PSI WAS STARTED ON A TEST CALENDAR, tools/landing/psi-setup.sh: a closing every ten minutes,
+    // so what is left is said in minutes and seconds. Where psi was not started the view says so and this step fails.)
+    const closes = /Bond pools {3}close \d{4}-\d\d-\d\d \d\d:\d\d UTC, (in \d+m \d\ds|in \d+s|now)/;
+    const text = await open("psi", (t) => closes.test(t));
+    check(sha(onSite("psi", "cli/cli.wasm")) === (await page.evaluate(() => window.__cli.views.psi)), "the view is not the site's file");
+    // NOTHING IS PRESSED FROM HERE ON. A view has no clock of its own running: it asks the terminal to wake it
+    // (`term.wake`), reads the time when it is told `tick`, and asks again. What is left is read four times, each
+    // reading another than the one before it: three ticks at least.
+    const seen = [closes.exec(text)[1]];
+    while (seen.length < 4) {
+        const moved = await until((t) => (closes.exec(t)?.[1] ?? seen.at(-1)) !== seen.at(-1), `the countdown moving on from "${seen.at(-1)}" with no key pressed`, 20000);
+        seen.push(closes.exec(moved)[1]);
+    }
+    await snap(p, "psi");
+    return seen.join(" → ");
+});
+
 await step(p, "an app with no view for a terminal is said to have none: no silent fallback", async () => {
-    await typed(`${CLI}/?open=accounts`);
-    await until("accounts has no view for a terminal", "the sentence on the terminal's own bar");
+    await typed(`${CLI}/?open=explorer`);
+    await until("explorer has no view for a terminal", "the sentence on the terminal's own bar");
 });
 
 await step(p, "Home's home screen shows the terminal among the apps of the person who added it, and its icon leads to it", async () => {
