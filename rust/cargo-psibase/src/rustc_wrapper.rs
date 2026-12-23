@@ -1335,7 +1335,8 @@ mod tests {
         let error: &[u8] = br#"{"$message_type":"diagnostic","message":"unstable feature specified for `-Ctarget-feature`: `wide-arithmetic`","code":null,"level":"error","spans":[],"children":[],"rendered":"error"}"#;
         let summary: &[u8] = br#"{"$message_type":"diagnostic","message":"1 warning emitted","code":null,"level":"warning","spans":[],"children":[],"rendered":"warning: 1 warning emitted\n\n"}"#;
         let other: &[u8] = br#"{"$message_type":"diagnostic","message":"unused import: `Mutex`","code":{"code":"unused_imports","explanation":null},"level":"warning","spans":[],"children":[],"rendered":"warning"}"#;
-        let artifact: &[u8] = br#"{"$message_type":"artifact","artifact":"libl.rlib","emit":"link"}"#;
+        let artifact: &[u8] =
+            br#"{"$message_type":"artifact","artifact":"libl.rlib","emit":"link"}"#;
         let panic: &[u8] = b"thread 'main' panicked";
 
         // Without a preceding wide-arithmetic warning, "1 warning emitted" and errors are kept.
@@ -1376,7 +1377,11 @@ mod tests {
             b"error: unstable feature specified for `-Ctarget-feature`: `wide-arithmetic`",
         ];
         let mut filter = WideArithmeticFilter::default();
-        let kept: Vec<&[u8]> = stderr.iter().copied().filter(|line| filter.keeps(line)).collect();
+        let kept: Vec<&[u8]> = stderr
+            .iter()
+            .copied()
+            .filter(|line| filter.keeps(line))
+            .collect();
         let expected: &[&[u8]] = &[
             b"___.wasm",
             b"",
