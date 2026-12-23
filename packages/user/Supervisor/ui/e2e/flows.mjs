@@ -60,8 +60,16 @@
 // Needs the wallet, the home page, Home and the Bitcoin wallet installed.
 // Three flows need a sign-in provider with a page of its own (#login,
 // #approve), and three a page that is not on the network (OUTSIDE_PAGE):
-// where the chain has only the development provider, or nothing answers at
-// OUTSIDE_PAGE, those are NOT WALKED and say why (`needs` in the table).
+// where the chain has only the development provider, or OUTSIDE_PAGE is
+// not set or nothing answers at it, those are NOT WALKED and say why
+// (`needs` in the table).
+//
+// THE PAGE THAT IS NOT ON THE NETWORK (outside-page.mjs) IS SERVED OVER
+// https, on a host name that is not the network's, with a leaf of the
+// rig's own CA: OUTSIDE_PAGE=https://<that host>[:<port>]/. There is no
+// default address. An OUTSIDE_PAGE that is not an https address is
+// refused: the run ends with 2 and says why, before anything is walked
+// and before a browser is started.
 //
 // EVERY SIGN-UP HERE IS signin-lib.mjs's (`carryOn`, `openVault`,
 // `toNameScreen`'s selectors): the sign-up service's first page, its
@@ -70,7 +78,12 @@
 // through those pages; it adds the counting (`signUpFrom`, `adopt`).
 import fs from "node:fs";
 
-import { HOW, NAME_FORM, PROVIDER, S, SIGN_IN, T, browser, carryOn, openVault, person, rand, root, sessionSub, shots, wallet, welcome } from "./signin-lib.mjs";
+import { outsideLacking, outsidePageOrEnd } from "./outside-page.mjs";
+
+// BEFORE signin-lib.mjs IS LOADED (loading it starts the browser): an OUTSIDE_PAGE that may not be used ends the run
+// here, with the reason (outside-page.mjs).
+const OUTSIDE_PAGE = outsidePageOrEnd("flows.mjs");
+const { HOW, NAME_FORM, PROVIDER, S, SIGN_IN, T, browser, carryOn, openVault, person, rand, root, sessionSub, shots, wallet, welcome } = await import("./signin-lib.mjs");
 
 if (process.env.VAULT_APPROVE === "1") {
     console.error("flows.mjs presses the vault's question itself: run it without VAULT_APPROVE");
@@ -89,8 +102,8 @@ const BTC_WALLET = `${S}://${btcwallet}.${root}`;
 const HOME = `${S}://${home}.${root}`;
 const ROOT = `${S}://${root}`;
 const DEEP = "/issuer";
-/** A page that is not on this network: the stand-in provider's own. */
-const OUTSIDE = process.env.OUTSIDE_PAGE ?? "http://127.0.0.1:9911/";
+/** A page that is not on this network: its address. Undefined where none is named, and then nothing that needs it is walked (`lacking`). */
+const OUTSIDE = OUTSIDE_PAGE.address;
 
 // ---------------------------------------------------------------- the table
 //
@@ -1148,7 +1161,8 @@ const measure = async (r, p, { act, end, back }) => {
  * WHAT THE CHAIN UNDER TEST LACKS for a flow that `needs` something, in words; nothing where it has it.
  * "provider-page": the sign-up service's first way is a provider with a page of its own (#login, #approve), under
  * which the visitor is who they say (`handle`). The development provider has no page, and every sign-up by it is an
- * identity of its own. "outside": a page that is not on this network answers at OUTSIDE_PAGE.
+ * identity of its own. "outside": OUTSIDE_PAGE names a page that is not on this network, and it answers
+ * (outside-page.mjs: there is no default address).
  */
 const has = {};
 const lacking = async (need) => {
@@ -1160,8 +1174,8 @@ const lacking = async (need) => {
                 const first = status.providers?.[0]?.name;
                 has[need] = first && first !== "dev" ? "" : `the sign-up service's first way is ${first ? `the development provider ("${first}")` : "none"}: the chain has no provider with a page of its own (#login, #approve), under which a visitor is the identity they type`;
             } else if (need === "outside") {
-                const answered = await asker.request.get(OUTSIDE, { timeout: 5000 }).then((r) => r.ok(), () => false);
-                has[need] = answered ? "" : `nothing answers at ${OUTSIDE} (OUTSIDE_PAGE): the flow starts from a page that is not on this network`;
+                const why = await outsideLacking(OUTSIDE_PAGE, asker.request);
+                has[need] = why ? `${why}: the flow starts from a page that is not on this network` : "";
             } else throw new Error(`no such need: ${need}`);
         } finally {
             await asker.close();
@@ -2069,7 +2083,7 @@ await flow("x4-window-hostile", async (r) => {
     expect(r, byApp.outcome === undefined, `the page of ${home} was told "${byApp.outcome}"`);
     expect(r, (await sessionAt(p, wallet)) === from, `a page of ${home} switched the wallet to ${await sessionAt(p, wallet)}`);
     await other.close();
-    // 2. A page that is not on this network (OUTSIDE_PAGE), for the wallet. NOT WALKED where no such page answers, and said.
+    // 2. A page that is not on this network (OUTSIDE_PAGE), for the wallet. NOT WALKED where none is named or none answers, and said.
     let byOutside = { shows: "(not walked)" };
     const noOutside = await lacking("outside");
     if (noOutside) note(r, `its second part, the window opened by a page that is not on this network, was NOT WALKED: ${noOutside}`);

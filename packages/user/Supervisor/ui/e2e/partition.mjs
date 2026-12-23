@@ -11,9 +11,24 @@
 // Vault/e2e/partitioned.mjs (VAULT_ENTER_STANDIN=1, VAULT_TRANSIT_STANDIN=1);
 // VAULT_PARTITIONED and VAULT_APPROVE are not wanted: this suite sets the
 // switch itself and presses the vault's page itself.
+//
+// ONE PART NEEDS A PAGE THAT IS NOT ON THE NETWORK (OUTSIDE_PAGE,
+// outside-page.mjs): a window of another site, which posts to the frames
+// under the wallet's page. THAT PAGE IS SERVED OVER https, on a host name
+// that is not the network's, with a leaf of the rig's own CA:
+// OUTSIDE_PAGE=https://<that host>[:<port>]/. There is no default address:
+// where OUTSIDE_PAGE is not set, or nothing answers at it, that part is
+// NOT WALKED and the run says why. An OUTSIDE_PAGE that is not an https
+// address is refused: the run ends with 2 and says why, before anything
+// is walked and before a browser is started.
 import crypto from "node:crypto";
 
-import { PROVIDER, S, SIGN_IN, T, app, carryOn, check, done, person, prompts, rand, root, sessionSub, signOutEverywhere, step, wallet, welcome } from "./signin-lib.mjs";
+import { outsideLacking, outsidePageOrEnd } from "./outside-page.mjs";
+
+// BEFORE signin-lib.mjs IS LOADED (loading it starts the browser): an OUTSIDE_PAGE that may not be used ends the run
+// here, with the reason (outside-page.mjs).
+const OUTSIDE_PAGE = outsidePageOrEnd("partition.mjs");
+const { PROVIDER, S, SIGN_IN, T, app, browser, carryOn, check, done, person, prompts, rand, root, sessionSub, signOutEverywhere, step, wallet, welcome } = await import("./signin-lib.mjs");
 
 const SWITCH = "psibase-vault.test.partitioned";
 const VAULT = `${S}://vault.${root}`;
@@ -1114,7 +1129,13 @@ await step(c, `A PAGE'S OWN SCRIPT CANNOT SWITCH (gofractally/psibase#2390): the
 // frame under the app's page, directly, that the app was entered as another account, with the
 // statement for the vault's frame there. That is the one message such a frame takes from a
 // window that is not its page (Supervisor ui/src/entered-message.ts).
-const OUTSIDE = process.env.OUTSIDE_PAGE ?? "http://127.0.0.1:9911/";
+// Its sender (a) 2 is a window of another site: a page that is not on this network, at OUTSIDE_PAGE. Whether one is
+// named and answers is asked here (outside-page.mjs), and where not, that sender is NOT WALKED and it is said: here,
+// in what the step says it did, and at the run's end.
+const asker = await browser.newContext();
+/** Why the window of another site is not walked, in words; "" where it is walked. */
+const noOutside = await outsideLacking(OUTSIDE_PAGE, asker.request).finally(() => asker.close());
+if (noOutside) console.log(`NOT WALKED: in the step that follows, the message posted by a window of another site: ${noOutside}`);
 /** Whether the vault's frames under the wallet's pages have a request pending (one that a statement handed over would use up). */
 const pendingUnder = async (p, origin) => partitionOf(await vaultKeeps(p), origin).some((r) => r.id === "enter-key");
 /** Has the vault's frame under `page` make a request, as the account library does for a round (so that one is pending there). */
@@ -1138,7 +1159,7 @@ const makePending = (page) =>
             }),
         VAULT,
     );
-await step(c, `THE SWITCHING PAGE'S MESSAGE TO THE SUPERVISOR'S FRAME: the wallet is ${C2}'s and its pages hold ${C1}'s keys too. (a) The message, with something put as a statement, posted to the frames under the wallet's page by the wallet's own page, by a window of another site that the wallet's page opened, and by a page of the supervisor's that is not the switching page: none is taken (the vault's frame is handed nothing: its pending request stands), and nothing is switched. (b) The visitor switches to ${C1} from the wallet's menu: the switching page asks in a window of its own, and the wallet's page, never loaded again, becomes ${C1}'s: session, page and the keys placed last. (c) The statement of that switch handed over again, and one altered, by a switching page's window: the vault's frame believes neither, and the wallet stays ${C1}'s`, async (page) => {
+await step(c, `THE SWITCHING PAGE'S MESSAGE TO THE SUPERVISOR'S FRAME: the wallet is ${C2}'s and its pages hold ${C1}'s keys too. (a) The message, with something put as a statement, posted to the frames under the wallet's page by the wallet's own page, ${noOutside ? "" : "by a window of another site that the wallet's page opened, "}and by a page of the supervisor's that is not the switching page: none is taken (the vault's frame is handed nothing: its pending request stands), and nothing is switched. (b) The visitor switches to ${C1} from the wallet's menu: the switching page asks in a window of its own, and the wallet's page, never loaded again, becomes ${C1}'s: session, page and the keys placed last. (c) The statement of that switch handed over again, and one altered, by a switching page's window: the vault's frame believes neither, and the wallet stays ${C1}'s`, async (page) => {
     await page.goto(`${WALLET}/`);
     await arrived(page, wallet);
     check((await sessionSub(c, wallet)) === C2, `to begin with, the wallet's session is ${await sessionSub(c, wallet)}`);
@@ -1168,18 +1189,21 @@ await step(c, `THE SWITCHING PAGE'S MESSAGE TO THE SUPERVISOR'S FRAME: the walle
     check(frames >= 1, "(a) the wallet's page has no frame to post to");
     await unmoved("posted by the wallet's own page");
     // (a) 2. A window of another site, opened by the wallet's page, to the frames under the page that opened it.
-    const opening = c.context.waitForEvent("page", { timeout: T });
-    await page.evaluate((to) => void window.open(to), OUTSIDE);
-    const outside = await opening;
-    await outside.waitForLoadState("domcontentloaded").catch(() => undefined);
-    const reached = await outside.evaluate((message) => {
-        for (let i = 0; i < window.opener.frames.length; ++i) window.opener.frames[i].postMessage(message, "*");
-        return window.opener.frames.length;
-    }, forged);
-    check(reached >= 1, "(a) the other site's window reached no frame under the wallet's page");
-    await unmoved(`posted by a window of another site (${new URL(outside.url()).origin})`);
-    await outside.close();
-    await page.bringToFront();
+    // (NOT WALKED where no page that is not on this network is named, or none answers: said above, and below.)
+    if (!noOutside) {
+        const opening = c.context.waitForEvent("page", { timeout: T });
+        await page.evaluate((to) => void window.open(to), OUTSIDE_PAGE.address);
+        const outside = await opening;
+        await outside.waitForLoadState("domcontentloaded").catch(() => undefined);
+        const reached = await outside.evaluate((message) => {
+            for (let i = 0; i < window.opener.frames.length; ++i) window.opener.frames[i].postMessage(message, "*");
+            return window.opener.frames.length;
+        }, forged);
+        check(reached >= 1, "(a) the other site's window reached no frame under the wallet's page");
+        await unmoved(`posted by a window of another site (${new URL(outside.url()).origin})`);
+        await outside.close();
+        await page.bringToFront();
+    }
     // (a) 3. A page of the supervisor's own origin that is not the switching page, opened by the wallet's page, to the supervisor's frames there.
     const opening2 = c.context.waitForEvent("page", { timeout: T });
     await page.evaluate((to) => void window.open(to), `${SIGN_IN}?step=manage&app=${wallet}&path=/`);
@@ -1281,7 +1305,7 @@ await step(c, `THE SWITCHING PAGE'S MESSAGE TO THE SUPERVISOR'S FRAME: the walle
     check(altered.heard.length >= 1 && altered.heard.every((h) => h.believed === false), `(c) an altered statement was believed: ${JSON.stringify(altered.heard)}`);
     check((await placedLast(c, WALLET)) === C1 && (await sessionSub(c, wallet)) === C1, `(c) the wallet is now ${await sessionSub(c, wallet)}'s, and placed last is ${await placedLast(c, WALLET)}`);
     await stillAs(c, C1, C2, "after the statements handed over again");
-    return `(a) three senders, none taken; (b) switched to ${C1} in a window, the page never loaded again; (c) handed over again: ${JSON.stringify(replayed.heard)}, altered: ${JSON.stringify(altered.heard)}`;
+    return `(a) ${noOutside ? "two senders, none taken (the window of another site NOT WALKED)" : "three senders, none taken"}; (b) switched to ${C1} in a window, the page never loaded again; (c) handed over again: ${JSON.stringify(replayed.heard)}, altered: ${JSON.stringify(altered.heard)}`;
 });
 
-await done(`accounts: ${A}, ${B}, ${C1}, ${C2}`);
+await done(`accounts: ${A}, ${B}, ${C1}, ${C2}${noOutside ? `\nNOT WALKED: the message posted by a window of another site: ${noOutside}` : ""}`);
