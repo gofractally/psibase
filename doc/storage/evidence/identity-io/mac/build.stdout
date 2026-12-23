@@ -6,7 +6,7 @@
 [5/15] Building CXX object storage-deps/sal/CMakeFiles/sal.dir/src/allocator.cpp.o
 [6/15] Building CXX object storage-deps/sal/CMakeFiles/sal.dir/src/allocator_session.cpp.o
 [7/15] Linking CXX static library storage-deps/sal/libsal.a
-[8/15] Building CXX object CMakeFiles/psibase_storage.dir/Users/dlarimer/psibase-foundation-psitri/libraries/psibase/native/src/psitriStorage.cpp.o
+[8/15] Building CXX object CMakeFiles/psibase_storage.dir<home>/psibase-foundation-psitri/libraries/psibase/native/src/psitriStorage.cpp.o
 [9/15] Linking CXX static library libpsibase_storage.a
 [10/15] Building CXX object CMakeFiles/engine_dependency_smoke.dir/engine_dependency_smoke.cpp.o
 [11/15] Linking CXX executable storage_contract

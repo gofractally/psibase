@@ -527,4 +527,120 @@ pub mod tables {
             (self.token, self.day)
         }
     }
+
+    /// THE DISPLAY DATA (gofractally/psibase#2987): what a wallet shows
+    /// beside a token's unique name, registered here so that no issuer's
+    /// or keeper's code is asked for it. Four tables. Each is read and
+    /// written by its own action, the two that are a token's are removed
+    /// when the token's record is swept, queries read them, and NO
+    /// TRANSFER AND NO OTHER ACTION TOUCHES THEM. Public.
+    ///
+    /// WHAT A TOKEN IS, IN ITS ISSUER'S WORDS (`describe`). The texts
+    /// are shown beside the token's unique name, never in its place:
+    /// none is unique.
+    #[table(name = "WordsTable", index = 12)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct WordsRow {
+        /// The token the words are of. No row: its issuer said none.
+        #[primary_key]
+        pub token: u32,
+        /// What the issuer calls the token: at most 32 bytes, one line;
+        /// empty: none.
+        pub display_name: String,
+        /// What the token is: at most 60 characters (240 bytes), one
+        /// line; empty: none.
+        pub description: String,
+        /// The words on its coin's rim: at most 16 bytes, one line;
+        /// empty: none.
+        pub rim: String,
+    }
+
+    /// AN ACCOUNT'S MARK (`setMark`, `removeMark`): the handle of an
+    /// image in the content store, shown as the back of the coins of
+    /// the tokens the account issues. Keyed by the account: nobody sets
+    /// another's. This service does not know what kind of image the
+    /// file is, nor whether the store still has it.
+    #[table(name = "MarkTable", index = 13)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct MarkRow {
+        /// The account whose mark it is. No row: it has none.
+        #[primary_key]
+        pub issuer: AccountNumber,
+        /// The image file's handle: the 36 bytes of its content id.
+        pub handle: PackageHandle,
+    }
+
+    /// WHAT A TRUSTEE CALLS THE ACCOUNTS OF A KIND IT KEEPS (`nameKind`):
+    /// "Trading balance" for an exchange's kind 16. Keyed by the trustee
+    /// and the kind: an account names only its own kinds, 16 to 255,
+    /// across every token.
+    #[table(name = "KindNameTable", index = 14)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct KindNameRow {
+        /// The account that keeps accounts of this kind.
+        pub trustee: AccountNumber,
+        /// The kind: 16 to 255.
+        pub kind: u8,
+        /// The name: at most 24 bytes, one line, never empty (an empty
+        /// name removes the row).
+        pub name: String,
+    }
+    impl KindNameRow {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, u8) {
+            (self.trustee, self.kind)
+        }
+    }
+
+    /// THE TWO TOKENS A TOKEN STANDS FOR (`setHalves`: a pool's share).
+    /// Each was a token when the row was written; one whose record was
+    /// swept since is still named here, and a reader that finds no such
+    /// token shows that half plain.
+    #[table(name = "HalvesTable", index = 15)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct HalvesRow {
+        /// The token that stands for the two. No row: it stands for none.
+        #[primary_key]
+        pub token: u32,
+        /// The first half's token number. Never 0, never `token`.
+        pub a: u32,
+        /// The second half's token number. Never 0, `token` or `a`.
+        pub b: u32,
+    }
 }

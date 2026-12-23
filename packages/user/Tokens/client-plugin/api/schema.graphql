@@ -25,7 +25,8 @@ type Query {
   The user's own balance (what it can spend) of each of these tokens
   (at most 100), in the order given: `units` in the token's smallest
   unit, `text` the same with the token's precision ("0" where the
-  user has no record of the token). A number that is no token's is
+  user has no record of the token), and `waiting` what waits for
+  the user to accept. A number that is no token's is
   null at its place. The list form of `balances`, for a view that
   shows given tokens (select `tokens(ids)` beside it for each one's
   name and precision). Answered again when one of them changes. Null
@@ -171,11 +172,14 @@ type Query {
   """
   FOR ANOTHER APP'S PLUGIN, WITH THE PERSON'S READ GRANT: the
   person's own balance of each of these tokens (at most 100), in the
-  order given; a number that is no token's is null at its place.
-  Only for the asking app's own page, and only once the person let
-  that app read their balances: without the grant the field fails
-  with `not-granted` (the app asks with `request_read`; a query asks
-  the person nothing). It fails for the wallet's own view.
+  order given, and beside it what waits for the person to accept
+  (`waiting`: one sum, nothing of who sent it); a number that is no
+  token's is null at its place. Answered again when a balance or
+  what waits changes. Only for the asking app's own page, and only
+  once the person let that app read their balances: without the
+  grant the field fails with `not-granted` (the app asks with
+  `request_read`; a query asks the person nothing). It fails for
+  the wallet's own view.
   """
   userBalances(tokens: [Int!]!): [OneBalance]
   """
@@ -184,6 +188,58 @@ type Query {
   Who may select it, and how it fails, is as for `userBalances`.
   """
   acceptances(first: Int!): AcceptanceOfConnection
+  """
+  The user's tokens as the person's own list shows them: in the
+  order they put them in, each under the name they gave it (beside
+  its unique name, never in its place), with a figure only for what
+  is not zero, and grouped by issuer where they asked for that. The
+  first hundred of the user's tokens (`more` says there are others).
+  `search`: what a person typed to find a token; a list of more
+  than 8 tokens is narrowed to those whose own name or unique name
+  has it, or whose issuer is exactly the account typed (held by its
+  number); empty: the whole list. The names, the order and the
+  groups are kept on this device, by the account's number, and are
+  nowhere on chain. Answered again when the person changes one of
+  them, and when a token's row changes. Null and failing as
+  `balances`.
+  """
+  tokenList(search: String!): TokenList
+  """
+  The person's own name for each of these tokens (at most 100), in
+  the order given: the name they gave it on this device
+  (`name_token`), empty where they gave none. Kept on this device
+  and nowhere on chain. Answered again when the person names a
+  token. It fails with `not-signed-in` if nobody is signed in.
+  """
+  ownNames(tokens: [Int!]!): [String!]
+  """
+  FOR ANOTHER APP'S PLUGIN: the signed-in person's transfers the
+  ASKING app took part in, newest first: the entries of the person's
+  history that are transfers in which the app that asks is the
+  trustee or the beneficiary of the address the funds left or of the
+  one they went to, each as the log holds it. Nothing of the
+  person's other transfers. Which app is the broker's word for who
+  asks, never an argument; no grant is needed, since the token
+  service answers each of these transfers to the app's own account
+  already. The call `transfers_with_app` as a field.
+
+  `first` entries (at most 100) of the person's history are read,
+  after the entry whose number is `after` (not given: from the
+  newest), and the app's are kept from them: the answer can hold
+  fewer, or none, with `pageInfo.hasNextPage` true where older
+  entries were not read. A cursor is an entry's number in the
+  person's history (the cursors of `history`); `pageInfo.endCursor`
+  is the last entry READ: give it as the next `after`. `token` 0 is
+  every token. The newest page is answered again when the wallet
+  took a movement that names the person; a page after an entry stays
+  as it was read. It fails with `not-signed-in` if nobody is signed
+  in, and for the wallet's own view.
+
+  (THE LAST FIELD, and a field added after it goes after it: a
+  compiled query names a field of this root by its place, so one
+  added at the end leaves every query compiled before it as it was.)
+  """
+  transfersWith(token: Int!, first: Int!, after: UInt64): AppTransferConnectionByUInt64
 }
 
 """
@@ -409,6 +465,22 @@ type OneBalance {
   token).
   """
   text: String!
+  """
+  WHAT WAITS FOR THE USER TO ACCEPT: the sum of what was sent to
+  the user of this token and is theirs to take now, in the token's
+  smallest unit; 0 where nothing waits. It is not in `units`: the
+  user cannot spend it before they accept it, which they do in the
+  wallet. One figure, and nothing of who sent it, in how many
+  transfers, or with what words. Not in it: a transfer the issuer
+  froze, one the user has already decided (its transaction is on
+  its way), what the user sent that waits on somebody else, and
+  what an app or an account holds for the user otherwise. Null: the
+  wallet cannot say (it holds the user's first hundred rows of what
+  is held for them, and the user has more).
+  """
+  waiting: UInt64
+  "`waiting` as decimal text."
+  waitingText: String
 }
 
 type PendingTransferConnection {
@@ -1405,4 +1477,174 @@ type AcceptanceOf {
   tokenId: Int!
   "`accepted::ACCEPTED` or `accepted::REJECTED`."
   state: String!
+}
+
+"""
+The user's tokens as their own list shows them: in the order the
+person put them in, under the names they gave them, grouped by issuer
+where they asked for that.
+"""
+type TokenList {
+  """
+  Grouped by issuer: one group an issuer, in the person's order of
+  issuers. Not grouped: one group of every token. None where no
+  token is listed.
+  """
+  groups: [TokenGroup!]!
+  "The list is grouped by issuer (`group_by_issuer`)."
+  byIssuer: Boolean!
+  """
+  The user has more tokens than [`own_list::SEARCH_FROM`]: a view
+  offers to search the list.
+  """
+  searchable: Boolean!
+  """
+  The user has more tokens than the wallet holds (its first
+  hundred): those past them are not in this list.
+  """
+  more: Boolean!
+  """
+  What was searched for matched no token: [`own_list::NO_MATCH`].
+  Empty otherwise.
+  """
+  noMatch: String!
+  """
+  This is only what a search found: every group is open whatever
+  the person folded, and a view offers no fold while it is so (a
+  fold pressed here would be kept and seen only when the search is
+  cleared).
+  """
+  searched: Boolean!
+}
+
+"""
+The tokens of one issuer in the person's list; or every token, where
+the list is not grouped.
+"""
+type TokenGroup {
+  """
+  The issuer whose tokens these are; empty: the list is not grouped
+  by issuer, and this is its one group.
+  """
+  issuer: String!
+  """
+  The person folded this issuer's group away (`fold_issuer`): a view
+  shows its head and none of its tokens. Never while a search is
+  answered: what was searched for is shown.
+  """
+  folded: Boolean!
+  "The group's tokens, in the person's order."
+  tokens: [ListedToken!]!
+}
+
+"""
+A token as the person's own list shows it ([`TokenList`]): what
+[`TokenFigures`] says of it, with the person's own name for it and a
+line only for a figure that is not zero.
+"""
+type ListedToken {
+  "The token's details."
+  token: TokenInfo!
+  """
+  The token as it is called, its unique name: "psi", "Token #3". A
+  view shows it beside `own_name`, never replaced by it.
+  """
+  tokenName: String!
+  """
+  The person's own name for the token, kept on this device
+  (`name_token`); empty: they gave it none.
+  """
+  ownName: String!
+  "The wallet's page of the token: the path `/token/<id>`."
+  route: String!
+  """
+  Of Yours, Held for you and Held by you, in this order, those that
+  are not zero: no figure of a token nothing of which is the
+  person's now.
+  """
+  figures: [Figure!]!
+  "Something waits for the user to claim."
+  waiting: Boolean!
+  "As [`TokenFigures::to_claim`]."
+  toClaim: String!
+  "As [`TokenFigures::status`]."
+  status: String!
+  "The accounts written `@name` in `to_claim`."
+  names: [String!]!
+}
+
+type AppTransferConnectionByUInt64 {
+  edges: [AppTransferEdgeByUInt64!]!
+  pageInfo: PageInfoByUInt64!
+  nodes: [AppTransfer!]!
+}
+
+type AppTransferEdgeByUInt64 {
+  node: AppTransfer!
+  cursor: UInt64!
+}
+
+"""
+ONE TRANSFER AN APP TOOK PART IN, as that app's own plugin is told it
+(`transfers_with_app`, a live query's `transfersWith`): the entry of
+the signed-in person's history as the token service's log holds it,
+with nothing worked out from it. The asking app is a party of it: the
+trustee or the beneficiary of `from` or of `to`.
+
+A transfer that waits is two entries, as in the person's own list: the
+one that sent it (`to.kind` 1, `to.tag` its own number) and the one
+that ended it (`from` is that address).
+
+ITS ACCOUNTS ARE TEXT (the two of each address, and `by`): compare
+them by NUMBER ([`same_account`]), never as text. In a call's answer
+an account is the text of its number; in a live answer a hashed
+account is written by its spelling where the host has one.
+"""
+type AppTransfer {
+  """
+  THE TRANSFER'S NUMBER (the service's `Seq`): its id, its cursor and
+  its place in the person's history; a later transfer has a larger
+  one.
+  """
+  seq: UInt64!
+  """
+  The time of the block it was made in: whole seconds since 1970
+  (the high half of `seq`).
+  """
+  time: Int!
+  "The number of the token that moved."
+  tokenId: Int!
+  "The address the funds left (its `name` is empty here)."
+  from: Address!
+  """
+  The address the funds are at after the movement (its `name` is
+  empty here).
+  """
+  to: Address!
+  "What moved, in the token's smallest unit."
+  units: UInt64!
+  "The same as decimal text with the token's places."
+  amount: String!
+  """
+  The transfer's flags, as the service's bits: 1, a merkle event was
+  asked for; 2, it was asked to wait for the receiver; 128, it is
+  the token's issuer's own account of a movement in books it keeps.
+  """
+  flags: Int!
+  "The account whose act it was."
+  by: String!
+  "What whoever made the transfer said; at most 80 bytes."
+  memo: String!
+  """
+  The bytes the transfer carried (pjson); at most 256, empty for
+  none.
+  """
+  data: [Int!]!
+  """
+  For an entry that ended a transfer that waited: what its sender
+  said when it was sent, WHERE THE ASKING APP IS A PARTY OF THE
+  ADDRESS IT WAITED AT (`from`). Empty otherwise: an app is not told
+  the words of a transfer it was no party of.
+  """
+  sentMemo: String!
 }

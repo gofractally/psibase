@@ -28,16 +28,17 @@
 
 use crate::api;
 use crate::names;
+use psibase_client_plugin::names::kept;
 
 /// THE NAME WRITTEN FOR AN ACCOUNT IN A LIVE ANSWER, from the text a
-/// record holds it as: [`names::written`]. A spelling is itself; the
+/// record holds it as: `kept::written_held`. A spelling is itself; the
 /// user's own account is the answer's `user`; any other hashed account is
 /// its spelling where the host gave one, else the `#` text of its number,
 /// noted as wanted (the live read asks for all that were wanted together
 /// and names the same values again: `live::evaluate`). An account the
 /// host has no spelling for stays its `#` text.
 pub fn write(account: &str) -> String {
-    names::written(account)
+    kept::written_held(account)
 }
 
 /// A value a live query is answered from: its accounts can be written by
@@ -117,7 +118,7 @@ named! {
     OneBalance {
         accounts: [],
         inside: [],
-        text: [text],
+        text: [text, waiting_text],
     }
     PendingTransfer {
         accounts: [creditor, debitor],
@@ -136,6 +137,24 @@ named! {
         // (`names`: the accounts written `@name` in the record's
         // sentences, which the plugin words with them: `plugin::figures`.)
         text: [token_name, route, to_claim, status, names],
+    }
+    // (The person's own list. `own_name` is a name the PERSON typed for
+    // a token: it is no account, and is never read for one.)
+    TokenList {
+        accounts: [],
+        inside: [groups],
+        text: [no_match],
+    }
+    TokenGroup {
+        accounts: [issuer],
+        inside: [tokens],
+        text: [],
+    }
+    ListedToken {
+        // (`names`: as in `TokenFigures`.)
+        accounts: [],
+        inside: [token, figures],
+        text: [token_name, own_name, route, to_claim, status, names],
     }
     Figure {
         accounts: [],
@@ -167,6 +186,11 @@ named! {
         inside: [],
         // (`name`: a sub-account's name.)
         text: [name],
+    }
+    AppTransfer {
+        accounts: [by],
+        inside: [from, to],
+        text: [amount, memo, sent_memo],
     }
     Mark {
         accounts: [],

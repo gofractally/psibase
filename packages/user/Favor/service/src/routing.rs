@@ -2,62 +2,24 @@
 //! Deliberately independent of psibase so it can also be tested with rustc --test.
 use std::{cmp::Reverse, collections::BinaryHeap};
 
-pub const SCALE: u64 = 100_000_000;
+/// The most one amount may be, in a unit's smallest steps (cents of `USD`,
+/// satoshis of `BTC`): what one favor, one limit and one request may be,
+/// and so what may stand on one side of a tie. The same number for every
+/// unit: 90 trillion `USD`, 900 billion `PSI`, 90 million `BTC`.
+///
+/// It is below 2^53 ([`MAX_EXACT`]), so every amount a person gives and
+/// every amount on record is exact as a number in a page; and a tie's
+/// balance (at most this, either way) and what can flow across it (at most
+/// twice this) are far inside 64 bits.
 pub const MAX_AMOUNT: u64 = 9_000_000_000_000_000;
+/// The largest whole number a page's number holds exactly: 2^53 - 1.
+pub const MAX_EXACT: u64 = (1 << 53) - 1;
+/// What an action says of an amount above [`MAX_AMOUNT`].
+pub const TOO_LARGE: &str = "Amount too large";
 pub const MAX_HOPS: usize = 7;
 pub const MAX_SEARCH: usize = 50_000;
 pub const MAX_EDGES: usize = 20_000;
 pub const PPM: u64 = 1_000_000;
-
-pub fn units(value: &str) -> Result<u64, &'static str> {
-    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
-    if whole.is_empty()
-        || !whole.bytes().all(|b| b.is_ascii_digit())
-        || !fraction.bytes().all(|b| b.is_ascii_digit())
-        || fraction.len() > 8
-        || value.len() > 32
-        || (value.contains('.') && fraction.is_empty())
-    {
-        return Err("Use a nonnegative amount with at most 8 decimal places");
-    }
-    let whole: u64 = whole.parse().map_err(|_| "Amount too large")?;
-    let fraction: u64 = if fraction.is_empty() {
-        0
-    } else {
-        fraction.parse().unwrap()
-    };
-    let result = whole
-        .checked_mul(SCALE)
-        .and_then(|x| {
-            x.checked_add(
-                fraction * 10_u64.pow(8 - value.split_once('.').map_or(0, |(_, f)| f.len()) as u32),
-            )
-        })
-        .ok_or("Amount too large")?;
-    if result > MAX_AMOUNT {
-        return Err("Amount too large");
-    }
-    Ok(result)
-}
-
-pub fn decimal(value: u64) -> String {
-    let whole = value / SCALE;
-    let fraction = value % SCALE;
-    if fraction == 0 {
-        whole.to_string()
-    } else {
-        format!("{}.{:08}", whole, fraction)
-            .trim_end_matches('0')
-            .to_string()
-    }
-}
-
-pub fn symbol(value: &str) -> Result<(), &'static str> {
-    if !(2..=12).contains(&value.len()) || !value.bytes().all(|b| b.is_ascii_uppercase()) {
-        return Err("Use a symbol of 2–12 uppercase letters, such as USD or BTC");
-    }
-    Ok(())
-}
 
 #[derive(Clone, Debug)]
 pub struct Edge {
@@ -229,24 +191,11 @@ mod tests {
         assert_eq!(calls, vec![3, 2]);
     }
     #[test]
-    fn exact_amounts() {
-        for s in ["0", "1", "0.00000001", "123.4567", "90000000"] {
-            assert_eq!(units(&decimal(units(s).unwrap())), units(s));
-        }
-        for s in [
-            "-1",
-            "NaN",
-            "1e3",
-            "1.000000001",
-            " 1",
-            "1.",
-            ".1",
-            "1..2",
-            "90000000.00000001",
-            "999999999999999999999999",
-        ] {
-            assert!(units(s).is_err(), "{s}");
-        }
+    fn the_most_an_amount_may_be_is_exact_in_a_page() {
+        assert!(MAX_AMOUNT <= MAX_EXACT);
+        assert_eq!(MAX_EXACT, 9_007_199_254_740_991);
+        // A balance, and what can flow across a tie, never leave 64 bits.
+        assert!((MAX_AMOUNT as i128) * 2 < i64::MAX as i128);
     }
     #[test]
     fn direct_has_no_fee() {
@@ -326,15 +275,6 @@ mod tests {
                 find_route_with(1, 2, 1, |_| Ok(vec![(0, edge.clone())])).unwrap_err(),
                 "Invalid routing edge"
             );
-        }
-    }
-    #[test]
-    fn only_valid_symbols() {
-        for s in ["USD", "BTC", "FAVORS"] {
-            assert!(symbol(s).is_ok());
-        }
-        for s in ["usd", "US D", "U", "BTC/USD", ""] {
-            assert!(symbol(s).is_err());
         }
     }
     // Compare the priority search against independent exhaustive simple-path

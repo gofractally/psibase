@@ -1121,6 +1121,69 @@ pub struct Activity {
     pub seq: u64,
 }
 
+/// ONE TRANSFER AN APP TOOK PART IN, as that app's own plugin is told it
+/// (`transfers_with_app`, a live query's `transfersWith`): the entry of
+/// the signed-in person's history as the token service's log holds it,
+/// with nothing worked out from it. The asking app is a party of it: the
+/// trustee or the beneficiary of `from` or of `to`.
+///
+/// A transfer that waits is two entries, as in the person's own list: the
+/// one that sent it (`to.kind` 1, `to.tag` its own number) and the one
+/// that ended it (`from` is that address).
+///
+/// ITS ACCOUNTS ARE TEXT (the two of each address, and `by`): compare
+/// them by NUMBER ([`same_account`]), never as text. In a call's answer
+/// an account is the text of its number; in a live answer a hashed
+/// account is written by its spelling where the host has one.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct AppTransfer {
+    /// THE TRANSFER'S NUMBER (the service's `Seq`): its id, its cursor and
+    /// its place in the person's history; a later transfer has a larger
+    /// one.
+    pub seq: u64,
+    /// The time of the block it was made in: whole seconds since 1970
+    /// (the high half of `seq`).
+    pub time: u32,
+    /// The number of the token that moved.
+    pub token_id: u32,
+    /// The address the funds left (its `name` is empty here).
+    pub from: Address,
+    /// The address the funds are at after the movement (its `name` is
+    /// empty here).
+    pub to: Address,
+    /// What moved, in the token's smallest unit.
+    pub units: u64,
+    /// The same as decimal text with the token's places.
+    pub amount: String,
+    /// The transfer's flags, as the service's bits: 1, a merkle event was
+    /// asked for; 2, it was asked to wait for the receiver; 128, it is
+    /// the token's issuer's own account of a movement in books it keeps.
+    pub flags: u8,
+    /// The account whose act it was.
+    pub by: String,
+    /// What whoever made the transfer said; at most 80 bytes.
+    pub memo: String,
+    /// The bytes the transfer carried (pjson); at most 256, empty for
+    /// none.
+    pub data: Vec<u8>,
+    /// For an entry that ended a transfer that waited: what its sender
+    /// said when it was sent, WHERE THE ASKING APP IS A PARTY OF THE
+    /// ADDRESS IT WAITED AT (`from`). Empty otherwise: an app is not told
+    /// the words of a transfer it was no party of.
+    pub sent_memo: String,
+}
+
 /// Where a command is.
 pub mod status {
     /// Recorded; the user has not approved it yet, or it is being signed.
@@ -1515,6 +1578,20 @@ pub struct OneBalance {
     /// The same as decimal text ("0" where the user has no record of the
     /// token).
     pub text: String,
+    /// WHAT WAITS FOR THE USER TO ACCEPT: the sum of what was sent to
+    /// the user of this token and is theirs to take now, in the token's
+    /// smallest unit; 0 where nothing waits. It is not in `units`: the
+    /// user cannot spend it before they accept it, which they do in the
+    /// wallet. One figure, and nothing of who sent it, in how many
+    /// transfers, or with what words. Not in it: a transfer the issuer
+    /// froze, one the user has already decided (its transaction is on
+    /// its way), what the user sent that waits on somebody else, and
+    /// what an app or an account holds for the user otherwise. Null: the
+    /// wallet cannot say (it holds the user's first hundred rows of what
+    /// is held for them, and the user has more).
+    pub waiting: Option<u64>,
+    /// `waiting` as decimal text.
+    pub waiting_text: Option<String>,
 }
 
 // ---- the reads of the wallet's own pages ----
@@ -2481,6 +2558,130 @@ pub struct TokenFigures {
     pub status: String,
     /// The accounts written `@name` in `to_claim`.
     pub names: Vec<String>,
+}
+
+/// THE PERSON'S OWN LIST OF THEIR TOKENS (gofractally/psibase#2848): what
+/// a person made of the list on this device, and what the wallet does
+/// with it.
+pub mod own_list {
+    /// The most characters a person's own name for a token has.
+    pub const NAME_MAX: usize = 24;
+    /// A list of more tokens than this can be searched.
+    pub const SEARCH_FROM: usize = 8;
+    /// The most names of their own a person keeps on one device. A name
+    /// past it takes the place of the oldest name of a token that is not
+    /// in the person's list now.
+    pub const MOST_NAMES: usize = 500;
+    /// The most tokens, and the most issuers, whose place in the person's
+    /// order is kept. Past it the places of what is not listed now are
+    /// given up, the last first; what is listed always keeps its place.
+    pub const MOST_PLACES: usize = 1000;
+    /// What a search that matched nothing says.
+    pub const NO_MATCH: &str = "No token of yours matches.";
+}
+
+/// A token as the person's own list shows it ([`TokenList`]): what
+/// [`TokenFigures`] says of it, with the person's own name for it and a
+/// line only for a figure that is not zero.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct ListedToken {
+    /// The token's details.
+    pub token: TokenInfo,
+    /// The token as it is called, its unique name: "psi", "Token #3". A
+    /// view shows it beside `own_name`, never replaced by it.
+    pub token_name: String,
+    /// The person's own name for the token, kept on this device
+    /// (`name_token`); empty: they gave it none.
+    pub own_name: String,
+    /// The wallet's page of the token: the path `/token/<id>`.
+    pub route: String,
+    /// Of Yours, Held for you and Held by you, in this order, those that
+    /// are not zero: no figure of a token nothing of which is the
+    /// person's now.
+    pub figures: Vec<Figure>,
+    /// Something waits for the user to claim.
+    pub waiting: bool,
+    /// As [`TokenFigures::to_claim`].
+    pub to_claim: String,
+    /// As [`TokenFigures::status`].
+    pub status: String,
+    /// The accounts written `@name` in `to_claim`.
+    pub names: Vec<String>,
+}
+
+/// The tokens of one issuer in the person's list; or every token, where
+/// the list is not grouped.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct TokenGroup {
+    /// The issuer whose tokens these are; empty: the list is not grouped
+    /// by issuer, and this is its one group.
+    pub issuer: String,
+    /// The person folded this issuer's group away (`fold_issuer`): a view
+    /// shows its head and none of its tokens. Never while a search is
+    /// answered: what was searched for is shown.
+    pub folded: bool,
+    /// The group's tokens, in the person's order.
+    pub tokens: Vec<ListedToken>,
+}
+
+/// The user's tokens as their own list shows them: in the order the
+/// person put them in, under the names they gave them, grouped by issuer
+/// where they asked for that.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct TokenList {
+    /// Grouped by issuer: one group an issuer, in the person's order of
+    /// issuers. Not grouped: one group of every token. None where no
+    /// token is listed.
+    pub groups: Vec<TokenGroup>,
+    /// The list is grouped by issuer (`group_by_issuer`).
+    pub by_issuer: bool,
+    /// The user has more tokens than [`own_list::SEARCH_FROM`]: a view
+    /// offers to search the list.
+    pub searchable: bool,
+    /// The user has more tokens than the wallet holds (its first
+    /// hundred): those past them are not in this list.
+    pub more: bool,
+    /// What was searched for matched no token: [`own_list::NO_MATCH`].
+    /// Empty otherwise.
+    pub no_match: String,
+    /// This is only what a search found: every group is open whatever
+    /// the person folded, and a view offers no fold while it is so (a
+    /// fold pressed here would be kept and seen only when the search is
+    /// cleared).
+    pub searched: bool,
 }
 
 /// The head of the wallet's first screen.
@@ -3558,25 +3759,26 @@ interface! {
         // ---- for other apps' plugins (the sender is not this app) ----
         //
         // THE READ GRANT (`../../APP-READ-GRANT.md`): the user lets an app
-        // read, on this device, their balances and which tokens they have
-        // accepted or rejected. One grant for a user and an app, asked
-        // for with `request_read`, decided once in the wallet's own view,
-        // kept on this device, taken back in the wallet. The six reads
+        // read, on this device, their balances, what waits for them to
+        // accept, and which tokens they have accepted or rejected. One
+        // grant for a user and an app, asked for with `request_read`,
+        // decided once in the wallet's own view, kept on this device,
+        // taken back in the wallet. The six reads
         // below (`acceptance`, `acceptances`, `balances_of_user`,
         // `issued_by_user`, `balance_of_user`, `sources_of_user`) answer
         // only under it; without it each fails with the kind
         // `read::NOT_GRANTED` ("not-granted"), whether the user was never
         // asked or said no, and nobody is asked.
 
-        /// Asks the user to let the calling app read their balances and
-        /// which tokens they have accepted or rejected. `read::GRANTED`
-        /// or `read::REFUSED` once the user has decided (and from then
-        /// on, without asking again, until the wallet forgets the
-        /// answer). Until then: the failure `needs-user`; the wallet's
-        /// own view is brought forward with the question, and the call is
-        /// delivered again when it is answered. Only the app the user is
-        /// in asks: a plugin that app called on the way is refused.
-        /// Another app's plugin, signed in.
+        /// Asks the user to let the calling app read their balances, what
+        /// waits for them to accept, and which tokens they have accepted
+        /// or rejected. `read::GRANTED` or `read::REFUSED` once the user
+        /// has decided (and from then on, without asking again, until the
+        /// wallet forgets the answer). Until then: the failure
+        /// `needs-user`; the wallet's own view is brought forward with the
+        /// question, and the call is delivered again when it is answered.
+        /// Only the app the user is in asks: a plugin that app called on
+        /// the way is refused. Another app's plugin, signed in.
         fn request_read() -> String;
         /// Whether the user has accepted `token`: `accepted::NONE`,
         /// `ACCEPTED` or `REJECTED` ("none", "accepted", "rejected"). Read
@@ -3595,7 +3797,9 @@ interface! {
         /// The user's OWN balances (what each can spend), by token
         /// number: one line per row of the plugin's balance table, a line
         /// with amount zero included. What others hold for the user is
-        /// not in the amounts (each trustee knows its own). `page`: any page of the wallet's
+        /// not in the amounts (each trustee knows its own), and neither
+        /// is what waits for the user to accept (`balance_of_user` says
+        /// that, for one token). `page`: any page of the wallet's
         /// tables (the user's first hundred lines). Under the read grant.
         /// Another app's plugin, signed in.
         fn balances_of_user(page: Page) -> Connection<UserBalance>;
@@ -3611,7 +3815,9 @@ interface! {
         /// grant. `units` is the amount in the smallest unit,
         /// `text` the same with the token's precision. From the wallet's
         /// tables where the token is there, otherwise one read of the
-        /// node by the record's key. Another app's plugin, signed in.
+        /// node by the record's key. `waiting`: what waits for the user
+        /// to accept of the token (`OneBalance.waiting`), from the
+        /// wallet's tables alone. Another app's plugin, signed in.
         fn balance_of_user(token: u32) -> OneBalance;
         /// WHERE `token` CAN BE PAID FROM, under the read grant: the
         /// user's own balance first (also when it is 0), then their
@@ -3769,6 +3975,76 @@ interface! {
         /// and nothing is answered for it. Fails `not-signed-in` with
         /// nobody signed in.
         fn held_by_app(token: u32, page: Page) -> Connection<Held>;
+        /// THE SIGNED-IN ACCOUNT'S TRANSFERS THE ASKING APP TOOK PART IN:
+        /// the entries of the account's own history that are transfers in
+        /// which the app whose plugin asks is the trustee or the
+        /// beneficiary of the address the funds left or of the one they
+        /// went to (a deposit with an exchange, a take-out, a payout, a
+        /// move between two of the app's rows), newest first, each as the
+        /// log holds it ([`AppTransfer`]). Nothing of the account's other
+        /// transfers, and no entry that is not a transfer.
+        ///
+        /// For another app's plugin, WITH NO GRANT AND NO QUESTION, and
+        /// whichever page began the chain of calls, as `held_by_app`:
+        /// WHICH app is not an argument, it is the sender the broker
+        /// stamps on the call. The token service answers every transfer
+        /// to each of its parties' own accounts (`transfersOf`), so the
+        /// app's plugin is told nothing its own account cannot read. So
+        /// there is no way to ask this about another app, or about the
+        /// person's other transfers: those are the wallet's own view's
+        /// (`history`).
+        ///
+        /// Read from the account's history at the node, a page at a time,
+        /// forward only: of the `page.first` entries (at most 100) after
+        /// `page.after` (none: from the newest). THE SERVICE'S LIST TAKES
+        /// NO FILTER: the app's transfers are kept from the page read, so
+        /// an answer can hold fewer than `page.first` entries, or none,
+        /// with `page_info.has_next_page` true where older entries were
+        /// not read. An entry's cursor is its number in the account's
+        /// history, as decimal digits (the cursors of `history`);
+        /// `page_info.end_cursor` is the last entry READ, which can be
+        /// past the last one answered: give it as the next `page.after`.
+        /// `token` 0 is every token. The log keeps an entry 18 months.
+        /// Fails `not-signed-in` with nobody signed in.
+        fn transfers_with_app(token: u32, page: Page) -> Connection<AppTransfer>;
+
+        // ---- the person's own list: on this device, no transaction ----
+        // (gofractally/psibase#2848. What these keep is one row of the
+        // plugin's kept tables, by the NUMBER of the signed-in account:
+        // nothing of it is on chain and nothing of it is sent to anybody.
+        // Each answers when the row is written; the open live queries
+        // that select `tokenList` or `ownNames` are answered again.)
+        /// Gives `token` a name of the person's own (`name`: at most 24
+        /// characters, spaces around it dropped), or takes the name away
+        /// (`name` empty). The name is shown first where the wallet lists
+        /// the person's tokens, always with the token's unique name
+        /// beside it. Refused in words: a name that is longer (`A name of
+        /// your own is at most 24 characters.`) or holds a character
+        /// that is not written (`A name of your own is one line of
+        /// text.`), a token that does not exist (`There is no token
+        /// <id>`), a 501st name (`You have named 500 tokens on this
+        /// device: take a name away first.`). Own view, signed in.
+        fn name_token(token: u32, name: String);
+        /// Moves `token` in the person's order of their tokens: to just
+        /// before `beside`, or (`after`) to just after it. Both are
+        /// tokens the wallet lists for the person, and not the same one:
+        /// anything else is refused (`That token is not in your list.`).
+        /// A token the person never moved is listed after those they
+        /// did, by its number. Own view, signed in.
+        fn move_token(token: u32, beside: u32, after: bool);
+        /// Moves the group of `issuer`'s tokens one place up, or (`down`)
+        /// one place down, in the list grouped by issuer; at the end it
+        /// would leave, nothing moves. `issuer`: the account as a row of
+        /// the list gave it; it is held by its number. An account that
+        /// issues none of the listed tokens is refused (`None of your
+        /// tokens is issued by that account.`). Own view, signed in.
+        fn move_issuer(issuer: String, down: bool);
+        /// Groups the person's list by issuer (`on`), or lists every
+        /// token in the one order again. Own view, signed in.
+        fn group_by_issuer(on: bool);
+        /// Folds the group of `issuer`'s tokens away (`folded`), or opens
+        /// it again. `issuer` as for `move_issuer`. Own view, signed in.
+        fn fold_issuer(issuer: String, folded: bool);
     }
 }
 

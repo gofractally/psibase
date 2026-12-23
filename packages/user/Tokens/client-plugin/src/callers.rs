@@ -206,6 +206,16 @@ pub const CALLERS: &[(&str, Caller)] = &[
     // What the asking app holds for the account in one token: the node
     // is asked for the sender's rows alone.
     ("held_by_app", OwnData),
+    // The account's transfers the asking app took part in: kept from the
+    // account's history by the sender's own number, and nothing else of
+    // that history.
+    ("transfers_with_app", OwnData),
+    // ---- the person's own list, on this device ----
+    ("name_token", OwnView),
+    ("move_token", OwnView),
+    ("move_issuer", OwnView),
+    ("group_by_issuer", OwnView),
+    ("fold_issuer", OwnView),
 ];
 
 /// The class of a method; none: it has none, and is not answered.

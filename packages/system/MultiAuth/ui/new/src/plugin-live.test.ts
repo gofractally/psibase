@@ -226,6 +226,14 @@ describe("the live hooks", () => {
         expect(lib.calls).toEqual([["alice", "create", { name: "ourteam12", needed: 2, control: 2, invited: [{ person: "bob", level: "approve" }] }]]);
     });
 
+    // "Why can't it be 1 of 1?" It can: the maker alone asks the plugin for 1 for a send, 1 for a change of who is
+    // in it, and nobody invited.
+    it("make a shared account of the maker alone as one call for 1 of 1, with nobody invited", async () => {
+        expect(createArgs("alice", { name: "ourteam12", people: ["alice"], needed: 1 })).toEqual({ name: "ourteam12", needed: 1, control: 1, invited: [] });
+        await hooks.making!.create({ name: "ourteam12", people: ["alice"], needed: 1 });
+        expect(lib.calls).toEqual([["alice", "create", { name: "ourteam12", needed: 1, control: 1, invited: [] }]]);
+    });
+
     it("ask the dock to go on only as an account this page made, naming the account and nothing else", async () => {
         const post = (message: unknown) => void lib.posted.push(message);
         expect(hooks.switchable!("larimerllc")).toBe(false);

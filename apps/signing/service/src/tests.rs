@@ -326,3 +326,215 @@ fn a_provider_with_a_long_name_is_answered_in_the_spelling_it_asked_by(
     );
     Ok(())
 }
+
+/// Several actions in ONE transaction, as a daemon publishes what one look
+/// showed it.
+fn push_together(chain: &Chain, actions: Vec<psibase::Action>) -> Result<(), psibase::Error> {
+    let mut trx = psibase::Transaction {
+        tapos: Default::default(),
+        actions,
+        claims: vec![],
+    };
+    chain.fill_tapos(&mut trx, 2);
+    let trace = chain.push(&psibase::SignedTransaction {
+        transaction: psio::pssz::Nested::new(&trx).unwrap(),
+        proofs: Default::default(),
+        subjectiveData: None,
+    });
+    match trace.error_text() {
+        Some(error) => Err(psibase::anyhow!("{error}")),
+        None => Ok(()),
+    }
+}
+
+/// The digest of the `n`-th request made in the test below: 32 bytes, no two
+/// alike.
+fn digest(n: u32) -> String {
+    format!("{:064x}", 0xabab_0000_0000u64 + n as u64)
+}
+
+/// THE MOST THAT WAITS FOR ONE PROVIDER, AND ITS DAEMON STILL GETS ALL OF IT.
+///
+/// A daemon is shown at most 256 waiting requests a look (the query
+/// service's `/snapshot?provider=`), the oldest first, and it has no other
+/// way to learn of one. So every request must come up in some look, however
+/// many wait: a request that no look ever shows is never signed, and whatever
+/// its owner holds behind it stays held.
+///
+/// 9,216 REQUESTS WAIT HERE FOR ONE PROVIDER. That is the most the Bitcoin
+/// bridge, the app that keeps keys here, can have waiting for one signer by
+/// its own ceilings: 16 outstanding batches, each with 9 revisions (a fee is
+/// raised at most 8 times), each revision spending 64 inputs, and one request
+/// an input for each signer. Each request has its own path and its own
+/// digest, so a signature is right for one request only. Three requests for
+/// ANOTHER provider are made among them.
+///
+/// The provider's daemon is played as it works: it looks, signs exactly what
+/// the look shows (from the look's own words: the key, the path, the digest),
+/// publishes, and looks again, until a look shows nothing.
+///
+/// What is held:
+/// - a look shows the 256 oldest that still wait (the last, what is left);
+///   never one that is signed, never one seen in an earlier look, never
+///   another provider's; with each request the key it is for;
+/// - 36 looks show something (9,216 / 256) and the 37th nothing: every
+///   request was shown exactly once, and every one is signed at the end;
+/// - a look's answer is far below what a daemon accepts (it refuses a body of
+///   more than 4,000,000 bytes);
+/// - the other provider's three wait untouched, and are shown to it.
+///
+/// The faults this catches: A LOOK THAT DOES NOT MOVE ON past the requests
+/// that are signed (a signed request still counted as waiting: the same 256
+/// come up for ever); A CAP THAT DROPS THE 257TH FOR GOOD (the look taking
+/// the provider's first 256 requests of any state and leaving the signed
+/// ones out: once those are signed every look is empty while 8,960 wait).
+#[psibase::test_case(packages("Signing"))]
+fn a_daemon_obtains_every_one_of_9216_waiting_requests_256_a_look(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    const WAITING: u32 = 9_216;
+    const A_LOOK: usize = 256;
+    assert_eq!(WAITING, 16 * 9 * 64);
+    let (alice, bob, bridge) = chain_with_providers(&chain)?;
+    let key = Wrapper::push_from(&chain, bridge).newKey(alice).get()?;
+    let others = Wrapper::push_from(&chain, bridge).newKey(bob).get()?;
+    made_final(&chain);
+    Wrapper::push_from(&chain, alice)
+        .publishKey(key, signing_core::public_key(SEED, key).unwrap())
+        .get()?;
+    Wrapper::push_from(&chain, bob)
+        .publishKey(others, signing_core::public_key(SEED, others).unwrap())
+        .get()?;
+
+    // THE REQUESTS, 64 a transaction. Request numbers are given in the order
+    // asked, from the service's next number on; three of bob's are among
+    // alice's (after her 100th, her 5,000th and her last).
+    let first = Wrapper::push_from(&chain, bridge)
+        .requestHash(key, vec![0], digest(0))
+        .get()?;
+    let mut bobs = vec![];
+    let mut asked = first + 1;
+    for group in (1..WAITING).collect::<Vec<_>>().chunks(64) {
+        let mut actions = vec![];
+        for n in group {
+            actions.push(Wrapper::pack_from(bridge).requestHash(key, vec![*n], digest(*n)));
+            asked += 1;
+            if [99, 4_999, WAITING - 1].contains(n) {
+                actions.push(Wrapper::pack_from(bridge).requestHash(
+                    others,
+                    vec![*n],
+                    digest(WAITING + *n),
+                ));
+                bobs.push(asked);
+                asked += 1;
+            }
+        }
+        push_together(&chain, actions)?;
+    }
+    assert_eq!(bobs.len(), 3);
+    assert_eq!(asked, first + WAITING as u64 + 3);
+    made_final(&chain);
+
+    // THE DAEMON: look, sign what is shown, publish, look again.
+    let mut shown: Vec<u64> = vec![];
+    let mut looks = 0;
+    let mut largest = 0;
+    loop {
+        let reply = chain
+            .get(APP, "/snapshot?provider=alice")
+            .expect("the look");
+        assert_eq!(reply.status, 200);
+        let look: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+        let requests = look["requests"].as_array().unwrap();
+        if requests.is_empty() {
+            break;
+        }
+        looks += 1;
+        largest = largest.max(reply.body.len());
+        let left = WAITING as usize - shown.len();
+        assert_eq!(requests.len(), left.min(A_LOOK), "look {looks}");
+        let keys: Vec<u64> = look["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| k["id"].as_u64().unwrap())
+            .collect();
+        let mut published = vec![];
+        for r in requests {
+            let id = r["id"].as_u64().unwrap();
+            // The oldest first, and none that an earlier look showed: each
+            // number is above every number shown so far.
+            assert!(
+                shown.last().map_or(true, |last| id > *last),
+                "look {looks} shows request {id} after {:?}",
+                shown.last()
+            );
+            assert!(!bobs.contains(&id), "look {looks} shows bob's request {id}");
+            assert_eq!(
+                (&r["provider"], &r["complete"], &r["signature"]),
+                (
+                    &serde_json::json!("alice"),
+                    &serde_json::json!(false),
+                    &serde_json::json!("")
+                ),
+                "{r}"
+            );
+            let of_key = r["key"].as_u64().unwrap();
+            assert!(keys.contains(&of_key), "look {looks}: no key for {r}");
+            let path: Vec<u32> = r["path"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p.as_u64().unwrap() as u32)
+                .collect();
+            let signature =
+                signing_core::sign(SEED, of_key as u32, &path, r["hash"].as_str().unwrap())
+                    .unwrap();
+            published.push(Wrapper::pack_from(alice).publishSig(id, signature));
+            shown.push(id);
+        }
+        for group in published.chunks(64) {
+            push_together(&chain, group.to_vec())?;
+        }
+        chain.start_block();
+        assert!(looks <= 36, "a 37th look still shows requests");
+    }
+    println!(
+        "MEASURED {looks} looks showed {} requests; the largest answer {largest} bytes",
+        shown.len()
+    );
+    // EVERY ONE WAS SHOWN, ONCE, in 36 looks.
+    assert_eq!(looks, 36);
+    assert_eq!(shown.len(), WAITING as usize);
+    let alices: Vec<u64> = (first..asked).filter(|id| !bobs.contains(id)).collect();
+    assert_eq!(shown, alices);
+    assert!(largest < 4_000_000, "{largest}");
+    // EVERY ONE IS SIGNED, and bob's three wait, untouched.
+    let rows: Vec<crate::HashRequest> = chain
+        .open::<_, crate::HashRequestTable>()
+        .get_index_pk()
+        .iter()
+        .collect();
+    assert_eq!(
+        rows.iter().map(|r| r.id).collect::<Vec<_>>(),
+        (first..asked).collect::<Vec<_>>()
+    );
+    for r in rows {
+        let waits = bobs.contains(&r.id);
+        assert_eq!(
+            (r.complete, r.signature.is_empty()),
+            (!waits, waits),
+            "{}",
+            r.id
+        );
+    }
+    let for_bob = snapshot(&chain, bob);
+    let waiting: Vec<u64> = for_bob["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(waiting, bobs);
+    Ok(())
+}
