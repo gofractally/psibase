@@ -8892,7 +8892,7 @@ const RAW_RUNTIME_STATE =
           ["cross-spawn", "npm:7.0.6"],\
           ["diff", "npm:5.2.2"],\
           ["dotenv", "npm:16.6.1"],\
-          ["es-toolkit", "npm:1.47.1"],\
+          ["es-toolkit", "npm:1.53.2"],\
           ["fast-glob", "npm:3.3.3"],\
           ["got", "npm:11.8.6"],\
           ["hpagent", "npm:1.2.0"],\
@@ -8964,7 +8964,7 @@ const RAW_RUNTIME_STATE =
           ["chalk", "npm:4.1.2"],\
           ["clipanion", "virtual:b80567f1f726ad28b5f69c2f4d583115762754ed5e643c8ffc700d555267034c078163b8acf27ac9e54b95573c3afeb591dde0dc0755beb1e2c159d60551a612#npm:4.0.0-rc.4"],\
           ["comment-json", "npm:2.4.2"],\
-          ["es-toolkit", "npm:1.47.1"],\
+          ["es-toolkit", "npm:1.53.2"],\
           ["tslib", "npm:2.8.1"]\
         ],\
         "linkType": "HARD"\
@@ -11180,10 +11180,10 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["es-toolkit", [\
-      ["npm:1.47.1", {\
-        "packageLocation": "../.caches/yarn/es-toolkit-npm-1.47.1-0f0508e987-d6dff140a7.zip/node_modules/es-toolkit/",\
+      ["npm:1.53.2", {\
+        "packageLocation": "../.caches/yarn/es-toolkit-npm-1.53.2-62774a42eb-5b0cad13f5.zip/node_modules/es-toolkit/",\
         "packageDependencies": [\
-          ["es-toolkit", "npm:1.47.1"]\
+          ["es-toolkit", "npm:1.53.2"]\
         ],\
         "linkType": "HARD"\
       }]\
