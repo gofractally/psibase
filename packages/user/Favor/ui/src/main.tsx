@@ -6,10 +6,10 @@ import { createRoot } from "react-dom/client";
 import { account, clientPlugin, dock, ownsTab } from "@psibase/common-lib";
 
 import { App } from "./app";
-import type { Events, FavorPlugin, Methods } from "./plugin";
+import type { FavorEvents, FavorMethods, FavorPlugin } from "./plugin";
 import "./style.css";
 
 // This page's own app's client plugin: nothing here names a service.
-const plugin = clientPlugin<Methods, Events>() as unknown as FavorPlugin;
+const plugin: FavorPlugin = clientPlugin<FavorMethods, FavorEvents>();
 
 createRoot(document.getElementById("root")!).render(<App plugin={plugin} dock={dock} ownTab={ownsTab()} signIn={() => void account.signIn()} />);
