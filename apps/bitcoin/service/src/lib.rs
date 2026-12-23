@@ -1201,9 +1201,24 @@ pub mod service {
         assert_eq!(b.status, 0, "Batch already completed");
         assert_eq!(rev, b.current_revision, "Superseded revision");
         let mut r = revision(batch, rev);
-        let current = psibase::services::transact::Wrapper::call().currentBlock();
+        // What is final is THE HEAD BLOCK's word, never this block's. A
+        // node first tries a transaction in a block it starts for the try
+        // and never makes, and with more than one producer that block
+        // names block 0 as final: read from it, this check refused every
+        // `gather` on a chain with two producers
+        // (gofractally/psibase#3231; the signing app's same read is #3227).
+        //
+        // No test tells this line from its absence. The signing app takes
+        // a signature only once its request's block is final, a request
+        // is made at or after the batch's authorization, and `gather` has
+        // nothing to hand here until every input's signature is there. It
+        // is kept as a second guard, for a signing app that would take a
+        // signature early.
         assert!(
-            current.commitNum >= r.authorized_block,
+            psibase::services::transact::Wrapper::call()
+                .headBlock()
+                .commitNum
+                >= r.authorized_block,
             "Batch authorization is not irreversible"
         );
         let p: btc::Policy = serde_json::from_str(&r.policy).unwrap();
