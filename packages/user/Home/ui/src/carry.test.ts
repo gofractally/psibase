@@ -1,8 +1,8 @@
 // The dock's carrier (carry.ts): what it carries between an app's page and the one supervisor, whose word names
 // the app, and what the supervisor tells the dock itself.
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { type Asked, MESSAGE, NOT_CARRIED, REQUEST, carrier, userOfState } from "./carry";
+import { ASK_WAIT_MS, type Asked, MESSAGE, NOT_CARRIED, REQUEST, carrier, userOfState } from "./carry";
 
 const made = (who: string | null = "alice", more: Partial<Parameters<typeof carrier>[0]> = {}) => {
     const posted: Record<string, unknown>[] = [];
@@ -313,8 +313,9 @@ describe("WHO THE DOCK IS ENTERED AS ON THIS DEVICE: the supervisor's word, besi
         ]);
         d.carry.back(back("dock", { kind: "session", id: 2, user: null, accounts: [] }));
         d.carry.back(back("dock", { kind: "session", id: 2, user: "alice", accounts: ["alice"] }));
-        // The frame cannot say (a browser whose records it does not read): nothing is concluded.
-        d.carry.back(back("dock", { kind: "session", id: 2, unavailable: true }));
+        expect(d.devices).toEqual(["", "alice"]);
+        // (An answer that is neither: nothing is told.)
+        d.carry.back(back("dock", { kind: "session", id: 2, user: 7 }));
         expect(d.devices).toEqual(["", "alice"]);
         // The state of the host the dock's own channel is attached to says it as well, at every change.
         d.carry.back(back("dock", state("bob", { status: "stale", reason: "home has no client plugin" })));
@@ -323,6 +324,70 @@ describe("WHO THE DOCK IS ENTERED AS ON THIS DEVICE: the supervisor's word, besi
         // (One channel of the dock's own, opened once, also for the network's name.)
         void d.carry.networkName();
         expect(d.posted.filter((m) => m.action === "open")).toHaveLength(1);
+    });
+    describe("a frame that cannot say, or says nothing, is NOBODY to the dock (gofractally/psibase#3208)", () => {
+        afterEach(() => void vi.useRealTimers());
+        it("THE FRAME CANNOT SAY (`unavailable`): the dock is told nobody, at once and once; the account the host's state names later is told as ever", async () => {
+            vi.useFakeTimers();
+            const d = made();
+            d.carry.askDevice();
+            d.carry.back(back("dock", { kind: "session", id: 2, unavailable: true }));
+            expect(d.devices).toEqual([""]);
+            // (Its answer ended the wait: the time running out says nothing more.)
+            await vi.advanceTimersByTimeAsync(ASK_WAIT_MS * 2);
+            expect(d.devices).toEqual([""]);
+            d.carry.back(back("dock", state("alice")));
+            expect(d.devices).toEqual(["", "alice"]);
+        });
+        it("NO ANSWER while the dock's questions wait: nobody, when that time is over and not before; what the frame says after it is told as ever", async () => {
+            vi.useFakeTimers();
+            const d = made();
+            d.carry.askDevice();
+            await vi.advanceTimersByTimeAsync(ASK_WAIT_MS - 1);
+            expect(d.devices).toEqual([]);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(d.devices).toEqual([""]);
+            await vi.advanceTimersByTimeAsync(ASK_WAIT_MS * 2);
+            expect(d.devices).toEqual([""]);
+            d.carry.back(back("dock", { kind: "session", id: 2, user: "alice", accounts: ["alice"] }));
+            expect(d.devices).toEqual(["", "alice"]);
+        });
+        it("an answer in time ends the wait: the frame's own, or the state of the dock's own channel's host", async () => {
+            vi.useFakeTimers();
+            const answered = made();
+            answered.carry.askDevice();
+            await vi.advanceTimersByTimeAsync(ASK_WAIT_MS - 1);
+            answered.carry.back(back("dock", { kind: "session", id: 2, user: "alice", accounts: ["alice"] }));
+            await vi.advanceTimersByTimeAsync(ASK_WAIT_MS * 2);
+            expect(answered.devices).toEqual(["alice"]);
+            const stated = made();
+            stated.carry.askDevice();
+            await vi.advanceTimersByTimeAsync(ASK_WAIT_MS - 1);
+            stated.carry.back(back("dock", state("alice")));
+            await vi.advanceTimersByTimeAsync(ASK_WAIT_MS * 2);
+            expect(stated.devices).toEqual(["alice"]);
+            // (An answer that says nothing of who, and a page's own channel's state: the wait goes on.)
+            const waiting = made();
+            waiting.carry.from(1, "tokens", ask("open"));
+            waiting.carry.askDevice();
+            waiting.carry.back(back("dock", { kind: "session", id: 2, user: 7 }));
+            waiting.carry.back(back("dock", state("", { status: "stale", session: 0, reason: "the host could not start: no worker" })));
+            await vi.advanceTimersByTimeAsync(ASK_WAIT_MS);
+            expect(waiting.devices).toEqual([""]);
+        });
+        it("asked again (the dock starts as another account): one wait, counted from the question asked last", async () => {
+            vi.useFakeTimers();
+            const d = made();
+            d.carry.askDevice();
+            await vi.advanceTimersByTimeAsync(ASK_WAIT_MS - 1);
+            d.carry.askDevice();
+            await vi.advanceTimersByTimeAsync(ASK_WAIT_MS - 1);
+            expect(d.devices).toEqual([]);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(d.devices).toEqual([""]);
+            await vi.advanceTimersByTimeAsync(ASK_WAIT_MS * 2);
+            expect(d.devices).toEqual([""]);
+        });
     });
     it("a page's own `session` answer is not the dock's: only the dock's channel is believed", () => {
         const d = opened();

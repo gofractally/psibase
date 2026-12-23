@@ -217,7 +217,10 @@ export interface Carrier {
     roles(action: "roles-wrap" | "roles-send" | "roles-use" | "roles-render" | "roles-working", as: string, payload: object): Promise<unknown>;
     /** The network's name, as the supervisor says it (its own question of the network, on a channel of the dock's own); undefined: it has none, or could not say. */
     networkName(): Promise<string | undefined>;
-    /** Asks the supervisor's frame who the dock is entered as on this device, now. The answer comes to `device`; none comes where the frame cannot say. */
+    /**
+     * Asks the supervisor's frame who the dock is entered as on this device, now. The answer comes to `device`. A
+     * frame that cannot say, or says nothing while the dock's questions wait (`ASK_WAIT_MS`), is told as NOBODY ("").
+     */
     askDevice(): void;
     /**
      * THE DOCK'S OWN QUESTION of `app`'s client plugin, for its bar: a read method and its arguments by name. Resolves
@@ -534,6 +537,18 @@ export const carrier = (deps: {
     const own = () => {
         if (!ownOpen) deps.post({ type: REQUEST, channel: OWN, action: "open" });
         ownOpen = true;
+    };
+    /**
+     * THE WAIT FOR WHO THE DOCK IS ENTERED AS ON THIS DEVICE (`askDevice`), no longer than the dock's other questions
+     * wait. A frame that says nothing in that time is taken to say NOBODY: a dock left without the word shows neither
+     * its apps nor the way to put it right. Whatever the frame says of it meanwhile ends the wait (`deviceSaid`), and
+     * what it says later is told as ever: an account named after the wait puts the dock right.
+     */
+    let deviceWait: ReturnType<typeof setTimeout> | undefined;
+    const deviceSaid = (user: string) => {
+        clearTimeout(deviceWait);
+        deviceWait = undefined;
+        deps.device(user);
     };
     // ---- BACKGROUND TRANSACTIONS (`Carrier.backgroundHeard` says the rule) ----
     type BackgroundEvent = BackgroundAsked | BackgroundOver | BackgroundActed;
@@ -1022,6 +1037,9 @@ export const carrier = (deps: {
         },
         askDevice() {
             own();
+            // (One wait, for the question asked last.)
+            clearTimeout(deviceWait);
+            deviceWait = setTimeout(() => deviceSaid(""), ASK_WAIT_MS);
             deps.post({ type: REQUEST, channel: OWN, action: "session", id: 2 });
         },
         from(page, app, data) {
@@ -1142,12 +1160,15 @@ export const carrier = (deps: {
                     named = undefined;
                 }
                 // WHO THE DOCK IS ENTERED AS ON THIS DEVICE: the frame's own answer to `askDevice` (read from its
-                // records as it answers; `unavailable`: it cannot say, and nothing is concluded), and the state of
-                // the host the dock's own channel is attached to.
+                // records as it answers), and the state of the host the dock's own channel is attached to.
+                // `unavailable`: the frame cannot say, which is NOBODY to the dock as no answer in time is (`deviceWait`):
+                // this device has nothing the dock can act by, and the dock says so or puts it right. The host's
+                // state names the account a moment later where there is one, and that is told as ever.
                 const answer = m.payload as { kind?: unknown; user?: unknown; unavailable?: unknown };
-                if (answer.kind === "session" && answer.unavailable !== true && (typeof answer.user === "string" || answer.user === null)) deps.device(answer.user ?? "");
+                if (answer.kind === "session" && answer.unavailable === true) deviceSaid("");
+                else if (answer.kind === "session" && (typeof answer.user === "string" || answer.user === null)) deviceSaid(answer.user ?? "");
                 const runsAs = userOfState(m.payload);
-                if (runsAs !== undefined) deps.device(runsAs);
+                if (runsAs !== undefined) deviceSaid(runsAs);
                 const given = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; ticket?: unknown; socket?: unknown; message?: unknown };
                 if (given.kind === "intro-ticket" && typeof given.id === "number") {
                     const waits = ticketing.get(given.id);
