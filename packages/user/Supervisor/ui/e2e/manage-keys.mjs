@@ -13,7 +13,7 @@
 // command-line check is skipped, and the run says so.
 // The Tokens suite's welcome.mjs, groups.mjs and names.mjs are beside it too, or
 // their directory is named with TOKENS_E2E: the account that sends a transfer
-// first accepts the network's token and claims its welcome, in the wallet.
+// is first seen, in the wallet, to hold what its sign-up took as its own.
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -49,9 +49,9 @@ import {
 } from "./signin-lib.mjs";
 
 const tokensE2e = process.env.TOKENS_E2E ?? new URL("./", import.meta.url).href;
-const { claimWelcome } = await import(new URL("welcome.mjs", tokensE2e).href);
-// (The kind of an account's name, by the tree's codec: of the Tokens suite too.)
-const { drawnAs, kindOf } = await import(new URL("names.mjs", tokensE2e).href);
+const { giftIsOwn } = await import(new URL("welcome.mjs", tokensE2e).href);
+// (The kind of an account's name, and the text of its number, by the tree's codec: of the Tokens suite too.)
+const { drawnAs, kindOf, numberText } = await import(new URL("names.mjs", tokensE2e).href);
 
 // THE WALK'S NAMES ARE OF A KIND THAT IS COMPUTED, NEVER LEFT TO THE DRAW (gofractally/psibase#2718). An account is a
 // number. Most names are spelled by their number; a name with NO SHORT NUMBER has a hash for one, and the text of
@@ -67,8 +67,15 @@ const drawn = drawnAs();
 const A = drawn("ma", "1");
 const B = drawn("mb", "1");
 const C = drawn("mc", "1");
-console.log(`the walk's names: ${[A, B, C].map(kindOf).join("; ")}`);
+// THE ACCOUNT THAT A ASKS TO HAVE AS ITS RECOVERY PARTNER IS ANOTHER VISITOR'S, made in a browser of its own before
+// the walk's first step. (It was B, the same visitor's second account. A second sign-up in one browser leaves the
+// walk's first passkey a COPY in the vault's new window, signup-steps.mjs `openVault`, and a copied passkey gives no
+// secret: the vault's page then asks for a password that A's passkey never had. So what A does with its own passkey
+// is walked BEFORE the visitor's second sign-up, and the partner cannot be the account which that sign-up makes.)
+const P = drawn("mp", "1");
+console.log(`the walk's names: ${[A, B, C, P].map(kindOf).join("; ")}`);
 const a = await newAccount("A", A);
+await newAccount("P", P);
 
 const manage = async (page, name) => {
     await page.goto(`${SIGN_IN}?step=manage&app=${app}&path=/&account=${name}`);
@@ -296,6 +303,33 @@ await step(a, `pause, and the sign-up service, ${A}'s recovery partner, ends it 
     return `did: ${did.join(", ")}`;
 });
 
+await step(a, `change recovery partner: the name typed is carried through the vault's page, and ${A} waits for its present partner`, async (page) => {
+    await manage(page, A);
+    await security(page);
+    a.log.length = 0;
+    a.visited.length = 0;
+    // The field is found by what it is called, "New recovery partner" (the sign-in's name-fields.ts): the name the
+    // page gives it for whoever has the page read out. It is one of the quiet name fields; what is drawn in it is
+    // an example in grey ("alice"), which names no field, and the button beside it says "Change recovery partner".
+    const partner = page.locator("#view-manage").getByLabel("New recovery partner", { exact: true });
+    await inView(page, partner, 'the field "New recovery partner"');
+    await partner.fill(P);
+    await page.click('#view-manage button:has-text("Change recovery partner")');
+    const said = await mgNotice(page, "Requested.");
+    const did = hopped(a);
+    check(did.hops === 1 && did.get === 1, `the passkey: ${JSON.stringify(did)}`);
+    check((await state(a, A)) === "paused", `${A} is ${await state(a, A)}`);
+    return `"${said}"`;
+});
+
+await step(a, `the sign-up service, still ${A}'s partner, approves the change after a provider sign-in: ${P} is ${A}'s recovery partner`, async (page) => {
+    await manage(page, A);
+    await act(page, "Approve now");
+    // (The record says an account by its number's text: the name itself where the number spells it.)
+    const did = await throughProvider(a, A, async () => (await record(a, A))?.partner === numberText(P));
+    return `did: ${did.join(", ")}; partner ${(await record(a, A)).partner}`;
+});
+
 // NOT WALKED ANY MORE, because what it tested was removed on purpose: "${B} is created BY ${A}, to have an account
 // with a recovery partner of the visitor's own" (the supervisor's create-from-account screen: an account is not made
 // from another account). What stands in its place: a second account of the same visitor, made through the sign-up
@@ -347,32 +381,6 @@ await step(a, `for the frozen ${B}, whose recovery partner is the sign-up servic
     const offered = (await page.locator(".si-actions button").allInnerTexts()).map((t) => t.split("\n")[0].trim());
     check(!offered.some((t) => t.includes("Send new keys to the recovery partner")), `the page offers: ${offered.join(" | ")}`);
     return `offered: ${offered.join(" | ")}`;
-});
-
-await step(a, `change recovery partner: the name typed is carried through the vault's page, and ${A} waits for its present partner`, async (page) => {
-    await manage(page, A);
-    await security(page);
-    a.log.length = 0;
-    a.visited.length = 0;
-    // The field is found by what it is called, "New recovery partner" (the sign-in's name-fields.ts): the name the
-    // page gives it for whoever has the page read out. It is one of the quiet name fields; what is drawn in it is
-    // an example in grey ("alice"), which names no field, and the button beside it says "Change recovery partner".
-    const partner = page.locator("#view-manage").getByLabel("New recovery partner", { exact: true });
-    await inView(page, partner, 'the field "New recovery partner"');
-    await partner.fill(B);
-    await page.click('#view-manage button:has-text("Change recovery partner")');
-    const said = await mgNotice(page, "Requested.");
-    const did = hopped(a);
-    check(did.hops === 1 && did.get === 1, `the passkey: ${JSON.stringify(did)}`);
-    check((await state(a, A)) === "paused", `${A} is ${await state(a, A)}`);
-    return `"${said}"`;
-});
-
-await step(a, `the sign-up service, still ${A}'s partner, approves the change after a provider sign-in: ${B} is ${A}'s recovery partner`, async (page) => {
-    await manage(page, A);
-    await act(page, "Approve now");
-    const did = await throughProvider(a, A, async () => (await record(a, A))?.partner === B);
-    return `did: ${did.join(", ")}; partner ${(await record(a, A)).partner}`;
 });
 
 await step(a, "a signature with a key the caller passes (sign-explicit) is made for it and is valid; nothing of the key is kept", async (page) => {
@@ -525,19 +533,17 @@ const sendOne = async (p) => {
 };
 
 /**
- * What a sign-up is sent WAITS, held by `genesis`, until the person accepts
- * the network's token: until then their own balance is 0 and the wallet has
- * no transfer for them to make. The person presses, in the wallet (the
- * token's row says what waits; its screen has the acceptance and the claim,
- * one transaction). Returns what was claimed of which token.
+ * WHAT A SIGN-UP TOOK IS THE ACCOUNT'S OWN WHEN THE PERSON ARRIVES (gofractally/psibase#2532: the account's first
+ * transaction, signed in the vault's window, accepts the network's token and takes the invite's payment). Nothing
+ * waits to be accepted or claimed, and the wallet has a transfer for them to make at once. The wallet lists one
+ * token for a new account, the network's (the row is asked for as the only one: two would not be read), and that
+ * token's screen says the rest: the Tokens suite's own `giftIsOwn` (welcome.mjs). Returns what it says, of which
+ * token.
  */
-const acceptWaiting = async (p) => {
+const welcomeIsOwn = async (p) => {
     await p.page.goto(`${S}://${wallet}.${root}/`);
-    const row = p.page.locator('a[href^="/token/"]').filter({ has: p.page.locator('[data-testid="token-waiting"]') });
-    await row.first().waitFor({ timeout: T });
-    check((await row.count()) === 1, `${await row.count()} tokens wait for a new account`);
-    const psi = (await row.getAttribute("href")).slice("/token/".length);
-    return `${await claimWelcome(p.page, { root, psi })} (token ${psi})`;
+    const psi = await p.page.locator('a[data-testid="token-row"]').getAttribute("data-token", { timeout: T });
+    return `${await giftIsOwn(p.page, { root, psi })} (token ${psi})`;
 };
 
 let c;
@@ -554,9 +560,9 @@ await step(a, `${C} is made in a first browser and signed in to in a second with
     const kept = await vaultKeys(c);
     check(kept.length === 1 && xOf(kept[0].id) === xOf(first.key), `the first browser's vault keeps ${JSON.stringify(kept)}`);
     stale = kept[0].id;
-    // While its key is the chain's: the person accepts the network's token
-    // and claims what the sign-up sent, so that there is something to send.
-    const claimed = await acceptWaiting(c);
+    // While its key is the chain's: what the sign-up took is the account's own
+    // in the wallet, so that there is something to send.
+    const own = await welcomeIsOwn(c);
     // The second browser: the same passkey, and its password typed.
     d = await person("D", false);
     for (const credential of (await c.cdp.send("WebAuthn.getCredentials", { authenticatorId: c.authenticatorId })).credentials)
@@ -573,7 +579,7 @@ await step(a, `${C} is made in a first browser and signed in to in a second with
     const now = await chainKey(d, C);
     check(String(now.seq) === "1" && xOf(now.key) !== xOf(first.key), `the chain's signing key is ${JSON.stringify(now)}`);
     check(xOf((await vaultKeys(c))[0].id) === xOf(first.key), "the first browser's vault changed by itself");
-    return `${claimed}; signing key #${now.seq} on the chain; the first browser's vault still keeps #0`;
+    return `${own}; signing key #${now.seq} on the chain; the first browser's vault still keeps #0`;
 });
 
 await step(c, `the terminal sign-in page, in the first browser, which still keeps the OLD key: it reads ${C}'s present key from the chain, the passkey is used once, and the PRESENT key is handed over; the vault keeps the present key afterwards`, async () => {
@@ -678,4 +684,4 @@ await step(a, "signing out of the browser removes every key the vault kept for i
     return `${before.length} key(s) before, none after`;
 });
 
-await done(`accounts: ${A}, ${B}`);
+await done(`accounts: ${A}, ${B}; ${A}'s recovery partner: ${P}`);
