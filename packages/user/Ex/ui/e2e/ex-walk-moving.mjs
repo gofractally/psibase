@@ -220,7 +220,9 @@ try {
         await until("the dialog's places", async () => !!(await x.scope.locator("#dlg #mv").getAttribute("data-from")));
         const places = [await x.scope.locator("#dlg #mv").getAttribute("data-from"), await x.scope.locator("#dlg #mv").getAttribute("data-to")].join(" to ");
         check(places === (SPOT ? "WALLET to SPOT" : "WALLET to MARGIN"), `the dialog is from ${places}`);
-        if ((await x.scope.locator('#mv-token button[aria-pressed="true"]').getAttribute("data-v")) !== String(SILVER)) await x.press(`#mv-token [data-v="${SILVER}"]`, "the dialog: argent");
+        // (Margin: the dialog has the market's two tokens to choose from. Spot: it is of the token it was opened for, the one the market shown is priced in, named as the market names it.)
+        if (SPOT) check((await x.text("#mv-unit")) === (await x.names())[1], `the dialog is of "${await x.text("#mv-unit")}", not of the token the market is priced in ("${(await x.names())[1]}")`);
+        else if ((await x.scope.locator('#mv-token button[aria-pressed="true"]').getAttribute("data-v")) !== String(SILVER)) await x.press(`#mv-token [data-v="${SILVER}"]`, "the dialog: argent");
         await until("the dialog's line of the wallet", async () => (await x.count("#mv-read")) + (await x.count("#mv-avail")) > 0);
         if (await x.count("#mv-read")) {
             await x.press("#mv-read", "the dialog: Show");
