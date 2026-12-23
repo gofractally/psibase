@@ -1386,10 +1386,12 @@ reads another's position.
 - `public.quote`: THE FORCED COVERS THE ORDER'S ACTION WOULD MAKE FIRST ARE IN IT. The run is
   the action's own (`ex::cover::covered`: the market's clock step with the covers time has
   made due, then the covers the trade itself would make due, then the trade) on a copy over
-  the chain that is never written out (`ex::trial::Trial` over the query's reader, which then
-  asks the token service what the covered borrowers' rows and the pool's row hold). The
+  the chain that is never written out (`ex::trial::Trial` over the query's reader). The
   sender's own payment is not made, as before: it is quoted for somebody who has the funds.
-  COST: what the action costs, its covers among it.
+  NO ROW'S FUNDS ARE READ for it: no price and no amount of a trade or of a forced cover
+  depends on what a row holds (a planted fault that took the funds away changed no quote of
+  any play, and the read of them was taken out). COST: what the action costs, its covers
+  among it, less its transfers.
 - NOT CHANGED: `public.entry` runs `enterPool`'s rules with no cover made first. No vector
   has an entry that makes a cover first.
 

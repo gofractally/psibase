@@ -1352,7 +1352,8 @@ mod service {
         /// the action's own (`ex::cover::covered`: the market's clock step
         /// with the covers time has made due, then the covers the trade
         /// itself would make due, then the trade), on a copy that is never
-        /// written out. So it costs what the action costs.
+        /// written out. So it costs what the action costs, less its
+        /// transfers: the token service is not asked for anything.
         async fn quote(&self, order: OrderInput, at_least: Option<u64>) -> Quote {
             let o = OrderIn {
                 market: order.market,
@@ -1370,10 +1371,13 @@ mod service {
                 refused: Some(text.to_string()),
                 ..Default::default()
             };
-            // AT THE TIME OF THE BLOCK THE QUERY ANSWERS AT. The covered
-            // borrowers' rows and the pool's are read as they are: a
-            // cover's amounts are what they hold.
-            let world = RefCell::new(Reader::at(now()).with_funds());
+            // AT THE TIME OF THE BLOCK THE QUERY ANSWERS AT. NO ROW'S FUNDS
+            // ARE READ: nothing a quote says depends on them. The trade is
+            // quoted for somebody who has the funds and makes no transfer
+            // here; a cover's prices and amounts come from the pool's and
+            // the book's own figures; and what the run's hand-overs move
+            // between rows is on the copy alone.
+            let world = RefCell::new(Reader::at(now()));
             let mut trial = Trial::new(&world);
             let (Some(m), Some(_)) = (trial.market(o.market), trial.pool(o.market)) else {
                 return refused(rules::NO_MARKET);

@@ -5,9 +5,10 @@
 //!
 //! A run that makes forced covers or hand-overs first is made on a copy
 //! over this reader (`ex::trial::Trial`, which keeps every row, transfer
-//! and event of the run in memory and is dropped), the reader ASKING THE
-//! TOKEN SERVICE WHAT A ROW HOLDS ([`Reader::with_funds`]): a cover's
-//! amounts are what the covered borrowers' rows and the pool's row hold.
+//! and event of the run in memory and is dropped). A READ WHOSE ANSWER IS
+//! WHAT A ROW HOLDS (`payable`) has the reader ASK THE TOKEN SERVICE
+//! ([`Reader::with_funds`]). A quote does not: no price and no amount of
+//! a trade or of a forced cover reads a row.
 
 use ex::math::BID;
 use ex::rules::{Event, Leg, Look, TokenInfo, World};
