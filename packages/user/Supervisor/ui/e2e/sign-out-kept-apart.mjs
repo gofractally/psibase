@@ -57,12 +57,14 @@
 //   is said at `safariEnded`: every tab left, each tab's own sessionStorage gone, and what the frames of the
 //   supervisor's and of the vault's origin stored under other origins' pages deleted, by the names it is kept under.
 //   7.1  B logs in to the wallet at its own address and presses the wallet's own "Log out": nobody is signed in to
-//        the wallet. (Before Safari ends: 7.3 is of an app that was left.)
+//        the wallet.
 //   7.2  Safari ends and is started again. HOME, OPENED BY ITS ADDRESS, ACTS AS B: the node names B, this device's
 //        supervisor says B, the dock holds nothing back, and NOTHING WAS PRESSED, NOTHING ASKED OF THE PASSKEY, and
 //        the vault's own page asked nothing. (B came through a sign-in page long ago: its record has B.)
-//   7.3  The wallet's own address, opened then: its page never says B, and the vault's own page was not come to.
-//        The wallet's "Log out" ended what the wallet had; Safari's restart gives it back to nobody.
+//   (7.3 WAS STRUCK; the lines after it keep their numbers. It opened the wallet's own address after 7.1's "Log
+//        out" and Safari's restart, and held that its page never says B. NO FAULT TURNED IT: with the sign-in page
+//        taking an app that was left for one never chosen (sign-in/device.ts `accountFor`, below) and the walk let
+//        go on, 7.1 failed and 7.3 held all the same, the wallet's page saying that nobody is signed in.)
 //   7.4  Safari ends again, and THIS TIME THE ROUND INTO HOME IS ONE A PERSON PRESSED FOR (the sign-in page's
 //        address as a page's own "Sign in" writes it, `asked=1`). The sign-in page goes on as B with no press of
 //        its own, as before, and THE VAULT'S OWN PAGE ASKS before Home's pages are given B's keys: it gives again
@@ -216,11 +218,23 @@
 //     host takes the browser for nobody (and 7.7, 7.8 and 8.1 after it, where the walk stops).
 //   Vault enter/again.ts `givenAgain`: the epoch the record says not compared with the one that stands. 7.6 fails:
 //     Home acts as B with no question, on a record that says no epoch (and 7.7 after it: nothing is left to ask).
-//     7.5 HOLDS UNDER THAT FAULT: after "Sign out" the sign-in pages' record no longer has Home entered as B and the
-//     vault's own key for B is gone, so the rule that gives again is not come to.
+//     THE EPOCH TERM'S OWN LINE IS 7.6. 7.5 holds under that fault: after "Sign out" the sign-in pages' record no
+//     longer has Home entered as B and the vault's own key for B is gone, so the rule that gives again is not come
+//     to.
 //   left-list.ts `takeUpLeft` and sign-in/main.ts (the question's "Log out"): an app left by its own "Log out"
 //     stays entered in the sign-in pages' record. 7.1 fails, where the "Log out" is pressed (the wallet is entered
-//     again at once), and the walk stops there: 7.3 is not come to.
+//     again at once), and the walk stops there.
+//   sign-in/device.ts `accountFor`: an app that was left (the record says "") taken for one never chosen, so that
+//     the wallet and Home are entered as whoever the browser is signed in as. 6.5 FAILS FIRST: Home's "Sign in"
+//     leads straight into Home as B with no row of the sign-in page (the passkey is still asked for). 7.1 fails (the
+//     wallet after its "Log out": not in 90 s), AND A RUN STOPS THERE. LET GO ON (GO_ON=1), 7.5 FAILS AS 6.5 DID:
+//     Home's "Sign in" leads straight into Home as B after "Sign out" and Safari's restart. (And 8.1: the sign-in
+//     page shows no way to a new account; the lines of 8 and 9 that stand on its account fail after it.)
+//     NO FAULT WAS FOUND THAT TURNS 7.5 AND NOT 6.5. What 7.5 holds is held three deep: the sign-in pages' record,
+//     the key the vault's own pages forget, and the epoch.
+//   Vault keystore.ts `keptStands`: a key kept before its account signed out stands, the epochs not compared. 6.2
+//     fails, and nothing else: 6.3, 6.5, 6.6 and 7.5 hold (the sign-in page's "Log in as" asks for the passkey
+//     whatever the vault's own pages keep).
 // AND THE SIGN-IN PAGE'S NOTE (7.6, 7.9 to 7.12, 9.6), each fault planted in the page named, built and installed in
 // place of the tree's:
 //   Vault enter/again.ts `noteDecides` and `takeEntered`: the note asked for and honoured whether or not the address
@@ -752,30 +766,25 @@ try {
         return `Home is nobody's; the sign-in page asked ${asks} time(s) on the way; the browser's cookies (their names) then, for Home's host: ${await cookiesFor("home")}; for the wallet's host: ${await cookiesFor(WALLET)}; for the sign-in pages' host: ${await cookiesFor("supervisor")}`;
     };
     await walked("2.1", `${A.name} goes to Home and presses its "Sign out": Home is nobody's`, () => signedOutAtHome(windowOfA, A));
-    /**
-     * The wallet's own address opened with nobody signed in to it, to where the tab rests: what stands there. In
-     * `tab`, by whoever holds the device after `who` left. `mayOffer`: `who` left the WALLET ONLY (its own "Log
-     * out") and is still signed in to the browser, so the sign-in page may offer to go on as them, which is a
-     * question; after Home's "Sign out" it may not.
-     */
-    const openedByNobody = async (what, tab = windowOfA, who = A, mayOffer = false) => {
+    /** The wallet's own address opened with nobody signed in, to where the tab rests: what stands there. */
+    const openedByNobody = async (what) => {
         const from = said.length;
-        await tab.goto(`${originOf(WALLET)}/`).catch(() => {});
+        await windowOfA.goto(`${originOf(WALLET)}/`).catch(() => {});
         const rest = await until(
             `${what}: the tab at rest`,
             async () => {
-                if (hostOf(tab) === AT.wallet) {
-                    const now = await namedOn(tab);
+                if (hostOf(windowOfA) === AT.wallet) {
+                    const now = await namedOn(windowOfA);
                     if (now.length) return { somebody: true, words: `the wallet's page, which says ${now.map((one) => one.name).join(" and ")}` };
-                    return (await nobodyOn(tab)) ? { words: "the wallet's page, which says nobody is signed in" } : undefined;
+                    return (await nobodyOn(windowOfA)) ? { words: "the wallet's page, which says nobody is signed in" } : undefined;
                 }
-                if (hostOf(tab) !== AT.signIn) return undefined;
-                const offers = (await tab.locator("#signin .si-btn >> visible=true").allInnerTexts().catch(() => [])).map(words).filter(Boolean);
+                if (hostOf(windowOfA) !== AT.signIn) return undefined;
+                const offers = (await windowOfA.locator("#signin .si-btn >> visible=true").allInnerTexts().catch(() => [])).map(words).filter(Boolean);
                 return offers.length ? { words: `the sign-in page, which offers ${offers.map((one) => `"${one}"`).join(", ")}` } : undefined;
             },
             90000,
         );
-        const stands = hostOf(tab) === AT.wallet ? `; ${await under(tab)}` : "";
+        const stands = hostOf(windowOfA) === AT.wallet ? `; ${await under(windowOfA)}` : "";
         check(!rest.somebody, `${what}: the tab rests at ${rest.words}${stands}`);
         try {
             saidOnly(from, undefined, what);
@@ -783,7 +792,7 @@ try {
             if (e instanceof Error) e.message = `${e.message}; the tab rests at ${rest.words}${stands}`;
             throw e;
         }
-        const goesOn = mayOffer ? undefined : await rowOf(tab, who, ["Continue as"]);
+        const goesOn = await rowOf(windowOfA, A, ["Continue as"]);
         check(!goesOn, `${what}: the sign-in page offers "${goesOn?.text}", with no passkey`);
         const session = (await p.context.cookies(`${originOf(WALLET)}/`)).find((cookie) => /(^|-)SESSION$/.test(cookie.name) && cookie.value);
         let whose;
@@ -1336,17 +1345,6 @@ try {
             check(!(await arrivalNoted()), `a note of an arrival is still held (__Host-ARRIVED): this line is of an account the sign-in pages took up long ago`);
             const ended = await safariEnded();
             return `${ended}; ${unasked(B, await backInHome(tabOfB, B, `Home as ${B.name} after Safari was started again`))}`;
-        },
-        { fatal: false },
-    );
-    await walked(
-        "7.3",
-        `the wallet's own address, opened then (${B.name} logged out of it before Safari ended): its page never says ${B.name}, and the vault's own page gives it nothing`,
-        async () => {
-            const from = { presses: p.presses, approvals, questions: questions.length };
-            const { rest } = await openedByNobody(`opened after its "Log out" and Safari's restart`, tabOfB, B, true);
-            check(p.presses === from.presses && approvals === from.approvals && questions.length === from.questions, `on the way the vault's own page was come to ${approvals - from.approvals} time(s) and asked ${questions.slice(from.questions).join(", ") || "nothing"}`);
-            return `the tab rests at ${rest}; the vault's own page was not come to`;
         },
         { fatal: false },
     );
