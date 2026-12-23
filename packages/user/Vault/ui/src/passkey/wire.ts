@@ -108,6 +108,14 @@ export type PasskeyOp =
     | { op: "pk/otk-waits"; app: string }
     | { op: "pk/chosen"; app: string; account: string }
     /**
+     * The sign-in page GOES ON BY ITSELF into `app` as `account`, and its
+     * own record has the app entered as that account: the vault notes it
+     * for its own page, once and for two minutes (enter/again.ts), which
+     * gives the app's pages again what they were given before, where its
+     * own records say the same. Never sent for a press: that is `pk/chosen`.
+     */
+    | { op: "pk/entered"; app: string; account: string }
+    /**
      * On the way into `app` as `account`, with the request of the vault's
      * frame under the app's pages as it came (`request`, unread by the
      * page): where that frame says it already holds the account's grant,
