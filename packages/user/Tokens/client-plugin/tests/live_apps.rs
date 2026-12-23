@@ -910,14 +910,17 @@ const AT_THE_BANK: Place = ("bank", "alice", 16, 5);
 
 /// One entry of alice's history as the node answers it: `amount` of token
 /// 1 moved from one address to another, by alice.
-fn entry(seq: u64, from: Place, to: Place, amount: u64, memo: &str, data: &str) -> String {
+fn entry(seq: u64, from: Place, to: Place, amount: u64, memo: &str, data: &[u8]) -> String {
     let place = |(trustee, beneficiary, kind, tag): Place| {
         format!(
             r#"{{"trustee":"{trustee}","beneficiary":"{beneficiary}","kind":{kind},"tag":"{tag}"}}"#
         )
     };
+    // (The data as the node's text door writes it: the list of the
+    // bytes' numbers.)
+    let data = serde_json::json!(data);
     format!(
-        r#"{{"cursor":"{seq}","node":{{"seq":"{seq}","transfer":{{"time":"2026-12-18T00:00:00Z","tokenId":1,"from":{},"to":{},"amount":"{amount}","flags":0,"memo":"{memo}","by":"alice","data":"{data}","waited":null}}}}}}"#,
+        r#"{{"cursor":"{seq}","node":{{"seq":"{seq}","transfer":{{"time":"2026-12-18T00:00:00Z","tokenId":1,"from":{},"to":{},"amount":"{amount}","flags":0,"memo":"{memo}","by":"alice","data":{data},"waited":null}}}}}}"#,
         place(from),
         place(to)
     )
@@ -1000,9 +1003,16 @@ fn an_apps_open_list_of_its_transfers_is_its_own_alone_and_its_newest_page_follo
         }
     };
     let newest = [
-        entry(take_out, AT_THE_BANK, ALICE, 990_000, "take-out", ""),
-        entry(lunch, ALICE, BOB, 30_000, "lunch", ""),
-        entry(deposit, ALICE, AT_THE_SHOP, 25_000, "deposit", "0a1f"),
+        entry(take_out, AT_THE_BANK, ALICE, 990_000, "take-out", &[]),
+        entry(lunch, ALICE, BOB, 30_000, "lunch", &[]),
+        entry(
+            deposit,
+            ALICE,
+            AT_THE_SHOP,
+            25_000,
+            "deposit",
+            &[0x0a, 0x1f],
+        ),
     ];
     // Each app opens its list (the bank's on a chain of messages another
     // app's page began): one page of alice's history is read for each,
@@ -1052,7 +1062,7 @@ fn an_apps_open_list_of_its_transfers_is_its_own_alone_and_its_newest_page_follo
         asked[0].0,
         OK,
         token_answer(&history_page(
-            &[entry(first, AT_THE_SHOP, ALICE, 5_000, "", "")],
+            &[entry(first, AT_THE_SHOP, ALICE, 5_000, "", &[])],
             false,
             first,
         )),
@@ -1090,7 +1100,7 @@ fn an_apps_open_list_of_its_transfers_is_its_own_alone_and_its_newest_page_follo
             OK,
             token_answer(&history_page(
                 &[
-                    entry(second, ALICE, AT_THE_SHOP, 25_000, "", ""),
+                    entry(second, ALICE, AT_THE_SHOP, 25_000, "", &[]),
                     newest[0].clone(),
                     newest[1].clone(),
                 ],
@@ -1140,7 +1150,7 @@ fn an_apps_open_list_of_one_token_is_read_of_that_token() {
         asked[0].0,
         OK,
         token_answer(&history_page(
-            &[entry(deposit, ALICE, AT_THE_SHOP, 25_000, "", "")],
+            &[entry(deposit, ALICE, AT_THE_SHOP, 25_000, "", &[])],
             false,
             deposit,
         )),
@@ -1166,7 +1176,7 @@ fn an_apps_transfers_answered_from_before_the_events_block_are_not_taken_and_are
         unreachable!()
     };
     let second = *second;
-    let one = entry(first, ALICE, AT_THE_SHOP, 5_000, "one", "");
+    let one = entry(first, ALICE, AT_THE_SHOP, 5_000, "one", &[]);
     let list = "history(user: \"alice\", last: 3)";
     one_block_behind(
         subscription,
@@ -1179,7 +1189,7 @@ fn an_apps_transfers_answered_from_before_the_events_block_are_not_taken_and_are
             list,
             &history_page(
                 &[
-                    entry(stale, ALICE, AT_THE_SHOP, 7_000, "of block 41", ""),
+                    entry(stale, ALICE, AT_THE_SHOP, 7_000, "of block 41", &[]),
                     one.clone(),
                 ],
                 false,
@@ -1191,7 +1201,7 @@ fn an_apps_transfers_answered_from_before_the_events_block_are_not_taken_and_are
             list,
             &history_page(
                 &[
-                    entry(second, ALICE, AT_THE_SHOP, 25_000, "two", ""),
+                    entry(second, ALICE, AT_THE_SHOP, 25_000, "two", &[]),
                     one.clone(),
                 ],
                 false,
