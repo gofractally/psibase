@@ -404,6 +404,7 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
         }
         let mut expected: Vec<Value> = Vec::new();
         let first = i;
+        let mut asked: Option<super::reads::Asked> = None;
         for (i, step) in all.iter().enumerate().skip(i).take(count) {
             let action = step["action"].as_str().unwrap();
             let sender = acct(step["sender"].as_str().unwrap());
@@ -429,12 +430,24 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
                 && num(&step["args"]["mode"]) == 0
                 && expect["result"].is_object())
             .then(|| quote_of_take(&run.b.chain, &step["args"]));
+            // THE LINE AFTER AN ACTION OF THE SENDER'S OWN, asked before the first step of a block
+            // (`reads`): the refusal the step then gets, or the line the model's own read says.
+            if let (Some(beside), true) = (&mut beside, i == first) {
+                asked = beside
+                    .line_after(&run, day, time, &steps(written)[i], sender)
+                    .map_err(|e| at(&e))?;
+            }
             let done = run.play(sender, action, &step["args"]);
             if run.b.last_ns > dearest.0 {
                 dearest = (run.b.last_ns, i);
             }
             if let Some(beside) = &mut beside {
                 beside.step(&steps(written)[i]).map_err(|e| at(&e))?;
+            }
+            if done.refused.is_some() || count != 1 {
+                if let (Some(beside), Some(asked)) = (&beside, asked.take()) {
+                    beside.unread(asked).map_err(|e| at(&e))?;
+                }
             }
             if let (Some(quoted), None) = (quoted, &done.refused) {
                 let r = &expect["result"];
@@ -586,6 +599,14 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
                 ));
             }
         }
+        // The one action of the block is really done and its block is
+        // over: the line said before it is the line of the state it left,
+        // and the sender's line read now, a second on, is that state's.
+        if let (Some(beside), Some(asked)) = (&mut beside, &asked) {
+            beside
+                .line_then(&run, day, time, asked)
+                .map_err(|e| format!("step {i} (the block of time {time}): {e}"))?;
+        }
         i += count;
     }
     run.b.chain.start_block();
@@ -594,6 +615,7 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
         beside
             .check(&run, day, time, &places, true)
             .map_err(|e| format!("final: {e}"))?;
+        beside.shown().map_err(|e| format!("final: {e}"))?;
         println!("stage 2 vector: {}", beside.said());
     }
     for row in vector["final"]["rows"]

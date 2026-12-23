@@ -1541,36 +1541,26 @@ pub mod service {
         })
     }
 
-    /// A move into or out of the sender's margin row of a market.
-    fn moved(which: crate::margin::Move, market: u32, token: u32, amount: u64) {
-        covered(market, |w| {
-            crate::margin::moved(w, which, market, token, amount)
+    /// A TRADER'S OWN ACTION (`take`, `placeLimit`, a move, a cancel, a
+    /// claim) is run by `cover`'s function of it, which the read
+    /// `coverLineAfter` runs too: one code path. Answers what it answers,
+    /// and how many covers the action made.
+    fn own<T>(rules: impl FnOnce(&mut Trial<OnChain>) -> R<T>) -> (T, u32) {
+        tried(|w| {
+            let out = rules(w)?;
+            Ok((out, w.notes().covers))
         })
-        .0
     }
 
-    /// The cancel or the claim of an order, in the order's market. A
-    /// cancel makes no cover of its own, and makes the market's clock step
-    /// only where the order is the sender's own margin order
-    /// (`cover::covered`).
+    /// A move into or out of the sender's margin row of a market.
+    fn moved(which: crate::margin::Move, market: u32, token: u32, amount: u64) {
+        own(|w| crate::cover::moved(w, which, market, token, amount)).0
+    }
+
+    /// The cancel or the claim of an order, in the order's market
+    /// (`cover::settled`).
     fn settled(order: u64, claim: bool) {
-        use crate::cover::Kind;
-        tried(|w| {
-            let after = |w: &mut Trial<OnChain>| rules::cancel_or_claim(w, order, claim);
-            match rules::World::order(w, order) {
-                Some(o) => {
-                    let sender = rules::World::sender(w);
-                    let own_margin = o.kind >= crate::margin::KIND_ORDER && o.owner == sender;
-                    let kind = if claim {
-                        Kind::Action
-                    } else {
-                        Kind::Cancel { own_margin }
-                    };
-                    crate::cover::covered(w, o.market, kind, &after)
-                }
-                None => after(w),
-            }
-        })
+        own(|w| crate::cover::settled(w, order, claim)).0
     }
 
     fn pair(p: (u64, u64)) -> Pair {
@@ -1700,7 +1690,7 @@ pub mod service {
             limit: ratio(order.limit),
             kind: order.kind,
         };
-        let (mut out, covers) = covered(o.market, |w| rules::place_limit(w, &o));
+        let (mut out, covers) = own(|w| crate::cover::place_limit(w, &o));
         out.covers = covers;
         PlaceResult {
             order: out.order,
@@ -1755,9 +1745,8 @@ pub mod service {
         atLeast: u64,
     ) -> TakeResult {
         let worst = ratio(worstPrice);
-        let after =
-            |w: &mut Trial<OnChain>| rules::take(w, market, mode, side, amount, worst, atLeast);
-        let (mut o, covers) = covered(market, after);
+        let (mut o, covers) =
+            own(|w| crate::cover::take(w, market, mode, side, amount, worst, atLeast));
         o.covers = covers;
         TakeResult {
             base: o.base,

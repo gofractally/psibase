@@ -20,7 +20,12 @@
 //! - `me.coverLine(market)`: the forced-cover price and time;
 //! - `public.payable(market, token)`: what the pool's row can pay out;
 //! - `public.quote`: the order's own action run on a copy that is never
-//!   written out, the covers it makes first among it.
+//!   written out, the covers it makes first among it;
+//! - `me.coverLineAfter(market, action)`: the forced-cover line the
+//!   person would have after an action of their own, or its refusal: the
+//!   action run AS THE SERVICE'S ACTION RUNS IT (`ex::cover::take`,
+//!   `place_limit`, `moved`, `settled`), as that account, on a copy that
+//!   is never written out.
 //!
 //! `trades`, `candles`, `poolPoints` and a market's `last`, `prevClose`,
 //! `day` are read from the index service `ex+2`.
@@ -516,6 +521,72 @@ mod service {
         /// When interest alone makes the cover due, the average, the pool
         /// and the rate standing: chain time. 0: not within a year.
         due_at: u32,
+    }
+
+    /// `coverLineAfter`'s action, a market order: `take`'s own arguments
+    /// (the market is the read's).
+    #[derive(InputObject)]
+    struct TakeAction {
+        #[graphql(default_with = "Mode::Spot")]
+        mode: Mode,
+        side: Side,
+        amount: u64,
+        worst_price: RatioInput,
+        at_least: u64,
+    }
+
+    /// `coverLineAfter`'s action, a limit order: `placeLimit`'s own order
+    /// (the market is the read's).
+    #[derive(InputObject)]
+    struct PlaceAction {
+        #[graphql(default_with = "Mode::Spot")]
+        mode: Mode,
+        side: Side,
+        amount: u64,
+        limit: RatioInput,
+        #[graphql(default_with = "OrderKind::Standard")]
+        kind: OrderKind,
+    }
+
+    /// Which of the three moves.
+    #[derive(Enum, Copy, Clone, Eq, PartialEq)]
+    enum MoveKind {
+        ToMargin,
+        ToSpot,
+        WithdrawMargin,
+    }
+
+    /// `coverLineAfter`'s action, a move of `amount` of `token` into or
+    /// out of the person's margin row of the market.
+    #[derive(InputObject)]
+    struct MoveAction {
+        kind: MoveKind,
+        token: u32,
+        amount: u64,
+    }
+
+    /// `coverLineAfter`'s action, the cancel of an order.
+    #[derive(InputObject)]
+    struct CancelAction {
+        order: u64,
+    }
+
+    /// The action `coverLineAfter` tries: EXACTLY ONE of the four.
+    #[derive(OneofObject)]
+    enum OwnAction {
+        Take(TakeAction),
+        Place(PlaceAction),
+        Move(MoveAction),
+        Cancel(CancelAction),
+    }
+
+    /// What `coverLineAfter` answers: the action's refusal, in the
+    /// action's own words, and then no line; or the line the person would
+    /// have after it (none: nothing would be owed).
+    #[derive(SimpleObject)]
+    struct LineAfter {
+        refused: Option<String>,
+        line: Option<CoverLine>,
     }
 
     fn line_of(l: ex::cover::CoverLine) -> CoverLine {
@@ -1863,6 +1934,70 @@ mod service {
             let line =
                 ex::cover::cover_line(&mut world, self.user, market, now()).map_err(Error::new)?;
             Ok(line.map(line_of))
+        }
+
+        /// THE FORCED-COVER LINE THE PERSON WOULD HAVE AFTER AN ACTION OF
+        /// THEIR OWN in `market`, sent now; or that action's refusal
+        /// (`ex::cover::cover_line_after`). The action is run by the very
+        /// function the service's action runs, as this account, at the
+        /// time of the block the query answers at, on a copy that is never
+        /// written out: its funds are read, its covers are made, nothing
+        /// is sent. It costs what the action costs.
+        ///
+        /// WHAT A PAGE MUST KNOW: the line is of the action done at the
+        /// second the query answers at. The action a person then sends
+        /// lands in a later block, and `coverLine` read after it is later
+        /// still (a read is answered one second after the newest block):
+        /// interest runs in the seconds between, so the line shown after
+        /// the action can differ from this one by that interest (at 5% a
+        /// year, about one part in a thousand million of its figures a
+        /// second). With no interest between, the two are the same
+        /// figures.
+        async fn cover_line_after(&self, market: u32, action: OwnAction) -> LineAfter {
+            use ex::cover::Tried;
+            let ratio = |r: &RatioInput| math::Ratio {
+                quote: r.quote,
+                base: r.base,
+            };
+            let tried = match &action {
+                OwnAction::Take(t) => Tried::Take {
+                    mode: t.mode as u8,
+                    side: t.side as u8,
+                    amount: t.amount,
+                    worst: ratio(&t.worst_price),
+                    at_least: t.at_least,
+                },
+                OwnAction::Place(p) => Tried::Place(OrderIn {
+                    market,
+                    mode: p.mode as u8,
+                    side: p.side as u8,
+                    amount: p.amount,
+                    limit: ratio(&p.limit),
+                    kind: p.kind as u8,
+                }),
+                OwnAction::Move(m) => Tried::Move {
+                    which: match m.kind {
+                        MoveKind::ToMargin => ex::margin::Move::ToMargin,
+                        MoveKind::ToSpot => ex::margin::Move::ToSpot,
+                        MoveKind::WithdrawMargin => ex::margin::Move::Withdraw,
+                    },
+                    token: m.token,
+                    amount: m.amount,
+                },
+                OwnAction::Cancel(c) => Tried::Cancel { order: c.order },
+            };
+            let world = RefCell::new(Reader::at(now()).with_funds().sent_by(self.user));
+            let mut trial = Trial::new(&world);
+            match ex::cover::cover_line_after(&mut trial, market, &tried) {
+                Ok(line) => LineAfter {
+                    refused: None,
+                    line: line.map(line_of),
+                },
+                Err(why) => LineAfter {
+                    refused: Some(why.to_string()),
+                    line: None,
+                },
+            }
         }
     }
 

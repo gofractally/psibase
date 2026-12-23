@@ -1660,6 +1660,69 @@ pub fn covered<U: World, T>(
     Ok(answer)
 }
 
+// ===== a trader's own actions ================================================
+//
+// `take`, `placeLimit`, the three moves, a cancel and a claim, EACH AS ITS
+// ACTION RUNS IT on the copy it is tried on: with the market's clock step
+// and its covers ([`covered`]). The service's actions call these and write
+// the copy out; the read [`cover_line_after`] calls the same ones on a copy
+// it drops. One code path: what the read tries is what the action does.
+
+/// Rule 9, `take`, with its covers.
+pub fn take<U: World>(
+    w: &mut Trial<U>,
+    market: u32,
+    mode: u8,
+    side: u8,
+    amount: u64,
+    worst: math::Ratio,
+    at_least: u64,
+) -> R<crate::rules::TakeOut> {
+    let after =
+        |w: &mut Trial<U>| crate::rules::take(w, market, mode, side, amount, worst, at_least);
+    covered(w, market, Kind::Action, &after)
+}
+
+/// Rule 6, `placeLimit`, with its covers.
+pub fn place_limit<U: World>(
+    w: &mut Trial<U>,
+    o: &crate::rules::OrderIn,
+) -> R<crate::rules::PlaceOut> {
+    let after = |w: &mut Trial<U>| crate::rules::place_limit(w, o);
+    covered(w, o.market, Kind::Action, &after)
+}
+
+/// `toMargin`, `toSpot`, `withdrawMargin`, with their covers.
+pub fn moved<U: World>(
+    w: &mut Trial<U>,
+    which: margin::Move,
+    market: u32,
+    token: u32,
+    amount: u64,
+) -> R<()> {
+    let after = |w: &mut Trial<U>| margin::moved(w, which, market, token, amount);
+    covered(w, market, Kind::Action, &after)
+}
+
+/// The cancel or the claim of an order, in the order's market. A cancel
+/// makes no cover of its own, and makes the market's clock step only where
+/// the order is the sender's own margin order ([`covered`]).
+pub fn settled<U: World>(w: &mut Trial<U>, order: u64, claim: bool) -> R<()> {
+    let after = |w: &mut Trial<U>| crate::rules::cancel_or_claim(w, order, claim);
+    match w.order(order) {
+        Some(o) => {
+            let own_margin = o.kind >= margin::KIND_ORDER && o.owner == w.sender();
+            let kind = if claim {
+                Kind::Action
+            } else {
+                Kind::Cancel { own_margin }
+            };
+            covered(w, o.market, kind, &after)
+        }
+        None => after(w),
+    }
+}
+
 // ===== the reads =============================================================
 
 /// What the read `coverLine` answers (the model's own record).
@@ -1770,4 +1833,64 @@ pub fn cover_line<W: World>(
         in_a_day: line.in_a_day,
         due_at: line.due_at.filter(within).unwrap_or(0),
     }))
+}
+
+/// AN ACTION OF A TRADER'S OWN that the read [`cover_line_after`] tries,
+/// with the action's own arguments (the market is the read's).
+#[derive(Clone, Copy)]
+pub enum Tried {
+    Take {
+        mode: u8,
+        side: u8,
+        amount: u64,
+        worst: math::Ratio,
+        at_least: u64,
+    },
+    /// (Its `market` is not read: the read's own is.)
+    Place(crate::rules::OrderIn),
+    Move {
+        which: margin::Move,
+        token: u32,
+        amount: u64,
+    },
+    Cancel {
+        order: u64,
+    },
+}
+
+/// THE READ `coverLineAfter(account, market, the action)` (the model's
+/// `Model::cover_line_after`): the sender's forced-cover line of the state
+/// the action would leave, were he to send it now; or the action's
+/// refusal. THE ACTION IS RUN BY THE FUNCTION ITS OWN ACTION RUNS ([`take`],
+/// [`place_limit`], [`moved`], [`settled`]), on the copy `w`, at `w`'s
+/// time and as `w`'s sender; the caller drops the copy, so nothing is
+/// written. ITS COST is that action's, its covers among it, and the seven
+/// rows of [`cover_line`].
+pub fn cover_line_after<U: World>(
+    w: &mut Trial<U>,
+    market: u32,
+    action: &Tried,
+) -> R<Option<CoverLine>> {
+    match *action {
+        Tried::Take {
+            mode,
+            side,
+            amount,
+            worst,
+            at_least,
+        } => {
+            take(w, market, mode, side, amount, worst, at_least)?;
+        }
+        Tried::Place(o) => {
+            place_limit(w, &crate::rules::OrderIn { market, ..o })?;
+        }
+        Tried::Move {
+            which,
+            token,
+            amount,
+        } => moved(w, which, market, token, amount)?,
+        Tried::Cancel { order } => settled(w, order, false)?,
+    }
+    let (account, time) = (w.sender(), w.now());
+    cover_line(w, account, market, time)
 }

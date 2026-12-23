@@ -25,6 +25,8 @@ pub struct Reader {
     now: u32,
     /// The token service is asked what a row holds ([`Reader::with_funds`]).
     funds: bool,
+    /// Who the run is made as ([`Reader::sent_by`]); 0: nobody.
+    sender: u64,
     /// A clock stepped in memory to that time.
     clocks: BTreeMap<u32, ClockRow>,
     config: Option<ConfigRow>,
@@ -58,15 +60,25 @@ impl Reader {
             ..self
         }
     }
+
+    /// The same reader, for a run made AS `sender`: an action of that
+    /// account's own, tried and never sent.
+    pub fn sent_by(self, sender: AccountNumber) -> Reader {
+        Reader {
+            sender: sender.value,
+            ..self
+        }
+    }
 }
 
 impl World for Reader {
     fn ex(&self) -> AccountNumber {
         EX
     }
-    /// Nobody: a public answer reads no caller.
+    /// Nobody (a public answer reads no caller), unless the run is made
+    /// as an account ([`Reader::sent_by`]).
     fn sender(&self) -> AccountNumber {
-        AccountNumber::new(0)
+        AccountNumber::new(self.sender)
     }
     fn now(&self) -> u32 {
         self.now

@@ -20,6 +20,26 @@
 //!   each market; none where the model answers none.
 //! - `public.payable(market, token)`: the model's `payable`, both tokens.
 //!
+//! - `me.coverLineAfter(market, action)`, asked of its sender BEFORE THE
+//!   FIRST STEP OF A BLOCK that is a take, a limit order, a move or a
+//!   cancel: it says the refusal the step then gets, in the same words; or
+//!   the line the model's `cover_line_after` says. And where the step is
+//!   the only one of its block and is done, THE LINE READ ONCE THE ACTION
+//!   IS REALLY DONE: `me.coverLine` asked when the block is over. A node
+//!   answers a read one second after its newest block, so that answer is
+//!   one second on from the action, and a second's interest moves a line
+//!   by some atoms: it is held to the model's `cover_line` of the state
+//!   the step left, at that second; and the line that was said before
+//!   the action is held to the same read of the same state at the
+//!   action's own second. IN A PLAY NAMED `line-after-...` a second's
+//!   interest moves no line (its rate is one part in a million a year),
+//!   and there the chain's two answers are held to each other, with no
+//!   model between: what the read said before the action is, figure for
+//!   figure, what `me.coverLine` says once it is done; and the play must
+//!   show that of every kind of action. (Not asked where the model says its sender has no
+//!   position before the action and no line after it; nor where an
+//!   argument is a number a query's text cannot carry.)
+//!
 //! WHEN. An account is asked where the model's position of it in any
 //! market is not what it was when it was last asked: so every state a
 //! cover leaves it in is read before its hand-over, and its line with it.
@@ -65,6 +85,44 @@ pub(super) struct Replay {
     /// What was held: positions, of them behind a cover, of them covered
     /// whole, lines, `payable` answers, of them with somebody behind.
     held: [usize; 6],
+    /// `coverLineAfter`, by kind of action (take, place, move, cancel):
+    /// asked; refused as the action then was; a line said, and read again
+    /// after the action really done.
+    after: [[usize; 3]; 4],
+    /// The play is one in which a second's interest moves no line (its
+    /// name begins `line-after-`): the chain's two answers are held to
+    /// each other; and how often they were, by kind of action.
+    direct: bool,
+    shown: [usize; 4],
+}
+
+/// What `coverLineAfter` answered before a step, kept until its block is
+/// over.
+pub(super) struct Asked {
+    who: AccountNumber,
+    name: String,
+    market: u32,
+    kind: usize,
+    /// The answer's `line`, as the query gave it; and as the vector counts
+    /// tokens and time.
+    raw: Value,
+    line: Value,
+    /// (In a play where the chain's two answers are held to each other:)
+    /// what the model's read has against the answer, kept until they are.
+    wrong: Option<String>,
+}
+
+/// A line the model reads, as the query writes one.
+fn line_of(l: Option<ex_model::cover::CoverLine>) -> Value {
+    match l {
+        Some(l) => json!({
+            "token": l.token,
+            "at": { "base": l.at.base, "quote": l.at.quote },
+            "inADay": { "base": l.in_a_day.base, "quote": l.in_a_day.quote },
+            "dueAt": l.due_at,
+        }),
+        None => Value::Null,
+    }
 }
 
 fn first_error(answer: &Value) -> Option<String> {
@@ -102,6 +160,11 @@ impl Replay {
             positions: BTreeMap::new(),
             brings: BTreeMap::new(),
             held: [0; 6],
+            after: [[0; 3]; 4],
+            direct: vector["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("line-after-")),
+            shown: [0; 4],
         })
     }
 
@@ -340,12 +403,263 @@ impl Replay {
         Ok(())
     }
 
+    /// BEFORE THE FIRST STEP OF A BLOCK (`step`: as the vector writes it;
+    /// `time`: the block's): what `me.coverLineAfter` answers the step's
+    /// sender of the step's own action, held to the model's
+    /// `cover_line_after`: the same refusal, or the same line. Answers
+    /// what was said where a line was, for [`Replay::line_then`].
+    pub(super) fn line_after(
+        &mut self,
+        run: &Run,
+        day: u32,
+        time: u32,
+        step: &Value,
+        who: AccountNumber,
+    ) -> R<Option<Asked>> {
+        let name = step["sender"].as_str().unwrap_or("").to_string();
+        let (action, args) = (step["action"].as_str().unwrap_or(""), &step["args"]);
+        // A query's text carries a whole number up to 2^63 - 1.
+        let fits = |v: &Value| num(v) <= i64::MAX as u64;
+        let price = |r: &Value| {
+            (fits(&r["quote"]) && fits(&r["base"])).then(|| {
+                format!(
+                    "{{ quote: {}, base: {} }}",
+                    num(&r["quote"]),
+                    num(&r["base"])
+                )
+            })
+        };
+        let mode = |v: &Value| if num(v) == 1 { "MARGIN" } else { "SPOT" };
+        let side = |v: &Value| if num(v) == 0 { "BUY" } else { "SELL" };
+        let (kind, market, text) = match action {
+            "take" => {
+                // ("Any price" is written 2^64 - 1 to 1 or 1 to 2^64 - 1:
+                // asked as 2^63 - 1, which no trade of a vector comes near
+                // either; the quote of a take is asked so too.)
+                let w = &args["worstPrice"];
+                let any = match (num(&w["quote"]), num(&w["base"])) {
+                    (u64::MAX, 1) => Some(format!("{{ quote: {}, base: 1 }}", i64::MAX)),
+                    (1, u64::MAX) => Some(format!("{{ quote: 1, base: {} }}", i64::MAX)),
+                    _ => price(w),
+                };
+                let Some(worst) = any else {
+                    return Ok(None);
+                };
+                if num(&args["mode"]) > 1 || num(&args["side"]) > 1 {
+                    return Ok(None);
+                }
+                let text = format!(
+                    "take: {{ mode: {}, side: {}, amount: {}, worstPrice: {worst}, atLeast: {} }}",
+                    mode(&args["mode"]),
+                    side(&args["side"]),
+                    num(&args["amount"]),
+                    num(&args["atLeast"])
+                );
+                (0, num(&args["market"]) as u32, text)
+            }
+            "placeLimit" => {
+                let o = &args["order"];
+                let Some(limit) = price(&o["limit"]) else {
+                    return Ok(None);
+                };
+                if num(&o["mode"]) > 1 || num(&o["side"]) > 1 || num(&o["kind"]) > 1 {
+                    return Ok(None);
+                }
+                let text = format!(
+                    "place: {{ mode: {}, side: {}, amount: {}, limit: {limit}, kind: {} }}",
+                    mode(&o["mode"]),
+                    side(&o["side"]),
+                    num(&o["amount"]),
+                    if num(&o["kind"]) == 1 {
+                        "POST_ONLY"
+                    } else {
+                        "STANDARD"
+                    }
+                );
+                (1, num(&o["market"]) as u32, text)
+            }
+            "toMargin" | "toSpot" | "withdrawMargin" => {
+                let which = match action {
+                    "toMargin" => "TO_MARGIN",
+                    "toSpot" => "TO_SPOT",
+                    _ => "WITHDRAW_MARGIN",
+                };
+                let text = format!(
+                    "move: {{ kind: {which}, token: {}, amount: {} }}",
+                    run.token(num(&args["token"])),
+                    num(&args["amount"])
+                );
+                (2, num(&args["market"]) as u32, text)
+            }
+            "cancel" => {
+                let order = num(&args["order"]);
+                // The line is asked in the order's own market.
+                let Some(o) = self.m.orders.get(&order) else {
+                    return Ok(None);
+                };
+                (3, o.market, format!("cancel: {{ order: {order} }}"))
+            }
+            _ => return Ok(None),
+        };
+        if [&args["amount"], &args["order"]["amount"], &args["atLeast"]]
+            .iter()
+            .any(|v| !v.is_null() && !fits(v))
+        {
+            return Ok(None);
+        }
+        let acted = ex_model::vector::action(action, args)
+            .map_err(|e| format!("the model beside the chain: {e}"))?;
+        let want = self.m.cover_line_after(time, &name, market, &acted);
+        if matches!(want, Ok(None)) && self.m.position(&name, market).is_none() {
+            return Ok(None);
+        }
+        let query = format!(
+            "{{ me(user: \"{who}\") {{ coverLineAfter(market: {market}, action: {{ {text} }}) {{ refused line {{ {LINE} }} }} }} }}"
+        );
+        let got = self
+            .asked(run, who, &query)
+            .map_err(|e| format!("the line after the action: {e}"))?["me"]["coverLineAfter"]
+            .clone();
+        self.after[kind][0] += 1;
+        let raw = got["line"].clone();
+        let mut line = raw.clone();
+        if !line.is_null() {
+            line["token"] = json!(run.named(num(&line["token"]) as u32));
+            let at = num(&line["dueAt"]);
+            if at >= day as u64 {
+                line["dueAt"] = json!(at - day as u64);
+            }
+        }
+        match want {
+            Err(refusal) => {
+                if got["refused"] != json!(refusal) || !line.is_null() {
+                    return Err(format!(
+                        "the line after the action: {name} is answered {got}, the model's own read says the refusal `{refusal}`"
+                    ));
+                }
+                self.after[kind][1] += 1;
+                Ok(None)
+            }
+            Ok(l) => {
+                let want = line_of(l);
+                let wrong = (!got["refused"].is_null() || !same(&want, &line)).then(|| {
+                    format!(
+                        "the line after the action: {name} is answered {got}, the model's own read says the line {want} (at {time})"
+                    )
+                });
+                // (Where the chain's two answers are held to each other,
+                // that comes first: `line_then`.)
+                match wrong {
+                    Some(wrong) if !self.direct => Err(wrong),
+                    wrong => Ok(Some(Asked {
+                        who,
+                        name,
+                        market,
+                        kind,
+                        raw,
+                        line,
+                        wrong,
+                    })),
+                }
+            }
+        }
+    }
+
+    /// THE ACTION IS REALLY DONE (the one step of the block of `time`, the
+    /// model beside the chain stepped with it) and its block is over.
+    /// - The line `coverLineAfter` said before it is the line of the state
+    ///   the action left, at the action's own second: the model's
+    ///   `cover_line` of that state at `time`, figure for figure.
+    /// - The line its sender reads of the chain now is that state's line
+    ///   too. A read is answered one second after the newest block, and a
+    ///   second's interest moves a line: it is the model's `cover_line` of
+    ///   the same state at `time + 1`.
+    ///
+    /// WHERE A SECOND MOVES NO LINE (a play named for it, [`Replay::direct`])
+    /// the chain's two answers are held to each other first, with no model
+    /// between: WHAT THE FORM SAID IS WHAT HE THEN HAS.
+    pub(super) fn line_then(&mut self, run: &Run, day: u32, time: u32, asked: &Asked) -> R<()> {
+        let query = format!(
+            "{{ me(user: \"{}\") {{ coverLine(market: {}) {{ {LINE} }} }} }}",
+            asked.who, asked.market
+        );
+        let mut now = self
+            .asked(run, asked.who, &query)
+            .map_err(|e| format!("the line after the action, read again: {e}"))?["me"]["coverLine"]
+            .clone();
+        if self.direct {
+            if now.is_null() || now != asked.raw {
+                return Err(format!(
+                    "the line after the action: {} was told {} before the action and has {now} once it is done: in this play a second's interest moves no line, and the two are to be the same figures",
+                    asked.name, asked.raw
+                ));
+            }
+            self.shown[asked.kind] += 1;
+        }
+        if let Some(wrong) = &asked.wrong {
+            return Err(wrong.clone());
+        }
+        let left = line_of(self.m.cover_line(&asked.name, asked.market, time));
+        if !same(&left, &asked.line) {
+            return Err(format!(
+                "the line after the action: {} was told {} before the action; the state the action left has the line {left} (at {time})",
+                asked.name, asked.line
+            ));
+        }
+        if !now.is_null() {
+            now["token"] = json!(run.named(num(&now["token"]) as u32));
+            let at = num(&now["dueAt"]);
+            if at >= day as u64 {
+                now["dueAt"] = json!(at - day as u64);
+            }
+        }
+        let next = line_of(self.m.cover_line(&asked.name, asked.market, time + 1));
+        if !same(&next, &now) {
+            return Err(format!(
+                "the line after the action: {} was told {} before the action; a second after it is done the chain reads {now}, and the model's own read of the state it left says {next} (at {})",
+                asked.name,
+                asked.line,
+                time + 1
+            ));
+        }
+        self.after[asked.kind][2] += !now.is_null() as usize;
+        Ok(())
+    }
+
+    /// A line that was said before a step whose block is not read again
+    /// (the step was refused, or is not the only one of its block): what
+    /// the model's read had against it is said now; and a play in which
+    /// the chain's two answers are held to each other has no such step.
+    pub(super) fn unread(&self, asked: Asked) -> R<()> {
+        match asked.wrong {
+            Some(wrong) => Err(wrong),
+            None if self.direct => Err(format!(
+                "the line after the action: {} was told a line before a step that is refused or not the only one of its block, in a play that holds what is told to what he then has",
+                asked.name
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// A play in which the chain's two answers are held to each other
+    /// shows that of every kind of action.
+    pub(super) fn shown(&self) -> R<()> {
+        const KINDS: [&str; 4] = ["take", "resting order", "move", "cancel"];
+        match (0..4).find(|k| self.direct && self.shown[*k] == 0) {
+            Some(k) => Err(format!(
+                "the line after the action: this play holds what is told before an action to what he then has, and has no {} it did so for",
+                KINDS[k]
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// What was held, for the test's own line.
     pub(super) fn said(&self) -> String {
-        let h = self.held;
+        let (h, a) = (self.held, self.after);
         format!(
-            "the reads held to the model's own: {} positions ({} behind a cover, {} covered whole), {} forced-cover lines, {} answers of what the pool can pay ({} with somebody behind)",
-            h[0], h[1], h[2], h[3], h[4], h[5]
+            "the reads held to the model's own: {} positions ({} behind a cover, {} covered whole), {} forced-cover lines, {} answers of what the pool can pay ({} with somebody behind); the line after an action (asked, refused, read again after the action): take {:?}, place {:?}, move {:?}, cancel {:?}; the chain's two answers the same figures {:?}",
+            h[0], h[1], h[2], h[3], h[4], h[5], a[0], a[1], a[2], a[3], self.shown
         )
     }
 }

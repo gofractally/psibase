@@ -1392,6 +1392,33 @@ reads another's position.
   depends on what a row holds (a planted fault that took the funds away changed no quote of
   any play, and the read of them was taken out). COST: what the action costs, its covers
   among it, less its transfers.
+- `me.coverLineAfter(market, action)`: `refused line { token at { base quote } inADay { base
+  quote } dueAt }`. The model's read `coverLineAfter`: the line the person would have after an
+  action of their own in the market, sent now; or the action's refusal, in the action's own
+  words (and then no line). `action` is EXACTLY ONE of:
+  `take { mode side amount worstPrice { quote base } atLeast }`,
+  `place { mode side amount limit { quote base } kind }`,
+  `move { kind token amount }` with `kind` one of `TO_MARGIN`, `TO_SPOT`, `WITHDRAW_MARGIN`,
+  `cancel { order }`; `mode` (`SPOT`, `MARGIN`) and a limit order's `kind` (`STANDARD`,
+  `POST_ONLY`) may be left out, as in `quote`. ONE CODE PATH: the action is run by the function
+  the service's own action runs (`ex::cover::take`, `place_limit`, `moved`, `settled`), as the
+  account that asks, at the time of the block the query answers at, on a copy that is never
+  written out; then `coverLine` is read off that copy. The person's funds are read (an action
+  they could not pay for is refused as it would be). COST: that action's own, its covers
+  among it. HELD BY: before the first step of a block that is such an action, the read is
+  asked of its sender and held to the model's `cover_line_after` (the same refusal, or the
+  same line); and where the step is the only one of its block and is done, the line that was
+  said is the line of the state the action left, at the action's own second, and `coverLine`
+  read when the block is over is that state's line one second on, both by the model's read of
+  the state the step left (`tests/src/reads.rs`). NOT DIRECTLY in those plays, figure against
+  figure: a node answers a read one second after its newest block, so no read of the chain can
+  be had at the action's own second once the action is in a block, and a second's interest
+  moves a line by some atoms. WHAT A PAGE MUST KNOW is the same thing: the line shown after
+  the action can differ from the one this read gave by the interest of the seconds between.
+  DIRECTLY in the play `line-after-each-action`, where the rate stands at one part in a
+  million a year and a second moves no line: for a take, a resting order, a move and a cancel
+  the chain's two answers (this read before the action, `coverLine` after its block) are the
+  same figures, with no model between.
 - NOT CHANGED: `public.entry` runs `enterPool`'s rules with no cover made first. No vector
   has an entry that makes a cover first.
 
