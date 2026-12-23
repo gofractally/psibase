@@ -10,6 +10,11 @@
 // browser and a step runner of its own (client-host.mjs) takes them from
 // here. A visitor `p` is { context, page, cdp, authenticatorId, log,
 // visited, hasPrf }.
+//
+// `carryOn` HAS A CHECK OF ITS OWN, carry-on.selftest.mjs: the function is
+// run in a headless browser over stand-in pages (no chain, and nothing
+// that listens), and held to pressing a screen's button once.
+//   PLAYWRIGHT_CORE=<a folder that holds node_modules/playwright-core> node carry-on.selftest.mjs
 
 export const S = "https";
 export const T = 30000;
@@ -56,6 +61,97 @@ export const equip = async (p, page, hasPrf, from) => {
     return { cdp, authenticatorId };
 };
 
+/**
+ * THE VAULT PAGE'S MAIN BUTTON (#act), PRESSED AS A PERSON PRESSES IT: ONCE FOR A SCREEN (gofractally/psibase#3202).
+ *
+ * A SCREEN: the vault's page at an address (its host and path), under a heading (#title), with words on its button.
+ * The address's query is no part of it: that differs each time round a circle (the handle of what the passkey gave).
+ *
+ * A SHOWING of a screen: from when the page puts the button up until it takes it away (the vault's pages hide it:
+ * `hidden`), puts another heading or other words there, or the document is left. A button that is still up after
+ * its press, while the page does what the press asked, is THE SAME SHOWING, however long that takes and whether or
+ * not the page writes the same words again meanwhile (the vault's own page does, after a press): it is not pressed
+ * again. A button that was taken away and is up again, or is met in another document, is ANOTHER SHOWING, however
+ * fast it came. That is counted where it happens, on the button itself, by an observer put there at the first look:
+ * a showing that went and came between two looks is not missed, and a look that failed decides nothing.
+ *
+ * THE RULE: the first showing of a screen is pressed, once. A LATER SHOWING OF A SCREEN THAT WAS PRESSED IS NOT
+ * PRESSED: its press led back to it, and `look` throws, naming the screen, its words and how often it came. (The
+ * vault's "Not a key this passkey makes", whose button "Use another passkey" leads to the passkey and back to
+ * itself where the device has one passkey: pressed 268 times in 90 s before this.) A press that could not be made
+ * (the button was not active, or went) is no press: it is made at a later look.
+ *
+ * NO SCREEN IS ALLOWED TWICE. On the roads the walks are carried along by this (a sign-up in the vault's window, a
+ * log-in by the passkey page, the vault's question on the way into an app, a vault that is opened) each of the
+ * vault's screens is come to once. The page's own "Try again" is pressed once like any other, and a second one ends
+ * the carrying with its words. ONE SCREEN OF THE VAULT DOES ASK FOR ITS PRESS TWICE, BY DESIGN: "Destroy keys",
+ * which says "Press the button again" when the visitor is back from the passkey. No walk is carried through it by
+ * this; one that is to be needs that screen allowed here, by what its page says, and not a count for every screen.
+ */
+const vaultButton = () => {
+    const screens = new Map();
+    /** Each press, in order: `{ at, heading, button }`. */
+    const pressed = [];
+    /** The showing looked at last, in this carrying: which, of which screen, and whether it was pressed. */
+    let up;
+    /** One look, and the press if it is due. Gives the screen that is up and whether this showing of it was pressed; nothing where no button is up. */
+    const look = async (page) => {
+        // ONE BUTTON OF ONE DOCUMENT, from the look to the press: where the page was left meanwhile both end there.
+        const act = await page.$("#act").catch(() => null);
+        if (!act) return undefined;
+        try {
+            const seen = await act
+                .evaluate((act) => {
+                    if (act.hidden) return null;
+                    const said = (el) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
+                    const screen = [`${location.host}${location.pathname}`, said(document.getElementById("title")), said(act)];
+                    // (Kept on the button: it is this button's, in this document, for as long as either is there.)
+                    let known = act.__carryOn;
+                    if (!known) {
+                        known = act.__carryOn = { id: Math.random().toString(36).slice(2), away: 0, at: -1, words: "", shown: 0 };
+                        // (Taken away: `hidden` put on a button that did not have it.)
+                        known.count = (records) => {
+                            for (const record of records) if (record.oldValue === null) known.away++;
+                        };
+                        known.watch = new MutationObserver(known.count);
+                        known.watch.observe(act, { attributes: true, attributeFilter: ["hidden"], attributeOldValue: true });
+                    }
+                    known.count(known.watch.takeRecords());
+                    const words = screen.join("\n");
+                    if (known.at !== known.away || known.words !== words) Object.assign(known, { at: known.away, words, shown: known.shown + 1 });
+                    return { showing: `${known.id}#${known.shown}`, at: screen[0], heading: screen[1], button: screen[2] };
+                })
+                .catch(() => undefined);
+            // (Between two pages, or the button went as it was looked at.)
+            if (!seen) return undefined;
+            // (Told from the last one HERE: a showing whose look was lost on its way back is still new at the next, and
+            // what a carrying before this one looked at is new to this one.)
+            if (seen.showing !== up?.showing) {
+                const key = [seen.at, seen.heading, seen.button].join("\n");
+                const screen = screens.get(key) ?? { at: seen.at, heading: seen.heading, button: seen.button, came: 0, pressed: 0 };
+                screens.set(key, screen);
+                screen.came++;
+                up = { showing: seen.showing, screen, pressed: false };
+                if (screen.pressed)
+                    throw Object.assign(
+                        new Error(
+                            `the vault's page came back to a screen whose button was pressed already: "${screen.heading}", with the button "${screen.button}" (${screen.at}). It has come ${screen.came} times and was pressed once; the press led back to it, and it is not pressed again`,
+                        ),
+                        { screen: { ...screen } },
+                    );
+            }
+            if (!up.pressed && (await act.click({ timeout: 5000 }).then(() => true, () => false))) {
+                up.pressed = true;
+                up.screen.pressed++;
+                pressed.push({ at: up.screen.at, heading: up.screen.heading, button: up.screen.button });
+            }
+            return { ...up.screen, pressed: up.pressed };
+        } finally {
+            await act.dispose().catch(() => {});
+        }
+    };
+    return { look, pressed };
+};
 
 /**
  * Carries a sign-up or sign-in on from the first screen's button to the
@@ -64,22 +160,43 @@ export const equip = async (p, page, hasPrf, from) => {
  *
  * `switching`: the supervisor's switching page, which asks before an app is
  * switched to another of its accounts, is answered too (one press).
+ *
+ * THE VAULT PAGE'S MAIN BUTTON IS PRESSED ONCE FOR A SCREEN, AND A SCREEN THAT COMES BACK AFTER ITS PRESS ENDS THE
+ * CARRYING (`vaultButton`, above): this throws, naming the screen.
+ *
+ * WHAT WAS PRESSED THERE IS GIVEN BACK WITH WHAT WAS DONE, as `did.pressed`: one `{ at, heading, button }` for each
+ * press of the vault page's button, in order (`did.pressed.length`: how many). `did` itself is as it always was,
+ * the names of the things done once and nothing of that button: walks count it and compare it. What this throws
+ * carries both (`error.did`, `error.pressed`; and `error.screen`, where a screen came back).
+ *
+ * `limit`: how long it carries on before it gives up, in milliseconds.
  */
-export const carryOn = async (p, name, { password, host, switching = false } = {}) => {
+export const carryOn = async (p, name, { password, host, switching = false, limit = 90000 } = {}) => {
     if (!host) throw new Error("carryOn: which host is the visitor on their way to?");
     // (The network's name, with its port: what follows the app's name in the host.)
     const root = host.slice(host.indexOf(".") + 1);
     // (The page the visitor is on: it becomes the vault's window when a sign-up's passkey is made there.)
     let page = p.page;
     const did = [];
+    const vault = vaultButton();
+    // (Beside the names, not among them: `did.length`, `did.join()` and what is written of `did` are as they were.)
+    Object.defineProperty(did, "pressed", { value: vault.pressed });
+    const said = () => `did: ${did.join(", ") || "nothing"}; pressed on the vault's page: ${vault.pressed.map((one) => `"${one.button}" under "${one.heading}"`).join(", ") || "nothing"}`;
+    const ended = (why, more) => Object.assign(new Error(`${why}; ${said()}`), { did, pressed: vault.pressed, ...more });
+    /** The vault's screen that is up, as of the look before this one. */
+    let standing;
     const once = async (what, run) => {
         if (did.includes(what)) return;
         did.push(what);
         await run();
     };
-    const end = Date.now() + 90000;
+    const end = Date.now() + limit;
     for (;;) {
-        if (Date.now() > end) throw new Error(`did not reach ${host}; did: ${did.join(", ") || "nothing"}`);
+        if (Date.now() > end)
+            throw ended(
+                `did not reach ${host}${standing ? `: the vault's page still shows "${standing.heading}", with the button "${standing.button}" (${standing.at}), which ${standing.pressed ? "was pressed once and is not pressed again" : "could not be pressed"}` : ""}`,
+            );
+        standing = undefined;
         const at = new URL(page.url());
         // (The app's host also serves the entering page, which a visitor passes on the way in and
         // out: gofractally/psibase#2380. That is not the app.)
@@ -138,7 +255,10 @@ export const carryOn = async (p, name, { password, host, switching = false } = {
             });
         } else if (new URL(page.url()).host.startsWith("vault.") && (await visible(page, "#act:not([hidden])"))) {
             // (A passkey asked for before this window had the device, or without a press: the page offers the press.)
-            await page.click("#act").catch(() => {});
+            // ONCE FOR A SCREEN: `vaultButton`.
+            standing = await vault.look(page).catch((error) => {
+                throw ended(`did not reach ${host}: ${error.message}`, { screen: error.screen });
+            });
         } else if (p.invitePage && new URL(page.url()).host === `home.${root}` && !new URL(page.url()).pathname.startsWith("/common/enter") && host !== `home.${root}`) {
             // A sign-up lands in Home. The visitor then goes where they were going, as the account they now are.
             await once("to-app", async () => {
