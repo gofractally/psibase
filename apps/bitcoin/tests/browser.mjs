@@ -529,7 +529,7 @@ await step(a, 'NOTHING IS SENT WITH NOBODY PRESSING: when Bitcoin has made the p
     await shows("what the bridge holds", held, `${btcText(credited)} btc`);
     check(prompts() === 0, `proving asked for the passkey ${prompts()} times`);
     await shot("06-held");
-    return `nothing sent until the press; then ${now} held, and the relay went from block ${relayBefore} to ${second.height} by the page's own transaction`;
+    return `nothing sent until the press; then ${btcText(credited)} btc held, as Move in said, and the relay went from block ${relayBefore} to ${second.height} by the page's own transaction`;
 });
 
 await step(a, "a withdrawal that is in no batch yet can be taken back: Cancel is on its line, and what was set aside is held for the account again", async () => {
