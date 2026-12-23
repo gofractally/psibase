@@ -434,6 +434,22 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
     );
     assert!(unread["data"]["orderMost"].is_null(), "{unread}");
     fixture.insert("order-most-unread".into(), unread);
+    // THE MOST OF AN ORDER WHERE NONE CAN BE HAD (nothing in the margin account): nought, and the service's own
+    // reason, which a page shows where its form says a refusal.
+    let mut empty = margin_world();
+    empty.sign_in("alice");
+    let none = answer_of(
+        &mut empty,
+        "order-most",
+        json!({ "market": 1, "side": "SELL", "limitQuote": "9", "limitBase": "4", "taking": false }),
+    );
+    let said = &none["data"]["orderMost"];
+    assert!(
+        said["most"].to_string().trim_matches('"') == "0"
+            && said["refused"].as_str().is_some_and(|why| !why.is_empty()),
+        "{none}"
+    );
+    fixture.insert("order-most-refused".into(), none);
     // THE MARGIN PLAY: alice moves collateral in, sells short at market (a loan), posts a margin order
     // that borrows at its posting and a spot order, an hour passes, another margin order is posted and
     // cancelled a day later (all it gives back pays the loan), and funds go out to the exchange balance

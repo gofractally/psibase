@@ -1,1 +1,1 @@
-query($market: Int!, $side: String!, $limitQuote: UInt64!, $limitBase: UInt64!, $taking: Boolean!) { orderMost(market: $market, side: $side, limitQuote: $limitQuote, limitBase: $limitBase, taking: $taking) }
+query($market: Int!, $side: String!, $limitQuote: UInt64!, $limitBase: UInt64!, $taking: Boolean!) { orderMost(market: $market, side: $side, limitQuote: $limitQuote, limitBase: $limitBase, taking: $taking) { most refused } }

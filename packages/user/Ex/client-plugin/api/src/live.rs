@@ -497,6 +497,20 @@ shape! {
 }
 
 shape! {
+    /// The most a margin order of one side can be now (`orderMost`), as a
+    /// form asks when "Max" or a part of it is pressed. `most`: in base
+    /// atoms, an amount whose order is taken as the account stands; of a
+    /// market order, what the order would trade. 0: no order is taken, and
+    /// `refused` says why in the service's own text (what the smallest
+    /// order that is not too small a thing is refused with). `refused` is
+    /// null where an order can be had.
+    pub struct OrderMost {
+        pub most: u64,
+        pub refused: Option<String>,
+    }
+}
+
+shape! {
     /// Behind "Details" only: how the service files the loan.
     pub struct OwesDetails {
         pub step: i32,

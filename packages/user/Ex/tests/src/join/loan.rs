@@ -429,7 +429,9 @@ fn the_pages_margin_queries_over_a_loan_are_answered_over_the_chain_as_over_the_
     // THE MOST OF AN ORDER is said, and is no less than what an order that passes trades.
     for (side, most, passes) in [("BUY", data(9), buys), ("SELL", data(10), sells)] {
         assert!(
-            number(&most["orderMost"]) >= number(&passes["base"]) && number(&passes["base"]) > 0,
+            number(&most["orderMost"]["most"]) >= number(&passes["base"])
+                && number(&passes["base"]) > 0
+                && most["orderMost"]["refused"].is_null(),
             "{side}: the most of an order is less than an order that passes: {most}, {passes}"
         );
     }
