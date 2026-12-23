@@ -770,10 +770,14 @@ fn play_own(name: &str) {
 /// payment's. The file does not state his principal between the two, so
 /// the reads' test cannot hold that line's `interest` to the file. Here
 /// it is held another way, on two chains that play
-/// `cover-payment-after-covers` up to its payment by one who was covered
-/// and not yet settled. On one, another's poke settles him first, and his
-/// payment is then an ordinary one. On the other his payment settles him
-/// itself. The same payment: the same line.
+/// `cover-payment-after-covers` up to its first payment by one who was
+/// covered and not yet settled. Two are behind there, and an action
+/// settles one of them before anything of its own (`sweep` 1), the first
+/// in the collection's order. The payer here is the OTHER one: no
+/// collection of his payment's reaches him, his own act settles him. On
+/// one chain others' pokes settle both first, and his payment is then an
+/// ordinary one. On the other his payment settles him itself. The same
+/// payment: the same line.
 #[test]
 fn a_payment_that_settles_its_sender_says_its_own_interest() {
     let (vector, _) = in_model_order(&file("cover-payment-after-covers")).unwrap();
@@ -791,20 +795,30 @@ fn a_payment_that_settles_its_sender_says_its_own_interest() {
             }) && states(s, "transfers", &|t| t["data"]["w"] == "repay")
         })
         .expect("the file has a payment that settles its sender");
-    let payer = acct(all[at]["sender"].as_str().unwrap());
+    // The one that step's own collection settles, and the next one behind.
+    let first = all[at]["sender"].as_str().unwrap();
+    let next = all[at..].iter().find_map(|s| {
+        let said = s["expect"]["events"].as_array()?;
+        let behind = |e: &&Value| e["name"] == "covered" && e["fields"][0] != first;
+        said.iter().find(behind)?["fields"][0].as_str()
+    });
+    let first = acct(first);
+    let payer = acct(next.expect("the file settles a second one after that step"));
     let other = acct(all[0]["sender"].as_str().unwrap());
-    assert_ne!(payer, other);
+    assert!(payer != other && first != other && payer != first);
     let (market, token) = (&all[at]["args"]["market"], &all[at]["args"]["token"]);
     let payment = json!({ "market": market, "token": token, "amount": "10000" });
-    // How many times an action settled the payer: the transfers a cover
-    // is owed out of his own margin row.
-    let row = format!("ex.{payer}.17.{}", num(market));
-    let covers = |done: &Done| {
+    // How many times an action settled an account: the transfers a cover
+    // is owed out of its own margin row.
+    let covers_of = |done: &Done, who: AccountNumber| {
+        let row = format!("ex.{who}.17.{}", num(market));
         let settles = |t: &&Sent| t.data["w"] == "cover" && address_text(&t.from) == row;
         done.sent.iter().filter(settles).count()
     };
-    // The payer's line of the payment, and whether the payment settled him.
-    let line = |settled_first: bool| -> (Value, usize) {
+    let covers = |done: &Done| covers_of(done, payer);
+    // The payer's line of the payment; whether the payment settled him, and
+    // whether its collection settled the first.
+    let line = |settled_first: bool| -> (Value, usize, usize) {
         let (mut run, day) = begun(driver::fresh_chain(), &vector).unwrap();
         let mut block = None;
         for step in &all[..=at] {
@@ -840,7 +854,7 @@ fn a_payment_that_settles_its_sender_says_its_own_interest() {
         }
         let paid = run.play(payer, "toMargin", &payment);
         assert_eq!(paid.refused, None);
-        let settled = covers(&paid);
+        let settled = (covers(&paid), covers_of(&paid, first));
         run.b.chain.finish_block();
         run.b.chain.start_block();
         let query = format!(
@@ -848,12 +862,13 @@ fn a_payment_that_settles_its_sender_says_its_own_interest() {
             super::margin_reads::LINE
         );
         let said = super::queries::ask(&run.b.chain, Some(payer), &query).unwrap();
-        (said["me"]["history"][0].clone(), settled)
+        (said["me"]["history"][0].clone(), settled.0, settled.1)
     };
-    let (before, by_poke) = line(true);
-    let (itself, by_payment) = line(false);
-    // The twin is the one meant: the poke settled him, or his payment did.
-    assert_eq!((by_poke, by_payment), (0, 1));
+    let (before, by_poke, _) = line(true);
+    let (itself, by_payment, collected) = line(false);
+    // The twin is the one meant: the pokes settled him, or his payment did;
+    // and his payment's collection settled the first, not him.
+    assert_eq!((by_poke, by_payment, collected), (0, 1, 1));
     assert_eq!(num(&before["repaid"]), 10_000, "{before}");
     assert!(num(&before["interest"]) > 0, "{before}");
     assert_eq!(itself, before);
