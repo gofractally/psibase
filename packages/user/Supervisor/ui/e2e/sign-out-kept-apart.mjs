@@ -70,8 +70,25 @@
 //   7.5  B presses Home's "Sign out"; Safari ends and is started again: Home stays nobody's (whatever it is told
 //        when it asks whether this browser is signed in), the sign-in page offers B only with its passkey, and THE
 //        PASSKEY IS ASKED FOR before Home is B's. What 6.4 to 6.6 hold, with Safari's end between.
+//   7.6  WHAT EVERY ACCOUNT FROM BEFORE MEETS ONCE. The vault's own record that Home was given B is made as it was
+//        written before it said at which epoch (the epoch is taken out of it, in the vault's own storage: Vault
+//        enter/make-grant.ts); Safari ends. Home goes through the sign-in page by itself ONCE, the vault's own page
+//        asks nothing and gives nothing, and Home rests at its note for B. HOME'S HOST STILL TAKES THE BROWSER FOR
+//        B: the round found B's login there and did not make it, so it is not taken back, and nobody is shown as
+//        signed out.
+//   7.7  B presses at Home's note: ONE press, the vault's own page asks ONCE whether Home may use B, the passkey is
+//        not asked for, and Home acts as B. (The record says the epoch from here on.)
+//   7.8  Safari ends once more: Home acts as B, nothing pressed, nothing asked.
 //   8.1  C signs up in the same browser.  8.2  Safari ends AT ONCE, THE NOTE OF C'S ARRIVAL STILL HELD
 //        (`__Host-ARRIVED`: no sign-in page has seen C yet): Home acts as C, nothing pressed, nothing asked.
+//   8.3  Safari ends ONCE MORE. The note of C's arrival was taken up in 8.2, so the sign-in page's record has Home
+//        entered as C; ITS PLUGINS HAVE NEVER MET C (C signed up on the vault's own page, and the frame under Home
+//        that was told lost what it kept when Safari ended), AND THE VAULT'S FRAME UNDER THE SIGN-IN PAGE HOLDS NO
+//        KEY. Nothing is removed for this: it is where a second start of Safari leaves every account that signed
+//        up and has not signed in at a sign-in page since. Home acts as C, nothing pressed, nothing asked: the
+//        login cannot be made for want of a key and the round goes on without it (sign-in/quiet-entry.ts), and THE
+//        SIGN-IN PAGE TOLD ITS PLUGINS OF C ONCE (sign-in/adopt-tries.ts: counted by the console's line for each
+//        refused try; eight tries of it held the page for about eight seconds).
 //   9.1  D signs up.  9.2  THE NOTE OF D'S ARRIVAL IS GONE (five minutes on: the cookie is removed) and no sign-in
 //        page was seen meanwhile; Safari ends. Home, opened by its address, GOES THROUGH THE SIGN-IN PAGE BY ITSELF
 //        AT MOST ONCE AND RESTS AT ITS NOTE for D; loaded again, it does not go round again.
@@ -158,6 +175,29 @@
 // key is behind its account then). AND (planted in sign-in/probe-answer.ts `answerFor`): the kept-apart rule asked
 // before "the asker was left". 2.5 fails: Home is told that the browser is signed in, and the new tab goes to the
 // sign-in page and rests there.
+// AND THE LINES OF 7 TO 9 (gofractally/psibase#3208), each fault planted in the page named, built and installed in
+// place of the tree's:
+//   sign-in/main.ts `start`: a round nobody pressed for that finds no session of the sign-in pages' own is not sent
+//     straight back. 9.5 fails: the tab rests on the sign-in page.
+//   Vault enter/page.ts: the sign-in page's word that its record has the app entered as the account is taken as
+//     given, sent or not. 7.4 fails: the vault's own page asks no time.
+//   Home main.ts: the tab's note of the round it made is not let go when the frame says the account.
+//     7.2, 7.8, 8.2, 8.3 and 9.4 fail: the note is still kept.
+//   sign-in/main.ts `enterApp`: the round never goes on without a login. 8.3 fails, and nothing else: Home comes
+//     back by its note, the sign-in page, the name typed and the passkey.
+//   sign-in/adopt-tries.ts: the vault's refusal tried again as it was before (eight tries, most of a second apart).
+//     8.3 fails, on the count alone.
+//   sign-in/main.ts `resumeHandOver`: the app's login taken back whatever the round found there. 7.6 fails: Home's
+//     host takes the browser for nobody (and 7.7, 7.8 and 8.1 after it, where the walk stops).
+//   Vault enter/again.ts `givenAgain`: the epoch the record says not compared with the one that stands. 7.6 fails:
+//     Home acts as B with no question, on a record that says no epoch (and 7.7 after it: nothing is left to ask).
+//     7.5 HOLDS UNDER THAT FAULT: after "Sign out" the sign-in pages' record no longer has Home entered as B and the
+//     vault's own key for B is gone, so the rule that gives again is not come to.
+//   left-list.ts `takeUpLeft` and sign-in/main.ts (the question's "Log out"): an app left by its own "Log out"
+//     stays entered in the sign-in pages' record. 7.1 fails, where the "Log out" is pressed (the wallet is entered
+//     again at once), and the walk stops there: 7.3 is not come to.
+// 9.2 HAS NO FAULT BUILT AGAINST IT: what holds it is Home's rule for a round made by itself (Home ui/src/desk.ts
+// `comesBack`) and the tab's note of the round it made (common-lib account.ts), each with unit tests of its own.
 //
 //   VAULT_PARTITIONED=1 FRAMES_PARTITIONED=1 VAULT_APPROVE=1 [HASHED_USER=1]
 //       node --import <a folder that holds partitioned.mjs beside playwright-core>/partitioned.mjs sign-out-kept-apart.mjs
@@ -260,6 +300,45 @@ const framesStorageGone = async (marked) => {
             asked.onerror = () => (clearTimeout(late), no(asked.error));
         });
     return { items: items.length, databases: databases.length, left: named().length + (await kept()).length };
+};
+/**
+ * Runs in a file of the vault's host that runs no script, on the vault's own storage: THE VAULT'S OWN RECORD THAT `app`
+ * WAS GIVEN one of `spellings` IS MADE AS IT WAS WRITTEN BEFORE IT SAID AT WHICH EPOCH (Vault enter/make-grant.ts: its
+ * `epoch` is taken out; the rest of it stays as it is). How many such records there are, how many said an epoch, and
+ * how many still do.
+ */
+const recordFromBefore = async ({ spellings, app }) => {
+    // (Not opened where it is not there: opening would make an empty one, which the vault's pages could not use.)
+    if (!(await indexedDB.databases()).some((one) => one.name === "psibase-vault")) return { found: 0, said: 0, left: 0 };
+    const db = await new Promise((ok, no) => {
+        const asked = indexedDB.open("psibase-vault");
+        asked.onsuccess = () => ok(asked.result);
+        asked.onerror = () => no(asked.error);
+    });
+    try {
+        const records = (mode, fn) =>
+            new Promise((ok, no) => {
+                const tx = db.transaction("vaults", mode);
+                const asked = fn(tx.objectStore("vaults"));
+                tx.oncomplete = () => ok(asked.result);
+                tx.onabort = tx.onerror = () => no(tx.error);
+            });
+        // (`partition:<the chain>:<the account>:<the app>`.)
+        const mine = async () =>
+            (await records("readonly", (store) => store.getAll())).filter((one) => {
+                const [kind, , account, of, ...more] = String(one?.id).split(":");
+                return kind === "partition" && spellings.includes(account) && of === app && !more.length;
+            });
+        const before = await mine();
+        for (const one of before) {
+            const written = { ...one };
+            delete written.epoch;
+            await records("readwrite", (store) => store.put(written));
+        }
+        return { found: before.length, said: before.filter((one) => one.epoch !== undefined).length, left: (await mine()).filter((one) => one.epoch !== undefined).length };
+    } finally {
+        db.close();
+    }
 };
 /** Who the wallet's own host takes the browser for, asked by the wallet's page with the browser's cookies. */
 const askedOfItsHost = async () => (await (await fetch("/common/whoami", { cache: "no-store" })).json()).account;
@@ -999,22 +1078,28 @@ try {
     /**
      * HOME, LOADED in `tab` WITH NOTHING PRESSED, AT REST AT ITS NOTE FOR `who`: the node names `who`, this device's
      * supervisor says nobody, and the dock says so with its one press for the account, at rest. `rounds`: how often
-     * the tab set out for the sign-in page by itself on the way (the address a round nobody pressed for begins with).
+     * the tab set out FROM HOME for the sign-in page by itself on the way (the address a round nobody pressed for
+     * begins with; a round that passes the vault's own page comes to the sign-in page a second time on its way back,
+     * which is not a second round). `way`: the hosts the tab went by, in order.
      */
     const restsAtItsNote = async (tab, who, what, load = () => tab.goto(`${HOME}/`)) => {
         let rounds = 0;
-        let quiet = false;
+        let last = "";
+        const way = [];
         const counting = (frame) => {
             if (frame !== tab.mainFrame()) return;
-            let now = false;
+            let to;
             try {
-                const to = new URL(frame.url());
-                now = to.host === AT.signIn && to.pathname === "/sign-in.html" && to.searchParams.get("quiet") === "1";
+                to = new URL(frame.url());
             } catch {
-                // Not an address.
+                return; // Not an address.
             }
-            if (now && !quiet) rounds += 1;
-            quiet = now;
+            if (!/^https?:$/.test(to.protocol)) return;
+            const quiet = to.host === AT.signIn && to.pathname === "/sign-in.html" && to.searchParams.get("quiet") === "1";
+            if (quiet && last === AT.home) rounds += 1;
+            const at = `${to.host.split(".")[0]}${quiet ? " (quiet)" : ""}`;
+            if (way[way.length - 1] !== at) way.push(at);
+            last = to.host;
         };
         tab.on("framenavigated", counting);
         try {
@@ -1030,7 +1115,7 @@ try {
                 },
                 90000,
             );
-            return { says, rounds, mark: await markOf(tab) };
+            return { says, rounds, way: way.join(" > "), mark: await markOf(tab) };
         } finally {
             tab.off("framenavigated", counting);
         }
@@ -1240,6 +1325,61 @@ try {
         },
         { fatal: false },
     );
+    await walked(
+        "7.6",
+        `what every account from before meets once: the vault's own record that Home was given ${B.name} is as it was written before it said at which epoch (the epoch taken out of it, in the vault's own storage); Safari ends and is started again; Home, opened by its address, goes through the sign-in page by itself once, the vault's own page asks nothing and gives nothing, Home rests at its note for ${B.name}, and Home's host still takes the browser for ${B.name}`,
+        async () => {
+            await backInHome(tabOfB, B, `Home as ${B.name}, before the vault's record is made the one from before`);
+            await tabOfB.goto("about:blank").catch(() => {});
+            // (In a file of the vault's host that runs no script: no page of the vault starts by this.)
+            await broom.goto(`${originOf("vault")}/common/whoami`).catch(() => {});
+            check(hostOf(broom) === `vault.${ROOT}`, `the tab could not be taken to the vault's host: it is at ${hostOf(broom)}`);
+            const record = await broom.evaluate(recordFromBefore, { spellings: B.spellings, app: "home" });
+            await broom.goto("about:blank").catch(() => {});
+            check(record.found === 1 && record.said === 1 && record.left === 0, `the vault's own storage holds ${record.found} record(s) that Home was given ${B.name}, of which ${record.said} said an epoch and ${record.left} still do(es): this line is of ONE record, which said one and no longer does`);
+            const ended = await safariEnded();
+            const from = { presses: p.presses, asked: p.asked.length, questions: questions.length };
+            const whoseAtHome = async () => (hostOf(tabOfB) === AT.home ? await tabOfB.evaluate(askedOfItsHost).catch(() => undefined) : undefined);
+            const rest = await restsAtItsNote(tabOfB, B, `Home at rest at its note for ${B.name}, the vault's record being the one from before`).catch(async (e) => {
+                // (Where it rests, who Home's host takes the browser for there, and who this device's supervisor says: a Home that acts as the account was given its keys.)
+                const at = `${hostOf(tabOfB)}${new URL(tabOfB.url()).pathname}`;
+                const whose = await whoseAtHome();
+                const home = hostOf(tabOfB) === AT.home ? await homeSays(tabOfB) : undefined;
+                const acts = home?.device ? `${home.device}: HOME ACTS AS ${home.device}, ITS PAGES WERE GIVEN THE KEYS WITH NO QUESTION` : "NOBODY";
+                if (e instanceof Error) e.message = `${e.message}; THE TAB RESTS AT ${at}${hostOf(tabOfB) === AT.home ? `, HOME'S HOST TAKES THE BROWSER FOR ${whose || "NOBODY"}, AND THIS DEVICE'S SUPERVISOR SAYS ${acts}` : ""}`;
+                throw e;
+            });
+            const whose = await whoseAtHome();
+            const cost = `${p.presses - from.presses} press(es); the passkey was asked ${askedSince(from.asked).join(", ") || "nothing"}; the vault's own page asked ${questions.slice(from.questions).join(", ") || "nothing"}`;
+            check(names(whose, B), `HOME'S HOST TAKES THE BROWSER FOR ${whose || "NOBODY"} after the round Home made by itself: the login the round found there was taken back, and ${B.name} is shown as signed out`);
+            check(rest.rounds === 1, `Home set out for the sign-in page ${rest.rounds} time(s) by itself, not once (the tab went ${rest.way}). ${cost}`);
+            check(p.presses === from.presses && p.asked.length === from.asked && questions.length === from.questions, `something was pressed, asked of the passkey or asked by the vault's own page while Home came to rest: ${cost}`);
+            return `the epoch taken out of the vault's own record that Home was given ${B.name} (${record.found} record, in the vault's own storage); ${ended}; Home set out for the sign-in page ${rest.rounds} time(s) by itself (the tab went ${rest.way}) and rests at its note "${rest.says}"; Home's host takes the browser for ${whose}; ${cost}`;
+        },
+        { fatal: false },
+    );
+    await walked(
+        "7.7",
+        `${B.name} presses at Home's note: one press, the vault's own page asks once whether Home may use ${B.name}, the passkey is not asked for, and Home acts as ${B.name}`,
+        async () => {
+            // (From where 7.6 left the tab: at Home, at its note. Where it is not at Home, Home is opened by its address.)
+            const back = await backInHome(tabOfB, B, `Home as ${B.name}, from its note`, async () => void (hostOf(tabOfB) === AT.home || (await tabOfB.goto(`${HOME}/`))));
+            const cost = `on the way: ${back.met.join("; ") || "nothing was met"}; ${back.presses} press(es); the passkey was asked ${back.asked.join(", ") || "nothing"}; the vault's own page asked ${back.questions.join(", ") || "nothing"}`;
+            check(back.questions.length === 1, `THE VAULT'S OWN PAGE ASKED ${back.questions.length} TIME(S) whether Home may use ${B.name}, not once: its record does not say that Home was given ${B.name} at the epoch that stands, and a person pressed for this round. ${cost}`);
+            check(back.presses === 1 && back.asked.length === 0, `more was needed than the one press at Home's note and the vault's own question: ${cost}`);
+            return `Home acts as ${B.name} again; ${cost}`;
+        },
+        { fatal: false },
+    );
+    await walked(
+        "7.8",
+        `Safari ends and is started again once more (the vault's record says the epoch again, since 7.7); Home, opened by its address, acts as ${B.name}: nothing is pressed and nothing is asked`,
+        async () => {
+            const ended = await safariEnded();
+            return `${ended}; ${unasked(B, await backInHome(tabOfB, B, `Home as ${B.name} after Safari was started again`))}`;
+        },
+        { fatal: false },
+    );
 
     // ====================================================================== 8
     let windowOfC;
@@ -1258,6 +1398,33 @@ try {
             const ended = await safariEnded();
             check(await arrivalNoted(), `the note of the arrival went while Safari was ended`);
             return `${ended}; ${unasked(C, await backInHome(windowOfC, C, `Home as ${C.name} after Safari was started again`))}`;
+        },
+        { fatal: false },
+    );
+    await walked(
+        "8.3",
+        `Safari ends and is started again once more, the note of ${C.name}'s arrival taken up in 8.2: the sign-in page's plugins have never met ${C.name} and the vault's frame under it holds no key; Home, opened by its address, acts as ${C.name}: nothing is pressed, nothing is asked, and the sign-in page told its plugins of ${C.name} once`,
+        async () => {
+            check(!(await arrivalNoted()), `a note of an arrival is still held (__Host-ARRIVED): the sign-in page of 8.2 did not take it up, and this line would be 8.2 again`);
+            const ended = await safariEnded();
+            // (What the tab's console is told by the sign-in page's calls to its plugins: common-lib writes a line for each call that is refused, and the plugin's reason after it.)
+            const heard = { notMet: 0, told: 0 };
+            const hearing = (message) => {
+                const text = message.text();
+                if (/Account is not known to this device/.test(text)) heard.notMet += 1;
+                if (/Call to host:login\/admin->adoptVaultAccountFor failed/.test(text)) heard.told += 1;
+            };
+            windowOfC.on("console", hearing);
+            let back;
+            try {
+                back = await backInHome(windowOfC, C, `Home as ${C.name} after Safari was started again once more`);
+            } finally {
+                windowOfC.off("console", hearing);
+            }
+            const said = unasked(C, back);
+            check(heard.notMet === 1, `THIS LINE DID NOT MEET WHAT IT IS OF: the sign-in page's plugins said ${heard.notMet} time(s) that ${C.name} is not known to this device, not once; where they know ${C.name} the login is made as ever and nothing here is shown`);
+            check(heard.told === 1, `THE SIGN-IN PAGE TOLD ITS PLUGINS OF ${C.name} ${heard.told} TIME(S) AND WAS REFUSED EACH TIME, not once: the vault's frame under it holds no key and no wait brings one, and each further try holds the page for most of a second`);
+            return `${ended}; the sign-in page's plugins said once that ${C.name} is not known to this device, were told of ${C.name} ${heard.told} time(s) and refused for want of a key; ${said}`;
         },
         { fatal: false },
     );
