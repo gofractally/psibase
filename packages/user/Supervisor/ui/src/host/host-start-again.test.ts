@@ -32,7 +32,7 @@ const empty = { error: null, request: 0, hostCalls: [], outside: [], log: [], ne
  * "held", the pages answer when the test says. `plugin`: the apps have one (else the node says there is none).
  */
 const made = (o: { brokerFails?: unknown[]; pluginFails?: unknown[]; room?: "none" | "held"; plugin?: true } = {}) => {
-    const n = { files: 0, brokerStarts: 0, pluginStarts: 0, rooms: 0, added: [] as string[] };
+    const n = { files: 0, brokerStarts: 0, pluginStarts: 0, rooms: 0, added: [] as string[], asked: [] as string[] };
     const timers: { run: () => void; ms: number }[] = [];
     const log: string[] = [];
     const held: (() => void)[] = [];
@@ -42,6 +42,15 @@ const made = (o: { brokerFails?: unknown[]; pluginFails?: unknown[]; room?: "non
         loadsPlugins: () => undefined,
         listen: () => undefined,
         addPlugin: (app: string) => (n.added.push(app), empty),
+        // (A plugin that runs answers at once: a call with "ok", a live query with its first answer.)
+        call: (app: string, method: string) => {
+            const request = n.asked.push(`call ${app}.${method}`);
+            return { ...empty, request, outside: [{ to: `${app}/view`, from: app, inReplyTo: request, method: "ok", json: "[]" }] };
+        },
+        live: (app: string) => {
+            const request = n.asked.push(`live ${app}`);
+            return { ...empty, request, outside: [{ to: `${app}/view`, from: app, inReplyTo: request, method: "next", json: "", live: { block: 7, pending: false, followed: false, answer: new Uint8Array([9]) } }] };
+        },
     };
     vi.spyOn(Broker, "start").mockImplementation(async () => {
         const failure = (o.brokerFails ?? [])[n.brokerStarts++];
@@ -72,7 +81,20 @@ const made = (o: { brokerFails?: unknown[]; pluginFails?: unknown[]; room?: "non
         const channel: Channel = { app, send: (payload) => void said.push(payload) };
         const states = () => said.flatMap((p) => (p.kind === "state" ? [`${p.state.status}${p.state.reason ? `: ${p.state.reason}` : ""}`] : []));
         const replies = () => said.flatMap((p) => (p.kind === "reply" ? [p.ok ? "ok" : `${p.code}: ${p.message}`] : []));
-        return { channel, states, replies };
+        /** Everything the page was told, in order: its states, the replies to its calls, its live queries' answers and ends. */
+        const heard = () =>
+            said.flatMap((p) =>
+                p.kind === "state"
+                    ? [`state ${p.state.status}${p.state.reason ? `: ${p.state.reason}` : ""}`]
+                    : p.kind === "reply"
+                      ? [`reply ${p.id} ${p.ok ? "ok" : `${p.code}: ${p.message}`}`]
+                      : p.kind === "live"
+                        ? [`live ${p.id}`]
+                        : p.kind === "live-end"
+                          ? [`live-end ${p.id}: ${p.message}`]
+                          : [],
+            );
+        return { channel, states, replies, heard };
     };
     return { host, page, n, timers, log, held };
 };
@@ -237,6 +259,29 @@ describe("a plugin's start was refused for want of a Wasm memory", () => {
         expect(await h.host.plugin("shop")).toBe(true);
         expect([h.n.rooms, h.n.pluginStarts, h.n.brokerStarts]).toEqual([ROOM_ROUNDS, ROOM_ROUNDS + 2, 1]);
         expect(h.n.added).toEqual(["shop"]);
+    });
+
+    // WHAT THE ONES WHO WAIT ON THAT START HEAR (seen on a node: the dock's read of an account's roles, a call, met a
+    // plugin's start that was refused; a page's live query waits on the same start). Each waits on the one start, so
+    // none is told the refusal that room was made for: not as "stale", not as a reply, not as the query's end.
+    it("ONCE, with a page's CALL and its LIVE QUERY waiting on it: until the pages have made room the page is `starting` and is told nothing else, the clock starts nothing; then each is answered from the second start", async () => {
+        const h = made({ plugin: true, pluginFails: [noRoom()], room: "held" });
+        const roles = h.page("roles");
+        h.host.attach(roles.channel);
+        h.host.call(roles.channel, 1, "roles_of", "{}");
+        h.host.live(roles.channel, 2, new Uint8Array([1]));
+        await turns();
+        for (const timer of h.timers.splice(0)) timer.run();
+        await turns();
+        expect([h.n.rooms, h.n.pluginStarts]).toEqual([1, 1]);
+        expect(roles.heard()).toEqual(["state starting"]);
+        // (Nothing was asked of a plugin that does not run yet.)
+        expect(h.n.asked).toEqual([]);
+        h.held[0]();
+        await turns();
+        expect([h.n.rooms, h.n.pluginStarts]).toEqual([1, 2]);
+        expect(h.n.asked).toEqual(["call roles.roles_of", "live roles"]);
+        expect(roles.heard()).toEqual(["state starting", "state live", "reply 1 ok", "live 2"]);
     });
 
     it("a failure of ANOTHER kind (the module traps as it starts) asks nobody for room", async () => {
