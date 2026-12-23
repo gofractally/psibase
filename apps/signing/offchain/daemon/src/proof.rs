@@ -82,6 +82,11 @@ const AGGREGATE: &str =
     "a chain that proves finality with one aggregated signature is not accepted yet";
 const OTHER_VERIFIER: &str = "the chain's new producers use a verify service, or a version of one, its old producers did not: register the chain again";
 const TOO_MANY: &str = "the proof asks for more signatures to be checked than one proof may";
+/// Producers with no key sign nothing: a chain started with no block key
+/// has such a first set. (A node can say it of producers that have keys.
+/// It gains nothing: nothing is signed either way.)
+const NO_BLOCK_KEY: &str = "a producer of the chain has no key: its blocks are not signed";
+const NO_COMMIT_KEY: &str = "a producer of the chain has no key: its commits are not signed";
 
 /// A refusal of the relay's, sorted. Whatever is not named here is a
 /// proof that is wrong.
@@ -92,6 +97,12 @@ fn sorted(why: &'static str) -> No {
             "the chain's producers changed to a verify service, or a version of one, the \
              producers before them did not use: this daemon follows them no further until its \
              provider names a later point to start from"
+                .into(),
+        ),
+        NO_BLOCK_KEY | NO_COMMIT_KEY => No::Never(
+            "the chain has producers with no key: they sign nothing, so no proof leads through \
+             them. Where producers with keys came after them, this daemon's provider names a \
+             later point to start from"
                 .into(),
         ),
         TOO_MANY => No::Behind(why.into()),

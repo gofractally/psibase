@@ -158,7 +158,7 @@ When there is no record, it says why by what the daemon does next:
 | | |
 |---|---|
 | `Wrong` | what was handed is not a proof: a signature that is not a producer's, a leaf that is not under the header's event root, headers that are not a chain, producers that are not reached from the daemon's own, a value that is not exactly a request's record. The node is believed about nothing else |
-| `Never` | nothing is wrong, and the request can never be shown: a crash-tolerant chain; finality by one aggregated signature; a producer's key of a kind the daemon does not verify, said with the producer's name and the key's verify service; producers who changed to another verify service, or another version of one |
+| `Never` | nothing is wrong, and the request can never be shown: a crash-tolerant chain; finality by one aggregated signature; a producer's key of a kind the daemon does not verify, said with the producer's name and the key's verify service; producers who changed to another verify service, or another version of one; producers with no key, who sign nothing (a chain started with no block key has such a first producer, and its line cannot be followed from its first block) |
 | `Behind` | the proof follows more changes of producers than one proof may ask signatures for (the relay's limit, 256): the daemon follows the producers first |
 | `NotYet` | the node is behind the daemon |
 

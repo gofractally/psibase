@@ -20,13 +20,15 @@ use relay_core::{
 };
 use std::collections::BTreeMap;
 
-/// The kind of a producer's key: one of the two a daemon verifies, or one
-/// it does not (its verify service is `verify-384`).
+/// The kind of a producer's key: one of the two a daemon verifies, one it
+/// does not (its verify service is `verify-384`), or none: a producer of
+/// a chain started with no block key, which signs nothing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Curve {
     K1,
     R1,
     Unread,
+    NoKey,
 }
 
 // AlgorithmIdentifier { id-ecPublicKey, namedCurve }, as psibase's
@@ -79,6 +81,10 @@ fn claim(curve: Curve, seed: u8) -> Claim {
             service: psibase::VERIFY_384,
             rawData: vec![seed; 72].into(),
         },
+        Curve::NoKey => Claim {
+            service: AccountNumber::default(),
+            rawData: Vec::new().into(),
+        },
     }
 }
 
@@ -104,6 +110,7 @@ fn sign(curve: Curve, seed: u8, hash: &Checksum256) -> Vec<u8> {
                 .to_vec()
         }
         Curve::Unread => vec![seed; 96],
+        Curve::NoKey => Vec::new(),
     }
 }
 
@@ -888,6 +895,51 @@ fn a_proof_this_daemon_cannot_read_is_never_and_is_not_called_wrong() {
         },
     )
     .is_ok());
+
+    // Producers with no key sign nothing. A chain started with no block
+    // key has such a first producer: its line cannot be followed from its
+    // first block, and the node that shows the line has not lied.
+    let no_key = |refused: Result<Followed, No>| {
+        matches!(&refused, Err(No::Never(why)) if why.starts_with("the chain has producers with no key")
+            && why.ends_with("names a later point to start from"))
+    };
+    let mut unsigned = plan(Curve::K1);
+    unsigned.first = vec![who("prod", Curve::NoKey, 1)];
+    let unsigned = unsigned.chain();
+    assert!(no_key(first(&unsigned.id(2), &unsigned.descent())));
+    // (A daemon told to start after them reads a request the four with
+    // keys made final.)
+    assert!(request(
+        &unsigned.stands(1),
+        &Handed {
+            value: &record(2).packed(),
+            path: &unsigned.path(7, 1),
+            block: &unsigned.block(7, 8, 1),
+        },
+    )
+    .is_ok());
+    // And one of the producers in office with no key: its commit is one
+    // of those handed for the block.
+    let mut unsigned = plan(Curve::K1);
+    unsigned.four[3] = who("d", Curve::NoKey, 5);
+    let unsigned = unsigned.chain();
+    let mut block = unsigned.block(7, 8, 1);
+    block.confirm.commits = unsigned.commits(
+        8,
+        &unsigned.sets[1],
+        &[account!("a"), account!("b"), account!("d")],
+    );
+    assert!(no_key(
+        request(
+            &unsigned.stands(1),
+            &Handed {
+                value: &record(2).packed(),
+                path: &unsigned.path(7, 1),
+                block: &block,
+            },
+        )
+        .map(|shown| shown.followed)
+    ));
 }
 
 /// A PRODUCER'S KEY OF A KIND THE DAEMON DOES NOT VERIFY is said, with
