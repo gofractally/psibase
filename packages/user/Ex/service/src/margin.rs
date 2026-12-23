@@ -53,6 +53,11 @@ pub const TERMS_MARGIN: u8 = 0x25;
 /// The books do not add up: the action fails by this name; nothing is repaired.
 pub const BOOKS: &str = "fault: margin books";
 
+/// NOT THE MODEL'S ANY MORE: where no step is free the model now files the
+/// person with the nearest group in use, or refuses with the collateral he
+/// lacks. Until that piece is built here, this build still refuses so.
+const STEPS_MAX: &str = "too many steps";
+
 /// A person's margin row of a market (one a token of the pair).
 pub fn margin_row(ex: AccountNumber, a: AccountNumber, market: u32) -> Address {
     Address {
@@ -567,7 +572,7 @@ impl<'a, W: World> Act<'a, W> {
         let debt = self.debts().of(d);
         // A loan and a move down are held to the cap on occupied steps.
         if (loaned || fell) && fresh && debt.steps >= pp.steps_max {
-            return Err(text::STEPS_MAX);
+            return Err(STEPS_MAX);
         }
         let locked = model::counted(p.units, ratio).ok_or(BOOKS)?;
         let mut st = stored.unwrap_or(StepRow {

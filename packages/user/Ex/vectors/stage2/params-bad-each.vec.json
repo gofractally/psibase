@@ -39,7 +39,11 @@
           "rateInitialPpm": 50000,
           "rateCatchupMax": 512,
           "coverMin": 10000,
-          "chaseWindow": 600
+          "chaseWindow": 600,
+          "sweep": 1,
+          "roundingAtoms": 3,
+          "roundingDebt": 1,
+          "collectMost": 64
         }
       },
       "expect": { "refused": "bad params" }
@@ -75,7 +79,11 @@
           "rateInitialPpm": 50000,
           "rateCatchupMax": 512,
           "coverMin": 10000,
-          "chaseWindow": 600
+          "chaseWindow": 600,
+          "sweep": 1,
+          "roundingAtoms": 3,
+          "roundingDebt": 1,
+          "collectMost": 64
         }
       },
       "expect": { "refused": "bad params" }
@@ -111,7 +119,11 @@
           "rateInitialPpm": 50000,
           "rateCatchupMax": 512,
           "coverMin": 10000,
-          "chaseWindow": 600
+          "chaseWindow": 600,
+          "sweep": 1,
+          "roundingAtoms": 3,
+          "roundingDebt": 1,
+          "collectMost": 64
         }
       },
       "expect": { "refused": "bad params" }
@@ -147,7 +159,11 @@
           "rateInitialPpm": 50000,
           "rateCatchupMax": 512,
           "coverMin": 10000,
-          "chaseWindow": 600
+          "chaseWindow": 600,
+          "sweep": 1,
+          "roundingAtoms": 3,
+          "roundingDebt": 1,
+          "collectMost": 64
         }
       },
       "expect": { "refused": "bad params" }
@@ -183,7 +199,11 @@
           "rateInitialPpm": 50000,
           "rateCatchupMax": 512,
           "coverMin": 10000,
-          "chaseWindow": 600
+          "chaseWindow": 600,
+          "sweep": 1,
+          "roundingAtoms": 3,
+          "roundingDebt": 1,
+          "collectMost": 64
         }
       },
       "expect": { "refused": "bad params" }
@@ -219,7 +239,11 @@
           "rateInitialPpm": 50000,
           "rateCatchupMax": 512,
           "coverMin": 10000,
-          "chaseWindow": 600
+          "chaseWindow": 600,
+          "sweep": 1,
+          "roundingAtoms": 3,
+          "roundingDebt": 1,
+          "collectMost": 64
         }
       },
       "expect": { "refused": "bad params" }
@@ -255,7 +279,11 @@
           "rateInitialPpm": 50000,
           "rateCatchupMax": 512,
           "coverMin": 10000,
-          "chaseWindow": 600
+          "chaseWindow": 600,
+          "sweep": 1,
+          "roundingAtoms": 3,
+          "roundingDebt": 1,
+          "collectMost": 64
         }
       },
       "expect": {
@@ -292,7 +320,11 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 1,
+                "roundingAtoms": 3,
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             ]
           }
@@ -330,7 +362,11 @@
           "rateInitialPpm": 50000,
           "rateCatchupMax": 512,
           "coverMin": 10000,
-          "chaseWindow": 600
+          "chaseWindow": 600,
+          "sweep": 1,
+          "roundingAtoms": 3,
+          "roundingDebt": 1,
+          "collectMost": 64
         }
       },
       "expect": {
@@ -367,7 +403,11 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 1,
+                "roundingAtoms": 3,
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             ]
           }
@@ -405,7 +445,11 @@
           "rateInitialPpm": 50000,
           "rateCatchupMax": 512,
           "coverMin": 10000,
-          "chaseWindow": 600
+          "chaseWindow": 600,
+          "sweep": 1,
+          "roundingAtoms": 3,
+          "roundingDebt": 1,
+          "collectMost": 64
         }
       },
       "expect": {
@@ -442,7 +486,11 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 1,
+                "roundingAtoms": 3,
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             ]
           }
@@ -480,7 +528,11 @@
           "rateInitialPpm": 50000,
           "rateCatchupMax": 512,
           "coverMin": 10000,
-          "chaseWindow": 600
+          "chaseWindow": 600,
+          "sweep": 1,
+          "roundingAtoms": 3,
+          "roundingDebt": 1,
+          "collectMost": 64
         }
       },
       "expect": {
@@ -517,7 +569,11 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 1,
+                "roundingAtoms": 3,
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             ]
           }
@@ -555,7 +611,11 @@
           "rateInitialPpm": 50000,
           "rateCatchupMax": 512,
           "coverMin": 10000,
-          "chaseWindow": 600
+          "chaseWindow": 600,
+          "sweep": 1,
+          "roundingAtoms": 3,
+          "roundingDebt": 1,
+          "collectMost": 64
         }
       },
       "expect": {
@@ -592,7 +652,11 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 1,
+                "roundingAtoms": 3,
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             ]
           }
@@ -610,7 +674,7 @@
         }
       },
       {
-        "query": "public { config { defaults { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow } } }",
+        "query": "public { config { defaults { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow sweep roundingAtoms roundingDebt collectMost } } }",
         "answer": {
           "public": {
             "config": {
@@ -639,7 +703,11 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 1,
+                "roundingAtoms": 3,
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             }
           }

@@ -68,6 +68,10 @@ impl MarginParams {
             cover: ex_model::cover::CoverParams {
                 cover_min: self.coverMin,
                 chase_window: self.chaseWindow,
+                sweep: self.sweep,
+                rounding_atoms: self.roundingAtoms,
+                rounding_debt: self.roundingDebt,
+                collect_most: self.collectMost,
             },
         }
     }
@@ -98,6 +102,10 @@ impl MarginParams {
             rateCatchupMax: p.pos.rate_catchup_max,
             coverMin: p.cover.cover_min,
             chaseWindow: p.cover.chase_window,
+            sweep: p.cover.sweep,
+            roundingAtoms: p.cover.rounding_atoms,
+            roundingDebt: p.cover.rounding_debt,
+            collectMost: p.cover.collect_most,
         }
     }
     /// The build's own defaults: the model's.

@@ -300,12 +300,22 @@ pub struct MarginParams {
     pub rateInitialPpm: u32,
     /// The most rate steps one clock step makes.
     pub rateCatchupMax: u32,
-    // MARGIN PART 3's two (the model's `CoverParams`), in its order. Kept
-    // and told; read by nothing until forced covers are built.
+    // MARGIN PART 3's six (the model's `CoverParams`), in its order.
     /// The least debt a cover in part buys, atoms.
     pub coverMin: u32,
     /// Seconds: how long after a cover the no-chase row holds; 0: off.
     pub chaseWindow: u32,
+    /// The most covered positions any action that names the market hands
+    /// over for, besides its sender's own; 0: none.
+    pub sweep: u32,
+    /// The rounding allowance: every test of "enough collateral" counts
+    /// this many atoms fewer than the margin row holds.
+    pub roundingAtoms: u32,
+    /// And this many atoms more than the position owes.
+    pub roundingDebt: u32,
+    /// The most covered positions one action hands over for so that the
+    /// row its own payment comes from holds it; 0: none for a payment.
+    pub collectMost: u32,
 }
 
 /// The UI events' numbers (`event-wire`) and their data: the pssz record

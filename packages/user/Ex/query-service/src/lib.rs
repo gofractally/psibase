@@ -335,6 +335,10 @@ mod service {
         rate_catchup_max: u32,
         cover_min: u32,
         chase_window: u32,
+        sweep: u32,
+        rounding_atoms: u32,
+        rounding_debt: u32,
+        collect_most: u32,
     }
 
     fn params_of(p: &ex::MarginParams) -> Params {
@@ -364,6 +368,10 @@ mod service {
             rate_catchup_max: p.rateCatchupMax,
             cover_min: p.coverMin,
             chase_window: p.chaseWindow,
+            sweep: p.sweep,
+            rounding_atoms: p.roundingAtoms,
+            rounding_debt: p.roundingDebt,
+            collect_most: p.collectMost,
         }
     }
 

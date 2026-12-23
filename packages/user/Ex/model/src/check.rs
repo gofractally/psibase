@@ -42,7 +42,10 @@ pub fn check_state(m: &Model) -> Result<(), String> {
             }
         }
         for (i, token) in [mk.base, mk.quote].into_iter().enumerate() {
-            let row = l.balance(&Address::paid(*id), token);
+            // (With what the pool's row still owes the PAID row for a cover's purchases:
+            // `Book::paid_due`, 0 unless the pool's row was short of what the covered had
+            // not handed over.)
+            let row = l.balance(&Address::paid(*id), token) + m.s2.margin.paid_due(*id, token);
             if row != mk.unclaimed[i] || due[i] != row as u128 {
                 return fail(format!(
                     "I3: market {id}: PAID row {row}, unclaimed {}, sum of due {}",

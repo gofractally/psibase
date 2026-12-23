@@ -185,13 +185,22 @@ impl PositionParams {
 
 /// A person's position in a market: ONE debt, in one token. Keyed by
 /// (account, market). No row: nothing is owed.
-#[derive(Clone, PartialEq, Eq, Debug)]
+///
+/// THE ROW IS WRITTEN BY ITS OWNER'S OWN ACTIONS (and by the bounded
+/// collection of another's action, `Run::collect`): a forced cover writes the
+/// GROUP's record (`Step`, `Closed`) and no position. What a position truly is
+/// now is worked out from the row and the group's record by ONE arithmetic,
+/// `Book::now`; the read `Model::position` answers with it, and every action
+/// that reads or changes the account's position or margin row begins by
+/// writing it down (the HAND-OVER, `Run::hand_over`).
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Position {
     /// The token owed (the market's base or its quote).
     pub token: u32,
     /// The step it is filed on (T `Pos.level`). Never shown to anyone.
     pub step: i32,
-    /// Its part of the token's debt (T `Pos.units`): it owes
+    /// Its part of the token's debt (T `Pos.units`) AS IT STOOD WHEN IT WAS
+    /// LAST BROUGHT TO DATE: it then owed
     /// `ceil(units * Debt.sd / Debt.shares)` atoms times 2^32.
     pub units: u128,
     /// WHAT THE POSITION COST, as two sums: the atoms of the token owed that
@@ -200,27 +209,148 @@ pub struct Position {
     /// ... and the atoms of the OTHER token those were traded for. The
     /// person's entry price is `cost / principal` (or its inverse).
     pub cost: u64,
+    /// THE GROUP it stands in: the round of its step (`Step.round`). Where the
+    /// step of that round is no longer there, the group was covered whole and
+    /// its record is the `Closed` row of (market, token, step, round).
+    pub round: u32,
+    /// The group's `kept` as it stood when the position was last brought to
+    /// date. Its true units now are `units * Step.kept / kept`, rounded up.
+    pub kept: W,
+    /// Its counted collateral, atoms of the other token, as it stood then:
+    /// what of its own margin row is the group's (`Step.held` is the sum).
+    pub held: u64,
+    /// The group's `covers`, `bought` and `charged` as they stood then.
+    pub seen: u32,
+    pub bought: W,
+    pub charged: W,
+    /// THE ROUNDING ALLOWANCE it was filed with (`CoverParams.rounding_debt`,
+    /// `rounding_atoms`, as they stood then). `extra`: the units of that many
+    /// atoms of debt, which its collateral is counted for besides its own (a
+    /// cover cuts its own units and never these). `allow`: the atoms of its
+    /// collateral no test counted. Both are in `held`:
+    /// `held = counted(units + extra, ratio) + allow`.
+    pub extra: u128,
+    pub allow: u64,
 }
 
 /// What a step holds (T `RatioLevel`). Keyed by (market, token owed, step).
 /// No row: nobody is filed there.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Step {
-    /// The units of the positions filed on it.
+    /// The units of the group: all that its members' true units can add up
+    /// to. While no cover has touched it, their sum; after a cover, the sum
+    /// or up to `spare` more.
     pub units: u128,
-    /// Their counted collateral, atoms of the other token: the sum of each
-    /// position's `ceil(units * ratio / 2^128)`, the ratio over 2^112. It
-    /// stays in their own rows.
+    /// THE COLLATERAL THE GROUP KEEPS COUNTED, atoms of the other token: while
+    /// every member is up to date, the sum of their `held`; after a cover, the
+    /// most the members can be left with between them
+    /// (`counted(units, ratio)` and one atom for each member but one, for
+    /// their own roundings). It stays in their own rows.
     pub locked: u64,
     /// How many positions.
     pub members: u32,
     /// T `RatioLevel.ratio`, in 256 bits over 2^112 (T's figure times 2^64):
-    /// 0, and always 0 in this part, is the ladder's own figure for the
-    /// step. A STORED field because part 3 needs one: T's cover in part
-    /// leaves a level's members the collateral it did not charge and writes
-    /// the exact collateral a unit on the level, a figure between two of the
-    /// ladder's that the step's number does not say.
+    /// 0 is the ladder's own figure for the step. A STORED field because part
+    /// 3 needs one: T's cover in part leaves a level's members the collateral
+    /// it did not charge and writes the exact collateral a unit on the level,
+    /// a figure between two of the ladder's that the step's number does not
+    /// say.
     pub ratio: crate::wide::W,
+    /// WHICH GROUP this is, of those that stood on this step: one more than
+    /// the last `Closed` row of the step that is still kept, 0 where none is.
+    pub round: u32,
+    /// THE RUNNING FIGURE: the part of each unit still owed since the group
+    /// began, over 2^`KEPT_BITS`. 1 when the step is made; every cover in
+    /// part multiplies it by `(GRAIN - n) / GRAIN`, rounded down.
+    pub kept: crate::wide::W,
+    /// The sum of its members' `Position.held`: what of their own margin rows
+    /// is the group's. `held - locked` is THE COLLATERAL THE GROUP'S MEMBERS
+    /// OWE THE POOL'S ROW and have not handed over ([`Step::owed`]).
+    pub held: u64,
+    /// Units of `units` that are nobody's exact share: what the group keeps
+    /// so that each member's units can be rounded UP when he is brought to
+    /// date and the sum still stays inside `units`. A cover in part tops it
+    /// up to one a member but one; each rounding takes one.
+    pub spare: u128,
+    /// Atoms of `locked` that are for the members' roundings since the last
+    /// cover and no member's exact share (at most one a member but one).
+    pub slack: u64,
+    /// How many members a cover has touched and nobody has brought to date.
+    pub behind: u32,
+    /// How many covers the group has had; the tape's number and the time of
+    /// the last one.
+    pub covers: u32,
+    pub seq: u64,
+    pub time: u32,
+    /// What the covers bought and what they charged, for each unit of the
+    /// group at `kept` 1: sums of `ceil(amount * kept / units)`. A member's
+    /// part since he was brought to date is
+    /// `floor(units * (now - then) / kept)` of his own row's figures.
+    pub bought: crate::wide::W,
+    pub charged: crate::wide::W,
+    /// THE ROUNDING ALLOWANCE of the group: the sums of its members'
+    /// `Position.extra` and `Position.allow`. A cover in part leaves both as
+    /// they are (the collateral it leaves is counted for `units + extra`, and
+    /// `allow` atoms stay aside); a cover of the whole step may spend them.
+    pub extra: u128,
+    pub allow: u64,
+}
+
+impl Step {
+    /// A step as a filing makes it.
+    pub fn made(round: u32) -> Step {
+        Step {
+            round,
+            kept: kept_one(),
+            ..Step::default()
+        }
+    }
+
+    /// THE COLLATERAL OWED TO THE POOL by the group's members and not yet
+    /// handed over, atoms of the other token.
+    pub fn owed(&self) -> u64 {
+        self.held.saturating_sub(self.locked)
+    }
+}
+
+/// A GROUP COVERED WHOLE. Keyed by (market, token owed, step, round). ONE
+/// for each whole cover of a step, never one a member; it goes when its last
+/// member has handed over. The step's place is free at once: the next filing
+/// there makes a step of the next round.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Closed {
+    /// The group's units as the cover found them, and what of them no member
+    /// has yet answered for.
+    pub all: u128,
+    pub units: u128,
+    /// The group's `kept` as the cover found it.
+    pub kept: crate::wide::W,
+    /// What the cover left of the group's collateral: each member keeps
+    /// `floor(surplus * his units / all)` of his own row.
+    pub surplus: u64,
+    /// What of `surplus` no member has kept yet. The last hand-over leaves
+    /// the members' roundings in it, and they go to `Debt.residual`.
+    pub left: u64,
+    /// How many members have not handed over.
+    pub members: u32,
+    /// The group's `covers`, `bought` and `charged` with this cover in them;
+    /// the tape's number and the time of this cover.
+    pub covers: u32,
+    pub seq: u64,
+    pub time: u32,
+    pub bought: crate::wide::W,
+    pub charged: crate::wide::W,
+}
+
+/// `kept` is over 2^`KEPT_BITS`.
+pub const KEPT_BITS: u32 = 256;
+/// A cover in part that would leave `kept` with no more than this many bits
+/// (a group covered down to 2^-96 of itself) is not made in part.
+pub const KEPT_LEAST: u32 = 160;
+
+/// `kept` of a step as it is made: 1.
+pub fn kept_one() -> crate::wide::W {
+    crate::wide::w(1u64).shl(KEPT_BITS)
 }
 
 /// A token's debt in a market (T `Debt`). Keyed by (market, token). Made
@@ -350,8 +480,11 @@ pub mod text {
     /// T "borrow: the level is at its capacity, pick a higher one" and
     /// "withdraw: the level is at its capacity".
     pub const STEP_FULL: &str = "step full";
-    /// T "position: ratio level cap".
-    pub const STEPS_MAX: &str = "too many steps";
+    /// No step is free and every group in use counts more collateral than he has (T
+    /// "position: ratio level cap", which refused whoever needed a step of his own). The
+    /// refusal is this text and THE FIGURE: the atoms of collateral more that join the
+    /// lowest group in use, e.g. `needs more collateral: 1234`.
+    pub const NEEDS_MORE: &str = "needs more collateral:";
     /// T "borrow: its own level would be past the edge", "withdraw: its own
     /// level would be past the edge", "the action leaves its own position
     /// past the edge".
@@ -888,6 +1021,81 @@ pub struct Book {
     pub debts: BTreeMap<(u32, u32), Debt>,
     /// Margin, part 3, no chase: by (market, the token a cover bought from the pool).
     pub chases: BTreeMap<(u32, u32), crate::cover::Chase>,
+    /// The groups covered whole whose members have not all handed over: by
+    /// (market, token owed, step, round).
+    pub closed: BTreeMap<(u32, u32, i32, u32), Closed>,
+    /// By (market, token): THE COLLATERAL OF THAT TOKEN THE POOL'S ROW IS
+    /// OWED by covered members who have not handed over: the sum of
+    /// `Step.held - Step.locked` of the market's steps whose collateral the
+    /// token is, and of each `Closed` row's members' `held` less its `left`.
+    /// One figure a token of a market; no row: 0. (It can stand a few atoms
+    /// under 0 between a group's hand-overs: the members' roundings.)
+    pub owed: BTreeMap<(u32, u32), i128>,
+    /// By (market, token): what the pool's row owes the market's PAID row,
+    /// for orders a cover bought from while the pool's row was short of what
+    /// the covered had not handed over. Paid first out of every hand-over.
+    pub paid_due: BTreeMap<(u32, u32), u64>,
+    /// `Position`'s SECOND KEY, the index the bounded collection reads
+    /// (`Run::collect`): every position that stands in a group, by (market,
+    /// token owed, step, round, `seen`, account). A group's first row is the
+    /// member furthest behind. Written with the position's own row and by
+    /// nothing else: a cover writes no entry.
+    pub filed: std::collections::BTreeSet<(u32, u32, i32, u32, u32, String)>,
+}
+
+/// A POSITION AS IT TRULY IS NOW (`Book::now`): its row brought to date
+/// against its group's record. Nothing is written.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Now {
+    pub token: u32,
+    pub step: i32,
+    /// Its units now; 0: its group was covered whole, nothing is owed.
+    pub units: u128,
+    pub principal: u64,
+    pub cost: u64,
+    /// What of its own margin row stays the position's: its counted
+    /// collateral; after a whole cover, its part of what the cover left
+    /// (which is then free).
+    pub keeps: u64,
+    /// What its margin row owes the pool's row: `Position.held - keeps`.
+    pub owes: u64,
+    /// The units of its group it answers for (`units`; after a whole cover,
+    /// what it stood at when the cover was made).
+    pub answers: u128,
+    /// The covers since it was last brought to date (0: none; the rest is
+    /// then 0 too), the tape's number and the time of the last of them,
+    /// and its part of what they bought and of their charge.
+    pub covers: u32,
+    pub seq: u64,
+    pub time: u32,
+    pub repaid: u64,
+    pub charge: u64,
+}
+
+impl Now {
+    /// Whether the row says the same already.
+    pub fn same(&self, p: &Position) -> bool {
+        self.covers == 0 && self.units == p.units && self.owes == 0
+    }
+}
+
+/// `floor(a * b / d)` and its ceiling, in 512 bits.
+fn wide_floor(a: W, b: W, d: W) -> W {
+    a.mul(b).div_floor(d)
+}
+fn wide_ceil(a: W, b: W, d: W) -> W {
+    a.mul(b).div_ceil(d)
+}
+
+/// A member's part of one of his group's running sums since his row was
+/// last brought to date: `floor(units * (now - then) / kept)`.
+fn part_of(units: u128, now: W, then: W, kept: W) -> u64 {
+    if now <= then || kept.is_zero() {
+        return 0;
+    }
+    wide_floor(w(units), now.sub(then), kept)
+        .to_u64()
+        .unwrap_or(u64::MAX)
 }
 
 impl Book {
@@ -916,6 +1124,220 @@ impl Book {
             _ => rung(step, f),
         }
     }
+
+    /// The round a step made now at this place is of.
+    pub fn round(&self, market: u32, token: u32, step: i32) -> u32 {
+        self.closed
+            .range((market, token, step, 0)..=(market, token, step, u32::MAX))
+            .next_back()
+            .map_or(0, |((_, _, _, round), _)| round + 1)
+    }
+
+    /// What the pool's row of `token` is owed by the covered (`Book::owed`).
+    pub fn owed(&self, market: u32, token: u32) -> i128 {
+        self.owed.get(&(market, token)).copied().unwrap_or(0)
+    }
+
+    /// What the pool's row of `token` owes the PAID row.
+    pub fn paid_due(&self, market: u32, token: u32) -> u64 {
+        self.paid_due.get(&(market, token)).copied().unwrap_or(0)
+    }
+
+    /// THE POSITION THE COLLECTION HANDS OVER FOR NEXT in a market: one a cover
+    /// has touched and nobody has brought to date. The groups covered whole
+    /// first (the first `Closed` row of the market: every member of it is
+    /// behind), then the market's steps in their order (a bounded walk, at
+    /// most `stepsMax` rows a token) for one with members behind; of the
+    /// group, the first row of its range in the positions' second key, which
+    /// is the member furthest behind. No scan: two range reads, and the walk
+    /// over the steps. None: nobody is behind.
+    pub fn late(&self, market: u32, f: Faults) -> Option<String> {
+        let first = |token: u32, step: i32, round: u32, under: u32| {
+            self.filed
+                .range((market, token, step, round, 0, String::new())..)
+                .next()
+                .filter(|k| (k.0, k.1, k.2, k.3) == (market, token, step, round) && k.4 < under)
+                .map(|k| k.5.clone())
+        };
+        let closed = self
+            .closed
+            .range((market, 0, i32::MIN, 0)..=(market, u32::MAX, i32::MAX, u32::MAX))
+            .next()
+            .and_then(|((_, token, step, round), c)| first(*token, *step, *round, c.covers));
+        // PLANTED (CaSweepLiveFirst): the groups covered whole wait for the others.
+        if closed.is_some() && !f.has(Fault::CaSweepLiveFirst) {
+            return closed;
+        }
+        self.steps
+            .range((market, 0, i32::MIN)..=(market, u32::MAX, i32::MAX))
+            .filter(|(_, s)| s.behind > 0)
+            .find_map(|((_, token, step), s)| first(*token, *step, s.round, s.covers))
+            .or(closed)
+    }
+
+    /// The step of a position's own group, while it stands.
+    pub fn group(&self, market: u32, p: &Position) -> Option<&Step> {
+        self.steps
+            .get(&(market, p.token, p.step))
+            .filter(|s| s.round == p.round)
+    }
+
+    /// THE ONE ARITHMETIC of the hand-over and of the read: what the position
+    /// `p` of `market` truly is now. `Err`: the books do not hold (an alarm).
+    ///
+    /// THE ROUNDINGS, each once for each time the row is brought to date,
+    /// however many covers lie between:
+    /// - the units are rounded UP (`ceil(units * Step.kept / kept)`): the
+    ///   group's `spare` is what keeps their sum inside `Step.units` (what
+    ///   the roundings leave of it leaves the token's units when the group's
+    ///   last member leaves the step: `margin_enter`);
+    /// - the counted collateral is `counted(units, ratio)`, and never more
+    ///   than the row held: nothing is ever handed back to a covered row;
+    /// - `principal` and `cost` fall as at a payment of the units covered
+    ///   (`paid_part`).
+    pub fn now(&self, market: u32, p: &Position, f: Faults) -> Result<Now, String> {
+        let alarm = || "fault: margin books".to_string();
+        let mut now = Now {
+            token: p.token,
+            step: p.step,
+            units: p.units,
+            principal: p.principal,
+            cost: p.cost,
+            keeps: p.held,
+            ..Now::default()
+        };
+        let live = self.group(market, p);
+        // The group's figures the row is brought to date against.
+        let (kept, units_left, covers, seq, time, bought, charged) = match live {
+            Some(s) => (
+                s.kept, s.units, s.covers, s.seq, s.time, s.bought, s.charged,
+            ),
+            None => {
+                let c = self
+                    .closed
+                    .get(&(market, p.token, p.step, p.round))
+                    .ok_or_else(alarm)?;
+                (
+                    c.kept, c.units, c.covers, c.seq, c.time, c.bought, c.charged,
+                )
+            }
+        };
+        let behind = p.seen < covers;
+        // PLANTED (CaKeptForgotten): the row's units as they stand, whatever was covered.
+        let x = if !behind || p.kept == kept || f.has(Fault::CaKeptForgotten) {
+            p.units
+        } else if f.has(Fault::CaUnitsRoundDown) {
+            // PLANTED (CaUnitsRoundDown): rounded down, to the borrower.
+            wide_floor(w(p.units), kept, p.kept)
+                .to_u128()
+                .ok_or_else(alarm)?
+        } else {
+            wide_ceil(w(p.units), kept, p.kept)
+                .to_u128()
+                .ok_or_else(alarm)?
+        };
+        // PLANTED (CaManyUnitFewer): a unit under it, where it answers for more than one
+        // cover. PLANTED (CaUnitOver): a unit over it.
+        let x = if behind && covers - p.seen > 1 && f.has(Fault::CaManyUnitFewer) {
+            x.saturating_sub(1)
+        } else if behind && f.has(Fault::CaUnitOver) {
+            x + 1
+        } else {
+            x
+        };
+        if x > units_left {
+            return Err(alarm());
+        }
+        now.answers = x;
+        if behind {
+            now.covers = covers - p.seen;
+            (now.seq, now.time) = (seq, time);
+            // PLANTED (CaPartOver): an atom over. PLANTED (CaManyPartUnder): for more than
+            // one cover, an atom under.
+            now.repaid = (part_of(p.units, bought, p.bought, p.kept)
+                + f.has(Fault::CaPartOver) as u64)
+                .saturating_sub((now.covers > 1 && f.has(Fault::CaManyPartUnder)) as u64);
+            // PLANTED (CaChargePartOver): an atom over.
+            now.charge = part_of(p.units, charged, p.charged, p.kept)
+                + f.has(Fault::CaChargePartOver) as u64;
+        }
+        match live {
+            Some(_) => {
+                if x != p.units || behind {
+                    // PLANTED (CaCountedAtLadder): the ladder's figure, whatever was written.
+                    let ratio = if f.has(Fault::CaCountedAtLadder) {
+                        rung(p.step, f)
+                    } else {
+                        self.ratio(market, p.token, p.step, f)
+                    };
+                    // (Its allowance stays its own through a cover in part: the collateral
+                    // counted for its units and the `extra`, and the atoms kept aside.)
+                    let counts = x
+                        .checked_add(p.extra)
+                        .and_then(|u| counted(u, ratio))
+                        .and_then(|c| c.checked_add(p.allow))
+                        .ok_or("overflow")?;
+                    // PLANTED (CaAtomBack): an atom more than its units count. PLANTED
+                    // (CaAtomTaken, CaTwoAtomsTaken): one, two fewer.
+                    let counts = if f.has(Fault::CaAtomBack) {
+                        counts + 1
+                    } else if f.has(Fault::CaAtomTaken) {
+                        counts.saturating_sub(1)
+                    } else if f.has(Fault::CaTwoAtomsTaken)
+                        || covers - p.seen > 1 && f.has(Fault::CaManyAtomsTaken)
+                    {
+                        counts.saturating_sub(2)
+                    } else {
+                        counts
+                    };
+                    now.keeps = counts.min(p.held);
+                    let paid = p.units.saturating_sub(x);
+                    now.principal -= paid_part(p.principal, paid, p.units, f);
+                    now.cost -= paid_part(p.cost, paid, p.units, f);
+                    // PLANTED (CaPrincipalOver, CaCostLower, CaManyPrincipalLower): an atom
+                    // of principal more; an atom of cost fewer; for more than one cover,
+                    // two atoms of principal fewer.
+                    if behind && f.has(Fault::CaPrincipalOver) {
+                        now.principal += 1;
+                    }
+                    if behind && f.has(Fault::CaCostLower) {
+                        now.cost = now.cost.saturating_sub(1);
+                    }
+                    if covers - p.seen > 1 && f.has(Fault::CaManyPrincipalLower) {
+                        now.principal = now.principal.saturating_sub(2);
+                    }
+                    now.units = x;
+                }
+            }
+            None => {
+                let c = &self.closed[&(market, p.token, p.step, p.round)];
+                // PLANTED (CvSurplusTaken): nothing is left to the member.
+                // PLANTED (CvSurplusToFirst): all of it to the first who hands over.
+                let part = if f.has(Fault::CvSurplusTaken) {
+                    0
+                } else if f.has(Fault::CvSurplusToFirst) {
+                    c.left
+                } else {
+                    wide_floor(w(c.surplus), w(x), w(c.all.max(1)))
+                        .to_u64()
+                        .ok_or_else(alarm)?
+                        .min(c.left)
+                };
+                // PLANTED (CaLeftOver, CaLeftUnder): an atom more, an atom fewer.
+                let part = if f.has(Fault::CaLeftOver) {
+                    part + 1
+                } else if f.has(Fault::CaLeftUnder) {
+                    part.saturating_sub(1)
+                } else {
+                    part
+                };
+                now.keeps = part.min(p.held);
+                (now.units, now.principal, now.cost) = (0, 0, 0);
+            }
+        }
+        now.owes = p.held.saturating_sub(now.keeps);
+        Ok(now)
+    }
 }
 
 /// What a margin action notes while it runs.
@@ -933,6 +1355,26 @@ pub struct Notes {
     pub(crate) took_out: bool,
     /// The margin row's own funds that went to rest in an order: the token, the atoms.
     pub(crate) rested: Option<(u32, u64)>,
+    /// `toMargin`: the token and the atoms the action put into the margin row.
+    pub(crate) put_in: Option<(u32, u64)>,
+    /// `toSpot`, `withdrawMargin`: the action moved funds of the margin row out to the
+    /// sender's own (not to rest in an order).
+    pub(crate) moved_out: bool,
+    /// The group the sender stood on, as it was before its position left it, where a
+    /// cover had written the group's figure (`margin_enter`): what a deposit that reaches
+    /// no higher figure leaves as it was (`margin_end`). Of this action alone; no row.
+    pub(crate) stood: Option<Stood>,
+}
+
+/// THE GROUP A POSITION STOOD ON, AS IT WAS BEFORE THE POSITION LEFT IT: the step's key
+/// and its row; and, where the position was the group's last and the row went, the units of
+/// the group nobody answered for, which left the token's units with it, and the row as the
+/// position left it (emptied).
+#[derive(Clone)]
+pub struct Stood {
+    key: (u32, u32, i32),
+    step: Step,
+    gone: Option<(u128, Step)>,
 }
 
 /// The three moves.
@@ -1037,7 +1479,7 @@ impl Run {
 
     /// The start of the sender's own margin action in a market: the clock
     /// step, the pool as it stands, and its position off its step.
-    pub(crate) fn margin_enter(&mut self, mk: u32) -> R<()> {
+    pub(crate) fn margin_enter(&mut self, mk: u32, skip: Fault) -> R<()> {
         self.clock_step(mk)?;
         self.debt_rows(mk);
         let m = &self.m.markets[&mk];
@@ -1046,37 +1488,82 @@ impl Run {
             return Ok(());
         }
         let key = (self.sender.clone(), mk);
-        // PLANTED (MgStepNotLeft): the step it stood on keeps counting it.
+        // THE HAND-OVER: the sender's position is brought to date first, and what its
+        // margin row owes the pool's row is handed over, before anything of this action
+        // reads the position or the row.
+        // PLANTED (`skip`, one for each kind of action): the action goes on from the row
+        // as it stands.
         let f = self.f();
+        if !f.has(skip) {
+            let sender = self.sender.clone();
+            self.hand_over(&sender, mk)?;
+        }
+        // PLANTED (MgStepNotLeft): the step it stood on keeps counting it.
         let stays = f.has(Fault::MgStepNotLeft);
-        let was = self.m.s2.margin.positions.get(&key).cloned().map(|p| {
+        let mut was = None;
+        if let Some(p) = self.m.s2.margin.positions.get(&key).cloned() {
+            let alarm = "fault: margin books";
             let book = &mut self.m.s2.margin;
-            let r = book.ratio(mk, p.token, p.step, f);
-            if stays {
-                return r;
+            was = Some(book.ratio(mk, p.token, p.step, f));
+            if !stays {
+                let sk = (mk, p.token, p.step);
+                let st = book
+                    .steps
+                    .get_mut(&sk)
+                    .filter(|s| s.round == p.round)
+                    .ok_or(alarm)?;
+                // (The group as it stands, should a deposit leave him on it: `margin_end`.
+                // Only where a cover wrote its figure: on the ladder's own figure a filing
+                // puts him where he stood by itself.)
+                let mut stood = (!st.ratio.is_zero()).then(|| Stood {
+                    key: sk,
+                    step: st.clone(),
+                    gone: None,
+                });
+                st.units = st.units.checked_sub(p.units).ok_or(alarm)?;
+                st.locked = st.locked.checked_sub(p.held).ok_or(alarm)?;
+                st.held = st.held.checked_sub(p.held).ok_or(alarm)?;
+                st.extra = st.extra.checked_sub(p.extra).ok_or(alarm)?;
+                st.allow = st.allow.checked_sub(p.allow).ok_or(alarm)?;
+                st.members -= 1;
+                book.filed
+                    .remove(&(mk, p.token, p.step, p.round, p.seen, key.0.clone()));
+                if st.members == 0 {
+                    // (The group's collateral was its last member's.)
+                    if st.locked != 0 || st.held != 0 || st.extra != 0 || st.allow != 0 {
+                        return no(alarm);
+                    }
+                    // WHAT THE ROUNDINGS LEFT OF THE GROUP'S UNITS (spare units no member
+                    // had to answer for) leaves the token's units with the group: nothing
+                    // leaves what is owed, so all who owe the token owe it between them.
+                    // PLANTED (CaLeftoverKept): it stays in the token's units, nobody's.
+                    let left = if f.has(Fault::CaLeftoverKept) {
+                        0
+                    } else {
+                        st.units
+                    };
+                    let emptied = book.steps.remove(&sk).ok_or(alarm)?;
+                    let debt = book.debts.get_mut(&(mk, p.token)).expect("row");
+                    debt.shares = debt.shares.checked_sub(left).ok_or(alarm)?;
+                    debt.steps -= 1;
+                    if let Some(stood) = &mut stood {
+                        stood.gone = Some((left, emptied));
+                    }
+                }
+                self.x2.mg.stood = stood;
             }
-            let sk = (mk, p.token, p.step);
-            let st = book.steps.get_mut(&sk).expect("its step");
-            st.units -= p.units;
-            st.locked -= counted(p.units, r).expect("it was filed");
-            st.members -= 1;
-            if st.members == 0 {
-                book.steps.remove(&sk);
-                book.debts.get_mut(&(mk, p.token)).expect("row").steps -= 1;
-            }
-            r
-        });
+        }
         self.x2.mg.off = Some((mk, was));
         Ok(())
     }
 
     /// A margin `take` or `placeLimit` begins: `margin not open` unless the
     /// bit is open and the mode is 1.
-    pub(crate) fn margin_begin(&mut self, mk: u32, mode: u8) -> R<()> {
+    pub(crate) fn margin_begin(&mut self, mk: u32, mode: u8, skip: Fault) -> R<()> {
         if !self.m.s2.is_open(BIT) || mode != 1 {
             return no(text::NOT_OPEN);
         }
-        self.margin_enter(mk)?;
+        self.margin_enter(mk, skip)?;
         self.x2.mg.mode = Some(mk);
         Ok(())
     }
@@ -1134,10 +1621,7 @@ impl Run {
         let key = (self.sender.clone(), mk);
         let p = self.m.s2.margin.positions.entry(key).or_insert(Position {
             token,
-            step: 0,
-            units: 0,
-            principal: 0,
-            cost: 0,
+            ..Position::default()
         });
         p.units += n;
         p.principal = p.principal.checked_add(b).ok_or("overflow")?;
@@ -1170,7 +1654,9 @@ impl Run {
         // 1. The payment.
         let have = self.held(mk, d);
         let debt = self.m.s2.margin.debts[&(mk, d)].clone();
+        let (mut repaid, mut paid_units) = (false, 0u128);
         if let Some((n, removed, pay)) = payment(p.units, debt.sd, debt.shares, have, f) {
+            (repaid, paid_units) = (true, n);
             self.send(
                 d,
                 row.clone(),
@@ -1207,54 +1693,281 @@ impl Run {
                 collateral += rests;
             }
         }
-        // (Part 3, the coordinator's reading: where the ladder's step for the collateral
-        // carries a ratio a cover wrote above it, the next one down that it reaches.)
-        let filed = file(p.units, collateral, f).and_then(|mut step| {
+        // THE ROUNDING ALLOWANCE: the collateral is counted `rounding_atoms` FEWER than
+        // the row holds, and for `rounding_debt` atoms MORE than is owed (`extra` units:
+        // what that many atoms are in units now, rounded up). Every test below reads the
+        // step this files on, so each of them counts both.
+        // PLANTED (RaAtomsNotCounted, RaDebtNotCounted): the one or the other is not.
+        let cp = self.m.s2.markets[&mk].params.cover;
+        let allow = if f.has(Fault::RaAtomsNotCounted) {
+            0
+        } else {
+            cp.rounding_atoms as u64
+        };
+        let extra = {
+            let debt = &self.m.s2.margin.debts[&(mk, d)];
+            if cp.rounding_debt == 0 || debt.sd == 0 || f.has(Fault::RaDebtNotCounted) {
+                0
+            } else {
+                w(fp(cp.rounding_debt as u64))
+                    .mul(w(debt.shares))
+                    .div_ceil(w(debt.sd))
+                    .to_u128()
+                    .ok_or("overflow")?
+            }
+        };
+        let answers = p.units.checked_add(extra).ok_or("overflow")?;
+        let counts = collateral.checked_sub(allow);
+        let was = self.x2.mg.off.and_then(|(_, r)| r);
+        // WHERE THE FILING PUTS IT: the step, and the collateral a unit that step counts;
+        // or what the filing is refused with. Nothing is written yet.
+        let target: R<(i32, W)> = 'filing: {
             let book = &self.m.s2.margin;
-            // PLANTED (CvFiledAtLadder): on the ladder's step whatever is written there.
-            let above = |step: i32| {
-                book.steps
-                    .get(&(mk, d, step))
-                    .filter(|s| !s.ratio.is_zero())
-                    .is_some_and(|s| counted(p.units, s.ratio).is_none_or(|c| c > collateral))
+            // (Part 3, the coordinator's reading: where the ladder's step for the
+            // collateral carries a ratio a cover wrote above it, the next one down that it
+            // reaches.)
+            let filed = counts
+                .and_then(|c| file(answers, c, f))
+                .and_then(|mut step| {
+                    let collateral = counts.expect("it was there");
+                    // PLANTED (CvFiledAtLadder): on the ladder's step whatever is written there.
+                    let above = |step: i32| {
+                        book.steps
+                            .get(&(mk, d, step))
+                            .filter(|s| !s.ratio.is_zero())
+                            .is_some_and(|s| {
+                                counted(answers, s.ratio).is_none_or(|c| c > collateral)
+                            })
+                    };
+                    while !f.has(Fault::CvFiledAtLadder) && above(step) {
+                        step -= LADDER_STRIDE;
+                        if step < -LADDER_SPAN {
+                            return None;
+                        }
+                    }
+                    Some(step)
+                });
+            let Some(step) = filed else {
+                break 'filing no(if loaned {
+                    text::UNDER_OPENING
+                } else if took_out {
+                    text::IN_USE
+                } else {
+                    text::PAST_LINE
+                });
             };
-            while !f.has(Fault::CvFiledAtLadder) && above(step) {
-                step -= LADDER_STRIDE;
-                if step < -LADDER_SPAN {
-                    return None;
+            let ratio = book.ratio(mk, d, step, f);
+            let fresh = !book.steps.contains_key(&(mk, d, step));
+            let occupied = book.debts[&(mk, d)].steps;
+            // NO STEP IS FREE (the owner, 22 Dec): he JOINS THE NEAREST GROUP IN USE THAT
+            // COUNTS LESS COLLATERAL THAN HE HAS: of the token's occupied steps, the one with
+            // the most collateral a unit that his collateral still reaches (a step a cover in
+            // part wrote is a step in use like any other, so they are compared by what they
+            // count, not by their numbers). What he holds beyond what that group counts is
+            // not counted and stays free to take out; the capacity and every test below are
+            // the step's he joins. Only if every group in use counts more than he has is he
+            // refused, and the refusal says how many atoms of collateral more join the lowest
+            // of them. A walk of at most `stepsMax` rows. While a step is free nothing of
+            // this runs.
+            // (T refused a loan and a move down that needed a step past the cap, and let any
+            // other filing take one: the cap was soft. Here EVERY filing that would need a
+            // step past the cap joins a group in use, so the cap holds; and one that neither
+            // borrows nor falls always reaches a group, its own.)
+            // PLANTED (MgStepsMaxOff): the cap is not held. (JnAlways): he joins a group in
+            // use though a step is free. (JnExtraLocked): only a loan joins; what else would
+            // need a step is refused, so what he holds beyond his group's count cannot leave.
+            let capped = occupied >= pp.steps_max && !f.has(Fault::MgStepsMaxOff);
+            let always = f.has(Fault::JnAlways) && occupied > 0;
+            if !(fresh && (capped || always)) {
+                break 'filing Ok((step, ratio));
+            }
+            if !loaned && f.has(Fault::JnExtraLocked) {
+                break 'filing Err(format!("{} 0", text::NEEDS_MORE));
+            }
+            let has = counts.expect("it was filed");
+            let (mut joins, mut lowest): (Option<(i32, W)>, Option<W>) = (None, None);
+            let mut above: Option<(i32, W)> = None;
+            for ((_, _, at), st) in book.steps.range((mk, d, i32::MIN)..=(mk, d, i32::MAX)) {
+                let r = if st.ratio.is_zero() {
+                    rung(*at, f)
+                } else {
+                    st.ratio
+                };
+                if lowest.is_none_or(|l| r < l) {
+                    lowest = Some(r);
+                }
+                if counted(answers, r).is_some_and(|c| c <= has) {
+                    // PLANTED (JnLowest): the group that counts the least.
+                    let nearer = if f.has(Fault::JnLowest) {
+                        joins.is_none_or(|(_, j)| r < j)
+                    } else {
+                        joins.is_none_or(|(_, j)| r > j)
+                    };
+                    if nearer {
+                        joins = Some((*at, r));
+                    }
+                } else if above.is_none_or(|(_, a)| r < a) {
+                    above = Some((*at, r));
                 }
             }
-            Some(step)
-        });
-        let Some(step) = filed else {
-            return no(if loaned {
-                text::UNDER_OPENING
-            } else if took_out {
-                text::IN_USE
-            } else {
-                text::PAST_LINE
-            });
+            // PLANTED (JnHigher): the nearest group whatever it counts, the one above him.
+            if let (true, Some(up)) = (f.has(Fault::JnHigher), above) {
+                joins = Some(up);
+            }
+            match joins {
+                Some(joins) => Ok(joins),
+                None => {
+                    // PLANTED (JnFigureOff): the figure forgets the atoms no test counts.
+                    let aside = if f.has(Fault::JnFigureOff) { 0 } else { allow };
+                    let needs = lowest
+                        .and_then(|l| counted(answers, l))
+                        .and_then(|c| c.checked_add(aside))
+                        .map_or(u64::MAX, |c| c.saturating_sub(collateral));
+                    Err(format!("{} {needs}", text::NEEDS_MORE))
+                }
+            }
         };
-        let book = &mut self.m.s2.margin;
-        let ratio = book.ratio(mk, d, step, f);
-        let was = self.x2.mg.off.and_then(|(_, r)| r);
-        let fell = was.is_some_and(|r| ratio < r);
-        let sk = (mk, d, step);
-        let debt = book.debts.get_mut(&(mk, d)).expect("row");
-        let fresh = !book.steps.contains_key(&sk);
-        // T: a loan and a move down are held to the cap on occupied steps.
-        // PLANTED (MgStepsMaxOff): not held.
-        if (loaned || fell) && fresh && debt.steps >= pp.steps_max && !f.has(Fault::MgStepsMaxOff) {
-            return no(text::STEPS_MAX);
+        // FILED NO LOWER THAN A COVER LEFT HIM (the rulings of 22 Dec by the coordinator;
+        // the tested design accepts every deposit and every payment back, and leaves its
+        // member on his level). The figure a cover in part writes for a group is the line's
+        // own, between two steps of the ladder: the ladder's step under it counts LESS
+        // collateral a unit than the cover left him at, and stands under the raised line.
+        // AN ACTION OF HIS OWN THAT BORROWS NOTHING AND TAKES NOTHING OUT (collateral put in;
+        // a payment back by a move, by a margin take that buys the token owed, or by what a
+        // cancel of his own margin order gives back; a claim) and that the filing would not
+        // put on a figure ABOVE the one the cover wrote for the group he stood on LEAVES HIM
+        // ON THAT GROUP:
+        // - his units as they were: exactly as he stood (`stands_on`: the group's row as it
+        //   was before he left it, his own row as his hand-over wrote it); what the action
+        //   brought lies in his margin row, his own, counted for nothing until it reaches a
+        //   step;
+        // - fewer units (he paid back): he joins that group again AT ITS FIGURE with the
+        //   units he has left, counted for exactly those (`back_on`, then the filing below
+        //   at the group's key); the group's record changes by his change and nothing else.
+        // Each only where his row holds what the group then counts for him. It does not
+        // where a margin take spent collateral the group counts and what it bought pays
+        // nothing back (less than one part in a million of what he owes), or pays back less
+        // than it cost (bought dearer than the group's collateral a unit); nor where the
+        // rounding allowance was raised since he was filed and the payment frees less than
+        // the raise. There the ladder's answer stands, as before. No row, no index; a loan
+        // and collateral taken out are filed as before.
+        // PLANTED (DpOff): every action is filed by the ladder. (RpOff): only a deposit of
+        // collateral is left so (the rule of 22 Dec, 08:30). (DpAnyAction): every action is
+        // left so, a loan and a withdrawal too. (DpNeverUp): though it reaches a higher
+        // figure. (DpAtomGained): with an atom he did not put in. (RpShortStays): after a
+        // payment, though his row does not hold what the group counts for the units he has
+        // left. (RpShortStands): with nothing paid back, though his row holds less than the
+        // group counts for him.
+        //
+        // WHAT NO GROUP COUNTS MAY GO BACK TO HIS WALLET (the owner, 18 Dec: "margin to
+        // wallet is also allowed on same invariants"; the ruling of 22 Dec by the
+        // coordinator: in the tested design those atoms never left his wallet). A MOVE OUT
+        // of the margin row (`toSpot`, `withdrawMargin`), in an action that borrows nothing
+        // and pays nothing back, LEAVES HIM ON THE GROUP HE STOOD ON AS HE STOOD wherever
+        // his row still holds what his position counts: what left is then nothing that any
+        // group counts, and nothing a hand-over of his is owed from (his hand-over was made
+        // first, `margin_enter`). AS HE STOOD ALSO WHERE WHAT HIS ROW STILL HOLDS REACHES A
+        // HIGHER FIGURE: the move brought him nothing, and what is counted for him, his step
+        // and his group are exactly as before it; so the atoms may leave in any amounts up
+        // to all of them, in one move or in several. One atom more is judged by the ladder,
+        // as before.
+        // PLANTED (OutOff): a move out is filed by the ladder whatever leaves (the rule
+        // before). (OutCountedAtom): one atom that his position counts may leave too.
+        // (OutLadderFirst): where the ladder's own step for what his row then holds is not
+        // past the line, he is filed there. (OutUp): where his row still reaches a higher
+        // figure he is filed there, as his other actions file him.
+        let no_weaker = !(loaned || took_out);
+        let deposit = self.x2.mg.put_in.is_some_and(|(token, _)| token == c) && !repaid;
+        let out_alone = self.x2.mg.moved_out && !loaned && !repaid && !f.has(Fault::OutOff);
+        let no_weaker_so = if f.has(Fault::RpOff) {
+            no_weaker && deposit
+        } else {
+            no_weaker
+        };
+        let left_so = no_weaker_so || out_alone;
+        let stood_ratio = self.x2.mg.stood.as_ref().map(|s| s.step.ratio);
+        let ladder_first = out_alone
+            && f.has(Fault::OutLadderFirst)
+            && match &target {
+                Ok((_, r)) if stood_ratio.is_some_and(|s| *r <= s) => {
+                    let debt = &self.m.s2.margin.debts[&(mk, d)];
+                    let slow = self.m.s2.markets[&mk].slow;
+                    let ref_d = line_reserve(&m, slow, d == m.quote, f);
+                    line_ok(debt.shares, debt.sd, *r, ref_d, m.k, m.fee_ppm, &pp)
+                }
+                _ => false,
+            };
+        let stood = self.x2.mg.stood.take();
+        let (mut target, mut rejoined) = (target, false);
+        if let (true, Some(stood)) = (
+            (left_so || f.has(Fault::DpAnyAction)) && !f.has(Fault::DpOff) && !ladder_first,
+            stood,
+        ) {
+            let higher = matches!(&target, Ok((_, r)) if *r > stood.step.ratio);
+            let holds = if repaid {
+                let needs = counted(answers, stood.step.ratio);
+                counts.is_some_and(|c| needs.is_some_and(|n| n <= c)) || f.has(Fault::RpShortStays)
+            } else {
+                collateral >= p.held
+                    || (!self.x2.mg.moved_out && f.has(Fault::RpShortStands))
+                    || (out_alone && f.has(Fault::OutCountedAtom) && collateral + 1 >= p.held)
+            };
+            let as_stood = out_alone && !f.has(Fault::OutUp);
+            if (!higher || as_stood || f.has(Fault::DpNeverUp)) && holds {
+                // PLANTED (DpAtomGained): an atom of the pool's row is paid into his row.
+                if f.has(Fault::DpAtomGained) {
+                    self.send(
+                        c,
+                        Address::pool(mk),
+                        row.clone(),
+                        1,
+                        Data::new(transfer::MOVE.0, mk),
+                    )?;
+                }
+                if !repaid {
+                    return self.stands_on(mk, d, &key.0, stood);
+                }
+                (target, rejoined) = (Ok(self.back_on(mk, d, stood)), true);
+            }
         }
-        let st = book.steps.entry(sk).or_default();
+        let (step, ratio) = target?;
+        let fell = was.is_some_and(|r| ratio < r);
+        let book = &mut self.m.s2.margin;
+        let sk = (mk, d, step);
+        let round = book.round(mk, d, step);
+        let fresh = !book.steps.contains_key(&sk);
+        let debt = book.debts.get_mut(&(mk, d)).expect("row");
+        let st = book.steps.entry(sk).or_insert_with(|| Step::made(round));
+        // What of its own row is the group's: the collateral counted, and the atoms no
+        // test counted.
+        // PLANTED (RaNotLocked): the atoms no test counted are not the group's; they are
+        // free to leave, and no cover finds them.
+        let kept_aside = if f.has(Fault::RaNotLocked) { 0 } else { allow };
+        // PLANTED (RpAtomKept): back on his group after a payment he is counted an atom
+        // more than his units at its figure. (RpUnitsStay): the group keeps the units he
+        // paid back.
+        let over = (rejoined && f.has(Fault::RpAtomKept)) as u64;
+        let locked = counted(answers, ratio)
+            .and_then(|c| c.checked_add(kept_aside + over))
+            .expect("it fits");
+        (p.extra, p.allow) = (extra, kept_aside);
         st.units += p.units;
-        st.locked += counted(p.units, ratio).expect("it fits");
+        if rejoined && f.has(Fault::RpUnitsStay) {
+            st.units += paid_units;
+        }
+        st.locked += locked;
+        st.held += locked;
+        st.extra += extra;
+        st.allow += kept_aside;
         st.members += 1;
         debt.steps += fresh as u32;
         let (shares, sd, step_units) = (debt.shares, debt.sd, st.units);
-        let locked = counted(p.units, ratio).expect("it fits");
+        // The row as its group now stands: up to date with all its covers.
         p.step = step;
+        (p.round, p.kept, p.held, p.seen) = (st.round, st.kept, locked, st.covers);
+        (p.bought, p.charged) = (st.bought, st.charged);
+        book.filed
+            .insert((mk, d, step, p.round, p.seen, key.0.clone()));
         book.positions.insert(key, p);
         // PLANTED (MgCollateralPooled): the counted collateral of a loan goes to the pool's row.
         if loaned && f.has(Fault::MgCollateralPooled) {
@@ -1346,6 +2059,65 @@ impl Run {
         Ok(())
     }
 
+    /// THE SENDER IS LEFT ON THE GROUP IT STOOD ON, AS IT STOOD (an action that pays nothing
+    /// back and reaches no higher figure: a deposit, a claim, a move out of what no group
+    /// counts; `margin_end`): what `margin_enter` took away is put back to the atom.
+    /// The group's row as it was; the position's second key; and, where it was the group's
+    /// last member and the row had gone, the units of the group nobody answers for back
+    /// in the token's units. The position's own row was not written since its hand-over.
+    fn stands_on(&mut self, mk: u32, token: u32, who: &str, stood: Stood) -> R<()> {
+        let f = self.f();
+        let out = self.x2.mg.moved_out;
+        let book = &mut self.m.s2.margin;
+        let key = (who.to_string(), mk);
+        let p = book.positions.get_mut(&key).ok_or("fault: margin books")?;
+        let mut st = stood.step;
+        // PLANTED (DpAtomCounted): an atom of what he put in is counted as the group's.
+        if f.has(Fault::DpAtomCounted) {
+            p.held += 1;
+            st.locked += 1;
+            st.held += 1;
+        }
+        // PLANTED (DpSlackDropped): the atoms the group keeps for roundings are dropped.
+        // (OutSlackDropped): by a move out of the margin row.
+        if f.has(Fault::DpSlackDropped) || (out && f.has(Fault::OutSlackDropped)) {
+            st.slack = 0;
+        }
+        book.filed
+            .insert((mk, token, p.step, p.round, p.seen, key.0.clone()));
+        if let Some((left, _)) = stood.gone {
+            let debt = book.debts.get_mut(&(mk, token)).expect("row");
+            // PLANTED (DpSpareNotBack): the units nobody answers for stay out.
+            if !f.has(Fault::DpSpareNotBack) {
+                debt.shares += left;
+            }
+            debt.steps += 1;
+        }
+        book.steps.insert(stood.key, st);
+        Ok(())
+    }
+
+    /// THE GROUP THE SENDER STOOD ON IS THERE FOR IT TO JOIN AGAIN AT ITS FIGURE (a payment
+    /// back that reaches no higher figure, `margin_end`): where the sender was its last
+    /// member and the row had gone, the row is back as the sender left it, emptied, and the
+    /// units of the group nobody answers for are back in the token's units. (The tested
+    /// design keeps such a level, empty, for its member to join again at once at the same
+    /// ratio.) Answers where the filing goes: the group's step and its figure.
+    fn back_on(&mut self, mk: u32, token: u32, stood: Stood) -> (i32, W) {
+        let f = self.f();
+        let book = &mut self.m.s2.margin;
+        if let Some((left, emptied)) = stood.gone {
+            let debt = book.debts.get_mut(&(mk, token)).expect("row");
+            // PLANTED (RpSpareNotBack): the units nobody answers for stay out.
+            if !f.has(Fault::RpSpareNotBack) {
+                debt.shares += left;
+            }
+            debt.steps += 1;
+            book.steps.insert(stood.key, emptied);
+        }
+        (stood.key.2, book.ratio(mk, token, stood.key.2, f))
+    }
+
     /// A margin take's end: the loan's books, then `margin_end`. `need`:
     /// what it handed over; `got`: what it received.
     pub(crate) fn margin_traded(
@@ -1413,7 +2185,7 @@ impl Run {
     }
 
     /// Before a claim or a cancel: the sender's own margin order's market.
-    pub(crate) fn margin_order(&mut self, id: u64) -> R<Option<u32>> {
+    pub(crate) fn margin_order(&mut self, id: u64, skip: Fault) -> R<Option<u32>> {
         let Some(o) = self.m.orders.get(&id) else {
             return Ok(None);
         };
@@ -1421,7 +2193,7 @@ impl Run {
             return Ok(None);
         }
         let mk = o.market;
-        self.margin_enter(mk)?;
+        self.margin_enter(mk, skip)?;
         Ok(Some(mk))
     }
 
@@ -1451,7 +2223,14 @@ impl Run {
         if amount == 0 {
             return no("zero amount");
         }
-        self.margin_enter(mk)?;
+        self.margin_enter(
+            mk,
+            match which {
+                Move::ToMargin => Fault::CaInUnhanded,
+                Move::ToSpot => Fault::CaOutUnhanded,
+                Move::Withdraw => Fault::CaWithdrawUnhanded,
+            },
+        )?;
         let (spot, row) = (
             Address::spot(&self.sender),
             Address::margin(&self.sender, mk),
@@ -1463,6 +2242,7 @@ impl Run {
                     return no("insufficient funds");
                 }
                 self.send(token, spot, row, amount, data)?;
+                self.x2.mg.put_in = Some((token, amount));
             }
             Move::ToSpot | Move::Withdraw => {
                 if self.held(mk, token) < amount {
@@ -1475,6 +2255,7 @@ impl Run {
                 };
                 self.send(token, row, to, amount, data)?;
                 self.x2.mg.took_out = true;
+                self.x2.mg.moved_out = true;
             }
         }
         self.margin_end(mk)
@@ -1534,7 +2315,7 @@ pub fn events(
     let mut positions = vec![];
     // The ratio written on the step a position stands on (0: none is).
     let written = |book: &Book, mk: u32, p: Option<&Position>| {
-        p.and_then(|p| book.steps.get(&(mk, p.token, p.step)))
+        p.and_then(|p| book.group(mk, p))
             .map_or(W::default(), |s| s.ratio)
     };
     for account in accounts {
@@ -1551,13 +2332,7 @@ pub fn events(
             if p0 == p1 && rows && written(was, *mk, p0) == ratio {
                 continue;
             }
-            let gone = Position {
-                token: 0,
-                step: 0,
-                units: 0,
-                principal: 0,
-                cost: 0,
-            };
+            let gone = Position::default();
             let p = p1.unwrap_or(&gone);
             positions.push(MarginEvent::PositionChanged {
                 account: account.clone(),
@@ -1579,14 +2354,29 @@ pub fn events(
 /// and its pool; and custody: the counted collateral is in the person's row).
 pub fn check_state(m: &crate::model::Model) -> Result<(), String> {
     let book = &m.s2.margin;
-    let mut units: BTreeMap<(u32, u32), u128> = BTreeMap::new();
-    let mut sums: BTreeMap<(u32, u32, i32), (u128, u64, u32)> = BTreeMap::new();
+    // A group as its members add up: their true units, their `held`, what they keep once
+    // brought to date, how many they are and how many of them a cover has left behind.
+    #[derive(Default, Debug)]
+    struct Sum {
+        units: u128,
+        held: u64,
+        keeps: u64,
+        members: u32,
+        behind: u32,
+        extra: u128,
+        allow: u64,
+    }
+    let mut live: BTreeMap<(u32, u32, i32), Sum> = BTreeMap::new();
+    let mut closed: BTreeMap<(u32, u32, i32, u32), Sum> = BTreeMap::new();
+    let mut filed = std::collections::BTreeSet::new();
     for ((who, mk), p) in &book.positions {
         let Some(market) = m.markets.get(mk) else {
             return Err(format!("margin: a position of {who} in no market"));
         };
-        if p.units == 0 || !book.steps.contains_key(&(*mk, p.token, p.step)) {
-            return Err(format!("margin: {who} in market {mk} is filed on no step"));
+        if p.units == 0 {
+            return Err(format!(
+                "margin: {who} in market {mk} owes nothing and has a row"
+            ));
         }
         let c = if p.token == market.base {
             market.quote
@@ -1594,30 +2384,103 @@ pub fn check_state(m: &crate::model::Model) -> Result<(), String> {
             market.base
         };
         // (The ladder as it is, whatever is planted in the model's reading of it.)
-        let ratio = book.ratio(*mk, p.token, p.step, Faults::NONE);
-        let locked = counted(p.units, ratio).ok_or("margin: counted")?;
+        let now = book
+            .now(*mk, p, Faults::NONE)
+            .map_err(|e| format!("margin: {who} in market {mk} stands in no group ({e})"))?;
+        // CUSTODY, and the pool's claim backed: what the row says is the group's, and so
+        // all that the account may yet have to hand over, lies in its own margin row.
         let row = m.ledger.balance(&Address::margin(who, *mk), c);
-        if row < locked {
+        if row < p.held || now.owes > p.held {
             return Err(format!(
-                "margin: custody: {who} in market {mk} is counted {locked} and its own row holds {row}"
+                "margin: custody: {who} in market {mk} is counted {} and its own row holds {row}",
+                p.held
             ));
         }
-        *units.entry((*mk, p.token)).or_default() += p.units;
-        let s = sums.entry((*mk, p.token, p.step)).or_default();
-        s.0 += p.units;
-        s.1 += locked;
-        s.2 += 1;
+        let s = match book.group(*mk, p) {
+            Some(st) => {
+                let s = live.entry((*mk, p.token, p.step)).or_default();
+                s.behind += (p.seen < st.covers) as u32;
+                s
+            }
+            None => closed.entry((*mk, p.token, p.step, p.round)).or_default(),
+        };
+        s.units += now.answers;
+        s.held += p.held;
+        s.keeps += now.keeps;
+        s.members += 1;
+        s.extra += p.extra;
+        s.allow += p.allow;
+        filed.insert((*mk, p.token, p.step, p.round, p.seen, who.clone()));
     }
-    if sums.len() != book.steps.len() {
+    if live.len() != book.steps.len() {
         return Err("margin: a step nobody is filed on".into());
     }
-    for (key, s) in &book.steps {
-        if sums.get(key) != Some(&(s.units, s.locked, s.members)) {
+    if closed.len() != book.closed.len() {
+        return Err("margin: a closed group nobody stands in".into());
+    }
+    if filed != book.filed {
+        return Err("margin: the positions' second key does not say what the rows say".into());
+    }
+    // What the pool's row is owed, as the groups add up.
+    let mut owed: BTreeMap<(u32, u32), i128> = BTreeMap::new();
+    let other = |mk: u32, token: u32| {
+        let market = &m.markets[&mk];
+        if token == market.base {
+            market.quote
+        } else {
+            market.base
+        }
+    };
+    for (key, st) in &book.steps {
+        let s = &live[key];
+        // THE GROUP'S RECORD BOUNDS ITS MEMBERS: their true units add up to no more than
+        // the step's; what they keep counted to no more than `locked`; and while nobody
+        // is behind `locked` is their sum.
+        let adds = s.held == st.held
+            && s.members == st.members
+            && s.behind == st.behind
+            && s.extra == st.extra
+            && s.allow == st.allow
+            && s.units <= st.units
+            && s.keeps <= st.locked
+            && (st.behind != 0 || (st.locked == st.held && st.slack == 0));
+        if !adds || st.kept.is_zero() || st.kept > kept_one() {
             return Err(format!(
-                "margin: step {key:?} does not add up: {s:?} against {:?}",
-                sums.get(key)
+                "margin: step {key:?} does not add up: {st:?} against {s:?}"
             ));
         }
+        *owed.entry((key.0, other(key.0, key.1))).or_default() +=
+            st.held as i128 - st.locked as i128;
+    }
+    for (key, cl) in &book.closed {
+        let s = &closed[key];
+        if s.members != cl.members || s.units > cl.units || s.keeps > cl.left {
+            return Err(format!(
+                "margin: closed group {key:?} does not add up: {cl:?} against {s:?}"
+            ));
+        }
+        if book
+            .steps
+            .get(&(key.0, key.1, key.2))
+            .is_some_and(|st| st.round <= key.3)
+        {
+            return Err(format!(
+                "margin: closed group {key:?}: the step's round is not after it"
+            ));
+        }
+        *owed.entry((key.0, other(key.0, key.1))).or_default() += s.held as i128 - cl.left as i128;
+    }
+    for key in owed.keys().chain(book.owed.keys()) {
+        let (adds, says) = (owed.get(key).copied().unwrap_or(0), book.owed(key.0, key.1));
+        if adds != says {
+            return Err(format!(
+                "margin: owed to the pool {key:?}: the groups add up to {adds}, the book says {says}"
+            ));
+        }
+    }
+    let mut units: BTreeMap<(u32, u32), u128> = BTreeMap::new();
+    for (key, st) in &book.steps {
+        *units.entry((key.0, key.1)).or_default() += st.units;
     }
     for (key, d) in &book.debts {
         let steps = book

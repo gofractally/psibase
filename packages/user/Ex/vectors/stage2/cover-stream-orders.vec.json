@@ -69,7 +69,11 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 1,
+                "roundingAtoms": 3,
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             ]
           },
@@ -123,7 +127,11 @@
           "rateInitialPpm": 50000,
           "rateCatchupMax": 512,
           "coverMin": 10000,
-          "chaseWindow": 600
+          "chaseWindow": 600,
+          "sweep": 1,
+          "roundingAtoms": 3,
+          "roundingDebt": 1,
+          "collectMost": 64
         }
       },
       "expect": {
@@ -160,7 +168,11 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 1,
+                "roundingAtoms": 3,
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             ]
           }
@@ -606,7 +618,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 1, "2059146", "13577", "2058"]
+            "fields": ["taker", 1, 1, "2059146", "13577", "2058", 1, 12300, "25769803776"]
           },
           {
             "name": "positionChanged",
@@ -619,7 +631,7 @@
               510,
               "486925",
               "72929133",
-              "831541888247046885821151936799309824"
+              "831541886656679347590588874906140672"
             ]
           }
         ]
@@ -700,7 +712,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 1, "2815323", "18524", "2813"]
+            "fields": ["taker", 1, 1, "2815323", "18525", "2813", 1, 15300, "30064771072"]
           },
           {
             "name": "positionChanged",
@@ -713,7 +725,7 @@
               510,
               "468401",
               "70154689",
-              "833219005094896063837759545561579520"
+              "833218999861123374569451980528287744"
             ]
           }
         ]
@@ -794,7 +806,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 1, "2716782", "17839", "2715"]
+            "fields": ["taker", 1, 1, "2716782", "17840", "2715", 1, 18300, "34359738368"]
           },
           {
             "name": "positionChanged",
@@ -807,7 +819,7 @@
               510,
               "450562",
               "67482782",
-              "834901025605282932518664287777980416"
+              "834901016431125499133716330111303680"
             ]
           }
         ]
@@ -887,9 +899,9 @@
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 2, "from": "ex.taker.17.1", "to": "ex.ex.18.1", "amount": "1523196", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
           { "token": 1, "from": "ex.ex.19.4315808352", "to": "ex.ex.18.1", "amount": "10001", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
-          { "token": 2, "from": "ex.ex.18.1", "to": "ex.ex.22.1", "amount": "1520152", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } }
+          { "token": 2, "from": "ex.ex.18.1", "to": "ex.ex.22.1", "amount": "1520152", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
+          { "token": 2, "from": "ex.taker.17.1", "to": "ex.ex.18.1", "amount": "1523196", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } }
         ],
         "events": [
           {
@@ -918,7 +930,7 @@
           },
           {
             "name": "covered",
-            "fields": ["taker", 1, 1, "1523196", "10000", "1522"]
+            "fields": ["taker", 1, 1, "1523196", "10001", "1522", 1, 21300, "38654705664"]
           },
           {
             "name": "positionChanged",
@@ -931,7 +943,7 @@
               510,
               "440563",
               "65985076",
-              "835899490457207948665182217706668032"
+              "835899478808477849695697874712526848"
             ]
           }
         ]
@@ -1110,13 +1122,13 @@
         }
       },
       {
-        "query": "me(user: \"lender\") { orders { edges { node { id market side kind mode price { m x } generation shares acc0 remaining claimable open } } } }",
+        "query": "me(user: \"lender\") { orders { edges { node { id market side kind mode price { m x } generation shares acc0 remaining claimable unpaid open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "mode": "SPOT", "price": { "m": 608, "x": -2 }, "generation": 0, "shares": "5000000", "acc0": "1098688342663255555665", "remaining": "3040789", "claimable": "0", "open": true }
+                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "mode": "SPOT", "price": { "m": 608, "x": -2 }, "generation": 0, "shares": "5000000", "acc0": "1098688342663255555665", "remaining": "3040789", "claimable": "0", "unpaid": "0", "open": true }
                 }
               ]
             }
@@ -1130,7 +1142,7 @@
         }
       },
       {
-        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow } } }",
+        "query": "public { market(id: 1) { params { speedPpm slowWindow exitRatePpm exitDay exitGapCap exitGenerationsMax surchargeCapPpm deviationFloorPpm openMarginPpm maintMarginPpm penaltyPpm debtLimitPpm stepCapPpm stepsMax minBorrow ratePeriod rateGainPpm rateMaxStepPpm rateTargetPpm rateFloorPpm rateCeilingPpm rateInitialPpm rateCatchupMax coverMin chaseWindow sweep roundingAtoms roundingDebt collectMost } } }",
         "answer": {
           "public": {
             "market": {
@@ -1159,7 +1171,11 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 1,
+                "roundingAtoms": 3,
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             }
           }

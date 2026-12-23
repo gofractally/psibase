@@ -257,6 +257,10 @@ impl Run {
                     rateCatchupMax: field("rateCatchupMax"),
                     coverMin: field("coverMin"),
                     chaseWindow: field("chaseWindow"),
+                    sweep: field("sweep"),
+                    roundingAtoms: field("roundingAtoms"),
+                    roundingDebt: field("roundingDebt"),
+                    collectMost: field("collectMost"),
                 };
                 b.set_params(sender, arg(args, "market") as u32, params)
             }

@@ -69,7 +69,11 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 1,
+                "roundingAtoms": 3,
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             ]
           },
@@ -1771,9 +1775,7 @@
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 1, "from": "ex.lender.17.1", "to": "ex.ex.18.1", "amount": "25497753", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
-          { "token": 1, "from": "ex.maker.17.1", "to": "ex.ex.18.1", "amount": "296374954", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
-          { "token": 1, "from": "ex.taker.17.1", "to": "ex.ex.18.1", "amount": "883701617", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } }
+          { "token": 1, "from": "ex.lender.17.1", "to": "ex.ex.18.1", "amount": "25497753", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } }
         ],
         "events": [
           {
@@ -1794,7 +1796,7 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "13696632386401141477", "208968701866815", "2924712086", 169500, 169500, "3327227359694015", "3987764774", 1]
+            "fields": [1, 2, "13696632386401207021", "208968701866816", "2924712086", 169500, 169500, "3327227359694018", "3987830315", 1]
           },
           {
             "name": "coverMade",
@@ -1802,15 +1804,7 @@
           },
           {
             "name": "covered",
-            "fields": ["lender", 1, 2, "25497753", "103866393", "25472"]
-          },
-          {
-            "name": "covered",
-            "fields": ["maker", 1, 2, "296374954", "1207298433", "296078"]
-          },
-          {
-            "name": "covered",
-            "fields": ["taker", 1, 2, "883701617", "3599803424", "882818"]
+            "fields": ["lender", 1, 2, "25497753", "103866393", "25472", 1, 83100, "107374182400"]
           },
           {
             "name": "positionChanged",
@@ -1823,35 +1817,7 @@
               -138,
               "67438708",
               "12470733",
-              "1377653474178783631656872073756672"
-            ]
-          },
-          {
-            "name": "positionChanged",
-            "fields": [
-              "maker",
-              1,
-              ["208034550", "0"],
-              2,
-              "51372269870009",
-              -138,
-              "783878630",
-              "143985463",
-              "1377653474178783631656872073756672"
-            ]
-          },
-          {
-            "name": "positionChanged",
-            "fields": [
-              "taker",
-              1,
-              ["620157310", "0"],
-              2,
-              "153176768845550",
-              -138,
-              "2337292006",
-              "418123075",
-              "1377653474178783631656872073756672"
+              "1377653472882604712573596719906816"
             ]
           }
         ]
@@ -1866,9 +1832,7 @@
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 1, "from": "ex.lender.17.1", "to": "ex.ex.18.1", "amount": "160", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
-          { "token": 1, "from": "ex.maker.17.1", "to": "ex.ex.18.1", "amount": "1856", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } },
-          { "token": 1, "from": "ex.taker.17.1", "to": "ex.ex.18.1", "amount": "5531", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } }
+          { "token": 1, "from": "ex.maker.17.1", "to": "ex.ex.18.1", "amount": "296376810", "memo": "Forced cover", "data": { "v": 1, "w": "cover", "mk": 1 } }
         ],
         "events": [
           {
@@ -1885,41 +1849,19 @@
           },
           {
             "name": "debtChanged",
-            "fields": [1, 1, "0", "0", "2924712086", 173100, 300, "0", "12884901888", 0]
+            "fields": [1, 1, "0", "0", "2924712086", 173100, 300, "0", "17179869184", 0]
           },
           {
             "name": "debtChanged",
-            "fields": [1, 2, "13696509582774060579", "208966708985977", "2924712086", 173100, 173100, "3335045000270970", "5560480169", 1]
+            "fields": [1, 2, "13696509582774184705", "208966708985979", "2924712086", 173100, 173100, "3335045000139752", "5560735513", 1]
           },
           {
             "name": "coverMade",
-            "fields": [1, 2, 0, 169618, "30413", "7537", "8", "8", "30413", "0", 9, 3, "111669149696"]
+            "fields": [1, 2, 0, 169612, "30413", "7537", "8", "8", "30413", "0", 9, 3, "111669149696"]
           },
           {
             "name": "covered",
-            "fields": ["lender", 1, 2, "160", "644", "0"]
-          },
-          {
-            "name": "covered",
-            "fields": ["maker", 1, 2, "1856", "7476", "1"]
-          },
-          {
-            "name": "covered",
-            "fields": ["taker", 1, 2, "5531", "22293", "5"]
-          },
-          {
-            "name": "positionChanged",
-            "fields": [
-              "lender",
-              1,
-              ["18013071", "0"],
-              2,
-              "4419621002064",
-              -138,
-              "67438065",
-              "12470615",
-              "1377654324689697003146760941469696"
-            ]
+            "fields": ["maker", 1, 2, "296376810", "1207305909", "296080", 2, 169612, "111669149696"]
           },
           {
             "name": "positionChanged",
@@ -1928,25 +1870,11 @@
               1,
               ["208032694", "0"],
               2,
-              "51371779945866",
+              "51371779945865",
               -138,
-              "783871155",
+              "783871154",
               "143984090",
-              "1377654324689697003146760941469696"
-            ]
-          },
-          {
-            "name": "positionChanged",
-            "fields": [
-              "taker",
-              1,
-              ["620151779", "0"],
-              2,
-              "153175308038047",
-              -138,
-              "2337269716",
-              "418119088",
-              "1377654324689697003146760941469696"
+              "1377654320136708524361916830711808"
             ]
           }
         ]
@@ -1955,11 +1883,11 @@
   ],
   "final": {
     "rows": [
-      { "address": "ex.ex.18.1", "token": 1, "amount": "115670425126", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 1, "amount": "114786717818", "terms": 33 },
       { "address": "ex.ex.18.1", "token": 2, "amount": "464014499348", "terms": 33 },
       { "address": "ex.lender.16.0", "token": 1, "amount": "2199023255552", "terms": 35 },
       { "address": "ex.lender.16.0", "token": 2, "amount": "2198959255552", "terms": 35 },
-      { "address": "ex.lender.17.1", "token": 1, "amount": "18013071", "terms": 37 },
+      { "address": "ex.lender.17.1", "token": 1, "amount": "18013231", "terms": 37 },
       { "address": "ex.lender.17.1", "token": 2, "amount": "0", "terms": 37 },
       { "address": "ex.lp.16.0", "token": 1, "amount": "2099023255552", "terms": 35 },
       { "address": "ex.lp.16.0", "token": 2, "amount": "1659023255552", "terms": 35 },
@@ -1972,7 +1900,7 @@
       { "address": "ex.other.16.0", "token": 2, "amount": "2278297756204", "terms": 35 },
       { "address": "ex.taker.16.0", "token": 1, "amount": "2199023255552", "terms": 35 },
       { "address": "ex.taker.16.0", "token": 2, "amount": "2196553255552", "terms": 35 },
-      { "address": "ex.taker.17.1", "token": 1, "amount": "620151779", "terms": 37 },
+      { "address": "ex.taker.17.1", "token": 1, "amount": "1503858927", "terms": 37 },
       { "address": "ex.taker.17.1", "token": 2, "amount": "0", "terms": 37 }
     ],
     "queries": [

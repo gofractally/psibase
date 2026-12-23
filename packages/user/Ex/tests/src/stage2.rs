@@ -156,6 +156,10 @@ fn config_params(p: &Value) -> R<crate::MarginParams> {
         rateCatchupMax: field("rateCatchupMax"),
         coverMin: field("coverMin"),
         chaseWindow: field("chaseWindow"),
+        sweep: field("sweep"),
+        roundingAtoms: field("roundingAtoms"),
+        roundingDebt: field("roundingDebt"),
+        collectMost: field("collectMost"),
     })
 }
 
@@ -517,7 +521,7 @@ fn file(name: &str) -> Value {
 
 /// THE VECTORS THIS BUILD PLAYS, by name: a file that is missing fails,
 /// and a file nobody listed must be one [`not_played`] refuses.
-const PLAYED: [&str; 38] = [
+const PLAYED: [&str; 39] = [
     "margin-buy-borrows",
     "margin-lent-out",
     "margin-order-fetches",
@@ -549,6 +553,7 @@ const PLAYED: [&str; 38] = [
     "stopped-level-limit-enough",
     "surcharge-buy",
     "surcharge-cap",
+    "surcharge-cap-under-fee",
     "surcharge-enter-conversion",
     "surcharge-enter-hand-over",
     "surcharge-fee-over-cap",

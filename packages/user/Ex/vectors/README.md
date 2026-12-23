@@ -6,6 +6,117 @@ driver reads the same files and reports the first difference. Rules are those of
 ("rule 9", "E5", "N5" below); the Tokens side is `../tokens-contract.md`.
 
 **Changes**
+- 2026-12-22 (fifth): THE MARKET'S FEE IS THE LEAST A POOL LEG PAYS (`../model/CONTRACT-NOTES.md`,
+  the section of 22 Dec, 17:12; the owner that day: "a trade never pays less than the market's
+  fee. Wherever the fee is under the cap this is the same as tested."). What a band charges is
+  the larger of the market's fee and (fee plus surcharge, held to `surchargeCapPpm`). ONE FILE
+  MOVED, `stage2/surcharge-fee-over-cap` (fee 50,000 ppm, cap 30,000): its buy away from the
+  average pays 5,268,427 on top of 100,100,101 quote, the fee, where it paid the cap, 3,095,880;
+  its sell back pays 26,316 base as before; a third step is new, 10,000,000 base more, far out,
+  at the fee still (53,216,684 on 1,011,116,978). ONE FILE IS NEW, `stage2/surcharge-cap-under-fee`
+  (5 steps; rules 9b, 21, P): the usual market with `surchargeCapPpm` set to 0: the same buy pays
+  the fee, 100,201, where the tested figure alone charged nothing; far out 1,013,148 on
+  1,012,134,480; the sell back 501 base. No other file moved: wherever the fee is at or under
+  the cap every figure is the one it was. Planted, of the family `surcharge`: `FeeFloorOff` (the
+  least taken out: these two files fail and no other) and `FeeFloorAtCap` (the cap where the fee
+  must stand: a fee under the cap is raised to it; every file of the family fails, the nine
+  that were there before with the two).
+- 2026-12-22 (fourth): WHAT NO GROUP COUNTS GOES BACK TO HIS WALLET, ALSO AT THE FIGURE A COVER
+  WROTE (`../model/CONTRACT-NOTES.md`, the section of 22 Dec, 11:30; the owner, 18 Dec: "margin
+  to wallet is also allowed on same invariants"; in the tested design atoms that reach no
+  level never left his wallet). A `toSpot` or `withdrawMargin`, in an action that borrows
+  nothing and pays nothing back, of atoms that his margin row holds and his position does not
+  count (what he put in under a step; what a payment back freed; what a claim brought): IT IS
+  ACCEPTED in any amount up to all of them, in one move or in several, and HE STANDS AS HE
+  STOOD. His hand-over is made first, as at every action of his; his event 10 says the same
+  step, the same units and the same `ratio`, and less in his margin row; what is counted for
+  him, his group's figure, its units and the atoms it keeps for roundings, and every other
+  position are as before the move. Also where what his row still holds reaches a higher step:
+  a move out files him on no other step (his other actions file him there, as before). ONE
+  ATOM MORE, an atom his position counts, is judged as before (`collateral in use` at a
+  figure a cover wrote). Before, every move out was `collateral in use` while he stood at a
+  figure that covers had carried past the ladder's next step. A group whose figure is the
+  ladder's own is filed as it was. ONE NEW FILE in `stage2/`, `cover-withdrawal-after-covers`
+  (rules CV2, MG4); no other file moved. Two borrow on one step, two raises of the line cover
+  the group in part; one of them puts 10,000 atoms into his margin row, moves 4,000 of them
+  back out and then the other 6,000, all that his row holds uncounted (each accepted: the same
+  step, units and `ratio`), then one atom more (refused `collateral in use`); a third raise
+  covers the group, both of them still, in part again. Planted faults of the family
+  `cover-withdrawal`: `OutOff` (a move out filed by the ladder whatever leaves: the first move
+  out is refused), `OutCountedAtom` (one counted atom may leave: the last move is accepted).
+- 2026-12-22 (third): A PAYMENT BACK IS ALWAYS ACCEPTED, AND SO ARE A CANCEL AND A CLAIM OF HIS
+  OWN (`../model/CONTRACT-NOTES.md`, the section of 22 Dec, 10:00; the model is brought to the
+  tested design, which accepts every payment back and leaves its member on his level with
+  fewer units). The rule of the entry below read "a deposit of collateral"; it now reads AN
+  ACTION OF HIS OWN THAT BORROWS NOTHING AND TAKES NOTHING OUT: collateral put in; a payment
+  back by a `toMargin` of the token he owes, from one atom, or by a margin take that buys it;
+  the `cancel` or `cancelAll` of his own margin order (what rested comes back and pays back);
+  a `claim`. Where what his margin row then holds reaches a higher step of the ladder he is
+  filed there, as before. Where it does not, HE STAYS ON THE GROUP HE STOOD ON, AT THE FIGURE
+  THE COVER WROTE: with the units he had, exactly as his hand-over left him; with fewer, his
+  event 10 says the same step, the units he has left and the same `ratio`, he is counted for
+  exactly those units at that figure, and the collateral this frees lies in his margin row,
+  his own, counted for nothing until it reaches a step. His group's units and count change by
+  his change alone; no other position and nothing else of any group's record moves. Before,
+  each of these was `under the maintenance margin` until it was large enough to reach the
+  next step. ONLY WHERE HIS ROW HOLDS WHAT THE GROUP THEN COUNTS FOR HIM: where it does not
+  (a margin take that spent collateral the group counts and paid nothing back, or paid back
+  less than it cost; the rounding allowance raised since he was filed and a payment that
+  frees less than the raise) the ladder's answer stands, as before. A loan, collateral taken
+  out and a margin order that needs a loan are judged as before. ONE NEW FILE in `stage2/`,
+  `cover-payment-after-covers` (rules CV2, MG4); no other file moved. Two borrow on one step
+  (the least loan set to 100 atoms), and one of them posts a margin ask of 100 base far over
+  the price; two raises of the line cover the group in part; then he moves 1 atom of the
+  token he owes into his margin row, cancels the ask, moves 100 atoms in, and buys 1,000 by a
+  margin take: each is accepted and pays back, and his event 10 says the same step, fewer
+  units and the same `ratio` each time; a third raise covers the group, both of them still,
+  in part again. Planted fault of the family `cover-payment`: `RpOff` (only a deposit of
+  collateral leaves him on his group: the move of one atom is refused).
+- 2026-12-22 (second): A DEPOSIT OF COLLATERAL IS ALWAYS ACCEPTED (`../model/CONTRACT-NOTES.md`,
+  the section of 22 Dec, 08:30; the divergence from the tested design that the section of
+  06:55 pinned is mended). After forced
+  covers in part the figure of a borrower's group is the raised line's own, between two steps
+  of the ladder. A `toMargin` of the token he does not owe, in an action that pays nothing
+  back, borrows nothing and takes nothing out, from one atom up: where what his margin row
+  then holds reaches a higher step of the ladder he is filed there, as before; where it does
+  not, HE STAYS ON THE GROUP HE STOOD ON, AT THE FIGURE THE COVER WROTE, as his hand-over left
+  him (the action hands over for him first, like every action of his): his event 10 says the
+  same step, the same units and the same `ratio`; no other position, no group's record and no
+  debt row changes; what he put in lies in his margin row, his own, counted for nothing until
+  with what he adds later it reaches a step, and then all of it is counted. Before, such a
+  deposit was `under the maintenance margin`. Collateral taken out, a payment back, a loan, an
+  order, a cancel and a claim are filed as they were. ONE NEW FILE in `stage2/`,
+  `cover-deposit-after-covers` (rules CV2, MG4); no other file moved. Two borrow on one step,
+  two raises of the line cover the group in part; one of them puts in 1 atom, 10,000 atoms
+  and then all but one atom of what reaches the next step (each accepted, the same step,
+  units and `ratio`), then the one atom more (filed on the next step: event 11 says two steps
+  in use, his event 10 that step and `ratio` 0); a third raise covers the other one alone.
+  Planted faults of the family `cover-deposit`: `DpOff` (a deposit filed by the ladder under
+  the figure the cover wrote: refused), `DpNeverUp` (he is left on his group though he
+  reaches the next step).
+- 2026-12-22: FORCED COVERS BY THE GROUP'S RECORD (`../model/CONTRACT-NOTES.md`, the sections
+  of 22 Dec). THE PARAMETERS HAVE FOUR MORE FIELDS, after `chaseWindow`, in this order: `sweep`
+  (1), `roundingAtoms` (3), `roundingDebt` (1), `collectMost` (64). Every stage 2 file that
+  sets or lists parameters moved (event 16 and `setParams` carry all of them). A cover writes
+  its group's record and nothing to any account: event 15 and the one transfer of a covered
+  account come with its hand-over, in its own next action or in another's that collects it
+  (one in every action that names the market, `sweep`); the files with covers say who is
+  handed over for in which step. ONE NEW FILE, `cover-collect-for-payment`: an action whose
+  payment needs more than the pool's row holds while covered borrowers are behind hands over
+  for as many as it needs first (at most `collectMost`), then is paid in full; at the most it
+  is refused whole, `order too large to fill in one go right now: a smaller one will go` or
+  `pool is still collecting from covered borrowers: try again shortly`; what all the covered
+  owe would not pay is `pool is lent out` at once. Both new refusals are in the list a stage 2
+  set must show. A CLAIM IS PAID AS FAR AS THE ROW THE ORDERS ARE PAID FROM REACHES and is
+  never refused whole for it; the rest stays on the order's row, `unpaid` (a u64). IN A STAGE
+  2 FILE the final `me.orders` query asks `unpaid` too, right after `claimable`: `me(user:
+  "..") { orders { edges { node { id market side kind mode price { m x } generation shares acc0
+  remaining claimable unpaid open } } } }`; `claimable` counts it. The 16 stage 2 files whose
+  final queries ask `me.orders` moved in that query. EVENT 18, `orderUnpaid`, `[account, order,
+  market, unpaid]`, the absolute value, whenever it changes, right after the order's event 4:
+  the fixed order of an action's events is now 0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 18, 3, 15,
+  10, 14, 5, 6, 17. The new file shows a claim paid in part and the claim that pays the rest.
+  Stage 1's files did not move.
 - 2026-12-21 (second): TWO NEW FILES in `stage2/`, no other file moved. `margin-order-fetches`:
   what a loan that RESTS will fetch at its order's price is rounded DOWN, on each side (bob's
   ask of 5,000,001 base at 100.875: cost 504,375,100; carol's bid for 1,000,001 base at 99.125,
@@ -346,7 +457,11 @@ is `[open, built]`; a take's result gains `stopped` and `surcharge` (the part of
 the surcharge pot). Since part 1 (c) a pool leg far from the slow average pays by bands (the
 `surcharge` files): `fee` is all the taker pays on top, `surcharge` the part of it that is not the
 market's; `enterPool`'s and `placeLimit`'s `fee` include what their pool legs paid in the same way
-and have no field for the part, event 9 says the pot. The surcharge pot's atoms are in the pool's
+and have no field for the part, event 9 says the pot. NO POOL LEG PAYS LESS THAN THE MARKET'S FEE
+(the owner, 22 Dec): what a band charges is the larger of the market's fee and (fee plus
+surcharge, held to `surchargeCapPpm`); with a fee over the cap, or a cap set under the fee (0
+included), every leg pays the fee and none of it is surcharge (`surcharge-fee-over-cap`,
+`surcharge-cap-under-fee`). The surcharge pot's atoms are in the pool's
 token row with the reserve and the fee pot, and a share's worth counts all three: `quoteEnter`,
 an entry, an exit and a slice of the exit queue read or move a part of each, each rounded by
 itself. The hand-over between the pool and an order knows the fee (the `surcharge-hand-over`

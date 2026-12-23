@@ -300,12 +300,15 @@ impl Event2 {
 
 /// The place of an event number in the FIXED order of one action
 /// (actions-2.md section 5), for the events this build sends:
-/// 0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 3, 15, 10, 14, 5, 6, 17. (9, the surcharge pot,
+/// 0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 18, 3, 15, 10, 14, 5, 6, 17. (9, the surcharge pot,
 /// stands right after 1, the pool it belongs to; 11, a token's debt, after 9; 10, a
 /// position, after 3. Part 3: 7 after 8, the clock it belongs to; 13 after 11, the debt it
-/// paid; 15 right before 10, the position it left.)
+/// paid; 15 right before 10, the position it left; 18 right after 4, the order it
+/// belongs to.)
 pub fn event_place(number: u8) -> usize {
-    const ORDER: [u8; 18] = [0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 3, 15, 10, 14, 5, 6, 17];
+    const ORDER: [u8; 19] = [
+        0, 16, 8, 7, 12, 1, 9, 11, 13, 2, 4, 18, 3, 15, 10, 14, 5, 6, 17,
+    ];
     ORDER
         .iter()
         .position(|n| *n == number)
@@ -377,6 +380,18 @@ pub struct More {
     /// names.)
     pub cover_pots: [u64; 2],
     pub cover_market: u32,
+    /// THE OPEN POINT, MEASURED: atoms of what the action's covers owed the orders they
+    /// bought from that the pool's row could not pay at once, because the covered had not
+    /// handed over (`Book::paid_due` grew by it). 0: the row reached every time.
+    pub paid_short: u64,
+    /// What each cover of the action did to each group it covered, in the order made:
+    /// for the checks alone (no event says it).
+    pub cover_steps: Vec<crate::cover::StepCover>,
+    /// The hand-overs the action made, in the order made: the market, whose, and what each
+    /// wrote (the one arithmetic's answer, `margin::Now`). For the checks alone: the
+    /// account's event 15 says what left its row; its position is read
+    /// (`Model::position`).
+    pub handed: Vec<(u32, String, crate::margin::Now)>,
 }
 
 /// What an action notes while it runs.
@@ -409,6 +424,17 @@ pub struct Scratch {
     pub(crate) cover_market: u32,
     /// (For the planted fault `CvAfterAction` only.)
     pub(crate) covering: bool,
+    /// What the pool's row could not pay the PAID row at once (`More::paid_short`).
+    pub(crate) paid_short: u64,
+    /// How many positions the action has handed over for by collection (`Run::collect`,
+    /// and `Run::collected` for its own payment).
+    pub(crate) swept: u32,
+    /// On the copy an effect is tried on: the row its transfer found short
+    /// (`Run::short`).
+    pub(crate) short: Option<crate::cover::Short>,
+    /// `More::cover_steps`, `More::handed`.
+    pub(crate) cover_steps: Vec<crate::cover::StepCover>,
+    pub(crate) handed: Vec<(u32, String, crate::margin::Now)>,
 }
 
 fn part(v: u64, n: u64, t: u64) -> u64 {
@@ -577,7 +603,7 @@ impl Run {
             m2.params.speed_ppm
         };
         Band {
-            stop: Some(clock::stops(self.m.markets[&mk].k, slow, speed)),
+            stop: Some(clock::stops(self.book(mk).2, slow, speed)),
         }
     }
 
@@ -589,8 +615,8 @@ impl Run {
     pub(crate) fn chase2(&self, mk: u32, base_in: bool, fee_ppm: u32) -> Option<clock::Schedule> {
         let d = if base_in { 0 } else { 1 };
         let standing = self.chase_now(mk, d)?;
-        let m = &self.m.markets[&mk];
-        let reserve = if base_in { m.x } else { m.y };
+        let (x, y, k) = self.book(mk);
+        let reserve = if base_in { x } else { y };
         let f = self.f();
         // PLANTED (ChaseCapOff): a band pays whatever it comes to.
         let cap = if f.has(Fault::ChaseCapOff) {
@@ -598,7 +624,7 @@ impl Run {
         } else {
             clock::CHASE_CAP_PPM
         };
-        let mut chase = clock::chase_schedule(m.k, standing, reserve, (fee_ppm, cap), base_in)?;
+        let mut chase = clock::chase_schedule(k, standing, reserve, (fee_ppm, cap), base_in)?;
         if f.has(Fault::ChaseBandOffByOne) {
             // PLANTED: each band begins where the next one should.
             for i in 1..chase.bands.len() - 1 {
@@ -652,7 +678,17 @@ impl Run {
             m2.params.surcharge_cap_ppm
         };
         let one = m2.dev.one(m2.params.deviation_floor_ppm);
-        let mut sc = clock::schedule(m.k, slow, one, (fee_ppm, cap, 0), base_in);
+        let (k, fees) = (self.book(mk).2, (fee_ppm, cap, 0));
+        // No band pays less than the market's fee (`clock::rate`).
+        // PLANTED (FeeFloorOff): the tested figure alone, fee and surcharge held to the cap.
+        // PLANTED (FeeFloorAtCap): the least is the cap, also where the fee is under it.
+        let mut sc = if f.has(Fault::FeeFloorOff) {
+            clock::schedule_over(k, slow, one, fees, base_in, 0)
+        } else if f.has(Fault::FeeFloorAtCap) {
+            clock::schedule_over(k, slow, one, fees, base_in, cap as u64)
+        } else {
+            clock::schedule(k, slow, one, fees, base_in)
+        };
         if f.has(Fault::BandRateOfBandBefore) {
             // PLANTED: every band pays the rate of the band before it.
             for i in (1..sc.bands.len()).rev() {
@@ -1372,7 +1408,12 @@ impl Run {
         if mk != 0 && !self.m.markets.contains_key(&mk) {
             return no("no market");
         }
-        if !params.valid() {
+        // PLANTED (CaMostAnyNumber): `collectMost` is not looked at.
+        let mut asked = params;
+        if f.has(Fault::CaMostAnyNumber) {
+            asked.cover.collect_most = 0;
+        }
+        if !asked.valid() {
             return no("bad params");
         }
         if mk == 0 {
@@ -1594,6 +1635,9 @@ impl Run {
             cover_legs: std::mem::take(&mut self.x2.cover_legs),
             cover_pots: self.x2.cover_pots,
             cover_market: self.x2.cover_market,
+            paid_short: self.x2.paid_short,
+            cover_steps: std::mem::take(&mut self.x2.cover_steps),
+            handed: std::mem::take(&mut self.x2.handed),
         }
     }
 }

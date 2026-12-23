@@ -55,6 +55,10 @@ pub fn params_json(p: &crate::MarginParams) -> Value {
         "rateCatchupMax": p.rateCatchupMax,
         "coverMin": p.coverMin,
         "chaseWindow": p.chaseWindow,
+        "sweep": p.sweep,
+        "roundingAtoms": p.roundingAtoms,
+        "roundingDebt": p.roundingDebt,
+        "collectMost": p.collectMost,
     })
 }
 
