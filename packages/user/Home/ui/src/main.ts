@@ -68,7 +68,7 @@ import { mountBackground } from "./background";
 import { BACKGROUND_SECTION, switchesWhileShown } from "./background-core";
 import { BACKGROUND_AGAIN, BACKGROUND_DO, backgroundRows } from "./background-settings";
 import { barRoom, inPage } from "./bar-room";
-import { afterHold, held, holdLeft, inAWhile } from "./hold";
+import { afterHold, held, holdFrame, holdLeft, inAWhile, inOwnPage, inertIs } from "./hold";
 import { ownPage } from "./own-page";
 import { hostLink, placeShows } from "./host-link";
 import { type PressHold, pressHold } from "./press-hold";
@@ -342,7 +342,8 @@ const slotIs = (app: string, frame: HTMLIFrameElement, slot: Slot) => {
     // (Not drawn, dock.css; and `inert`: no press, no key, and the focus leaves a document that had it.)
     if (covered) frame.dataset.waiting = "1";
     else delete frame.dataset.waiting;
-    frame.toggleAttribute("inert", covered || underAsk || underBackground);
+    // (A frame that is held stays inert until its hold is over: hold.ts `inertIs`, here and wherever a frame's `inert` is said.)
+    inertIs(frame, covered || underAsk || underBackground);
     // (The keys were in the document that is now covered: they come back to the dock.)
     if (covered && document.activeElement === frame) frame.blur();
     const was = `${silent.has(app)}${left.has(app)}`;
@@ -863,13 +864,15 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
         if (storeKnown.has(app) && !first) {
             // (THE PLACE KEPT IS THE PLACE SHOWN, WHOLE: one too long to show is not kept. arrive.ts `keptPlace`.)
             carried = { app, ...keptPlace(route), who, ...(asker ? { asker } : {}), ...(how && !asker ? { how } : {}) };
-            // (Brought up by something other than the person's own press on the dock: the store's page takes no
-            // press for a moment. `holdCarried`.)
-            if (holdsPresses(carried)) holdCarried();
+            const holds = holdsPresses(carried);
             // (An address that named the app: this entry of the tab's history becomes the store's page of it, so
             // that a reload or Back never asks for the app again by itself.)
             if (!push) history.replaceState(null, "", address(STORE_APP, storePage(app)));
-            return show(STORE_APP, storePage(app), push);
+            show(STORE_APP, storePage(app), push);
+            // (Brought up by something other than the person's own press on the dock: the store's page takes no
+            // press and no key for a moment. `holdCarried`: once its frame is there to be held.)
+            if (holds) holdCarried();
+            return;
         }
         // NOT IN THE STORE AT ALL (or listed, and asked about first: above). WHERE THE ACCOUNT STANDS is asked of the
         // chain, once per account (a few times where it cannot be asked): ONE OF THE NETWORK'S OWN PAGES (the
@@ -950,29 +953,43 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
 };
 
 /**
- * THE STORE'S PAGE TAKES NO PRESS FOR A MOMENT when it comes up with the dock's line at somebody else's bidding (an
- * address, another app's page: arrive.ts `holdsPresses`): a page that sent the person here chose the moment, and a
- * press already on its way must not land on the store's "Add". The stage's frames get no pointer meanwhile
- * (dock.css `body[data-carried-hold]`), and the store's frame is not handed the keyboard until it is over.
+ * THE STORE'S PAGE TAKES NO PRESS AND NO KEY FOR A MOMENT when it comes up with the dock's line at somebody else's
+ * bidding (an address, another app's page: arrive.ts `holdsPresses`): a page that sent the person here chose the
+ * moment, and a press already on its way must not land on the store's "Add". EVERY APP'S FRAME ON THE STAGE IS HELD
+ * meanwhile (hold.ts `holdFrame`: the store's, which is drawn pale, and the one the person was sent from, where the
+ * keyboard may still stand): the keyboard is kept on the stage itself, and is the store's page's when it is over.
  */
-let carriedHeld = 0;
-let carriedHolds = 0;
+let carriedSince: number | undefined;
+let carriedFrames: { app: string; letGo: (over?: boolean) => void }[] = [];
+/** The stage, as the dock's place for the keyboard while the frames on it are held: it takes the keyboard by the dock's word only, and for that time only. */
+const stagePlace = {
+    focus: (how?: FocusOptions) => {
+        $("stage").tabIndex = -1;
+        $("stage").focus(how);
+    },
+};
 const holdCarried = () => {
-    // (Held anew before the hold is over: the wait of the one before ends nothing. The hold's number; 0: none runs.)
-    const mine = (carriedHeld = ++carriedHolds);
-    document.body.toggleAttribute("data-carried-hold", true);
-    const at = document.activeElement;
-    if (at instanceof HTMLIFrameElement) at.blur();
-    const since = Date.now();
+    // (Held anew before the hold is over: held until the LAST one's time is up, by the wait that runs. The frames
+    // that are there now are held first, and those of the hold before let go after: none is free in between.)
+    const waited = carriedSince !== undefined;
+    carriedSince = Date.now();
+    const before = carriedFrames;
+    carriedFrames = [...frames].map(([app, frame]) => ({ app, letGo: holdFrame(frame, stagePlace, inOwnPage, app === STORE_APP) }));
+    for (const one of before) one.letGo(false);
+    if (waited) return;
     // (Over by the one rule of the dock's holds: hold.ts.)
     afterHold(
-        () => holdLeft(since, Date.now(), ASK_HOLD_MS),
+        () => holdLeft(carriedSince, Date.now(), ASK_HOLD_MS),
         inAWhile,
         () => {
-            if (carriedHeld !== mine) return;
-            carriedHeld = 0;
-            document.body.toggleAttribute("data-carried-hold", false);
+            carriedSince = undefined;
+            const over = carriedFrames;
+            carriedFrames = [];
+            // (THE KEYBOARD IS THE STORE'S PAGE'S, where that is still in front: never a page's that is not drawn.)
+            for (const one of over) one.letGo(one.app === STORE_APP && active === STORE_APP);
+            // (The person went on to another app meanwhile: that one is in front, and the keyboard is its page's.)
             if (active) keyboardTo(active);
+            $("stage").removeAttribute("tabindex");
         },
     );
 };
@@ -991,11 +1008,12 @@ const holdCarried = () => {
  * are not looking at.
  */
 const keyboardTo = (app: string) => {
-    if (app !== active || panel || asking || stray || apart !== undefined || carriedHeld) return;
+    if (app !== active || panel || asking || stray || apart !== undefined || carriedSince !== undefined) return;
     const frame = frames.get(app);
     const at = document.activeElement;
     if (!frame || at === frame) return;
-    if (at instanceof HTMLElement && at !== document.body && !(at instanceof HTMLIFrameElement) && !$("top").contains(at)) return;
+    // (On the stage itself: the dock kept it there while the frames were held, `holdCarried`. It is nobody's.)
+    if (at instanceof HTMLElement && at !== document.body && at !== $("stage") && !(at instanceof HTMLIFrameElement) && !$("top").contains(at)) return;
     try {
         frame.focus({ preventScroll: true });
     } catch {
@@ -3772,7 +3790,7 @@ window.addEventListener("message", (event: MessageEvent) => {
             page.frame.hidden = false;
             delete page.frame.dataset.waiting;
             // (IN A ROLE the description is read and not pressed: the dock's own press is under it. `drawRoleAsk`.)
-            if (!mine.role) page.frame.removeAttribute("inert");
+            if (!mine.role) inertIs(page.frame, false);
             $("ask-body").querySelector(".waiting")?.remove();
             const shown = shownNow(page);
             front.greeted(page.id, shown);
@@ -4042,6 +4060,8 @@ type Asking = Asked & {
     greeted: boolean;
     timer: number;
     slot: Slot;
+    /** The way to end the hold the page's frame is under as the window comes up (`ask`; hold.ts `holdFrame`). */
+    letGo?: (over?: boolean) => void;
     /** IN A ROLE: "pending" while the stack is unwound (`runRelay`); an object: refused, and why (approvals.ts `RoleRefusal`: the dock's title, the reason somebody else gave apart from it). Undefined: no role. */
     role?: (RoleRefusal & { page?: boolean }) | "pending";
     /** In a role: the relay along the path (roles-core.ts), the layers whose page was shown (Back goes to the last), and the layer whose page is up. */
@@ -4498,10 +4518,13 @@ const ask = (asked: Asked) => {
     // The page is where the person's next press goes: it is given the keyboard and the window's focus as it comes
     // up, so that its own "wait a moment before Approve can be pressed" starts now and not at the first press.
     //
-    // AND IT TAKES NO PRESS FOR A MOMENT AFTER IT APPEARS (`ASK_HOLD_MS`): the asking page chose when this came up,
-    // and a press the person was already making for that page must not land on this one's button. Until then the
-    // page is not given the pointer or the keyboard.
-    $("ask").classList.add("hold");
+    // AND IT TAKES NO PRESS AND NO KEY FOR A MOMENT AFTER IT APPEARS (`ASK_HOLD_MS`): the asking page chose when this
+    // came up, and a press the person was already making for that page must not land on this one's button. Until
+    // then the page's frame is held (hold.ts `holdFrame`): no pointer, no Tab and no key reaches it, the keyboard is
+    // kept on the window's title bar (`underAsking`, below, puts it there), and the page is drawn pale. The keyboard
+    // is the page's when the hold is over.
+    const letGo = holdFrame(frame, $("ask").querySelector<HTMLElement>("header") ?? $("ask"), inOwnPage, true);
+    mine.letGo = letGo;
     frame.addEventListener("load", () => {
         if (asking !== mine) return;
         const since = Date.now();
@@ -4511,9 +4534,7 @@ const ask = (asked: Asked) => {
             inAWhile,
             () => {
                 if (asking !== mine) return;
-                $("ask").classList.remove("hold");
-                frame.focus();
-                frame.contentWindow?.focus();
+                letGo();
             },
         );
     });
@@ -4532,7 +4553,7 @@ let keysWere: HTMLElement | null = null;
 const underAsking = (on: boolean) => {
     underAsk = on;
     // (A frame the dock covers stays inert when the window goes: `slotIs`.)
-    for (const child of $("stage").children) if (child.id !== "ask" && !SHEET_ROOTS.includes(child.id)) child.toggleAttribute("inert", on || underBackground || (child instanceof HTMLIFrameElement && !!child.dataset.waiting));
+    for (const child of $("stage").children) if (child.id !== "ask" && !SHEET_ROOTS.includes(child.id)) inertIs(child, on || underBackground || (child instanceof HTMLIFrameElement && !!child.dataset.waiting));
     if (on) {
         // (The dock's question about background transactions may be up: it waits from here on (`drawBackground`), and this window is not under it.)
         $("ask").removeAttribute("inert");
@@ -4554,7 +4575,8 @@ const endAsking = (undecided: boolean) => {
     askedAt.set(was.askerApp, Date.now());
     underAsking(false);
     clearTimeout(was.timer);
-    $("ask").classList.remove("hold");
+    // (A hold that still runs is ended with the window: its frame goes, and is given nothing.)
+    was.letGo?.(false);
     // (A send in a role that was not gone on with: View is told so in the dock's words; a role's window closed
     // undecided is refused as any is. `goRole` has said its own answer before it comes here.)
     // (A send in a role, `askRole`: the app's call is answered by the dock; the supervisor showed no page for it.)
@@ -4619,7 +4641,7 @@ const sheetUp = { background: false, signed: false };
 const underSheet = (sheet: keyof typeof sheetUp) => (up: boolean) => {
     sheetUp[sheet] = up;
     underBackground = sheetUp.background || sheetUp.signed;
-    for (const child of $("stage").children) if (!SHEET_ROOTS.includes(child.id)) child.toggleAttribute("inert", underBackground || (child.id !== "ask" && (underAsk || (child instanceof HTMLIFrameElement && !!child.dataset.waiting))));
+    for (const child of $("stage").children) if (!SHEET_ROOTS.includes(child.id)) inertIs(child, underBackground || (child.id !== "ask" && (underAsk || (child instanceof HTMLIFrameElement && !!child.dataset.waiting))));
 };
 const [underBackgroundSheet, underSignedSheet] = [underSheet("background"), underSheet("signed")];
 /** The sheets and the notices, for who is signed in on this device as themselves; for nobody: none, and nothing is heard. */

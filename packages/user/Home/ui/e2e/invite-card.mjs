@@ -30,6 +30,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
 import { firstContact } from "../../../Supervisor/ui/e2e/first-contact.mjs";
+import { pageIsOn } from "./held-steps.mjs";
 
 const port = process.argv[2];
 const lacking = ["PSIBASE_HOST", "PSIBASE_CA"].filter((name) => !process.env[name]);
@@ -262,7 +263,7 @@ async function makeInvite() {
     // (The wallet asks for what the invite gives, in Home's own sheet; it is pressed once it has come to rest.)
     const asked = await until("the wallet's question", async () => {
         if (await frame.locator("#ready:not([hidden]) #link").isVisible().catch(() => false)) return "none";
-        if (!(await page.locator("#ask:not([hidden]):not(.hold)").isVisible().catch(() => false))) return undefined;
+        if (!(await pageIsOn(page))) return undefined;
         return page.frames().find((f) => f.parentFrame() === page.mainFrame() && new URL(f.url()).host === `tokens.${root}` && new URL(f.url()).pathname === "/approve.html");
     });
     if (asked !== "none") await press(page, asked.getByTestId("approve-yes"), "the wallet's question");

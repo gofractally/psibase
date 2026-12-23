@@ -19,13 +19,28 @@
  * twice. No words say any of it: a state that lasts a moment is read from its look. (It used to be a paler button
  * that was not off: a press on it was dropped with nothing said, and the keyboard could stand on it.)
  *
- * ANSWERS THAT ARE A PAGE'S OWN, IN A FRAME (an app's approval page, the store's page), are not the dock's to turn
- * off: the frame is kept from the pointer for the hold (dock.css), and that is all that is done there.
+ * ANSWERS THAT ARE A PAGE'S OWN, IN A FRAME (an app's approval page in the dock's window, the store's page), are not
+ * the dock's to turn off, and nothing in the page is touched. THE FRAME IS HELD (`holdFrame`), and is seen to be:
+ *
+ *   (a) it is `inert`: the pointer presses nothing in it, and Tab does not walk into it. It carries `HELD` and is
+ *       drawn as pale as a held button of the dock's own (dock.css `iframe[data-held]`), whole again by itself.
+ *   (b) A page takes a key only while the keyboard stands in its frame, and `inert` does not take the keyboard out
+ *       of a frame it stands in (measured in Chromium and in WebKit: Enter and Space went on answering). Where it
+ *       stands in the frame when the hold begins, the dock puts it on a place of its own that is no button (`Place`).
+ *   (c) The dock cannot forbid a page to take the keyboard. Where the page takes it during the hold, the dock takes
+ *       it out again one task later.
+ *   (d) When the hold is over the keyboard is given to the frame: where the dock took it out, or where it was meant
+ *       for the page from the start; not where the person took it somewhere else meanwhile. It comes to stand on the
+ *       page and never on a button of the page's: the page's own next stop is one Tab away.
+ *
+ * WHAT STAYS OPEN: a key that lands in the same instant in which the framed page took the keyboard can still answer;
+ * that instant was a hold of 1.2 seconds before. (Before, the keys of a frame the keyboard stood in answered for as
+ * long as the hold lasted.)
  *
  * Nothing here touches the page.
  */
 
-/** On a button of the dock's own while a hold keeps it off. */
+/** On a button of the dock's own while a hold keeps it off, and on a frame while a hold keeps its page from every press and key. */
 export const HELD = "data-held";
 
 /**
@@ -93,4 +108,98 @@ export const holdAnswers = (answers: Iterable<Answer>, on: boolean): void => {
             answer.disabled = false;
         }
     }
+};
+
+/** A frame, as much of it as a hold touches. */
+export type Frame = {
+    hasAttribute(name: string): boolean;
+    toggleAttribute(name: string, on: boolean): unknown;
+    focus(options?: { preventScroll?: boolean }): void;
+    readonly contentWindow?: { focus(): void } | null;
+};
+/** Where the dock keeps the keyboard while a frame is held: a thing of its own that is no button. */
+export type Place = { focus(options?: { preventScroll?: boolean }): void };
+/**
+ * What a frame's hold asks of the page: what the keyboard stands on now (nothing: on nothing); to hear whenever the
+ * dock's own document loses the keyboard, as it does when a frame's page takes it (what is answered: the way to
+ * hear no more); and a way to do a thing later.
+ */
+export type FrameAt = { on(): unknown; lost(heard: () => void): () => void; later: Later };
+/** The page's own. */
+export const inOwnPage: FrameAt = {
+    on: () => {
+        const at = document.activeElement;
+        return at && at !== document.body ? at : undefined;
+    },
+    lost: (heard) => {
+        window.addEventListener("blur", heard);
+        return () => window.removeEventListener("blur", heard);
+    },
+    later: inAWhile,
+};
+
+/** What is kept of a frame while it is held: how many holds keep it, whether it is inert for a reason that is not a hold's, where the dock keeps the keyboard, and whether the keyboard is its page's when the last hold is over. */
+type Kept = { holds: number; stays: boolean; place: Place; its: boolean; free(): void };
+const kept = new WeakMap<object, Kept>();
+
+/**
+ * `inert` IS PUT ON A FRAME, OR TAKEN OFF IT, FOR A REASON THAT IS NOT A HOLD'S (its page is not shown yet, a window
+ * of the dock's is over it). A frame that is held stays inert whatever is said here; what was said last holds from
+ * when the hold is over.
+ */
+export const inertIs = (frame: Pick<Frame, "toggleAttribute">, on: boolean): void => {
+    const held = kept.get(frame);
+    if (held) held.stays = on;
+    else frame.toggleAttribute("inert", on);
+};
+
+/**
+ * A FRAME IS HELD FROM NOW ON, (a) to (c) of this file's head. `place`: where the dock keeps the keyboard meanwhile.
+ * `meant`: the keyboard is the page's when the hold is over, whether or not it stood in the frame (a page that was
+ * just brought up for the person to answer). What is answered ends this hold, once: (d), or with `over` false
+ * nothing of (d) (the frame goes away). A FRAME THAT IS HELD ALREADY IS HELD BY ONE MORE (the place stays the first
+ * one's): it is let go when the last of its holds has ended, and is given the keyboard then if any of them was to
+ * give it.
+ */
+export const holdFrame = (frame: Frame, place: Place, at: FrameAt, meant = false): ((over?: boolean) => void) => {
+    let held = kept.get(frame);
+    if (!held) {
+        const mine: Kept = { holds: 0, stays: frame.hasAttribute("inert"), place, its: false, free: () => undefined };
+        held = mine;
+        kept.set(frame, mine);
+        frame.toggleAttribute("inert", true);
+        frame.toggleAttribute(HELD, true);
+        const out = () => {
+            if (kept.get(frame) !== mine || at.on() !== frame) return;
+            place.focus({ preventScroll: true });
+            mine.its = true;
+        };
+        out();
+        let wait: (() => void) | void;
+        const hearNoMore = at.lost(() => {
+            wait?.();
+            wait = at.later(out, 0);
+        });
+        mine.free = () => {
+            hearNoMore();
+            wait?.();
+        };
+    }
+    const of = held;
+    of.holds++;
+    if (meant) of.its = true;
+    let runs = true;
+    return (over = true) => {
+        if (!runs) return;
+        runs = false;
+        if (--of.holds > 0) return;
+        kept.delete(frame);
+        of.free();
+        frame.toggleAttribute(HELD, false);
+        frame.toggleAttribute("inert", of.stays);
+        const on = at.on();
+        if (!over || !of.its || of.stays || (on !== undefined && on !== of.place)) return;
+        frame.focus({ preventScroll: true });
+        frame.contentWindow?.focus();
+    };
 };

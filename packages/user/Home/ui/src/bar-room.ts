@@ -24,9 +24,10 @@
  * dock itself draws in it (the foot of a send in a role, the press under the dock's words where no page came). They
  * were only kept from the pointer, and drawn as ever: the keyboard still pressed them. They are on again by
  * themselves when the hold is over. The page in the window is its app's own, in a frame: the dock cannot turn its
- * answers off, and keeps the frame from the pointer (dock.css `#ask[data-moved]`).
+ * answers off, and holds the frame (hold.ts `holdFrame`: no pointer, no Tab and no key reaches the page, and the
+ * frame is drawn pale meanwhile).
  */
-import { afterHold, holdAnswers, holdLeft } from "./hold";
+import { afterHold, holdAnswers, holdFrame, holdLeft, inOwnPage } from "./hold";
 
 /** The room over the window, in the style sheet. */
 export const BAR_ROOM = "--bar-room";
@@ -37,8 +38,8 @@ export const MOVED = "data-moved";
 type Sheet = { readonly hidden: boolean; style: { setProperty(name: string, value: string): void }; toggleAttribute(name: string, on: boolean): unknown };
 /**
  * What is asked of the page: to hear how high the bar is drawn whenever its box changes (nothing: it is not drawn);
- * to do a thing later; the time now, in ms; and, from when it is asked on, to keep the window's own buttons off
- * for as long as the window carries `MOVED` (`answersOff`).
+ * to do a thing later; the time now, in ms; and, from when it is asked on, to keep the window's own buttons off,
+ * and every frame in it held, for as long as the window carries `MOVED` (`answersOff`).
  */
 export type RoomAt<B, S> = { watch(bar: B, heard: (high: number) => void): void; later(does: () => void, ms: number): void; now(): number; answersOff(ask: S): void };
 
@@ -59,14 +60,24 @@ export const inPage: RoomAt<Element, HTMLElement> = {
     // THE KEYBOARD: a button that is turned off loses it (a browser's own rule). The one that had it has it again
     // when it is on again, unless the person took the keyboard somewhere else meanwhile: a key answers again with no
     // walk back to the button.
+    //
+    // EVERY FRAME IN THE WINDOW IS A PAGE'S OWN, AND IS HELD (hold.ts `holdFrame`), one that is drawn while the window
+    // is marked like one that was there. The keyboard, where it stood in a frame, is kept on the window's title bar
+    // (the dock's line of who asks: no button), and is the frame's again when the hold is over.
     answersOff: (ask) => {
         let had: HTMLButtonElement | null = null;
+        /** The frames that are held, each with the way to end its hold. */
+        const frames = new Map<HTMLIFrameElement, () => void>();
         const set = () => {
             const off = ask.hasAttribute(MOVED);
             const at = document.activeElement;
             if (off && at instanceof HTMLButtonElement && !at.disabled && ask.contains(at)) had = at;
             holdAnswers(ask.querySelectorAll("button"), off);
+            const place = ask.querySelector<HTMLElement>("header");
+            if (off && place) for (const frame of ask.querySelectorAll("iframe")) if (!frames.has(frame)) frames.set(frame, holdFrame(frame, place, inOwnPage));
             if (off) return;
+            for (const over of frames.values()) over();
+            frames.clear();
             const back = had;
             had = null;
             if (back?.isConnected && !back.disabled && (!document.activeElement || document.activeElement === document.body)) back.focus({ preventScroll: true });

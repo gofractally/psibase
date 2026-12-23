@@ -73,6 +73,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { chainTool } from "./chain-tool.mjs";
+import { frameIs } from "./held-steps.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "agents/psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
@@ -484,7 +485,8 @@ try {
         await page.waitForFunction((a) => !document.querySelector(`#stage iframe[data-app="${a}"]`)?.dataset.waiting, app, { timeout: T }).catch(() => {});
         return !!got;
     };
-    const held = () => page.evaluate(() => ({ attr: document.body.hasAttribute("data-carried-hold"), pointer: getComputedStyle(document.querySelector("#stage iframe.on") ?? document.body).pointerEvents }));
+    /** The frame of the page in front, as a hold leaves it (held-steps.mjs `frameIs`: inert and marked while it is held; src/hold.ts). */
+    const held = async () => (await frameIs(page, "#stage iframe.on")) ?? { inert: false, marked: false, pale: false, pointer: false };
     const notNow = async () => {
         await page.click('#carried [data-do="carried-no"]');
         await sleep(300);
@@ -515,10 +517,10 @@ try {
         await storeShows(other, `the store for ${other}, at /link?to=mallory#f`);
         const holding = await held();
         hold(!!d && d.carried.asker === APP, `${APP}'s page hands over a link to ${other}'s own address: the store's page of ${other}, the place kept, who asked known`, await dock());
-        hold(holding.attr && holding.pointer === "none", "the store's page takes no press as it comes up at a page's bidding", holding);
+        hold(holding.marked && holding.inert, "the store's page takes no press as it comes up at a page's bidding", holding);
         await sleep(1800);
         const after = await held();
-        hold(!after.attr && after.pointer !== "none", "and takes presses a moment later", after);
+        hold(!after.marked && !after.inert, "and takes presses a moment later", after);
         hold(framesOf(other).length === 0 && askedOf(other).length === before && context.pages().length === 1, `by a link: no frame of ${other}, nothing asked of its host, no tab opened`, { asked: askedOf(other).slice(before, before + 3), tabs: context.pages().length });
         hold(!(other in ((await entered()) ?? {})), `by a link: ${other} is entered as nobody on this device`);
         await notNow();
@@ -641,7 +643,7 @@ try {
             hold(!!d && d.carried.how === "pressed", `the dock's own row for ${ROW} (not installed): the store's page of it`, await dock());
             said = await page.locator("#carried").textContent().catch(() => "");
             hold(said.startsWith(`@${ROW}`) && said.includes("is not one of your apps") && !said.includes("sent"), `the line does not say the person was sent: they pressed the dock's own row`, said);
-            hold(!rowHeld.attr, "the person's own press: the store's page takes presses at once", rowHeld);
+            hold(!rowHeld.marked, "the person's own press: the store's page takes presses at once", rowHeld);
             await sleep(1500);
             // (The dock itself reads the balance of the wallet's plugin, through the supervisor: only a PAGE of it is looked for.)
             hold(framesOf(ROW).length === 0 && docs() === docsBefore, `no frame of ${ROW} and no page of its host loaded`);

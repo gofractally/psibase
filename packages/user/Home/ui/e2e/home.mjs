@@ -50,6 +50,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { chainTool } from "./chain-tool.mjs";
+import { frameIs, pageOn } from "./held-steps.mjs";
 import { leaveSettings, openSettingsAt } from "./settings-steps.mjs";
 import { HOME, SHIM, T, carryOn, check, done, dockState, frameOf, needsNewAccounts, originOf, person, pressSignInAtWww, rand, root, shots, step } from "./lib.mjs";
 
@@ -822,7 +823,8 @@ await step(p, "the shop asks the wallet for a payment nothing covers: THE WALLET
     check(!walked.some((w) => w.endsWith(":under")), `Tab reached a frame under the window: ${walked.join(" > ")}`);
     // IT TAKES NO PRESS AT FIRST: the page on top is not given the pointer for a moment after it appears, so a press
     // that was on its way to the asking app's page does not land on Approve.
-    check(await page.evaluate(() => document.getElementById("ask").classList.contains("hold") && getComputedStyle(document.querySelector("#ask iframe")).pointerEvents === "none"), "the approval page takes presses from the moment it appears");
+    const asHeld = await frameIs(page, "#ask-body iframe");
+    check(!!asHeld && asHeld.inert && asHeld.marked, `the approval page takes presses from the moment it appears: ${JSON.stringify(asHeld)}`);
     const f = approval();
     check(f, "the page on top is not the wallet's approval page");
     const url = new URL(f.url());
@@ -842,7 +844,7 @@ await step(p, "the person approves ON THE WALLET'S PAGE: it comes down, the shop
     const from = pushes.length;
     // (The wallet's page holds Approve for a moment after it comes into view or is given the focus.)
     await page.waitForTimeout(1500);
-    await page.waitForSelector("#ask:not(.hold)", { timeout: T });
+    await pageOn(page, T);
     await approval().getByTestId("approve-yes").click();
     const result = await bought();
     // THE WINDOW GOES when the owning app says it is done (the supervisor's dock-dismiss), with its page.
@@ -907,7 +909,7 @@ await step(p, "declined on the wallet's page: it comes down and the shop hears \
     await startBuying("dock three");
     await page.waitForSelector("#ask:not([hidden])", { timeout: T });
     await page.waitForTimeout(1500);
-    await page.waitForSelector("#ask:not(.hold)", { timeout: T });
+    await pageOn(page, T);
     await approval().getByTestId("approve-no").click();
     const result = await bought();
     check(result.ok && result.value === "declined" && pushes.length === from, `the shop's call: ${JSON.stringify(result)}; pushed ${pushes.length - from}`);
@@ -1028,7 +1030,7 @@ await step(p, `EVERY PAGE CHANGE GOES THROUGH THE DOCK: ${SHOP}'s page got ONE w
     const under = await saidTo(f, "refused");
     check(under.length === 1 && under[0].why === "approval-open" && under[0].path === "/page/6" && f.url() === `${PAGES}4`, `asked to go on under the wallet's question: ${JSON.stringify(under)}; the frame is at ${f.url()}`);
     await page.waitForTimeout(1500);
-    await page.waitForSelector("#ask:not(.hold)", { timeout: T });
+    await pageOn(page, T);
     await approval().getByTestId("approve-no").click();
     const result = await bought();
     check(result.ok && result.value === "declined" && pushes.length === pushed, `the shop's call: ${JSON.stringify(result)}; pushed ${pushes.length - pushed}`);
@@ -1471,9 +1473,11 @@ const windowUp = async () => {
 const declineIt = async () => {
     await page.waitForTimeout(1500);
     // (Nor does the window take a press for a moment after the dock's small bar moved it, coming or going: src/bar-room.ts.
-    // WAITED FOR AS A PERSON SEES IT: the window's own close is off for that moment, and on again when it is over. The
-    // moment after the window comes up has nothing of the dock's to see: the answers are the wallet's own page.)
-    await page.waitForSelector("#ask:not(.hold) #ask-x:enabled", { timeout: T });
+    // WAITED FOR AS A PERSON SEES IT: the window's own close is off for that moment, and on again when it is over; and
+    // the wallet's own page, in its frame, is held and drawn pale for that moment and for the one after the window
+    // comes up: held-steps.mjs `pageOn`.)
+    await pageOn(page, T);
+    await page.waitForSelector("#ask-x:enabled", { timeout: T });
     await approval().getByTestId("approve-no").click();
     const result = await bought();
     await page.waitForSelector("#ask", { state: "hidden", timeout: T });
@@ -1558,7 +1562,7 @@ await step(p, `THE APPROVAL WINDOW'S PAGE IS UNDER THE SAME RULE: the wallet's a
         await startBuying("dock bare approval");
         await page.waitForSelector("#ask:not([hidden])", { timeout: T });
         await page.waitForTimeout(1500);
-        await page.waitForSelector("#ask:not(.hold)", { timeout: T });
+        await pageOn(page, T);
         const again = new URL(approval().url()).searchParams.get("request");
         check(again === waiting, `asked again, the wallet shows request ${again}, not the one this step left waiting (${waiting}): that one still waits`);
         await approval().getByTestId("approve-no").click();
@@ -2198,7 +2202,7 @@ await step(p, `${D} signs up at the host: its welcome is Profile's page alone; t
     // (The payment is the wallet's question, on the wallet's own page in the dock.)
     await tab.waitForSelector("#ask:not([hidden])", { timeout: T });
     await tab.waitForTimeout(1500);
-    await tab.waitForSelector("#ask:not(.hold)", { timeout: T });
+    await pageOn(tab, T);
     const asked = tab.frames().find((x) => x.parentFrame() === tab.mainFrame() && new URL(x.url() || "about:blank").host === `tokens.${root}` && new URL(x.url()).pathname === "/approve.html");
     check(asked, "the page on top is not the wallet's approval page");
     await asked.getByTestId("approve-yes").click();

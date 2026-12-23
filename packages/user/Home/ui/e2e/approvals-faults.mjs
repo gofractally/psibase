@@ -20,6 +20,13 @@ const BODY = "#ask-body { position: relative; flex: 0 1 calc(var(--ask-h) + 1px)
 /** The one rule of the dock's holds, and how an answer that is held is drawn. */
 const RULE = "src/hold.ts";
 const OFF_LOOK = "button[data-held] { opacity: 0.6; cursor: default; }";
+/** A page's frame, held (src/hold.ts `holdFrame`): how it is drawn, and the lines of what holds it. */
+const HELD_LOOK = "iframe[data-held] { opacity: 0.6; }";
+const HEARD = "            wait?.();\n            wait = at.later(out, 0);\n";
+const GIVES = "        if (!over || !of.its || of.stays || (on !== undefined && on !== of.place)) return;\n";
+const KEYBOARD_ON = "        return at && at !== document.body ? at : undefined;\n";
+const HOLDS_FRAMES = `            if (off && place) for (const frame of ask.querySelectorAll("iframe")) if (!frames.has(frame)) frames.set(frame, holdFrame(frame, place, inOwnPage));\n`;
+const UP_HELD = "        const letGo = holdFrame(frame, head, inOwnPage, true);\n";
 const MEANS = 'el("small", { id: "host-means" }, `${ALLOWING_MEANS} ${HOST_WORDS.kept}`),';
 const WHY = "why: `What follows is @${at.service}'s own page. It asks for ${at.forWhom} about what ${namedApp(at.asker.app, at.asker.name)} wants to send · ${at.path}`,";
 const TITLE = "    const title = `Nothing was sent: ${name} said no`;";
@@ -78,7 +85,27 @@ const FAULTS = [
     { name: "asked again: the bar's answers are pushed out of the window", file: DOCK, find: "#bar #block-offer b { font-weight: 600; }", put: "#bar #block-offer ~ button { position: relative; left: 100vw; }\n#bar #block-offer b { font-weight: 600; }" },
     { name: "asked again: the page's body is too low for its first answer", file: DOCK, find: BODY, put: "#ask-body { position: relative; flex: 0 1 80px;" },
     { name: "asked again: a page taller than the room does not give way", file: DOCK, find: BODY, put: "#ask-body { position: relative; flex: 0 0 calc(var(--ask-h) + 1px);" },
-    { name: "asked again: the page in a window that was moved takes the pointer at once", file: DOCK, find: "#ask[data-moved] > * { pointer-events: none; }", put: "#ask[data-moved] > * { pointer-events: auto; }" },
+    // (issue 3037: the app's own page in the window, in a frame. The dock cannot turn its answers off: the frame is held, and the keyboard kept out of it.)
+    { name: "a page's frame that is held is not inert: the pointer reaches the page", file: RULE, find: `        frame.toggleAttribute("inert", true);\n`, put: "" },
+    { name: "a page's frame that is held is drawn as ever", file: DOCK, find: HELD_LOOK, put: "" },
+    { name: "a page's frame that is held is not marked as held", file: RULE, find: "        frame.toggleAttribute(HELD, true);\n", put: "" },
+    { name: "a page's frame keeps the mark of a hold that is over: it stays pale", file: RULE, find: "        frame.toggleAttribute(HELD, false);\n", put: "" },
+    { name: "a page's frame stays inert when its hold is over", file: RULE, find: `        frame.toggleAttribute("inert", of.stays);\n`, put: `        frame.toggleAttribute("inert", true);\n` },
+    { name: "the keyboard that stands in the page when its frame is held is left there", file: RULE, find: "        out();\n", put: "" },
+    { name: "a page that takes the keyboard while its frame is held keeps it", file: RULE, find: HEARD, put: "            wait?.();\n" },
+    { name: "a page that takes the keyboard while its frame is held keeps it for a second", file: RULE, find: HEARD, put: HEARD.replace("at.later(out, 0)", "at.later(out, 1000)") },
+    { name: "the dock does not hear that a page took the keyboard", file: RULE, find: `        window.addEventListener("blur", heard);\n`, put: `        window.addEventListener("focus", heard);\n` },
+    { name: "where the keyboard stands is never known to a frame's hold", file: RULE, find: KEYBOARD_ON, put: "        return at === null ? at : undefined;\n" },
+    { name: "the keyboard is not the page's again when its frame's hold is over", file: RULE, find: GIVES, put: GIVES.replace("(on !== undefined && on !== of.place)", "on !== undefined") },
+    { name: "the keyboard a hold took out of a page is not given back", file: RULE, find: "            mine.its = true;\n", put: "" },
+    { name: "a page that was meant to have the keyboard after its frame's hold is not given it", file: RULE, find: "    if (meant) of.its = true;\n", put: "    void meant;\n" },
+    { name: "asked again: the page's frame in a window that was moved is not held", file: ROOM, find: HOLDS_FRAMES, put: "" },
+    { name: "asked again: the page's frame in a window that was moved is never let go", file: ROOM, find: "            for (const over of frames.values()) over();\n", put: "" },
+    { name: "asked again: the dummy-hooks page's window does not come up held", file: AGAIN, find: UP_HELD, put: "        const letGo = () => undefined;\n        void head;\n" },
+    { name: "asked again: the dummy-hooks page's window is held without end as it comes up", file: AGAIN, find: "            afterHold(() => holdLeft(since, performance.now(), HOLD_MS), inAWhile, () => letGo());\n", put: "            void since;\n" },
+    { name: "asked again: the dummy-hooks page's sample page does not put the keyboard on its own answer", file: AGAIN, find: "    (keen ? `approve.focus();` : ``) +\n", put: "    (keen ? `` : ``) +\n" },
+    { name: "asked again: the dummy-hooks page's sample page keeps no count of the keys it is given", file: AGAIN, find: "    `addEventListener(\"keydown\", () => { kept.${KEYS} = String(Number(kept.${KEYS} ?? \"0\") + 1); });` +\n", put: "" },
+    { name: "asked again: the dummy-hooks page's sample page does not write which answer was pressed", file: AGAIN, find: "kept.${PRESSED} = JSON.stringify([...JSON.parse(kept.${PRESSED} ?? \"[]\"), id]);", put: "void id;" },
     { name: "asked again: a window that was moved is never marked as held", file: ROOM, find: "        ask.toggleAttribute(MOVED, true);\n", put: "" },
     { name: "asked again: the moment a moved window is held for never ends", file: ROOM, find: "                ask.toggleAttribute(MOVED, false);\n", put: "" },
     { name: "asked again: the moment after a second move never ends", file: ROOM, find: "                since = undefined;\n", put: "" },

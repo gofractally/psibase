@@ -100,7 +100,7 @@ const FAULTS = [
     { name: "not-covered-at-asking: the frame is not made covered at its asking", file: MAIN, find: "    if (slot) slotIs(app, frame, slot);\n    sendVisitor(app);", put: "    sendVisitor(app);" },
     { name: "visitor-page-covered: a visitor's page is covered whether it asked or not", file: MAIN, find: "const covered = !!slot.cover || atSignIn.has(frame);", put: "const covered = !!slot.cover || !who;" },
     { name: "asked-page-drawn: a page that asked takes no press but stays drawn", file: MAIN, find: 'if (covered) frame.dataset.waiting = "1";', put: 'if (slot.cover) frame.dataset.waiting = "1";' },
-    { name: "asked-page-pressable: a page that asked is not drawn but takes presses", file: MAIN, find: 'frame.toggleAttribute("inert", covered || underAsk || underBackground);', put: 'frame.toggleAttribute("inert", !!slot.cover || underAsk || underBackground);' },
+    { name: "asked-page-pressable: a page that asked is not drawn but takes presses", file: MAIN, find: "inertIs(frame, covered || underAsk || underBackground);", put: "inertIs(frame, !!slot.cover || underAsk || underBackground);" },
     { name: "keys-stay: the keys stay in a page that asked", file: MAIN, find: "if (covered && document.activeElement === frame) frame.blur();", put: "if (slot.cover && document.activeElement === frame) frame.blur();" },
     { name: "taking-unsaid: the dock does not say that it is taking them", file: MAIN, find: "const going = active !== undefined && sending === active;", put: "const going = false;" },
     { name: "line-untold: no line for a page that asked and was not taken", file: MAIN, find: "const told = !who && !going && !!frontFrame && atSignIn.has(frontFrame);", put: "const told = false;" },

@@ -67,7 +67,8 @@
 //   #signed-missed-more    more were than the supervisor lists (120; it lists 50); and twenty are told of now
 //   #signed-missed-asked   one was, and an app's page reads the record: Home's question stands over the notice
 //   #second-ask            an app asked for an approval again at once: the window of the approval, and over it the
-//                          dock's small bar that offers to block the app (also with -long; second-ask-mock.ts)
+//                          dock's small bar that offers to block the app (also with -long, and with -keen: the
+//                          app's page puts the keyboard on its own "Approve" as it loads; second-ask-mock.ts)
 //   #host-ask, #role-approve, #role-layer, #role-refused (each also with -long): what the dock itself asks a person
 //                          to approve, as pictures (approvals-mock.ts)
 import { approvalsState } from "./approvals-mock";

@@ -70,6 +70,7 @@ import { createHash } from "node:crypto";
 import { accountNumber, accountNumberFromString } from "../../../../shared-ui/lib/account-codec.ts";
 import { hashedName, kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
+import { pageOn } from "./held-steps.mjs";
 
 const port = process.argv[2];
 if (!/^\d+$/.test(port ?? "")) {
@@ -699,7 +700,7 @@ const walk = async (view) => {
             await frame.locator("#gift").fill("1");
             await press(frame.locator("#create-invite"));
             await page.waitForSelector("#ask:not([hidden])", { timeout: T });
-            await page.waitForSelector("#ask:not(.hold)", { timeout: T });
+            await pageOn(page, T);
             const asked = page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(originOf("tokens")) && new URL(f.url()).pathname === "/approve.html");
             check(asked, "the wallet did not ask for the invite's fuel and gift");
             await press(asked.getByTestId("approve-yes"));

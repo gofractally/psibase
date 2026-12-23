@@ -6,7 +6,12 @@
 // src/hold.ts): the two answers of the question about a host, which are off for a moment after it appears and then
 // take one press; and, over an app's question, the "Not now" of the dock's small bar and the window's own close,
 // which is off for a moment after the bar moved the window (src/second-ask-mock.ts), by the pointer and by the
-// keyboard. The words themselves are held by the unit tests (src/approvals.test.ts).
+// keyboard; and THE APP'S OWN PAGE IN THAT WINDOW, whose answers are not the dock's to turn off: its frame is held as
+// the window comes up and whenever the bar moves it, and no press and no key reaches the page meanwhile, though the
+// page put the keyboard on its own "Approve" as it loaded, and though the keyboard stood on an answer of the page's
+// when the window was moved; when the moment is over the keyboard is the page's, on no button of it, where the dock
+// took it out or the window had just come up and nothing was pressed. The words themselves are held by the unit
+// tests (src/approvals.test.ts).
 //
 //   node e2e/approvals-mock.mjs <chromium|webkit> [the page: mock-dist/index.html] [a folder for pictures | none]
 //
@@ -21,7 +26,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { allOff, allOn, answersAre, answersOn, boxesOf, middleOf } from "./held-steps.mjs";
+import { allOff, allOn, answersAre, answersOn, boxesOf, frameFree, frameHeld, frameIs, middleOf, pageOn } from "./held-steps.mjs";
 
 const [engine, file = "mock-dist/index.html", shotsArg = "none"] = process.argv.slice(2);
 if (engine !== "chromium" && engine !== "webkit") {
@@ -310,6 +315,158 @@ const againTall = async ({ page, check }) => {
     const [body, stage] = [await drawn(page, "#ask-body"), await drawn(page, "#stage")];
     // (What gives way is the app's page, which scrolls in its frame: never the bar, and never the dock's line of who asks.)
     check(!!head && !!body && !!stage && body.top >= head.bottom - 0.5 && body.bottom <= stage.bottom + 0.5 && body.height >= 100, "a page taller than the room gives way: it ends where the stage ends, under the whole title bar, and is 100 high at the least", { head: head?.bottom, body: body && [body.top, body.bottom], stage: stage?.bottom });
+    // ---- THE WINDOW JUST COME UP, AND NOTHING PRESSED: the keyboard is its page's when the moment is over (src/hold.ts `holdFrame`, (d)) ----
+    const on = await pageCameOn(page);
+    const keyboard = await keyboardAt(page);
+    check(on && keyboard === "page:body", "the window just come up and nothing pressed: once its moment is over the keyboard is its page's, on no button of the page", { on, keyboard });
+};
+
+/** The frame of the app's own page in the window. */
+const PAGE = "#ask-body iframe";
+/** What reached the app's page, as the dummy-hooks page kept it: the answers of the page's own that were pressed, in order; how many keys the page was given; how often the keyboard came to stand on its "Approve". */
+const reached = (page) =>
+    page.evaluate(() => {
+        const kept = document.documentElement.dataset;
+        return { pressed: JSON.parse(kept.pagePressed ?? "[]"), keys: Number(kept.pageKeys ?? "0"), took: Number(kept.pageTook ?? "0") };
+    });
+/** Where the keyboard stands: in the app's page ("page:" and the thing of the page's own it stands on, "page:body" where on none), or on a thing of the dock's. */
+const keyboardAt = (page) =>
+    page.evaluate(() => {
+        const at = document.activeElement;
+        if (at?.tagName !== "IFRAME") return at?.dataset?.do || at?.id || at?.tagName?.toLowerCase() || null;
+        const inner = at.contentDocument?.activeElement;
+        return `page:${inner?.id || inner?.tagName?.toLowerCase() || ""}`;
+    });
+const onAnAnswer = (stop) => stop === "page:approve" || stop === "page:deny";
+/** The middle of the page's own "Approve", where a pointer presses it. */
+const approveAt = (page) =>
+    page.evaluate((sel) => {
+        const frame = document.querySelector(sel);
+        const approve = frame?.contentDocument?.querySelector("#approve");
+        if (!frame || !approve) return null;
+        const [of, box] = [frame.getBoundingClientRect(), approve.getBoundingClientRect()];
+        return { x: of.left + box.left + box.width / 2, y: of.top + box.top + box.height / 2 };
+    }, PAGE);
+const pressApprove = async (page) => {
+    const at = await approveAt(page);
+    if (at) await page.mouse.click(at.x, at.y);
+    return !!at;
+};
+/** The page can be pressed (held-steps.mjs `pageOn`); false: that never came. */
+const pageCameOn = (page) =>
+    pageOn(page).then(
+        () => true,
+        () => false,
+    );
+/** Still inside the moment: the frame says so one way or the other. */
+const inside = (frame) => !!frame && (frame.inert || frame.marked);
+/**
+ * AN APP'S OWN PAGE THAT PUTS THE KEYBOARD ON ITS OWN "Approve" AS IT LOADS, in the window of its question (issue 3037;
+ * src/hold.ts `holdFrame`). The page's answers are not the dock's to turn off: the page's frame is held, and the
+ * keyboard kept out of it. Twice: as the window comes up, and when the dock's small bar moves the window while the
+ * keyboard stands on an answer of the page's.
+ */
+const keen = async ({ page, check }) => {
+    // ---- AS THE WINDOW COMES UP (looked at first: the moment is short) ----
+    const first = await frameIs(page, PAGE);
+    const stood = await keyboardAt(page);
+    const took = (await reached(page)).took;
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    const keyed = await reached(page);
+    const aimed = await pressApprove(page);
+    const pressed = await reached(page);
+    const still = await frameIs(page, PAGE);
+    check(
+        inside(still) && took >= 1 && keyed.pressed.length === 0 && keyed.keys === 0,
+        `as the window comes up its page put the keyboard on its own "Approve"; Enter and Space in that moment are not taken, and no key reaches the page`,
+        { took, keyboard: stood, pressed: keyed.pressed, keys: keyed.keys, still },
+    );
+    check(inside(still) && aimed && pressed.pressed.length === keyed.pressed.length, `nor is a press of the pointer on the page's "Approve" taken`, { before: keyed.pressed, after: pressed.pressed });
+    check(frameHeld(first) && frameHeld(still), "the page's frame says it is held, and is seen to be: inert, drawn pale, and the pointer does not reach the page", { first, still });
+    // ---- ON BY ITSELF: one Tab and one Enter, taken once ----
+    const cameOn = await pageCameOn(page);
+    const free = await frameIs(page, PAGE);
+    check(cameOn && frameFree(free), "the frame is on again by itself: no longer inert, drawn whole, and the pointer reaches the page", free);
+    const back = await keyboardAt(page);
+    const before = await reached(page);
+    await page.keyboard.press(TAB);
+    const stop = await keyboardAt(page);
+    if (onAnAnswer(stop)) await page.keyboard.press("Enter");
+    const after = await reached(page);
+    check(
+        back === "page:body" && onAnAnswer(stop) && after.pressed.length === before.pressed.length + 1 && after.pressed.at(-1) === stop.slice(5) && after.keys >= before.keys + 2,
+        "the keyboard is the page's again, on no button of it: one Tab stands on an answer of the page's, and one Enter there is taken once",
+        { back, stop, before: before.pressed, after: after.pressed, keys: [before.keys, after.keys] },
+    );
+    // ---- THE KEYBOARD ON AN ANSWER OF THE PAGE'S, AND THE BAR MOVES THE WINDOW ----
+    // (The bar goes at its own press, which moves the window once; when that moment is over the keyboard is walked
+    // back into the page, and the app asks once more: the bar comes, by no press of the person's.)
+    await page.locator('#bar [data-do="block-no"]').click({ timeout: 3000 });
+    await page.waitForFunction((sel) => document.querySelector("#bar")?.hidden && document.querySelector(sel)?.inert === true, PAGE, { timeout: 3000 }).catch(() => {});
+    await pageCameOn(page);
+    let walked = await keyboardAt(page);
+    for (let n = 0; n < 80 && !onAnAnswer(walked); n++) {
+        await page.keyboard.press(`Shift+${TAB}`);
+        walked = await keyboardAt(page);
+    }
+    const base = await reached(page);
+    await page.evaluate(() => void window.dispatchEvent(new Event("mock-asks-again")));
+    const moved = await page.waitForFunction((sel) => document.querySelector("#bar")?.hidden === false && document.querySelector(sel)?.inert === true, PAGE, { timeout: 3000 }).then(
+        () => true,
+        () => false,
+    );
+    const out = await keyboardAt(page);
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    const keyedAgain = await reached(page);
+    const aimedAgain = await pressApprove(page);
+    const pressedAgain = await reached(page);
+    const stillAgain = await frameIs(page, PAGE);
+    check(moved && frameHeld(stillAgain), "the keyboard on an answer of the page's when the app asks once more and the bar moves the window: the page's frame says it is held, and is seen to be, for that moment too", stillAgain);
+    check(
+        onAnAnswer(walked) && moved && inside(stillAgain) && keyedAgain.pressed.length === base.pressed.length && keyedAgain.keys === base.keys,
+        "Enter and Space in that moment are not taken, and no key reaches the page",
+        { stoodOn: walked, moved, keyboard: out, before: base.pressed, after: keyedAgain.pressed, keys: [base.keys, keyedAgain.keys] },
+    );
+    check(moved && inside(stillAgain) && aimedAgain && pressedAgain.pressed.length === keyedAgain.pressed.length, `nor is a press of the pointer on the page's "Approve" taken in that moment`, { before: keyedAgain.pressed, after: pressedAgain.pressed });
+    // ---- ON AGAIN: ONE PRESS, taken once ----
+    const cameBack = await pageCameOn(page);
+    const freeAgain = await frameIs(page, PAGE);
+    const backAgain = await keyboardAt(page);
+    await pressApprove(page);
+    const last = await reached(page);
+    check(
+        cameBack && frameFree(freeAgain) && backAgain === "page:body" && last.pressed.length === pressedAgain.pressed.length + 1 && last.pressed.at(-1) === "approve",
+        `on again by itself, the keyboard is the page's again, and one press of the pointer on the page's "Approve" is taken once`,
+        { frame: freeAgain, keyboard: backAgain, before: pressedAgain.pressed, after: last.pressed },
+    );
+    // ---- THE SAME MOMENT ONCE MORE, AND NOTHING PRESSED IN IT: the keyboard is kept on the window's title bar, and is the page's again after ----
+    // (The bar goes at its own press; when that moment is over the keyboard is walked back into the page, and the app
+    // asks once more: the bar comes, by no press of the person's, and this time nothing is pressed while the frame is held.)
+    await page.locator('#bar [data-do="block-no"]').click({ timeout: 3000 });
+    await page.waitForFunction((sel) => document.querySelector("#bar")?.hidden && document.querySelector(sel)?.inert === true, PAGE, { timeout: 3000 }).catch(() => {});
+    await pageCameOn(page);
+    let stoodLast = await keyboardAt(page);
+    for (let n = 0; n < 80 && !onAnAnswer(stoodLast); n++) {
+        await page.keyboard.press(`Shift+${TAB}`);
+        stoodLast = await keyboardAt(page);
+    }
+    const baseLast = await reached(page);
+    await page.evaluate(() => void window.dispatchEvent(new Event("mock-asks-again")));
+    const movedLast = await page.waitForFunction((sel) => document.querySelector("#bar")?.hidden === false && document.querySelector(sel)?.inert === true, PAGE, { timeout: 3000 }).then(
+        () => true,
+        () => false,
+    );
+    const keptAt = await keyboardAt(page);
+    const cameLast = await pageCameOn(page);
+    const backLast = await keyboardAt(page);
+    const afterLast = await reached(page);
+    check(
+        onAnAnswer(stoodLast) && movedLast && keptAt === "header" && cameLast && backLast === "page:body" && afterLast.pressed.length === baseLast.pressed.length && afterLast.keys === baseLast.keys,
+        "the same moment once more with the keyboard on an answer of the page's, and nothing pressed in it: the keyboard is kept on the window's title bar meanwhile, and is the page's again when it is over, on no button of the page",
+        { stoodOn: stoodLast, moved: movedLast, meanwhile: keptAt, after: backLast, pressed: [baseLast.pressed.length, afterLast.pressed.length] },
+    );
 };
 
 let browser;
@@ -338,6 +495,8 @@ try {
         await part(browser, `${name}, an app asked again at once`, { ...size, state: "#second-ask" }, again(size.touch ? "pointer" : "key"));
     await part(browser, "1280, an app asked again at once, long names and a tall page", { ...desk, state: "#second-ask-long" }, againTall);
     await part(browser, "402 dark, an app asked again at once, long names and a tall page", { width: 402, height: 714, dark: true, touch: true, state: "#second-ask-long" }, againTall);
+    await part(browser, "1280, an app's page that puts the keyboard on its own answer", { ...desk, state: "#second-ask-keen" }, keen);
+    await part(browser, "402 dark, an app's page that puts the keyboard on its own answer", { width: 402, height: 714, dark: true, touch: true, state: "#second-ask-keen" }, keen);
 } catch (error) {
     bad++;
     console.log(`FAIL ${engine}: the walk could not be run (${String(error?.message ?? error).split("\n")[0]})`);
