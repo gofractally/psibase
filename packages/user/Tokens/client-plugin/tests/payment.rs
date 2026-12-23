@@ -2091,8 +2091,69 @@ fn a_set_and_its_approval_run_out_as_a_payments_do() {
     assert_eq!(rows(&store, "Asked"), 0, "and it left the table");
     // The retry is asked anew.
     let (reply, out) = pays_together(&mut store, "shop", &set, "");
-    assert_ne!(needed(&reply.unwrap_err()), id);
+    let anew = needed(&reply.unwrap_err());
+    assert_ne!(anew, id);
     assert!(!out.iter().any(|e| e.method.starts_with("tx_add")));
+
+    // The same where nobody looked in between: the asker's own retry finds
+    // the approval run out, adds nothing, and is asked anew.
+    decide(&mut store, &anew, true).unwrap();
+    broker::advance(api::PAYMENT_WITHIN * 1000 + 1_000);
+    let (reply, out) = pays_together(&mut store, "shop", &set, "");
+    let third = needed(&reply.unwrap_err());
+    assert!(third != anew && third != id);
+    assert!(
+        !out.iter().any(|e| e.method.starts_with("tx_add")),
+        "an approval past its time adds nothing"
+    );
+    assert_eq!(rows(&store, "Asked"), 1, "what ran out left the table");
+}
+
+/// The fault this catches: a set refused because one of its transfers
+/// brings the user's tokens home out of what the asking app holds for
+/// them (the rule that no STANDING permission is given for that, taken
+/// for a rule against asking it in a set). A set is asked each time, so
+/// an action that pays out of the app's holding and takes a fee in
+/// another token is one question.
+#[test]
+fn a_set_may_bring_the_users_tokens_home_out_of_what_the_asker_holds() {
+    let mut store = wallet_of_alice();
+    let set = [
+        api::Payment {
+            from: Address::held("shop", "alice", 16),
+            ..part(1, "2", "alice", "home")
+        },
+        part(2, "1", "shop", "fee"),
+    ];
+    let id = recorded_together(&mut store, "shop", &set);
+    let asked = request(&mut store, &id).unwrap();
+    let place = |a: &api::Address| (a.trustee.clone(), a.beneficiary.clone(), a.kind);
+    assert_eq!(
+        (place(&asked.payments[0].from), place(&asked.payments[0].to)),
+        (
+            ("shop".to_string(), "alice".to_string(), 16),
+            ("alice".to_string(), "alice".to_string(), 0)
+        )
+    );
+    decide(&mut store, &id, true).unwrap();
+    let (reply, out) = pays_together(&mut store, "shop", &set, "");
+    assert_eq!(reply, Ok(true));
+    assert_eq!(added_together(&out).len(), 2);
+    // Still not out of what ANOTHER app holds for the user.
+    let others = [
+        api::Payment {
+            from: Address::held("bazaar", "alice", 16),
+            ..part(1, "2", "alice", "home")
+        },
+        part(2, "1", "shop", "fee"),
+    ];
+    let said = pays_together(&mut store, "shop", &others, "")
+        .0
+        .unwrap_err();
+    assert!(
+        said.contains("not out of what bazaar holds for you"),
+        "{said}"
+    );
 }
 
 /// The faults this catches: a standing permission given on a set (it has
