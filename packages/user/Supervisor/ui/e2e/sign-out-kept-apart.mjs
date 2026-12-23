@@ -24,6 +24,8 @@
 //   2.4  WITH NOBODY SIGNED IN THE WALLET SENDS NOTHING: where its own address still shows a "Send", the form is
 //        filled in (a small amount to the chain's producer) and its button pressed if it can be: the chain takes no
 //        transaction, and the wallet does not go on as if it had sent. (Whoever the page of 2.2 names.)
+//   2.5  HOME, OPENED IN A NEW TAB THEN, STAYS HOME: the supervisor's page it asks (is this browser signed in?) says
+//        no, for the dock was left, and the tab is not sent to the sign-in page by itself.
 //   3.1  B signs up in the same browser, from Home.
 //   3.2  B opens the wallet at its own address: its page says B, and AT NO MOMENT A.
 //   3.3  Loaded again: B and nobody else;  3.4  `sites` asked no time.
@@ -103,7 +105,9 @@
 // passkey. AND (planted in Vault ui/src/page.ts `start`): `ownPageStarts` not called. 6.2 fails, and nothing else:
 // the key stays. AND (planted in Vault ui/src/frame.ts): the account's epoch not raised when the dock is left. 2.4
 // fails: the wallet sends, the chain takes the transaction and the page goes on to the token's; 6.2 fails too (no
-// key is behind its account then).
+// key is behind its account then). AND (planted in sign-in/probe-answer.ts `answerFor`): the kept-apart rule asked
+// before "the asker was left". 2.5 fails: Home is told that the browser is signed in, and the new tab goes to the
+// sign-in page and rests there.
 //
 //   VAULT_PARTITIONED=1 FRAMES_PARTITIONED=1 VAULT_APPROVE=1 [HASHED_USER=1]
 //       node --import <a folder that holds partitioned.mjs beside playwright-core>/partitioned.mjs sign-out-kept-apart.mjs
@@ -595,6 +599,47 @@ try {
             const cost = await pushed();
             check(cost.taken === 0, `THE CHAIN TOOK ${cost.taken} TRANSACTION(S) OF THE WALLET WITH NOBODY SIGNED IN (${outcome})`);
             return `the tab rests at ${rest}; "Send" pressed${led === "form" ? `, ${to} and 0.0001 typed` : ""}: ${outcome}; ${cost.made} transaction(s) pushed, none taken by the chain`;
+        },
+        { fatal: false },
+    );
+    await walked(
+        "2.5",
+        `Home, opened in a new tab then: the supervisor's page tells it that this browser is not signed in to it, and the tab stays at Home, nobody's, with its "Sign in"`,
+        async () => {
+            // (A new tab: the tab the sign-out was pressed in is not entered by itself again whatever it is told, common-lib account.ts `signOutHere`.)
+            const tab = await p.context.newPage();
+            try {
+                // What Home's page is told when it asks whether this browser is signed in (the supervisor's /signed-in.html, framed by Home's page).
+                const told = [];
+                await tab.exposeBinding("__walkTold", (source, signedIn) => void (source.frame === tab.mainFrame() && told.push(signedIn)));
+                await tab.addInitScript(() => {
+                    if (window.top === window) window.addEventListener("message", (event) => event.data?.type === "PSIBASE_SIGNED_IN" && window.__walkTold?.(event.data.signedIn === true));
+                });
+                await tab.goto(`${HOME}/`).catch(() => {});
+                await until("Home, opened in a new tab with nobody signed in, is told whether this browser is signed in", async () => told.length > 0 || hostOf(tab) !== AT.home, 30000);
+                if (told[0] !== false || hostOf(tab) !== AT.home) {
+                    // (A yes sends the tab through the sign-in page by itself: where it comes to rest is waited for, and said. To
+                    // rest, and not closed before: a sign-in page takes up what was noted as it starts, and one closed at once
+                    // would leave the sessions it was to end.)
+                    const went = await until(
+                        "the tab at rest where it was sent",
+                        async () => {
+                            if (hostOf(tab) === AT.home) return undefined;
+                            if (hostOf(tab) !== AT.signIn) return `${hostOf(tab)}${new URL(tab.url()).pathname}`;
+                            const offers = (await tab.locator("#signin .si-btn >> visible=true").allInnerTexts().catch(() => [])).map(words).filter(Boolean);
+                            return offers.length ? `the sign-in page, which offers ${offers.slice(0, 4).map((one) => `"${one}"`).join(", ")}` : undefined;
+                        },
+                        20000,
+                    ).catch(() => `${hostOf(tab)} (not at rest in 20 s)`);
+                    throw new Error(`HOME WAS TOLD THAT THIS BROWSER IS SIGNED IN, after ${A.name} signed out of it; the tab was sent away and rests at ${went}`);
+                }
+                check(await atRest(tab, tab.locator('#welcome [data-do="sign-in"] >> visible=true').first()), `Home, told that the browser is not signed in, does not show its "Sign in"`);
+                const entered = (await homeState(tab)).account;
+                check(hostOf(tab) === AT.home && !entered, `the tab is at ${hostOf(tab)}, Home's account: ${entered}`);
+                return `told "not signed in"; the tab rests at Home, nobody's, with its "Sign in"`;
+            } finally {
+                await tab.close().catch(() => {});
+            }
         },
         { fatal: false },
     );
