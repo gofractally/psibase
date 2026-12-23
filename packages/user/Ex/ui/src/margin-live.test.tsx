@@ -9,7 +9,7 @@ import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Balance, Entry, ExHooks, Features, Market, MarginMarket, MoveQuote, Order, OrderInput, Position, Quote, Receipt, Refusal, Trade } from "./hooks";
+import type { Balance, Entry, ExHooks, Features, Market, MarginMarket, MoveQuote, Order, OrderInput, OrderMost, Position, Quote, Receipt, Refusal, Trade } from "./hooks";
 import { about, amount, grouped, units } from "./lib/num";
 import { quoteCeil, quoteFloor } from "./lib/price";
 import { readRows } from "./lib/rows";
@@ -22,7 +22,7 @@ type Happy = { happyDOM: { setURL(url: string): void } };
 const cases = fixture as unknown as Record<string, { data: Record<string, unknown> }>;
 /** The plugin's answer `name`, as the live hooks hand it on. */
 const said = <T,>(name: string, field: string, ids = false) => shape(cases[name].data[field], ids) as T;
-const LIVE: Features = { stage2: false, margin: true, margin_level: true };
+const LIVE: Features = { stage2: false, margin: true, margin_level: true, order_most: true };
 const APPLIED: Receipt = { state: "APPLIED", id: "1", refused: null };
 
 let root: Root | null = null;
@@ -55,8 +55,10 @@ const orders = said<Order[]>("orders-margin", "orders", true);
 const times = (ppm: number) => (Math.floor(ppm / 1e4) / 100).toFixed(2) + "x";
 /** A rate of interest as the page writes one: the plugin's millionths a year, to two places, and the page's one word for a rate. */
 const apr = (ppm: number) => (ppm / 1e4).toFixed(2) + "% APR";
-/** An amount of the base (1) or the quote (2) token as the page writes one. */
+/** An amount of the base (1) or the quote (2) token as the page writes one that is owed, borrowed, paid back or needed: in four digits that say something. */
 const coin = (atoms: bigint, token: number) => `${about(units(atoms, token === 1 ? 4 : 2), token === 1 ? 4 : 2)} ${token === 1 ? "issuer.#1" : "issuer.#2"}`;
+/** WHAT A PERSON HOLDS (the margin balance in the form's head, a position's collateral, a long's size) is written to the last unit, as Balances writes it: 189,801.98, never 189,802. */
+const has = (atoms: bigint, token: number) => `${amount(atoms, token === 1 ? 4 : 2)} ${token === 1 ? "issuer.#1" : "issuer.#2"}`;
 
 /**
  * THE PLAY TO A FORCED COVER (the model's own play, in a market of its own: token 1 with 8 places against token 2 with
@@ -127,7 +129,7 @@ describe("a position, on a network", () => {
     it("says what is owed, the interest it runs at (the plugin's rate, as an APR, and no money a day), the collateral and the forced-cover price as the plugin answered them; which way and how much from what is owed; and draws nothing for what the plugin does not answer", async () => {
         await mount("", LIVE, {}, (m) => <m.MarginPositions positions={[position]} orders={orders} extras={[]} stops={[]} open={() => undefined} />);
         // (a loan of the base token: a short of what is owed)
-        expect([text(".pos [data-dir]"), text(".pos [data-size]"), text(".pos [data-borrowed] [data-owed]"), text(".pos [data-coll]")]).toEqual(["Short", coin(owes.amount, 1), coin(owes.amount, 1), coin(position.held.base, 1) + " · " + coin(position.held.quote, 2)]);
+        expect([text(".pos [data-dir]"), text(".pos [data-size]"), text(".pos [data-borrowed] [data-owed]"), text(".pos [data-coll]")]).toEqual(["Short", coin(owes.amount, 1), coin(owes.amount, 1), has(position.held.base, 1) + " · " + has(position.held.quote, 2)]);
         // THE LOAN'S COST IS ITS RATE, the plugin's (`rate_ppm`), on the loan's line after an "@", as an APR; the cell holds
         // the loan and that, and nothing else: no money a day, and not the word "interest". One who hears the page is told
         // that the rate is the interest.
@@ -174,7 +176,7 @@ describe("a position, on a network", () => {
 
     it("the play to a forced cover: a purchase on a loan has the plugin's forced-cover price and the same a day on; after the exchange sold some of the collateral the row says the plugin's new price, less held and less owed, and that the collateral does not carry the loan", async () => {
         const row = (p: Position) => mount("", LIVE, { margin_market: () => (h: (v: MarginMarket) => void) => (h(coverSide), () => undefined), positions: () => (h: (v: Position[]) => void) => (h([p]), () => undefined) } as unknown as Partial<ExHooks>, (m) => <m.MarginPositions positions={[p]} orders={[]} extras={[]} stops={[]} open={() => undefined} />, [coverMarket]); // prettier-ignore
-        const held = (p: Position) => `${about(units(p.held.base, 8), 8)} issuer.#1`, owed = (p: Position) => `${about(units(p.owes!.amount, 4), 4)} issuer.#2`; // prettier-ignore
+        const held = (p: Position) => `${amount(p.held.base, 8)} issuer.#1`, owed = (p: Position) => `${about(units(p.owes!.amount, 4), 4)} issuer.#2`; // prettier-ignore
         await row(bought);
         const before = [text(".pos [data-liq]"), text(".pos [data-drift]")];
         expect([text(".pos [data-dir]"), text(".pos [data-size]"), text(".pos [data-borrowed] [data-owed]"), bought.owes!.holds, (document.querySelector(".pos [data-out]") as HTMLButtonElement).disabled]).toEqual(["Long", held(bought), owed(bought), true, false]);
@@ -187,15 +189,15 @@ describe("a position, on a network", () => {
 });
 
 describe("the margin order form, on a network", () => {
-    it("has no Stop tab and no Max; says what the order borrows (now, where it waits) and what is owed after it as the plugin quotes it, and sends the order from the margin account", async () => {
+    it("has no Stop tab; its row of parts is 25%, 50%, 75% and Max with no figure in it, and no most is written anywhere; says what the order borrows (now, where it waits) and what is owed after it as the plugin quotes it, and sends the order from the margin account", async () => {
         const rests = said<Quote>("quote-margin-rests", "quote").margin!;
         // (the market's rate of the token and the loan's own are two answers of the plugin: here they are two figures)
         const dearer: MarginMarket = { ...side, base: { ...side.base!, rate_ppm: owes.rate_ppm + 55_500 } };
         const calls = await mount("type=limit&side=sell&price=225&amount=40", LIVE, quoting("quote-margin-rests"), formOf(market, position, dearer));
-        expect([[...document.querySelectorAll(".types button")].map((b) => b.textContent), document.querySelector("#mmax"), document.querySelector(".pct"), document.querySelector("#tpline")]).toEqual([["Limit", "Market", "Transfer"], null, null, null]);
+        expect([[...document.querySelectorAll(".types button")].map((b) => b.textContent), document.querySelector("#mmax"), [...document.querySelectorAll(".pct button")].map((b) => b.textContent), text("#f-amount .lrow")]).toEqual([["Limit", "Market", "Transfer"], null, ["25%", "50%", "75%", "Max"], "Amount"]);
         // THE LOAN THAT STANDS says its rate, the loan's own as an APR, after an "@" on the line of what is owed: no money a day.
         expect([text("#mowed"), document.querySelector("#mowed .cost")!.getAttribute("aria-label")]).toEqual([`${coin(owes.amount, 1)} @ ${apr(owes.rate_ppm)}`, `interest ${apr(owes.rate_ppm)}`]);
-        expect([text("#mowed [data-owed]"), text("#mowed .cost"), held()]).toEqual([coin(owes.amount, 1), `@ ${apr(owes.rate_ppm)}`, [coin(position.held.base, 1), coin(position.held.quote, 2)]]);
+        expect([text("#mowed [data-owed]"), text("#mowed .cost"), held()]).toEqual([coin(owes.amount, 1), `@ ${apr(owes.rate_ppm)}`, [has(position.held.base, 1), has(position.held.quote, 2)]]);
         // (the order borrows more of the token owed: its rate is said once, at the loan; the two lines are the money alone)
         expect([text("#l-borrow"), text("#borrows"), text("#owedafter")]).toEqual(["Borrows now", coin(rests.borrows, 1), "≈ " + coin(rests.owes_after, 1)]);
         // (the level now is the position's and the level after is the quote's, each the plugin's own: they are two
@@ -356,41 +358,124 @@ describe("the margin order form, on a network", () => {
         await press("#go");
         expect(calls).toEqual([]);
     });
-    it("where a Max is shown (the mock-up's) and the plugin's refusal says that no amount passes, Max and the parts of it are off and no Max is written; where an amount passes they are on and fill the amount; where there is no most they are off", async () => {
-        const WITH_MAX: Features = { ...LIVE, order_most: true };
-        const most = (atoms: bigint) => ({ order_most: () => (h: (v: bigint) => void) => (h(atoms), () => undefined) }) as unknown as Partial<ExHooks>;
-        const parts = () => [...document.querySelectorAll<HTMLButtonElement>(".pct button")].map((b) => [b.textContent, b.disabled]);
-        const off = [["25%", true], ["50%", true], ["75%", true], ["Max", true]], on = off.map(([word]) => [word, false]); // prettier-ignore
+    /**
+     * A plugin's `order_most` for these tests: `answers` in their order, each said at once; null: held back until it is
+     * let go (`log.say`). `log`: how many questions were opened, how many stand open, and what each asked.
+     */
+    const asking = (answers: (OrderMost | null)[]) => {
+        const log = { opened: 0, open: 0, asked: [] as unknown[][], say: [] as ((v: OrderMost) => void)[] };
+        const order_most = (...asked: unknown[]) => (h: (v: OrderMost) => void) => {
+            let closed = false;
+            log.opened++;
+            log.open++;
+            log.asked.push(asked);
+            const answer = answers.shift();
+            if (answer) h(answer);
+            else log.say.push(h);
+            return () => {
+                if (!closed) log.open--;
+                closed = true;
+            };
+        }; // prettier-ignore
+        return { log, hooks: { order_most } as unknown as Partial<ExHooks> };
+    };
+    const parts = () => [...document.querySelectorAll<HTMLButtonElement>(".pct button")].map((b) => [b.textContent, b.disabled]);
+    const busy = () => [...document.querySelectorAll<HTMLButtonElement>(".pct button")].filter((b) => b.getAttribute("aria-busy") === "true").map((b) => b.textContent);
+    const typed = () => (document.querySelector("#amount") as HTMLInputElement).value;
+    const off = [["25%", true], ["50%", true], ["75%", true], ["Max", true]], on = off.map(([word]) => [word, false]); // prettier-ignore
+    it("no question for the most of an order is open while the form stands, with an amount typed and without; the row is 25%, 50%, 75% and Max with no figure, and no most is written", async () => {
+        for (const query of ["type=limit&side=sell&price=225&amount=3000", "type=limit&side=sell&price=225", "type=market&side=sell&amount=40", "type=market&side=buy"]) {
+            const { log, hooks } = asking([]);
+            await mount(query, LIVE, { ...quoting("quote-margin-rests"), ...hooks }, form);
+            await settle();
+            expect([query, log.opened, log.open, parts(), document.querySelector("#mmax"), text("#f-amount .lrow")]).toEqual([query, 0, 0, on, null, "Amount"]);
+        }
+    });
+    it("where the plugin's refusal says that no amount passes, or the form has no price to ask the most at, Max and the parts of it are off: a press there asks nothing and writes nothing", async () => {
         // NO AMOUNT PASSES: the smallest order is too large; collateral is missing and the plugin offers no most
         for (const name of ["quote-least-order", "quote-small-collateral"]) {
-            await mount("type=limit&side=sell&price=225&amount=100", WITH_MAX, { ...quoting(name), ...most(40_000n) }, form);
-            expect([name, (document.querySelector("#go") as HTMLButtonElement).disabled, parts(), text("#mmax")]).toEqual([name, true, off, "—"]);
+            const { log, hooks } = asking([{ most: 40_000n, refused: null }]);
+            await mount("type=limit&side=sell&price=225&amount=100", LIVE, { ...quoting(name), ...hooks }, form);
+            expect([name, (document.querySelector("#go") as HTMLButtonElement).disabled, parts()]).toEqual([name, true, off]);
             await press('.pct [data-pct="100"]');
-            expect([name, (document.querySelector("#amount") as HTMLInputElement).value]).toEqual([name, "100"]);
+            expect([name, typed(), log.opened]).toEqual([name, "100", 0]);
         }
-        // AN AMOUNT PASSES (the refusal offers its most; an order that would go): on, and a part of the Max fills the amount
-        for (const name of ["quote-under-opening", "quote-margin-rests"]) {
-            await mount("type=limit&side=sell&price=225&amount=3000", WITH_MAX, { ...quoting(name), ...most(40_000n) }, form);
-            expect([name, parts(), text("#mmax")]).toEqual([name, on, coin(40_000n, 1)]);
-            await press('.pct [data-pct="50"]');
-            expect([name, (document.querySelector("#amount") as HTMLInputElement).value]).toEqual([name, "2"]);
-        }
-        // NO MOST: nothing to fill
-        await mount("type=limit&side=sell&price=225&amount=3000", WITH_MAX, { ...quoting("quote-margin-rests"), ...most(0n) }, form);
-        expect([parts(), text("#mmax")]).toEqual([off, "—"]);
+        // NO PRICE YET (a limit order with none typed): the button asks for one, and the row is off
+        const { log, hooks } = asking([{ most: 40_000n, refused: null }]);
+        await mount("type=limit&side=sell&price=225&amount=100", LIVE, { ...quoting("quote-margin-rests"), ...hooks }, form);
+        expect(parts()).toEqual(on);
+        await type("#price", "");
+        expect([parts(), text("#go"), log.opened]).toEqual([off, "Enter a price", 0]);
+        // (a plugin that cannot say the most at all: the row is off)
+        await mount("type=limit&side=sell&price=225&amount=100", LIVE, quoting("quote-margin-rests"), form);
+        expect(parts()).toEqual(off);
     });
-    it('"Max" is written cut, never rounded up, the form\'s own and what a refusal offers: the figure typed as it reads is not more than the most', async () => {
-        const WITH_MAX: Features = { ...LIVE, order_most: true };
-        const under = said<Quote>("quote-under-opening", "quote");
-        // (the most the refusal offers is 483.9876 of token 1 and the form's own most 4.6789: rounded to four digits, 484 and 4.679, which are more than there is)
-        const hooks = { ...answering({ ...under, refusal: { ...under.refusal!, most: 4_839_876n } }), order_most: () => (h: (v: bigint) => void) => (h(46_789n), () => undefined) } as unknown as Partial<ExHooks>;
-        await mount("type=limit&side=sell&price=225&amount=3000", WITH_MAX, hooks, form);
-        expect([text("#o-most"), text("#mmax")]).toEqual(["Max 483.9 issuer.#1", "4.678 issuer.#1"]);
-        // (the press of either still fills the whole of it)
-        await press("#o-most");
-        expect((document.querySelector("#amount") as HTMLInputElement).value).toBe("483.9876");
+    it("a press of Max or of a part opens ONE question for the most, of this market, side and price, takes its first answer and closes it; that part of the most goes into Amount, cut and never rounded up", async () => {
+        // (the most is 4.6789 of token 1: a quarter of it is 1.169725, a half 2.33945, three quarters 3.509175)
+        for (const [part, reads] of [[25, "1.1697"], [50, "2.3394"], [75, "3.5091"], [100, "4.6789"]] as const) {
+            const { log, hooks } = asking([{ most: 46_789n, refused: null }]);
+            await mount("type=limit&side=sell&price=225&amount=3000", LIVE, { ...quoting("quote-margin-rests"), ...hooks }, form);
+            await press(`.pct [data-pct="${part}"]`);
+            expect([part, typed(), log.opened, log.open, busy()]).toEqual([part, reads, 1, 0, []]);
+            expect([log.asked[0][0], log.asked[0][1], log.asked[0][3]]).toEqual([market.id, "SELL", false]);
+        }
+        // (a market order: asked as one that takes, at its worst price)
+        const { log, hooks } = asking([{ most: 46_789n, refused: null }]);
+        await mount("type=market&side=buy", LIVE, { ...quoting("quote-margin-rests"), ...hooks }, form);
         await press('.pct [data-pct="100"]');
-        expect((document.querySelector("#amount") as HTMLInputElement).value).toBe("4.6789");
+        expect([typed(), log.opened, log.open, log.asked[0][1], log.asked[0][3]]).toEqual(["4.6789", 1, 0, "BUY", true]);
+    });
+    it("while the most is awaited the pressed part says so and nothing else is held up; a newer press overtakes the older, whose question is closed and whose answer is dropped", async () => {
+        const { log, hooks } = asking([null, null]);
+        await mount("type=limit&side=sell&price=225&amount=3000", LIVE, { ...quoting("quote-margin-rests"), ...hooks }, form);
+        await press('.pct [data-pct="100"]');
+        expect([log.opened, log.open, busy(), parts(), typed(), (document.querySelector("#amount") as HTMLInputElement).disabled]).toEqual([1, 1, ["Max"], on, "3,000", false]);
+        await press('.pct [data-pct="50"]');
+        expect([log.opened, log.open, busy()]).toEqual([2, 1, ["50%"]]);
+        // the older answer comes after all: it is dropped
+        await act(async () => log.say[0]({ most: 990_000n, refused: null }));
+        expect([typed(), busy(), log.open]).toEqual(["3,000", ["50%"], 1]);
+        // the newer one: half of it goes into Amount, and nothing is open any more
+        await act(async () => log.say[1]({ most: 46_789n, refused: null }));
+        expect([typed(), busy(), log.open]).toEqual(["2.3394", [], 0]);
+        // (and a later word of the same question, were one to come, changes nothing)
+        await type("#amount", "7");
+        await act(async () => log.say[1]({ most: 990_000n, refused: null }));
+        expect(typed()).toBe("7");
+    });
+    it("another side, another kind of order or another price typed closes the question that is open and drops its answer", async () => {
+        const changes: [string, () => Promise<void>][] = [
+            ["the side", () => press(".sides button.b")],
+            ["the kind of order", () => act(async () => ([...document.querySelectorAll(".types button")].find((b) => b.textContent === "Market") as HTMLElement).click())],
+            ["the price", () => type("#price", "226")],
+        ];
+        for (const [what, change] of changes) {
+            const { log, hooks } = asking([null]);
+            await mount("type=limit&side=sell&price=225&amount=3000", LIVE, { ...quoting("quote-margin-rests"), ...hooks }, form);
+            await press('.pct [data-pct="100"]');
+            expect([what, log.opened, log.open, busy()]).toEqual([what, 1, 1, ["Max"]]);
+            await change();
+            expect([what, log.opened, log.open, busy()]).toEqual([what, 1, 0, []]);
+            await act(async () => log.say[0]({ most: 46_789n, refused: null }));
+            expect([what, typed()]).toEqual([what, "3,000"]);
+        }
+    });
+    it("a press that finds nothing can be had writes nothing into Amount and says the exchange's own reason where the form says a refusal; with no reason said, that there is nothing to trade", async () => {
+        for (const [refused, says] of [["under the opening margin", "Under the opening margin"], ["insufficient funds", "Not enough balance"], [null, "Nothing to trade at this price"]] as const) {
+            const { log, hooks } = asking([{ most: 0n, refused }]);
+            await mount("type=limit&side=sell&price=225&amount=3000", LIVE, { ...quoting("quote-margin-rests"), ...hooks }, form);
+            expect(text("#msg")).toBe("");
+            await press('.pct [data-pct="100"]');
+            expect([refused, typed(), text("#msg"), log.opened, log.open, busy()]).toEqual([refused, "3,000", says, 1, 0, []]);
+        }
+    });
+    it('what a refusal offers as "Max" is written cut, never rounded up: the figure typed as it reads is not more than the most; a press fills the whole of it', async () => {
+        const under = said<Quote>("quote-under-opening", "quote");
+        // (the most the refusal offers is 483.9876 of token 1: rounded to four digits 484, which is more than there is)
+        await mount("type=limit&side=sell&price=225&amount=3000", LIVE, answering({ ...under, refusal: { ...under.refusal!, most: 4_839_876n } }), form);
+        expect(text("#o-most")).toBe("Max 483.9 issuer.#1");
+        await press("#o-most");
+        expect(typed()).toBe("483.9876");
     });
 });
 
@@ -1494,7 +1579,7 @@ describe("the entries to the transfer, and the word collateral", () => {
         opened = [];
         const funded: Position = { ...position, owes: null };
         await mount("", LIVE, hold(funded), formWith(funded, opened));
-        expect([text("#l-mcoll"), held(), /collateral/i.test(text("#mhead") ?? "")]).toEqual(["Margin balance", [coin(position.held.base, 1), coin(position.held.quote, 2)], false]);
+        expect([text("#l-mcoll"), held(), /collateral/i.test(text("#mhead") ?? "")]).toEqual(["Margin balance", [has(position.held.base, 1), has(position.held.quote, 2)], false]);
         // (a loan stands: what the account holds is its collateral)
         await mount("", LIVE, hold(position), formWith(position, opened));
         expect([text("#l-mcoll"), text("#mmove")]).toEqual(["Collateral", "Transfer"]);
@@ -1707,7 +1792,7 @@ describe("what the plugin has no answer for is not on a network's page", () => {
         const tabs = [...document.querySelectorAll("#atabs button")].map((b) => (b.textContent ?? "").replace(/\d+$/, ""));
         expect(tabs).toEqual(["Open orders", "Positions", "Balances", "History", "Pool"]);
         expect([[...document.querySelectorAll("#form .types button")].map((b) => b.textContent), document.querySelector("#form")?.getAttribute("data-mode")]).toEqual([["Limit", "Market", "Transfer"], "margin"]);
-        expect([document.querySelector("#mmax"), document.querySelector("#form .pct"), document.querySelector(".pos [data-pl]"), document.querySelector(".pos [data-stops]")]).toEqual([null, null, null, null]);
+        expect([document.querySelector("#mmax"), [...document.querySelectorAll("#form .pct button")].map((b) => b.textContent), document.querySelector(".pos [data-pl]"), document.querySelector(".pos [data-stops]")]).toEqual([null, ["25%", "50%", "75%", "Max"], null, null]);
         // THE STRIP IS THE ONE ROW IT IS IN SPOT (no margin figure, no rate in it); the two rates of borrowing now stand
         // among the Pool tab's figures, as the market's margin side says them, and nowhere on another chart tab.
         let rates: MarginMarket | null = null;
@@ -1877,6 +1962,16 @@ describe("the market shown: the form's lines and the Positions row are of one an
         now = drawn();
         expect([now.rows.length, now.rows[0], now.row]).toEqual([2, first.rows[0], first.row]);
     });
+
+    it("what the account holds reads the same wherever it is said, to the last unit: the form's Collateral, the Positions row's collateral and a long's size, and the Margin column of Balances", async () => {
+        const at = await pageOver();
+        // (eight digits of each token: 0.12345678 BTC and 1,234.5678 USD. In four digits they would read 0.1235 and 1,235.)
+        await at.one([{ ...at.row, held: { base: 12_345_678n, quote: 12_345_678n }, owes: { ...at.row.owes!, collateral: 12_345_678n } }]);
+        const form = held(), row = [text("#positions [data-dir]"), text("#positions [data-size]"), text("#positions [data-coll]")]; // prettier-ignore
+        await act(async () => ([...document.querySelectorAll("#atabs button")].find((tab) => /^Balances/.test(tab.textContent ?? "")) as HTMLButtonElement).click());
+        const balances = ["BTC", "USD"].map((name) => `${[...document.querySelectorAll("#acct table.bals tbody tr")].find((line) => line.querySelector(".tk .nm")?.textContent === name)?.querySelector("td[data-margin]")?.textContent} ${name}`);
+        expect([balances, form, row]).toEqual([["0.12345678 BTC", "1,234.5678 USD"], balances, ["Long", balances[0], balances.join(" · ")]]);
+    });
 });
 
 describe("the lines of the margin form's head", () => {
@@ -1886,7 +1981,7 @@ describe("the lines of the margin form's head", () => {
     const figures = () => ["#mowed", "#mlevel", "#mliqnow"].filter((id) => document.querySelector(id));
     /** Which lines are dim: a dash, or a token the account has none of. */
     const dim = () => [...document.querySelectorAll("#mhead > div:not(.mbal), #mhead > .lvrow, #mhead > .mbal > div")].map((line) => line.children[1].classList.contains("dim"));
-    const base = coin(position.held.base, 1), quote = coin(position.held.quote, 2), [baseName, quoteName] = [base, quote].map((said) => said.split(" ")[1]); // prettier-ignore
+    const base = has(position.held.base, 1), quote = has(position.held.quote, 2), [baseName, quoteName] = [base, quote].map((said) => said.split(" ")[1]); // prettier-ignore
     const NOTHING_OWED = [["Borrowed", "—"], ["Margin balance", base], ["", quote], ["Margin level", "—"], ["Liq. price", "—"]]; // prettier-ignore
 
     it("Borrowed, Margin level and Liq. price are lines of the head whether or not a loan stands: with nothing owed each says a dash and is no figure of a loan; with a loan each says the plugin's figure; a figure the plugin does not say of a loan is a dash in its line", async () => {

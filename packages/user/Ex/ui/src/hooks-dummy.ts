@@ -14,7 +14,7 @@
 // account is asked for (`margin`, which turns `stage2` on with it).
 import type {
     Balance, Candle, Entry, ExHooks, Exit, Features, HistoryState, LendQuote, LendingMarket, Level, Live, MarginMarket, Market, MarketId, Mode, MoveQuote, MoveTo, Order, OrderExtra,
-    OrderInput, Owes, Pair, ParsedPrice, Permission, Pool, PoolEntry, PoolPoint, Position, Ppm, Price, Quantity, Quote, Ratio, Receipt, Refusal, Scheme,
+    OrderInput, OrderMost, Owes, Pair, ParsedPrice, Permission, Pool, PoolEntry, PoolPoint, Position, Ppm, Price, Quantity, Quote, Ratio, Receipt, Refusal, Scheme,
     Session, Settings, ShortNames, Side, Stamp, Stop, Time, TokenId, TokenInfo, Trade, What,
     Undecided, Unread,
 } from "./hooks"; // prettier-ignore
@@ -73,8 +73,8 @@ export type DummyOptions = {
     markets?: "none" | "alike" | "twin";
     stage2?: boolean;
     /**
-     * THE FLAGS A NETWORK HAS: `features` answers what the live hooks answer (hooks-live.ts: `margin` and its level,
-     * nothing of stage 2), whatever else is asked for here. The page is then drawn as a network draws it, over the
+     * THE FLAGS A NETWORK HAS: `features` answers what the live hooks answer (hooks-live.ts: `margin`, its level and
+     * the most of an order at a press, nothing of stage 2), whatever else is asked for here. The page is then drawn as a network draws it, over the
      * mock-up's figures: with `margin`, the first market's margin is open and no other's.
      */
     network?: boolean;
@@ -757,18 +757,37 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         if (!owes || lost() !== null) return { cancel_repays: null, claim_repays: null };
         return { cancel_repays: offers(o) === owes.token ? min(owes.amount, o.remaining) : 0n, claim_repays: receives(o) === owes.token ? min(owes.amount, o.claimable) : 0n };
     };
-    /** (Mock-up only.) The most an order of this side can be now, base atoms. */
-    const orderMost = (market: MarketId, side: Side, limit: Ratio, taking: boolean): Quantity => {
-        if (!user || !marginShow || market !== MARGIN_MARKET) return 0n;
+    /**
+     * THE MOST AN ORDER OF THIS SIDE CAN BE NOW, base atoms: only an amount whose order would be accepted. WHERE
+     * NOTHING CAN BE HAD, WHY, in the exchange's own words: what it refuses the most's own order for (a loan under
+     * the least loan). A most under the smallest order of that kind at that price is no order: there the reason is
+     * what the exchange refuses that SMALLEST order for (the collateral does not carry it, the account owes the
+     * other token): what the account lacks, and never that the amount is too small, which no larger amount mends.
+     */
+    const orderMost = (market: MarketId, side: Side, limit: Ratio, taking: boolean): OrderMost => {
+        if (!user) return { most: 0n, refused: null };
+        if (!marginShow || market !== MARGIN_MARKET) return { most: 0n, refused: "margin not open" };
         const m = M_(market), a = macct(), P = poolPrice(m), fee = (2 * m.fee) / 1e6, buy = side === "BUY"; // prettier-ignore
         const g = restsAt(limit, side), price = g ? priceOf(g, m) : 0, top = (buy ? m.asks : m.bids)[0]; // prettier-ignore
+        if (!g || !(price > 0)) return { most: 0n, refused: "bad price" };
         const best = top ? priceOf(top.price, m) : 0;
         const crosses = !taking && price > 0 && (buy ? price >= Math.min(best || Infinity, P) : price <= Math.max(best, P));
         const most = taking ? maxMarket(a, side, price, fee, P, RULES) : crosses ? Math.min(maxWaiting(a, side, price, P, RULES), maxMarket(a, side, price, fee, P, RULES)) : maxWaiting(a, side, price, P, RULES);
         const atoms = B(Math.floor(most * (1 - 2e-6) * unit(m.base)));
         // (AS A REFUSAL OFFERS ITS MOST: only an amount whose order would be accepted; under the smallest order, or with a
         // loan under the least loan, there is none)
-        return atoms > 0n && !plan({ market, mode: "MARGIN", side, amount: atoms, limit, kind: "STANDARD", expires: null, auto: false }, taking ? 0n : null).q.refused ? atoms : 0n;
+        const asks = (amount: Quantity) => plan({ market, mode: "MARGIN", side, amount, limit, kind: "STANDARD", expires: null, auto: false }, taking ? 0n : null).q;
+        const said = atoms > 0n ? asks(atoms) : null;
+        if (said && !said.refused) return { most: atoms, refused: null };
+        if (said?.refused && said.refused !== "order too small") return { most: 0n, refused: said.refused };
+        // (the smallest order of that kind at that price: a taking order's is counted at the price it trades at, which
+        // is not the limit: stepped up until the exchange no longer calls it too small)
+        const one = asks(1n);
+        let smallest = !taking ? one.minimum : buy ? B(Math.ceil((N(one.least_take) / unit(m.quote) / price) * unit(m.base))) : one.least_take; // prettier-ignore
+        let least = smallest > 0n ? asks(smallest) : null;
+        for (let n = 0; least?.refused === "order too small" && n < 60; n++) least = asks((smallest += smallest / 50n + 1n));
+        if (least && !least.refused) return { most: smallest, refused: null };
+        return { most: 0n, refused: least?.refused ?? one.refused ?? "nothing done" };
     };
 
     // -------------------------------------------------------- live queries
@@ -1409,7 +1428,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         session: open<Session>(["SESSION"], () => ({ user })),
         settings: open<Settings>([], () => ({ scheme: options.scheme ?? "auto", default_expiry: null, tolerance: 5000 })),
         // (the mock-up shows what no network has yet: every flag of what it draws is on; `network`: a network's flags alone)
-        features: open<Features>([], () => (options.network ? { stage2: false, margin: true, margin_level: true } : {
+        features: open<Features>([], () => (options.network ? { stage2: false, margin: true, margin_level: true, order_most: true } : {
             stage2, lending: stage2,
             ...(marginShow ? { margin: true, order_loan: true, margin_stops: true, profit: true, order_most: true, margin_level: true, margin_first: true } : null),
         })), // prettier-ignore
@@ -1442,7 +1461,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         }), // prettier-ignore
         positions: (market) => open<Position[] | Unread>(["POSITIONS", "BALANCES", "POOL", "ORDERS", "SESSION", "RATE"], () => { const why = lost(); return why !== null ? { unread: why } : marginPositions(market); }), // prettier-ignore
         margin_move: (market, token, amount, from, to) => open<MoveQuote | null>(["POSITIONS", "BALANCES", "POOL", "ORDERS", "SESSION"], () => (lost() !== null ? null : marginMove(market, token, amount, from, to))),
-        order_most: (market, side, limit, taking) => open<Quantity>(["POSITIONS", "BALANCES", "POOL", "BOOK", "ORDERS", "SESSION"], () => orderMost(market, side, limit, taking)),
+        order_most: (market, side, limit, taking) => open<OrderMost>(["POSITIONS", "BALANCES", "POOL", "BOOK", "ORDERS", "SESSION"], () => orderMost(market, side, limit, taking)),
 
         // ------------------------------------------------------------- stage 2 (the mock-up's alone)
         lending_market: (id) => open<LendingMarket | null>(["MARKETS", "POOL", "BOOK", "RATE"], () => {

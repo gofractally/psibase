@@ -98,9 +98,6 @@
 #form .fld>.lrow{display:flex;justify-content:space-between;gap:10px;white-space:nowrap}
 #form .fld>.lrow>span+span,#form .lrow b{display:flex;align-items:center;gap:.3em;min-width:0}
 #form .lrow b{color:var(--ink);font-weight:550}
-.tpline{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 12px 0;min-height:22px;font-size:13px;color:var(--ink2)}
-/* (the press area stays 44 high; the line does not grow with it) */
-.tpline .mini{margin:-11px -8px -11px 0}
 .sum .lvl{color:var(--ink)}
 #form .sum .lvl .lb{width:56px}
 #form .sum b{text-align:right}
@@ -154,12 +151,16 @@
    nearest prices: presses under the button, which is off) is ONE LINE there; where nothing is offered, the page's
    words of the last press. The two have the one cell: an offer is shown in place of those words, which keep their
    room (they may be longer than a line) and are seen again when the offer has gone.
-   `--uline`: the line's height; `--upress`: the height a press of the offer takes, the line at its middle: from the
-   button's lower edge to the foot of the box kept at the window's edge (12 px over the line, the line, and the
-   box's own 12 px under it), and never over the button. */
-#form[data-mode=margin] #under{--uline:20px;--upress:44px;display:grid;grid-template-columns:minmax(0,1fr);margin:12px 12px 0;min-height:var(--uline)}
+   `--uline`: the line's height; `--upress`: the height a press of the offer takes, the line at its middle;
+   `--ugap`: THE CLEAR SPACE BETWEEN THE BUTTON AND THAT PRESS, which a finger does not miss: the press of the offer
+   begins 8 px under the button's lower edge and ends at the foot of the box kept at the window's edge (the box's own
+   12 px under the line), and no part of it lies on the button's. THE PAGE'S WORDS OF THE LAST PRESS are a line of
+   that height too (their own line-height): "Details" beside them, 44 px to a finger and on the words' own baseline,
+   then begins 8 px under the button as an offer does. (The spot form keeps the same room under its button, so that
+   the button stands at one place in both: ex.css.) */
+#form[data-mode=margin] #under{--uline:20px;--upress:44px;--ugap:8px;display:grid;grid-template-columns:minmax(0,1fr);margin:calc(var(--ugap) + (var(--upress) - var(--uline))/2) 12px 0;min-height:var(--uline)}
 #form[data-mode=margin] #under>*{grid-area:1/1;min-width:0}
-#form[data-mode=margin] #under>#msg{margin:0}
+#form[data-mode=margin] #under>#msg{margin:0;line-height:var(--uline)}
 #form[data-mode=margin] #under>#offers+#msg{visibility:hidden}
 #form .offers{display:flex;align-items:center;align-self:start;gap:0 10px;height:var(--uline);font-size:13px;color:var(--ink2);white-space:nowrap}
 /* (the press begins at the form's left edge, where every label of the form begins: its own padding stands outside the
@@ -284,3 +285,79 @@ tr:has(+tr.hloan) td{border-bottom:0}
 #brates{font-size:12px;color:var(--ink2);padding:2px 12px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #brates span{margin-right:10px}
 #brates b{font-weight:550;color:var(--ink);margin-right:10px}
+
+/* THE MARGIN FORM ON A PHONE (with ex.css's, of both forms).
+   THE HEAD IS LOWER STILL: its lines 18 px each, close under the row of Spot / Margin and Buy / Sell. No press
+   area is made lower by it (a token and the margin level are pressed over 44 px whatever the line's height).
+   "MARGIN LEVEL" AND "LIQ. PRICE" SHARE ONE LINE OF IT WHERE THE TWO FIT (`data-pairs=one`, which the head measures:
+   margin.tsx `useSharedLine`): two pairs, each its name and then its figure, the first from the left edge, the second
+   ending at the right edge, a gap between the two at least. Neither names a token, so the line fits whatever the
+   market's tokens are called; the order's lines under the head have a line more of the window for it. Where the two
+   do not fit one line they are two lines, name left and figure right as every line of the head: nothing is cut and
+   no type is smaller. (No piece of these two lines gives way on a phone, on one line or on two: so the head's
+   measure of what they take does not depend on how they then stand.)
+   THE LEVEL'S BAR IS HALF AS WIDE HERE (36 px, in the head's own line and nowhere else: the guide a press opens
+   draws it large) and its figure takes its own width and no more: so a loan's level, with its bar, and a price of six digits before the point fit one line with
+   the other in a window 390 wide. The words of a level that does not hold ("Near liq. price", "Under 1.25x") do
+   not: such a head is two lines there.
+   THE ROW OF PARTS IS FOUR PRESSES OF ONE WIDTH, 25% / 50% / 75% / Max, as in Spot: the most of an order is worked
+   out when one of them is pressed and stands nowhere before (margin.tsx).
+   WHERE THE LINES ARE HELD TO THEIR ROOM (`[data-held]`), THE LINES THAT SAY WHAT THE ORDER COSTS ARE THE LAST TO
+   LEAVE THE VIEW (`data-room`: how many whole lines the room has, form.tsx). The last to leave is the liq. price
+   after the order, before it what is paid or got, before it the fee; the others take what room is left over.
+   WITH ROOM FOR FOUR OR MORE the three stay at the foot of the list and the others pass under them: what an order
+   costs is in view with the button whatever the lines are scrolled to, and a line that is brought into view is
+   brought over the kept lines, not under them. The shade that says there are more lines below stands over the
+   kept lines (`--keeps`: how many are kept; `--kept-lines`: the room they take with the gap over them;
+   `--kept-top`: where the first of them begins, from the box's foot).
+   WITH ROOM FOR THREE OR FEWER NO PLACE IS HELD FOR THE OTHERS: the list begins with the three, in that order (room
+   for three: all of them; for two: the liq. price and what is paid or got; for one: the liq. price), and nothing
+   is kept at its foot, so that every other line is a scroll of the list away, under them.
+   THE SHADE NEVER LIES OVER A LINE'S LETTERS HERE. The box ends at the foot of a line and its lines stand 2 px apart:
+   a shade of 7 px would lie over the lower part of the line above the kept lines. So what says that more lines are
+   below is the kept lines' own top edge, 2 px of the shade's tone in the gap over the first of them; and what says
+   that more are above stands in the box's own 4 px over its first line. With room for three or fewer nothing is
+   kept at the foot and there is no gap under the last line in view: there it is the box's own foot, the one row
+   of points under every letter of that line. Both go at the end they speak of, as everywhere. */
+@media (max-width:700px){
+  #form .mhead{--line:18px;margin-top:4px;padding-top:2px;padding-bottom:2px;column-gap:12px}
+  #form .mhead>.mpair>*{flex:none}
+  #form .mhead>.mpair>span:first-child{overflow:visible;padding-right:6px}
+  #form .mhead>.mpair .lvl{gap:6px}
+  #form .mhead>.mpair .lvl .lb{width:36px}
+  #form .mhead>.mpair .lvl b{min-width:0}
+  #form .mhead[data-pairs=one]{grid-template-columns:minmax(0,1fr) auto}
+  #form .mhead[data-pairs=one]>:not(.mpair){grid-column:1/-1}
+  #form .mhead[data-pairs=one]>.mpair>span:first-child{margin-right:0}
+  /* (the shared line is the head's last, and under the head the row of the kinds of order begins: there the level's
+     row is pressed over its 44 px from the head's foot upward, and takes nothing of that row's own height) */
+  #form .mhead[data-pairs=one]>.lvrow::after{inset:auto 0 -2px;height:44px}
+  #form[data-mode=margin] #mlines[data-held]{--keeps:3;--kept-lines:calc(var(--keeps)*(var(--mline) + 2px));--kept-top:max(0px,calc(var(--kept-lines) - 2px));
+    scroll-padding-bottom:var(--kept-lines);background-position:top,left 0 bottom var(--kept-top),top,left 0 bottom var(--kept-top);
+    background-image:linear-gradient(var(--panel),var(--panel)),linear-gradient(var(--panel),var(--panel)),linear-gradient(var(--shade),transparent),linear-gradient(var(--shade),var(--shade));
+    background-size:100% 9px,100% 9px,100% 4px,100% 2px}
+  #form[data-mode=margin] #mlines:is([data-room="1"],[data-room="2"],[data-room="3"]){--keeps:0;background-size:100% 9px,100% 9px,100% 4px,100% 1px}
+  #form[data-mode=margin] #mlines[data-held]:not([data-room="1"],[data-room="2"],[data-room="3"])>:is(#r-liq,#r-est,#r-fee){position:sticky;z-index:2;background:var(--panel);box-shadow:0 2px 0 var(--panel)}
+  #form[data-mode=margin] #mlines[data-held]:is([data-room="1"],[data-room="2"],[data-room="3"])>#r-liq{order:-3}
+  #form[data-mode=margin] #mlines[data-held]:is([data-room="1"],[data-room="2"],[data-room="3"])>#r-est{order:-2}
+  #form[data-mode=margin] #mlines[data-held]:is([data-room="1"],[data-room="2"],[data-room="3"])>#r-fee{order:-1}
+  /* (a kept line is a layer of its own: the whole of a token pressed in it opens over the button's box, as from any other line) */
+  #form[data-mode=margin] #mlines[data-held]>div:has(.tok.turned){z-index:4}
+  /* (A HELD LIST ENDS AT THE FOOT OF ITS LAST LINE: a token of that line is pressed over its 44 px from the line's foot
+     upward. Nothing of it then reaches under the list's end, and the list scrolls no further than its lines: scrolled to
+     its end, a room of four lines shows the last four whole, the first of the kept lines among them.) */
+  #form[data-mode=margin] #mlines[data-held]>div:last-child .tok::before,
+  #form[data-mode=margin] #mlines[data-held]:is([data-room="1"],[data-room="2"],[data-room="3"])>div:nth-last-child(1 of :not(#r-liq,#r-est,#r-fee)) .tok::before{top:auto;bottom:0;transform:translateX(-50%)}
+  /* (the list is held to the room over the button's box, to the pixel where that room is just four lines: it stands
+     over the box by its own measure. The few points the page keeps free over the box, for the ring of a field that has
+     the focus, are not asked of the list nor of its last line: brought into view, neither moves the page.) */
+  #form[data-mode=margin] #mlines[data-held],#form[data-mode=margin] #mlines[data-held]>div:last-child{scroll-margin-bottom:-4px}
+  /* (with room for three lines or fewer nothing is kept at the list's foot, and a line brought into view comes to stand
+     at the box's own foot: it asks those few points of the page no more than the box does, and of its own box all of
+     itself) */
+  #form[data-mode=margin] #mlines[data-held]:is([data-room="1"],[data-room="2"],[data-room="3"]){scroll-padding-bottom:4px}
+  #form[data-mode=margin] #mlines[data-held]:is([data-room="1"],[data-room="2"],[data-room="3"])>div{scroll-margin-bottom:-4px}
+  #form[data-mode=margin] #mlines[data-held]>#r-fee{bottom:0}
+  #form[data-mode=margin] #mlines[data-held]>#r-est{bottom:calc(var(--mline) + 2px)}
+  #form[data-mode=margin] #mlines[data-held]>#r-liq{bottom:calc(2*(var(--mline) + 2px))}
+}

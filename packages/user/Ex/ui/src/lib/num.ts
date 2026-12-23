@@ -75,6 +75,37 @@ export function fieldText(atoms: Quantity, precision: number, decimals = precisi
     return (atoms / unit).toString() + (part ? "." + part : "");
 }
 
+/**
+ * AN ORDER'S TOTAL AS ITS FIELD WRITES IT (plain text, as `fieldText`): with the places it needs. At least `least`
+ * (the places a total of this market is read with), and as many more as leave four digits that say something, never
+ * more than the token has: A TOTAL THAT IS NOT NOUGHT NEVER READS 0 (0.0002 of a token of eight places, at a price
+ * read with three, is "0.0002" and not "0"). CUT, NEVER ROUNDED UP: the field never says more than is there. EXACT:
+ * whole-number arithmetic.
+ */
+export const totalText = (atoms: Quantity, precision: number, least: number): string => {
+    if (atoms <= 0n) return "";
+    // (its first digit is 10^(digits - 1) atoms: 10^(digits - 1 - precision) of the token, as `atMost` counts)
+    const saying = 3 - (atoms.toString().length - 1 - precision);
+    return fieldText(atoms, precision, Math.max(0, Math.min(precision, Math.max(least, saying))));
+};
+/** A number as the decimal a person typed, or the page wrote, for it: its fifteen digits as one whole number, and how many of them stand after the point. (A number holds fifteen digits of a decimal exactly.) */
+const decimalOf = (value: number): [bigint, number] => {
+    const [digits, power] = value.toExponential(14).split("e");
+    return [BigInt(digits.replace(".", "")), 14 - Number(power)];
+};
+/**
+ * The same of a total the page works out (a limit order's: the amount at its price): THE PRODUCT OF THE TWO FIGURES
+ * AS THEY ARE WRITTEN, exact (each number is taken as the decimal it stands for, and the two are multiplied as whole
+ * numbers: 0.57 at 100 is 57, and not the 56.99999999999999 a machine's product of them is), CUT at the token's
+ * smallest unit, never brought up to the nearest, and then written as above. Nought, or no number: nothing.
+ */
+export const totalOf = (amount: number, price: number, precision: number, least: number): string => {
+    if (!(amount > 0 && price > 0 && isFinite(amount) && isFinite(price))) return "";
+    // (a product of figures with `ap` and `pp` places has `ap + pp`: all but the token's own are cut off)
+    const [a, ap] = decimalOf(amount), [p, pp] = decimalOf(price), over = ap + pp - precision; // prettier-ignore
+    return totalText(over >= 0 ? (a * p) / 10n ** BigInt(over) : a * p * 10n ** BigInt(-over), precision, least);
+};
+
 export const units = (atoms: Quantity, precision: number): number => Number(atoms) / 10 ** precision;
 
 /** A number with exactly `d` places, grouped. */

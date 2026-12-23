@@ -26,7 +26,11 @@
 //   3  a borrower moves funds from the wallet to Margin with the Transfer dialog (which stands beside Limit and
 //      Market), then buys with a margin order; the page says what is owed, the collateral, the interest
 //      ("@ x% APR"), the margin level and the forced-cover price
-//   4  an order the 1.25x rule refuses: the button is off before any press and says why; nothing is sent
+//   4  an order the 1.25x rule refuses: the button is off before any press and says why; nothing is sent. MAX AND
+//      THE PARTS OF IT (25%, 50%, 75%) are worked out at the press: over an empty amount each fills in a figure the
+//      model takes, Max the most it takes (one unit more it refuses); with nothing owed, the half of what can be sold
+//      is filled in by its press and SOLD (the chain takes it); and with nothing in Margin a press of Max fills in
+//      nothing and the form says why
 //   5  the borrower pays back, part and then all, and moves everything out of Margin to the wallet: the last unit.
 //      That is ONE transaction of the person's (the exchange moves it to the exchange balance, the person's own
 //      transfer takes it home), with ONE question of the wallet's, and it is in the wallet's balance at once: the
@@ -47,12 +51,17 @@
 // interest runs by that time), and run through `ex-vec write` and `ex-vec owes`. Nothing here computes a loan, a
 // level or a price. What an order or a transfer WOULD do is the model's answer to that step at the time of the last
 // one (the page says it before any block). HOW THE PAGE WRITES A FIGURE is stated here and held:
-//   an amount owed, held, borrowed or repaid   four digits that say something, never more places than the token
+//   an amount owed, borrowed or repaid         four digits that say something, never more places than the token
 //                                              has, TO THE NEAREST (so it may read a little more or less than is there)
-//   Balances (Spot, Margin, In wallet), and in
-//   the Transfer dialog what the place funds
-//   leave has ("Available") and Max            to the last unit, exact: a person types from these, and a figure
-//                                              rounded for reading could say more than is there
+//   WHAT A PERSON HOLDS: Balances (Spot,
+//   Margin, In wallet); the margin balance in
+//   the form's head; a position's collateral
+//   and a long's size, which is that
+//   collateral; and in the Transfer dialog
+//   what the place funds leave has
+//   ("Available") and Max                      to the last unit, exact: a person types from these, and a figure
+//                                              rounded for reading could say more than is there. The same figure
+//                                              reads the same wherever it stands
 //   a rate                                     per cent a year, two places, to the nearest: "@ 5.00% APR"
 //   the part of a pool that is lent            per cent, two places, CUT: it never says more than is lent; under a
 //                                              hundredth of a per cent of something lent it says "<0.01%"
@@ -246,9 +255,10 @@ try {
         return shown;
     };
     let called = ["", ""]; // what the page calls the market's two tokens
-    const held = ([base, quote]) => [[BigInt(base), PB, called[0]], [BigInt(quote), PQ, called[1]]].filter(([v]) => v > 0n).map(([v, places, name]) => `${reads(v, places)} ${name}`).join(" · ") || "—"; // prettier-ignore
+    // (what an account holds is written to the last unit, as Balances writes it: a position's collateral, the head's balance)
+    const held = ([base, quote]) => [[BigInt(base), PB, called[0]], [BigInt(quote), PQ, called[1]]].filter(([v]) => v > 0n).map(([v, places, name]) => `${exact(v, places)} ${name}`).join(" · ") || "—"; // prettier-ignore
     /** What the margin form's head says an account holds: BOTH tokens of the market, a line each (here joined), one it has none of as 0. */
-    const inHead = ([base, quote]) => [[BigInt(base), PB, called[0]], [BigInt(quote), PQ, called[1]]].map(([v, places, name]) => `${reads(v, places)} ${name}`).join(" · "); // prettier-ignore
+    const inHead = ([base, quote]) => [[BigInt(base), PB, called[0]], [BigInt(quote), PQ, called[1]]].map(([v, places, name]) => `${exact(v, places)} ${name}`).join(" · "); // prettier-ignore
     const addressOf = (x) => x.scope.evaluate(() => location.search);
     const asks = (search) => Object.fromEntries(new URLSearchParams(search));
     /** The exchange's frame under the dock, as Home has it now (a reload, Back and Forward may make it anew). */
@@ -463,6 +473,8 @@ try {
     if (stopHere("pool")) throw stopped();
 
     // ---------------------------------------------------------------- 3 to 7: a borrower
+    /** The worst price of the walk's one sale at the market (the market stands near 2). */
+    const FLOOR = "1.9";
     const PLANS = {
         // ONE puts in the token the dialog proposes (argent, which the order pays with): part of the purchase is his own.
         one: { put: [SILVER, "silver", PQ, "argent", "100"], buy: "100", worst: "2.1", refused: "200", part: "40", all: "100", by: "position" },
@@ -707,7 +719,7 @@ try {
             const row = `#positions [data-pos="${M}"]`;
             const pool = m.vector.final.queries.map((q) => q.answer?.public?.market?.pool).find((q) => q?.base);
             const pos = {
-                way: await shows(p, `${N}'s position ${when}: its way and size`, async () => `${await x.text(`${row} [data-dir]`)} ${await x.text(`${row} [data-size]`)}`, `Long ${reads(o.collateral, PB)} ${called[0]}`),
+                way: await shows(p, `${N}'s position ${when}: its way and size`, async () => `${await x.text(`${row} [data-dir]`)} ${await x.text(`${row} [data-size]`)}`, `Long ${exact(o.collateral, PB)} ${called[0]}`),
                 owed: await shows(p, `${N}'s position ${when}: Borrowed`, async () => `${await x.text(`${row} [data-borrowed] [data-owed]`)} ${await x.text(`${row} [data-borrowed] [data-apr]`)}`, `${reads(o.amount, PQ)} ${called[1]} @ ${pct(o.ratePpm)} APR`),
                 coll: await shows(p, `${N}'s position ${when}: Collateral`, () => x.text(`${row} [data-coll]`), held(now.held)),
                 level: await shows(p, `${N}'s position ${when}: Margin level`, () => x.text(`${row} .plevel .lvl b`), times(o.level)),
@@ -767,6 +779,48 @@ try {
             await x.type("#amount", "", "the form: the amount, emptied");
             hold(p, p.pushes.length === pushes, `(4) ${p.pushes.length - pushes} TRANSACTIONS left the page for an order that was never pressed`);
             return `the model refuses it: "${would.answer.refused}"; THE BUTTON, off: "${why}"${figure}; under it: "${under}"; the offer: ${most}; transactions: ${p.pushes.length - pushes}`;
+        });
+        // ------------------------------------------------------------ 4: Max and the parts of it, worked out at the press
+        /** A press of the row under Amount (25, 50, 75; 100: Max) over an empty amount: what it fills in ("": nothing). */
+        const part = async (pct) => {
+            const name = pct === 100 ? "Max" : `${pct}%`;
+            await x.type("#amount", "", "the form: the amount, emptied");
+            await x.press(`#form .pct [data-pct="${pct}"]`, `the form: ${name}`);
+            return until(`${name} fills the amount`, async () => (await x.value("#amount")) || undefined, 15000).catch(() => "");
+        };
+        await step(p, `4 ${N} presses 25%, 50%, 75% and Max over an empty amount of a purchase at the market, no worse than ${plan.worst}: each fills in a figure the model takes, Max the most it takes (one unit more it refuses); nothing is sent`, async () => {
+            const pushes = p.pushes.length;
+            await x.order({ side: "BUY", kind: "market", amount: "", worst: plan.worst });
+            const said = [], filled = {}; // prettier-ignore
+            for (const pct of [25, 50, 75, 100]) {
+                const name = pct === 100 ? "Max" : `${pct}%`;
+                filled[pct] = await part(pct);
+                if (!filled[pct]) {
+                    hold(p, false, `(4) ${name.toUpperCase()} FILLS IN NOTHING while a purchase can be had: the form says "${await x.text("#msg")}"`);
+                    continue;
+                }
+                const passes = play([{ sender: who, action: "take", args: order(gold(filled[pct])) }]);
+                hold(p, passes.answer.refused === null, `(4) ${name.toUpperCase()} FILLS IN ${filled[pct]} aurum, WHICH THE MODEL REFUSES: ${passes.answer.refused}`);
+                said.push(`${name} fills in ${filled[pct]}`);
+            }
+            if (filled[100]) {
+                const most = gold(filled[100]), over = play([{ sender: who, action: "take", args: order(most + 1n) }]); // prettier-ignore
+                hold(p, over.answer.refused !== null, `(4) MAX (${filled[100]} aurum) IS NOT THE MOST: the model takes one unit more`);
+                // (each press asks anew, and interest runs between two presses: a part may be a unit or two off the part of the Max pressed last)
+                const slack = most / 10000n > 2n ? most / 10000n : 2n;
+                for (const pct of [25, 50, 75]) {
+                    if (!filled[pct]) continue;
+                    const want = (most * BigInt(pct)) / 100n, got = gold(filled[pct]); // prettier-ignore
+                    hold(p, (got > want ? got - want : want - got) <= slack, `(4) ${pct}% FILLS IN ${filled[pct]} aurum; ${pct}% of the most (${filled[100]}) is ${exact(want, PB)}`);
+                }
+                const button = x.scope.locator("#go");
+                await until("the button is on for Max", async () => !(await button.isDisabled()) && /^Buy /.test(await x.text("#go")), 20000).catch(async () => hold(p, false, `(4) WITH MAX FILLED IN (${filled[100]}) THE BUTTON IS OFF: "${await x.text("#go")}"`));
+                said.push(`all four the model takes; one unit more than Max it refuses ("${over.answer.refused}")`);
+            }
+            await shot(p, p.page, "4-max-filled-in");
+            await x.type("#amount", "", "the form: the amount, emptied");
+            hold(p, p.pushes.length === pushes, `(4) ${p.pushes.length - pushes} TRANSACTIONS left the page for presses that only fill in an amount`);
+            return `${said.join("; ")}; transactions: ${p.pushes.length - pushes}`;
         });
         if (stopHere(`${who}-refused`)) throw stopped();
 
@@ -841,6 +895,28 @@ try {
             hold(p, h.owed === "" && h.level === "" && h.liq === "", `(5) WITH NOTHING OWED THE HEAD STILL SAYS a loan: Borrowed "${h.owed}", level "${h.level}", Liq. price "${h.liq}"`);
             await shot(p, p.page, "5-form-after-paying-back-all");
             return `Positions: "${none}"; the head: ${coll}; ${await balances(p, x, who, "after paying back all")}`;
+        });
+        // ------------------------------------------------------------ 4, with nothing owed: a part of Max, sold
+        // A FIGURE THE ROW FILLED IN GOES TO THE CHAIN: the half of what the account can sell at the market. Nothing is
+        // owed, so the sale needs no loan and leaves the rest of the walk its funds (what is moved out after it is the
+        // model's, to the last unit, whatever was sold).
+        await step(p, `4 with nothing owed, ${N} presses 50% over an empty amount of a sale at the market, no worse than ${FLOOR}, and sells what it fills in: the chain takes the order; Balances are the model's`, async () => {
+            p.markPrompts();
+            const pushes = p.pushes.length;
+            const sale = (units) => ({ market: MM, mode: 1, side: 1, amount: String(units), worstPrice: { quote: String(Math.round(Number(FLOOR) * SCALE)), base: "1" }, atLeast: "0" });
+            await x.order({ side: "SELL", kind: "market", amount: "", worst: FLOOR });
+            const half = await part(50);
+            check(half !== "", `50% fills in nothing for a sale while ${N} holds ${play().of(who).held[0]} atoms of aurum in Margin: the form says "${await x.text("#msg")}"`);
+            const would = play([{ sender: who, action: "take", args: sale(gold(half)) }]);
+            hold(p, would.answer.refused === null, `(4) 50% FILLS IN ${half} aurum, WHICH THE MODEL REFUSES TO SELL: ${would.answer.refused}`);
+            await x.send("#go", "the form's button");
+            await x.toast("Sold");
+            const toast = await x.text("#toast");
+            const answer = await did(who, "take", sale(gold(half)));
+            hold(p, tight(toast).includes(tight(`Sold ${reads(answer.result.base, PB)} ${called[0]}`)), `(6) THE PAGE SAID "${toast}"; the model's sale is ${answer.result.base} atoms of aurum`);
+            hold(p, p.pushes.length - pushes === 1, `(4) ${p.pushes.length - pushes} TRANSACTIONS left the page for the one sale`);
+            await x.atab("balances");
+            return `50% fills in ${half}; the page: "${toast}"; the model: ${JSON.stringify(answer.result)}; ${await balances(p, x, who, "after the sale of the half")}; ${tally(p, pushes)}`;
         });
         if (stopHere(`${who}-all`)) throw stopped();
 
@@ -940,6 +1016,20 @@ try {
             await shot(p, p.page, "5-everything-back-in-the-wallet");
             return `${said.join("; ")}; ${table}; the head: ${h.label} ${h.coll}, the button "${h.go}"; ${tally(p, pushes)}`;
         });
+        await step(p, `4 with nothing in Margin, ${N} presses Max of a purchase at the market: the amount stays empty and the form says why; nothing is sent`, async () => {
+            const pushes = p.pushes.length;
+            await x.order({ side: "BUY", kind: "market", amount: "", worst: plan.worst });
+            await x.press('#form .pct [data-pct="100"]', "the form: Max");
+            const why = await until("the form says why", async () => (await x.text("#msg")) || undefined, 15000).catch(() => "");
+            const amount = await x.value("#amount");
+            const one = play([{ sender: who, action: "take", args: order(gold("1")) }]).answer.refused;
+            check(one !== null, `the model takes a purchase of 1 aurum from ${N}'s empty margin account`);
+            hold(p, amount === "", `(4) MAX WITH NOTHING IN MARGIN FILLS IN "${amount}" (the model refuses a purchase of 1 aurum: "${one}")`);
+            hold(p, why !== "", `(4) MAX WITH NOTHING IN MARGIN FILLS IN NOTHING AND SAYS NOTHING (the model refuses a purchase of 1 aurum: "${one}")`);
+            hold(p, p.pushes.length === pushes, `(4) ${p.pushes.length - pushes} TRANSACTIONS left the page for a press of Max`);
+            await shot(p, p.page, "4-max-with-nothing-in-margin");
+            return `the amount stays empty; the form says "${why}"; the model refuses a purchase of 1 aurum: "${one}"; transactions: ${p.pushes.length - pushes}`;
+        }, { fatal: false });
         await step(p, `5 what ${N} moved to the wallet is in the wallet's own balance, to the last unit, and nothing waits there to be accepted`, async () => {
             const want = [purse[who].gold, purse[who].silver];
             const { has, waits } = await walletSays();

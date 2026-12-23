@@ -35,18 +35,18 @@
 //
 // WHAT THE PLUGIN HAS NO ANSWER FOR is drawn only where its flag is on (hooks.ts `Features`; the mock-up): the margin
 // level as a figure, profit and loss, Max, the Stop tab and stops of a position, "Borrowed for this order".
-import { Fragment, type ReactNode, createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, type ReactNode, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type { Balance, Level, MarginMarket, Market, MarketId, Mode, MoveTo, Order, OrderExtra, OrderInput, OrderKind, Owes, Pair as Two, Position, Price, Quantity, Ratio, Receipt, Side, Stop, StopKind, Time, TokenId, TokenInfo } from "../hooks";
 import { unreadSaid } from "../lib/failure";
-import { about, amount as exact, atMost, clean, fieldText, parseAmount, pct, shortStamp, stamp, typedStamp, units } from "../lib/num";
+import { about, amount as exact, atMost, clean, fieldText, parseAmount, pct, shortStamp, stamp, totalOf, totalText, typedStamp, units } from "../lib/num";
 import { baseFloor, quoteFloor } from "../lib/price";
 import { readRows, unreadOf } from "../lib/rows";
-import { useKept, useLive } from "../lib/use";
+import { useKept, useLive, useNarrow } from "../lib/use";
 import { CHECKING, NOT_AVAILABLE, type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, namedIn, noBalances, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
 import { Answer, type Answered, Mark, calmly, useUnread } from "./answer";
 import { Figure } from "./figure";
-import { EXPIRIES, FeeLines, dateTyped, expiryTime, useHeldLines, useKeptBox, useMarketTotal, useShown } from "./form";
+import { EXPIRIES, FeeLines, FoldPress, FoldSet, dateTyped, expiryTime, useFoldInRow, useHeldLines, useKeptBox, useMarketTotal, useShown } from "./form";
 import { Of, Pair, Tok } from "./token";
 
 import "../margin.css";
@@ -72,8 +72,17 @@ const STOP_SET: Record<StopKind, string> = { STOP: "Stop loss set", TAKE_PROFIT:
 /** A stop loss is on the losing side of the price, a take profit on the winning side. */
 const stopKind = (side: Side, trigger: number, mark: number): StopKind => ((side === "SELL") === trigger < mark ? "STOP" : "TAKE_PROFIT");
 const tokenOf = (m: Market, id: TokenId | null): TokenInfo => (id === m.base.id ? m.base : m.quote);
-/** An amount of one of the market's two tokens, for reading. */
+/**
+ * An amount of one of the market's two tokens, for reading: four digits that say something, to the nearest. FOR WHAT
+ * IS OWED, BORROWED, REPAID OR INTEREST, and for nothing a person holds (`holds`).
+ */
 const read = (q: Quantity, t: TokenInfo, min = 0) => about(units(q, t.precision), t.precision, min);
+/**
+ * WHAT A PERSON HOLDS IS WRITTEN AS BALANCES WRITES IT, TO THE LAST UNIT (the owner, 2026-12-23): the margin balance
+ * in the form's head, a position's collateral, a long's size (which is that collateral). The same figure then reads
+ * the same in every place it stands, and a person who types what he reads types no more than he has.
+ */
+const holds = (q: Quantity, t: TokenInfo) => exact(q, t.precision);
 /** THE MOST OF AN ORDER, as "Max" writes it (the form's own, and what a refusal offers): `read`'s digits, cut and never rounded up, so that the figure typed as it reads is not refused for being more than the most. */
 const upTo = (q: Quantity, t: TokenInfo) => atMost(q, t.precision);
 
@@ -185,7 +194,7 @@ const NoFigure = ({ id }: { id?: string }) => <span className="dim" id={id}>—<
 /** THE COLLATERAL: what the margin account of a market holds, of each of its two tokens (the wallet's figures). */
 function Held({ held, market: m }: { held: Two; market: Market }) {
     const has = ([[held.base, m.base], [held.quote, m.quote]] as [Quantity, TokenInfo][]).filter(([v]) => v > 0n); // prettier-ignore
-    return has.length ? <>{has.map(([v, t], i) => <Fragment key={t.id}>{i > 0 && " · "}<Of>{read(v, t)} <Tok t={t} m={m} /></Of></Fragment>)}</> : <NoFigure />; // prettier-ignore
+    return has.length ? <>{has.map(([v, t], i) => <Fragment key={t.id}>{i > 0 && " · "}<Of>{holds(v, t)} <Tok t={t} m={m} /></Of></Fragment>)}</> : <NoFigure />; // prettier-ignore
 }
 /**
  * THE BALANCE IN THE FORM'S HEAD: BOTH TOKENS OF THE MARKET, ALWAYS, a line each, the base token first; the balance's
@@ -195,7 +204,7 @@ function Held({ held, market: m }: { held: Two; market: Market }) {
  */
 function Balance({ label, held, market: m, known }: { label: string; held: Two; market: Market; known: boolean }) {
     const both = [[held.base, m.base], [held.quote, m.quote]] as [Quantity, TokenInfo][]; // prettier-ignore
-    return <>{both.map(([v, t], i) => <div key={t.id}><span id={i ? undefined : "l-mcoll"}>{i ? "" : label}</span><span className={known && v > 0n ? "of" : "of dim"}>{known ? read(v, t) : "—"} <Tok t={t} m={m} /></span></div>)}</>; // prettier-ignore
+    return <>{both.map(([v, t], i) => <div key={t.id}><span id={i ? undefined : "l-mcoll"}>{i ? "" : label}</span><span className={known && v > 0n ? "of" : "of dim"}>{known ? holds(v, t) : "—"} <Tok t={t} m={m} /></span></div>)}</>; // prettier-ignore
 }
 /**
  * A LOAN AND WHAT IT COSTS NOW, ON ONE LINE: what is owed and, where the rate is given (`ppm`: the plugin's
@@ -225,6 +234,42 @@ function Liq({ at, later = null, px, warn, id, mark }: { at: Two; later?: Two | 
             {later && <small data-drift>≈ {px.text(px.ratio(later))} after a day's interest</small>}
         </span>
     ); // prettier-ignore
+}
+
+/**
+ * ON A PHONE "MARGIN LEVEL" AND "LIQ. PRICE" SHARE ONE LINE OF THE HEAD WHERE THE TWO FIT IT (`data-pairs="one"` on the
+ * head; margin.css): two pairs, each its name and then its figure, the first from the head's left edge, the second
+ * ending at its right edge. Neither names a token, so the line fits whatever the market's tokens are called, and the
+ * order's own lines under the head have a line more of the window. WHERE THE TWO DO NOT FIT ONE LINE (a very long
+ * price; a level near its liq. price, which says so in words) they are two lines, as in a wider window: nothing is
+ * cut and no type is made smaller. A wider window's head is as it was: five lines.
+ * MEASURED BY THE HEAD ITSELF before anything is painted: what the pieces of the two pairs take (none of them gives
+ * way on a phone, so they take the same on one line and on two: the measure cannot answer itself) with the gap
+ * between the pairs, against the head's own width. After every drawing of the form and when the window changes its
+ * size; no timer. THE FORM ASKS FOR THIS BEFORE IT HOLDS ITS LINES (form.tsx `useHeldLines`), so that the lines are
+ * held to the room the head leaves them as it then stands.
+ */
+function useSharedLine(narrow: boolean) {
+    const head = useRef<HTMLDivElement>(null), on = useRef(narrow); // prettier-ignore
+    const measure = useRef(() => {
+        const el = head.current;
+        if (!el) return;
+        const pairs = on.current ? [...el.querySelectorAll(":scope > .mpair")] : [];
+        if (pairs.length !== 2) return void el.removeAttribute("data-pairs");
+        const style = getComputedStyle(el), room = el.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0), between = parseFloat(style.columnGap) || 0; // prettier-ignore
+        const take = pairs.reduce((sum, pair) => sum + [...pair.children].reduce((all, piece) => all + piece.getBoundingClientRect().width, 0), 0);
+        if (room > 0 && take + between <= room) el.setAttribute("data-pairs", "one");
+        else el.removeAttribute("data-pairs");
+    }).current;
+    useLayoutEffect(() => {
+        on.current = narrow;
+        measure();
+    });
+    useLayoutEffect(() => {
+        window.addEventListener("resize", measure);
+        return () => window.removeEventListener("resize", measure);
+    }, [measure]);
+    return head;
 }
 
 /** What the margin account of a market is, from the queries the page holds open: the plugin's own answers. */
@@ -285,8 +330,14 @@ export function MarginForm(props: {
     const nextKey = useRef(1);
     // (what is in view ends at the kept box, and what a press or a choice opens is brought there: form.tsx)
     const kept = useKeptBox();
+    // (on a phone the head's last two lines share one where they fit it: asked for before the lines are held, which are held to the room the head leaves)
+    const narrow = useNarrow(), head = useSharedLine(narrow); // prettier-ignore
+    // (and Advanced is a press at the end of the row of kinds there, where the row holds it: form.tsx)
+    const [kinds, foldInRow] = useFoldInRow(narrow, type !== "stop");
     // (the lines give way before the form leaves the window)
     const lines = useHeldLines();
+    // (on a phone the amount and the total stand side by side, each box its figure alone, the token on the label's line: form.tsx, ex.css `.half`)
+    const halves = narrow && type !== "stop";
     useShown(type === "stop" ? "f-worst" : "adv", type === "stop" ? "stop" : "fold");
     useShown("advbox", adv && type !== "stop" ? type : "");
     useShown("f-expat", adv && type === "limit" && expires === "custom" ? "date" : "");
@@ -305,7 +356,9 @@ export function MarginForm(props: {
     const bestOf = (s: Side) => book.find((l) => l.side === s)?.price ?? null;
     const bestNumber = (s: Side) => { const p = bestOf(s); return p ? px.num(p) : 0; }; // prettier-ignore
     const priceField = (v: number) => (v ? String(+v.toFixed(Math.max(px.decimals, 2))) : "");
-    const totalField = (v: number) => (v ? String(+v.toFixed(Math.min(px.qp, Math.max(px.decimals, 2)))) : "");
+    // (a total is written with the places it needs, never 0 of what is not nought, never rounded up: `lib/num.ts`, as the spot form's)
+    const totalPlaces = Math.max(px.decimals, 2);
+    const totalField = (amount: number, at: number) => totalOf(amount, at, px.qp, totalPlaces);
     /** The person has typed a price (or the address gave one): it is theirs, and is not replaced. */
     const typed = useRef(price !== "");
 
@@ -330,7 +383,7 @@ export function MarginForm(props: {
         typed.current = true;
         setPrice(priceField(v));
         const a = Number(amountText) || 0;
-        if (a) setTotal(totalField(a * v));
+        if (a) setTotal(totalField(a, v));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [props.picked?.n]);
 
@@ -392,14 +445,14 @@ export function MarginForm(props: {
         typed.current = true;
         setPrice(v); setMsg(""); // prettier-ignore
         const a = Number(amountText) || 0;
-        if (a && type !== "stop") setTotal(totalField(a * (Number(v) || 0)));
+        if (a && type !== "stop") setTotal(totalField(a, Number(v) || 0));
     };
     // (a market order's total is its quote's, `useMarketTotal`: the page works none out at the best offer's price)
     const typeAmount = (text: string) => {
         const v = clean(text, px.bp);
         last.current = "amount";
         setAmount(v); setMsg(""); // prettier-ignore
-        if (type !== "market") setTotal(totalField((Number(v) || 0) * refPrice()));
+        if (type !== "market") setTotal(totalField(Number(v) || 0, refPrice()));
         else if (!(Number(v) > 0)) setTotal("");
     };
     const typeTotal = (text: string) => {
@@ -415,7 +468,7 @@ export function MarginForm(props: {
         const text = v > 0n ? fieldText(v, px.bp) : "";
         last.current = "amount";
         setAmount(text); setMsg(""); // prettier-ignore
-        if (type !== "market" || !text) setTotal(totalField((Number(text) || 0) * refPrice()));
+        if (type !== "market" || !text) setTotal(totalField(Number(text) || 0, refPrice()));
     };
     const typeWas = useRef(type);
     useEffect(() => {
@@ -424,39 +477,93 @@ export function MarginForm(props: {
         const a = Number(amountText) || 0;
         if (!a || type === "stop") return;
         last.current = "amount";
-        if (type === "limit") setTotal(totalField(a * (Number(price) || 0)));
+        if (type === "limit") setTotal(totalField(a, Number(price) || 0));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [type]);
     // (the quote in hand changes only to one of the order as typed: `reading`)
-    useMarketTotal(type === "market", q, { last, amount, total, bp: px.bp, qp: px.qp, write: totalField, setAmount, setTotal });
+    useMarketTotal(type === "market", q, { last, amount, total, bp: px.bp, qp: px.qp, write: (atoms) => totalText(atoms, px.qp, totalPlaces), setAmount, setTotal });
 
     /**
-     * THE MOST OF THE TAB (`features.order_most`: the mock-up's; the plugin says the most in a refusal, and the page
-     * offers it there as a press). Stop: the position, or what the account holds to sell.
+     * THE MOST OF AN ORDER IS WORKED OUT WHEN IT IS ASKED FOR: at a press of Max or of a part of it (25%, 50%, 75%),
+     * and the figure goes into Amount. NOTHING STANDS OPEN FOR IT: while the form merely stands in view no question
+     * for the most is open. A press opens one (`hooks.order_most`: this market and side, the price as the form has
+     * it, a market order's its worst), takes its FIRST answer and closes it at once. Something can be had: Amount
+     * gets that part of the most, cut and never rounded up. Nothing can: Amount is not written, and the form says
+     * the exchange's own reason where a refusal stands (`msg`), in the page's words for it. A NEWER PRESS OVERTAKES
+     * AN OLDER ONE, whose answer is dropped; so does a change of the market, the side, the kind of order or the price
+     * typed, the form leaving view and the window being left: the question is closed and its answer dropped.
+     * WHILE THE ANSWER IS AWAITED the pressed part says so (`aria-busy`), nothing moves and nothing else is held up.
+     * (The sample answers at once, before the question's stop is in hand: `done` then closes it as soon as it is.)
+     * THE STOP TAB (the mock-up's) asks nothing: its most is the position, or what the account holds to sell.
      */
     const typedPrice = Number(price) || 0;
-    const crosses = type === "limit" && typedPrice > 0 && (buy ? typedPrice >= Math.min(bestNumber("SELL") || Infinity, P) : typedPrice <= Math.max(bestNumber("BUY"), P));
-    const mostAsked = features.order_most && hooks.order_most && page.user && type !== "stop" && limitAsked ? { limit: limitAsked, taking: type === "market" } : null;
-    // (asked anew at every price; the most said last stands until the new one has come, so that Max and its parts are neither emptied nor put off in between)
-    const mostSaid = useKept(`${page.user}:${market.id}:${side}:${type}`, useLive(`mg-most:${page.user}:${market.id}:${side}:${key(mostAsked)}`, mostAsked ? () => hooks.order_most!(market.id, side, mostAsked.limit, mostAsked.taking) : null));
     const short = owes?.token === market.base.id;
-    const most: Quantity = type === "stop" ? (buy ? (short ? (owes?.amount ?? 0n) : 0n) : (held.base * 1_000_000n) / BigInt(1_000_000 + 2 * market.fee_ppm)) : (mostSaid ?? 0n);
-    const part = (of: number): Quantity => (most * BigInt(of)) / 100n;
-    const fill = (of: number) => void (page.user && fillAmount(part(of)));
+    const stopMost: Quantity = type === "stop" ? (buy ? (short ? (owes?.amount ?? 0n) : 0n) : (held.base * 1_000_000n) / BigInt(1_000_000 + 2 * market.fee_ppm)) : 0n;
+    const mostOpen = useRef<{ stop: (() => void) | null; done: boolean } | null>(null);
+    /** The part whose press awaits the most (25, 50, 75, 100); null: none does. */
+    const [awaited, setAwaited] = useState<number | null>(null);
+    const dropMost = useRef(() => {
+        const was = mostOpen.current;
+        mostOpen.current = null;
+        if (was && !was.done) {
+            was.done = true;
+            was.stop?.();
+        }
+        setAwaited(null);
+    }).current;
+    const askMost = (of: number) => {
+        dropMost();
+        if (!hooks.order_most || !limitAsked) return;
+        const mine: { stop: (() => void) | null; done: boolean } = { stop: null, done: false };
+        mostOpen.current = mine;
+        setAwaited(of);
+        const stop = hooks.order_most(market.id, side, limitAsked, type === "market")((answer) => {
+            if (mine.done) return;
+            mine.done = true;
+            if (mostOpen.current === mine) mostOpen.current = null;
+            mine.stop?.();
+            setAwaited(null);
+            if (answer.most > 0n) fillAmount((answer.most * BigInt(of)) / 100n);
+            else setMsg(refusal(answer.refused ?? "nothing done", null)?.says ?? words("nothing done"));
+        });
+        if (mine.done) stop();
+        else mine.stop = stop;
+    };
+    const fill = (of: number) => {
+        if (!page.user) return;
+        if (type === "stop") fillAmount((stopMost * BigInt(of)) / 100n);
+        else askMost(of);
+    };
+    // (another market, side, kind of order or price typed: what was asked is no longer what the form has)
+    useEffect(() => dropMost, [dropMost, market.id, side, type, price, worstTyped ? worst : ""]); // eslint-disable-line react-hooks/exhaustive-deps
+    // (the form no longer in view: another section of a phone's page, the form scrolled out of the window; the window left)
+    useEffect(() => {
+        const form = lines.current?.parentElement, left = () => void (document.visibilityState === "hidden" && dropMost()); // prettier-ignore
+        const seen = typeof IntersectionObserver === "undefined" || !form ? null : new IntersectionObserver((now) => void (now.some((entry) => !entry.isIntersecting) && dropMost()));
+        if (form) seen?.observe(form);
+        document.addEventListener("visibilitychange", left);
+        window.addEventListener("pagehide", dropMost);
+        return () => {
+            seen?.disconnect();
+            document.removeEventListener("visibilitychange", left);
+            window.removeEventListener("pagehide", dropMost);
+        };
+    }, [dropMost, lines]);
     useEffect(() => {
         if (!given.current || !known || type === "stop" || !refPrice()) return;
         given.current = false;
-        if (type !== "market") setTotal(totalField((Number(amountText) || 0) * refPrice()));
+        if (type !== "market") setTotal(totalField(Number(amountText) || 0, refPrice()));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [known, price]);
-    // (`?amount=max`: the address presses Max once the account and the book are known)
+    // (`?amount=max`: the address presses Max once the account and the book are known and the press can be answered)
     const wantMax = useRef(asked.get("amount") === "max");
+    const canAsk = !!page.user && !lost && (type === "stop" ? stopMost > 0n : !!hooks.order_most && !!limitAsked);
     useEffect(() => {
-        if (!wantMax.current || !known || nothing || !(most > 0n)) return;
+        if (!wantMax.current || !known || nothing || !canAsk) return;
         wantMax.current = false;
         fill(100);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [known, nothing, most > 0n]);
+    }, [known, nothing, canAsk]);
 
     /** (Back from the Stop tab the price is the market's again, not the trigger typed there.) */
     const leaveStop = (to: "limit" | "market") => {
@@ -464,14 +571,6 @@ export function MarginForm(props: {
         setType(to);
         setMsg("");
         setWorstTyped(false);
-    };
-    /** A limit that cannot wait because it would take the collateral itself: sent when the price is reached instead, as a take profit. */
-    const toTakeProfit = () => {
-        setType("stop");
-        setWorstTyped(false);
-        setMsg("");
-        // (a price on the other side of the market would be a stop loss: the person types the take profit's own)
-        if (typedPrice && stopKind(side, typedPrice, P) !== "TAKE_PROFIT") setPrice("");
     };
 
     // ---- the button, and why not
@@ -533,9 +632,11 @@ export function MarginForm(props: {
     // the page asks about what was typed since, it stands as it stood (the row over the button neither goes nor comes
     // between two keys, and the button under it does not move).
     const offered: Refused | null = !trade || full || empty || off === null ? null : off === CHECKING ? (inHand?.[0] ?? null) : why;
-    // WHAT FILLS AN AMOUNT (Max and the parts of it) IS OFF WHERE IT WOULD FILL NOTHING THAT PASSES: there is no most;
-    // or the plugin's refusal of the order as typed says that no amount passes at this price.
-    const canFill = !!page.user && !lost && most > 0n && !offered?.none_passes;
+    // WHAT FILLS AN AMOUNT (Max and the parts of it) IS OFF WHERE THE PAGE KNOWS THE PRESS WOULD FILL NOTHING: nobody is
+    // signed in, the account could not be read, there is no price yet to ask the most at (the button says which); on
+    // the Stop tab there is no position and nothing to sell; or the plugin's refusal of the order as typed says that
+    // no amount passes at this price.
+    const canFill = canAsk && !offered?.none_passes;
     /** What stands in the room under the button of it: a refusal that offers an amount or a price. */
     const offers = offered && (offered.most !== null || offered.below || offered.above) ? offered : null;
 
@@ -549,7 +650,7 @@ export function MarginForm(props: {
         type === "limit" ? [kind === "POST_ONLY" ? "Post only" : "", expires === "none" ? "" : expires === "custom" ? `expires ${shortStamp(expiry() ?? 0)}` : `expires in ${(EXPIRIES.find(([v]) => v === expires)?.[1] ?? "").toLowerCase()}`]
         : type === "market" ? [worstTyped && worst && worst !== autoWorst ? `worst price ${px.text(Number(worst))}` : "", whole ? "all or nothing" : ""]
         : []; // prettier-ignore
-    const advSays = ["Advanced", ...(adv ? [] : setInside.filter((x) => x))];
+    const setSays = adv ? [] : setInside.filter((x) => x);
     useEffect(() => {
         if (offFolded) setAdv(true);
     }, [offFolded]);
@@ -617,10 +718,6 @@ export function MarginForm(props: {
     const sum = q ? (buy ? q.at_most : q.quote + restsQuote) : 0n;
     // (what the trade is charged, in the token handed over: a purchase the quote token, a sale the base)
     const charged = (atoms: Quantity) => (buy ? <>{px.quote(atoms, px.qp)} <Tok t={market.quote} m={market} /></> : <>{px.base(atoms, px.bp)} <Tok t={market.base} m={market} /></>); // prettier-ignore
-    // (the account holds more of what the order pays with than can wait: the rest is sold at a price by a take profit;
-    // the line stands once the amount is at the most that can wait, or nothing can)
-    const heldPaid = units(buy ? held.quote : held.base, paid.precision), mostPaid = units(most, px.bp) * (buy ? typedPrice : 1); // prettier-ignore
-    const moreAtAPrice = stops && !!features.order_most && type === "limit" && !crosses && !!owes && heldPaid > mostPaid * 1.001 && (most === 0n || amount * 1000n >= part(100) * 999n);
     // (under the button: what a press was answered with; not what the button says itself by now, of which only the
     // "Details" of a reading that could not be had stand there)
     // (an account that could not be read: under the button, behind "Details", what failed the read)
@@ -628,6 +725,8 @@ export function MarginForm(props: {
     const answered: Answered = lost ? (lostDetails ?? "") : msg === off || msg === "" ? (unread && unreadDetails && (off === unread.text || off === CHECKING) ? unreadDetails : "") : msg;
     const level = (ppm: number | null | undefined, holds: boolean, id: string) =>
         features.margin_level && ppm != null ? <LevelBar ppm={ppm} needed={needed} standing={holds ? "ok" : "under"} id={id} after /> : !holds ? <StandingTag st="under" needed={needed} /> : null;
+    // (the Stop tab's most, by its field: cut, never rounded up, with its token; a dash where there is none)
+    const mostSays = <b id="mmax">{canFill ? <>{upTo(stopMost, market.base)} <Tok t={market.base} m={market} /></> : "—"}</b>;
     return (
         <section className="panel" id="form" data-mode="margin">
             <div className="seg modes" id="modes">
@@ -637,22 +736,23 @@ export function MarginForm(props: {
             {/* THE HEAD ALWAYS HAS ITS LINES, in this order, each one line of text (margin.css): Borrowed, the balance's two
                 (`#mcoll` holds both), Margin level, Liq. price. A loan opened or paid back, a token that arrives or leaves:
                 none adds a line or takes one away, and nothing under the head moves. A line with nothing to say says a
-                dim dash (`NoFigure`). */}
-            <div className="mhead" id="mhead" data-standing={st}>
+                dim dash (`NoFigure`). ON A PHONE THE LAST TWO (`.mpair`) SHARE ONE LINE where the two fit it, each its
+                name and then its figure (`useSharedLine`): they are two lines of the head all the same, side by side. */}
+            <div className="mhead" id="mhead" data-standing={st} ref={head}>
                 <div><span>Borrowed</span>{owes && owedToken ? <Loan id="mowed" owed={owes.amount} token={owedToken} m={market} ppm={owes.rate_ppm} /> : <NoFigure />}</div>
                 {/* (what the account holds is collateral where a loan stands; with nothing owed it is the account's balance) */}
                 <div className="mbal" id="mcoll"><Balance label={owes ? "Collateral" : "Margin balance"} held={held} market={market} known={!lost && props.answered !== false} /></div>
                 {/* (the level as a figure where the plugin says one; else that the collateral does not carry the loan, where it does not) */}
                 {owes && features.margin_level && owes.level != null
-                    ? <LevelRow className="mrow" ppm={owes.level} needed={needed} st={st} at={owes.at} px={px} opens={asked.get("guide") === "level"}><span>Margin level<GuideSign /></span><span className="mlv"><StandingTag st={st} needed={needed} /><LevelBar ppm={owes.level} needed={needed} standing={st} id="mlevel" bar={st === "ok"} /></span></LevelRow>
-                    : <div><span>Margin level</span>{owes && st !== "ok" ? <span className="mlv" id="mlevel" data-standing={st}><StandingTag st={st} needed={needed} /></span> : <NoFigure />}</div>}
-                <div><span>Liq. price</span>{owes?.at ? <Liq at={owes.at} px={px} warn={st === "near"} id="mliqnow" /> : <NoFigure />}</div>
+                    ? <LevelRow className="mrow mpair" ppm={owes.level} needed={needed} st={st} at={owes.at} px={px} opens={asked.get("guide") === "level"}><span>Margin level<GuideSign /></span><span className="mlv"><StandingTag st={st} needed={needed} /><LevelBar ppm={owes.level} needed={needed} standing={st} id="mlevel" bar={st === "ok"} /></span></LevelRow>
+                    : <div className="mpair"><span>Margin level</span>{owes && st !== "ok" ? <span className="mlv" id="mlevel" data-standing={st}><StandingTag st={st} needed={needed} /></span> : <NoFigure />}</div>}
+                <div className="mpair"><span>Liq. price</span>{owes?.at ? <Liq at={owes.at} px={px} warn={st === "near"} id="mliqnow" /> : <NoFigure />}</div>
             </div>
             <div className="sides">
                 <button className="b" aria-pressed={buy} onClick={() => { setSide("BUY"); setMsg(""); setWorstTyped(false); }}>Buy</button>
                 <button className="s" aria-pressed={!buy} onClick={() => { setSide("SELL"); setMsg(""); setWorstTyped(false); }}>Sell</button>
             </div>
-            <div className="types">
+            <div className="types" ref={kinds}>
                 <button aria-pressed={type === "limit"} onClick={() => leaveStop("limit")}>Limit</button>
                 <button aria-pressed={type === "market"} onClick={() => leaveStop("market")}>Market</button>
                 {/* (a margin order has no stop on a network yet: the Stop tab is the mock-up's) */}
@@ -660,6 +760,8 @@ export function MarginForm(props: {
                 {/* (TRANSFER stands with the kinds of order, drawn as they are, and is none of them: a press opens the account's
                     Transfer dialog over the form, which is as it was when the dialog closes. Signed out there is no account.) */}
                 {page.user && <button id="mmove" aria-haspopup="dialog" onClick={() => props.open({ kind: "move", market: market.id, dir: "in" })}>Transfer</button>}
+                {/* (ON A PHONE ADVANCED IS A PRESS AT THE END OF THIS ROW, where the row holds it: form.tsx `useFoldInRow`) */}
+                {foldInRow && <FoldPress open={adv} says={["Advanced"]} set={setAdv} />}
             </div>
             {type !== "market" && (
                 <label className="fld" id="f-price">
@@ -667,23 +769,21 @@ export function MarginForm(props: {
                     <div className="inp"><Figure id="price" placeholder="0" value={price} set={typePrice} places={px.typed} /><em><Tok t={market.quote} m={market} /></em></div>
                 </label>
             )}
-            <label className="fld">
-                {/* (the most of the tab stands by the field it is typed in: what Max fills in) */}
-                <span className="lrow"><span>Amount</span>{(features.order_most || type === "stop") && <span>{type === "stop" ? (buy ? "Position" : "To sell") : "Max"} <b id="mmax">{canFill ? <>{upTo(part(100), market.base)} <Tok t={market.base} m={market} /></> : "—"}</b></span>}</span>
-                <div className="inp"><Figure id="amount" placeholder="0" value={amountText} set={typeAmount} places={px.bp} /><em><Tok t={market.base} m={market} /></em></div>
+            <label className={halves ? "fld half" : "fld"} id="f-amount">
+                {/* (the Stop tab's most stands by the field it is typed in: the position, or what there is to sell. A limit
+                    or a market order's most is said nowhere while the form stands: it is asked at a press of the row below) */}
+                <span className="lrow"><span>Amount{halves && <em><Tok t={market.base} m={market} /></em>}</span>{type === "stop" && <span>{buy ? "Position" : "To sell"} {mostSays}</span>}</span>
+                <div className="inp"><Figure id="amount" placeholder="0" value={amountText} set={typeAmount} places={px.bp} />{!halves && <em><Tok t={market.base} m={market} /></em>}</div>
             </label>
             {(features.order_most || type === "stop") && (
                 <div className="pct">
-                    {[25, 50, 75, 100].map((p) => <button key={p} data-pct={p} disabled={!canFill} onClick={() => fill(p)}>{p === 100 ? "Max" : p + "%"}</button>)}
+                    {[25, 50, 75, 100].map((p) => <button key={p} data-pct={p} disabled={!canFill} aria-busy={awaited === p ? true : undefined} onClick={() => fill(p)}>{p === 100 ? "Max" : p + "%"}</button>)}
                 </div>
             )}
-            {moreAtAPrice && (
-                <div className="tpline" id="tpline"><span>{buy ? "Buy" : "Sell"} {most > 0n ? "the rest " : ""}at a price</span><button className="mini" id="totp" onClick={toTakeProfit}>Take profit</button></div>
-            )}
             {type !== "stop" && (
-                <label className="fld" id="f-total">
-                    <span>Total</span>
-                    <div className="inp"><Figure id="total" placeholder="0" value={total} set={typeTotal} places={px.qp} /><em><Tok t={market.quote} m={market} /></em></div>
+                <label className={halves ? "fld half" : "fld"} id="f-total">
+                    <span>Total{halves && <em><Tok t={market.quote} m={market} /></em>}</span>
+                    <div className="inp"><Figure id="total" placeholder="0" value={total} set={typeTotal} places={px.qp} />{!halves && <em><Tok t={market.quote} m={market} /></em>}</div>
                 </label>
             )}
             {/* THE ADVANCED FOLD (the page's own: form.tsx, ex.css): what an order seldom needs. A stop has none: its worst price is part of it. */}
@@ -695,7 +795,7 @@ export function MarginForm(props: {
             )}
             {type !== "stop" && (
                 <>
-                    <button className="fold" id="adv" aria-expanded={adv} aria-controls="advbox" onClick={() => setAdv(!adv)}>{advSays.map((x, i) => <Fragment key={x}>{i > 0 && " "}<span className={i ? "set" : undefined}>{x}{i < advSays.length - 1 && " ·"}</span></Fragment>)}</button>
+                    {foldInRow ? <FoldSet says={setSays} /> : <FoldPress open={adv} says={["Advanced", ...setSays]} set={setAdv} />}
                     <div id="advbox" hidden={!adv}>
                         {adv && type === "limit" && (
                             <>
@@ -846,7 +946,8 @@ function PositionRow({ position, orders, extras, stops, open }: { position: Posi
             <header>
                 <b className="pm"><Pair m={m} /></b>
                 <span className={"tag " + (long ? "b" : "s")} data-dir>{long ? "Long" : "Short"}</span>
-                <span className="psize" data-size>{read(size, m.base)} <Tok t={m.base} m={m} /></span>
+                {/* (a long's size is the collateral it holds, written as what is held is; a short's is what it owes) */}
+                <span className="psize" data-size>{long ? holds(size, m.base) : read(size, m.base)} <Tok t={m.base} m={m} /></span>
                 {waiting.length > 0 && <span className="tag wait" data-waiting>{waiting.length === 1 ? "1 waiting order" : waiting.length + " waiting orders"}</span>}
                 <span className="sp" />
                 {pl !== undefined && <span className="ppl"><small>Profit / loss</small><b data-pl className={!pl ? "" : pl.amount < 0n ? "down" : "up"}>{!pl ? "—" : <>{pl.amount < 0n ? "▼ " : "▲ "}{signed(pl.amount)} <Tok t={m.quote} m={m} /> <i>{pl.amount < 0n ? "−" : "+"}{(Math.abs(pl.ppm) / 1e4).toFixed(2)}%</i></>}</b></span>}

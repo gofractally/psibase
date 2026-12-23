@@ -1,6 +1,6 @@
 // THE PERSON'S OWN PANEL: open orders (and stops), positions, balances,
 // lending, history, and their part of the pool.
-import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { Balance, Entry, HistoryState, MarginMarket, Market, Order, OrderExtra, OrderId, Position, Quantity, Seq, Stop, TokenInfo } from "../hooks";
 import type { HistoryPage, HistoryPages } from "../lib/history";
@@ -277,7 +277,9 @@ function Balances(props: { market: Market; balances: Balance[]; positions: Posit
                     <button className="mini" id="readwallet" onClick={() => void page.read()}>Show wallet</button>
                 </div>
             )}
-            <table>
+            {/* (ON A PHONE a row is two lines: the token and its figures, and under them what can be done with it, in ONE
+                row: ex.css `.bals`. `--figs`: how many columns of figures stand beside the token there.) */}
+            <table className="bals" style={{ "--figs": column ? 2 : 1 } as CSSProperties}>
                 <thead>
                     <tr><th>Token</th><th id="th-spot">{column ? "Spot" : "Available"}</th>{column && <th id="th-margin">Margin<small><Pair m={props.market} /></small></th>}<th className="hide-n">In orders</th><th className="hide-n">In wallet</th><th /></tr>
                 </thead>

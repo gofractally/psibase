@@ -183,8 +183,7 @@ tr[data-mark]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 #form #lines>div:not(.note){align-items:center;height:var(--sline);min-width:0;gap:0;white-space:nowrap}
 #form #lines>div:not(.note)>span:first-child{flex:0 1 auto;min-width:0;margin-right:auto;padding-right:10px;overflow:hidden;text-overflow:ellipsis}
 #form #lines>div:not(.note)>b{display:contents}
-#form #lines :is(.tok,.tn){flex:0 1000000 auto;min-width:calc(1.25em + .3em + 3ch);margin-left:.28em}
-#form #lines .tn{min-width:3ch;overflow:hidden;text-overflow:ellipsis}
+#form #lines .tok{flex:0 1000000 auto;min-width:calc(1.25em + .3em + 3ch);margin-left:.28em}
 #form #lines .tok:has(>.nm.short){flex:none;min-width:0}
 #msg{margin:8px 12px 0;font-size:13px;color:var(--down-ink);min-height:18px}
 /* THE ORDER BUTTON IS ALWAYS IN VIEW. Where the form is taller than what is left of the window, the button (with
@@ -552,3 +551,85 @@ dialog.wide{width:min(480px,calc(100vw - 24px))}
 #acct td.tk .tok,#acct td.tk .pair{max-width:100%}
 #acct td .tok{--tokw:clamp(4.6em,calc((100vw - 1280px)*.25 + 4.6em),9em)}
 #acct td.tk .tok{--tokw:none}
+/* AN EMPTY CHART SAYS SO IN WORDS, whole and at the plot's middle, at every width. (What the plot does with its
+   picture, `#plot svg`: as wide and as high as the plot, is of the chart's own drawing. The small sign over the words
+   of an empty chart is no chart: it keeps its own size, and leaves the words their room.) */
+#plot .empty{height:100%;min-height:0;padding:12px}
+#plot .empty svg{flex:none;width:44px;height:44px}
+/* THE ACCOUNT'S TABS ON A PHONE ARE ALL IN VIEW, EACH NAME WHOLE: the five a network has (Open orders, Positions,
+   Balances, History, Pool) with their counts fit the row of a window 390 wide, set closer and a little smaller, and
+   share what is left over; no name is cut at the pane's edge. (More tabs than fit, or a count at its widest: the row
+   moves along itself as before, account.tsx.) */
+@media (max-width:700px){
+  #atabs{gap:0}
+  #atabs button{flex:1 0 auto;padding:0 6px;font-size:13px}
+  #atabs .n{min-width:18px;margin-left:4px;padding:0 5px}
+}
+/* BALANCES ON A PHONE: A ROW IS TWO LINES. The token and its figures; and under them what can be done with it, IN ONE
+   ROW (Deposit, Withdraw, Transfer beside one another, each whole and 44 high), never one under the other. The
+   columns are the table's own still: the table is one grid, the heading and each row its sub-grids, so the figures
+   stand under their headings; the row of presses takes the row's whole width. The token's name has the room the
+   figures leave. */
+@media (max-width:700px){
+  #acct table.bals{display:grid;grid-template-columns:minmax(0,1fr) repeat(var(--figs,1),auto)}
+  #acct table.bals :is(thead,tbody){display:contents}
+  #acct table.bals tr{display:grid;grid-column:1/-1;grid-template-columns:subgrid;align-items:center}
+  #acct table.bals th:last-child,#acct table.bals :is(td,th).hide-n{display:none}
+  #acct table.bals td:not(.hide-n){height:auto;min-height:40px;display:flex;align-items:center;justify-content:flex-end;border-bottom:0;padding-top:4px;padding-bottom:0}
+  /* (what a pool's shares are worth stands under their name, as in a wider window) */
+  #acct table.bals td.tk{width:auto;max-width:none;flex-direction:column;align-items:flex-start;justify-content:center}
+  #acct table.bals td.tk>*{min-width:0;max-width:100%}
+  #acct table.bals td.act{grid-column:1/-1;gap:2px;min-height:44px;padding:0 4px 2px;white-space:nowrap;border-bottom:1px solid var(--line2)}
+  #acct table.bals td.act .mini{flex:none}
+  /* (the room a finger has at a token of the Margin heading reaches a pixel past the heading at the pane's edge: it ends there, and the pane has nothing to scroll sideways) */
+  @supports (overflow:clip){ #acct table.bals th{overflow-x:clip;overflow-y:visible} }
+}
+/* THE ORDER BUTTON STANDS AT THE SAME PLACE IN BOTH FORMS where its box is kept at the window's foot: the room under
+   it is the margin form's (margin.css `#under`: a clear 8 px under the button, then the 44 px in which what a refusal
+   offers is pressed, the line at their middle; here the line is what a press was answered with). Wherever a finger
+   presses or the page is not three columns; three columns under a pointer keep the lower room of both forms. */
+@media (max-width:1100px),(pointer:coarse),(pointer:none){ #form:not([data-mode=margin]) .gobox #msg{margin-top:20px;min-height:20px;line-height:20px} }
+/* THE ORDER FORM ON A PHONE (both forms; the margin form's own in margin.css): WHAT AN ORDER DOES IS IN VIEW WITH
+   THE BUTTON, the form at its head and nothing scrolled. The form is one grid of two columns of one width:
+   - Spot / Margin and Buy / Sell share the first row, each half of it and of one height (where the market has no
+     margin, Buy / Sell has the row);
+   - THE AMOUNT AND THE TOTAL STAND SIDE BY SIDE (`.half`: form.tsx), their boxes of one width. Each box holds its
+     figure alone; the token stands on the label's line, beside the label, by its coin and its name. What fills the
+     amount (25% / 50% / 75% / Max) is a row under both;
+   - ADVANCED IS A PRESS AT THE RIGHT END OF THE ROW OF KINDS (Limit, Market, ...; form.tsx `useFoldInRow`): the
+     word and the fold's chevron in the row's own type and height, 44 px to a finger, and no line of its own. What
+     it opens stands where it stood, under the fields. No press of the row gives way for it (each is as wide as
+     its word and its padding, and no narrower): where they do not all fit one row the form itself keeps the fold
+     on its line (a direct child of the form, as in a wide window). What is set inside the closed fold is a line of text where the fold's line stood (`.foldset`);
+   - the rest is set closer: the gaps over the fields, over the lines and over the button; and the Advanced line
+     where the row does not hold the press: closed, it stands in 35 px of the form and is pressed over its 44 all
+     the same: its box reaches down over the empty band above the lines (no field and no line of the form stands
+     under it).
+   A price, a stop's amount and the fields of Advanced have the form's whole width, the token in the box. */
+@media (max-width:700px){
+  #form{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:8px;grid-auto-flow:row dense}
+  #form>*{grid-column:1/-1}
+  #form>#modes{grid-column:1;margin:8px 0 0 12px}
+  #form>#modes~.sides{grid-column:2;margin:8px 12px 0 0;padding:2px 0}
+  #form>.sides{padding-top:8px}
+  #form>.types{padding-top:2px}
+  #form>.types>button.fold{display:block;width:auto;margin:0 0 0 auto;padding:0 26px 0 14px;font-size:14px}
+  #form>.foldset{margin:4px 12px 0;font-size:13px;font-weight:550;line-height:18px;color:var(--ink)}
+  #form>.foldset span{white-space:nowrap}
+  #form>.fld{margin-top:6px}
+  #form .fld>span{margin-bottom:2px}
+  #form>.fld.half{grid-column:1;margin-right:0}
+  #form>#f-total.half{grid-column:2;margin-left:0;margin-right:12px}
+  #form .fld.half>span,#form .fld.half>.lrow>span:first-child{display:flex;align-items:center;gap:.5em;height:17px;min-width:0;white-space:nowrap}
+  #form .fld.half>span em{flex:0 1 auto;display:flex;min-width:0;font-style:normal}
+  #form .fld.half .inp{padding:0 10px}
+  #form .fld.half .inp input{padding-right:0}
+  #form>.pct{margin-top:6px}
+  #form>.fold{margin-top:0}
+  #form>.fold[aria-expanded=false]{margin-bottom:-9px}
+  #form>.sum:is(#lines,#mlines){margin-top:4px;padding-top:4px}
+  /* (the order's lines begin right under the row of parts here: a token of their first line is pressed over its 44 px
+     from the line's top downward, and takes nothing of the press over it) */
+  #form>.sum:is(#lines,#mlines)>div:first-child .tok:not(:where(button,a,label,summary,[role=option]) *)::before{top:0;transform:translateX(-50%)}
+  #form #gobox>#go{margin-top:6px}
+}

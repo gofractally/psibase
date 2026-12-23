@@ -507,9 +507,9 @@ export type Settings = {
  * `stage2`: over dummy data, the Stop order type in Spot and the pool's exit over 24 h; `lending` goes with it.
  * `lending`: the Lending tab, the Lend order kind and its tag, "Give notice".
  * `order_loan`: "Borrowed for this order" on a waiting margin order (without it its row says what a cancel repays).
- * `margin_stops`: the Stop tab of the margin form, the take-profit line, and "Stop / take profit" of a position.
+ * `margin_stops`: the Stop tab of the margin form and "Stop / take profit" of a position.
  * `profit`: a position's profit or loss (`Owes.profit`).
- * `order_most`: Max and the percent buttons of the margin form (`order_most`).
+ * `order_most`: Max and the percent buttons of the margin form (`order_most`: asked at a press, on on a network).
  * `margin_level`: the margin level as a figure and its bar (`Owes.level`, `level_after`: the plugin's, on on a
  * network); without the flag the page says only "Under 1.25x" where the collateral does not carry the loan.
  * `margin_first` (the sample page of a margin state alone): where the address names no form, the form opens on Margin.
@@ -593,10 +593,17 @@ export interface MarginQueries {
      */
     margin_move(market: MarketId, token: TokenId, amount: Quantity, from: MoveTo, to: MoveTo): Live<MoveQuote | null>;
     /**
-     * MOCK-UP ONLY (`Features.order_most`; the plugin says the most in a refusal): the most an order of this side can
-     * be now at this price, base atoms; `taking`: a market order, the price its worst. Absent: the page offers no Max.
+     * THE MOST AN ORDER OF THIS SIDE CAN BE NOW AT THIS PRICE (`Features.order_most`); `taking`: a market order, the
+     * price its worst. ASKED AT A PRESS of Max or of a part of it, NEVER KEPT OPEN: the page opens the question, takes
+     * its first answer and closes it. Absent: the page offers no Max.
      */
-    order_most?(market: MarketId, side: Side, limit: RatioInput, taking: boolean): Live<Quantity>;
+    order_most?(market: MarketId, side: Side, limit: RatioInput, taking: boolean): Live<OrderMost>;
+}
+/** The most of an order (`order_most`), base atoms; nought: nothing can be had, and why. */
+export interface OrderMost {
+    most: Quantity;
+    /** Why nothing can be had, in the exchange's own words; null where something can. */
+    refused: string | null;
 }
 
 // =============================================================== PART 4

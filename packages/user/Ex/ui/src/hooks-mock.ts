@@ -117,5 +117,23 @@ if (slow) {
     hooks.quote = later("quote", hooks.quote);
     if (hooks.order_most) hooks.order_most = later("most", hooks.order_most);
 }
-// (For the walk: how often an older page of history was asked for; and `late`, above.)
-(globalThis as { exMock?: unknown }).exMock = Object.assign(hooks, { late });
+// THE MOST OF AN ORDER IS ASKED AT A PRESS AND NEVER KEPT OPEN. For the walk, `most`: how many questions for it stand
+// open now (`open`), and how many were opened since the page was drawn (`opened`). While the form merely stands in
+// view none is open; a press of Max or of a part opens one, which is closed at its first answer.
+const most = { open: 0, opened: 0 };
+if (hooks.order_most) {
+    const ask = hooks.order_most;
+    hooks.order_most = (...asked) => (handler) => {
+        let closed = false;
+        most.open += 1;
+        most.opened += 1;
+        const stop = ask(...asked)(handler);
+        return () => {
+            if (!closed) most.open -= 1;
+            closed = true;
+            stop();
+        };
+    };
+}
+// (For the walk: how often an older page of history was asked for; `late`, above; and `most`.)
+(globalThis as { exMock?: unknown }).exMock = Object.assign(hooks, { late, most });

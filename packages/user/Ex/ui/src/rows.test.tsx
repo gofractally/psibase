@@ -131,8 +131,8 @@ describe("the mock's state: the wallet could not say the person's rows", () => {
 describe("the order forms: an account that could not be read is not an empty one", () => {
     it("the margin form of a person with a loan: no figure of the account and no nought, the button off and reading that the balances are not available, nothing offered that an empty account is offered, the wallet's words behind Details alone; apart from signed out and from an account truly empty; right again when the rows come, with no reload", async () => {
         await page("show=norows&margin=long");
-        // (no loan line and no collateral figure: a dash before each token; the most is not known, and nothing fills an amount)
-        expect([text("#l-mcoll"), held(), there("#mowed"), text("#mmax"), percents()]).toEqual(["Margin balance", ["— BTC", "— USD"], false, "—", [true, true, true, true]]);
+        // (no loan line and no collateral figure: a dash before each token; no most is written, and nothing fills an amount)
+        expect([text("#l-mcoll"), held(), there("#mowed"), there("#mmax"), percents()]).toEqual(["Margin balance", ["— BTC", "— USD"], false, false, [true, true, true, true]]);
         expect(read().includes(NO_ROWS_WORDS)).toBe(false);
         expect(await button()).toEqual([WORDS, true, "Details", NO_ROWS_WORDS]);
         // (an amount typed changes nothing of it: one reason, the same)
