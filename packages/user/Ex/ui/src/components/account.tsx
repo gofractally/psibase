@@ -8,7 +8,7 @@ import { about, amount, dayText, pct, shortStamp, stamp, timeText, units } from 
 import { carried, interestADay, lentOut, lentPart, poolSize, sharesWorth } from "../lib/pool";
 import { baseFloor, stopReached } from "../lib/price";
 import { useLive, useSize } from "../lib/use";
-import { FORCED_COVER, NOT_AVAILABLE, type Pending, coverCharge, coverSold, expiryWords, loanLines, marginLine, namedIn, prices, repaidAlone, stopWords, tokensAlike, usePage } from "../view";
+import { FORCED_COVER, NOT_AVAILABLE, type Pending, coverCharge, coverSold, expiryWords, loanLines, marginLine, namedIn, prices, stopWords, tokensAlike, usePage } from "../view";
 import { Mark } from "./answer";
 import { Of, Pair, Tok } from "./token";
 import { PoolChart } from "./charts";
@@ -358,12 +358,14 @@ function Lending(props: { orders: Order[]; extras: OrderExtra[]; marked: OrderId
 }
 
 // ---------------------------------------------------------------- history
-const WHAT: Record<string, string> = { DEPOSIT: "Deposit", WITHDRAW: "Withdraw", ENTER: "Enter pool", EXIT: "Exit pool", FORCED_COVER };
+const WHAT: Record<string, string> = { DEPOSIT: "Deposit", WITHDRAW: "Withdraw", PAYOUT: "Order paid out", ENTER: "Enter pool", EXIT: "Exit pool", FORCED_COVER };
 
 /**
  * FIRST the person's orders that rest: of each, what still rests and what is ready to collect, and nothing else (the
  * order's own row; what an order paid before is in its "Order paid out" lines, which name it by its number). BELOW the
- * lines kept: the person's trades as the taker, the payouts of their orders, deposits and withdrawals, newest first.
+ * lines kept: the person's trades as the taker, the payouts of their orders (a line an order), deposits and
+ * withdrawals, newest first (within one second the exchange's own lines, a trade or a loan paid back, above the
+ * transfers': the lines' own `seq` says so, and nothing here orders them otherwise).
  * The newest rows come from the live tail; older ones are asked for a page at a time ("More"), and a page whose rows
  * are final is asked for once and kept (lib/history.ts): shown again, it is not asked for again.
  */
@@ -459,9 +461,12 @@ function History(props: { /** The market the page shows. */ market: Market; tail
                         {rows.map((e) => {
                             const m = M(e.market), known = page.markets.flatMap((x) => [x.base, x.quote]); // prettier-ignore
                             const t = known.find((x) => x.id === e.token), loan = e.loan_token !== null ? known.find((x) => x.id === e.loan_token) : undefined; // prettier-ignore
+                            // (A POOL'S LINE says what was pooled of the market's two tokens: its own token and amount are the
+                            // pool's shares, which no line shows.)
+                            const pooled = e.what === "ENTER" || e.what === "EXIT";
                             // (A FIGURE AND ITS TOKEN ARE ONE: `Of` keeps them on one line, whatever room the table has)
                             // (a line that names no market, a deposit or a withdrawal, names its token as her balances do: `namedIn`)
-                            const own: ReactNode = t ? <Of>{amount(e.amount, t.precision)} <Tok t={t} m={m ?? namedIn(t, props.market, page.markets)} /></Of> : String(e.amount);
+                            const own: ReactNode = pooled ? "—" : t ? <Of>{amount(e.amount, t.precision)} <Tok t={t} m={m ?? namedIn(t, props.market, page.markets)} /></Of> : String(e.amount);
                             let amt: ReactNode = own, price = "—", fee: ReactNode = "—", what = WHAT[e.what] ?? e.what, cls = ""; // prettier-ignore
                             if (m) {
                                 const px = prices(m), b = <Tok t={m.base} m={m} />, q = <Tok t={m.quote} m={m} />; // prettier-ignore
@@ -471,13 +476,11 @@ function History(props: { /** The market the page shows. */ market: Market; tail
                                     [what, cls] = sell ? ["Sold", "s"] : ["Bought", "b"];
                                     amt = <Of>{px.base(e.base)} {b}</Of>;
                                     if (e.fee) fee = sell ? <Of>{px.base(e.fee)} {b}</Of> : <Of>{px.quote(e.fee)} {q}</Of>;
-                                } else if (e.what === "PAYOUT") {
-                                    // (Of one order; or of the orders one "Cancel all" cancelled, summed: the longer
-                                    // words may take two lines where the table is short of room.)
-                                    [what, cls] = e.order !== null ? ["Order paid out", ""] : ["Cancelled orders paid out", "long"];
+                                } else if (e.what === "PAYOUT" || pooled) {
+                                    // (a payout is of ONE order, which the line names: what it paid, under the one of the
+                                    // market's two tokens it paid; a pool's line: what was pooled, of each of the two)
                                     amt = both ?? own;
-                                } else if (e.what === "ENTER" || e.what === "EXIT") amt = both ?? own;
-                                else if (e.what === "FORCED_COVER") {
+                                } else if (e.what === "FORCED_COVER") {
                                     // (margin: the exchange sold some of the collateral and paid the loan down with
                                     // it: the line's amount is what was sold, and its price the cover's own)
                                     const [sold, of] = coverSold(e, m);
@@ -487,11 +490,10 @@ function History(props: { /** The market the page shows. */ market: Market; tail
                                 // THE PERSON'S PRICE is the average of the trade, by the one text function: never the tape's.
                                 if (e.avg) price = px.text(px.ratio(e.avg));
                             }
-                            // A LINE ONLY A MARGIN ACCOUNT HAS (a move, a loan made at an order's posting, a payment of the loan
-                            // alone): the terminal's words; a payment alone has what was paid back as its amount.
+                            // A LINE ONLY A MARGIN ACCOUNT HAS (a move, a loan made at an order's posting, a loan paid back): the
+                            // terminal's words. (A loan paid back: the line's own amount is what was paid back, in the loan's token.)
                             const line = marginLine(e);
                             if (line) [what, cls] = [line.word, line.word.length > 16 ? "long" : ""];
-                            if (repaidAlone(e) && loan) amt = <Of>{amount(e.repaid ?? 0n, loan.precision)} <Tok t={loan} m={m} /></Of>;
                             const charge = coverCharge(e), charged = charge ? known.find((x) => x.id === charge[1]) : undefined; // prettier-ignore
                             const under: [string, Quantity, TokenInfo][] = [...(loan ? loanLines(e).map(([word, atoms]): [string, Quantity, TokenInfo] => [word, atoms, loan]) : []), ...(charge && charged ? [["Charge", charge[0], charged] as [string, Quantity, TokenInfo]] : [])];
                             return (

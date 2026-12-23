@@ -891,17 +891,81 @@ async function states(context, narrow, tag) {
         await w.press("#acct #reread");
         await w.until("the trade's line", async () => (await w.count("#acct #notlive")) === 0 && (await newest()) !== was);
         ok((await w.text("#hlines tbody tr:first-child")).includes("Bought"), "the line read is not the trade");
-        // All her orders in the market cancelled in one: ONE line of what they paid, which names no order.
+        // All her orders in the market cancelled in one: a line for EACH order that had proceeds, with that order's
+        // number and what it paid, and none for the order that had none; no line sums them. A payout is the wallet's
+        // record: its line is there at once, with no mark and nothing to read again.
+        const payouts = () => w.page.evaluate(() => [...document.querySelectorAll('#hlines tbody tr[data-what="PAYOUT"]')].map((r) => [1, 3].map((i) => r.querySelectorAll("td")[i].textContent.replace(/\s+/g, " ").trim()).join(": ")));
+        const had = await payouts();
+        // (others buy until her sell order 9107 has proceeds too: with those of her purchase 9102, two of her three orders)
         await w.atab("orders");
+        const due = (id) => w.count(`#acct [data-collect="${id}"]`);
+        for (let trades = 0; trades < 200 && (await due(9107)) === 0; trades++) await w.mock("exMock.tick_once(1, 'BUY')");
+        await w.until("two of her three orders have proceeds to collect", async () => (await due(9107)) === 1 && (await due(9102)) === 1 && (await due(9101)) === 0);
         await w.press("#cancelall");
         await w.toast("Orders cancelled");
         await w.atab("history");
-        await w.press("#acct #reread");
-        await w.until("the cancel's line", async () => (await w.text("#hlines tbody tr:first-child")).includes("Cancelled orders paid out"));
-        ok((await w.count("#hlines tbody tr:first-child [data-order]")) === 0, "the line of a cancel-all names an order");
-        await w.overflow("the history with the cancel's line");
+        await w.until("a payout's line more for each of the two orders", async () => (await payouts()).length === had.length + 2);
+        const [sold, bought, ...older] = await payouts();
+        ok(/^Order paid out #9107: [\d,.]+ USD$/.test(sold) && /^Order paid out #9102: [\d,.]+ BTC$/.test(bought) && older.join(" | ") === had.join(" | "), `the two payouts of a cancel-all are not a line each, with its order and what it paid: "${sold}", "${bought}"`);
+        ok(!(await w.text("#hlines")).includes("Cancelled orders"), "a line sums what the cancelled orders paid out");
+        ok((await w.count("#acct #notlive")) === 0, "the payouts' lines are there, yet the history is marked as lacking them");
+        await w.overflow("the history with the cancel's lines");
         await done(w, `${tag} history behind ${scheme}`);
     }
+}
+
+// ----------------------------------------------------------------- a loan paid back
+/**
+ * THE HISTORY OF A MARGIN ACCOUNT. A loan paid back is a line of its own: its words say what paid it back, its amount
+ * is what was paid back, in the loan's token. The move, or the payout, it came with is a line of its own under it,
+ * and says nothing of the loan. Each is said once: the lines that were there stand under them as they were.
+ */
+async function repaid(context, narrow, tag) {
+    /** The History's lines as they read, the newest first: of each its kind (a line under another's: "under"), its words and its amount. */
+    const lines = (w) => w.page.evaluate(() => [...document.querySelectorAll("#hlines tbody tr")].map((r) => [r.getAttribute("data-what") ?? "under", ...[1, 3].map((i) => r.querySelectorAll("td")[i].textContent.replace(/\s+/g, " ").trim())].join(": ")));
+    /** The History of the account in `state`, and its lines before anything is pressed. */
+    const history = async (state) => {
+        const w = await open(context, `tick=off&margin=${state}`, narrow);
+        await w.atab("history");
+        await w.until("the history's lines", async () => (await w.count("#hlines tbody tr")) > 0);
+        return { w, had: await lines(w) };
+    };
+    /** After the press: `more` are the newest lines, in that order, and under them the lines as they were. */
+    const says = async (w, had, more, what) => {
+        await w.atab("history");
+        await w.until(`${what}: ${more.length} lines more`, async () => (await lines(w)).length === had.length + more.length);
+        const now = await lines(w);
+        ok(now.slice(0, more.length).every((line, i) => (typeof more[i] === "string" ? line === more[i] : more[i].test(line))) && now.slice(more.length).join(" | ") === had.join(" | "), `${what}: the newest lines read "${now.slice(0, more.length).join('", "')}"`);
+        await w.overflow(what);
+    };
+
+    // 100 USD moved into an account that owes 4,000 USD: they pay the loan back
+    let { w, had } = await history("long");
+    await w.atab("balances");
+    await w.press('#acct [data-move="2"]');
+    await w.until("the Transfer dialog, from Spot into the margin account, of USD", async () => (await w.page.getAttribute("#mv", "data-from")) === "SPOT" && (await w.page.getAttribute("#mv", "data-to")) === "MARGIN" && (await w.text('#mv-token [aria-pressed="true"]')) === "USD");
+    await w.type("#mv-amt", "100");
+    await w.press("#ok");
+    await w.toast("Transferred");
+    await says(w, had, ["REPAY: Repaid: 100 USD", "MOVE: Moved to margin: 100 USD"], "a move into margin that paid the loan back");
+    await done(w, `${tag} repaid by a move`);
+
+    // an order of the margin account, waiting on 2,500 borrowed USD, cancelled: the loan goes back; what a cancel gives back is no payout
+    ({ w, had } = await history("waiting"));
+    await w.atab("orders");
+    await w.press('#acct tr[data-mark="9120"] [data-cancel]');
+    await w.toast("Order cancelled");
+    await says(w, had, ["REPAY: Repaid from order #9120: 2,500 USD"], "an order on a loan cancelled");
+    await done(w, `${tag} repaid from an order`);
+
+    // Cancel all: ONE line of what the cancelled orders paid back, which names no order; under it the payout of the one order that had proceeds
+    ({ w, had } = await history("waiting"));
+    await w.atab("orders");
+    await w.press("#cancelall");
+    await w.toast("Orders cancelled");
+    await says(w, had, ["REPAY: Repaid from cancelled orders: 2,500 USD", /^PAYOUT: Order paid out #9102: [\d,.]+ BTC$/], "a cancel-all that paid a loan back");
+    ok((await w.count('#hlines tbody tr[data-what="REPAY"] [data-order]')) === 0, "the line of what the cancelled orders paid back names an order");
+    await done(w, `${tag} repaid from cancelled orders`);
 }
 
 // ----------------------------------------------------------------- stage 2
@@ -1677,6 +1741,7 @@ try {
                 await done(w, `${tag} auto`);
             });
             await run("states", "light", (c) => states(c, narrow, tag));
+            await run("a loan paid back", "light", (c) => repaid(c, narrow, tag));
             await run("the first market", "dark", (c) => firstMarket(c, narrow, tag));
             await run("a young market's chart", "light", (c) => young(c, narrow, tag));
             await run("a press that failed", "dark", (c) => failures(c, narrow, tag));

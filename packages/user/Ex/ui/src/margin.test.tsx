@@ -679,3 +679,73 @@ describe("every field a figure is typed in writes its thousands commas", () => {
         expect(await key(doc, "#expat", "202612251230")).toBe("2026-12-25 12:30");
     });
 });
+
+describe("the History's lines of a loan paid back and of a payout (`?margin=`): each a line of its own, in the terminal's words", () => {
+    const cells = (r: Element) => [...r.querySelectorAll("td")].map((c) => (c.textContent ?? "").replace(/\s+/g, " ").trim());
+    /** The History's lines as they read, from the newest: of each row its kind (a line under another: "under"), its words and its amount. */
+    const table = (doc: Document) => [...doc.querySelectorAll("#hlines tbody tr")].map((r) => [r.getAttribute("data-what") ?? "under", cells(r)[1], cells(r)[3]]);
+    /** The page on History in a state of the margin account, and its lines before anything is pressed. */
+    const history = async (state: string) => {
+        const doc = await page(`margin=${state}&atab=history`);
+        await until("the history", () => !!doc.querySelector("#hlines tbody tr"));
+        return { doc, had: table(doc) };
+    };
+
+    it("by a move into margin: Repaid, with what was paid back in the loan's token, ABOVE the move's own line, which has nothing under it", async () => {
+        const { amount } = await import("./lib/num");
+        const { doc, had } = await history("long"), usd = (await marginMarket()).quote; // prettier-ignore
+        await act(async () => void (await mock().to_margin(1, usd.id, 1_000_000n)));
+        await until("the move's lines", () => table(doc).length > had.length);
+        expect(table(doc)).toEqual([["REPAY", "Repaid", `${amount(1_000_000n, usd.precision)} USD`], ["MOVE", "Moved to margin", `${amount(1_000_000n, usd.precision)} USD`], ...had]);
+    });
+
+    it("by an order of the margin account cancelled: Repaid from order, with that order's number and what was paid back; what the order gave back is no payout, and no line says one", async () => {
+        const { amount } = await import("./lib/num");
+        const { doc, had } = await history("waiting"), usd = (await marginMarket()).quote; // prettier-ignore
+        await act(async () => void (await mock().cancel(9120n)));
+        await until("the cancel's line", () => table(doc).length > had.length);
+        expect(table(doc)).toEqual([["REPAY", "Repaid from order #9120", `${amount(25_000_000n, usd.precision)} USD`], ...had]);
+    });
+
+    it("by the orders Cancel all cancelled: ONE line, Repaid from cancelled orders, which names no order, above Order paid out for the one order that had proceeds; the payout has nothing under it", async () => {
+        const { amount } = await import("./lib/num");
+        const { prices } = await import("./view");
+        const { doc, had } = await history("waiting"), m = await marginMarket(); // prettier-ignore
+        const due = (await first(mock().orders(1))).find((o) => o.id === 9102n)!.claimable;
+        await act(async () => void (await mock().cancel_all(1)));
+        await until("the cancel's lines", () => table(doc).length > had.length);
+        expect(table(doc)).toEqual([["REPAY", "Repaid from cancelled orders", `${amount(25_000_000n, m.quote.precision)} USD`], ["PAYOUT", `Order paid out #9102`, `${prices(m).base(due)} BTC`], ...had]);
+        expect([due > 0n, one(doc, "#hlines tr[data-what=REPAY]").querySelector("[data-order]")]).toEqual([true, null]);
+    });
+
+    it("an order's payout that paid the loan back, as the plugin says it, is TWO lines: Order paid out with what it paid and nothing under it; and above it Repaid from order, with what was paid back in the loan's token and, under that, the interest in it. Repaid is said once", async () => {
+        const { amount } = await import("./lib/num");
+        (window as unknown as Happy).happyDOM.setURL("https://ex.test/?tick=off&margin=long&atab=history");
+        vi.resetModules();
+        const { hooks } = await import("#hooks");
+        const m = (await first(hooks.markets(100, null))).find((x) => x.id === 1)!, [btc, usd] = [m.base, m.quote]; // prettier-ignore
+        const line = (seq: bigint, what: Entry["what"], more: Partial<Entry>): Entry => ({
+            seq, time: hooks.now(), what, market: 1, side: null, order: 7n, token: usd.id, amount: 0n, incoming: true, base: null, quote: null, fee: null, fee_token: null, avg: null, memo: "", final: true,
+            mode: "MARGIN", borrowed: null, repaid: null, interest: null, loan_token: null, to: null, ...more,
+        }); // prettier-ignore
+        // (A sale of the margin account collected: 500 USD paid into the account, 300 USD of the loan paid back by them,
+        // 1.23 of that interest. And a purchase's payout, in the base token, that paid nothing back: the one line.)
+        const lines = [
+            line(3n, "REPAY", { amount: 3_000_000n, incoming: false, borrowed: 0n, repaid: 3_000_000n, interest: 12_300n, loan_token: usd.id }),
+            line(2n, "PAYOUT", { amount: 5_000_000n, quote: 5_000_000n }),
+            line(1n, "PAYOUT", { order: 8n, token: btc.id, amount: 40_000n, base: 40_000n }),
+        ];
+        hooks.history = () => (handler) => (handler(lines), () => undefined);
+        const { App } = await import("./app");
+        document.body.innerHTML = '<div id="root"></div>';
+        root = createRoot(document.getElementById("root")!);
+        await act(async () => root!.render(<App />));
+        await until("the lines", () => !!document.querySelector("#hlines tr[data-what=REPAY]"));
+        expect(table(document)).toEqual([
+            ["REPAY", "Repaid from order #7", `${amount(3_000_000n, usd.precision)} USD`],
+            ["under", "of which interest", `${amount(12_300n, usd.precision)} USD`],
+            ["PAYOUT", "Order paid out #7", `${amount(5_000_000n, usd.precision)} USD`],
+            ["PAYOUT", "Order paid out #8", `${amount(40_000n, btc.precision)} BTC`],
+        ]);
+    });
+});

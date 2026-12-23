@@ -8,8 +8,10 @@
 //                                                 the wallet could not say the person's rows, until Refresh; with
 //                                                 ?wallet=unread it cannot say its own list of the person's tokens
 //                                                 either, as the plugin answers on a network)
-//   ?index=behind | failed                        the person's own trades and payouts are not said until Refresh (the
-//                                                 exchange has not said them; the read of them did not come)
+//   ?index=behind | failed                        the exchange's own lines of the person (their trades, a loan paid
+//                                                 back) are not said until Refresh (the exchange has not said them;
+//                                                 the read of them did not come). The transfers, a payout among
+//                                                 them, are the wallet's record: said at once
 //   ?markets=none                                 a network with no market yet
 //   ?markets=alike                                one market more that reads as the first does (BTC/USD) and is another
 //   ?markets=twin                                 one market more of the first market's two tokens, at another fee

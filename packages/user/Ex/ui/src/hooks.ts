@@ -54,11 +54,17 @@ export type Mode = "SPOT" | "MARGIN"; // MARGIN: stage 2
 /** A deposit's destination; MARGIN: stage 2. */
 export type Target = "SPOT" | "MARGIN";
 /**
- * What a line of the person's history is. FILL: they traded as the taker (a take, or an order that traded as it was
- * placed). PAYOUT: proceeds of their orders were paid to them (`order` null: of the orders one "Cancel all" cancelled,
- * summed). DEPOSIT, WITHDRAW: between their wallet and the exchange. ENTER, EXIT: a pool.
+ * What a line of the person's history is. EVERY KIND HAS ONE SOURCE, and a line is said once.
+ * THE EXCHANGE'S OWN LINES: FILL, they traded as the taker (a take, or an order that traded as it was placed); BORROW,
+ * a loan made when a margin order was posted; REPAY, a loan paid back by what an order paid or by a move into the
+ * margin account; FORCED_COVER.
+ * THE TRANSFERS, as the wallet's record has them: DEPOSIT, WITHDRAW, between their wallet and the exchange; PAYOUT,
+ * proceeds of ONE order paid to them; MOVE, between the exchange balance, a margin account and the wallet; ENTER,
+ * EXIT, a pool.
+ * THE ORDER OF THE LIST (`Entry.seq`): by time, newest first; within one second the exchange's own lines stand above
+ * the transfers'.
  */
-export type What = "DEPOSIT" | "WITHDRAW" | "FILL" | "PAYOUT" | "ENTER" | "EXIT" | "BORROW" | "MOVE" | "FORCED_COVER";
+export type What = "DEPOSIT" | "WITHDRAW" | "FILL" | "PAYOUT" | "ENTER" | "EXIT" | "BORROW" | "REPAY" | "MOVE" | "FORCED_COVER";
 /** Where a move of funds goes: into the margin account of a market, out of it to the exchange balance, or out of it to the person's own balance. */
 export type MoveTo = "MARGIN" | "SPOT" | "WALLET";
 export type ReceiptState = "APPLIED" | "REFUSED";
@@ -210,18 +216,28 @@ export type Stop = {
 export type Balance = { token: TokenInfo; wallet: Quantity | null; spot: Quantity; in_orders: Quantity; claimable: Quantity };
 
 /**
- * One line of the person's history: what ONE action of theirs did (`What`). A FILL: `side`, `base`, `quote`, `fee` of
- * the trade, `order` the order it left resting (null: none); `avg`: THE PERSON'S PRICE, the average of the trade
- * (quote/base). A PAYOUT: `base`, `quote` paid, `order` the order paid (null: several, summed). An ENTER, an EXIT:
- * `base`, `quote` paid into the pool for the shares (out of the exchange balance: not `incoming`), or out of it for
- * them. `token`, `amount`, `incoming`: what the line moved to or from the exchange balance, of one token. `seq` orders
- * the lines, newest highest.
+ * One line of the person's history (`What`). A FILL: `side`, `base`, `quote`, `fee` of the trade, `order` the order it
+ * left resting (null: none); `avg`: THE PERSON'S PRICE, the average of the trade (quote/base).
+ * A PAYOUT: ALWAYS OF ONE ORDER (`order`, never null), in its `market`: `token` and `amount`, the token paid and how
+ * much, which stands under `base` or under `quote` too, whichever of the market's two it is (the other null); `mode`,
+ * the account it was paid into. It has no loan part: a loan it paid back is a REPAY line of its own. One "Cancel all"
+ * leaves such a line for each order that had proceeds, and none for an order that had none (what a cancel gives back
+ * of the order itself is no payout).
+ * An ENTER, an EXIT: `base`, `quote` paid into the pool for the shares, or out of it for them. ITS `token` AND `amount`
+ * ARE THE POOL'S SHARES (the market's share token), which no view shows for these two.
+ * `token`, `amount`, `incoming`: of every other line, what it moved, of one token. `seq` orders the lines, newest
+ * highest.
  * A FORCED_COVER (margin; the exchange's doing, not the person's): some of the margin account's collateral sold to
  * pay the loan down. `side` SELL: `base` was sold (the charge in it) and `quote` paid back; BUY: `quote` was sold (the
  * charge in it) and `base` bought back and paid back; `avg`: the cover's own price. `repaid` of `loan_token` (and
  * `amount` of `token`): what of the loan it paid back. `fee`: its charge, in atoms of `fee_token`, THE TOKEN SOLD.
  * A BORROW: a margin order that waits borrowed at its posting: `side`, `order`; `token` and `amount`, what was
- * borrowed. A MOVE: `token`, `amount`, `to`; `incoming` only into the margin account.
+ * borrowed. A MOVE: `token`, `amount`, `to`; `incoming` only into the margin account. It has no loan part: a move
+ * into the margin account that paid the loan back has a REPAY line of its own.
+ * A REPAY: a loan paid back, in its `market` (`mode` MARGIN): `amount` of `token`, which are `repaid` of `loan_token`;
+ * `interest`, the part of it that was interest; `borrowed`, 0 but where the same action borrowed. `order`: the order
+ * whose payout, or whose cancel, paid it back; `to` MARGIN: a move into the margin account paid it back; neither: the
+ * orders one "Cancel all" cancelled did. Not `incoming`.
  */
 export type Entry = {
     seq: Seq;
@@ -245,14 +261,15 @@ export type Entry = {
     /** SPOT or MARGIN; null: a deposit or a withdrawal. */
     mode: Mode | null;
     /**
-     * On a margin line: what the action borrowed, paid back of the loan, and of that payment was interest, in atoms of
-     * `loan_token` (null: it neither borrowed nor paid back). 0: none. Null on a spot line.
+     * THE LOAN PART, of a FILL, a BORROW, a REPAY and a FORCED_COVER of a margin account: what the action borrowed,
+     * paid back of the loan, and of that payment was interest, in atoms of `loan_token` (null: it neither borrowed nor
+     * paid back). 0: none. Null on a spot line, and ALWAYS on a PAYOUT and on a MOVE.
      */
     borrowed: Quantity | null;
     repaid: Quantity | null;
     interest: Quantity | null;
     loan_token: TokenId | null;
-    /** A MOVE: where to. */
+    /** A MOVE: where to. A REPAY: MARGIN where a move into the margin account paid the loan back. */
     to: MoveTo | null;
 };
 
@@ -391,10 +408,10 @@ export type ParsedPrice = { limit: Ratio; rests_at: Price; shown: string };
 export type Unread = { unread: string };
 
 /**
- * How the history shown stands. `behind`: when the person's trades and payouts were last read a line of their last
- * action may have been missing: the view is not live until they are read again. `failed`: the last read did not
- * come, in the words of whoever failed it (shown behind Details and nowhere else); what is shown is what was held
- * before it. Null: it came.
+ * How the history shown stands. `behind`: when the exchange's own lines of the person (their trades, a loan taken or
+ * paid back) were last read a line of their last action may have been missing: the view is not live until they are
+ * read again. `failed`: the last read did not come, in the words of whoever failed it (shown behind Details and
+ * nowhere else); what is shown is what was held before it. Null: it came.
  */
 export type HistoryState = { behind: boolean; failed: string | null };
 

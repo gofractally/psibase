@@ -446,10 +446,12 @@ describe("the margin side, as the plugin says it", () => {
         const lines = heard("history-margin", hooks.history(null, null, null, 50, null)) as H.Entry[];
         expect(lines).toEqual(said(data("history-margin").history));
         expect(lines.map((e) => [e.what, e.mode, e.to, e.loan_token, e.borrowed, e.repaid, e.interest].join(" "))).toEqual((data("history-margin").history as Record<string, unknown>[]).map((e) => [e.what, e.mode, e.to, e.loanToken, e.borrowed, e.repaid, e.interest].join(" ")));
-        // (Out of Margin to the wallet is two lines of one press: the move to the exchange balance and the withdrawal home.)
-        expect(lines.map((e) => e.what)).toEqual(["MOVE", "WITHDRAW", "MOVE", "PAYOUT", "BORROW", "BORROW", "FILL", "MOVE"]);
+        // (Out of Margin to the wallet is two lines of one press, newest first: the withdrawal home, and under it the move to the
+        // exchange balance. The order cancelled before it earned anything left one line: the loan it paid back.)
+        expect(lines.map((e) => e.what)).toEqual(["WITHDRAW", "MOVE", "MOVE", "REPAY", "BORROW", "BORROW", "FILL", "MOVE"]);
         expect(lines.filter((e) => e.what === "MOVE").map((e) => [e.to, e.incoming])).toEqual([["SPOT", false], ["SPOT", false], ["MARGIN", true]]); // prettier-ignore
-        expect([typeof lines[3].repaid, lines[3].amount, lines[3].loan_token, typeof lines[6].borrowed]).toEqual(["bigint", 0n, 1, "bigint"]);
+        // (A LOAN PAID BACK: its own amount is what was paid back, of the loan's token, and it names its order. A move has no loan part.)
+        expect([typeof lines[3].repaid, lines[3].amount === lines[3].repaid, lines[3].token, lines[3].loan_token, lines[3].order, lines[1].repaid, typeof lines[6].borrowed]).toEqual(["bigint", true, 1, 1, 3n, null, "bigint"]); // prettier-ignore
     });
 
     it("WHAT A QUOTE'S FEE HOLDS, in every quote the plugin played: all the trade is charged, the surcharge a part of it (hooks.ts says so, and the forms' fee line and You pay stand on it); what the order takes is the trade, that fee and what waits, and nothing beside", () => {

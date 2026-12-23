@@ -90,8 +90,9 @@ export type DummyOptions = {
     /** The least a market order hands over, in atoms of the token paid with (held to one whole token). The service's default: 10,000. */
     minTake?: bigint;
     /**
-     * The person's own trades and payouts are not said until the picture is read again (Refresh). "behind": the
-     * exchange has not said them yet. "failed": the read of them did not come.
+     * The exchange's own lines of the person (their trades, a loan paid back) are not said until the picture is read
+     * again (Refresh). "behind": the exchange has not said them yet. "failed": the read of them did not come. (The
+     * transfers, a payout among them, are the wallet's record: said at once.)
      */
     index?: "behind" | "failed";
     /** Every intent fails so (`Dummy.fail`, with no end). */
@@ -407,7 +408,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     const entries: Ent[] = []; // newest first
     let block = 48213;
     let nextOrder = 9500n;
-    let nextSeq = 1000n;
+    let nextLine = 0;
     let nextTx = 1;
     const live = show !== "busy"; // (whether the node follows the subscription: the node's to say)
     const asked = { history: [] as string[] };
@@ -452,12 +453,19 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
 
     // ------------------------------------------------- history (entries)
     /**
-     * ONE LINE AN ACTION OF THE PERSON'S: a trade they made as the taker (FILL, at the deal's average price), proceeds
-     * of their orders paid to them (PAYOUT), a deposit or a withdrawal, a pool entry or exit. Nothing for an order that
-     * only rests, for a cancel that pays no proceeds, or for a fill of their resting order (the order's own row says
-     * what rests and what is ready to collect).
+     * THE LINES, AS THE PLUGIN SAYS THEM (hooks.ts `What`): the exchange's own (a trade made as the taker, FILL, at the
+     * deal's average price; a loan made at an order's posting; a loan paid back, REPAY; a forced cover), and the
+     * transfers as the wallet's record has them (a deposit, a withdrawal; proceeds of ONE order paid, PAYOUT; a move;
+     * a pool entered or left). Nothing for an order that only rests, for what a cancel gives back of the order itself,
+     * or for a fill of their resting order (the order's own row says what rests and what is ready to collect).
      */
-    /** `index`: the lines of the person's actions that are not said yet, newest first (deposits and withdrawals are the wallet's: never among them). */
+    const OWN: What[] = ["FILL", "BORROW", "REPAY", "FORCED_COVER"];
+    /**
+     * A LINE'S PLACE IN THE ONE LIST, which is its name (`seq`), as the plugin makes it: by its time; within one second
+     * the exchange's own lines above the transfers'; among lines of one kind of one second, the later above.
+     */
+    const placeOf = (time: Time, own: boolean): bigint => (BigInt(time) << 32n) | (own ? 1n << 31n : 0n) | BigInt(nextLine++ & 0x7fff_ffff);
+    /** `index`: the exchange's own lines that are not said yet (the transfers are the wallet's record: never among them). */
     let unsaid: Ent[] = [];
     let seeding = true;
     /**
@@ -465,22 +473,46 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
      * "small", 100 USD or 0.0016 BTC, which is more than that account's 20 USD carries.
      */
     const leastLoan = (token: TokenId): Quantity => (marginShow === "small" ? B((token === 2 ? 100 : 0.0016) * unit(token)) : B(unit(token) / 100));
+    const newestFirst = (a: Ent, b: Ent) => (a.seq < b.seq ? 1 : a.seq > b.seq ? -1 : 0);
     function log(what: What, row: Partial<Ent> & { token: TokenId; amount: Quantity; incoming: boolean }, at?: Time) {
         const avg = what === "FILL" && row.base && row.quote ? { quote: row.quote, base: row.base } : null;
-        const e: Ent = { seq: nextSeq++, time: at ?? now(), what, market: null, side: null, order: null, base: null, quote: null, fee: null, fee_token: null, avg, memo: "", mode: null, borrowed: null, repaid: null, interest: null, loan_token: null, to: null, ...row };
-        if (options.index && !seeding && what !== "DEPOSIT" && what !== "WITHDRAW") return void unsaid.unshift(e);
-        entries.unshift(e);
+        const time = at ?? now(), own = OWN.includes(what); // prettier-ignore
+        const e: Ent = { seq: placeOf(time, own), time, what, market: null, side: null, order: null, base: null, quote: null, fee: null, fee_token: null, avg, memo: "", mode: null, borrowed: null, repaid: null, interest: null, loan_token: null, to: null, ...row };
+        if (options.index && !seeding && own) return void unsaid.unshift(e);
+        entries.push(e);
+        entries.sort(newestFirst);
     }
-    /** A pool entered or left: one line. What was paid into it for the shares (out of the exchange balance) or out of it for them, of each token. */
-    const pooled = (what: "ENTER" | "EXIT", market: MarketId, of: { base: TokenId; quote: TokenId }, base: Quantity, quote: Quantity, at?: Time) =>
-        log(what, { market, token: base > 0n ? of.base : of.quote, amount: base > 0n ? base : quote, incoming: what === "EXIT", base: base > 0n ? base : null, quote: quote > 0n ? quote : null }, at); // prettier-ignore
-    /** Proceeds of the person's orders paid to them by ONE action: one line, summed by token; of one order, or of several (`order` null). */
-    function paidOut(paid: { o: Ord; amount: Quantity }[], order: bigint | null) {
-        const got = paid.filter((p) => p.amount > 0n);
-        if (!got.length) return;
-        const m = M_(got[0].o.market), of = (token: TokenId) => got.reduce((sum, p) => sum + (receives(p.o) === token ? p.amount : 0n), 0n); // prettier-ignore
-        const base = of(m.base), quote = of(m.quote); // prettier-ignore
-        log("PAYOUT", { market: m.id, order, token: base > 0n ? m.base : m.quote, amount: base > 0n ? base : quote, incoming: true, base: base > 0n ? base : null, quote: quote > 0n ? quote : null });
+    /**
+     * A pool entered or left: one line, the shares' own (`token`, `amount`: the pool's share token and the shares).
+     * `base`, `quote`: what was paid into the pool for them (out of the exchange balance) or out of it for them, of each token.
+     */
+    const pooled = (what: "ENTER" | "EXIT", m: Pick<M, "id" | "share">, base: Quantity, quote: Quantity, shares: Quantity, at?: Time) =>
+        log(what, { market: m.id, token: m.share, amount: shares, incoming: what === "EXIT", base: base > 0n ? base : null, quote: quote > 0n ? quote : null }, at); // prettier-ignore
+    /** What an order's settling did: what it paid the person of proceeds; and, of an order of the Margin account, what of the loan was paid back by it, and the loan's token (null: nothing was). */
+    type Settled = { paid: Quantity; repaid: Quantity; loan: TokenId | null };
+    /**
+     * PROCEEDS OF ONE ORDER PAID TO THE PERSON: one line, which names the order: the token paid and how much (under the
+     * market's base or its quote, whichever that is), and the account it was paid into. It has no loan part. Nothing
+     * was paid: no line.
+     */
+    function paidOut(o: Ord, amount: Quantity, at: Time) {
+        if (amount <= 0n) return;
+        const m = M_(o.market), token = receives(o); // prettier-ignore
+        log("PAYOUT", { market: m.id, order: o.id, token, amount, incoming: true, base: token === m.base ? amount : null, quote: token === m.quote ? amount : null, mode: o.mode }, at);
+    }
+    /**
+     * A LOAN PAID BACK, the exchange's own line: by what one order paid or gave back (`order`), by a move into the
+     * margin account (`to`), or by the orders one "Cancel all" cancelled (neither). Nothing was paid back: no line.
+     * (No interest runs in this simulation: none of a payment is interest.)
+     */
+    function repaidBy(market: MarketId, token: TokenId, repaid: Quantity, by: { order?: bigint; to?: MoveTo }, at: Time) {
+        if (repaid <= 0n) return;
+        log("REPAY", { market, token, amount: repaid, incoming: false, mode: "MARGIN", borrowed: 0n, repaid, interest: 0n, loan_token: token, order: by.order ?? null, to: by.to ?? null }, at);
+    }
+    /** The lines of ONE order settled (collected, cancelled, expired): its payout, and the loan that paid back, which names the order. */
+    function settledOne(o: Ord, did: Settled, at: Time) {
+        paidOut(o, did.paid, at);
+        if (did.loan !== null) repaidBy(o.market, did.loan, did.repaid, { order: o.id }, at);
     }
     /**
      * `covered`: A FORCED COVER THAT HAS HAPPENED. A long of 0.1 BTC came to where its collateral was worth 1.055 x what
@@ -514,9 +546,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         seed = save;
         log("DEPOSIT", { token: 3, amount: 100_000_000n, incoming: true }, NOW - 86460);
         log("DEPOSIT", { token: 2, amount: 300_000_000n, incoming: true }, NOW - 86400);
-        pooled("ENTER", 1, SPEC[1], 1_200_000n, 768_000_000n, NOW - 40000);
+        pooled("ENTER", M_(1), 1_200_000n, 768_000_000n, (1_200_000n * M_(1).T) / M_(1).X, NOW - 40000);
         log("FILL", { market: 2, side: "SELL", token: 2, amount: 15_990_000n, incoming: true, base: 50_000_000n, quote: 15_990_000n, fee: 50_051n }, NOW - 9100);
-        log("PAYOUT", { market: 1, order: 9098n, token: 3, amount: 4_000_000n, incoming: true, base: 4_000_000n }, NOW - 5400);
+        log("PAYOUT", { market: 1, order: 9098n, token: 3, amount: 4_000_000n, incoming: true, base: 4_000_000n, mode: "SPOT" }, NOW - 5400);
         log("FILL", { market: 1, side: "BUY", token: 3, amount: 10_000_000n, incoming: true, base: 10_000_000n, quote: 63_984_400n, fee: 64_049n }, NOW - 2600);
         // (the forced cover's one line, AS THE PLUGIN SAYS ONE: what was sold, the charge in it; what that paid back of
         // the loan, in the loan's token; the cover's own price; the charge, in atoms of the token sold)
@@ -678,11 +710,12 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         if (short > 0n) add(borrowed, token, short);
         return short;
     };
-    /** The Margin account receives: what is borrowed of it is paid back first. */
-    const marginGets = (token: TokenId, amount: bigint) => {
+    /** The Margin account receives: what is borrowed of it is paid back first. What was paid back. */
+    const marginGets = (token: TokenId, amount: bigint): Quantity => {
         const back = min(get(borrowed, token), amount);
         add(borrowed, token, -back);
         add(margin, token, amount - back);
+        return back;
     };
     /** (What of it was borrowed: nothing, but on the Margin account.) */
     const pays = (mode: Mode, token: TokenId, amount: bigint): Quantity => {
@@ -690,7 +723,12 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         add(spot, token, -amount);
         return 0n;
     };
-    const gets = (mode: Mode, token: TokenId, amount: bigint) => (mode === "MARGIN" ? marginGets(token, amount) : add(spot, token, amount));
+    /** (What of a loan it paid back: nothing, but on the Margin account.) */
+    const gets = (mode: Mode, token: TokenId, amount: bigint): Quantity => {
+        if (mode === "MARGIN") return marginGets(token, amount);
+        add(spot, token, amount);
+        return 0n;
+    };
     /** Of a token in the Margin account, what may leave: what is over 1.25 x what is owed. */
     function movableOf(token: TokenId): Quantity {
         const k = M_(MARGIN_MARKET), P = poolPrice(k), a = macct(), has = get(margin, token); // prettier-ignore
@@ -1089,26 +1127,28 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         // An order that only rests leaves no line.
         if (traded) log("FILL", { market: m.id, side: order.side, token: buy ? m.base : m.quote, amount: buy ? q.base : q.quote, incoming: true, base: q.base, quote: q.quote, fee: q.fee, order: rest?.id ?? null });
     }
-    /** The order's proceeds are the person's: what was paid (nothing: none were waiting). */
-    function collect(o: Ord): Quantity {
-        const paid = o.claimable;
-        if (paid > 0n) gets(o.mode, receives(o), paid);
+    /** The order's proceeds are the person's: what was paid (nothing: none were waiting), and what of a loan that paid back. */
+    function collect(o: Ord): Settled {
+        const paid = o.claimable, repaid = paid > 0n ? gets(o.mode, receives(o), paid) : 0n; // prettier-ignore
         o.claimable = 0n;
-        return paid;
+        return { paid, repaid, loan: repaid > 0n ? receives(o) : null };
     }
-    /** The order is cancelled: its proceeds and what was left of it are the person's again. What it paid of proceeds. */
-    function removeOrder(o: Ord): Quantity {
+    /**
+     * The order is cancelled: its proceeds and what was left of it are the person's again. What it paid of proceeds
+     * (what it gives back of itself is no payout); and what of a loan the two paid back (one loan a market, of one token).
+     */
+    function removeOrder(o: Ord): Settled {
         const token = offers(o), back = o.remaining; // prettier-ignore
         orders = orders.filter((x) => x !== o);
-        const paid = collect(o);
+        const did = collect(o);
         if (back > 0n) {
             addToLevel(o.market, o.side, o.price, -back, o.kind === "LEND");
             // (an order of the Margin account: what comes back pays its loan back first)
-            if (o.mode === "MARGIN") marginGets(token, back);
-            else add(spot, token, back);
+            const gave = gets(o.mode, token, back);
+            if (gave > 0n) Object.assign(did, { repaid: did.repaid + gave, loan: token });
         }
         edges(M_(o.market));
-        return paid;
+        return did;
     }
     /**
      * EXPIRATION IS THE CLIENT'S (plugin.schema, change 3): at the time the person chose the plugin sends the cancel, if it
@@ -1121,7 +1161,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             if (o.expires === null || o.expires > now()) continue;
             if (!o.autoOn) { if (!o.due) { o.due = true; any = true; } continue; } // prettier-ignore
             if (o.kind === "LEND" && o.earning) { if (!o.notice_ends) { o.notice_ends = now() + NOTICE; any = true; } continue; } // prettier-ignore
-            paidOut([{ o, amount: removeOrder(o) }], o.id);
+            settledOne(o, removeOrder(o), now());
             any = sent = true;
         }
         if (sent) block++;
@@ -1182,9 +1222,14 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         if (!tokens.some((t) => t.id === token)) return "no token";
         if (get(wallet, token) < amount) return "insufficient funds";
         add(wallet, token, -amount);
-        if (target === "MARGIN") marginGets(token, amount);
-        else add(spot, token, amount);
-        log("DEPOSIT", { token, amount, incoming: true });
+        const at = now();
+        log("DEPOSIT", { token, amount, incoming: true }, at);
+        if (target !== "MARGIN") return void add(spot, token, amount);
+        // (as the plugin sends it: the deposit, then the move into the margin account, in one transaction; what that
+        // pays back of the loan is the exchange's own line)
+        const repaid = marginGets(token, amount);
+        log("MOVE", { market: MARGIN_MARKET, token, amount, incoming: true, mode: "MARGIN", to: "MARGIN" }, at);
+        repaidBy(MARGIN_MARKET, token, repaid, { to: "MARGIN" }, at);
     }, "BALANCES", "POSITIONS"); // prettier-ignore
 
     const hooks: Dummy = {
@@ -1226,7 +1271,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                 user ? entries.filter((e) => (market === null || e.market === market) && (!what || what.includes(e.what)) && (order === null || e.order === order) && (before === null || e.seq < before)).slice(0, Math.min(last, 100)).map((e) => ({ ...e, final: e.time <= finalTime() })) : [],
             ); // prettier-ignore
         },
-        // (A line of the person's own action is not said yet. It is, and this is over, when the picture is read again.)
+        // (One of the exchange's own lines of the person's action is not said yet. It is, and this is over, when the picture is read again.)
         history_state: open<HistoryState>(["HISTORY", "SESSION"], () => {
             const unsaidNow = !!user && unsaid.length > 0;
             return { behind: unsaidNow && options.index === "behind", failed: user && (show === "unread" || (unsaidNow && options.index === "failed")) ? UNREAD_WORDS : null };
@@ -1290,14 +1335,14 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             add(spot, quote, -quoteAmount);
             add(spot, share, baseAmount);
             // (a market's creation is its pool's first entry: what was paid into the pool, of each token)
-            pooled("ENTER", id, { base, quote }, baseAmount, quoteAmount);
+            pooled("ENTER", M_(id), baseAmount, quoteAmount, baseAmount);
         }, ...ALL), // prettier-ignore
         place_limit: (order) => send(delay ? 900 : 0, () => place(order, null), ...ALL),
         take: (market, side, amount, worst, atLeast, mode) => send(delay, () => place({ market, mode: mode ?? "SPOT", side, amount, limit: worst, kind: "STANDARD", expires: null, auto: false }, atLeast), ...ALL),
         cancel: (id) => send(delay ? 600 : 0, () => {
             const o = orders.find((o) => o.id === id);
             if (!o) return "no order";
-            paidOut([{ o, amount: removeOrder(o) }], o.id);
+            settledOne(o, removeOrder(o), now());
         }, "MARKETS", "BOOK", "BALANCES", "ORDERS", "POSITIONS"), // prettier-ignore
         cancel_all: (market) => send(delay ? 600 : 0, () => {
             if (!markets.has(market)) return "no market";
@@ -1305,15 +1350,22 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             // open. `orders` is in the order of the ids.)
             const mineHere = orders.filter((o) => o.market === market);
             if (!mineHere.length) return "nothing done";
-            // (ONE line for what the cancelled orders paid of proceeds, summed; none where they paid nothing.)
-            paidOut(mineHere.slice(0, CANCEL_ALL_MAX).map((o) => ({ o, amount: removeOrder(o) })), null);
+            // (A payout's line for EACH order that paid proceeds, none for one that paid none; and ONE line for what the
+            // cancelled orders paid back of the loan, which names no order.)
+            const at = now(), back: Settled = { paid: 0n, repaid: 0n, loan: null }; // prettier-ignore
+            for (const o of mineHere.slice(0, CANCEL_ALL_MAX)) {
+                const did = removeOrder(o);
+                paidOut(o, did.paid, at);
+                if (did.loan !== null) Object.assign(back, { repaid: back.repaid + did.repaid, loan: did.loan });
+            }
+            if (back.loan !== null) repaidBy(market, back.loan, back.repaid, {}, at);
             return { more: mineHere.length > CANCEL_ALL_MAX };
         }, "MARKETS", "BOOK", "BALANCES", "ORDERS", "POSITIONS"), // prettier-ignore
         claim: (id) => send(delay, () => {
             const o = orders.find((o) => o.id === id);
             if (!o) return "no order";
             if (o.claimable <= 0n) return "nothing done";
-            paidOut([{ o, amount: collect(o) }], o.id);
+            settledOne(o, collect(o), now());
             if (o.remaining <= 0n) orders = orders.filter((x) => x !== o);
         }, "BALANCES", "ORDERS", "POSITIONS"), // prettier-ignore
         set_expiry: (id, time, auto) => send(0, () => {
@@ -1352,7 +1404,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             // the entrant bought the base, a sale where they sold it, with what was traded of each token)
             onTape(m, e.bought.base > 0n ? "BUY" : "SELL", e.sold.base + e.bought.base, e.sold.quote + e.bought.quote);
             // (the line of an entry: what went into the pool for the shares, of each token; nothing of its conversion)
-            pooled("ENTER", market, m, e.paid_in.base, e.paid_in.quote);
+            pooled("ENTER", m, e.paid_in.base, e.paid_in.quote, e.shares);
         }, "MARKETS", "POOL", "BALANCES", "TRADES", "CANDLES"), // prettier-ignore
         exit_pool: (market, shares, atLeastBase, atLeastQuote) => send(delay, () => {
             const m = markets.get(market);
@@ -1378,15 +1430,18 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                 add(spot, m.base, w.base);
                 add(spot, m.quote, w.quote);
             }
-            pooled("EXIT", market, m, w.base, w.quote);
+            pooled("EXIT", m, w.base, w.quote, shares);
         }, "MARKETS", "POOL", "BALANCES", "EXITS"), // prettier-ignore
         forget_history: () => Promise.resolve(true),
         to_margin: (market, token, amount) => marginOf(market) ? marginNotOpen() : send(delay, () => {
             if (amount <= 0n) return "zero amount";
             if (get(spot, token) < amount) return "insufficient funds";
             add(spot, token, -amount);
-            marginGets(token, amount);
-            log("MOVE", { market, token, amount, incoming: true, mode: "MARGIN", to: "MARGIN" });
+            // (a move in of the token owed pays the loan back first: the move's own line has no loan part, and what was
+            // paid back is the exchange's own line)
+            const at = now(), repaid = marginGets(token, amount); // prettier-ignore
+            log("MOVE", { market, token, amount, incoming: true, mode: "MARGIN", to: "MARGIN" }, at);
+            repaidBy(market, token, repaid, { to: "MARGIN" }, at);
         }, "BALANCES", "POSITIONS", "HISTORY"), // prettier-ignore
         to_spot: (market, token, amount) => marginOf(market) ? marginNotOpen() : send(delay, () => {
             if (amount <= 0n) return "zero amount";
@@ -1423,8 +1478,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         refresh() {
             // (whether the picture is live is the node's to say; a press reads it again, once)
             // (The lines not said until now take their own places among those said meanwhile: newest first, by seq.)
-            entries.unshift(...unsaid);
-            entries.sort((a, b) => (a.seq < b.seq ? 1 : a.seq > b.seq ? -1 : 0));
+            entries.push(...unsaid);
+            entries.sort(newestFirst);
             unsaid = [];
             // (the wallet is asked again, and here it then says the person's rows)
             norows = null;

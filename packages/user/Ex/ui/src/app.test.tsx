@@ -311,7 +311,9 @@ describe("the page", () => {
         expect([line.what, line.order !== null, line.avg]).toEqual(["FILL", true, { quote: line.quote, base: line.base }]);
         // (another trade after it: the market's last price is no longer that trade's own)
         await act(async () => void (await hooks.take(1, "SELL", 20_000_000n, { quote: 1n, base: 1_000_000n }, 0n)));
-        // Proceeds of an order of hers, collected: a line of what was paid.
+        // Proceeds of an order of hers, collected: a line of what was paid. (A second after the trades: within one second
+        // a trade's line stands above a payout's, whichever was made first.)
+        (globalThis as unknown as { exMock: Dummy }).exMock.advance(1);
         await act(async () => void (await hooks.claim(9102n)));
         const [payout] = rowsOf(await first(hooks.history(null, ["PAYOUT"], null, 1, null)));
         await act(async () => [...doc.querySelectorAll("#atabs button")].find((b) => b.textContent?.startsWith("History"))!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
@@ -346,6 +348,9 @@ describe("the page", () => {
         const [left] = rowsOf(await first(hooks.history(null, ["EXIT"], null, 1, null)));
         const [entered] = rowsOf(await first(hooks.history(null, ["ENTER"], null, 1, null)));
         expect([entered.base! > 0n && entered.base! < 10_000_000n, entered.quote! > 0n, left.base! > 0n, left.quote! > 0n]).toEqual([true, true, true, true]);
+        // (EACH LINE'S OWN TOKEN AND AMOUNT ARE THE POOL'S SHARES, got or given: the row shows the two amounts pooled, and nothing of the shares)
+        const shares = (await first(hooks.market(1)))!.share_token;
+        expect([entered.token, entered.amount > 0n, left.token, left.amount]).toEqual([shares, true, shares, 100_000_000n]);
         for (const [line, word] of [[entered, "Enter pool"], [left, "Exit pool"]] as const) {
             const cells = doc.querySelector(`#hlines tr[data-seq="${line.seq}"]`)!.querySelectorAll("td");
             expect([cells[1].textContent, cells[3].textContent, cells[4].textContent, cells[5].textContent]).toEqual([word, `${px.base(line.base!)} BTC + ${px.quote(line.quote!)} USD`, "—", "—"]);
@@ -387,10 +392,10 @@ describe("the page", () => {
         await act(async () => void (await hooks.cancel(9102n)));
         expect(cells().map((r) => r[0])).toEqual(before.map((r) => r[0]).filter((id) => id !== "9102"));
     });
-    it("cancel all that pays proceeds is one line, Cancelled orders paid out; while the exchange has not said the person's last action the history is marked Not live, and Refresh reads it", async () => {
+    it("cancel all leaves a line for EACH order that paid proceeds, Order paid out with that order's number and the one amount it paid, and none for an order that paid none: no line sums them; while the exchange has not said the person's last action the history is marked Not live, and Refresh reads it", async () => {
         let doc = await page("atab=history");
         let { hooks } = await import("#hooks");
-        const { first, rowsOf } = await import("./lib/history");
+        const { first } = await import("./lib/history");
         const { gridRatio } = await import("./lib/price");
         const { prices } = await import("./view");
         // (A sell order of hers at the best offer is bought into, with funds paid in for it: her orders in the market
@@ -400,13 +405,17 @@ describe("the page", () => {
         await act(async () => void (await hooks.deposit(2, 820_000_000n, "SPOT", null, false)));
         await act(async () => void (await hooks.place_limit({ market: 1, mode: "SPOT", side: "SELL", amount: 1_000_000n, limit: gridRatio(best), kind: "STANDARD", expires: null, auto: false })));
         await act(async () => void (await hooks.take(1, "BUY", 100_000_000n, { quote: 1_000_000_000n, base: 1n }, 0n)));
-        expect((await first(hooks.orders(1))).filter((o) => o.claimable > 0n).map((o) => o.side).sort()).toEqual(["BUY", "SELL"]);
+        // (her four orders in the market: the purchase 9102 and the sale just placed have proceeds waiting, 9101 and 9107 none)
+        const mine = await first(hooks.orders(1)), sale = mine.at(-1)!, purchase = mine.find((o) => o.id === 9102n)!; // prettier-ignore
+        expect(mine.map((o) => [o.id, o.claimable > 0n])).toEqual([[9101n, false], [9102n, true], [9107n, false], [sale.id, true]]); // prettier-ignore
+        const shown = () => [...doc.querySelectorAll("#hlines tbody tr")].map((r) => [r.getAttribute("data-what"), r.querySelectorAll("td")[1].textContent, r.querySelectorAll("td")[3].textContent]);
+        const had = shown();
+        // (a second after the purchase: the cancel's lines are then the newest of the list)
+        (globalThis as unknown as { exMock: Dummy }).exMock.advance(1);
         await act(async () => void (await hooks.cancel_all(1)));
-        const [line] = rowsOf(await first(hooks.history(null, null, null, 1, null)));
-        expect([line.what, line.order, line.base! > 0n, line.quote! > 0n]).toEqual(["PAYOUT", null, true, true]);
-        // ONE line, in its own words, with what was paid of each token; it names no order.
-        const told = doc.querySelector(`#hlines tr[data-seq="${line.seq}"]`)!;
-        expect([told.querySelectorAll("td")[1].textContent, told.querySelectorAll("td")[3].textContent, told.querySelector("[data-order]")]).toEqual(["Cancelled orders paid out", `${px.base(line.base!)} BTC + ${px.quote(line.quote!)} USD`, null]);
+        // TWO lines more, the newest: a payout an order that had proceeds, each with its order's number and the one
+        // amount it paid; nothing for the two orders that had none, and nothing that sums the two.
+        expect(shown()).toEqual([["PAYOUT", `Order paid out #${sale.id}`, `${px.quote(sale.claimable)} USD`], ["PAYOUT", "Order paid out #9102", `${px.base(purchase.claimable)} BTC`], ...had]);
         expect(doc.querySelector("#notlive")).toBeNull();
         await act(async () => root?.unmount());
 

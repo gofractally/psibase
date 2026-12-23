@@ -1514,34 +1514,47 @@ describe("the entries to the transfer, and the word collateral", () => {
 });
 
 describe("the history's lines of a margin account, in the terminal's words", () => {
-    /** The plugin's own lines of the margin play, newest first: out of margin to the wallet (two lines: the move to the exchange balance and the withdrawal), a move back, a cancel that paid the loan, two loans at posting, a margin sale, the move in. */
+    /**
+     * The plugin's own lines of the margin play, newest first: out of margin to the wallet (two lines of one press: the
+     * withdrawal, and under it the move to the exchange balance), a move back, the loan that an order cancelled before
+     * it earned anything paid back, two loans at posting, a margin sale, the move in.
+     */
     const lines = said<Entry[]>("history-margin", "history");
 
-    it("each line's word, whether it names its order, and what stands under it: what it borrowed, repaid, and the interest in that; a figure of 0 has no line and nothing is said twice", async () => {
+    it("each line's word, whether it names its order, and what stands under it: what it borrowed, repaid, and the interest in that; a figure of 0 has no line and nothing is said twice. A LOAN PAID BACK is a line of its own, worded by what paid it back: one order (which it names), a move into the account, or the orders one Cancel all cancelled", async () => {
         const { marginLine, loanLines } = await import("./view");
+        const paid = lines[3], loan = lines[4]; // prettier-ignore
         expect(lines.map((e) => [e.what, e.to, marginLine(e), loanLines(e)])).toEqual([
-            ["MOVE", "SPOT", { word: "Moved to spot", order: false }, []],
             // (a withdrawal is no line of the margin account: it is worded as any withdrawal)
             ["WITHDRAW", null, null, []],
             ["MOVE", "SPOT", { word: "Moved to spot", order: false }, []],
-            // (a cancel that paid her nothing and paid the loan: the line's amount is what was paid back, so only the interest stands under it)
-            ["PAYOUT", null, { word: "Repaid from order", order: true }, [["of which interest", lines[3].interest]]],
+            ["MOVE", "SPOT", { word: "Moved to spot", order: false }, []],
+            // (A LOAN PAID BACK by what one order gave back: the line names the order. Its own amount is what was paid
+            // back: under it only the interest in that, never "Repaid" again.)
+            ["REPAY", null, { word: "Repaid from order", order: true }, [["of which interest", paid.interest]]],
             ["BORROW", null, { word: "Borrowed for order", order: true }, []],
             ["BORROW", null, { word: "Borrowed for order", order: true }, []],
             // (a trade of the margin account is worded as a trade; what it borrowed stands under it)
             ["FILL", null, null, [["Borrowed", lines[6].borrowed]]],
             ["MOVE", "MARGIN", { word: "Moved to margin", order: false }, []],
         ]);
-        expect([lines[3].amount, lines[3].repaid! > 0n, lines[3].interest! > 0n, lines[6].borrowed! > 0n, lines[4].borrowed! > 0n]).toEqual([0n, true, true, true, true]);
+        expect([lines[6].borrowed! > 0n, loan.borrowed! > 0n]).toEqual([true, true]);
+        // (the plugin's line of the loan paid back: what was paid back is its amount, in the loan's token; some of it interest; the order that gave it back)
+        expect([paid.amount === paid.repaid, paid.token === paid.loan_token, paid.repaid! > paid.interest!, paid.interest! > 0n, paid.borrowed, paid.order, loan.order]).toEqual([true, true, true, true, 0n, 3n, 3n]);
         // (a move the exchange itself paid into the wallet, which the page does not send: the service's own line of it)
-        expect(marginLine({ ...lines[0], to: "WALLET" })).toEqual({ word: "Moved to wallet", order: false });
-        // (what the play has no line of: several orders' cancel that paid the loan alone; a loan that names no order; a
-        // payment that also paid her something keeps the payout's words and says what was paid back under it)
-        const payout = lines[3], loan = lines[4]; // prettier-ignore
-        expect([marginLine({ ...payout, order: null }), marginLine({ ...loan, order: null }), marginLine({ ...payout, amount: 5n })]).toEqual([{ word: "Repaid from cancelled orders", order: false }, { word: "Borrowed", order: false }, null]);
-        expect(loanLines({ ...payout, amount: 5n })).toEqual([["Repaid", payout.repaid], ["of which interest", payout.interest]]);
-        // (a line that is not the margin account's has nothing under it, whatever figures it carries)
-        expect(loanLines({ ...payout, amount: 5n, loan_token: null })).toEqual([]);
+        expect(marginLine({ ...lines[1], to: "WALLET" })).toEqual({ word: "Moved to wallet", order: false });
+        // THE OTHER TWO WORDINGS of a loan paid back (the plugin's line, with what paid it back changed): by a move into
+        // the account; else by the orders one "Cancel all" cancelled.
+        const repay = (more: Partial<Entry>): Entry => ({ ...paid, ...more });
+        expect([marginLine(repay({ order: null, to: "MARGIN" })), marginLine(repay({ order: null }))]).toEqual([{ word: "Repaid", order: false }, { word: "Repaid from cancelled orders", order: false }]);
+        // (no interest in it: nothing under it; where the same action borrowed, that too)
+        expect([loanLines(repay({ interest: 0n })), loanLines(repay({ borrowed: 7n }))]).toEqual([[], [["Borrowed", 7n], ["of which interest", paid.interest]]]);
+        // (a trade that borrowed and paid back keeps all three under it)
+        expect(loanLines(repay({ what: "FILL", borrowed: 7n }))).toEqual([["Borrowed", 7n], ["Repaid", paid.repaid], ["of which interest", paid.interest]]);
+        // (a loan that names no order; and a payout is no line of the margin account's alone: it is worded as any payout)
+        expect([marginLine({ ...loan, order: null }), marginLine(repay({ what: "PAYOUT" }))]).toEqual([{ word: "Borrowed", order: false }, null]);
+        // (a line with no loan's token has nothing under it, whatever figures it carries)
+        expect(loanLines(repay({ what: "FILL", loan_token: null }))).toEqual([]);
     });
 
     it("the History table draws them so: the word, the order's number after it, the amount in its token, and the loan's lines under their line in the loan's token", async () => {
@@ -1565,11 +1578,12 @@ describe("the history's lines of a margin account, in the terminal's words", () 
         const rows = [...document.querySelectorAll("#hlines tbody tr")].map((r) => [r.getAttribute("data-what") ?? "under", cells(r)[1], cells(r)[3]]);
         const of = (atoms: bigint | null, t: typeof base) => `${amount(atoms!, t.precision)} ${t.id === base.id ? "BTC" : "USD"}`;
         expect(rows.filter((r) => r[0] !== "FILL")).toEqual([
-            ["MOVE", "Moved to spot", of(lines[0].amount, quote)],
             // (a withdrawal names no market: its token reads as her balances read it, by the market shown)
-            ["WITHDRAW", "Withdraw", of(lines[1].amount, quote)],
+            ["WITHDRAW", "Withdraw", of(lines[0].amount, quote)],
+            ["MOVE", "Moved to spot", of(lines[1].amount, quote)],
             ["MOVE", "Moved to spot", of(lines[2].amount, quote)],
-            ["PAYOUT", "Repaid from order #3", of(lines[3].repaid, base)],
+            // (the loan paid back: what was paid back, in the loan's token; right under it the interest in that)
+            ["REPAY", "Repaid from order #3", of(lines[3].amount, base)],
             ["under", "of which interest", of(lines[3].interest, base)],
             ["BORROW", "Borrowed for order #3", of(lines[4].amount, base)],
             ["BORROW", "Borrowed for order #1", of(lines[5].amount, base)],
