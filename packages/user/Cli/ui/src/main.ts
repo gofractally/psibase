@@ -20,6 +20,7 @@ import { type Channel, connect, rootHost, waitsForDock } from "./link";
 import { fromHex, startModule, toHex } from "./module";
 import { ENTER, shown } from "./screen";
 import { type Cmd, type Input, startShell } from "./shell";
+import { startWakes } from "./wakes";
 
 /** Numbers for the host's questions about files, apart from the shell's own. */
 const HOST_ASK = 1 << 30;
@@ -141,6 +142,9 @@ const start = async () => {
         for (const cmd of outcome.cmds) run(cmd);
     };
 
+    // A VIEW'S ONE TIMER (wakes.ts): set when the shell says a view asked for it, and the shell is told when it comes.
+    const wakes = startWakes((app, id) => feed({ t: "tick", app, id }));
+
     const chooser = (id: number, many: boolean) => {
         const input = document.createElement("input");
         input.type = "file";
@@ -242,6 +246,10 @@ const start = async () => {
                 return channels.get(cmd.app)?.live(cmd.id, fromHex(cmd.args));
             case "live_stop":
                 return channels.get(cmd.app)?.liveStop(cmd.id);
+            case "wake":
+                return wakes.set(cmd.app, cmd.id, Number(cmd.args));
+            case "wake_stop":
+                return wakes.stop(cmd.app);
             case "choose":
                 if (asking === cmd.id) asking = undefined;
                 return chooser(cmd.id, cmd.args === "many");

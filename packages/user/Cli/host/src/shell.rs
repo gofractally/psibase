@@ -68,6 +68,11 @@ struct Asked {
 ///   (`args`: the query's bytes, hex); answered by [`Shell::live`] with
 ///   `id`, once for every answer, until [`Shell::live_end`].
 /// - `live_stop`: nothing more of `app`'s live query `id` is wanted.
+/// - `wake`: `app`'s view asked to be woken (`term.wake`): the page's one
+///   timer for that view, in place of the one before, for `args`
+///   milliseconds (a number); when it comes, [`Shell::tick`] with `app`
+///   and `id`.
+/// - `wake_stop`: `app`'s view waits for no wake any more.
 /// - `sign_in` (`app`: what to open afterwards, or empty), `sign_out`,
 ///   `switch` (`app`: the account): the browser's own rounds.
 /// - `choose`: show the browser's file chooser for the question `id`
@@ -125,6 +130,10 @@ pub struct Shell {
     home_selected: usize,
     asked: HashMap<u32, Asked>,
     next_call: u32,
+    /// The wake each view waits for (`term.wake`), by the page's number
+    /// for it. One for a view.
+    wakes: HashMap<String, u32>,
+    next_wake: u32,
     next_instance: u64,
     queue: VecDeque<(String, Envelope)>,
     /// The client's own question, while one is open, and what it is for.
@@ -180,6 +189,8 @@ impl Shell {
             home_selected: 0,
             asked: HashMap::new(),
             next_call: 0,
+            wakes: HashMap::new(),
+            next_wake: 0,
             next_instance: 0,
             queue: VecDeque::new(),
             question: None,
@@ -380,6 +391,7 @@ impl Shell {
                 self.log
                     .push(format!("{} stopped: {error}", view_address(app)));
                 self.let_go(|asked| asked.app == app);
+                self.wake(app, 0);
                 self.says(
                     app,
                     format!("{app} stopped"),
@@ -399,6 +411,10 @@ impl Shell {
         let Some(instance) = self.views.get(app).map(|view| view.instance) else {
             return;
         };
+        // A key takes the view's pending wake back: what it waited for was typed.
+        if method == "key" {
+            self.wake(app, 0);
+        }
         let envelope = Envelope {
             instance,
             from: HOST.to_string(),
@@ -666,6 +682,38 @@ impl Shell {
         self.answer(io, &app, asked.instance, asked.local, &app, result);
     }
 
+    /// A VIEW'S ONE TIMER (`term.wake`), by clpsi's rules
+    /// (rust/clpsi/src/driver.rs `Driver::wake`): a view has one pending
+    /// wake; the next takes its place, and 0 takes it back; it is never
+    /// sooner than `WAKE_SOONEST_MS` nor later than `WAKE_LATEST_MS`. The
+    /// timer itself is the page's, set once for each asking: nothing here
+    /// or there sets one again by itself.
+    fn wake(&mut self, app: &str, ms: u32) {
+        let had = self.wakes.remove(app).is_some();
+        if ms == 0 {
+            if had {
+                self.cmd("wake_stop", 0, app, "", "");
+            }
+            return;
+        }
+        self.next_wake += 1;
+        let id = self.next_wake;
+        self.wakes.insert(app.to_string(), id);
+        let ms = ms.clamp(term::WAKE_SOONEST_MS, term::WAKE_LATEST_MS);
+        self.cmd("wake", id, app, "", &ms.to_string());
+    }
+
+    /// The page's timer for `app`'s wake `id` came. A TICK IS ONLY EVER
+    /// THE ANSWER TO A WAKE: the view is told if that is still the wake
+    /// it waits for, and from then it waits for none.
+    pub fn tick(&mut self, io: &mut dyn ViewIo, app: &str, id: u32) {
+        if self.wakes.get(app) != Some(&id) {
+            return;
+        }
+        self.wakes.remove(app);
+        self.notify(io, app, term::TICK, psio::to_pssz(&()));
+    }
+
     /// An event `app`'s plugin emitted to its views: `json` is its
     /// arguments by name.
     pub fn event(&mut self, io: &mut dyn ViewIo, app: &str, name: &str, json: &str) {
@@ -762,6 +810,11 @@ impl Shell {
                 }
             }
             "quit" => self.view_done(io, app),
+            "wake" => {
+                if let Ok(a) = psio::from_pssz::<screen::wake>(body) {
+                    self.wake(app, a.ms);
+                }
+            }
             // The bytes of a file of the user's. On a terminal the user
             // names it by a path; a page has no paths: the user chooses it
             // in the browser's own chooser, after the client's own question.
@@ -1504,6 +1557,25 @@ mod tests {
         out[0].id
     }
 
+    /// The view asks the terminal to wake it in `ms` (it says so with its
+    /// next delivery, which an event of its plugin's brings): what the
+    /// page is told to do.
+    fn asks_wake(io: &mut Io, shell: &mut Shell, shop: u32, ms: u32) -> Vec<Cmd> {
+        io.will_send(shop, HOST, 0, "wake", psio::to_pssz(&(ms,)));
+        shell.event(io, "shop", "changed", r#"{"item":"tea"}"#);
+        shell.take_cmds()
+    }
+
+    fn ticks(io: &Io, member: u32) -> usize {
+        io.heard(member, term::TICK).len()
+    }
+
+    fn told(cmds: &[Cmd]) -> Vec<(&str, &str, &str)> {
+        cmds.iter()
+            .map(|c| (c.c.as_str(), c.app.as_str(), c.args.as_str()))
+            .collect()
+    }
+
     fn item(block: u32, pending: bool, followed: bool, answer: &[u8]) -> Live {
         Live {
             block,
@@ -1825,6 +1897,98 @@ mod tests {
                 "a view the page read as of contract {contract}"
             );
         }
+    }
+
+    #[test]
+    fn a_view_is_woken_once_for_a_wake_it_asked_for_never_sooner_or_later_than_the_limits() {
+        let (mut io, mut shell, www, shop) = opened();
+        let out = asks_wake(&mut io, &mut shell, shop, 1000);
+        assert_eq!(told(&out), [("wake", "shop", "1000")]);
+        let id = out[0].id;
+        shell.tick(&mut io, "shop", id);
+        assert_eq!(ticks(&io, shop), 1);
+        assert!(
+            cmds(&mut shell).is_empty(),
+            "a tick sets no timer: a view that wants another asks for it"
+        );
+        // A TICK ONLY ANSWERS A WAKE: the same one again is nothing, and
+        // neither is one under a number no wake of this view has.
+        shell.tick(&mut io, "shop", id);
+        shell.tick(&mut io, "shop", id + 1);
+        assert_eq!(ticks(&io, shop), 1);
+        // The soonest and the latest, whatever a view asks for.
+        let out = asks_wake(&mut io, &mut shell, shop, 1);
+        assert_eq!(told(&out), [("wake", "shop", "50")]);
+        let out = asks_wake(&mut io, &mut shell, shop, 3_600_000);
+        assert_eq!(told(&out), [("wake", "shop", "60000")]);
+        // A view's wake is its own: its number wakes no other.
+        shell.tick(&mut io, "www", out[0].id);
+        assert_eq!(ticks(&io, www), 0);
+    }
+
+    #[test]
+    fn the_next_wake_takes_the_place_of_the_one_before_and_0_or_a_key_takes_it_back() {
+        let (mut io, mut shell, _www, shop) = opened();
+        let first = asks_wake(&mut io, &mut shell, shop, 1000)[0].id;
+        let out = asks_wake(&mut io, &mut shell, shop, 2000);
+        assert_eq!(
+            told(&out),
+            [("wake", "shop", "2000")],
+            "the page's one timer for the view is set anew"
+        );
+        let second = out[0].id;
+        shell.tick(&mut io, "shop", first);
+        assert_eq!(ticks(&io, shop), 0, "the wake before is waited for no more");
+        shell.tick(&mut io, "shop", second);
+        assert_eq!(ticks(&io, shop), 1);
+
+        // 0 takes it back; with none pending it is nothing.
+        let third = asks_wake(&mut io, &mut shell, shop, 1000)[0].id;
+        let out = asks_wake(&mut io, &mut shell, shop, 0);
+        assert_eq!(told(&out), [("wake_stop", "shop", "")]);
+        shell.tick(&mut io, "shop", third);
+        assert_eq!(ticks(&io, shop), 1);
+        assert!(asks_wake(&mut io, &mut shell, shop, 0).is_empty());
+
+        // A key to the view takes it back: what it waited for was typed.
+        let fourth = asks_wake(&mut io, &mut shell, shop, 1000)[0].id;
+        shell.key(&mut io, key("x"));
+        assert_eq!(told(&shell.take_cmds()), [("wake_stop", "shop", "")]);
+        shell.tick(&mut io, "shop", fourth);
+        assert_eq!(ticks(&io, shop), 1);
+
+        // A key to another view is not this one's, and a view that is not
+        // in front is woken all the same.
+        let fifth = asks_wake(&mut io, &mut shell, shop, 1000)[0].id;
+        shell.key(&mut io, key("F1"));
+        shell.key(&mut io, key("j"));
+        assert!(shell.take_cmds().is_empty());
+        shell.tick(&mut io, "shop", fifth);
+        assert_eq!(ticks(&io, shop), 2);
+    }
+
+    #[test]
+    fn a_view_that_stopped_waits_for_no_wake_and_the_pages_timer_for_it_is_stopped() {
+        let (mut io, mut shell, _www, shop) = opened();
+        asks_wake(&mut io, &mut shell, shop, 1000);
+        io.0.borrow_mut().trap[shop as usize] = true;
+        shell.event(&mut io, "shop", "changed", r#"{"item":"tea"}"#);
+        assert_eq!(told(&shell.take_cmds()), [("wake_stop", "shop", "")]);
+    }
+
+    #[test]
+    fn the_pages_timer_reaches_the_view_as_its_tick() {
+        use crate::input::{apply, In};
+        let (mut io, mut shell, _www, shop) = opened();
+        let id = asks_wake(&mut io, &mut shell, shop, 1000)[0].id;
+        let came = In {
+            t: "tick".to_string(),
+            app: "shop".to_string(),
+            id,
+            ..In::default()
+        };
+        apply(&mut shell, &mut io, came);
+        assert_eq!(ticks(&io, shop), 1);
     }
 
     #[test]

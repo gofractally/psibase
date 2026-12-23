@@ -11,6 +11,7 @@
 //!   live       id, block, pending, followed, text (what the query selects, packed, hex): one
 //!              answer of a live query
 //!   live_end   id, ok (its plugin ended it), text (not ok: why): the live query is over
+//!   tick       app, id: the page's timer for the view's wake `id` came
 //!   state      app, kind (the status), text (the reason), user
 //!   present    app, name (the route), text (the request)
 //!   pick       app, id, ok (more than one may be chosen): the client's own question before the
@@ -95,6 +96,7 @@ pub fn apply(shell: &mut Shell, io: &mut dyn ViewIo, event: In) {
             Err(why) => shell.log.push(format!("a live query's answer is {why}")),
         },
         "live_end" => shell.live_end(io, event.id, (!event.ok).then_some(event.text.as_str())),
+        "tick" => shell.tick(io, &event.app, event.id),
         "event" => shell.event(io, &event.app, &event.name, &event.text),
         "state" => shell.state(&event.app, &event.kind, &event.text, &event.user),
         "present" => shell.present(io, &event.app, &event.name, &event.text),
