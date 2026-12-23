@@ -59,6 +59,23 @@ pub const HELD_TERMS: tokens::Terms =
 /// token is called `btc` (a name that is its issuer's account name is
 /// shown alone).
 pub const TOKEN_NAME: &str = "btc";
+/// What the bridge gives up for its token: all three of an issuer's rights
+/// over what others hold. It can neither take the token back, freeze it
+/// nor cancel it, as psi's issuer cannot; an exchange lists only such a
+/// token. It still mints and burns, which is the bridge's work.
+pub const GIVEN_UP: tokens::TokenSettings = tokens::TokenSettings::UNRECALLABLE
+    .with(tokens::TokenSettings::UNFREEZABLE)
+    .with(tokens::TokenSettings::UNCANCELLABLE);
+/// What the token is, in the bridge's words: a wallet shows it beside the
+/// token's unique name (`tokens.describe`: at most 60 characters). The
+/// token has no display name and no words for a coin's rim: it is shown by
+/// its unique name, `btc`.
+pub const DESCRIPTION: &str = "Bitcoin, kept 1 for 1 by the bridge";
+/// The bridge's name for what it holds for an account ([`HELD`]): a wallet
+/// shows it under the bridge's account name where it would otherwise say
+/// the kind's number (`tokens.nameKind`: at most 24 bytes). They are the
+/// words of the app's own Bridge screen.
+pub const HELD_NAME: &str = "Held for you";
 /// What the bridge holds for `account`.
 pub fn held_for(account: AccountNumber) -> Address {
     Address::held(SERVICE, account, HELD)
@@ -626,8 +643,8 @@ pub mod service {
         assert_eq!(p.network, relay.network, "Relay network mismatch");
         let t = Tokens::call();
         // The bridge is the token's issuer, for good: it creates it, with
-        // its name, and gives up taking funds back by its right as
-        // issuer (unrecallable). It routes nothing of the token to
+        // its name, and GIVES UP ALL THREE OF AN ISSUER'S RIGHTS over what
+        // others hold ([`GIVEN_UP`]). It routes nothing of the token to
         // itself: the token is an ordinary one that any account may
         // accept, hold and send. Nobody but the bridge puts the token
         // into the bridge's own balance; and the escrow it holds for each
@@ -635,12 +652,17 @@ pub mod service {
         let token = t.createNamed(
             8.try_into().unwrap(),
             u64::MAX.into(),
-            tokens::TokenSettings::UNRECALLABLE,
+            GIVEN_UP,
             tokens::Proxies::NONE,
             psibase::services::token_types::TokenName::from_exact(TOKEN_NAME).unwrap(),
         );
         t.setState(token, tokens::STATE_REJECT);
         t.setOffer(token, HELD, Some(HELD_TERMS));
+        // WHAT A WALLET SHOWS OF IT is registered with the token service,
+        // once, here: what the token is, and the name of what the bridge
+        // holds for an account. No wallet asks the bridge's own code.
+        t.describe(token, String::new(), DESCRIPTION.into(), String::new());
+        t.nameKind(HELD.0, HELD_NAME.into());
         let config = Config {
             policy: serde_json::to_string(&p).unwrap(),
             token,
