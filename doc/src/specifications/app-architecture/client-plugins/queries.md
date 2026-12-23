@@ -88,3 +88,39 @@ what its tables have reached: a service's query says so itself (tokens answers a
 `headBlock` beside `history`, and the plugin reads the page again while that is behind). A
 transaction is one push; its effect arrives as events. See [Events](../events.md) and
 gofractally/psibase#2311.
+
+## Implementation
+
+- **Transport.** A module of contract 2 (`export! { contract: 2, ... }`,
+  `rust/psibase_client_plugin/src/macros.rs`) implements `fn live(query: Vec<u8>) -> Live`.
+  `live::serve` sends the next item only when its packed bytes differ from the last;
+  `live::open` and `live::watch` open another module's live query (`src/live.rs`). The
+  broker's side for a page (`rust/psibase_broker/src/live.rs`) carries a page's live query of
+  its own app's plugin only, of at most 64 KiB. The browser host
+  (`Supervisor/ui/src/host/host.ts`) keeps at most 64 live queries a page. A page opens one
+  with `clientPlugin().live(...)` (`common-lib/src/client-plugin.ts`). An answer is at most
+  8 MiB (`MAX_ITEM_BYTES` in `rust/psibase_client_plugin/src/live.rs`,
+  `LIVE_ITEM_MAX_BYTES` in `common-lib/src/messaging/client-plugin.ts` and
+  `Home/ui/src/carry.ts`). Home carries it to the supervisor's frame and back in bytes
+  (`Home/ui/src/carry.ts`).
+- **Profiles.** `Live.followed`; a published schema with a `Query` root and descriptions
+  (`packages/user/Profiles/client-plugin/api/schema.graphql`); `live` and pending state in
+  the plugin; the service's public `Changed` event with bounded text and its fold; a page
+  (`ui/src/plugin-live.ts`) and a terminal view (`cli-view`) on the same queries; the field
+  `permission(what)` and the method `request_permission(what, why)`. In the list form
+  `profiles(accounts)` of a live query, a miss is null at its place
+  (`client-plugin/src/query.rs`). The plugin's call of the same name, which other apps'
+  plugins use, answers a name that is no account with an empty profile.
+- **Other apps.** The client plugins of Accounts, AuthDelegate, MultiAuth, Roles,
+  VirtualServer, AppStore, Chat, Contacts, KeyRoots, Psi and Tokens serve live queries too,
+  each with a `tests/live.rs`. The pages of Tokens, VirtualServer, AppStore and Psi have
+  their queries prepared by the build step `psibase_page_queries` (`web-apps.cmake`). The
+  pages of Profiles, Home, Contacts, Accounts, MultiAuth and AuthDelegate prepare theirs with
+  a Vite plugin of their own (`pql-prepared.vite.ts`). The run time is the workspace package
+  `packages/psio-pql-runtime`, imported as `psio/pql-runtime`; the example is
+  `tools/page-queries-example`.
+- **Walks.** `Profiles/ui/e2e/live.mjs` (the page) and `Profiles/ui/e2e/terminal.mjs` (the
+  terminal view beside the open page, a change each way); `Psi/ui/e2e/live.mjs`,
+  `AppStore/ui/e2e/live.mjs` and `Contacts/ui/e2e/live.mjs`.
+- **Not built.** `Mutation` and `Subscription` roots in plugin schemas (intents are methods
+  a page calls); a field resolved from another app's plugin. Who checks callers, the plugin or the broker, is an open design question.

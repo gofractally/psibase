@@ -91,3 +91,42 @@ authService }`), is `auth-delg`: that service answers an owner row whether or no
    browser host (its transactions without evidence are signed as before); if an app must
    take evidence from such an account, that is a case to design, not one that works by
    accident.
+
+## Implementation
+
+- **Runtime and broker.** `host.submit_with` and its bounds are in the runtime
+  (`rust/psibase_client_plugin/src/host.rs`). The broker applies its rules: the host's list
+  of an app's verify services, the key verifiers refused, and the rules for shared
+  transactions above.
+- **Terminal.** `clpsi` reads the list from `packages` and `auth-delg`, puts the claims
+  after the key's claim and the proofs after the signature, and says what a transaction
+  carried. `packages/deprecated/EthBridge/tests/evidence_test.py`, run by hand, publishes an
+  ETH bridge deposit with its proof from a client plugin against a node.
+- **Browser host.** `supervisor.wasm` exports `host_lists_verifiers` and `set_verifiers`
+  and hands the host call `verifiers` (`{"app"}`) and a submit's `evidence` to the host
+  as JSON. The host reads the list from the chain with nothing of the plugin's
+  (`host/verifiers.ts`, the terminal's rule and requests: `accounts` `getAccount`,
+  `auth-delg` `owner`, `packages` `installed`, the auth services and the owners now)
+  and answers the broker. The signing check reads it again at each of its three places (the
+  host, the frame of the page that asked, the signing frame's side) and treats a transaction
+  with evidence as a case of its own: never under `submit_under`, never asked about, the
+  bounds again. The signing frame's side adds each checked piece through the legacy
+  `transact` plugin's `add-evidence` and compares what is pushed with what was checked,
+  claims and proofs included; the key claim in front must be the key the vault signed with
+  and its proof the signature it made, and a transaction with evidence always has it.
+- **Limits in the browser.** The browser proof limits above apply. An account that signs
+  with no key sends no evidence, and one that signs with anything but one key cannot use the
+  host. The broker keeps the list until the host ends; the terminal forgets it when the
+  app's module changes; the check's own reads are of the moment. A plugin can send a host
+  call named `verifiers` itself: all it obtains is a new read of its own app's list (the
+  app is the broker's stamp, never an argument; one read at a time for an app).
+- **Tests.** `host/evidence.test.ts` and `host/host-evidence.test.ts`
+  (`Supervisor-ui-tests`). `e2e/client-host.mjs`, run by hand, reads the pushed claims and
+  proofs from the bytes. With the test service `VerifyMirror` (`packages/psibase_tests`, a
+  service carrying the verify flag) deployed on the test app's account, it shows a
+  transaction with evidence applied through the browser host and a wrong proof refused by
+  the chain; without `VerifyMirror` its evidence steps hold what is pushed and expect the
+  node's refusal.
+
+The browser path spans `rust/psibase_broker/src/wasm.rs`, `host/verifiers.ts`,
+`host/consent.ts` and `packages/system/Transact/plugin/shared/open_tx_table.rs`.

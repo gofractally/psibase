@@ -134,6 +134,8 @@ this way at all (the denylist below, and the one of them that may join), and the
 shapes. `clearHostState()` removes the plugins' tables, the permissions among them; on a new
 device the plugin has no row, so the user gives the permission again there.
 
+Legacy plugins and client plugins keep grants separately.
+
 ## Restricted services
 
 _The denylist_ (policy, by service, in the check): STANDING is refused for, and CONFIRMED

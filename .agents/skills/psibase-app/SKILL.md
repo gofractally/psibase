@@ -88,7 +88,7 @@ In a deployed service, never renumber a table, reorder its keys or change a stor
 
 ### 3. Query service
 
-Implement queries as described in **Reads** and **The interface** in `psibase-client-state`.
+Implement queries as described in **Reads** in `psibase-client-state` and in its [plugin interface reference](../psibase-client-state/references/plugin-interface.md).
 
 *Done when* every query is bounded and every lookup by key has a list form.
 
