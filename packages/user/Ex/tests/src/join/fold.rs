@@ -570,7 +570,7 @@ fn every_query_file_of_the_page_is_in_the_joins_list() {
     );
 }
 
-const PAGE: [(&str, &str, &str, &str); 27] = [
+const PAGE: [(&str, &str, &str, &str); 28] = [
     page!("auto-permission", "auto-permission", "{}"),
     page!("balances", "balances", "{}"),
     page!("balances of two", "balances", r#"{"tokens":[1,3]}"#),
@@ -628,8 +628,14 @@ const PAGE: [(&str, &str, &str, &str); 27] = [
     page!("positions", "positions", "{}"),
     page!("positions of a market", "positions", r#"{"market":1}"#),
     page!("wallet-tokens", "wallet-tokens", "{}"),
-    // (The person's history is the LAST: the test below reads it there.)
     page!("history-state", "history-state", "{}"),
+    // (Her deposits are her oldest lines: asked for by their kind, they are read however many newer lines
+    // she has.)
+    page!(
+        "history of deposits",
+        "history",
+        r#"{"what":["DEPOSIT"],"last":20}"#
+    ),
     page!("history", "history", r#"{"last":20}"#),
 ];
 
@@ -689,54 +695,80 @@ fn the_pages_queries_are_answered_by_the_plugin_over_the_chain_as_over_the_mock(
         })
         .collect();
 
+    // A LINE THAT IS A TRANSFER IS NUMBERED BY THE TOKEN SERVICE: its `seq` is the transfer's number there, whose
+    // low half is the service's own count of all it recorded (the mock's token service counts its own log,
+    // which has not the chain's other records). What both say of such a number is its high half, the time;
+    // the lines' ORDER is held as they come.
+    const OF_A_TRANSFER: [&str; 6] = ["DEPOSIT", "WITHDRAW", "PAYOUT", "MOVE", "ENTER", "EXIT"];
+    let by_time = |answer: &Value| -> Value {
+        let mut answer = answer.clone();
+        if let Some(lines) = answer["data"]["history"].as_array_mut() {
+            for line in lines {
+                if OF_A_TRANSFER.contains(&line["what"].as_str().unwrap_or_default()) {
+                    let seq = &line["seq"];
+                    let seq = seq
+                        .as_u64()
+                        .or_else(|| seq.as_str().and_then(|s| s.parse().ok()))
+                        .unwrap_or_else(|| panic!("a line's seq: {line}"));
+                    line["seq"] = Value::from(seq >> 32);
+                }
+            }
+        }
+        answer
+    };
     let mut differences = Vec::new();
-    for (((name, _, _, _), chain), mock) in PAGE.iter().zip(&over_chain).zip(&over_mock) {
+    for (((name, file, _, _), chain), mock) in PAGE.iter().zip(&over_chain).zip(&over_mock) {
         assert!(
             chain.get("data").is_some_and(|d| !d.is_null()),
             "{name}: the plugin answers nothing over the chain: {chain}"
         );
-        parted(name, chain, mock, &mut differences);
+        match *file {
+            "history" => parted(name, &by_time(chain), &by_time(mock), &mut differences),
+            _ => parted(name, chain, mock, &mut differences),
+        }
     }
-    // THE PERSON'S HISTORY. HER TRADES AND PAYOUTS are the exchange's own lines of her (`me.history`), the same
-    // over the chain and over the mock (held with every other query, above and below).
-    // HER DEPOSITS ARE NOT IN IT, OPEN (2026-12-19, with the owner): alice HAS transfers with the exchange
-    // (the token service's log holds them; the mock's is held to it record by record in `wire`), and they are
-    // read from the token service's transfers of the pair, which it answers from the pair's chain; that holds
-    // only the transfers of rows opened with `Terms::LINKS`, and a pair with no chain reads EMPTY: nothing is
-    // refused (Tokens/query-service, `transfersIn`). `ex` opens its rows without the bit
-    // (service/src/rules.rs, `TERMS_SPOT`). The mock's token service does the same where no trustee links
-    // (`MockTokens::links`: none here). This holds what is answered until that is decided, and is red the
-    // day the rows are linked.
-    let hers = rig
+    // THE PERSON'S HISTORY. HER TRADES are the exchange's own lines of her (`me.history`). HER DEPOSITS, HER
+    // PAYOUTS and her pool's lines are her transfers with the exchange as the wallet says them: over the
+    // chain a page of her own history read from the REAL token service by the wallet's own query
+    // (`Rig::with_of`), over the mock the same page of the mock's log. The same lines over both (held with
+    // every other query, above); and here, that they are there at all: her trades and her payouts among her
+    // newest lines, and every deposit she made, which only her transfers say.
+    let deposited = rig
         .mock
         .tokens
         .log
         .iter()
-        .filter(|r| [&r.from, &r.to].contains(&&model::Address::spot(ALICE)))
+        .filter(|r| {
+            r.to == model::Address::spot(ALICE)
+                && r.from != model::Address::spot(ALICE)
+                && r.data.is_empty()
+        })
         .count();
     assert!(
-        hers > 3,
-        "alice's exchange balance was moved by her three deposits and more since: {hers}"
+        (3..=20).contains(&deposited),
+        "alice's three deposits, and no more than one page shows: {deposited}"
     );
-    for (over, history) in [
-        ("the chain", over_chain.last().unwrap()),
-        ("the mock", over_mock.last().unwrap()),
-    ] {
-        let whats: Vec<&str> = history["data"]["history"]
-            .as_array()
-            .unwrap_or_else(|| panic!("the history over {over}: {history}"))
-            .iter()
-            .map(|line| line["what"].as_str().unwrap_or_default())
-            .collect();
-        assert!(
-            history["errors"].is_null() && whats.contains(&"FILL") && whats.contains(&"PAYOUT"),
-            "the history over {over} has her trades and her payouts: {history}"
-        );
-        assert!(
-            whats
+    for (over, answers) in [("the chain", &over_chain), ("the mock", &over_mock)] {
+        let whats = |name: &str| -> Vec<String> {
+            let at = PAGE.iter().position(|q| q.0 == name).unwrap();
+            let history = &answers[at];
+            assert!(history["errors"].is_null(), "{name} over {over}: {history}");
+            history["data"]["history"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name} over {over}: {history}"))
                 .iter()
-                .all(|what| ["FILL", "PAYOUT", "ENTER", "EXIT"].contains(what)),
-            "the history over {over} has no deposit of hers: {whats:?}"
+                .map(|line| line["what"].as_str().unwrap_or_default().to_string())
+                .collect()
+        };
+        let newest = whats("history");
+        assert!(
+            newest.iter().any(|what| what == "FILL") && newest.iter().any(|what| what == "PAYOUT"),
+            "the history over {over} has her trades and her payouts: {newest:?}"
+        );
+        assert_eq!(
+            whats("history of deposits"),
+            vec!["DEPOSIT".to_string(); deposited],
+            "the history over {over} has every deposit of hers"
         );
     }
     assert!(differences.is_empty(), "the plugin answers the page differently over the chain and over the mock: {differences:#?}");
@@ -830,8 +862,9 @@ fn her_own_trade_is_in_her_history_as_of_its_own_block_and_the_plugin_asks_as_of
     rig.sign_in(ALICE);
     let orders = rig.open("{ orders { id } }", "{}");
     rig.latest(&orders);
+    // (Her trades alone: her deposits are lines of the same list, read from her transfers.)
     let shown = rig.open(
-        "{ history(last: 20) { what market side order token amount base quote fee time } historyState { behind failed } }",
+        "{ history(what: [\"FILL\"], last: 20) { what market side order token amount base quote fee time } historyState { behind failed } }",
         "{}",
     );
     let first = rig.latest(&shown);

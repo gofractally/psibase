@@ -130,8 +130,7 @@ as the admin: `chain-lib.mjs`, `keeper`, `cmd: "node"`).
 The join holds the mock to the real services: every query text the plugin
 sends, the one subscription's text and every event's bytes are equal on
 both along a seeded stream, with no exception listed (`EXPECTED` in
-`tests/src/join/wire.rs` is empty: `me.transfers` is refused by both in
-the token service's words).
+`tests/src/join/wire.rs` is empty).
 
 ## How the parts meet
 

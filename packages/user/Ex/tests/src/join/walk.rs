@@ -603,44 +603,24 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
         "her market order, while no view shows the history",
     );
 
-    // ---- history. HER TRADES AND PAYOUTS are the exchange's own lines of her (`me.history`): read as of the
-    // block of her last action, and shown as the chain says them. HER DEPOSITS ARE NOT IN IT, OPEN (2026-12-19,
-    // with the owner): they are read from the token service's transfers of the pair (the person, the
-    // exchange), which it answers from the pair's chain; that holds only the transfers of rows opened with
-    // `Terms::LINKS`, and a pair with no chain reads EMPTY: nothing is refused (Tokens/query-service,
-    // `transfersIn`). `ex` opens its rows without the bit (service/src/rules.rs, `TERMS_SPOT`): the read is
-    // answered, with no row. This holds what the chain answers until that is decided: red the day the rows
-    // are linked. (The history's walk over pages is tested on the mock only: client-plugin/tests.)
+    // ---- history. HER TRADES are the exchange's own lines of her (`me.history`): read as of the block of her
+    // last action, and shown as the chain says them. HER DEPOSITS, HER PAYOUTS AND HER POOL'S LINES are her
+    // transfers with the exchange, as the wallet says them: one page of her own history, asked of the wallet
+    // once (`Rig::with_of`: read from the real token service by the wallet's own query), and no read of the
+    // exchange's query service for them. (The history's walk over pages is tested on the mock only:
+    // client-plugin/tests.)
+    open.rig.wallet.with_opened.clear();
     open.keys("Esc Esc 4");
     open.block();
     let reads = open.rig.reads_taken();
     assert!(
-        reads.len() == 2
-            && reads[0].contains("transfers(limit: 100)")
-            && reads[1].contains("history(last: 100)"),
+        reads.len() == 1 && reads[0].contains("history(last: 100)"),
         "{reads:?}"
     );
-    let (status, body) = open.rig.asked(Some(ALICE), &reads[0]);
-    let answer: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
-        (status, &answer["data"]["me"]["transfers"]),
-        (
-            200,
-            &serde_json::json!({ "rows": [], "upTo": 0, "more": false })
-        ),
-        "{answer}"
-    );
-    let hers = open
-        .rig
-        .mock
-        .tokens
-        .log
-        .iter()
-        .filter(|r| [&r.from, &r.to].contains(&&model::Address::spot(ALICE)))
-        .count();
-    assert!(
-        hers > 3,
-        "alice's exchange balance was moved by her deposits and more since: {hers}"
+        open.rig.wallet.with_opened,
+        [None],
+        "her newest transfers, asked of the wallet once: they are all she has"
     );
     // Her lines as the chain's own service says them, and the mock the same.
     let (said, _) = open.rig.both(
@@ -663,54 +643,105 @@ fn a_person_trades_on_the_chain_through_the_terminal_view(chain: Chain) -> Resul
             .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
             .unwrap_or_else(|| panic!("a number: {v}"))
     };
-    // (What a line gives the person: a buy the base, a sell the quote; a payout what was paid; a pool
-    // entered or left what was pooled.)
-    let chains: Vec<(String, u32, u64, u64)> = said
-        .iter()
-        .map(|l| {
-            let (base, quote) = (number(&l["base"]), number(&l["quote"]));
-            let took = l["kind"] == "TOOK";
-            let of_base = if took { l["side"] == "BUY" } else { base != 0 };
-            (
-                match l["kind"].as_str() {
-                    Some("TOOK") => "FILL",
-                    Some("PAID") => "PAYOUT",
-                    Some("ENTERED") => "ENTER",
-                    Some("EXITED") => "EXIT",
-                    other => panic!("a line of kind {other:?}"),
-                }
-                .to_string(),
-                number(&l["time"]) as u32,
-                number(&l[if of_base { "baseToken" } else { "quoteToken" }]),
-                if of_base { base } else { quote },
-            )
-        })
-        .collect();
-    let kinds: Vec<&str> = chains.iter().map(|l| l.0.as_str()).collect();
+    // THE EXCHANGE'S OWN LINES OF HER, by kind: (the time; what the line gave her: a buy the base, a sell the
+    // quote, a payout what was paid; a pool entered or left: what was pooled of the base and of the quote).
+    let of = |kind: &str| -> Vec<&Value> { said.iter().filter(|l| l["kind"] == kind).collect() };
+    let gave = |l: &Value| {
+        let (base, quote) = (number(&l["base"]), number(&l["quote"]));
+        let of_base = match l["kind"] == "TOOK" {
+            true => l["side"] == "BUY",
+            false => base != 0,
+        };
+        (
+            number(&l["time"]) as u32,
+            number(&l[if of_base { "baseToken" } else { "quoteToken" }]),
+            if of_base { base } else { quote },
+        )
+    };
+    let pooled = |l: &Value| {
+        let part = |v: &Value| Some(number(v)).filter(|atoms| *atoms != 0);
+        (
+            number(&l["time"]) as u32,
+            part(&l["base"]),
+            part(&l["quote"]),
+        )
+    };
+    assert_eq!(
+        said.len(),
+        of("TOOK").len() + of("PAID").len() + of("ENTERED").len() + of("EXITED").len(),
+        "a line of another kind: {said:?}"
+    );
     assert!(
-        kinds.contains(&"FILL") && kinds.contains(&"PAYOUT"),
-        "she traded and was paid out above: {kinds:?}"
+        !of("TOOK").is_empty() && !of("PAID").is_empty(),
+        "she traded and was paid out above: {said:?}"
     );
     // (She made the market, which is its pool's first entry, entered the pool and left it.)
     assert_eq!(
-        (
-            kinds.iter().filter(|k| **k == "ENTER").count(),
-            kinds.iter().filter(|k| **k == "EXIT").count()
-        ),
+        (of("ENTERED").len(), of("EXITED").len()),
         (2, 1),
-        "{kinds:?}"
+        "{said:?}"
     );
     assert!(open.model.history_known);
-    let shown: Vec<(String, u32, u64, u64)> = open
-        .model
-        .history
-        .iter()
-        .map(|e| (e.what.clone(), e.time, e.token as u64, e.amount))
-        .collect();
+    let shown = |what: &str| -> Vec<&ex_cli_view::model::HistoryRow> {
+        open.model
+            .history
+            .iter()
+            .filter(|e| e.what == what)
+            .collect()
+    };
+    let moved = |e: &&ex_cli_view::model::HistoryRow| (e.time, e.token as u64, e.amount);
+    // HER TRADES: the view holds them as the chain's own lines say them.
     assert_eq!(
-        shown, chains,
-        "the view holds her lines as the chain says them"
+        shown("FILL").iter().map(moved).collect::<Vec<_>>(),
+        of("TOOK").into_iter().map(gave).collect::<Vec<_>>(),
+        "the view holds her trades as the chain says them"
     );
+    // HER PAYOUTS AND HER POOL'S LINES, read from her transfers: each says what the exchange's own line of the
+    // same action says (the exchange still writes one; the view shows the transfer's alone, once).
+    assert_eq!(
+        shown("PAYOUT").iter().map(moved).collect::<Vec<_>>(),
+        of("PAID").into_iter().map(gave).collect::<Vec<_>>(),
+        "a payout is the transfer of what the exchange's line says was paid"
+    );
+    for (what, kind) in [("ENTER", "ENTERED"), ("EXIT", "EXITED")] {
+        assert_eq!(
+            shown(what)
+                .iter()
+                .map(|e| (e.time, e.base, e.quote))
+                .collect::<Vec<_>>(),
+            of(kind).into_iter().map(pooled).collect::<Vec<_>>(),
+            "{what}: the shares' transfer says what was pooled as the exchange's line says it"
+        );
+    }
+    // HER DEPOSITS, which no line of the exchange's says: every transfer into her exchange balance that the
+    // exchange put no data on, as the mock's token service logged the same plays (newest first).
+    let deposited: Vec<(u32, u64, u64)> = open
+        .rig
+        .mock
+        .tokens
+        .log
+        .iter()
+        .rev()
+        .filter(|r| {
+            r.to == model::Address::spot(ALICE)
+                && r.from != model::Address::spot(ALICE)
+                && r.data.is_empty()
+        })
+        .map(|r| (r.time(), r.token as u64, r.amount))
+        .collect();
+    assert!(deposited.len() >= 3, "her deposits above: {deposited:?}");
+    assert_eq!(
+        shown("DEPOSIT").iter().map(moved).collect::<Vec<_>>(),
+        deposited,
+        "the view holds her deposits as the token service recorded them"
+    );
+    assert_eq!(
+        open.model.history.len(),
+        said.len() + deposited.len(),
+        "and no line besides: {:?}",
+        open.model.history
+    );
+    let kinds: Vec<&str> = open.model.history.iter().map(|e| e.what.as_str()).collect();
     let text = lines(&open.model);
     assert_eq!(
         text.iter()
