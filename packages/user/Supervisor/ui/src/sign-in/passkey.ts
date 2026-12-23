@@ -149,6 +149,20 @@ export const tellVaultChosen = (app: string, account: string): Promise<void> =>
     );
 
 /**
+ * This page GOES ON BY ITSELF into `app` as `account`, and ITS OWN RECORD
+ * has the app entered as that account (quiet-entry.ts `tellsVault`). Never
+ * called for a press: that is `tellVaultChosen`. The vault's own page gives
+ * the app's pages again what they were given before, where its own records
+ * say the same (gofractally/psibase#3208, Vault enter/again.ts). Where the
+ * vault could not be told, its page asks as ever.
+ */
+export const tellVaultEntered = (app: string, account: string): Promise<void> =>
+    ask<unknown>({ op: "pk/entered", app, account }).then(
+        () => undefined,
+        (e) => console.warn("The vault was not told that the app is entered as the account:", e),
+    );
+
+/**
  * On the way into `app` as `account`, where the vault's frame under the
  * app's pages says (in `request`, which this page hands on unread) that it
  * already holds the account's keys: the vault's frame here signs, with the
