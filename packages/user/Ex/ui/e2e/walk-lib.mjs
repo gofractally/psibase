@@ -426,6 +426,11 @@ export const signOut = async (p) => {
 export const signIn = async (p, name) => {
     const { page } = p;
     await press(p, page, page, '#welcome [data-do="sign-in"]:visible', "Home, signed out: Sign in");
+    return signInRound(p, name);
+};
+/** THE SIGN-IN ROUND, wherever it began, until Home shows `name`: what was pressed on the way. */
+const signInRound = async (p, name) => {
+    const { page } = p;
     const did = new Set();
     await until(`Home as ${name} after signing in`, async () => {
         if (hostOf(page) === `home.${ROOT}` && (await homeState(page)).account === name) return true;
@@ -436,6 +441,8 @@ export const signIn = async (p, name) => {
         } else if (!did.has("name") && (await page.locator("#view-welcome:not([hidden]) #start-name").isVisible().catch(() => false))) {
             did.add("name");
             await type(p, page, page, "#start-name", name, "the sign-in page: the name");
+            // (The button is off while the page asks the network about the name typed: a person presses it once it is on.)
+            await until("the sign-in page's button is on", async () => !(await page.locator("#btn-create").isDisabled()), 20000);
             await press(p, page, page, "#btn-create", "the sign-in page: its button");
         } else if (!did.has(`vault ${page.url()}`) && (await page.locator("#act:not([hidden])").isVisible().catch(() => false))) {
             did.add(`vault ${page.url()}`);
@@ -444,6 +451,34 @@ export const signIn = async (p, name) => {
         return false;
     }, 90000);
     return [...did].map((d) => d.split(" ")[0]).join(", ");
+};
+/**
+ * A SECOND DEVICE OF A PERSON'S: a browser profile of its own with nothing of the network in it, whose passkey is the
+ * first device's (a passkey kept by a password manager is on every device of its owner): what a page of this
+ * profile asks of the passkey is answered by the first profile's software device. Nothing else is shared: no
+ * session, and nothing a page or a plugin kept. The first device's window stays open while this one is used.
+ */
+export const secondDevice = async (first, label, size) => {
+    const p = await person(label, size);
+    const since = first.soft.asked.length;
+    await p.context.exposeBinding("__firstDevice", (_source, asked) => first.page.evaluate((text) => window.__softPasskey(text), asked));
+    await p.context.addInitScript(() => {
+        window.__softPasskey = (asked) => window.__firstDevice(asked);
+    });
+    p.prompts = () => first.soft.asked.slice(since).map((a) => `${a.op}@${a.rpId.split(".")[0]}${a.ok ? "" : "(refused)"}`);
+    return p;
+};
+/**
+ * `name` SIGNS IN ON A DEVICE THAT HAS NEVER SEEN THE NETWORK: Home's address, which shows its Sign in or sends the
+ * visitor to the sign-in page; from there the sign-in round.
+ */
+export const signInOnNewDevice = async (p, name) => {
+    const { page } = p;
+    await page.goto(`${HOME}/`);
+    const welcome = page.locator('#welcome [data-do="sign-in"]:visible');
+    await until("Home signed out, or the sign-in page", async () => (await welcome.count()) > 0 || hostOf(page) === `supervisor.${ROOT}`);
+    if (hostOf(page) === `home.${ROOT}`) await press(p, page, page, welcome.first(), "Home, signed out: Sign in");
+    return signInRound(p, name);
 };
 
 /** A request to one of the node's hosts from the walk's own process, at this machine, with the run's CA. */

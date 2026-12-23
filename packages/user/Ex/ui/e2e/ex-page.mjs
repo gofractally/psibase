@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { act as walletAct, heldFor } from "../../../Tokens/ui/e2e/groups.mjs";
 import { OUT, ROOT, handOff, pushAsProducer, cli } from "./chain-lib.mjs";
-import { T, check, homeScreen, note, openApp, press, storeList, until, words } from "./walk-lib.mjs";
+import { T, check, frameOf, homeScreen, homeState, note, openApp, press, storeList, until, words } from "./walk-lib.mjs";
 import { namesOf } from "./pooled.mjs";
 
 export const SETUP = path.join(OUT, "walk", "setup.json");
@@ -84,6 +84,47 @@ export const addFromStore = async (p) => {
     const frame = await openApp(p, "ex");
     await frame.locator("#strip #pair").waitFor({ timeout: T });
     return frame;
+};
+/**
+ * THE EXCHANGE ON A DEVICE THE PERSON HAS NOT USED IT ON: by its icon where the home screen has one, else from the
+ * store's list, by "Open" beside it where the person's account has it already, or added there. Its frame under the dock.
+ */
+export const openOrAdd = async (p) => {
+    const { page } = p;
+    await homeScreen(p);
+    await until("the home screen's icons", async () => (await page.locator("#track .slot").count()) > 0);
+    let frame;
+    if (await page.locator('#track .slot[data-key="ex"]').count()) frame = await openApp(p, "ex");
+    else {
+        await storeList(p);
+        const open = page.locator('#store [data-store-app="ex"] a.app-open[data-open="ex"]'), add = page.locator('#store [data-add="ex"]'); // prettier-ignore
+        await until("the store's row of Exchange", async () => (await open.isVisible().catch(() => false)) || (await add.isVisible().catch(() => false)));
+        if (!(await open.isVisible().catch(() => false))) return addFromStore(p);
+        await press(p, page, page, open, "the store's list: Open beside Exchange");
+        // (That one press opens it: nothing more is pressed while Home brings it under the dock.)
+        frame = await until("the exchange under the dock", async () => ((await homeState(page)).active === "ex" ? frameOf(page, "ex") : undefined));
+    }
+    await frame.locator("#strip #pair").waitFor({ timeout: T });
+    return frame;
+};
+/** The figure a cell begins with, as it is written (an amount cell: the figure, then its token). */
+export const figure = (cell) => (String(cell ?? "").match(/^[\d,]+(?:\.\d+)?/) ?? [""])[0];
+/**
+ * THE HISTORY'S LINES, ALL OF THEM, newest first: "More" is pressed until the list is whole. Of each line: its
+ * number, its kind, and its cells as they are drawn (a cell the window hides reads empty): 0 the time, 1 the word
+ * (and the order's number), 2 the market, 3 the amount, 4 the price, 5 the fee.
+ */
+export const historyLines = async (x) => {
+    await x.atab("history");
+    await until("the history's answer", async () => (await x.count("#acct #unread")) + (await x.count("#hlines tr[data-seq]")) + (await x.count("#acct .empty")) > 0);
+    for (let pages = 0; pages < 40 && (await x.count("#morehistory")) > 0; pages += 1) {
+        const before = await x.count("#hlines tr[data-seq]");
+        await x.send("#morehistory", "History: More");
+        await until("an older page of the history", async () => (await x.count("#hlines tr[data-seq]")) > before || (await x.count("#morehistory")) === 0);
+    }
+    return x.scope.locator("#hlines tr[data-seq]").evaluateAll((rows) =>
+        rows.map((row) => ({ seq: row.dataset.seq, what: row.dataset.what, cells: [...row.querySelectorAll("td")].map((cell) => (cell.innerText ?? "").replace(/\s+/g, " ").trim()) })),
+    );
 };
 /** SET-UP: the person takes a token the producer's account sent (it waits until they do): Activity, the token's screen, its one button. */
 export const takeToken = async (p, token) => {

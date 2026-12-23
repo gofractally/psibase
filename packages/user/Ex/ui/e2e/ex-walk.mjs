@@ -34,12 +34,12 @@ import path from "node:path";
 import { HOST, OUT, PORT, ROOT, handOff, keeper, originOf, pushAsProducer, cli } from "./chain-lib.mjs";
 import {
     ENGINE, HOME, T, ZONE, askNode, check, closeBrowser, counts, frameOf, freeName, homeScreen, homeState, hostOf, inView, note, notes, openApp, person, press, red, reds,
-    shot, signIn, signOut, signUp, step, storeList, type, until, words, scrolled,
+    secondDevice, shot, signIn, signInOnNewDevice, signOut, signUp, step, storeList, type, until, words, scrolled,
 } from "./walk-lib.mjs"; // prettier-ignore
 import { pooled } from "./pooled.mjs";
 import {
-    PB, PQ, PLACES, SCALE, SETUP, addFromStore, addInStore, answerWallet, atoms, ex, gold, inWallet, moved, namedByHome, notNow, offers, own, sends, sent, sentence, silver, takeToken, tally,
-    tokens, walletAsk,
+    PB, PQ, PLACES, SCALE, SETUP, addFromStore, addInStore, answerWallet, atoms, ex, figure, gold, historyLines, inWallet, moved, namedByHome, notNow, offers, openOrAdd, own, sends, sent, sentence,
+    silver, takeToken, tally, tokens, walletAsk,
 } from "./ex-page.mjs"; // prettier-ignore
 
 const EX_VEC = process.env.EX_VEC;
@@ -174,7 +174,7 @@ const rowOf = (vector, account, token) => BigInt(vector.final.rows.find((r) => r
 
 // ------------------------------------------------------------------ the walk
 const from = Date.now();
-let one, two;
+let one, two, twoAgain;
 const stopHere = (name) => process.env.STOP === name;
 try {
     // THIS WALK'S PREMISE: NOTHING OF THE EXCHANGE'S SECOND STAGE IS OPEN ON THE CHAIN. The model it replays beside
@@ -921,7 +921,7 @@ try {
         await until("the bid's row", async () => (await exTwo.count("#acct tr[data-mark]")) >= 1);
         return `right after the last key the button was ${atOnce.off ? `off ("${atOnce.says}")` : `on, over "Rests at ${atOnce.rests}"`}; pressed ("${label}") over "Rests at ${ready.rests}"; Available ${before} then ${after} atoms of argent; the model: ${said}; "${await exTwo.text("#acct tr[data-mark]")}"; ${tally(two, pushes)}`;
     });
-    // ---------------------------------------------------------------- B7: the history, which the token service does not let be read
+    // ---------------------------------------------------------------- B7: the history is read; where it could not be, that is said, and is not "none"
     for (const [p, x] of [[one, exOne], [two, exTwo]]) {
         await step(p, "B7 History: not read is not none (Not available, with Refresh); what the node said is behind Details", async () => {
             await x.atab("history");
@@ -1115,6 +1115,78 @@ try {
         return `passkey asked: ${one.prompts().join(", ") || "nothing"}; the model: ${said}`;
     }, { fatal: false });
 
+    // ---------------------------------------------------------------- B10: what moved between the wallet and the exchange, in the history
+    // A PERSON'S DEPOSITS AND WITHDRAWALS ARE LINES OF THEIR HISTORY, read from the wallet's record of their own
+    // transfers (the exchange keeps no list of them): each deposit made above with what it paid in, to the atom, and
+    // ONE's withdrawal. (What a new market took from the wallet is a deposit too: more such lines are no fault.)
+    const moves = {
+        one: [["DEPOSIT", "Deposit", silver("2000"), PQ, "2,000 argent"], ["DEPOSIT", "Deposit", DEEP, PB, "1,000,000,000,000.0001 aurum"], ["WITHDRAW", "Withdraw", silver("50"), PQ, "50 argent"]],
+        two: [["DEPOSIT", "Deposit", silver("1000"), PQ, "1,000 argent"]],
+    }; // prettier-ignore
+    const byKind = (lines) => Object.entries(lines.reduce((n, l) => ({ ...n, [l.what]: (n[l.what] ?? 0) + 1 }), {})).map(([what, n]) => `${n} ${what}`).join(", ");
+    const shownOn = {};
+    for (const [p, view, who] of [[one, () => exOne, "one"], [two, () => exTwo, "two"]]) {
+        await step(p, `B10 History: ${who === "one" ? "ONE's two deposits and ONE's withdrawal are lines" : "TWO's deposit is a line"}, each with what moved to the atom; the list is read, and live`, async () => {
+            const x = view();
+            const lines = await historyLines(x);
+            shownOn[who] = lines;
+            await until("the history is live", async () => (await x.count("#acct #notlive")) === 0, 20000).catch(() => {});
+            check((await x.count("#acct #unread")) + (await x.count("#acct #notlive")) === 0, `the history is marked "${await x.text("#acct .badge")}"`);
+            const said = [];
+            for (const [what, word, want, places, name] of moves[who]) {
+                const line = lines.find((l) => l.what === what && l.cells[1] === word && figure(l.cells[3]) !== "" && atoms(figure(l.cells[3]), places) === want);
+                check(line, `NO "${word}" LINE OF ${name} among the history's ${lines.length} lines; of that kind: ${lines.filter((l) => l.what === what).map((l) => `"${l.cells[3]}"`).join(", ") || "none"}`);
+                if (line) said.push(`${word} "${line.cells[3]}"`);
+            }
+            await shot(p, x.page, `b10-history-${who}`);
+            return `${lines.length} lines (${byKind(lines)}): ${said.join("; ")}`;
+        }, { fatal: false });
+    } // prettier-ignore
+
+    // ---------------------------------------------------------------- B10: a history that does not fit the newest page of the wallet's record
+    // THE WALLET SAYS A PERSON'S TRANSFERS WITH THE EXCHANGE A PAGE AT A TIME: 100 entries of the person's own history,
+    // of which it keeps the exchange's. A page may keep fewer than it read, or none, and still not be the last: the
+    // list goes on after the last entry READ. Here the producer's account sends TWO 104 payments of one atom, so that
+    // the newest page of TWO's history holds nothing of the exchange; then TWO signs in ON A SECOND DEVICE, which
+    // has kept nothing, and opens the exchange: every line the first device shows must be there, each of them from
+    // a page after the first.
+    const PAYMENTS = 104;
+    await step(two, `B10 the producer's account sends TWO ${PAYMENTS} payments of one atom of argent (command line, four transactions)`, async () => {
+        for (let n = 0; n < 4; n += 1) {
+            await pushAsProducer(Array.from({ length: PAYMENTS / 4 }, () => sent(SILVER, own("prod"), own(B), 1n)).map((a) => ({ ...a, data: { ...a.data, memo: `walk ${kept.runs}.${n}` } })));
+        }
+        // (They wait for TWO to take them: nothing of TWO's wallet changes, and nothing of the exchange's.)
+        return `${PAYMENTS} transfers of 1 atom from the producer's account to ${B}`;
+    }, { fatal: false });
+    // (What the wallet's plugin asks the token service is not shown to a walk: a page does not send it. That the
+    // newest page held nothing of the exchange's is by what was sent: the 104 payments are the newest of TWO's
+    // history, and TWO does nothing with the exchange after them. The lines on the second device are the check.)
+    let exTwoAgain;
+    const second = await step(two, "B10 TWO signs in on a second device (the same passkey; nothing of the network kept on it) and opens the exchange there", async () => {
+        twoAgain = await secondDevice(two, "two-second-device", { width: 390, height: 844, scheme: "dark" });
+        twoAgain.name = B;
+        const way = await signInOnNewDevice(twoAgain, B);
+        exTwoAgain = ex(twoAgain, twoAgain.page, await openOrAdd(twoAgain));
+        return `the sign-in round: ${way || "nothing pressed"}; passkey asked: ${twoAgain.prompts().join(", ") || "nothing"}`;
+    }, { fatal: false });
+    if (second && shownOn.two) {
+        await step(twoAgain, `B10 History on the second device: every line the first device shows, though the newest page of the wallet's record (100 entries) holds none of the exchange's and says more follow`, async () => {
+            const key = (l) => [l.seq, l.what, l.cells[1], l.cells[3]].join(" | ");
+            const first = shownOn.two.map(key);
+            const lines = await until("the history on the second device", async () => {
+                const now = await historyLines(exTwoAgain);
+                return now.length >= first.length ? now : undefined;
+            }, 90000).catch(() => historyLines(exTwoAgain));
+            const here = lines.map(key);
+            check((await exTwoAgain.count("#acct #unread")) === 0, `the history on the second device is marked "${await exTwoAgain.text("#acct .badge")}"`);
+            check(here.join("\n") === first.join("\n"), `THE SECOND DEVICE'S HISTORY IS NOT THE FIRST'S: ${here.length} lines for ${first.length}; not on the second: ${first.filter((k) => !here.includes(k)).slice(0, 6).join(" ; ") || "none"}; only on the second: ${here.filter((k) => !first.includes(k)).slice(0, 6).join(" ; ") || "none"}`);
+            const deposit = lines.find((l) => l.what === "DEPOSIT" && atoms(figure(l.cells[3]), PQ) === silver("1000"));
+            check(deposit, `TWO'S DEPOSIT OF 1,000 argent IS NOT ON THE SECOND DEVICE; its deposits: ${lines.filter((l) => l.what === "DEPOSIT").map((l) => `"${l.cells[3]}"`).join(", ") || "none"}`);
+            await shot(twoAgain, exTwoAgain.page, "b10-history-second-device");
+            return `${lines.length} lines, the same as the first device's (${byKind(lines)}), all of them older than the ${PAYMENTS} payments`;
+        }, { fatal: false });
+    }
+
     // ---------------------------------------------------------------- C: what the pages said while all this ran
     await step(one, "C nothing was refused by the content policy of the exchange's page (what another app's page had refused is said), and nothing asked a name that is not the chain's", async () => {
         const refused = [...one.all, ...two.all].filter((line) => /Content Security Policy|Refused to (load|frame|connect|execute|apply)/i.test(line));
@@ -1138,7 +1210,7 @@ try {
         console.log(`FAIL the walk itself: ${e?.stack ?? e}`);
     }
 } finally {
-    for (const p of [one, two]) {
+    for (const p of [one, two, twoAgain]) {
         if (!p) continue;
         if (p.outside.length) red(p.tag, `REQUESTS TO A NAME THAT IS NOT THE CHAIN'S: ${[...new Set(p.outside)].slice(0, 5).join(", ")}`);
     }
