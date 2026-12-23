@@ -57,11 +57,13 @@
 //   FLOWS_ADDRESSES=1 prints each load's address in full.
 //   FLOWS_JSON=<file> writes what was found, for a report.
 //
-// Needs the wallet, the home page, Home and the Bitcoin wallet installed.
-// Three flows need a sign-in provider with a page of its own (#login,
-// #approve), and three a page that is not on the network (OUTSIDE_PAGE):
-// where the chain has only the development provider, or nothing answers at
-// OUTSIDE_PAGE, those are NOT WALKED and say why (`needs` in the table).
+// Needs the wallet, the home page and Home installed. Three flows need a
+// sign-in provider with a page of its own (#login, #approve), three a page
+// that is not on the network (OUTSIDE_PAGE), and four the Bitcoin wallet,
+// which is another package than the network's own: where the chain has only
+// the development provider, nothing answers at OUTSIDE_PAGE, or the Bitcoin
+// wallet is not on the chain, those are NOT WALKED and say why, in their
+// line and at the end (`needs` in the table).
 //
 // EVERY SIGN-UP HERE IS signin-lib.mjs's (`carryOn`, `openVault`,
 // `toNameScreen`'s selectors): the sign-up service's first page, its
@@ -111,8 +113,9 @@ const OUTSIDE = process.env.OUTSIDE_PAGE ?? "http://127.0.0.1:9911/";
 //            passkey is still on the device)
 // max     loads of the visitor's tab, [as any browser, as Safari]; `why` says what they are.
 // needs   what the chain under test must have for the flow to be walked at all: "provider-page" (a sign-in provider
-//         with a page of its own), "outside" (a page that is not on this network, at OUTSIDE_PAGE). Without it the
-//         flow is not walked and the table says "skip", with the reason.
+//         with a page of its own), "outside" (a page that is not on this network, at OUTSIDE_PAGE), "bitcoin-wallet"
+//         (the Bitcoin wallet is on the chain). Without it the flow is not walked and the table says "skip", with the
+//         reason.
 // window  loads in a window the app's page opened (the switching page), where a flow has one: counted apart from `max`.
 // passkey / presses / asked: as above; `asked` is the vault's own question.
 //
@@ -158,7 +161,7 @@ const FLOWS = [
     { id: "a1-provider-has-account", needs: "provider-page", start: "a", state: 1, choice: "the provider identity already has an account", end: "the sign-up service's first page, which says so; nobody is signed in and no invite was made", max: 5, why: "E S H P, and H again: the sign-up service's first page says so", passkey: 0, presses: 3, asked: 0 },
     { id: "a1-not-now", start: "a", state: 1, choice: "\"Create an account\", then \"Not now\" on the sign-up service's first page (the invite's page, once there is an invite, has no such way out)", end: "the sign-in page's first screen, on the way back into the wallet; nobody is signed in", max: 3, why: "H, and the wallet again, which asks who the visitor is: E S", passkey: 0, presses: 2, asked: 0 },
     { id: "a1-other-browser", needs: "provider-page", start: "a", state: 1, choice: "sign up; the provider's page is finished in ANOTHER browser, which the sign-up service refuses; then in this one", end: "Home, as the new account; the other browser is on the sign-up service's first page, told why, with no invite", max: 9, why: "as a1-signup", passkey: 1, presses: 4, asked: 0 },
-    { id: "y4-host-learns-only-the-chosen", start: "the Bitcoin wallet, never entered on this browser", state: 4, choice: "of two accounts on this browser, the one that is NOT whose session the sign-in pages act under", end: "the Bitcoin wallet, as the chosen account; its host was sent nothing that names the other", max: [5, 8], why: ["E S L R A", "E S K S G S R A at most: the keys have to be fetched"], passkey: [0, 1], presses: [1, 2], asked: [0, 1] },
+    { id: "y4-host-learns-only-the-chosen", needs: "bitcoin-wallet", start: "the Bitcoin wallet, never entered on this browser", state: 4, choice: "of two accounts on this browser, the one that is NOT whose session the sign-in pages act under", end: "the Bitcoin wallet, as the chosen account; its host was sent nothing that names the other", max: [5, 8], why: ["E S L R A", "E S K S G S R A at most: the keys have to be fetched"], passkey: [0, 1], presses: [1, 2], asked: [0, 1] },
     { id: "s4-passkey-not-replaced-by-a-link", start: "an address of the vault's passkey page, reached by a bare navigation (any page can send a visitor there): to make a passkey, to make one as a sign-up by an invite, to use one, and to show the signing key", state: 4, choice: "none: the browser's passkey dialog would be the only question", end: "the account's passkey is the one it was; no passkey was made or used; no key is shown and no handle goes back to the sign-in page; the page says why", max: 4, why: "the vault's page, each time", passkey: 0, presses: 0, asked: 0 },
     { id: "s5-passkey-address-swapped", start: "a", state: 5, choice: "log in by typing the name; on the way to the vault's passkey page the address is swapped for one that differs in a flag (its way back names another app)", end: "the vault's page uses no passkey for the swapped address and says why; nobody is signed in to either app", max: 3, why: "E S, and the vault's page, which rests", passkey: 0, presses: 1, asked: 0 },
     { id: "f4-sign-in-pages-not-framed", start: "the wallet's own page, which frames the supervisor's sign-in, switching and prompt pages as any app's page could", state: 4, choice: "none", end: "none of them is shown in a frame; the frames an app's page needs (the host frame) still are", max: 0, why: "nothing loads in the tab", passkey: 0, presses: 0, asked: 0 },
@@ -207,9 +210,9 @@ const FLOWS = [
     { id: "a-after-logout-continue", start: "a", state: "logged out of the app", choice: "\"Continue as\" the account", end: "the wallet, as the account", max: 3, why: "L R A (as Safari too: logging out of the wallet left the account's keys under its pages, and the press is what enters)", passkey: 0, presses: 1, asked: 0 },
     { id: "a-after-logout-not-now", start: "a", state: "logged out of the app", choice: "\"Not now\"", end: ["the home page, entered by itself as the account", "the public home page"], max: 5, why: "the home page, and what g2-home-quiet does from there", passkey: 0, presses: 1, asked: 0 },
     // ---- another app on the account library: the Bitcoin wallet (its keys are the vault's; its page shows "Sign in" when the node says nobody is signed in)
-    { id: "w3-btcwallet-sign-in", start: "the Bitcoin wallet's own \"Sign in\" button, on a page of it that was left open", state: "3: the app was entered before and its session is gone", choice: "none: the browser is signed in and the wallet was entered as the account", end: "the Bitcoin wallet, as the account", max: 4, why: "S L R A: the button is common-lib's `account.signIn()`, so the request comes with the visitor from the wallet's page (its policy lets it hold the vault's frame) and the round does not go by the entering page for one; as Safari the wallet's pages hold the account's keys", passkey: 0, presses: 0, asked: 0 },
-    { id: "w4-btcwallet-switch", start: "the Bitcoin wallet's menu: Switch account", state: 4, choice: "another account the Bitcoin wallet was entered as, from the menu's own list; the switching page asks, in a window of its own", end: "the Bitcoin wallet, as that account", max: 1, window: 1, why: "as d4-switch-listed; the Bitcoin wallet's page may load itself again when its account changes (lib/keys-vault.ts), which is its own doing", passkey: 0, presses: 1, asked: 0 },
-    { id: "w4-btcwallet-logout", start: "the Bitcoin wallet's menu: Log out", state: 4, choice: "none", end: "nobody is signed in to the Bitcoin wallet; the sign-in page's address that logs out was never visited", max: 2, why: "the Bitcoin wallet's own answer to its first page (E), S", passkey: 0, presses: 0, asked: 0 },
+    { id: "w3-btcwallet-sign-in", needs: "bitcoin-wallet", start: "the Bitcoin wallet's own \"Sign in\" button, on a page of it that was left open", state: "3: the app was entered before and its session is gone", choice: "none: the browser is signed in and the wallet was entered as the account", end: "the Bitcoin wallet, as the account", max: 4, why: "S L R A: the button is common-lib's `account.signIn()`, so the request comes with the visitor from the wallet's page (its policy lets it hold the vault's frame) and the round does not go by the entering page for one; as Safari the wallet's pages hold the account's keys", passkey: 0, presses: 0, asked: 0 },
+    { id: "w4-btcwallet-switch", needs: "bitcoin-wallet", start: "the Bitcoin wallet's menu: Switch account", state: 4, choice: "another account the Bitcoin wallet was entered as, from the menu's own list; the switching page asks, in a window of its own", end: "the Bitcoin wallet, as that account", max: 1, window: 1, why: "as d4-switch-listed; the Bitcoin wallet's page may load itself again when its account changes (lib/keys-vault.ts), which is its own doing", passkey: 0, presses: 1, asked: 0 },
+    { id: "w4-btcwallet-logout", needs: "bitcoin-wallet", start: "the Bitcoin wallet's menu: Log out", state: 4, choice: "none", end: "nobody is signed in to the Bitcoin wallet; the sign-in page's address that logs out was never visited", max: 2, why: "the Bitcoin wallet's own answer to its first page (E), S", passkey: 0, presses: 0, asked: 0 },
     // ---- signed out of this browser; the passkey is still on the device
     { id: "a5-login", start: "a", state: 5, choice: "log in by typing the name", end: "the wallet, as the account", max: [7, 8], why: ["E S K S L R A", "E S K S G S R A"], passkey: 1, presses: 1, asked: 0 },
     { id: "c5-login", start: "c", state: 5, choice: "\"Sign in\" on the home page, then the name", end: "Home, as the account", max: [8, 9], why: ["A, and A once more (begun as the home page on the last visit's word, it loads itself anew as the landing page), S K S L R A", "A A S K S G S R A"], passkey: 1, presses: 1, asked: 0 },
@@ -1164,11 +1167,39 @@ const measure = async (r, p, { act, end, back }) => {
  * WHAT THE CHAIN UNDER TEST LACKS for a flow that `needs` something, in words; nothing where it has it.
  * "provider-page": the sign-up service's first way is a provider with a page of its own (#login, #approve), under
  * which the visitor is who they say (`handle`). The development provider has no page, and every sign-up by it is an
- * identity of its own. "outside": a page that is not on this network answers at OUTSIDE_PAGE.
+ * identity of its own. "outside": a page that is not on this network answers at OUTSIDE_PAGE. "bitcoin-wallet": the
+ * Bitcoin wallet (another package than the network's own, which a chain may be made without) is on the chain.
  */
 const has = {};
+/** The node's own page at a host that has no app: what someone with an account is shown at `<name>.<network>/` where nothing is published. */
+const NOTHING_HERE = /no page at this address yet/i;
+/**
+ * WHETHER THE BITCOIN WALLET IS ON THIS CHAIN, found out as a person would: the node answers every host's first
+ * request the same way, and tells nobody without a session what is installed, so a visitor of this question's own
+ * signs up on the way to the Bitcoin wallet's address and reads what is shown there. The node's own "nothing here
+ * yet" page: the app is not on the chain. (An app that is installed and has published no page reads the same.)
+ * Anything else, a question that could not be asked included: the flows are walked, and fail by themselves if
+ * there is a reason to.
+ */
+const bitcoinWalletLacking = async () => {
+    const p = await visitor("asks-for-the-bitcoin-wallet");
+    try {
+        await p.page.goto(`${BTC_WALLET}/`);
+        await welcome(p.page);
+        await press(p, PROVIDER);
+        await signUpFrom(p, newName("fn"), btcwallet);
+        const shows = await textOf(p, 160);
+        return NOTHING_HERE.test(shows) ? `the Bitcoin wallet is not on this chain: at ${btcwallet}.${root} someone with an account is shown the node's own page for an address with no app ("${shows.slice(0, 80)}")` : "";
+    } catch {
+        return "";
+    } finally {
+        clearInterval(p.watch);
+        await p.context.close().catch(() => undefined);
+    }
+};
 const lacking = async (need) => {
     if (!(need in has)) {
+        if (need === "bitcoin-wallet") return (has[need] = await bitcoinWalletLacking());
         const asker = await browser.newContext();
         try {
             if (need === "provider-page") {
