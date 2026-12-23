@@ -51,6 +51,35 @@
 //   6.5  HOME'S "SIGN IN", PRESSED THEN BY WHOEVER HOLDS THE DEVICE: the tab rests at the sign-in page, which offers B
 //        only with its passkey ("Log in as"); Home was not entered, and the vault's own page asked nothing.
 //   6.6  B goes in again: THE PASSKEY IS ASKED FOR before Home is B's.
+//   SAFARI ENDED AND WAS STARTED AGAIN (gofractally/psibase#3208). Such a browser drops what the frames under a page
+//   had stored when it ends; the cookies stay, and so does what the supervisor's and the vault's own pages stored.
+//   The node still names the account to Home, and this device has nothing left to act as it there. HOW IT IS PLAYED
+//   is said at `safariEnded`: every tab left, each tab's own sessionStorage gone, and what the frames of the
+//   supervisor's and of the vault's origin stored under other origins' pages deleted, by the names it is kept under.
+//   7.1  B logs in to the wallet at its own address and presses the wallet's own "Log out": nobody is signed in to
+//        the wallet. (Before Safari ends: 7.3 is of an app that was left.)
+//   7.2  Safari ends and is started again. HOME, OPENED BY ITS ADDRESS, ACTS AS B: the node names B, this device's
+//        supervisor says B, the dock holds nothing back, and NOTHING WAS PRESSED, NOTHING ASKED OF THE PASSKEY, and
+//        the vault's own page asked nothing. (B came through a sign-in page long ago: its record has B.)
+//   7.3  The wallet's own address, opened then: its page never says B, and the vault's own page was not come to.
+//        The wallet's "Log out" ended what the wallet had; Safari's restart gives it back to nobody.
+//   7.4  B presses Home's "Sign out"; Safari ends and is started again: Home stays nobody's (whatever it is told
+//        when it asks whether this browser is signed in), the sign-in page offers B only with its passkey, and THE
+//        PASSKEY IS ASKED FOR before Home is B's. What 6.4 to 6.6 hold, with Safari's end between.
+//   8.1  C signs up in the same browser.  8.2  Safari ends AT ONCE, THE NOTE OF C'S ARRIVAL STILL HELD
+//        (`__Host-ARRIVED`: no sign-in page has seen C yet): Home acts as C, nothing pressed, nothing asked.
+//   9.1  D signs up.  9.2  THE NOTE OF D'S ARRIVAL IS GONE (five minutes on: the cookie is removed) and no sign-in
+//        page was seen meanwhile; Safari ends. Home, opened by its address, GOES THROUGH THE SIGN-IN PAGE BY ITSELF
+//        AT MOST ONCE AND RESTS AT ITS NOTE for D; loaded again, it does not go round again.
+//   9.3  From there D is in Home again with nothing pressed and nothing asked. OPEN (issue 3208): no record of the
+//        sign-in pages has D, Home says so, and D comes back by the dock's press, the sign-in page's "Log in to
+//        another account", its name and its passkey. The line says what it took.
+//   9.4  Safari ends once more, D having come back through the sign-in page: Home acts as D, nothing pressed,
+//        nothing asked.
+//   AND EACH TIME HOME CAME BACK BY ITSELF its tab keeps no note of the round it made (common-lib account.ts: the
+//   note holds a second round back while this device says nobody, and is let go once the frame says the account).
+//   WHERE HOME DOES NOT COME BACK BY ITSELF the walk goes on as a person would (the dock's note and its press, the
+//   sign-in page, the passkey), so that the line says all it took, and the lines after it are walked.
 //   5    every press was made where the thing is drawn, in the window, with nothing over it; no request left for a
 //        name that is not the chain's.
 // Each line says what it cost: the presses, what was asked of the passkey, the transactions pushed, and what the
@@ -87,9 +116,23 @@
 // THE LOADER presses its one control; this walk does not press there, counts each such page and says its words.
 // Playwright's WebKit does not keep these frames apart on a network whose hosts are one site, and real Safari is
 // not driven here: neither is shown by this.
+// SAFARI'S END (7 to 9) IS PLAYED THE SAME WAY, AND NO FURTHER: what is deleted is what the loader and the vault's
+// test switch keep apart. The loader does not reach workers, so what the supervisor's host of client plugins stores
+// itself (its plugins' tables and the person's lists, host/storage-keys.ts: no credential, token or key) is one for
+// frames and pages in this browser, and stays; in Safari it goes with the frames. That Safari itself drops exactly
+// this and keeps exactly the rest is not shown here.
+//
+// THREE PASSKEYS, AND NO FOURTH, ON CHROMIUM'S DEVICE: with three held it refuses to make another at once
+// ("NotAllowedError", measured: the fourth account's sign-up ended "The passkey was not made" twice). The walk makes
+// four accounts, so before the fourth is made the first account's passkey, which no later line uses, is taken off
+// every window's device, and line 9.1 says so. A person's device has no such limit.
+// AND A NAME TYPED AT THE SIGN-IN PAGE, for an account that page does not list, is answered by whichever passkey
+// Chromium's device lists first, where a person picks theirs from the browser's list; a passkey copied to the
+// window gives no secret (above), and the vault's page then asks for a password nobody has. So the fourth
+// account's window is left with that account's passkey alone, and line 9.1 says that too.
 //
 // THE CHAIN is the keeper's (packages/system/MultiAuth/ui/e2e/chain.mjs: no test flag, every visitor signs in,
-// sign-up open), with this tree's Supervisor package installed on it. Two accounts are made on it.
+// sign-up open), with this tree's Supervisor package installed on it. Four accounts are made on it.
 //
 // FAULT IT IS HELD AGAINST (planted in host/entered-as.ts `nothingLeft`, built and installed in place of the tree's
 // page): the short path taken whenever the frame's own record names an account, its note and the vault's frame not
@@ -122,17 +165,19 @@ if (ENGINE !== "chromium" || SWITCHES.some((name) => process.env[name] !== "1"))
     process.exit(2);
 }
 
-// OPEN ON HEAD (issue 2831). The lines named here, by their ids, FAIL on head: after Home's "Sign out" in a browser
-// that keeps the frames apart, the wallet at its own address goes on as the account that left UNTIL A SIGN-IN PAGE
-// IS OPENED in that browser (2.2, 2.3: nobody has opened one yet). They are walked and held as every other line.
-// One that fails is printed in full with "OPEN (issue 2831)" where "FAIL" would stand, and is counted apart. ONE
-// THAT HOLDS IS A FAILURE ("no longer open"): the day the hole is mended this list is emptied, or the walk is red.
-// Nothing else is softened: the walk passes only if every other line held AND every line named here failed.
-// (3.2 to 3.4 were on this list: the next person got the wallet of the one who left. They hold since the frame that
-// does Home's sign-out notes the account for the sign-in pages whatever record it finds, host/sign-out.ts: B passes
-// a sign-in page to sign up, and that page ends A's session at the wallet's host.)
-const OPEN_ISSUE = "2831";
-const OPEN_ON_HEAD = ["2.2", "2.3"];
+// OPEN ON HEAD. The lines named here, by their ids, each with the issue it is open under, FAIL on head. They are
+// walked and held as every other line. One that fails is printed in full with "OPEN (issue N)" where "FAIL" would
+// stand, and is counted apart. ONE THAT HOLDS IS A FAILURE ("no longer open"): the day the hole is mended it is taken
+// off this list, or the walk is red. Nothing else is softened: the walk passes only if every other line held AND
+// every line named here failed.
+//   2.2, 2.3 (issue 2831): after Home's "Sign out" in a browser that keeps the frames apart, the wallet at its own
+//        address goes on as the account that left UNTIL A SIGN-IN PAGE IS OPENED in that browser (nobody has opened
+//        one yet). (3.2 to 3.4 were on this list: the next person got the wallet of the one who left. They hold
+//        since the frame that does Home's sign-out notes the account for the sign-in pages whatever record it finds,
+//        host/sign-out.ts: B passes a sign-in page to sign up, and that page ends A's session at the wallet's host.)
+//   9.3 (issue 3208): an account that signed up and met no sign-in page while the note of its arrival lived is in no
+//        record of the sign-in pages; after Safari ends, Home has nothing to come back by, and says so.
+const OPEN_ON_HEAD = { "2.2": "2831", "2.3": "2831", "9.3": "3208" }; // prettier-ignore
 
 const WALLET = "tokens";
 const AT = { wallet: `${WALLET}.${ROOT}`, home: `home.${ROOT}`, signIn: `supervisor.${ROOT}`, vault: `vault.${ROOT}` };
@@ -140,6 +185,9 @@ const AT = { wallet: `${WALLET}.${ROOT}`, home: `home.${ROOT}`, signIn: `supervi
 const account = (name) => ({ name, spellings: [...new Set([name, numberText(name)])] });
 const A = account(freeName("w1"));
 const B = account(freeName("w2"));
+// (The two who sign up for the lines of 8 and 9: they open no wallet, and are not looked for in what it says.)
+const C = account(freeName("w3"));
+const D = account(freeName("w4"));
 const cast = [A, B];
 /** Whether `text` names `who`, BY THE ACCOUNT'S NUMBER. */
 const names = (text, who) => {
@@ -165,6 +213,46 @@ const tellsWhoItNames = ([app, spellings]) => {
         }
     };
     new MutationObserver(look).observe(document, { subtree: true, childList: true, characterData: true });
+};
+/**
+ * Runs in every document: the vault's own page on the way into an app, at the top of its tab, tells the walk when it
+ * SHOWS ITS CONTROL (it stopped, and asks), each question once: its title and the control's words.
+ */
+const tellsWhatItAsks = () => {
+    if (window.top !== window || !location.hostname.startsWith("vault.") || location.pathname !== "/grant.html") return;
+    let last = "";
+    const look = () => {
+        const act = document.getElementById("act");
+        if (!act || act.hidden) return void (last = "");
+        const title = document.getElementById("title")?.textContent ?? "";
+        const label = act.textContent ?? "";
+        if (`${title}\n${label}` === last) return;
+        last = `${title}\n${label}`;
+        window.__walkAsked?.(title, label);
+    };
+    new MutationObserver(look).observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["hidden"] });
+};
+/**
+ * Runs in a document at the top of a tab, on its origin's storage as it is: WHAT A FRAME OF THIS ORIGIN STORED UNDER
+ * ANOTHER ORIGIN'S PAGE is deleted (`marked`: how such a name is told), the stored items and the databases. What the
+ * origin's own pages stored is not touched. How many of each went, and how many are left that are so named.
+ */
+const framesStorageGone = async (marked) => {
+    const is = (name) => typeof name === "string" && new RegExp(marked).test(name);
+    const named = () => Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i)).filter(is);
+    const items = named();
+    for (const key of items) window.localStorage.removeItem(key);
+    const kept = async () => (await indexedDB.databases()).map((one) => one.name).filter(is);
+    const databases = await kept();
+    for (const name of databases)
+        await new Promise((ok, no) => {
+            // (Every tab was left before this: a database is let go once what held it open has ended. No longer than 30 s.)
+            const late = setTimeout(() => no(new Error(`the database ${name} is still held open after 30 s`)), 30000);
+            const asked = indexedDB.deleteDatabase(name);
+            asked.onsuccess = () => (clearTimeout(late), ok());
+            asked.onerror = () => (clearTimeout(late), no(asked.error));
+        });
+    return { items: items.length, databases: databases.length, left: named().length + (await kept()).length };
 };
 /** Who the wallet's own host takes the browser for, asked by the wallet's page with the browser's cookies. */
 const askedOfItsHost = async () => (await (await fetch("/common/whoami", { cache: "no-store" })).json()).account;
@@ -206,6 +294,10 @@ try {
         if (who && source.frame === source.page.mainFrame()) said.push({ who, spelling });
     });
     await p.context.addInitScript(tellsWhoItNames, [WALLET, cast.flatMap((one) => one.spellings)]);
+    /** What the vault's own page on the way into an app asked (`tellsWhatItAsks`), in the order it asked. */
+    const questions = [];
+    await p.context.exposeBinding("__walkAsked", (source, title, label) => void (source.frame === source.page.mainFrame() && questions.push(`"${words(title)}" ("${words(label)}")`)));
+    await p.context.addInitScript(tellsWhatItAsks);
     /** The vault's own page on the way into an app, each time a tab came to it (the loader presses there). */
     let approvals = 0;
     const counted = (page) =>
@@ -227,9 +319,9 @@ try {
      * apart; holding, it is a failure of the walk, which says to take it off the list.
      */
     const walked = async (id, label, fn, options) => {
-        const from = { presses: p.presses, asked: p.asked.length, pushes: p.pushes.length, approvals };
+        const from = { presses: p.presses, asked: p.asked.length, pushes: p.pushes.length, approvals, questions: questions.length };
         const cost = () =>
-            `${p.presses - from.presses} presses; the passkey asked ${p.asked.slice(from.asked).map((a) => `${a.op}@${a.at}`).join(", ") || "nothing"}; ${p.pushes.length - from.pushes} transactions; the vault's own page on the way into an app ${approvals - from.approvals} time(s)`;
+            `${p.presses - from.presses} presses; the passkey asked ${p.asked.slice(from.asked).map((a) => `${a.op}@${a.at}`).join(", ") || "nothing"}; ${p.pushes.length - from.pushes} transactions; the vault's own page on the way into an app ${approvals - from.approvals} time(s), where it asked ${questions.length - from.questions} time(s)`;
         const line = async () => {
             try {
                 return `${await fn()} [${cost()}]`;
@@ -238,10 +330,11 @@ try {
                 throw e;
             }
         };
-        if (!OPEN_ON_HEAD.includes(id)) return step(p, `${id} ${label}`, line, options);
+        const issue = OPEN_ON_HEAD[id];
+        if (!issue) return step(p, `${id} ${label}`, line, options);
         let failed = false;
         const print = console.log;
-        console.log = (first, ...rest) => print(failed && typeof first === "string" && first.startsWith("FAIL ") ? `OPEN (issue ${OPEN_ISSUE}) ${first.slice(5)}` : first, ...rest);
+        console.log = (first, ...rest) => print(failed && typeof first === "string" && first.startsWith("FAIL ") ? `OPEN (issue ${issue}) ${first.slice(5)}` : first, ...rest);
         try {
             return await step(
                 p,
@@ -254,7 +347,7 @@ try {
                         failed = true;
                         throw e;
                     }
-                    throw new Error(`NO LONGER OPEN: this line holds. Take ${id} off OPEN_ON_HEAD (issue ${OPEN_ISSUE}) at the top of this walk. What it said: ${said}`);
+                    throw new Error(`NO LONGER OPEN: this line holds. Take ${id} off OPEN_ON_HEAD (issue ${issue}) at the top of this walk. What it said: ${said}`);
                 },
                 { fatal: false },
             );
@@ -452,6 +545,8 @@ try {
     // ====================================================================== 1
     await walked("1.1", `${A.name} signs up by passkey from the network's front page: in Home`, () => signUp(p, A.name));
     const windowOfA = p.page;
+    /** A's passkey, by its id: the only one the device holds now. (Taken off the device before the fourth account is made: `offTheDevice`.) */
+    const passkeysOfA = (await p.passkeys()).map((one) => one.credentialId);
     await walked("1.2", `${A.name} opens the wallet at its own address: its page says ${A.name} and nobody else; the browser keeps the frame under it apart from the sign-in pages`, async () => {
         const { from, met } = await byItsAddress(windowOfA, A, `the wallet's own page, opened by ${A.name}`);
         const stands = await standsAs(windowOfA, A, from, "opened at its own address");
@@ -482,25 +577,30 @@ try {
         return `Home is nobody's; the sign-in page asked ${asks} time(s) on the way; the browser's cookies (their names) then, for Home's host: ${await cookiesFor("home")}; for the wallet's host: ${await cookiesFor(WALLET)}; for the sign-in pages' host: ${await cookiesFor("supervisor")}`;
     };
     await walked("2.1", `${A.name} goes to Home and presses its "Sign out": Home is nobody's`, () => signedOutAtHome(windowOfA, A));
-    /** The wallet's own address opened with nobody signed in, to where the tab rests: what stands there. */
-    const openedByNobody = async (what) => {
+    /**
+     * The wallet's own address opened with nobody signed in to it, to where the tab rests: what stands there. In
+     * `tab`, by whoever holds the device after `who` left. `mayOffer`: `who` left the WALLET ONLY (its own "Log
+     * out") and is still signed in to the browser, so the sign-in page may offer to go on as them, which is a
+     * question; after Home's "Sign out" it may not.
+     */
+    const openedByNobody = async (what, tab = windowOfA, who = A, mayOffer = false) => {
         const from = said.length;
-        await windowOfA.goto(`${originOf(WALLET)}/`).catch(() => {});
+        await tab.goto(`${originOf(WALLET)}/`).catch(() => {});
         const rest = await until(
             `${what}: the tab at rest`,
             async () => {
-                if (hostOf(windowOfA) === AT.wallet) {
-                    const now = await namedOn(windowOfA);
+                if (hostOf(tab) === AT.wallet) {
+                    const now = await namedOn(tab);
                     if (now.length) return { somebody: true, words: `the wallet's page, which says ${now.map((one) => one.name).join(" and ")}` };
-                    return (await nobodyOn(windowOfA)) ? { words: "the wallet's page, which says nobody is signed in" } : undefined;
+                    return (await nobodyOn(tab)) ? { words: "the wallet's page, which says nobody is signed in" } : undefined;
                 }
-                if (hostOf(windowOfA) !== AT.signIn) return undefined;
-                const offers = (await windowOfA.locator("#signin .si-btn >> visible=true").allInnerTexts().catch(() => [])).map(words).filter(Boolean);
+                if (hostOf(tab) !== AT.signIn) return undefined;
+                const offers = (await tab.locator("#signin .si-btn >> visible=true").allInnerTexts().catch(() => [])).map(words).filter(Boolean);
                 return offers.length ? { words: `the sign-in page, which offers ${offers.map((one) => `"${one}"`).join(", ")}` } : undefined;
             },
             90000,
         );
-        const stands = hostOf(windowOfA) === AT.wallet ? `; ${await under(windowOfA)}` : "";
+        const stands = hostOf(tab) === AT.wallet ? `; ${await under(tab)}` : "";
         check(!rest.somebody, `${what}: the tab rests at ${rest.words}${stands}`);
         try {
             saidOnly(from, undefined, what);
@@ -508,7 +608,7 @@ try {
             if (e instanceof Error) e.message = `${e.message}; the tab rests at ${rest.words}${stands}`;
             throw e;
         }
-        const goesOn = await rowOf(windowOfA, A, ["Continue as"]);
+        const goesOn = mayOffer ? undefined : await rowOf(tab, who, ["Continue as"]);
         check(!goesOn, `${what}: the sign-in page offers "${goesOn?.text}", with no passkey`);
         const session = (await p.context.cookies(`${originOf(WALLET)}/`)).find((cookie) => /(^|-)SESSION$/.test(cookie.name) && cookie.value);
         let whose;
@@ -645,9 +745,12 @@ try {
     );
 
     // ====================================================================== 3
-    let windowOfB;
-    await walked("3.1", `${B.name} signs up in the same browser, from Home: one more passkey, Home as ${B.name}`, async () => {
-        const tab = windowOfA;
+    /**
+     * `who` SIGNS UP IN THIS BROWSER, FROM HOME in `tab`, where nobody is signed in: Home's "Sign in", the sign-in
+     * page's way to a new account, the sign-up service, the invite's page where the name is chosen, and the vault's
+     * window, to its end. Answers the window Home is `who`'s in: the one its passkey was made in.
+     */
+    const signsUpFromHome = async (tab, who) => {
         await tab.goto(`${HOME}/`).catch(() => {});
         await press(p, tab, tab, tab.locator('#welcome [data-do="sign-in"] >> visible=true').first(), "Home, signed out: Sign in");
         await tab.waitForURL((u) => u.host === AT.signIn && u.pathname === "/sign-in.html", { timeout: T });
@@ -660,16 +763,16 @@ try {
         await press(p, tab, tab, "#providers button >> nth=0", "the sign-up service's page");
         await tab.waitForURL((u) => u.host === `invite.${ROOT}` && u.pathname.startsWith("/i/"), { timeout: T });
         await tab.locator("form #handle:not([disabled])").waitFor({ state: "visible", timeout: T });
-        await type(p, tab, tab, "form #handle", B.name, "the invite's page: the name");
-        await tab.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), B.name, { timeout: T });
+        await type(p, tab, tab, "form #handle", who.name, "the invite's page: the name");
+        await tab.waitForFunction((want) => document.getElementById("handle-says")?.textContent?.includes(`${want} is free`), who.name, { timeout: T });
         p.lastOpened = undefined;
         await press(p, tab, tab, 'form button[type="submit"]', "the invite's page: its button");
-        // (The vault's window, to its end: as walk-lib.mjs `signUp` goes through it, one press a screen. A's window stays: A's passkey answers only there.)
+        // (The vault's window, to its end: as walk-lib.mjs `signUp` goes through it, one press a screen. The window before stays: its passkey answers only there.)
         let acted = "";
-        windowOfB = await until(
-            `the sign-up ending in Home as ${B.name}`,
+        return until(
+            `the sign-up ending in Home as ${who.name}`,
             async () => {
-                for (const open of p.context.pages()) if (!open.isClosed() && hostOf(open) === AT.home && names((await homeState(open)).account, B)) return open;
+                for (const open of p.context.pages()) if (!open.isClosed() && hostOf(open) === AT.home && names((await homeState(open)).account, who)) return open;
                 const v = p.lastOpened && !p.lastOpened.isClosed() ? p.lastOpened : undefined;
                 if (!v || hostOf(v) !== AT.vault || new URL(v.url()).pathname === "/grant.html") return undefined;
                 const title = words(await v.locator("#title").innerText({ timeout: 1000 }).catch(() => ""));
@@ -684,6 +787,10 @@ try {
             },
             150000,
         );
+    };
+    let windowOfB;
+    await walked("3.1", `${B.name} signs up in the same browser, from Home: one more passkey, Home as ${B.name}`, async () => {
+        windowOfB = await signsUpFromHome(windowOfA, B);
         p.page = windowOfB;
         return `Home as ${B.name}, in ${windowOfB === windowOfA ? `THE WINDOW ${A.name}'S PASSKEY WAS MADE IN` : "the window its passkey was made in"}; the device holds ${(await p.passkeys()).length} passkeys`;
     });
@@ -827,6 +934,382 @@ try {
         },
         { fatal: false },
     );
+
+    // ====================================================================== 7, 8, 9
+    // SAFARI ENDED AND WAS STARTED AGAIN (gofractally/psibase#3208): see the head of this file.
+    /** Whose frames' storage ends with Safari, and how a name a frame stored under another origin's page is told from the origin's own (the loader's mark before the name; the vault's own test switch's after it). */
+    const THE_FRAMES = [
+        { app: "supervisor", marked: "^\\{https://" },
+        { app: "vault", marked: "@https://" },
+    ];
+    /** The hosts whose pages this walk opens at the top of a tab. */
+    const AT_THE_TOP = ["home", WALLET, "supervisor", "vault"];
+    /** The cookies the browser holds for those hosts: their names, each with its host's first label. Never what they hold. */
+    const cookiesHeld = async () => (await p.context.cookies(AT_THE_TOP.map((app) => `${originOf(app)}/`))).map((cookie) => `${cookie.name} (${cookie.domain.replace(/^\./, "").split(".")[0]})`).sort().join(", "); // prettier-ignore
+    /** Whether the supervisor's host holds the note of an arrival (arrived-list.ts: five minutes, until a sign-in page takes it up). */
+    const arrivalNoted = async () => (await p.context.cookies(`${originOf("supervisor")}/`)).some((cookie) => cookie.name === "__Host-ARRIVED" && cookie.value !== "");
+    /** The tab nobody uses any more (A left in 2.1): the deleting is done there, in a file of each host that runs no script. */
+    const broom = windowOfA;
+    /**
+     * SAFARI ENDED AND WAS STARTED AGAIN, as this Chromium can play it. Every tab is left (no page, frame or worker of
+     * the network lives: nothing is kept in a page's memory, and nothing writes again what is deleted), and what each
+     * tab kept for itself is gone (its sessionStorage, for the hosts whose pages this walk opens at the top). Then
+     * WHAT THE FRAMES OF THE SUPERVISOR'S AND OF THE VAULT'S ORIGIN STORED UNDER OTHER ORIGINS' PAGES IS DELETED, by
+     * the names the loader and the vault's test switch keep it under. THE COOKIES STAY, and so does everything the
+     * supervisor's and the vault's OWN pages stored. What went and what stayed, in words (names, never what they hold).
+     */
+    const safariEnded = async () => {
+        const before = await cookiesHeld();
+        const tabs = p.context.pages().filter((page) => !page.isClosed());
+        for (const tab of tabs) {
+            for (const app of AT_THE_TOP) {
+                // (A file of the host that runs no script: no page of it starts by this.)
+                await tab.goto(`${originOf(app)}/common/whoami`).catch(() => {});
+                check(hostOf(tab) === `${app}.${ROOT}`, `a tab could not be taken to ${app}'s host to end what it kept: it is at ${hostOf(tab)}`);
+                await tab.evaluate(() => window.sessionStorage.clear());
+            }
+            await tab.goto("about:blank").catch(() => {});
+        }
+        const gone = [];
+        for (const { app, marked } of THE_FRAMES) {
+            await broom.goto(`${originOf(app)}/common/whoami`).catch(() => {});
+            check(hostOf(broom) === `${app}.${ROOT}`, `the tab could not be taken to ${app}'s host: it is at ${hostOf(broom)}`);
+            const went = await broom.evaluate(framesStorageGone, marked);
+            check(went.items + went.databases > 0, `NOTHING OF ${app}'S FRAMES WAS STORED APART in this browser: there is nothing for Safari's end to delete, and the lines after it would show nothing. Is the loader loaded before the walk?`);
+            check(went.left === 0, `${went.left} thing(s) ${app}'s frames stored are still there after they were deleted`);
+            gone.push(`${went.items} stored item(s) and ${went.databases} database(s) of ${app}'s frames`);
+        }
+        await broom.goto("about:blank").catch(() => {});
+        const after = await cookiesHeld();
+        check(after === before, `the browser's cookies are not what they were before Safari ended: ${before} -> ${after}`);
+        return `Safari ended and was started again: deleted ${gone.join(", ")}; kept the supervisor's and the vault's own pages' storage and the cookies (${after || "none"})`;
+    };
+    /** What Home says of itself in `tab`: who the node names, who this device's supervisor says ("": nobody; null: not said), and whether the dock holds its apps back (null: it does not). */
+    const homeSays = (tab) =>
+        tab.evaluate(() => (window.__home ? { account: window.__home.account ?? null, device: window.__home.device ?? null, apart: window.__home.apart ?? null } : undefined)).catch(() => undefined);
+    /** The account Home's tab notes a round made by itself for (common-lib account.ts `returnedQuietlyAs`: the tab's own sessionStorage); null: none. The tab is at Home. */
+    const markOf = (tab) => tab.evaluate(() => window.sessionStorage.getItem("psibase.account.returned-quietly.v1")).catch(() => null);
+    /**
+     * HOME, LOADED in `tab` WITH NOTHING PRESSED, AT REST AT ITS NOTE FOR `who`: the node names `who`, this device's
+     * supervisor says nobody, and the dock says so with its one press for the account, at rest. `rounds`: how often
+     * the tab set out for the sign-in page by itself on the way (the address a round nobody pressed for begins with).
+     */
+    const restsAtItsNote = async (tab, who, what, load = () => tab.goto(`${HOME}/`)) => {
+        let rounds = 0;
+        let quiet = false;
+        const counting = (frame) => {
+            if (frame !== tab.mainFrame()) return;
+            let now = false;
+            try {
+                const to = new URL(frame.url());
+                now = to.host === AT.signIn && to.pathname === "/sign-in.html" && to.searchParams.get("quiet") === "1";
+            } catch {
+                // Not an address.
+            }
+            if (now && !quiet) rounds += 1;
+            quiet = now;
+        };
+        tab.on("framenavigated", counting);
+        try {
+            p.page = tab;
+            await load().catch(() => {});
+            const says = await until(
+                what,
+                async () => {
+                    if (hostOf(tab) !== AT.home) return undefined;
+                    const home = await homeSays(tab);
+                    if (!home || !names(home.account, who) || home.apart !== "") return undefined;
+                    return (await atRest(tab, tab.locator("#note:not([hidden]) button[data-continue]").first())) ? words(await tab.locator("#note").innerText().catch(() => "")) : undefined;
+                },
+                90000,
+            );
+            return { says, rounds, mark: await markOf(tab) };
+        } finally {
+            tab.off("framenavigated", counting);
+        }
+    };
+    /**
+     * HOME, OPENED in `tab` BY ITS ADDRESS, UNTIL IT ACTS AS `who`: the node names `who` to Home, this device's
+     * supervisor says `who` to it, and the dock holds nothing back (its note is not shown). WHAT STANDS IN THE WAY IS
+     * MET AS A PERSON MEETS IT, each thing once, and said: the dock's note, with its press for the account; the
+     * sign-in page's row for the account, or, for one it does not list, "Log in to another account", the name typed
+     * and the form's button; the one control of the vault's passkey page. (The vault's page that asks whether an app
+     * may use an account is the loader's to press; where it asks is counted, `questions`.) What it took.
+     */
+    const backInHome = async (tab, who, what) => {
+        const from = { presses: p.presses, asked: p.asked.length, questions: questions.length };
+        const seen = { met: [], acted: "" };
+        const did = new Set();
+        const homeNow = () => homeSays(tab);
+        p.page = tab;
+        await tab.goto(`${HOME}/`).catch(() => {});
+        try {
+            await until(
+                what,
+                async () => {
+                    const at = new URL(tab.url());
+                    if (at.host === AT.vault) return void (await theVaultsPage(tab, at, seen));
+                    if (at.host === AT.signIn) {
+                        const row = await rowOf(tab, who, ["Continue as", "Log in as"]);
+                        if (row) {
+                            if (did.has("row")) return false;
+                            did.add("row");
+                            seen.met.push(`the sign-in page: "${row.text}" pressed`);
+                            await press(p, tab, tab, row.row, `the sign-in page's accounts: "${row.text}"`);
+                            return false;
+                        }
+                        // (An account the sign-in page does not list: its own way to one, the name typed, the form's button.)
+                        const another = tab.locator('#acct-list button[data-login="another"] >> visible=true').first();
+                        if (!did.has("another") && (await atRest(tab, another))) {
+                            did.add("another");
+                            seen.met.push(`the sign-in page lists no ${who.name}: "${await press(p, tab, tab, another, "the sign-in page's accounts: the way to another account")}" pressed`);
+                            return false;
+                        }
+                        if (did.has("another") && !did.has("typed") && (await tab.locator("#view-welcome:not([hidden]) #start-name").isVisible().catch(() => false))) {
+                            did.add("typed");
+                            await type(p, tab, tab, "#start-name", who.name, "the sign-in page's form: the account's name");
+                            await until("the sign-in page's form: its button, live", () => tab.locator("#btn-create:not([disabled])").isVisible(), 20000);
+                            seen.met.push(`"${who.name}" typed and "${await press(p, tab, tab, "#btn-create", "the sign-in page's form: its button")}" pressed`);
+                        }
+                        return false;
+                    }
+                    if (at.host !== AT.home) return false;
+                    const home = await homeNow();
+                    if (!home) return false;
+                    const noted = await tab.locator("#note").isVisible().catch(() => false);
+                    if (names(home.account, who) && names(home.device, who) && home.apart === null && !noted) return true;
+                    // (The dock's note, at rest: what it says, and its press for this account.)
+                    const go = tab.locator("#note:not([hidden]) button[data-continue]").first();
+                    if (!did.has("note") && (await atRest(tab, go))) {
+                        did.add("note");
+                        const says = words(await tab.locator("#note").innerText().catch(() => ""));
+                        seen.met.push(`Home's note "${says}": "${await press(p, tab, tab, go, "Home's note: its press for the account")}" pressed`);
+                    }
+                    return false;
+                },
+                120000,
+            );
+        } catch (e) {
+            // (Where it rests, for the line: the tab, and what Home says of itself if it is there.)
+            const home = hostOf(tab) === AT.home ? await homeNow() : undefined;
+            if (e instanceof Error)
+                e.message = `${e.message}; the tab is at ${hostOf(tab)}${new URL(tab.url()).pathname}${home ? `: Home says the node names ${home.account ?? "nobody"}, this device's supervisor ${home.device === null ? "has not said who" : `says ${home.device || "nobody"}`}, and the dock ${home.apart === null ? "holds nothing back" : "holds its apps back"}` : ""}; on the way: ${seen.met.join("; ") || "nothing was met"}`;
+            throw e;
+        }
+        return { met: seen.met, presses: p.presses - from.presses, asked: p.asked.slice(from.asked).map((one) => `${one.op}@${one.at}`), questions: questions.slice(from.questions), mark: await markOf(tab) };
+    };
+    /** What `backInHome` took was NOTHING: no press, nothing asked of the passkey, no question of the vault's own page. */
+    const unasked = (who, back) => {
+        const cost = `${back.presses} press(es); the passkey was asked ${back.asked.join(", ") || "nothing"}; the vault's own page asked ${back.questions.join(", ") || "nothing"}`;
+        check(back.presses === 0 && back.asked.length === 0 && back.questions.length === 0, `HOME DID NOT COME BACK AS ${who.name} BY ITSELF. What it took: ${back.met.join("; ") || "nothing was met"}. ${cost}`);
+        check(back.mark === null, `HOME'S TAB STILL KEEPS ITS NOTE OF THE ROUND IT MADE BY ITSELF (for ${back.mark}), though it acts as ${who.name} again: the next time this device says nobody in this tab, it would not come back by itself`);
+        return `Home acts as ${who.name} again (the node names ${who.name}, this device's supervisor says ${who.name}, the dock holds nothing back): nothing was pressed, nothing asked of the passkey, and the vault's own page asked nothing; its tab keeps no note of a round made by itself`;
+    };
+    /** Whoever is signed in to Home in `tab` presses its "Sign out"; where nobody is, nothing is pressed. */
+    const nobodyAtHome = async (tab, who) => {
+        await tab.goto(`${HOME}/`).catch(() => {});
+        const now = await until("Home says who is signed in", () => tab.evaluate(() => (window.__home && window.__home.account !== undefined ? { account: window.__home.account } : undefined)));
+        return now.account ? signedOutAtHome(tab, who) : "Home was nobody's already";
+    };
+
+    await walked("7.1", `${B.name} logs in to the wallet at its own address, and presses the wallet's own "Log out": nobody is signed in to the wallet`, async () => {
+        p.page = tabOfB;
+        const opened = await byItsAddress(tabOfB, B, `the wallet's own address, opened by ${B.name}`);
+        const met = [opened.met];
+        if (!(await namedOn(tabOfB)).length) {
+            // (Home's "Sign out" left every app: the wallet says that nobody is signed in, and has its "Log in".)
+            await press(p, tabOfB, tabOfB, tabOfB.locator("main button", { hasText: /^\s*Log in\s*$/ }).first(), 'the wallet\'s page: "Log in"');
+            await tabOfB.waitForURL((u) => u.host !== AT.wallet, { timeout: T });
+            met.push(await toTheWallet(tabOfB, B, `the wallet's own page after its "Log in"`));
+        }
+        const stands = await standsAs(tabOfB, B, opened.from, "logged in at its own address");
+        await press(p, tabOfB, tabOfB, MENU, "the wallet's bar: the account's button");
+        await press(p, tabOfB, tabOfB, row(tabOfB, "Log out"), 'the wallet\'s menu: "Log out"');
+        // (Where the wallet's own frame could not do it the tab goes to the sign-in page, which asks: answered, once, and said.)
+        let asks = 0;
+        const rest = await until(
+            `the wallet after its "Log out"`,
+            async () => {
+                if (hostOf(tabOfB) === AT.wallet) return (await nobodyOn(tabOfB)) ? "the wallet's page, which says nobody is signed in" : undefined;
+                if (hostOf(tabOfB) !== AT.signIn) return undefined;
+                if (await tabOfB.locator("#leave-go").isVisible().catch(() => false)) {
+                    if (asks) return undefined;
+                    asks += 1;
+                    await press(p, tabOfB, tabOfB, "#leave-go", 'the sign-in page\'s question: "Log out"');
+                    return undefined;
+                }
+                return (await tabOfB.locator("#acct-list button >> visible=true").count()) ? "the sign-in page's accounts" : undefined;
+            },
+            90000,
+        );
+        await tabOfB.goto(`${originOf(WALLET)}/common/whoami`).catch(() => {});
+        const whose = await tabOfB.evaluate(askedOfItsHost);
+        check(!whose, `after its "Log out" the wallet's host still takes the browser for ${whose}`);
+        return `on the way in: ${met.join("; ")}; ${stands}; "Log out" pressed (the sign-in page asked ${asks} time(s)): the tab rested at ${rest}, and the wallet's host takes the browser for nobody`;
+    });
+    await walked(
+        "7.2",
+        `Safari ends and is started again; Home, opened by its address, acts as ${B.name}: nothing is pressed and nothing is asked of the passkey`,
+        async () => {
+            check(!(await arrivalNoted()), `a note of an arrival is still held (__Host-ARRIVED): this line is of an account the sign-in pages took up long ago`);
+            const ended = await safariEnded();
+            return `${ended}; ${unasked(B, await backInHome(tabOfB, B, `Home as ${B.name} after Safari was started again`))}`;
+        },
+        { fatal: false },
+    );
+    await walked(
+        "7.3",
+        `the wallet's own address, opened then (${B.name} logged out of it before Safari ended): its page never says ${B.name}, and the vault's own page gives it nothing`,
+        async () => {
+            const from = { presses: p.presses, approvals, questions: questions.length };
+            const { rest } = await openedByNobody(`opened after its "Log out" and Safari's restart`, tabOfB, B, true);
+            check(p.presses === from.presses && approvals === from.approvals && questions.length === from.questions, `on the way the vault's own page was come to ${approvals - from.approvals} time(s) and asked ${questions.slice(from.questions).join(", ") || "nothing"}`);
+            return `the tab rests at ${rest}; the vault's own page was not come to`;
+        },
+        { fatal: false },
+    );
+    // (What Home's page in this tab is told when it asks whether this browser is signed in: the supervisor's /signed-in.html, framed by Home's page.)
+    const told = [];
+    await tabOfB.exposeBinding("__walkTold", (source, signedIn) => void (source.frame === tabOfB.mainFrame() && told.push(signedIn)));
+    await tabOfB.addInitScript(() => {
+        if (window.top === window) window.addEventListener("message", (event) => event.data?.type === "PSIBASE_SIGNED_IN" && window.__walkTold?.(event.data.signedIn === true));
+    });
+    await walked(
+        "7.4",
+        `${B.name} presses Home's "Sign out"; Safari ends and is started again: Home, opened by its address, stays nobody's, the sign-in page offers ${B.name} only with its passkey, and the passkey is asked for before Home is ${B.name}'s`,
+        async () => {
+            await backInHome(tabOfB, B, `Home as ${B.name}, before its "Sign out"`);
+            await signedOutAtHome(tabOfB, B);
+            const ended = await safariEnded();
+            const from = { asked: p.asked.length, approvals, told: told.length };
+            // (How often the tab came to the sign-in page by itself: a Home that is told "signed in" goes through it once, quietly.)
+            let rounds = 0;
+            const counting = (frame) => void (frame === tabOfB.mainFrame() && hostOf(tabOfB) === AT.signIn && (rounds += 1));
+            tabOfB.on("framenavigated", counting);
+            let rest;
+            try {
+                await tabOfB.goto(`${HOME}/`).catch(() => {});
+                rest = await until(
+                    `Home at rest after "Sign out" and Safari's restart`,
+                    async () => {
+                        if (hostOf(tabOfB) !== AT.home) return undefined;
+                        const entered = (await homeState(tabOfB)).account;
+                        if (entered) return { entered };
+                        // (Home has asked whether this browser is signed in; told yes, it has been through the sign-in page and is back.)
+                        const heard = told.slice(from.told);
+                        if (!heard.length || (heard[0] && !rounds)) return undefined;
+                        return (await atRest(tabOfB, tabOfB.locator('#welcome [data-do="sign-in"] >> visible=true').first())) ? { heard: heard[0], rounds } : undefined;
+                    },
+                    90000,
+                );
+            } finally {
+                tabOfB.off("framenavigated", counting);
+            }
+            check(!rest.entered, `HOME IS ${rest.entered}'S AGAIN after "Sign out" and Safari's restart, with nothing pressed; the passkey was asked ${askedSince(from.asked).join(", ") || "nothing"}`);
+            const led = await signInPressed(tabOfB, B);
+            const cost = () => `the passkey was asked ${askedSince(from.asked).join(", ") || "nothing"}; the vault's own page asked ${approvals - from.approvals} time(s) whether an app may use an account`;
+            check(led.row, `HOME'S "SIGN IN" LED STRAIGHT INTO HOME AS ${led.home}, after ${B.name} had signed out and Safari was started again: ${cost()}`);
+            check(led.row.text.startsWith("Log in as "), `the sign-in page offers "${led.row.text}": ${B.name} with no passkey; ${cost()}`);
+            const met = await intoHome(tabOfB, B, led.row);
+            const asked = askedSince(from.asked);
+            check(asked.some((one) => one === "get@vault"), `HOME IS ${B.name}'S AGAIN after "Sign out" and Safari's restart, and the passkey was asked ${asked.join(", ") || "nothing"} (on the way: ${met})`);
+            return `${ended}; Home, opened then, was told "${rest.heard ? "signed in" : "not signed in"}", went through the sign-in page ${rest.rounds} time(s) by itself and rests nobody's, with its "Sign in"; pressed: the sign-in page offered "${led.row.text}"; on the way: ${met}; asked of the passkey: ${asked.join(", ")}`;
+        },
+        { fatal: false },
+    );
+
+    // ====================================================================== 8
+    let windowOfC;
+    await walked("8.1", `${C.name} signs up in the same browser, from Home (whoever is signed in there presses "Sign out" first): Home as ${C.name}`, async () => {
+        p.page = tabOfB;
+        const out = await nobodyAtHome(tabOfB, B);
+        windowOfC = await signsUpFromHome(tabOfB, C);
+        p.page = windowOfC;
+        return `before it: ${out}; Home as ${C.name}, in the window its passkey was made in; the device holds ${(await p.passkeys()).length} passkeys`;
+    });
+    await walked(
+        "8.2",
+        `Safari ends at once, the note of ${C.name}'s arrival still held (__Host-ARRIVED), and is started again; Home, opened by its address, acts as ${C.name}: nothing is pressed and nothing is asked of the passkey`,
+        async () => {
+            check(await arrivalNoted(), `no note of an arrival is held (__Host-ARRIVED) right after ${C.name} signed up: a sign-in page took it up, or it was not written, and this line would show nothing of it`);
+            const ended = await safariEnded();
+            check(await arrivalNoted(), `the note of the arrival went while Safari was ended`);
+            return `${ended}; ${unasked(C, await backInHome(windowOfC, C, `Home as ${C.name} after Safari was started again`))}`;
+        },
+        { fatal: false },
+    );
+
+    // ====================================================================== 9
+    /**
+     * THE WALK'S OWN DEVICE, NOT A PERSON'S ACT: Chromium's passkey device holds three passkeys and makes no fourth
+     * (the head of this file). The passkeys named leave every window's device; how many windows held one.
+     */
+    const offTheDevice = async (ids) => {
+        let from = 0;
+        for (const device of p.devices) {
+            if (device.page.isClosed()) continue;
+            const { credentials } = await device.cdp.send("WebAuthn.getCredentials", { authenticatorId: device.authenticatorId });
+            const held = credentials.filter((one) => ids.includes(one.credentialId));
+            for (const one of held) await device.cdp.send("WebAuthn.removeCredential", { authenticatorId: device.authenticatorId, credentialId: one.credentialId });
+            from += held.length ? 1 : 0;
+        }
+        return from;
+    };
+    let windowOfD;
+    await walked("9.1", `${D.name} signs up in the same browser, from Home (whoever is signed in there presses "Sign out" first): Home as ${D.name}`, async () => {
+        check(passkeysOfA.length === 1, `the device held ${passkeysOfA.length} passkeys once ${A.name} had signed up, not one: which is ${A.name}'s is not known`);
+        const windows = await offTheDevice(passkeysOfA);
+        const held = (await p.passkeys()).length;
+        check(windows > 0 && held === 2, `${A.name}'s passkey was taken off ${windows} window(s) of the walk's device, which holds ${held} passkeys then, not 2: the fourth would not be made`);
+        p.page = windowOfC;
+        const out = await nobodyAtHome(windowOfC, C);
+        const before = (await p.passkeys()).map((one) => one.credentialId);
+        windowOfD = await signsUpFromHome(windowOfC, D);
+        p.page = windowOfD;
+        const all = (await p.passkeys()).map((one) => one.credentialId);
+        // (D's window is left with D's passkey alone: the head of this file, "A NAME TYPED AT THE SIGN-IN PAGE".)
+        const own = all.filter((id) => !before.includes(id));
+        check(own.length === 1, `${own.length} passkeys were made by ${D.name}'s sign-up, not one: which is ${D.name}'s is not known`);
+        const there = p.devices.find((device) => device.page === windowOfD);
+        check(there, `the window ${D.name}'s passkey was made in has no passkey device of the walk's`);
+        const { credentials } = await there.cdp.send("WebAuthn.getCredentials", { authenticatorId: there.authenticatorId });
+        check(credentials.some((one) => one.credentialId === own[0]), `${D.name}'s passkey is not on the device of the window Home is ${D.name}'s in`);
+        for (const one of credentials) if (one.credentialId !== own[0]) await there.cdp.send("WebAuthn.removeCredential", { authenticatorId: there.authenticatorId, credentialId: one.credentialId });
+        return `(the walk's device first: ${A.name}'s passkey, which no later line uses, taken off ${windows} window(s), since Chromium's device makes no fourth) before it: ${out}; Home as ${D.name}, in the window its passkey was made in; the device holds ${all.length} passkeys (and that window's is left with ${D.name}'s alone, ${credentials.length - 1} copied one(s) taken off it: a name typed at the sign-in page is answered by whichever the device lists first)`;
+    });
+    await walked(
+        "9.2",
+        `the note of ${D.name}'s arrival is gone (five minutes on: __Host-ARRIVED removed) and no sign-in page was seen meanwhile; Safari ends and is started again; Home, opened by its address, goes through the sign-in page by itself at most once and rests at its note for ${D.name}; loaded again, it does not go round again`,
+        async () => {
+            check(await arrivalNoted(), `no note of an arrival is held (__Host-ARRIVED) right after ${D.name} signed up: a sign-in page took it up, and this line would not be of an account the sign-in pages never saw`);
+            await p.context.clearCookies({ name: "__Host-ARRIVED" });
+            check(!(await arrivalNoted()), "the note of the arrival could not be removed");
+            const ended = await safariEnded();
+            const from = { presses: p.presses, asked: p.asked.length, approvals };
+            const first = await restsAtItsNote(windowOfD, D, `Home at rest at its note for ${D.name} after Safari was started again`);
+            const again = await restsAtItsNote(windowOfD, D, `Home at rest at its note for ${D.name}, loaded again`, () => windowOfD.reload());
+            const cost = `${p.presses - from.presses} press(es); the passkey was asked ${askedSince(from.asked).join(", ") || "nothing"}; the vault's own page was come to ${approvals - from.approvals} time(s)`;
+            check(first.rounds <= 1 && again.rounds === 0, `HOME WENT ROUND BY ITSELF ${first.rounds} time(s) when it was opened and ${again.rounds} more time(s) when it was loaded again, for an account this device cannot act as without a question: once is all it may try. ${cost}`);
+            check(p.presses === from.presses && p.asked.length === from.asked, `something was pressed or asked of the passkey while Home came to rest: ${cost}`);
+            return `${ended}; Home set out for the sign-in page ${first.rounds} time(s) by itself and rests at its note "${first.says}"${first.mark ? ` (its tab notes the round it made, for ${first.mark})` : ""}; loaded again: ${again.rounds} more time(s), and the same note; ${cost}`;
+        },
+        { fatal: false },
+    );
+    await walked(
+        "9.3",
+        `from there ${D.name} is in Home again: nothing is pressed and nothing is asked of the passkey`,
+        async () => unasked(D, await backInHome(windowOfD, D, `Home as ${D.name}, from its note`)),
+        { fatal: false },
+    );
+    await walked(
+        "9.4",
+        `Safari ends and is started again once more, ${D.name} having come back through the sign-in page: Home, opened by its address, acts as ${D.name}: nothing is pressed and nothing is asked of the passkey`,
+        async () => {
+            const ended = await safariEnded();
+            return `${ended}; ${unasked(D, await backInHome(windowOfD, D, `Home as ${D.name} after Safari was started again`))}`;
+        },
+        { fatal: false },
+    );
 } catch (e) {
     if (!e?.stopped) {
         counts.fail += 1;
@@ -841,9 +1324,11 @@ try {
     for (const one of reds) console.log(`red  ${one}`);
     console.log(`cost [chromium] ${cost}`);
     // (A line on the list that was not reached, or that no line of the walk has: the list is not what the walk showed.)
-    const unseen = OPEN_ON_HEAD.filter((id) => !openFailed.includes(id));
+    const unseen = Object.keys(OPEN_ON_HEAD).filter((id) => !openFailed.includes(id));
     const failed = counts.fail - openFailed.length + (reds.length ? 1 : 0);
-    if (!failed && unseen.length) console.log(`FAIL [chromium] the list OPEN_ON_HEAD (issue ${OPEN_ISSUE}) names ${unseen.join(", ")}, which the walk did not see fail`);
-    console.log(`sign-out-kept-apart walk chromium: ${counts.ok + (reds.length ? 0 : 1)} held, ${failed + (!failed && unseen.length ? 1 : 0)} failed, ${openFailed.length} open (issue ${OPEN_ISSUE}), ${((Date.now() - started) / 1000).toFixed(0)} s`);
+    if (!failed && unseen.length) console.log(`FAIL [chromium] the list OPEN_ON_HEAD names ${unseen.join(", ")}, which the walk did not see fail`);
+    // (The open lines, under their issues: "issue 2831: 2.2, 2.3; issue 3208: 9.3".)
+    const open = [...new Set(openFailed.map((id) => OPEN_ON_HEAD[id]))].map((issue) => `issue ${issue}: ${openFailed.filter((id) => OPEN_ON_HEAD[id] === issue).join(", ")}`).join("; ");
+    console.log(`sign-out-kept-apart walk chromium: ${counts.ok + (reds.length ? 0 : 1)} held, ${failed + (!failed && unseen.length ? 1 : 0)} failed, ${openFailed.length} open${open ? ` (${open})` : ""}, ${((Date.now() - started) / 1000).toFixed(0)} s`);
     process.exitCode = failed || unseen.length ? 1 : 0;
 }
