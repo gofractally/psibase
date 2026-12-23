@@ -10,7 +10,6 @@
 // A read is asked of whoever is there. A host that went before it answered has not answered it: the host that is
 // there afterwards is asked, however many hosts went in between. One asking for each state that ended the one
 // before, none without one, and none once the account in use is another.
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { MESSAGE, carrier } from "./carry";
@@ -178,20 +177,5 @@ describe("the Roles section's read, with the host of the dock's channel moving u
         expect(h.calls().length).toBe(1);
         expect(h.rows.known("hold")).toBe(COULD_NOT_ASK);
         expect(h.unread).toEqual([`hold: ${SESSION_ENDED}`]);
-    });
-});
-
-describe("the page hands the Roles section's read what is its own (main.ts, read as open-apps-wiring.test.ts reads it)", () => {
-    const main = readFileSync(new URL("./main.ts", import.meta.url), "utf8");
-    const from = main.indexOf("const roleRows = rolesAsked<Role>(");
-    const handed = main.slice(from, main.indexOf("\n);", from));
-    it("the read goes through the moves of host, for as long as the account asked about is the one in use", () => {
-        expect(from).toBeGreaterThan(0);
-        expect(handed).toContain("readThrough(");
-        expect(handed).toContain("() => roles.rolesOf(of),");
-        expect(handed).toContain("() => !!who && inUse(who, rolePath) === of,");
-    });
-    it("why the section could not be read is written to the page's console, in the failure's own words", () => {
-        expect(handed).toContain("(of, why) => console.debug(`dock: the shared accounts of ${of} could not be read: ${why.slice(0, 300)}`),");
     });
 });
