@@ -21,3 +21,13 @@ export function timeTicks(n: number, slot: number, most: number): number[] {
 
 /** Where the middle of a candle's time stands: under the candle, and never nearer the left edge than half a time. */
 export const timeAt = (i: number, slot: number): number => Math.max(TIME_ROOM / 2, i * slot + slot / 2);
+
+// THE PRICES AT THE RIGHT OF THE PRICE CHART, AND THE TAG OF THE LAST PRICE. The tag is drawn on the axis at the last
+// price's height, over whatever is there: an axis price at about that height would show from under it, half covered
+// or pressed against it. THAT PRICE GIVES WAY: it is not written (its grid line stays, and the tag says a price there).
+
+/** Half the height of the last price's tag; half the height of an axis price as written (11 px figures); the air kept between the two. */
+export const TAG_HALF = 9, PRICE_HALF = 6.5, PRICE_AIR = 2; // prettier-ignore
+
+/** Whether the axis price of the grid line at height `y` is written, the last price's tag standing at height `tag`: not where the tag would cover it or stand against it. */
+export const priceWritten = (y: number, tag: number): boolean => Math.abs(y - tag) >= TAG_HALF + PRICE_HALF + PRICE_AIR;

@@ -103,21 +103,23 @@ export const Say = ({ x, y, children, small, end, mid, strong }: { x: number; y:
 
 // --------------------------------------------------------------------- charts
 export type PlotMark = { x: number; y: number; label?: string };
+/** A stretch of a chart, named above it: from one value along the chart to another. */
+export type PlotSpan = { from: number; to: number; label: string };
 /**
- * A LINE OVER TIME, one line: the axis says its values, a few points are named on it, and no number stands on every
- * point. Under it a slider reads one point at a time in words (the pointer over the chart moves it), and the figures
- * are there as a table.
+ * A LINE OVER TIME (or over an amount), one line: the axis says its values, a few points are named on it, and no
+ * number stands on every point. Under it a slider reads one point at a time in words (the pointer over the chart
+ * moves it), and the figures are there as a table.
  */
-export function Plot({ id, title, alt, caption, xs, ys, yFrom, yTo, yTicks, xTicks, fx, fy, rules = [], zone, marks = [], read, head, rows, who = "other", h = 220, step }: {
+export function Plot({ id, title, alt, caption, xs, ys, yFrom, yTo, yTicks, xTicks, fx, fy, rules = [], zone, marks = [], spans = [], read, head, rows, who = "other", h = 220, step }: {
     id: string; title: string; alt: string; caption: ReactNode; xs: number[]; ys: number[]; yFrom: number; yTo: number; yTicks: number[]; xTicks: number[];
     fx: (x: number) => string; fy: (y: number) => string;
-    /** A level named across the chart. */ rules?: { y: number; label: string }[];
+    /** A level named across the chart. */ rules?: { y: number; label: string; /** Its words stand at the left end. */ left?: boolean }[];
     /** A hatched band between two values, named. */ zone?: { from: number; to: number; label: string };
-    marks?: PlotMark[]; /** What the slider says of point i. */ read: (i: number) => ReactNode;
+    marks?: PlotMark[]; /** Stretches named above the chart, in words. */ spans?: PlotSpan[]; /** What the slider says of point i. */ read: (i: number) => ReactNode;
     /** The table: its head and a row for each point (or for the points that say something). */ head: string[]; rows: (string | number)[][];
     who?: Who; h?: number; /** The line holds its value until the next point (a rate that moves in steps). */ step?: boolean;
 }) {
-    const W = 360, L = 46, R = 10, T = 12, B = 26, pw = W - L - R, ph = h - T - B; // prettier-ignore
+    const W = 360, L = 46, R = 10, T = spans.length ? 30 : 12, B = 26, pw = W - L - R, ph = h - T - B; // prettier-ignore
     const [at, setAt] = useState(0), name = useId(); // prettier-ignore
     const x0 = xs[0], x1 = xs[xs.length - 1]; // prettier-ignore
     const X = (x: number) => L + ((x - x0) / (x1 - x0)) * pw, Y = (y: number) => T + (1 - (Math.min(yTo, Math.max(yFrom, y)) - yFrom) / (yTo - yFrom)) * ph; // prettier-ignore
@@ -145,7 +147,8 @@ export function Plot({ id, title, alt, caption, xs, ys, yFrom, yTo, yTicks, xTic
                 {yTicks.map((t) => <g key={t} className="tick"><line x1={L} y1={Y(t)} x2={W - R} y2={Y(t)} /><text x={L - 6} y={Y(t) + 4} textAnchor="end">{fy(t)}</text></g>)}
                 {xTicks.map((t) => (X(t) > W - 24 ? <text key={t} className="xt" x={W - 2} y={h - 8} textAnchor="end">{fx(t)}</text> : <text key={t} className="xt" x={X(t)} y={h - 8} textAnchor="middle">{fx(t)}</text>))}
                 {zone && <g className="zone"><rect x={L} y={Y(zone.to)} width={pw} height={Y(zone.from) - Y(zone.to)} /><text x={L + 6} y={Y(zone.from) - 6}>{zone.label}</text></g>}
-                {rules.map((r) => <g key={r.label} className="rule"><line x1={L} y1={Y(r.y)} x2={W - R} y2={Y(r.y)} /><text x={W - R - 4} y={Y(r.y) - 5} textAnchor="end">{r.label}</text></g>)}
+                {spans.map((s, i) => <g key={i} className="span">{i > 0 && <line x1={X(s.from)} y1={T - 7} x2={X(s.from)} y2={T + ph} />}<path d={`M${(X(s.from) + 3).toFixed(1)} ${T - 5}H${(X(s.to) - 3).toFixed(1)}`} /><text x={((X(s.from) + X(s.to)) / 2).toFixed(1)} y={T - 11} textAnchor="middle">{s.label}</text></g>)}
+                {rules.map((r) => <g key={r.label} className="rule"><line x1={L} y1={Y(r.y)} x2={W - R} y2={Y(r.y)} /><text x={r.left ? L + 6 : W - R - 4} y={Y(r.y) - 5} textAnchor={r.left ? "start" : "end"}>{r.label}</text></g>)}
                 <path className="ln" d={d} />
                 {marks.map((m, i) => <g key={i} className="mark"><circle cx={X(m.x)} cy={Y(m.y)} r="4.5" />{m.label && <text x={X(m.x)} y={Y(m.y) - 9} textAnchor="middle">{m.label}</text>}</g>)}
                 <g className="at"><line x1={X(xs[at])} y1={T} x2={X(xs[at])} y2={T + ph} /><circle cx={X(xs[at])} cy={Y(ys[at])} r="4.5" /></g>
@@ -208,14 +211,17 @@ export const PARTS: { part: Part; name: string; what: string; doc: DocName }[] =
  */
 export const here = (f: Features, part: Part): boolean =>
     part === "spot" ? true : part === "margin" ? f.stage2 || !!f.margin : part === "lending" ? !!f.lending : part === "stops" ? f.stage2 || !!f.margin_stops : f.stage2;
-/** One line on a page about a part that is not on this network: with the way to the status box. Nothing where it is. */
-export function NotHere({ part }: { part: Part }) {
+/**
+ * One line on a page about a part that is not on this network: with the way to the status box. Nothing where it is.
+ * `children`: what the line says of the place it stands at, where that is not the page's whole subject.
+ */
+export function NotHere({ part, children }: { part: Part; children?: ReactNode }) {
     const { features } = usePage();
     if (here(features, part)) return null;
     return (
         <p className="nothere" data-nothere={part} role="note">
             <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" /><path d="M8 4.5v4M8 11v.5" /></svg>
-            <span><b>Not on this network.</b> This page says how {PARTS.find((p) => p.part === part)!.name.toLowerCase()} works where it is switched on. <Link to={{ at: "landing", part: "status" }}>What is on this network</Link></span>
+            <span><b>Not on this network.</b> {children ?? <>This page says how {PARTS.find((p) => p.part === part)!.name.toLowerCase()} works where it is switched on.</>} <Link to={{ at: "landing", part: "status" }}>What is on this network</Link></span>
         </p>
     );
 }

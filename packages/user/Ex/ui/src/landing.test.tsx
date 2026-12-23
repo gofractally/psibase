@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DOCS } from "./docs/contents";
 import { SOURCES } from "./docs/sources";
-import { AFTER_SALES, BEFORE_SALES, DEAR, FALL, LEVEL, LONG, POOL, SALES, TESTED, interest, ratePath, standing } from "./lib/example";
+import { AFTER_SALES, BEFORE_SALES, BOOK, DEAR, FALL, FEE_MOST_PPM, LEVEL, LONG, PAID, POOL, SALES, SHARES, SHORT, TESTED, TURN, interest, nextBit, price, priceOf, ratePath, sharesAt, standing } from "./lib/example";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // (a test here opens the page anew at every address it speaks of, each time from the modules up: on a busy machine
@@ -637,6 +637,16 @@ describe("what is on this network", () => {
         expect(location.hash).toBe("#home&at=status");
         expect((await open("?tick=off&flags=network#doc=money")).doc.querySelector("[data-nothere]")).toBeNull();
     });
+
+    it("the page on pool shares says of margin and of leaving a part at a time that they are not here, each directly before the paragraph that speaks of it and in words of that place; of a part that is here it says nothing", async () => {
+        const notes = (doc: Document) => [...doc.querySelectorAll("article.doc [data-nothere]")].map((note) => [note.getAttribute("data-nothere"), text(note.querySelector("span")), note.nextElementSibling!.querySelector("[data-claim]")!.getAttribute("data-claim")]);
+        expect(notes((await open("?tick=off#doc=shares")).doc)).toEqual([
+            ["margin", "Not on this network. The next paragraph says what margin pays the pool where it is switched on. What is on this network", "interest-to-pool"],
+            ["exit", "Not on this network. This page says how leaving the pool a part at a time works where it is switched on. What is on this network", "exit-slow"],
+        ]);
+        expect(notes((await open("?tick=off&flags=network#doc=shares")).doc).map((note) => note[0])).toEqual(["exit"]);
+        expect(notes((await open("?tick=off&stage2=on#doc=shares")).doc)).toEqual([]);
+    });
 });
 
 describe("the person's setting of dark and light", () => {
@@ -687,6 +697,8 @@ describe("the drawings' figures", () => {
     const U = (atoms: bigint, places = 2) => n(Number(atoms) / 1e4, places);
     const B = (atoms: bigint) => (Number(atoms) / 1e8).toLocaleString("en-US", { maximumFractionDigits: 8 });
     const pct = (ppm: number, places = 2) => (ppm / 1e4).toFixed(places);
+    /** A price of the book, or a step between two: with the places it has, never fewer than the cents. */
+    const X = (v: number) => v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
     const NUMBER = /\d[\d,]*(?:\.\d+)?/g;
     const uniq = (list: string[]) => [...new Set(list)].sort();
     /** Every number written in a drawing, each once (the numbers of its steps and of its axes apart). */
@@ -713,6 +725,21 @@ describe("the drawings' figures", () => {
             "fig-take": [B(LONG.out), U(LONG.pays), U(LONG.fee), B(POOL.base), U(POOL.quote, 0), B(LONG.after.base), U(LONG.after.quote)],
             "fig-share": [B(LEVEL.bea), B(LEVEL.dan), n(LEVEL.price), B(LEVEL.bea + LEVEL.dan), "3", "7", "10", B(LEVEL.taken), U(LEVEL.fee), U(LEVEL.pays), U(LEVEL.toBea), U(LEVEL.toDan), B(LEVEL.bea - LEVEL.soldBea), B(LEVEL.dan - LEVEL.soldDan)],
             "fig-loan": LOAN,
+        },
+        pool: {
+            "fig-turn": [B(TURN.rests.base), X(LEVEL.price)],
+            "fig-paid": [B(POOL.base), U(POOL.quote, 0), B(TURN.after.base), U(TURN.after.quote), U(TURN.moved.toPool), B(TURN.moved.fromPool), B(TURN.want), U(TURN.moved.toOrders), B(TURN.moved.fromOrders), X(LEVEL.price)],
+            "fig-steps": [B(TURN.rests.base), n(price(POOL)), n(BOOK.buy.typed), n(BOOK.sell.typed), ...[BOOK.buy.rests, BOOK.under, BOOK.over, BOOK.sell.rests].map((a) => X(priceOf(a)))],
+        },
+        shares: {
+            "fig-tenth": [B(SHARES.made.shares), B(SHARES.mine), B(SHARES.made.base), U(SHARES.made.quote, 0), B(SHARES.before.base), U(SHARES.before.quote, 0), B(SHARES.traded.base), U(SHARES.traded.quote), U(SHARES.traded.feeQuote), B(SHARES.after.base), U(SHARES.after.quote - SHARES.after.fees.quote), U(SHARES.after.fees.quote)],
+            "fig-enter": [U(SHARES.entry.brings - SHARES.entry.back.quote), B(SHARES.entry.shares), U(SHARES.entry.converted), B(SHARES.entry.bought), U(SHARES.entry.fee), U(SHARES.entry.paidIn.quote)],
+            "fig-hold": [],
+        },
+        fees: {
+            // (0.1: the market's fee, in percent)
+            "fig-where": [U(PAID.all), U(PAID.toReserve), B(PAID.fromPool), U(PAID.toOrders), B(PAID.fromOrders), U(PAID.fee), "0.1"],
+            "fig-side": [B(LONG.out), U(LONG.total), U(LONG.pays), U(LONG.fee), B(SHORT.sold), B(SHORT.total), B(SHORT.fee), U(SHORT.gets)],
         },
         margin: {
             // (1.00: where a part is sold, the rule's own figure)
@@ -757,5 +784,239 @@ describe("the drawings' figures", () => {
         const day = (ppm: number) => n(interest(1000, ppm, 86_400)) + " USD";
         expect(table(fig)).toEqual([0, 24, 48, 72, 96].map((h) => [h === 0 ? "start" : `${h / 24} ${h === 24 ? "day" : "days"}`, pct(climb[h]) + "%", day(climb[h])]));
         expect(await readAt(fig, 48)).toBe(`After 48 hours. The rate is ${pct(climb[48])}% a year. At that rate 1,000 USD owed costs ${day(climb[48])} a day.`);
+    });
+
+    it("the order's chart: its three stretches, its table, its caption and what its slider says are the example's order of 1 BTC, part by part", async () => {
+        const { doc } = await open("?tick=off&flags=network#doc=pool");
+        const fig = doc.querySelector("#fig-turn")!, [first, orders] = TURN.parts, toOrders = first.base, toPool = first.base + orders.base; // prettier-ignore
+        // each stretch is named over its own part of the amount bought (where the plot stands is read from the drawing)
+        const plot = fig.querySelector(".plot .hit")!, left = Number(plot.getAttribute("x")), wide = Number(plot.getAttribute("width")); // prettier-ignore
+        const over = (from: bigint, to: bigint) => left + (wide * (Number(from) + Number(to))) / 2 / Number(TURN.want);
+        const named = [...fig.querySelectorAll(".span text")].map((t) => [text(t), Math.round(Number(t.getAttribute("x")))]);
+        expect(named).toEqual([["the pool", Math.round(over(0n, toOrders))], ["orders", Math.round(over(toOrders, toPool))], ["the pool", Math.round(over(toPool, TURN.want))]]);
+        // the resting orders' price is named at the left end of its line, where the chart's line runs under it
+        const rule = fig.querySelector(".rule text")!;
+        expect([text(rule), rule.getAttribute("text-anchor"), Number(rule.getAttribute("x")) < over(0n, toOrders)]).toEqual([`${B(TURN.rests.base)} BTC rests at ${X(LEVEL.price)}`, "start", true]);
+        expect(table(fig)).toEqual([
+            ...TURN.parts.map((p, i) => [String(i + 1), p.by === "pool" ? "the pool" : "resting orders", B(p.base) + " BTC", U(p.quote) + " USD", U(p.fee) + " USD"]),
+            ["All", "the pool and the orders", B(TURN.want) + " BTC", U(TURN.pays) + " USD", U(TURN.fee) + " USD"],
+        ]);
+        expect(text(fig.querySelector("figcaption"))).toContain(`All of it cost ${U(TURN.pays)} USD and a fee of ${U(TURN.fee)} USD; bought from the pool alone it would have cost ${U(TURN.dearer)} USD more.`);
+        expect(text(fig.querySelector("svg[role=img] > desc"))).toBe(`A purchase of ${B(TURN.want)} BTC at the market, as it fills. The pool sells the first ${B(first.base)} BTC, and its price climbs from ${n(price(POOL))} to ${X(LEVEL.price)}. At that price ${B(TURN.rests.base)} BTC of resting orders is for sale, and the orders sell all of it. The pool sells the last ${B(TURN.parts[2].base)} BTC, and its price ends at ${n(price(TURN.after))}.`);
+        // the slider reads the order at every twentieth of it and at the two amounts where the turn passes
+        const stops = [...new Set([...Array.from({ length: 21 }, (_, i) => (TURN.want * BigInt(i)) / 20n), toOrders, toPool])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+        const after = (bought: bigint) => readAt(fig, stops.indexOf(bought));
+        const asked = X(LEVEL.price), quarter = TURN.want / 4n, inOrders = (TURN.want * 3n) / 5n; // prettier-ignore
+        expect([toOrders < inOrders, inOrders < toPool]).toEqual([true, true]);
+        expect(await after(0n)).toBe(`Before the order. The pool\u2019s price is ${n(price(POOL))}, under the ${asked} the resting orders ask: the pool sells first.`);
+        expect(await after(quarter)).toBe(`${B(quarter)} BTC bought. The pool is selling. Its price has reached ${n(nextBit(quarter).price)}.`);
+        expect(await after(toOrders)).toBe(`${B(toOrders)} BTC bought, all of it from the pool. Its price has reached ${asked}, the resting orders\u2019 price: they sell next.`);
+        expect(await after(inOrders)).toBe(`${B(inOrders)} BTC bought. The resting orders are selling, at ${asked}. The pool\u2019s price stands still.`);
+        expect(await after(toPool)).toBe(`${B(toPool)} BTC bought. The orders at ${asked} are sold. The pool sells again, and its price climbs on.`);
+        expect(await after(TURN.want)).toBe(`${B(TURN.want)} BTC bought. The order is filled. The pool\u2019s price is now ${n(price(TURN.after))}.`);
+    });
+
+    it("the drawing of the book's prices: the four prices stand one step apart, the dearest on top; a sell's arrow ends on the price above what was typed and a buy's on the price below", async () => {
+        const { doc } = await open("?tick=off&flags=network#doc=pool");
+        const fig = doc.querySelector("#fig-steps")!;
+        // (a price's mark is a stroke across the scale; its figure stands beside it)
+        const marks = [...fig.querySelectorAll("path.mk")].map((m) => Number(m.getAttribute("d")!.match(/^M[\d.]+ ([\d.]+)/)![1]));
+        const beside = (y: number) => text([...fig.querySelectorAll("svg[role=img] text")].find((t) => t.getAttribute("text-anchor") === "end" && Math.abs(Number(t.getAttribute("y")) - y) < 6));
+        expect(marks.map(beside)).toEqual([BOOK.sell.rests, BOOK.over, BOOK.under, BOOK.buy.rests].map((a) => X(priceOf(a))));
+        expect(marks.slice(1).map((y, i) => Math.round((y - marks[i]) * 100))).toEqual([1, 1, 1].map(() => Math.round((marks[1] - marks[0]) * 100)));
+        expect(marks[1] - marks[0]).toBeGreaterThan(40);
+        // an arrow: where it starts (the price typed), where its head ends, and what it says
+        const arrows = [...fig.querySelectorAll(".flow")].map((a) => ({ from: Number(a.querySelector("line")!.getAttribute("y1")), to: Number(a.querySelector("polygon")!.getAttribute("points")!.split(" ")[0].split(",")[1]), says: [...a.querySelectorAll("text")].map(text) }));
+        const yOf = (p: number) => marks[0] + ((priceOf(BOOK.sell.rests) - p) / BOOK.step) * (marks[1] - marks[0]);
+        expect(arrows.map((a) => [a.says, Math.round(a.from), Math.round(a.to)])).toEqual([
+            [[`Sell typed at ${n(BOOK.sell.typed)}`, `rests at ${X(priceOf(BOOK.sell.rests))}`], Math.round(yOf(BOOK.sell.typed)), Math.round(marks[0])],
+            [[`Buy typed at ${n(BOOK.buy.typed)}`, `rests at ${X(priceOf(BOOK.buy.rests))}`], Math.round(yOf(BOOK.buy.typed)), Math.round(marks[3])],
+        ]);
+        // the sell rests above what was typed, the buy below it (up the drawing is dearer)
+        expect([arrows[0].to < arrows[0].from, arrows[1].to > arrows[1].from]).toEqual([true, true]);
+        const [down, under, over, up] = [BOOK.buy.rests, BOOK.under, BOOK.over, BOOK.sell.rests].map((a) => X(priceOf(a)));
+        expect(text(fig.querySelector("svg[role=img] > desc"))).toBe(`A scale of prices with the pool along all of it: the pool trades at every price, and its price is ${n(price(POOL))}. Four of the book's prices are marked on it, ${X(BOOK.step)} USD apart: ${down}, ${under}, ${over}, ${up}. A buy typed at ${n(BOOK.buy.typed)} rests at ${down}, the book's next price down. A sell typed at ${n(BOOK.sell.typed)} rests at ${up}, the next price up. At ${over} ${B(TURN.rests.base)} BTC is for sale.`);
+    });
+
+    it("the drawing of what the order moved: four movements, each with its own figure and its own way: the pool is paid its price and the whole fee, the resting orders their price", async () => {
+        const { doc } = await open("?tick=off&flags=network#doc=pool");
+        const fig = doc.querySelector("#fig-paid")!, m = TURN.moved; // prettier-ignore
+        // (a box's top edge; a movement from a box lower on the drawing to one higher goes up)
+        const top = (title: string) => Number(fig.querySelector(`[data-node="${title}"] rect`)!.getAttribute("y"));
+        const [pool, you, orders] = [top("The pool"), top("Your spot balance"), top(`Resting at ${X(LEVEL.price)}`)];
+        expect([pool < you, you < orders]).toEqual([true, true]);
+        const moves = [...fig.querySelectorAll(".flow")].map((a) => {
+            const from = Number(a.querySelector("line")!.getAttribute("y1")), to = Number(a.querySelector("polygon")!.getAttribute("points")!.split(" ")[0].split(",")[1]); // prettier-ignore
+            // (between which two boxes it runs, and which way)
+            const between = Math.max(from, to) <= you ? "the pool" : "the orders";
+            return [text(a.querySelector(".step text")), between, to < from ? "up" : "down", ...[...a.querySelectorAll(":scope > text")].map(text)];
+        });
+        expect(moves).toEqual([
+            ["1", "the pool", "up", U(m.toPool) + " USD", "with the whole fee"],
+            ["2", "the pool", "down", B(m.fromPool) + " BTC"],
+            ["3", "the orders", "down", U(m.toOrders) + " USD", "their price"],
+            ["4", "the orders", "up", B(m.fromOrders) + " BTC"],
+        ]);
+        expect(text(fig.querySelector("svg[role=img] > desc"))).toBe(`Your spot balance is in the middle, the pool above it, the orders resting at ${X(LEVEL.price)} below it. Four movements in one step. You pay the pool ${U(m.toPool)} USD: the price of what it sold you, and the fee of the whole order. ${B(m.fromPool)} BTC comes to you from the pool. You pay ${U(m.toOrders)} USD for what the resting orders sold you; it waits in the market's account for them to collect. ${B(m.fromOrders)} BTC comes to you from the resting orders. The pool held ${B(POOL.base)} BTC and ${U(POOL.quote, 0)} USD before, and ${B(TURN.after.base)} BTC and ${U(TURN.after.quote)} USD after.`);
+    });
+
+    it("the page's sentences that state a figure state the example's: the step between the book's prices, and the smallest order that may rest", async () => {
+        const { doc } = await open("?tick=off&flags=network#doc=pool");
+        const said = (k: string) => [...doc.querySelectorAll(`article.doc [data-claim="${k}"]`)].map(text);
+        expect(said("price-steps")[0]).toContain(`Near ${n(price(POOL))} the steps are ${X(BOOK.step)} USD.`);
+        expect(said("smallest-rest")).toEqual([`The smallest order that may rest is worth one step of the price: at ${X(LEVEL.price)} that is ${B(BOOK.least)} BTC, about ${U(BOOK.leastWorth)} USD.`]);
+        expect(said("pool-price-moves")[0]).toContain(`${U(POOL.quote, 0)} USD over ${B(POOL.base)} BTC is ${n(price(POOL))}.`);
+    });
+
+    it("the drawing of a share: 100 of the pool's 1,000 shares, one of its ten parts marked yours, are a tenth of each reserve and of the fees beside it, before the docs' order and after it", async () => {
+        const { doc } = await open("?tick=off&flags=network#doc=shares");
+        const fig = doc.querySelector("#fig-tenth")!, { made, traded, before, after, mine } = SHARES; // prettier-ignore
+        expect([...fig.querySelectorAll("svg[role=img] > text")].map(text)).toEqual(["Before the order", "After the order"]);
+        // (a box's words: its name, its lines, and the count of shares at its right)
+        const boxes = [...fig.querySelectorAll("[data-node]")].map((box) => [...box.querySelectorAll("text")].map(text));
+        expect(boxes).toEqual([
+            ["The pool", `${B(made.base)} BTC`, `${U(made.quote, 0)} USD`, "Fees beside it: none yet", `${B(made.shares)} shares`],
+            ["Yours", `${B(before.base)} BTC`, `${U(before.quote, 0)} USD`, "Of the fees: nothing yet", `${B(mine)} shares`],
+            ["The pool", `${B(traded.base)} BTC`, `${U(traded.quote)} USD`, `Fees beside it: ${U(traded.feeQuote)} USD`, `${B(traded.shares)} shares`],
+            ["Yours", `${B(after.base)} BTC`, `${U(after.quote - after.fees.quote)} USD`, `Of the fees: ${U(after.fees.quote)} USD`, `${B(mine)} shares`],
+        ]);
+        // the pool's strip: ten parts of one width, as many of them yours as your shares are of all, and it says so in words
+        const strips = [...fig.querySelectorAll(".tenths")].map((strip) => ({ whose: [...strip.querySelectorAll("rect")].map((r) => r.parentElement!.getAttribute("class")), wide: new Set([...strip.querySelectorAll("rect")].map((r) => r.getAttribute("width"))).size, says: text(strip.querySelector("text")) }));
+        const yours = Number((mine * 10n) / made.shares), ten = Array.from({ length: 10 }, (_, i) => (i < yours ? "who-you" : "who-pool")); // prettier-ignore
+        expect(strips).toEqual([{ whose: ten, wide: 1, says: "a tenth is yours" }, { whose: ten, wide: 1, says: "a tenth is yours" }]);
+        expect(yours).toBe(1);
+        expect(text(fig.querySelector("svg[role=img] > desc"))).toBe(`You hold ${B(mine)} of the pool's ${B(made.shares)} shares: a tenth. Before the order the pool holds ${B(made.base)} BTC and ${U(made.quote, 0)} USD, with no fees beside it yet, and your shares are ${B(before.base)} BTC and ${U(before.quote, 0)} USD of it. After an order that bought ${B(TURN.want)} BTC in this market the pool holds ${B(traded.base)} BTC and ${U(traded.quote)} USD, with ${U(traded.feeQuote)} USD of fees beside it, and your shares are ${B(after.base)} BTC, ${U(after.quote - after.fees.quote)} USD and ${U(after.fees.quote)} USD of the fees.`);
+    });
+
+    it("the drawing of an entry with one token: two movements, the USD down to the pool and the shares up to the spot balance; the pool's box says what was converted, the fee, and what was paid in for the shares", async () => {
+        const { doc } = await open("?tick=off&flags=network#doc=shares");
+        const fig = doc.querySelector("#fig-enter")!, e = SHARES.entry; // prettier-ignore
+        const top = (title: string) => Number(fig.querySelector(`[data-node="${title}"] rect`)!.getAttribute("y"));
+        expect(top("Your spot balance") < top("The pool")).toBe(true);
+        const moves = [...fig.querySelectorAll(".flow")].map((a) => {
+            const from = Number(a.querySelector("line")!.getAttribute("y1")), to = Number(a.querySelector("polygon")!.getAttribute("points")!.split(" ")[0].split(",")[1]); // prettier-ignore
+            return [text(a.querySelector(".step text")), to < from ? "up" : "down", ...[...a.querySelectorAll(":scope > text")].map(text)];
+        });
+        expect(moves).toEqual([["1", "down", `${U(e.brings - e.back.quote)} USD`], ["2", "up", `${B(e.shares)} shares`]]);
+        expect([...fig.querySelectorAll('[data-node="The pool"] text')].map(text)).toEqual(["The pool", `${U(e.converted)} USD of it buys ${B(e.bought)} BTC from the pool,`, `at a fee of ${U(e.fee)} USD that stays with the pool.`, `That BTC and the other ${U(e.paidIn.quote)} USD are paid in`, "for the shares."]);
+        // (the drawing's sentence holds only while all that was bought is paid in)
+        expect([e.paidIn.base, e.back.base]).toEqual([e.bought, 0n]);
+        expect(text(fig.querySelector("svg[role=img] > desc"))).toBe(`You enter with ${U(e.brings, 0)} USD and no BTC. Two movements in one step: the USD goes from your spot balance to the pool, and ${B(e.shares)} shares come to your spot balance. In the pool ${U(e.converted)} USD of it buys ${B(e.bought)} BTC from the pool itself, at a fee of ${U(e.fee)} USD that stays with the pool; then that BTC and the other ${U(e.paidIn.quote)} USD are paid in for the shares.`);
+        expect(text(fig.querySelector("figcaption"))).toContain(`here from ${n(price(SHARES.made))} to ${n(price(e.after))}.`);
+    });
+
+    it("the chart of shares against simply holding: its line meets holding at the price the shares were entered at and is under it everywhere else, as far under at half the price as at twice; its table and its slider say what the shares are and are worth at each price", async () => {
+        const { doc } = await open("?tick=off&flags=network#doc=shares");
+        const fig = doc.querySelector("#fig-hold")!, entered = price(POOL), prices = Array.from({ length: 16 }, (_, i) => (entered * (5 + i)) / 10); // prettier-ignore
+        // (how much less a pool that keeps the product of its reserves is worth than its two tokens held, the price having changed r times: worked out here)
+        const less = (p: number) => 1 - (2 * Math.sqrt(p / entered)) / (1 + p / entered);
+        const held = (p: number) => (Number(SHARES.before.base) / 1e8) * p + Number(SHARES.before.quote) / 1e4;
+        // the line, point by point (up the drawing is more)
+        const ys = fig.querySelector("path.ln")!.getAttribute("d")!.match(/[\d.]+ [\d.]+/g)!.map((xy) => Number(xy.split(" ")[1]));
+        const same = Number(fig.querySelector(".rule line")!.getAttribute("y1"));
+        expect([ys.length, text(fig.querySelector(".rule text"))]).toEqual([16, "the same as holding"]);
+        expect(ys.map((y, i) => (Math.abs(y - same) < 0.06 ? i : -1)).filter((i) => i >= 0)).toEqual([prices.indexOf(entered)]);
+        expect(ys.every((y, i) => i === prices.indexOf(entered) || y > same)).toBe(true);
+        expect(Math.abs(ys[0] - ys[15]) < 0.11).toBe(true);
+        // (the scale: the line is as far under holding as the shares are worth less, point by point)
+        const perPercent = (ys[0] - same) / (less(prices[0]) * 100);
+        expect(ys.map((y) => Math.round(y - same))).toEqual(prices.map((p) => Math.round(less(p) * 100 * perPercent)));
+        expect(table(fig)).toEqual([0, 3, 5, 7, 10, 15].map((i) => { const s = sharesAt(prices[i]); return [n(prices[i]), `${B(s.base)} BTC and ${U(s.quote)} USD`, `${n(held(prices[i]) * (1 - less(prices[i])))} USD`, `${n(held(prices[i]))} USD`, `${n(less(prices[i]) * 100)}%`]; })); // prettier-ignore
+        const began = `${B(SHARES.before.base)} BTC and ${U(SHARES.before.quote, 0)} USD`, worth = (i: number) => held(prices[i]) * (1 - less(prices[i])); // prettier-ignore
+        // (a point away from the price entered at: the shares are worth so much LESS than what they began as would be: a part of the larger sum)
+        const says = (i: number) => { const s = sharesAt(prices[i]); return `BTC at ${n(prices[i])}. Your ${B(SHARES.mine)} shares are ${B(s.base)} BTC and ${U(s.quote)} USD, worth ${n(worth(i))} USD: ${n(((held(prices[i]) - worth(i)) / held(prices[i])) * 100)}% less than the ${n(held(prices[i]))} USD that the ${began} they began as would be worth.`; }; // prettier-ignore
+        expect(await readAt(fig, 5)).toBe(`BTC at ${n(entered)}. Your ${B(SHARES.mine)} shares are ${B(SHARES.before.base)} BTC and ${U(SHARES.before.quote)} USD, worth ${n(held(entered))} USD: the same as the ${began} they began as.`);
+        expect(await readAt(fig, 15)).toBe(says(15));
+        expect(await readAt(fig, 0)).toBe(says(0));
+        expect(await readAt(fig, 8)).toBe(says(8));
+        expect(n(less(prices[0]) * 100)).toBe("5.72");
+        expect(text(fig.querySelector("svg[role=img] > desc"))).toBe(`How much less ${B(SHARES.mine)} shares are worth than the ${began} they began as, at BTC prices from ${n(prices[0])} to ${n(prices[15])}, with nothing but trades moving the pool and the fees not counted. At ${n(entered)}, the price they were entered at, nothing less. At half that price and at twice that price, ${n(less(prices[15]) * 100)}% less.`);
+    });
+
+    it("the page's sentences on shares that state a figure state the example's: the market, what a share began as, and what the entry gave and left", async () => {
+        const { doc } = await open("?tick=off&flags=network#doc=shares");
+        const said = (k: string) => [...doc.querySelectorAll(`article.doc [data-claim="${k}"]`)].map(text), e = SHARES.entry; // prettier-ignore
+        expect(text(doc.querySelector("article.doc p.lead"))).toContain(`a pool of ${B(POOL.base)} BTC and ${U(POOL.quote, 0)} USD, a fee of 0.1%, and ${B(SHARES.made.shares)} shares.`);
+        expect(said("first-shares")[0]).toContain(`Here that is ${B(SHARES.made.shares)} shares, so a share began as ${B(SHARES.one.base)} BTC and ${U(SHARES.one.quote, 0)} USD.`);
+        expect(said("enter-back")).toEqual([`Here ${U(e.brings, 0)} USD became ${B(e.shares)} shares; ${U(e.back.quote, 4)} USD of it made no whole unit of a share and stayed in your balance.`]);
+        expect([e.back.quote > 0n, e.back.quote < 100n]).toEqual([true, true]);
+        // the exit's least: what the form says less the page's own tolerance (the setting the mock's page has: 5,000 millionths)
+        expect(said("exit-now")[0]).toContain(`the page sends your exit with the least you accept of each token, ${(5000 / 1e4).toFixed(1)}% under that: an exit that would pay less is refused.`);
+    });
+
+    it("the drawing of where an order's payment goes: three ways, each with its own figure: the pool's reserve, the resting orders with no fee taken, the pool's fees; the three figures are all that was paid, to the cent", async () => {
+        const { doc } = await open("?tick=off&flags=network#doc=fees");
+        const fig = doc.querySelector("#fig-where")!, nodes = [...fig.querySelectorAll("[data-node]")]; // prettier-ignore
+        // (a box's words: its name, its line, and the figure at its right)
+        const boxes = nodes.map((box) => [...box.querySelectorAll("text")].map(text));
+        // (the fee as a part of all that was paid, worked out here from the two figures)
+        const rate = `${((Number(PAID.fee) / Number(PAID.all)) * 100).toFixed(1)}%`;
+        expect(boxes).toEqual([
+            ["You pay", `${U(PAID.all)} USD`],
+            ["The pool's reserve", `The price of the ${B(PAID.fromPool)} BTC the pool sold.`, `${U(PAID.toReserve)} USD`],
+            ["Resting orders", `Their whole price for ${B(PAID.fromOrders)} BTC: no fee.`, `${U(PAID.toOrders)} USD`],
+            ["The pool's fees", `${rate} of all you paid, kept beside the reserve.`, `${U(PAID.fee)} USD`],
+        ]);
+        const cents = (said: string | null) => Math.round(Number(said!.replace(/[^\d.]/g, "")) * 100);
+        expect(boxes.slice(1).reduce((sum, box) => sum + cents(box[2]), 0)).toBe(cents(boxes[0][1]));
+        // whose each box is: the payment yours, the reserve and the fees the pool's, the orders another trader's
+        expect(nodes.map((box) => box.getAttribute("class"))).toEqual(["node who-you", "node who-pool", "node who-other", "node who-pool"]);
+        // each way leaves the payment's line and ends at its own box; none is numbered, for the three are one step
+        const ways = [...fig.querySelectorAll(".flow")].map((a) => ({ numbered: !!a.querySelector(".step"), y: Number(a.querySelector("line")!.getAttribute("y1")), from: Number(a.querySelector("line")!.getAttribute("x1")), to: Number(a.querySelector("polygon")!.getAttribute("points")!.split(" ")[0].split(",")[0]) }));
+        const edges = nodes.slice(1).map((box) => { const r = box.querySelector("rect")!; return { top: Number(r.getAttribute("y")), bottom: Number(r.getAttribute("y")) + Number(r.getAttribute("height")), left: Number(r.getAttribute("x")) }; }); // prettier-ignore
+        expect(ways.map((w) => w.numbered)).toEqual([false, false, false]);
+        expect(ways.map((w, i) => [w.y > edges[i].top && w.y < edges[i].bottom, w.from < w.to, Math.abs(w.to - edges[i].left) < 1])).toEqual([[true, true, true], [true, true, true], [true, true, true]]);
+        // (the line they leave hangs from the payment's box and reaches the last of them)
+        const trunk = fig.querySelector("path.trunk")!.getAttribute("d")!.match(/^M([\d.]+) ([\d.]+)V([\d.]+)$/)!.slice(1).map(Number), paid = nodes[0].querySelector("rect")!; // prettier-ignore
+        expect([trunk[0] === ways[0].from, trunk[1] === Number(paid.getAttribute("y")) + Number(paid.getAttribute("height")), trunk[2] === ways[2].y]).toEqual([true, true, true]);
+        expect(text(fig.querySelector("svg[role=img] > desc"))).toBe(`You buy ${B(TURN.want)} BTC at the market and pay ${U(PAID.all)} USD in all. It goes three ways in one step. ${U(PAID.toReserve)} USD goes into the pool's reserve: the price of the ${B(PAID.fromPool)} BTC the pool sold. ${U(PAID.toOrders)} USD is for the resting orders: their whole price for the ${B(PAID.fromOrders)} BTC they sold, with no fee taken from it. ${U(PAID.fee)} USD is the fee, ${rate} of all you paid: it goes to the pool and is kept beside its reserve.`);
+    });
+
+    it("the drawing of a purchase and a sale: each hands over the price and the fee in one token, top to bottom through the pool, and receives the other token; the fee is in the token handed over", async () => {
+        const { doc } = await open("?tick=off&flags=network#doc=fees");
+        const fig = doc.querySelector("#fig-side")!, nodes = [...fig.querySelectorAll("[data-node]")]; // prettier-ignore
+        expect([...fig.querySelectorAll("svg[role=img] > text")].map(text)).toEqual([`Buying ${B(LONG.out)} BTC`, `Selling ${B(SHORT.sold)} BTC`]);
+        const boxes = nodes.map((box) => [...box.querySelectorAll("text")].map(text));
+        expect(boxes).toEqual([
+            ["You hand over", `${U(LONG.total)} USD`], ["The pool", `To its reserve: ${U(LONG.pays)} USD`, `To its fees: ${U(LONG.fee)} USD`], ["You receive", `${B(LONG.out)} BTC`],
+            ["You hand over", `${B(SHORT.total)} BTC`], ["The pool", `To its reserve: ${B(SHORT.sold)} BTC`, `To its fees: ${B(SHORT.fee)} BTC`], ["You receive", `${U(SHORT.gets)} USD`],
+        ]); // prettier-ignore
+        // in each column the three boxes stand one under the other in that order, and both movements point down
+        const tops = nodes.map((box) => Number(box.querySelector("rect")!.getAttribute("y")));
+        expect([tops[0] < tops[1], tops[1] < tops[2], tops[3] < tops[4], tops[4] < tops[5]]).toEqual([true, true, true, true]);
+        const down = [...fig.querySelectorAll(".flow")].map((a) => Number(a.querySelector("polygon")!.getAttribute("points")!.split(" ")[0].split(",")[1]) > Number(a.querySelector("line")!.getAttribute("y1")));
+        expect(down).toEqual([true, true, true, true]);
+        // the fee's token is the token handed over, and what is received is the other
+        const token = (said: string | null) => said!.split(" ").pop();
+        expect([0, 3].map((i) => [token(boxes[i][1]), token(boxes[i + 1][1]), token(boxes[i + 1][2]), token(boxes[i + 2][1])])).toEqual([["USD", "USD", "USD", "BTC"], ["BTC", "BTC", "BTC", "USD"]]);
+        expect(text(fig.querySelector("svg[role=img] > desc"))).toBe(`Two trades with the pool. Buying ${B(LONG.out)} BTC: you hand over ${U(LONG.total)} USD; ${U(LONG.pays)} USD of it, the price, goes into the pool's reserve and ${U(LONG.fee)} USD, the fee, to the pool's fees; you receive ${B(LONG.out)} BTC. Selling ${B(SHORT.sold)} BTC: you hand over ${B(SHORT.total)} BTC; ${B(SHORT.sold)} BTC of it goes into the pool's reserve and ${B(SHORT.fee)} BTC, the fee, to the pool's fees; you receive ${U(SHORT.gets)} USD.`);
+        expect(text(fig.querySelector("figcaption"))).toContain("Either way it is 0.1% of all you handed over.");
+    });
+
+    it("the page on fees: what the exchange charges nothing for is a list of seven things, each a claim; the most a fee can be is the example's; the network's fuel is said once and as no fee of the exchange", async () => {
+        const { doc } = await open("?tick=off&flags=network#doc=fees");
+        const said = (k: string) => [...doc.querySelectorAll(`article.doc [data-claim="${k}"]`)].map(text);
+        // (the list stands directly under its heading; an item names the thing first, in bold, and every word of it is a claim)
+        const list = doc.querySelector("article.doc #free-list")!;
+        expect(text(list.previousElementSibling)).toBe("What the exchange charges nothing for");
+        expect([...list.querySelectorAll("li")].map((li) => [text(li.querySelector("b")), [...li.querySelectorAll("[data-claim]")].map((c) => c.getAttribute("data-claim")), text(li) === [...li.querySelectorAll("[data-claim]")].map(text).join(" ")])).toEqual([
+            ["Resting an order.", ["maker-free"], true],
+            ["Cancelling an order.", ["cancel-free"], true],
+            ["Collecting what an order sold for.", ["collect-free"], true],
+            ["Depositing and withdrawing.", ["wallet-free"], true],
+            ["Entering the pool with both tokens in its proportion.", ["enter-both", "enter-fee"], true],
+            ["Leaving the pool.", ["exit-free"], true],
+            ["Making a market.", ["create-free"], true],
+        ]);
+        expect(text(doc.querySelector("article.doc p.lead"))).toContain(`a pool of ${B(POOL.base)} BTC and ${U(POOL.quote, 0)} USD and a fee of 0.1%.`);
+        expect(said("fee-max")).toEqual([`It can be anything from nothing to ${Number(FEE_MOST_PPM) / 1e4}%.`]);
+        expect(said("network-fuel")).toEqual(["Every transaction you send also uses your account\u2019s fuel, which the network meters for the transaction\u2019s size, its computing and the storage it takes. That is the network\u2019s charge, not a fee of the exchange, and the exchange receives none of it."]);
+        expect(text(doc.querySelector("article.doc"))!.match(/fuel/gi)!.length).toBe(1);
+    });
+
+    it("the page on fees says of margin that it is not here directly before the paragraph on what margin adds, in words of that place; where margin is on it says nothing", async () => {
+        const notes = (doc: Document) => [...doc.querySelectorAll("article.doc [data-nothere]")].map((note) => [note.getAttribute("data-nothere"), text(note.querySelector("span")), note.nextElementSibling!.querySelector("[data-claim]")!.getAttribute("data-claim")]);
+        expect(notes((await open("?tick=off#doc=fees")).doc)).toEqual([["margin", "Not on this network. The next paragraph says what a margin trade can cost beside the fee, where margin is switched on. What is on this network", "interest-rate"]]);
+        expect(notes((await open("?tick=off&flags=network#doc=fees")).doc)).toEqual([]);
     });
 });
