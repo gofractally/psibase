@@ -547,6 +547,37 @@ pub fn reach(open: &Open, taker_side: u8) -> Option<Price> {
         .flatten()
 }
 
+/// The service's action of an order of `amount`: with `at_least`, a market
+/// order whose worst price is `limit`; else a limit order at `limit`.
+fn order_action(
+    market: u32,
+    mode: u8,
+    side: u8,
+    amount: u64,
+    limit: Ratio,
+    kind: &str,
+    at_least: Option<u64>,
+) -> Action {
+    match at_least {
+        Some(at_least) => Action::Take {
+            market,
+            mode,
+            side,
+            amount,
+            worst_price: limit,
+            at_least,
+        },
+        None => Action::PlaceLimit(OrderInput {
+            market,
+            mode,
+            side,
+            amount,
+            limit,
+            kind: kind_number(kind),
+        }),
+    }
+}
+
 /// What an order would do now. `at_least` none: a limit order
 /// (`placeLimit`); some: a market order (`take`). `me`: the person's funds,
 /// margin account and loan in the market if pictured: the refusal is then
@@ -593,32 +624,16 @@ pub fn quote(
         ..Quote::default()
     };
     let asked = amount;
-    let action = |mode: u8, amount: u64| match at_least {
+    let action = |mode: u8, amount: u64| {
         // (A smaller amount tried: all or nothing stays all or nothing of it.)
-        Some(at_least) if amount != asked => Action::Take {
-            market: id,
-            mode,
-            side,
-            amount,
-            worst_price: limit,
-            at_least: at_least.min(amount),
-        },
-        Some(at_least) => Action::Take {
-            market: id,
-            mode,
-            side,
-            amount,
-            worst_price: limit,
-            at_least,
-        },
-        None => Action::PlaceLimit(OrderInput {
-            market: id,
-            mode,
-            side,
-            amount,
-            limit,
-            kind: kind_number(kind),
-        }),
+        let at_least = at_least.map(|least| {
+            if amount != asked {
+                least.min(amount)
+            } else {
+                least
+            }
+        });
+        order_action(id, mode, side, amount, limit, kind, at_least)
     };
     let now = as_of(open);
     let run = |mode: u8, amount: u64, me: &Me| model(open, me).step(now, ME, &action(mode, amount));
@@ -796,6 +811,61 @@ pub fn quote(
         }
     }
     out
+}
+
+/// THE MOST A MARGIN ORDER OF THIS SIDE CAN BE NOW at this price, in base
+/// atoms, said before anything is typed: the largest amount whose order
+/// the service takes as the person's account stands. `taking`: a market
+/// order, `limit` its worst price; else a limit order at `limit`. 0: none
+/// is taken.
+///
+/// The order is run on the pictured market, an amount at a time, as
+/// [`quote`] runs the one that is typed. An order can be refused for being
+/// TOO SMALL A THING (under the smallest order; with a loan under the
+/// least loan), which a larger one may not be, and for everything else
+/// (its collateral, the pool's funds, a loan of the other token than the
+/// one owed, a figure that does not fit), which no larger one escapes: the
+/// largest amount that is refused for nothing of the second sort is found
+/// by halving. Where the order of that amount would need a loan under the
+/// least loan, no order on a loan passes, and the most is the largest
+/// that needs none. What is answered is an amount whose order is TAKEN in
+/// the run, or 0.
+///
+/// A MARKET ORDER is lent what its trade lacks, not what was asked, and
+/// gives back what the market does not take up to its worst price: its
+/// most is what the order of that amount would trade.
+pub fn order_most(open: &Open, side: &str, limit: (u64, u64), taking: bool, me: &Me) -> u64 {
+    let Some(side) = side_number(side) else {
+        return 0;
+    };
+    let limit = Ratio {
+        quote: limit.0,
+        base: limit.1,
+    };
+    let (id, now) = (open.market.id, as_of(open));
+    let run = |amount: u64| {
+        let order = order_action(id, 1, side, amount, limit, "STANDARD", taking.then_some(0));
+        model(open, me).step(now, ME, &order)
+    };
+    let small_order = |why: &String| why.ends_with(TOO_SMALL);
+    let small_loan = |why: &String| why.ends_with(margin::text::BORROW_SMALL);
+    let top = math::largest(AMPLE, |a| {
+        a == 0 || !run(a).is_err_and(|why| !small_order(&why) && !small_loan(&why))
+    });
+    let top = if run(top).is_err_and(|why| small_loan(&why)) {
+        math::largest(top, |a| {
+            a == 0 || !run(a).is_err_and(|why| !small_order(&why))
+        })
+    } else {
+        top
+    };
+    match run(top) {
+        Ok((_, done)) => match done.result {
+            Answer::Take(t) => t.base,
+            _ => top,
+        },
+        Err(_) => 0,
+    }
 }
 
 /// What moving `amount` of `token` between two of the person's places

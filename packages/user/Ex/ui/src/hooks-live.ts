@@ -26,6 +26,7 @@ import marginMarketQuery from "./queries/margin-market.graphql";
 import marginMoveQuery from "./queries/margin-move.graphql";
 import marketQuery from "./queries/market.graphql";
 import marketsQuery from "./queries/markets.graphql";
+import orderMostQuery from "./queries/order-most.graphql";
 import ordersQuery from "./queries/orders.graphql";
 import parsePriceQuery from "./queries/parse-price.graphql";
 import poolEntryQuery from "./queries/pool-entry.graphql";
@@ -220,6 +221,16 @@ export const hooks: H.ExHooks = {
             handler,
             undefined,
             () => null,
+        ),
+    // (The most of an order is a figure of the plugin's own working, said anew when the account or the market changes.
+    // Where it is not said (the account not held yet, the wallet could not say it) the page is handed nought: no Max.)
+    order_most: (market, side, limit, taking) => (handler) =>
+        watch<object, { orderMost?: string | number | null }, H.Quantity>(
+            orderMostQuery,
+            { market, side, limitQuote: u64(limit.quote), limitBase: u64(limit.base), taking },
+            (data) => (data.orderMost === undefined || data.orderMost === null ? undefined : BigInt(data.orderMost)),
+            handler,
+            0n,
         ),
 
     // ---- the mock-up's alone: on no network

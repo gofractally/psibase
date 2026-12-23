@@ -114,6 +114,7 @@ describe("each query of the contract is one prepared live query, and its answer 
         "margin-market": () => hooks.margin_market(1),
         positions: () => hooks.positions(null),
         "margin-move": () => hooks.margin_move(1, 2, 1_000_000n, "MARGIN", "SPOT"),
+        "order-most": () => hooks.order_most!(1, "SELL", { quote: 9n, base: 4n }, false),
     };
 
     it("answers every query file there is", () => {
@@ -140,6 +141,17 @@ describe("each query of the contract is one prepared live query, and its answer 
         const asks = (from: H.MoveTo, to: H.MoveTo) => answered("margin-move", hooks.margin_move(1, 2, 1_000_000n, from, to)).request;
         expect(asks("MARGIN", "SPOT")).toBe(cases["margin-move"].request);
         expect(new Set([asks("MARGIN", "SPOT"), asks("MARGIN", "WALLET"), asks("SPOT", "MARGIN"), asks("WALLET", "MARGIN")]).size).toBe(4);
+    });
+
+    it("the most of an order: the plugin's figure in whole atoms; each side, price and kind of order is another asking; not said, the page is handed nought", () => {
+        const at = { quote: 9n, base: 4n };
+        const most = answered("order-most", hooks.order_most!(1, "SELL", at, false));
+        expect(most.value).toBe(BigInt(cases["order-most"].data.orderMost as string | number));
+        expect(most.value > 0n).toBe(true);
+        const asks = (side: H.Side, limit: H.Ratio, taking: boolean) => answered("order-most", hooks.order_most!(1, side, limit, taking)).request;
+        expect(new Set([asks("SELL", at, false), asks("BUY", at, false), asks("SELL", { quote: 9n, base: 5n }, false), asks("SELL", at, true)]).size).toBe(4);
+        // (the wallet could not say the account: the field failed, and no figure of an account that was read is shown)
+        expect(answered("order-most-unread", hooks.order_most!(1, "SELL", at, false)).value).toBe(0n);
     });
 
     it("the stamp: the block the plugin says, and live as the answer's own `followed` says", () => {

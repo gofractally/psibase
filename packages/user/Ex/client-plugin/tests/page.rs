@@ -69,6 +69,10 @@ fn margin_cases() -> Vec<(&'static str, Value)> {
             "margin-move",
             json!({ "market": 1, "token": QUOTE, "amount": "1000000", "from": "MARGIN", "to": "SPOT" }),
         ),
+        (
+            "order-most",
+            json!({ "market": 1, "side": "SELL", "limitQuote": "9", "limitBase": "4", "taking": false }),
+        ),
     ]
 }
 
@@ -418,6 +422,18 @@ fn every_query_of_the_page_is_answered_and_the_answers_are_the_pages_fixture() {
         "wallet-tokens-unread".into(),
         json!({ "answer": hex(&item.answer), "data": read["data"] }),
     );
+    // THE MOST OF AN ORDER WHERE THE WALLET CANNOT SAY THE PERSON'S ROWS: the field fails and says no figure (a
+    // page must not take that for the nought of an account that was read).
+    let mut unsaid = margin_world();
+    unsaid.wallet.fail_held = Some("the node could not be asked for what ex holds".into());
+    unsaid.sign_in("alice");
+    let unread = answer_of(
+        &mut unsaid,
+        "order-most",
+        json!({ "market": 1, "side": "SELL", "limitQuote": "9", "limitBase": "4", "taking": false }),
+    );
+    assert!(unread["data"]["orderMost"].is_null(), "{unread}");
+    fixture.insert("order-most-unread".into(), unread);
     // THE MARGIN PLAY: alice moves collateral in, sells short at market (a loan), posts a margin order
     // that borrows at its posting and a spot order, an hour passes, another margin order is posted and
     // cancelled a day later (all it gives back pays the loan), and funds go out to the exchange balance
