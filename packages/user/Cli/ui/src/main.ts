@@ -17,7 +17,7 @@ import { Files, type FromChooser } from "./files";
 import { cellAt, keyOf, keysOfText } from "./keys";
 import { CANDIDATES } from "./apps";
 import { type Channel, connect, rootHost, waitsForDock } from "./link";
-import { startModule, toHex } from "./module";
+import { fromHex, startModule, toHex } from "./module";
 import { ENTER, shown } from "./screen";
 import { type Cmd, type Input, startShell } from "./shell";
 
@@ -182,6 +182,8 @@ const start = async () => {
                 reply: (id, ok, text) => feed({ t: "reply", id, ok, text }),
                 event: (name, json) => feed({ t: "event", app, name, text: json }),
                 present: (route, request) => feed({ t: "present", app, name: route, text: request }),
+                live: (id, { block, pending, followed, answer }) => feed({ t: "live", id, block, pending, followed, text: toHex(answer) }),
+                liveEnd: (id, why) => feed({ t: "live_end", id, ok: why === undefined, text: why ?? "" }),
                 ask: (id, method, json) => {
                     const mine = channels.get(app)!;
                     const args = JSON.parse(json);
@@ -207,7 +209,7 @@ const start = async () => {
                 // Which file this is: what a test compares with the file clpsi loads.
                 hooks.views[app] = toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource)));
                 const view = await startModule(`${app}/view`, bytes, (line) => log(`[${app}/view] ${line}`));
-                feed({ t: "loaded", app, member: shell.add(view), text: toHex(answer.schema as Uint8Array) });
+                feed({ t: "loaded", app, member: shell.add(view), contract: view.contract, text: toHex(answer.schema as Uint8Array) });
             } catch (e) {
                 feed({ t: "failed", app, text: String((e as Error)?.message ?? e) });
             }
@@ -236,6 +238,10 @@ const start = async () => {
                 return load(cmd.app);
             case "call":
                 return channels.get(cmd.app)?.call(cmd.id, cmd.method, cmd.args);
+            case "live":
+                return channels.get(cmd.app)?.live(cmd.id, fromHex(cmd.args));
+            case "live_stop":
+                return channels.get(cmd.app)?.liveStop(cmd.id);
             case "choose":
                 if (asking === cmd.id) asking = undefined;
                 return chooser(cmd.id, cmd.args === "many");

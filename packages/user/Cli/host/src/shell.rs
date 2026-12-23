@@ -25,19 +25,24 @@ use crate::events::Connection;
 use crate::reflect::Reflect;
 use crate::screen::{self, Chrome, Grid};
 use psibase_client_plugin::envelope::{
-    view_address, Envelope, CANCEL, ERROR, HOST, LOGIN, OK, VAULT,
+    view_address, Envelope, CANCEL, ERROR, HOST, LOGIN, NEXT, OK, VAULT,
 };
+use psibase_client_plugin::live::{self, Live};
 use psibase_client_plugin::term::{self, Key, Mouse};
+use psibase_client_plugin::{failure, kind, CONTRACT_STREAMS};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// The app that is the landing page.
 pub const LANDING: &str = psibase_client_plugin::card::LANDING;
 
-/// A running view: the page's number for the module, and which start of it.
+/// A running view: the page's number for the module, which start of it,
+/// and the contract it was built for (its export `contract`, as the page
+/// read it).
 struct View {
     member: u32,
     instance: u64,
     dead: bool,
+    contract: u32,
 }
 
 /// A request a view made of its app's plugin, by the number the page was
@@ -48,6 +53,9 @@ struct Asked {
     /// The number the view gave it (0: a notification, answered to nobody).
     local: u64,
     method: String,
+    /// A live query: answered again whenever what it reads changes, until
+    /// it ends or the view lets go of it.
+    live: bool,
 }
 
 /// Something the page must do. One flat record, so that it is plain JSON.
@@ -56,6 +64,10 @@ struct Asked {
 ///   answered by [`Shell::loaded`] or [`Shell::failed`].
 /// - `call`: `app`'s view asks its own app's plugin `method` with `args`
 ///   (JSON); answered by [`Shell::reply`] with `id`.
+/// - `live`: `app`'s view opens a live query on its own app's plugin
+///   (`args`: the query's bytes, hex); answered by [`Shell::live`] with
+///   `id`, once for every answer, until [`Shell::live_end`].
+/// - `live_stop`: nothing more of `app`'s live query `id` is wanted.
 /// - `sign_in` (`app`: what to open afterwards, or empty), `sign_out`,
 ///   `switch` (`app`: the account): the browser's own rounds.
 /// - `choose`: show the browser's file chooser for the question `id`
@@ -272,9 +284,17 @@ impl Shell {
         self.notify(io, app, "resize", psio::to_pssz(&(cols, rows)));
     }
 
-    /// The page started `app`'s view as `member`, and read its plugin's
-    /// packed schema (what the plugin's `schema` export gave).
-    pub fn loaded(&mut self, io: &mut dyn ViewIo, app: &str, member: u32, schema: &[u8]) {
+    /// The page started `app`'s view as `member`, a module of `contract`,
+    /// and read its plugin's packed schema (what the plugin's `schema`
+    /// export gave).
+    pub fn loaded(
+        &mut self,
+        io: &mut dyn ViewIo,
+        app: &str,
+        member: u32,
+        schema: &[u8],
+        contract: u32,
+    ) {
         if !self.loading.remove(app) {
             return;
         }
@@ -292,6 +312,7 @@ impl Shell {
                 member,
                 instance,
                 dead: false,
+                contract,
             },
         );
         self.frames.remove(app);
@@ -358,7 +379,7 @@ impl Shell {
                 view.dead = true;
                 self.log
                     .push(format!("{} stopped: {error}", view_address(app)));
-                self.asked.retain(|_, asked| asked.app != app);
+                self.let_go(|asked| asked.app == app);
                 self.says(
                     app,
                     format!("{app} stopped"),
@@ -418,9 +439,29 @@ impl Shell {
         self.hand(io, app, envelope);
     }
 
+    /// Forgets the requests `which` says. Those that are live queries are
+    /// still open at the app's plugin: the page is told to stop each.
+    fn let_go(&mut self, which: impl Fn(&Asked) -> bool) {
+        let mut stopped = Vec::new();
+        self.asked.retain(|id, asked| {
+            if !which(asked) {
+                return true;
+            }
+            if asked.live {
+                stopped.push((*id, asked.app.clone()));
+            }
+            false
+        });
+        stopped.sort_unstable();
+        for (id, app) in stopped {
+            self.cmd("live_stop", id, &app, "", "");
+        }
+    }
+
     /// Routes what the views sent: a request to the view's own app's
-    /// plugin leaves as a `call` for the page; a call about the screen is
-    /// answered here; anything else is refused in the broker's words.
+    /// plugin leaves as a `call` for the page, or, a live query, as a
+    /// `live`; a call about the screen is answered here; anything else is
+    /// refused in the broker's words.
     fn route(&mut self, io: &mut dyn ViewIo) {
         while let Some((app, envelope)) = self.queue.pop_front() {
             // Only what the current start of the view says counts.
@@ -442,10 +483,8 @@ impl Shell {
             if envelope.to == HOST {
                 if envelope.request == 0 && envelope.method == CANCEL {
                     if let Ok(local) = psio::from_pssz::<u64>(&envelope.body) {
-                        self.asked.retain(|_, asked| {
-                            !(asked.app == app
-                                && asked.instance == instance
-                                && asked.local == local)
+                        self.let_go(|asked| {
+                            asked.app == app && asked.instance == instance && asked.local == local
                         });
                     }
                     continue;
@@ -485,6 +524,34 @@ impl Shell {
                 );
                 continue;
             }
+            // A LIVE QUERY (`psibase_client_plugin::live`) is answered more
+            // than once: it leaves as the query's bytes, which the page's
+            // frame of the supervisor opens on the plugin as for any page.
+            if envelope.method == live::METHOD {
+                // (Asked as a notification, its answers would be nobody's.)
+                if envelope.request == 0 {
+                    continue;
+                }
+                let Ok((query,)) = psio::from_pssz::<(Vec<u8>,)>(&envelope.body) else {
+                    let why = failure(kind::HOST, "a live query is asked with its bytes");
+                    self.answer(io, &app, instance, envelope.request, HOST, Err(why));
+                    continue;
+                };
+                self.next_call += 1;
+                let id = self.next_call;
+                self.asked.insert(
+                    id,
+                    Asked {
+                        app: app.clone(),
+                        instance,
+                        local: envelope.request,
+                        method: envelope.method.clone(),
+                        live: true,
+                    },
+                );
+                self.cmd("live", id, &app, "", &hex(&query));
+                continue;
+            }
             let args = match self
                 .plugins
                 .get(&app)
@@ -513,6 +580,7 @@ impl Shell {
                     instance,
                     local: envelope.request,
                     method: envelope.method.clone(),
+                    live: false,
                 },
             );
             self.cmd("call", id, &app, &envelope.method, &args);
@@ -522,6 +590,9 @@ impl Shell {
     /// The answer to a `call`: `text` is the result as JSON, or, not `ok`,
     /// the failure's text as the plugin or the host said it.
     pub fn reply(&mut self, io: &mut dyn ViewIo, id: u32, ok: bool, text: &str) {
+        if !self.asked.get(&id).is_some_and(|asked| !asked.live) {
+            return;
+        }
         let Some(asked) = self.asked.remove(&id) else {
             return;
         };
@@ -533,6 +604,63 @@ impl Shell {
                     .map_err(|error| format!("host: {error:#}")),
                 None => return,
             },
+        };
+        let app = asked.app.clone();
+        self.answer(io, &app, asked.instance, asked.local, &app, result);
+    }
+
+    /// One answer of the live query `id`, as the supervisor's frame gave
+    /// it. It goes to the view under the view's own number, packed as the
+    /// plugin sent it, and the request stays open for the next.
+    ///
+    /// MORE THAN ONE ANSWER IS ONLY FOR A VIEW OF CONTRACT 2. To an older
+    /// one the first is the refusal, in the words clpsi says it with
+    /// (rust/clpsi/src/views.rs `take`), and the query is let go of.
+    pub fn live(&mut self, io: &mut dyn ViewIo, id: u32, item: Live) {
+        let Some(asked) = self.asked.get(&id).filter(|asked| asked.live) else {
+            return;
+        };
+        let (app, instance, local) = (asked.app.clone(), asked.instance, asked.local);
+        let Some(contract) = self.views.get(&app).map(|view| view.contract) else {
+            return;
+        };
+        if contract < CONTRACT_STREAMS {
+            let to = view_address(&app);
+            let why = failure(
+                kind::HOST,
+                format!(
+                    "{app} answers this more than once, which only a module of contract {CONTRACT_STREAMS} is answered: {to} is of contract {contract}"
+                ),
+            );
+            self.let_go(|asked| {
+                asked.app == app && asked.instance == instance && asked.local == local
+            });
+            return self.answer(io, &app, instance, local, HOST, Err(why));
+        }
+        let envelope = Envelope {
+            instance,
+            in_reply_to: Some(local),
+            from: app.clone(),
+            to: view_address(&app),
+            method: NEXT.to_string(),
+            body: psio::to_pssz(&item),
+            ..Envelope::default()
+        };
+        self.hand(io, &app, envelope);
+    }
+
+    /// The live query `id` is over: its plugin ended it (`why`: none), or
+    /// why, as the plugin or the host said it.
+    pub fn live_end(&mut self, io: &mut dyn ViewIo, id: u32, why: Option<&str>) {
+        if !self.asked.get(&id).is_some_and(|asked| asked.live) {
+            return;
+        }
+        let Some(asked) = self.asked.remove(&id) else {
+            return;
+        };
+        let result = match why {
+            None => Ok(Vec::new()),
+            Some(why) => Err(why.to_string()),
         };
         let app = asked.app.clone();
         self.answer(io, &app, asked.instance, asked.local, &app, result);
@@ -1167,10 +1295,14 @@ impl Shell {
     }
 }
 
+/// Bytes for a command's `args`, which is text.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use psibase_client_plugin::envelope::NEXT;
     use psio::pssz::schema_ir::SchemaBuilder;
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -1181,6 +1313,7 @@ mod tests {
             pub trait Api = "shop" {
                 fn list(first: u32) -> Vec<String>;
                 fn buy(item: String);
+                fn live(query: Vec<u8>) -> psibase_client_plugin::live::Live;
             }
         }
         pub mod events {
@@ -1312,6 +1445,11 @@ mod tests {
     /// alice's terminal on a network whose landing page and shop have a
     /// view; both loaded. (io, shell, www's number, shop's number)
     fn opened() -> (Io, Shell, u32, u32) {
+        opened_with(2)
+    }
+
+    /// The same, with shop's view a module of `contract`.
+    fn opened_with(contract: u32) -> (Io, Shell, u32, u32) {
         let mut io = Io::default();
         let mut shell = Shell::new(
             "alice",
@@ -1328,7 +1466,7 @@ mod tests {
             "the landing page is asked for first"
         );
         let www = io.add();
-        shell.loaded(&mut io, "www", www, &schema());
+        shell.loaded(&mut io, "www", www, &schema(), 2);
         shell.open(&mut io, "shop");
         assert_eq!(cmds(&mut shell), [("load".to_string(), "shop".to_string())]);
         assert!(
@@ -1336,8 +1474,43 @@ mod tests {
             "until its view is there, the frame says so"
         );
         let shop = io.add();
-        shell.loaded(&mut io, "shop", shop, &schema());
+        shell.loaded(&mut io, "shop", shop, &schema(), contract);
         (io, shell, www, shop)
+    }
+
+    /// The view asks its own app's plugin a live query as its request
+    /// `local`: the page's number for it.
+    fn asks_live(io: &mut Io, shell: &mut Shell, shop: u32, local: u64, query: &[u8]) -> u32 {
+        io.will_send(
+            shop,
+            "shop",
+            local,
+            "live",
+            psio::to_pssz(&(query.to_vec(),)),
+        );
+        shell.key(io, key("x"));
+        let out = shell.take_cmds();
+        assert_eq!(out.len(), 1, "one thing for the page to do: {out:?}");
+        assert_eq!(
+            (
+                out[0].c.as_str(),
+                out[0].app.as_str(),
+                out[0].method.as_str()
+            ),
+            ("live", "shop", ""),
+            "a live query does not leave as a call"
+        );
+        assert_eq!(out[0].args, hex(query), "the query's bytes, as they are");
+        out[0].id
+    }
+
+    fn item(block: u32, pending: bool, followed: bool, answer: &[u8]) -> Live {
+        Live {
+            block,
+            pending,
+            followed,
+            answer: answer.to_vec(),
+        }
     }
 
     #[test]
@@ -1409,7 +1582,249 @@ mod tests {
                 psio::to_pssz(&"declined: not today".to_string())
             )]
         );
-        let _ = NEXT;
+    }
+
+    #[test]
+    fn a_live_query_leaves_as_its_bytes_and_every_answer_comes_back_packed_under_the_views_own_number(
+    ) {
+        let (mut io, mut shell, _www, shop) = opened();
+        let id = asks_live(&mut io, &mut shell, shop, 7, &[1, 2, 0xab]);
+        let first = item(9, true, false, &[5, 6]);
+        shell.live(&mut io, id, first.clone());
+        assert_eq!(
+            io.replies(shop, 7),
+            [(NEXT.to_string(), psio::to_pssz(&first))]
+        );
+        // The request stays open: the next answer is the same request's.
+        let second = item(10, false, true, &[7]);
+        shell.live(&mut io, id, second.clone());
+        assert_eq!(
+            io.replies(shop, 7),
+            [
+                (NEXT.to_string(), psio::to_pssz(&first)),
+                (NEXT.to_string(), psio::to_pssz(&second))
+            ]
+        );
+        assert!(
+            cmds(&mut shell).is_empty(),
+            "an answer asks nothing of the page: the query is neither asked again nor stopped"
+        );
+        // Its plugin ended it: the end, with no answer in it; and then it is over.
+        shell.live_end(&mut io, id, None);
+        assert_eq!(io.replies(shop, 7).last(), Some(&(OK.to_string(), vec![])));
+        shell.live(&mut io, id, item(11, false, true, &[8]));
+        shell.live_end(&mut io, id, Some("plugin: again"));
+        assert_eq!(io.replies(shop, 7).len(), 3, "nothing after its end");
+
+        // One that ends with a failure: the plugin's or the host's own text, packed.
+        let id = asks_live(&mut io, &mut shell, shop, 8, &[]);
+        shell.live_end(&mut io, id, Some("not-signed-in: sign in first"));
+        assert_eq!(
+            io.replies(shop, 8),
+            [(
+                ERROR.to_string(),
+                psio::to_pssz(&"not-signed-in: sign in first".to_string())
+            )]
+        );
+    }
+
+    #[test]
+    fn a_live_query_that_nobody_could_hear_or_that_is_not_bytes_never_leaves() {
+        let (mut io, mut shell, _www, shop) = opened();
+        // Asked as a notification: its answers would have no number to come back under.
+        io.will_send(shop, "shop", 0, "live", psio::to_pssz(&(vec![1u8],)));
+        shell.key(&mut io, key("x"));
+        assert!(cmds(&mut shell).is_empty());
+        // Not one argument that is bytes.
+        io.will_send(shop, "shop", 7, "live", vec![]);
+        shell.key(&mut io, key("x"));
+        assert!(cmds(&mut shell).is_empty());
+        assert_eq!(
+            io.replies(shop, 7),
+            [(
+                ERROR.to_string(),
+                psio::to_pssz(&"host: a live query is asked with its bytes".to_string())
+            )]
+        );
+    }
+
+    #[test]
+    fn a_view_of_contract_1_is_refused_the_first_answer_in_clpsis_words_and_the_query_is_stopped() {
+        let (mut io, mut shell, _www, shop) = opened_with(1);
+        let id = asks_live(&mut io, &mut shell, shop, 7, &[1]);
+        shell.live(&mut io, id, item(9, false, true, &[5]));
+        assert_eq!(
+            io.replies(shop, 7),
+            [(
+                ERROR.to_string(),
+                psio::to_pssz(
+                    &"host: shop answers this more than once, which only a module of contract 2 is answered: shop/view is of contract 1"
+                        .to_string()
+                )
+            )]
+        );
+        assert_eq!(
+            cmds(&mut shell),
+            [("live_stop".to_string(), "shop".to_string())]
+        );
+        // It was let go of: what the plugin had already sent is nobody's.
+        shell.live(&mut io, id, item(10, false, true, &[6]));
+        assert_eq!(io.replies(shop, 7).len(), 1);
+    }
+
+    #[test]
+    fn a_live_query_the_view_lets_go_of_or_whose_view_stopped_is_stopped_at_the_page() {
+        let (mut io, mut shell, _www, shop) = opened();
+        let first = asks_live(&mut io, &mut shell, shop, 7, &[1]);
+        let second = asks_live(&mut io, &mut shell, shop, 8, &[2]);
+        io.will_send(shop, "shop", 9, "list", psio::to_pssz(&(3u32,)));
+        shell.key(&mut io, key("x"));
+        let call = shell.take_cmds()[0].id;
+
+        // The view lets go of the first (its runtime's `cancel`, with its own number for it).
+        io.will_send(shop, HOST, 0, CANCEL, psio::to_pssz(&7u64));
+        shell.key(&mut io, key("x"));
+        let out = shell.take_cmds();
+        assert_eq!(
+            out.iter()
+                .map(|c| (c.c.as_str(), c.id, c.app.as_str()))
+                .collect::<Vec<_>>(),
+            [("live_stop", first, "shop")],
+            "the one it let go of, and not the other"
+        );
+        shell.live(&mut io, first, item(9, false, true, &[5]));
+        assert!(
+            io.replies(shop, 7).is_empty(),
+            "an answer on its way is nobody's"
+        );
+
+        // A call it lets go of is only forgotten: there is nothing to stop.
+        io.will_send(shop, HOST, 0, CANCEL, psio::to_pssz(&9u64));
+        shell.key(&mut io, key("x"));
+        assert!(cmds(&mut shell).is_empty());
+        shell.reply(&mut io, call, true, r#"["tea"]"#);
+        assert!(io.replies(shop, 9).is_empty());
+
+        // The view traps: what it still had open is stopped.
+        io.0.borrow_mut().trap[shop as usize] = true;
+        shell.key(&mut io, key("x"));
+        let out = shell.take_cmds();
+        assert_eq!(
+            out.iter()
+                .map(|c| (c.c.as_str(), c.id, c.app.as_str()))
+                .collect::<Vec<_>>(),
+            [("live_stop", second, "shop")]
+        );
+    }
+
+    #[test]
+    fn a_calls_answer_and_a_live_querys_are_not_taken_for_each_other() {
+        let (mut io, mut shell, _www, shop) = opened();
+        let live = asks_live(&mut io, &mut shell, shop, 7, &[1]);
+        io.will_send(shop, "shop", 9, "list", psio::to_pssz(&(3u32,)));
+        shell.key(&mut io, key("x"));
+        let call = shell.take_cmds()[0].id;
+
+        // A call's answer under the live query's number does not end it.
+        shell.reply(&mut io, live, false, "plugin: no");
+        assert!(io.replies(shop, 7).is_empty());
+        let answer = item(9, false, true, &[5]);
+        shell.live(&mut io, live, answer.clone());
+        assert_eq!(
+            io.replies(shop, 7),
+            [(NEXT.to_string(), psio::to_pssz(&answer))]
+        );
+
+        // A live query's answer or end under the call's number is not the call's.
+        shell.live(&mut io, call, item(9, false, true, &[5]));
+        shell.live_end(&mut io, call, None);
+        assert!(io.replies(shop, 9).is_empty());
+        shell.reply(&mut io, call, true, r#"["tea"]"#);
+        assert_eq!(
+            io.replies(shop, 9),
+            [(OK.to_string(), psio::to_pssz(&vec!["tea".to_string()]))]
+        );
+    }
+
+    #[test]
+    fn what_the_page_says_of_a_live_query_reaches_the_view_as_the_page_said_it() {
+        use crate::input::{apply, In};
+        let (mut io, mut shell, _www, shop) = opened();
+        let id = asks_live(&mut io, &mut shell, shop, 7, &[1]);
+        let said = |block, pending, followed, text: &str| In {
+            t: "live".to_string(),
+            id,
+            block,
+            pending,
+            followed,
+            text: text.to_string(),
+            ..In::default()
+        };
+        apply(&mut shell, &mut io, said(9, true, false, "0506"));
+        apply(&mut shell, &mut io, said(10, false, true, ""));
+        assert_eq!(
+            io.replies(shop, 7),
+            [
+                (
+                    NEXT.to_string(),
+                    psio::to_pssz(&item(9, true, false, &[5, 6]))
+                ),
+                (NEXT.to_string(), psio::to_pssz(&item(10, false, true, &[])))
+            ]
+        );
+        let end = |id, ok, text: &str| In {
+            t: "live_end".to_string(),
+            id,
+            ok,
+            text: text.to_string(),
+            ..In::default()
+        };
+        apply(&mut shell, &mut io, end(id, true, ""));
+        assert_eq!(io.replies(shop, 7).last(), Some(&(OK.to_string(), vec![])));
+        let id = asks_live(&mut io, &mut shell, shop, 8, &[2]);
+        apply(&mut shell, &mut io, end(id, false, "plugin: no"));
+        assert_eq!(
+            io.replies(shop, 8),
+            [(ERROR.to_string(), psio::to_pssz(&"plugin: no".to_string()))]
+        );
+    }
+
+    #[test]
+    fn the_contract_the_page_read_from_a_view_decides_whether_it_is_answered_more_than_once() {
+        use crate::input::{apply, In};
+        for (contract, first) in [(1, ERROR), (2, NEXT)] {
+            let mut io = Io::default();
+            let mut shell = Shell::new(
+                "alice",
+                "net.example",
+                "c0ffee",
+                vec!["alice".into()],
+                vec!["www".into(), "shop".into()],
+                (80, 24),
+            );
+            shell.first(&mut io, Some("shop"));
+            assert_eq!(cmds(&mut shell), [("load".to_string(), "shop".to_string())]);
+            let shop = io.add();
+            let loaded = In {
+                t: "loaded".to_string(),
+                app: "shop".to_string(),
+                member: shop,
+                contract,
+                text: hex(&schema()),
+                ..In::default()
+            };
+            apply(&mut shell, &mut io, loaded);
+            let id = asks_live(&mut io, &mut shell, shop, 7, &[1]);
+            shell.live(&mut io, id, item(9, false, true, &[5]));
+            assert_eq!(
+                io.replies(shop, 7)
+                    .iter()
+                    .map(|(method, _)| method.as_str())
+                    .collect::<Vec<_>>(),
+                [first],
+                "a view the page read as of contract {contract}"
+            );
+        }
     }
 
     #[test]
