@@ -18,6 +18,36 @@
 pub mod broker;
 pub mod live;
 pub mod reflect;
+
+/// One line in a client plugin's tests that holds its page's types to the
+/// plugin's interface:
+///
+/// ```ignore
+/// psibase_broker::page_types!("favor", favor_client_plugin::__schema, "../ui/src/plugin.gen.ts");
+/// ```
+///
+/// It is one test: the file (a path from the crate's own folder) is what
+/// [`reflect::typescript`] writes for the crate's packed schema, so a
+/// change of the interface fails here until the file is written again
+/// ([`reflect::hold_page_types`]), and the page that takes its types from
+/// the file then stops building at every call that no longer fits.
+/// (Attributes written first are the test's; the service is written as
+/// its name in quotes, which is what tells it from an attribute.)
+#[macro_export]
+macro_rules! page_types {
+    ($(#[$attribute:meta])* $service:literal, $schema:path, $file:expr) => {
+        #[test]
+        $(#[$attribute])*
+        fn the_pages_types_are_the_interface_this_plugin_has() {
+            let file = ::std::path::Path::new(::core::env!("CARGO_MANIFEST_DIR")).join($file);
+            if let ::core::result::Result::Err(why) =
+                $crate::reflect::hold_page_types($service, &$schema(), &file)
+            {
+                ::core::panic!("{why:#}");
+            }
+        }
+    };
+}
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 

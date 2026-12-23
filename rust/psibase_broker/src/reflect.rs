@@ -7,8 +7,9 @@
 //! The JSON is psio's interoperable form (I-JSON), the one a web page can
 //! read without losing anything: bytes (`Vec<u8>`) are ONE STRING OF HEX
 //! DIGITS (upper case when written; either case when read); a 64-bit
-//! integer is written as a string of digits (and read as that or as a
-//! number that fits 2^53); an absent optional is `null`; arguments are an
+//! integer is written as a number while it fits 2^53 - 1 and as a string
+//! of its digits beyond (and read as either, a number only while it
+//! fits); an absent optional is `null`; arguments are an
 //! object by parameter name (or an array in order). Written in the JSON, a
 //! file's content is hex, twice its size. A host that has the bytes as
 //! bytes (a page's `Uint8Array`) hands them over BESIDE the JSON instead,
@@ -763,6 +764,9 @@ pub fn ts_type(schema: &Schema, ty: &AnyType) -> String {
             None => "unknown".to_string(),
         },
         AnyValue::Type(named) => ts_name(&named.r#type),
+        // 64 bits and wider: a bare number while it fits 2^53 - 1, the text
+        // of its digits beyond; either is read.
+        AnyValue::Int(int) if int.bits >= 64 => "number | `${bigint}`".to_string(),
         AnyValue::Int(_) | AnyValue::Float(_) => "number".to_string(),
         AnyValue::List(list) => ts_list(schema, &list.r#type),
         AnyValue::BoundedList(list) => ts_list(schema, &list.r#type),
@@ -780,6 +784,10 @@ pub fn ts_type(schema: &Schema, ty: &AnyType) -> String {
             )
         }
         AnyValue::Custom(custom) if custom.id == "bool" => "boolean".to_string(),
+        // Bytes: one string of hex digits in the JSON, or a `Uint8Array`
+        // handed beside it. A call that gave a `Uint8Array` is answered
+        // with them, any other with hex.
+        AnyValue::Custom(custom) if custom.id == "hex" => "Uint8Array | string".to_string(),
         // Text, and whatever has a text form of its own (an account, a time).
         AnyValue::Custom(_) => "string".to_string(),
         AnyValue::Nested(nested) => ts_type(schema, &nested.r#type),
@@ -824,7 +832,8 @@ fn ts_list(schema: &Schema, item: &AnyType) -> String {
 /// The module's interface as TypeScript: its named types, and the two maps
 /// `clientPlugin<Methods, Events>()` of common-lib's `client-plugin.ts`
 /// takes. Generated, so a view's calls are checked against what the
-/// plugin really answers.
+/// plugin really answers. A page keeps the text as a file that the plugin's
+/// own tests hold current: [`hold_page_types`], `page_types!`.
 pub fn typescript(service: &str, schema: &Schema) -> String {
     let mut out = format!(
         "// GENERATED from the schema of the client plugin `{service}` (`clpsi describe {service} --typescript`).\n// Do not edit: generate it again when the plugin's interface changes.\n\n"
@@ -882,4 +891,53 @@ pub fn typescript(service: &str, schema: &Schema) -> String {
         out.push_str("};\n");
     }
     out
+}
+
+/// The variable that has a test WRITE a file it holds current, in place of
+/// failing on one that is not (the one `api/schema.bin` is written by).
+pub const WRITE_FIXTURES: &str = "PSIO_WRITE_FIXTURES";
+
+/// Holds a page's types to its plugin's interface: `file` is, to the byte,
+/// what [`typescript`] writes for `packed` (the plugin crate's `__schema()`,
+/// the schema a page's call is read by). The page takes its two maps from
+/// that file, so its own build stops at a call, a handler or a played
+/// plugin that does not fit.
+///
+/// A file that is missing or differs is an error that says how to write it.
+/// It is written only where [`WRITE_FIXTURES`] is set.
+///
+/// (Not in `supervisor.wasm`: this is a build step's, with a file system.)
+#[cfg(not(target_arch = "wasm32"))]
+pub fn hold_page_types(service: &str, packed: &[u8], file: &std::path::Path) -> Result<()> {
+    hold_page_types_as(
+        service,
+        packed,
+        file,
+        std::env::var_os(WRITE_FIXTURES).is_some(),
+    )
+}
+
+/// [`hold_page_types`], told whether to write.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn hold_page_types_as(
+    service: &str,
+    packed: &[u8],
+    file: &std::path::Path,
+    write: bool,
+) -> Result<()> {
+    let text = typescript(service, &Reflect::new(service, packed)?.schema);
+    if write {
+        std::fs::write(file, &text).map_err(|e| anyhow!("{}: {e}", file.display()))?;
+    }
+    match std::fs::read_to_string(file) {
+        Ok(held) if held == text => Ok(()),
+        Ok(_) => Err(anyhow!(
+            "{} is not the interface `{service}` has now: write it again ({WRITE_FIXTURES}=1 with this test), then build the page, which stops at every call that no longer fits",
+            file.display()
+        )),
+        Err(e) => Err(anyhow!(
+            "{}: {e} ({WRITE_FIXTURES}=1 with this test writes it)",
+            file.display()
+        )),
+    }
 }
