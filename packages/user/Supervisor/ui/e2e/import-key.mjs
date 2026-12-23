@@ -10,16 +10,21 @@
 //
 // Run from a tree that has signin-lib.mjs beside it and
 // ../../../Tokens/ui/e2e/chain-cli.mjs (or name that with CHAIN_CLI): the
-// accounts are made and funded from the command line.
+// accounts are made and funded from the command line. names.mjs is beside
+// chain-cli.mjs (the kind of the walk's name is computed).
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { S, SIGN_IN, T, app, carryOn, check, done, notice, person, port, prompts, rand, record, root, sessionSub, snap, step, toFirstScreen, vaultKeys } from "./signin-lib.mjs";
+import { S, SIGN_IN, T, app, carryOn, check, done, notice, person, port, prompts, record, root, sessionIs, sessionSub, snap, step, toFirstScreen, vaultKeys } from "./signin-lib.mjs";
 
-const { findCli } = await import(process.env.CHAIN_CLI ?? new URL("../../../Tokens/ui/e2e/chain-cli.mjs", import.meta.url).href);
+const chainCli = process.env.CHAIN_CLI ?? new URL("../../../Tokens/ui/e2e/chain-cli.mjs", import.meta.url).href;
+const { findCli } = await import(chainCli);
+// (The kind of an account's name, by the tree's codec: names.mjs, beside chain-cli.mjs, which loads it too. CHAIN_CLI
+// is an address or a path.)
+const { drawnAs, kindOf } = await import(/^[a-z]+:\/\//.test(chainCli) ? new URL("names.mjs", chainCli).href : path.join(path.dirname(chainCli), "names.mjs"));
 const cli = findCli(port);
 if (!cli) throw new Error("the command-line client or the chain's socket was not found: set PSIBASE and CHAIN_DIR");
 
@@ -62,7 +67,19 @@ const nowherePrivate = async (p) =>
         return !all.includes("PRIVATE KEY") && !/"[KL][1-9A-HJ-NP-Za-km-z]{51}"/.test(all);
     });
 
-const K = `ik${rand()}1`; // held by a key file, imported on the sign-in page
+// THE WALK'S NAMES ARE OF A KIND THAT IS COMPUTED, NEVER LEFT TO THE DRAW (gofractally/psibase#2718). An account is a
+// number. Most names are spelled by their number; a name with NO SHORT NUMBER has a hash for one, and the text of
+// that number is `#` and thirteen letters, never the name (Tokens ui/e2e/names.mjs, which asks the tree's own
+// codec). This walk is not about such names, and what the sign-in does with one is that issue's:
+// the session an app is given says the account by its number's text, and this walk's check of who is signed in was
+// red for it.
+// About half of this walk's names ("ik", six drawn letters, "1") were of that kind, and the walk was red or green by
+// the draw.
+// So every name here is drawn again until its number spells it, and its kind is said in the walk's first lines.
+// NAMES=hashed DRAWS THEM ALL WITH NO SHORT NUMBER, ON PURPOSE (names.mjs `drawnAs`): the walk is then about what the
+// sign-in does with a long-named account. The default stays a name its number spells.
+const K = drawnAs()("ik", "1"); // held by a key file, imported on the sign-in page
+console.log(`the walk's name: ${kindOf(K)}`);
 const key = heldByKeyFile(K);
 const other = crypto.generateKeyPairSync("ec", { namedCurve: "secp256k1" }).privateKey.export({ format: "pem", type: "pkcs8" });
 const a = await person("A", true);
@@ -110,7 +127,7 @@ await step(a, `the account's key, pasted as text, signs the browser in as ${K}: 
     await snap(a, "import");
     await page.click("#import-go");
     await carryOn(a, K);
-    check((await sessionSub(a)) === K, `the app's session is ${await sessionSub(a)}`);
+    check(await sessionIs(a, K), `the app's session is ${await sessionSub(a)}`);
     const r = await record(a, K);
     check(String(r.active.seq) === "0" && String(r.owner.seq) === "0", `the account was changed: ${JSON.stringify(r)}`);
     const kept = await vaultKeys(a);
@@ -144,7 +161,7 @@ await step(a, `change it to your passkey: the key file signs once more, as owner
     await page.goto(`${SIGN_IN}?step=account&app=explorer&path=/`);
     await page.click(`#acct-list button:has-text("Continue as ${K}")`, { timeout: T });
     await carryOn(a, K, { host: `explorer.${root}` });
-    check((await sessionSub(a, "explorer")) === K, `explorer's session is ${await sessionSub(a, "explorer")}`);
+    check(await sessionIs(a, K, "explorer"), `explorer's session is ${await sessionSub(a, "explorer")}`);
     return `signing key number ${r.active.seq}; the passkey's key signs`;
 });
 

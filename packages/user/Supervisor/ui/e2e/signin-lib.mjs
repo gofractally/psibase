@@ -7,6 +7,7 @@
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node <script>.mjs <port>
 import { chromium } from "playwright-core";
 import { HOW, NAME_FORM, S, T, carryOn as carry, equip, openVault, promptedAt, visible } from "./signup-steps.mjs";
+import { numberText } from "../../../Tokens/ui/e2e/names.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -149,6 +150,14 @@ export const sessionSub = async (p, host = app) => {
     if (!c || !c.value) return undefined;
     return JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub;
 };
+/**
+ * THE SESSION AT `host` IS `name`'S. The token holds the account AS ITS NUMBER, and its `sub` is that number's text:
+ * the name itself where the number spells it, `#` and thirteen letters where the name has no short number
+ * (gofractally/psibase#2718). So it is held to what the tree's codec writes for the name's number, never to the
+ * name: compared with the name, the session of a long-named account was nobody's. (The cookie is the node's to
+ * read; no page sees it.)
+ */
+export const sessionIs = async (p, name, host = app) => (await sessionSub(p, host)) === numberText(name);
 
 // ------------------------------------------------------------- the page
 
