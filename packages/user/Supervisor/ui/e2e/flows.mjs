@@ -62,7 +62,9 @@
 // #approve), and three a page that is not on the network (OUTSIDE_PAGE):
 // where the chain has only the development provider, or OUTSIDE_PAGE is
 // not set or nothing answers at it, those are NOT WALKED and say why
-// (`needs` in the table).
+// (`needs` in the table). A flow that starts from that page holds that
+// its tab IS at it before it goes on (`toOutside`): a start that failed
+// stops the flow, and is not taken for a start.
 //
 // THE PAGE THAT IS NOT ON THE NETWORK (outside-page.mjs) IS SERVED OVER
 // https, on a host name that is not the network's, with a leaf of the
@@ -1184,6 +1186,27 @@ const lacking = async (need) => {
     return has[need];
 };
 
+/**
+ * `tab` GOES TO THE PAGE THAT IS NOT ON THIS NETWORK, AND IS THERE: the page answered, and the document the tab shows
+ * is of OUTSIDE_PAGE's own origin. A flow that starts from that page starts by this. (A start that failed used to be
+ * let by, and with no page answering the flows held all the same, from an empty tab or from the page the tab was on:
+ * only the question asked before them, `lacking`, kept them from being walked so.)
+ *
+ * HELD AGAINST: `lacking` giving no reason, where no page is named and where one is named and nothing answers at it;
+ * and this start going to a page of the network, which answers. Each flow that starts from the page then STOPS
+ * here, and none of them holds.
+ */
+const toOutside = async (tab) => {
+    if (!OUTSIDE) throw new Error("no page that is not on this network is named (OUTSIDE_PAGE), and the flow starts from one");
+    const failed = await tab.goto(OUTSIDE).then(
+        (answer) => (answer?.ok() ? "" : `it answered ${answer ? answer.status() : "nothing"}`),
+        (e) => String(e.message).split("\n")[0],
+    );
+    const at = await tab.evaluate(() => window.location.origin).catch(() => "");
+    if (failed || at !== new URL(OUTSIDE).origin)
+        throw new Error(`the tab is not at the page that is not on this network (${OUTSIDE}), which the flow starts from: it is at ${tab.url() || "no page"}${failed ? ` (${failed})` : ""}`);
+};
+
 const ONLY = (process.env.FLOWS ?? "").split(",").filter(Boolean);
 const flow = async (id, walk) => {
     const def = FLOWS.find((f) => f.id === id);
@@ -2089,7 +2112,7 @@ await flow("x4-window-hostile", async (r) => {
     if (noOutside) note(r, `its second part, the window opened by a page that is not on this network, was NOT WALKED: ${noOutside}`);
     else {
         const outside = await p.context.newPage();
-        await outside.goto(OUTSIDE).catch(() => undefined);
+        await toOutside(outside);
         byOutside = await opens(outside, to);
         expect(r, !byOutside.shut && !byOutside.question && /cannot switch accounts/.test(byOutside.shows), `opened by a page that is not on this network (${new URL(outside.url()).origin}), the window ${byOutside.shut ? "closed by itself" : `shows "${byOutside.shows.slice(0, 120)}"`}`);
         expect(r, byOutside.outcome === undefined, `the page outside the network was told "${byOutside.outcome}"`);
@@ -2677,7 +2700,7 @@ await flow("e4-not-logged-out-by-an-address", async (r) => {
     await arrived(p, wallet);
     await begin(p);
     // A page of another site sends the visitor to the address that logs the wallet out.
-    await p.page.goto(OUTSIDE).catch(() => undefined);
+    await toOutside(p.page);
     await p.page.evaluate((to) => window.location.assign(to), `${SIGN_IN}?${new URLSearchParams({ app: wallet, path: "/", intent: "guest" })}`).catch(() => undefined);
     await settle(p, 3000);
     r.loads = p.nav.filter((n) => !n.redirect).length;
@@ -2720,7 +2743,7 @@ await flow("e4-not-logged-out-by-a-return-mark", async (r) => {
     r.p = p;
     await begin(p);
     for (const error of ["quiet", "declined"]) {
-        await p.page.goto(OUTSIDE).catch(() => undefined);
+        await toOutside(p.page);
         await p.page.evaluate((to) => window.location.assign(to), `${SIGN_IN}?${new URLSearchParams({ app: wallet, path: "/", vg: "1", vg_error: error })}`).catch(() => undefined);
         await settle(p, 4000);
         const who = await sessionAt(p, wallet);
