@@ -19,6 +19,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import zlib from "node:zlib";
 import { namesOf, pooled } from "./pooled.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
@@ -67,7 +68,8 @@ function walker(page, narrow) {
                     return b.right > win + 0.5 || b.left < -0.5;
                 }).map((e) => e.id || e.textContent.trim().slice(0, 30)); // prettier-ignore
                 // nothing a person must scroll sideways for: the account's tables and the sheets fit their boxes
-                const cut = [...document.querySelectorAll("#acct, dialog[open], #form, #book, #trades")].filter((e) => e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1).map((e) => `${e.id} ${e.scrollWidth} in ${e.clientWidth}`);
+                // (a sheet whose rows scroll inside it: the rows too)
+                const cut = [...document.querySelectorAll("#acct, dialog[open], dialog[open] .body, #form, #book, #trades")].filter((e) => e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1).map((e) => `${e.id || "the sheet's rows"} ${e.scrollWidth} in ${e.clientWidth}`);
                 return { wide, win, out, cut };
             });
             ok(r.cut.length === 0, `${where}: wider than its box: ${r.cut.join(", ")}`);
@@ -377,6 +379,21 @@ const shot = async (w, name) => {
     if (SHOTS) await w.page.screenshot({ path: path.join(SHOTS, name.replace(/[^a-z0-9]+/gi, "-") + ".png") });
 };
 const num = (text) => Number(text.replace(/[^0-9.]/g, ""));
+/**
+ * HOW LIGHT EACH POINT OF A ROW OF THE WINDOW IS PAINTED (0 black to 255 white), from a picture of that row, one point
+ * high; null: a picture the walk cannot read. (A PNG: its head says how a point is written; its data, unpacked,
+ * begins with the first row, and a point of the first row is written by itself or against the one on its left.)
+ */
+const lightAlong = async (page, x, y, wide) => {
+    const png = await page.screenshot({ clip: { x: Math.ceil(x), y, width: Math.floor(wide), height: 1 } });
+    const across = png.readUInt32BE(16), each = png[25] === 6 ? 4 : png[25] === 2 ? 3 : 0, data = []; // prettier-ignore
+    if (png[24] !== 8 || !each || png[28] !== 0) return null;
+    for (let at = 8; at < png.length; at += 12 + png.readUInt32BE(at)) if (png.toString("latin1", at + 4, at + 8) === "IDAT") data.push(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
+    const raw = zlib.inflateSync(Buffer.concat(data)), how = raw[0], row = raw.subarray(1, 1 + across * each), light = []; // prettier-ignore
+    for (let i = each; i < row.length; i++) row[i] = (row[i] + (how === 1 || how === 4 ? row[i - each] : how === 3 ? row[i - each] >> 1 : 0)) & 255;
+    for (let i = 0; i < across; i++) light.push(Math.round(0.2126 * row[i * each] + 0.7152 * row[i * each + 1] + 0.0722 * row[i * each + 2]));
+    return light;
+};
 
 // ----------------------------------------------------------------- stage 1
 async function stage1(context, narrow, scheme, tag) {
@@ -1183,7 +1200,8 @@ async function tokens(context, narrow, scheme, tag) {
     w = await open(context, `tick=off&scheme=${scheme}&sheet=new`, narrow);
     page = w.page;
     await page.waitForSelector("dialog[open] #m-base");
-    const fits = () => page.evaluate(() => { const d = document.querySelector("dialog[open]"); return d.scrollHeight <= d.clientHeight + 1; }); // prettier-ignore
+    // (neither the sheet nor its rows, which are what scrolls where the window is low)
+    const fits = () => page.evaluate(() => { const d = document.querySelector("dialog[open]"), rows = d.querySelector(".body"); return d.scrollHeight <= d.clientHeight + 1 && rows.scrollHeight <= rows.clientHeight + 1; }); // prettier-ignore
     await w.targets("the new market sheet");
     if (!narrow) ok(await fits(), "the new market sheet scrolls inside itself");
     await w.press("#m-quote");
@@ -1754,6 +1772,147 @@ async function byWindow(context, narrow, height, tag) {
     await done(w, `${tag} by the window`);
 }
 
+// ------------------------------------------------------ the new market sheet's foot
+/**
+ * THE NEW MARKET SHEET'S FOOT STAYS IN VIEW: as the sheet opens and in every state it is filled into, its primary
+ * action and Cancel are whole inside the window, the sheet itself and the page not scrolled, and a press at the
+ * middle and just inside the four corners of each is its own. The line that says why stands whole over them, and so
+ * do its words, however many they are.
+ * THE WALK SCROLLS NOTHING OF THE SHEET TO SEE THEM: a field is pressed where it stands as the sheet opens, a list of
+ * tokens is brought into view by the page itself as it opens (whole, and clear of the foot), and only an entry far
+ * down a list is scrolled to, inside its list.
+ * WHILE ROWS ARE UNDER THE FOOT A SIGN STANDS OVER THE LINE, read from a picture of a row of its points: most of that
+ * row is darker than the panel, in both schemes, and so is every point of its first 8 (it begins at the sheet's
+ * edge). Where the sheet's last row is in view every point of that row is the panel's own: no sign stands. (The last
+ * 16 points of the row are not read: a scroll bar may be drawn there.) IN A WIDE WINDOW every state shows all its
+ * rows.
+ * AS IT OPENS THE FOCUS STANDS ON THE SHEET'S FIRST CONTROL, whether its rows scroll or not (a browser gives rows
+ * that scroll the opening focus, and the page passes it on).
+ * THE STATES: a pair a market prices already, its proposal typed over, the reason the button is off, the fee, the
+ * wallet's question closed at Create and Details opened under it (the tallest the sheet gets; on a phone its rows
+ * are then scrolled to their end as a person does); the wallet not shown and "Other…" declined; a pair a pool
+ * prices, and more than there is; the sheet of a network with no market, the wallet's question closed.
+ */
+async function sheetFoot(context, narrow, scheme, tag) {
+    let w, page;
+    const read = () => page.evaluate(() => {
+        const d = document.querySelector("dialog[open]#dlg"), rows = d.querySelector(".body"), line = d.querySelector("#dmsg"), list = d.querySelector(".tokens"), primary = d.querySelector("#ok"); // prettier-ignore
+        const box = (e) => e.getBoundingClientRect();
+        const whole = (e) => { const b = box(e); return b.width > 0 && b.height > 0 && b.left >= -0.5 && b.top >= -0.5 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5; }; // prettier-ignore
+        const own = (e, points) => points.every(([x, y]) => { const on = document.elementFromPoint(x, y); return !!on && e.contains(on); }); // prettier-ignore
+        const button = (e) => { const b = box(e); return { says: e.textContent, seen: whole(e) && own(e, [[b.left + b.width / 2, b.top + b.height / 2], [b.left + 3, b.top + 3], [b.right - 3, b.top + 3], [b.left + 3, b.bottom - 3], [b.right - 3, b.bottom - 3]]), from: Math.round(b.top * 10) / 10, to: Math.round(b.bottom * 10) / 10 }; }; // prettier-ignore
+        const s = box(d), l = box(line), r = box(rows), f = box(d.querySelector(".foot")); // prettier-ignore
+        return {
+            // (a row of points of the sign's two, which end a point over the line; and one of the panel's own under the buttons: each from inside the sheet's left edge to 16 px before its right)
+            row: { x: s.left + 1, wide: s.width - 18, over: Math.round(l.top) - 2, panel: Math.round(f.bottom) - 6 },
+            window: innerHeight, scrolled: scrollY + d.scrollTop, ok: button(primary), cancel: button(d.querySelector(".foot .ghost")), // prettier-ignore
+            // (its words end inside its own box: each part of it but "Details", whose press reaches over the line's edges by design)
+            line: { says: line.textContent.slice(0, 40), seen: whole(line) && l.bottom <= box(primary).top + 0.5 && own(line, [[l.left + 2, l.bottom - 2]]), words: [...line.childNodes].filter((part) => !(part.nodeType === 1 && part.matches(".det"))).every((part) => { const all = document.createRange(); all.selectNodeContents(part); const b = all.getBoundingClientRect(); return b.height === 0 || b.bottom <= l.bottom + 0.5; }) },
+            under: Math.round(rows.scrollHeight - rows.clientHeight - rows.scrollTop),
+            list: list ? box(list).top >= r.top - 0.5 && box(list).bottom <= l.top - 1.5 : null,
+        };
+    });
+    const stands = async (state, list = false) => {
+        const at = await read(), where = `the new market sheet, ${scheme}, ${state}`; // prettier-ignore
+        ok(at.ok.seen && at.cancel.seen && at.scrolled === 0, `${where}: with nothing scrolled its primary action, or Cancel, is not whole inside the window with a press of its own: ${JSON.stringify(at)}`);
+        ok(at.line.seen, `${where}: the line that says why is not whole in the window, its own, over the buttons: ${JSON.stringify(at)}`);
+        ok(at.line.words, `${where}: the words of the line that says why reach under its own box, toward the buttons: ${JSON.stringify(at)}`);
+        const over = await lightAlong(page, at.row.x, at.row.over, at.row.wide), panel = (await lightAlong(page, at.row.x, at.row.panel, at.row.wide))?.[4] ?? null; // prettier-ignore
+        const most = over ? [...over].sort((p, q) => p - q)[over.length >> 1] : null, drawn = { panel, most, first: over?.slice(0, 8), other: over?.filter((v) => Math.abs(v - panel) > 2).length }; // prettier-ignore
+        if (at.under > 1) {
+            ok(most !== null && panel !== null && most <= panel - 5, `${where}: rows are under the foot, and no sign darker than the panel stands over the line: ${JSON.stringify({ ...drawn, under: at.under })}`);
+            ok(over.slice(0, 8).every((v) => v <= panel - 5), `${where}: the sign over the line does not begin at the sheet's edge: ${JSON.stringify(drawn)}`);
+        } else ok(most !== null && panel !== null && drawn.other === 0, `${where}: the sheet's last row is in view, and something of a sign is drawn over the line: ${JSON.stringify(drawn)}`);
+        if (!narrow) ok(at.under <= 1, `${where}: in a wide window the sheet's rows scroll: ${JSON.stringify(at)}`);
+        if (list) ok(at.list === true, `${where}: the list of tokens that opened is not whole in view over the foot: ${JSON.stringify(at)}`);
+        return at;
+    };
+    /** Where the focus stands: the control of the sheet it is on. */
+    const focus = () => page.evaluate(() => { const at = document.activeElement; return at && at.closest("dialog[open]") && at.matches("button,input,select") ? `${at.tagName.toLowerCase()}#${at.id}` : "no control of the sheet"; }); // prettier-ignore
+    const says = (what, test) => w.until(what, async () => test(await page.evaluate(() => ({ ok: document.querySelector("#ok")?.textContent ?? "", off: document.querySelector("#ok")?.disabled ?? true, line: document.querySelector("#dmsg")?.textContent ?? "", list: !!document.querySelector("dialog .tokens"), raw: !!document.querySelector("#dmsg .raw"), other: document.querySelector("#m-q")?.value ?? "", off2: !!document.querySelector("#m-off"), now: !!document.querySelector("#m-now") })))); // prettier-ignore
+
+    // ---- a pair a market prices already, to the wallet's question closed at Create with Details open: the tallest
+    w = await open(context, `tick=off&scheme=${scheme}&sheet=new&tokens=long&fail=closed`, narrow);
+    page = w.page;
+    await page.waitForSelector("dialog[open] #m-base");
+    ok((await focus()) === "button#m-base", `the new market sheet, ${scheme}: as it opens the focus stands on ${await focus()}, not on its first control, the Token's row`);
+    await stands("as it opens");
+    await w.press("#m-quote");
+    await says("the lower row's list", (s) => s.list);
+    await stands("the lower row's list open", true);
+    await w.press('#m-quote-list [data-v="3"]');
+    await says("a pair a market prices", (s) => !s.list && s.now);
+    await stands("a pair a market prices");
+    await w.type("#m-b", "5000");
+    await says("the other amount proposed", (s) => s.other !== "");
+    await stands("an amount typed, the other proposed");
+    await w.type("#m-q", "0.09");
+    await says("how far the price made is from the market's, and that this market exists", (s) => s.off2 && s.off && s.line !== "");
+    await stands("the proposal typed over, the reason the button is off");
+    await w.type("#m-fee", "0.3");
+    await says("at another fee the market can be made", (s) => !s.off && s.line === "");
+    await stands("the fee typed");
+    await w.press("#ok");
+    await says("the wallet's question closed", (s) => s.line.startsWith("Not approved") && !s.off);
+    await stands("the wallet's question closed");
+    await w.press("#dmsg .det");
+    await says("Details open", (s) => s.raw);
+    await stands("Details open under the wallet's closed question");
+    if (narrow) {
+        // (as a person does: the wheel over the rows, to their end)
+        const rows = await page.locator("dialog[open] .body").boundingBox();
+        await page.mouse.move(rows.x + rows.width / 2, rows.y + rows.height / 2);
+        await page.mouse.wheel(0, 4000);
+        await w.until("the sheet's rows at their end", async () => (await read()).under <= 1);
+        await stands("its rows scrolled to their end");
+    }
+    await shot(w, `${tag} new market sheet tallest`);
+    await done(w, `${tag} sheet foot, a pair a market prices`);
+
+    // ---- the wallet not shown: the upper row's list ends with "Other…", which asks it; declined
+    w = await open(context, `tick=off&scheme=${scheme}&sheet=new&show=nowallet&fail=declined`, narrow);
+    page = w.page;
+    await page.waitForSelector("dialog[open] #m-base");
+    await stands("the wallet not shown, as it opens");
+    await w.press("#m-base");
+    await says("the upper row's list", (s) => s.list);
+    await stands("the upper row's list open", true);
+    await w.press('#m-base-list [data-v="other"]');
+    await says("the wallet's question declined", (s) => s.line === "Declined");
+    await stands("Other… declined", true);
+    await done(w, `${tag} sheet foot, other`);
+
+    // ---- a pair a pool prices; and more than there is
+    w = await open(context, `tick=off&scheme=${scheme}&sheet=new&shares=1`, narrow);
+    page = w.page;
+    await page.waitForSelector("dialog[open] #m-b");
+    ok((await focus()) === "input#m-base-name", `the new market sheet of a pool's shares, ${scheme}: as it opens the focus stands on ${await focus()}, not on its first control, the shares' short name`);
+    await stands("a pair a pool prices, as it opens");
+    await w.type("#m-b", "0.4");
+    await says("the other amount filled", (s) => s.other === "0.8" && !s.off);
+    await stands("a pair a pool prices, filled");
+    await w.type("#m-b", "40");
+    await says("more than there is", (s) => s.off && s.line.startsWith("Not enough"));
+    await stands("more than there is");
+    await done(w, `${tag} sheet foot, a pair a pool prices`);
+
+    // ---- a network with no market, the wallet not shown and its question closed: the one thing to press is Show wallet
+    page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    await page.goto(BASE + `?tick=off&scheme=${scheme}&markets=none&show=nowallet&fail=closed`);
+    await page.waitForSelector("#firstmarket");
+    w = walker(page, narrow);
+    w.errors = errors;
+    await w.press("#firstmarket");
+    await says("the wallet's question closed as the sheet opened", (s) => s.ok === "Show wallet" && s.line.startsWith("Not approved"));
+    await stands("no tokens to list, the wallet's question closed");
+    await w.press("#dmsg .det");
+    await says("Details open", (s) => s.raw);
+    await stands("no tokens to list, Details open");
+    await done(w, `${tag} sheet foot, show wallet`);
+}
+
 // --------------------------------------------------------------------- run
 const server = spawn(process.execPath, [SERVE, FILE, String(PORT)], { stdio: ["ignore", "pipe", "inherit"] });
 const results = [];
@@ -1806,6 +1965,7 @@ try {
             await run("stage 2 switch on", "light", (c) => stage2(c, narrow, tag));
             await run("the address says the view", "light", (c) => address(c, narrow, tag));
             await run("the price's label and the margin form's head, by the window", "light", (c) => byWindow(c, narrow, height, tag));
+            for (const scheme of SCHEMES) await run(`the new market sheet's foot, ${scheme}`, scheme === "dark" ? "light" : "dark", (c) => sheetFoot(c, narrow, scheme, `${tag}-${scheme}`));
             if (!narrow) await run("a wide device that is touched", "light", (c) => touched(c, tag), true);
         }
         await browser.close();

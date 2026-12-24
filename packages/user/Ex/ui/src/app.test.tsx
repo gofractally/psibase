@@ -2040,6 +2040,26 @@ describe("a new market of two tokens a pool already prices", () => {
         await until(() => !doc.querySelector("#dlg"));
         expect(make.mock.calls).toEqual([[5, 3, shares, 70_000_000n, 1000, { base: "BTCUSD", quote: "BTCMAIN" }]]);
     });
+    it("a new market's list of tokens is brought into the sheet's view as it opens: the list itself, by the least way; closing it brings nothing", async () => {
+        const doc = await page("sheet=new");
+        await until(() => !!doc.querySelector("#dlg"));
+        // (Nothing is laid out here: what is held is what the page asks to have brought into view, and how.)
+        const brought: [string, unknown][] = [];
+        const all = HTMLElement.prototype as { scrollIntoView?: unknown }, was = Object.getOwnPropertyDescriptor(all, "scrollIntoView"); // prettier-ignore
+        Object.defineProperty(all, "scrollIntoView", { configurable: true, writable: true, value(this: Element, how?: unknown) { brought.push([this.id, how]); } }); // prettier-ignore
+        try {
+            for (const id of ["m-base", "m-quote"]) {
+                await act(async () => (doc.querySelector(`#${id}`) as HTMLButtonElement).click());
+                expect(brought).toEqual([[`${id}-list`, { block: "nearest" }]]);
+                await act(async () => (doc.querySelector(`#${id}`) as HTMLButtonElement).click());
+                expect(brought.length).toBe(1);
+                brought.length = 0;
+            }
+        } finally {
+            if (was) Object.defineProperty(all, "scrollIntoView", was);
+            else delete all.scrollIntoView;
+        }
+    });
     it("two tokens no pool prices: nothing is filled and no price stands in the sheet; the two tokens of a market there is: the other amount is proposed at that market's price, may be typed over, and the sheet says how far the price made is from that market's", async () => {
         const doc = await page("sheet=new");
         await until(() => !!doc.querySelector("#dlg"));
