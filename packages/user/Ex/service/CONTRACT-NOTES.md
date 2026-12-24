@@ -1455,6 +1455,15 @@ reads another's position.
   - each of the four actions, which the service now runs by the function the read runs,
     without its covers (`cover-collect-for-payment`, `cover-payment-after-covers`: events
     of the covers missing).
+  - THE TWO KINDS OF MOVE (`FROM_MARGIN` asked for a move back to the spot row and for a
+    withdrawal to the wallet alike), three faults: the read tries a move out of the margin
+    row as a move into it: red at the direct line of `line-after-each-action`, and in
+    `margin-sell-borrows` (a line where the model says the refusal `collateral in use`). A
+    move back to the spot row leaves half the amount in the margin row (the action the read
+    tries; a withdrawal is as it was): red AT THE DIRECT LINE at the withdrawal, since what
+    the read said for `FROM_MARGIN` is not what the chain has after the real withdrawal. A
+    withdrawal leaves half the amount behind (the move back is as it was): red at the
+    withdrawal's own transfer.
 - NOT CHANGED: `public.entry` runs `enterPool`'s rules with no cover made first. No vector
   has an entry that makes a cover first.
 
