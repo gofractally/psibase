@@ -38,6 +38,14 @@ pub const ROOM_LIVE_WINDOW_MS: u64 = 120_000;
 /// then one each `ROOM_RATE_EVERY_MS`.
 pub const ROOM_RATE_BURST: u64 = 10;
 pub const ROOM_RATE_EVERY_MS: u64 = 1000;
+/// The ids an ask for a room's earlier messages names (`RoomAsk::wanted`).
+pub const MAX_ROOM_WANTED: usize = 64;
+/// The lines and the notes of one answer to such an ask, and the most
+/// bytes of it packed: an answer goes whole in one frame of the room's
+/// carrier, the envelope around it.
+pub const MAX_ANSWER_LINES: usize = 64;
+pub const MAX_ANSWER_NOTES: usize = 65;
+pub const MAX_ROOM_ANSWER: usize = MAX_FRAME - 64;
 /// The most bytes of a packed `Frame`.
 pub const MAX_FRAME: usize = 16 * 1024;
 /// The most bytes of a signalling event's data (`chat::signal`).
@@ -778,6 +786,80 @@ pub struct RoomNote {
     pub sig: [u8; 64],
 }
 
+/// WHERE A MESSAGE STANDS IN ITS ROOM: by its time, and of two of one time
+/// by its id. The order a room's lines are read in, and what an ask for
+/// earlier messages names a stretch of the room by.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+)]
+pub struct RoomKey {
+    pub at_ms: u64,
+    pub id: Id,
+}
+
+/// A stretch of a room: what stands after `after` and before `before`,
+/// neither of the two with it.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText,
+)]
+pub struct RoomRange {
+    /// None: from the room's first message.
+    pub after: Option<RoomKey>,
+    pub before: RoomKey,
+}
+
+/// AN ASK FOR EARLIER MESSAGES OF A ROOM, from one device to another.
+/// Clear and unsigned: nothing it says is believed, and what comes of it
+/// is held to the same rule as everything else (see [`RoomAnswer`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RoomAsk {
+    pub room: RoomName,
+    /// Messages wanted by their ids: those that lines the asker holds
+    /// name and it does not hold. At most `MAX_ROOM_WANTED`.
+    #[psio(max = 64)]
+    pub wanted: Vec<Id>,
+    /// And what stands in this stretch of the room; none: only the
+    /// wanted.
+    pub range: Option<RoomRange>,
+    /// The most lines to give.
+    pub most: u32,
+}
+
+/// THE ANSWER TO A [`RoomAsk`]. Clear and unsigned, and nothing is
+/// believed for the answer's sake: every line and every note in it is
+/// signed by its own author and is judged by the asker as history
+/// (`crate::room`), and the asker takes from it only what it asked for.
+/// What it says beyond them is one peer's word and no more: a peer can
+/// leave lines out, and can say `start` falsely.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RoomAnswer {
+    pub room: RoomName,
+    /// Notes: that a message asked for was taken back, in the line's
+    /// place; and the note that says which message is pinned. At most
+    /// `MAX_ANSWER_NOTES`.
+    #[psio(max = 65)]
+    pub notes: Vec<RoomNote>,
+    /// Lines, the newest first. At most `MAX_ANSWER_LINES`.
+    #[psio(max = 64)]
+    pub lines: Vec<RoomLine>,
+    /// The answerer left out nothing it holds of what was asked.
+    pub whole: bool,
+    /// Nothing is earlier than what it gave: the room starts there. Said
+    /// only of a stretch with no `after`.
+    pub start: bool,
+}
+
 // ------------------------------------------------------------- local store
 
 /// A sealed row of the local store.
@@ -833,6 +915,8 @@ wire! {
     RoomLine => MAX_ROOM_NAME + MAX_ROOM_TEXT + 16 * MAX_ROOM_AFTER + 164,
     RoomNoteSigned => MAX_ROOM_NAME + 74,
     RoomNote => MAX_ROOM_NAME + 140,
+    RoomAsk => MAX_ROOM_NAME + 16 * MAX_ROOM_WANTED + 65,
+    RoomAnswer => MAX_ROOM_ANSWER,
     SignedOp => 1024,
     Op => 1024,
     Entry => MAX_STATE_KEY + MAX_STATE_VALUE + 64,

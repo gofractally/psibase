@@ -76,7 +76,7 @@ Each type is declared one or the other, and the helper refuses the mismatch both
 a sealed type sent clear, a clear type claiming to be sealed. A reader of the schema can therefore see what
 an observer of the carrier sees.
 
-Chat's types (`core/src/schema.rs`, app `chat`, version 2):
+Chat's types (`core/src/schema.rs`, app `chat`, version 3):
 
 | type | | what protects it |
 |---|---|---|
@@ -85,13 +85,16 @@ Chat's types (`core/src/schema.rs`, app `chat`, version 2):
 | `knock`, `welcome` | clear | signed with the sender's chain-registered key; no content (§9) |
 | `room-line` | clear | a public room's line: signed by its author, readable by anyone by design |
 | `room-note` | clear | a note on a message of a public room (it is taken back; it is the pinned one, or none is): signed by its author, readable by anyone by design. The signature says who wrote the note, not that they may: what a device believes of a line or a note, and passes on, is decided in `core/src/room.rs` |
+| `room-ask`, `room-answer` | clear | one device's ask of another for a public room's earlier messages, and the answer. Unsigned, because nothing is believed for their sake: every line and note in an answer is signed by its own author and judged by the asker like any other, the asker takes only what it asked for, and what an answer says beyond them (that it left nothing out, that the room starts there) is one peer's word |
 | `hello`, `proof` | clear | the channel handshake; they carry public keys and proofs only |
 | `part`, `typing`, `ack`, `call`, `call-offer`, `call-answer`, `call-bind`, `summary`, `have`, `want`, `fetched`, `state` | clear in the envelope | only ever on an already encrypted channel between two verified ends (the carrier rule below) |
 
 Which type may ride which carrier is also declared once (`Carrier::takes`): the mailbox takes `mail` only;
 `dock.peer` takes `intro`, `knock`, `welcome`, and `part`; a channel takes everything but those three,
-`room-line` and `room-note`; a room's log takes those two and nothing else. A type on the wrong carrier is
-refused.
+`room-line`, `room-note`, `room-ask` and `room-answer`; a room's carrier takes those four and nothing else. A type
+on the wrong carrier is refused. A frame of a room's carrier is as large as a channel's (16 KiB): an answer with
+earlier messages fills one (at most 16320 bytes, 64 lines and 65 notes), and a line and a note keep their own
+bounds inside it.
 
 `part` THROUGH `dock.peer` is the one case of a `part` outside a verified channel, and it carries one thing
 only: the pieces of a sealed `intro` that is larger than the introducer passes in one blob (4096 bytes; an
@@ -130,6 +133,10 @@ anybody sees that the note's author wrote the line. And `room-line` gained `expi
 line ends by its writer's own wish, 0 for none of its own; when a line ends is one function, `line_end` in
 `core/src/room.rs`.
 
+**Version 3** adds `room-ask` and `room-answer`: two more names, as the rule says, and the call `earlier` that
+pairs them. Every envelope Chat packs says version 3 from then on. `room-line` and `room-note` did not change
+with it: a room's name is one type in the Rust code now (`RoomName`), and it packs as the text it was.
+
 ## 6. What the dock checks — STRICT OR WARN AWAITS THE OWNER
 
 `dock.peer` checks the envelope's HEADER, on the way out and again on delivery, and never looks at a body:
@@ -162,7 +169,9 @@ live only. It documents what answers what; it promises no answer.
 - A call is never queued: an envelope with an `id` is refused on the mailbox path.
 
 Chat declares `knock: knock -> welcome`, `call: call-offer -> call-answer`, `sync: summary -> have`,
-`fetch: want -> fetched`. In use: `knock` (through the dock), and `sync` and `fetch` over a data channel between
+`fetch: want -> fetched`, `earlier: room-ask -> room-answer` (a room's lines and notes are kept by every device
+and are no call's half; the ask and its answer are kept by nobody, so they alone carry an `id` on a room's
+carrier; no client sends them yet). In use: `knock` (through the dock), and `sync` and `fetch` over a data channel between
 two devices of one account (`client-plugin/src/direct.rs`: each device asks the other what it holds of a space
 and then for what it lacks; a `have` list longer than one frame goes on in plain `have` frames after the reply).
 `call` is for the calls, which are not built.

@@ -46,6 +46,36 @@ fn intro() -> Body {
     })
 }
 
+fn a_line(text: &str) -> RoomLine {
+    let alice = who(1);
+    make_room_line(
+        &alice.id,
+        named("lobby"),
+        SALT,
+        alice.account,
+        1,
+        1000,
+        0,
+        text,
+        Some([9; 16]),
+        &[[8; 16]],
+    )
+    .unwrap()
+}
+
+fn pin_note() -> RoomNote {
+    let alice = who(1);
+    make_room_note(
+        &alice.id,
+        named("lobby"),
+        alice.account,
+        1,
+        1000,
+        RoomNoteWhat::Pin(Some([9; 16])),
+    )
+    .unwrap()
+}
+
 /// One of every type an envelope may name, BY ITS NAME: a type added to the
 /// schema with no line here fails `every_declared_type_goes_round`.
 fn sample(name: &str) -> Option<ChatWire> {
@@ -64,32 +94,27 @@ fn sample(name: &str) -> Option<ChatWire> {
         "intro" => ChatWire::Intro(sealed(intro())),
         "knock" => ChatWire::Knock(knock),
         "welcome" => ChatWire::Welcome(make_welcome(&who(2).id, who(2).account, 1, &knock, 2000)),
-        "room-line" => ChatWire::RoomLine(
-            make_room_line(
-                &alice.id,
-                named("lobby"),
-                SALT,
-                alice.account,
-                1,
-                1000,
-                0,
-                "good morning",
-                Some([9; 16]),
-                &[[8; 16]],
-            )
-            .unwrap(),
-        ),
-        "room-note" => ChatWire::RoomNote(
-            make_room_note(
-                &alice.id,
-                named("lobby"),
-                alice.account,
-                1,
-                1000,
-                RoomNoteWhat::Pin(Some([9; 16])),
-            )
-            .unwrap(),
-        ),
+        "room-line" => ChatWire::RoomLine(a_line("good morning")),
+        "room-note" => ChatWire::RoomNote(pin_note()),
+        "room-ask" => ChatWire::RoomAsk(RoomAsk {
+            room: named("lobby").clone(),
+            wanted: vec![[9; 16]],
+            range: Some(RoomRange {
+                after: None,
+                before: RoomKey {
+                    at_ms: 1000,
+                    id: [8; 16],
+                },
+            }),
+            most: 20,
+        }),
+        "room-answer" => ChatWire::RoomAnswer(RoomAnswer {
+            room: named("lobby").clone(),
+            notes: vec![pin_note()],
+            lines: vec![a_line("good morning")],
+            whole: true,
+            start: false,
+        }),
         "hello" => ChatWire::Hello(make_hello(
             &alice.id,
             alice.account,
@@ -190,7 +215,7 @@ const SEALED: [&str; 2] = ["mail", "intro"];
 #[test]
 fn every_declared_type_goes_round() {
     let schema = ChatWire::schema();
-    assert_eq!((schema.app.as_str(), schema.version), ("chat", 2));
+    assert_eq!((schema.app.as_str(), schema.version), ("chat", 3));
     let published: MessageSchema = psio::from_pssz(&schema::published()).unwrap();
     let mut wire = 0;
     for of in &schema.messages {
@@ -238,7 +263,7 @@ fn every_declared_type_goes_round() {
                 header.sealed,
                 header.id
             ),
-            ("chat", of.name.as_str(), 2, of.sealed, None)
+            ("chat", of.name.as_str(), 3, of.sealed, None)
         );
         // The flag turned: refused, each way.
         let turned = psio::to_pssz(&MessageEnvelope {
@@ -267,8 +292,8 @@ fn every_declared_type_goes_round() {
         );
         assert!(said.json.starts_with('{'), "{}: {}", of.name, said.json);
     }
-    assert_eq!(wire, 20, "the types an envelope may name");
-    assert_eq!(schema.messages.len(), 22);
+    assert_eq!(wire, 22, "the types an envelope may name");
+    assert_eq!(schema.messages.len(), 24);
 }
 
 #[test]
@@ -332,6 +357,8 @@ fn the_published_schema_is_the_file_the_site_serves() {
             "fetched clear",
             "state clear",
             "room-note clear",
+            "room-ask clear",
+            "room-answer clear",
             "message clear in mail",
             "introduction clear in intro",
         ]
@@ -347,7 +374,8 @@ fn the_published_schema_is_the_file_the_site_serves() {
             "knock: knock -> welcome",
             "call: call-offer -> call-answer",
             "sync: summary -> have",
-            "fetch: want -> fetched"
+            "fetch: want -> fetched",
+            "earlier: room-ask -> room-answer"
         ]
     );
     println!("SIZE the published schema: {} bytes", now.len());
@@ -444,9 +472,12 @@ fn each_type_rides_only_the_carriers_that_protect_it() {
     assert_eq!(taken(Carrier::Peer), ["intro", "knock", "welcome", "part"]);
     assert_eq!(taken(Carrier::Signal), ["intro", "part"]);
     assert_eq!(taken(Carrier::Handshake), ["hello", "proof"]);
-    assert_eq!(taken(Carrier::Room), ["room-line", "room-note"]);
-    // A room's line and a note on one ride the room's log and nothing else.
-    for name in ["room-line", "room-note"] {
+    assert_eq!(
+        taken(Carrier::Room),
+        ["room-line", "room-note", "room-ask", "room-answer"]
+    );
+    // A room's line, a note on one, an ask for earlier ones and its answer ride the room's carrier and nothing else.
+    for name in ["room-line", "room-note", "room-ask", "room-answer"] {
         for carrier in [
             Carrier::Mailbox,
             Carrier::Peer,
@@ -513,15 +544,26 @@ fn a_call_is_never_taken_from_the_mailbox() {
         schema::open(Carrier::Mailbox, &forged),
         Err(Refused::Message(MessageError::NotACall("mail".into())))
     );
-    // A room's log keeps things too: a line with a call's id is refused there.
-    assert!(
-        Carrier::Mailbox.stores()
-            && Carrier::Room.stores()
-            && !Carrier::Peer.stores()
-            && !Carrier::Channel.stores()
-    );
-    // On a live carrier a request has its id.
+    // A room's devices keep its lines and notes too: one with a call's id is refused there. An ask for earlier
+    // messages and its answer are kept by nobody, and are a call.
+    let (line, note) = (sample("room-line").unwrap(), sample("room-note").unwrap());
     let knock = sample("knock").unwrap();
+    assert!(
+        Carrier::Mailbox.stores(&sample("mail").unwrap())
+            && Carrier::Room.stores(&line)
+            && Carrier::Room.stores(&note)
+            && !Carrier::Peer.stores(&knock)
+            && !Carrier::Channel.stores(&sample("want").unwrap())
+    );
+    for name in ["room-ask", "room-answer"] {
+        let half = sample(name).unwrap();
+        assert_eq!(
+            schema::open(Carrier::Room, &half.pack_call(u64::MAX).unwrap()),
+            Ok((half, Some(u64::MAX))),
+            "{name}"
+        );
+    }
+    // On a live carrier a request has its id.
     let request = knock.pack_call(9).unwrap();
     assert_eq!(schema::open(Carrier::Peer, &request), Ok((knock, Some(9))));
     assert_eq!(
@@ -785,5 +827,84 @@ fn a_room_line_is_clear_and_signed_by_its_author_within_its_bounds() {
         .unwrap()
         .len()
             <= Carrier::Room.max()
+    );
+}
+
+#[test]
+fn an_ask_for_earlier_messages_and_its_answer_keep_their_bounds_within_one_frame() {
+    let key = |n: u8| RoomKey {
+        at_ms: u64::MAX,
+        id: [n; 16],
+    };
+    // THE LARGEST ASK there is packs, on its own and as a call's request through the room's carrier.
+    let ask = RoomAsk {
+        room: named(&"r".repeat(MAX_ROOM_NAME)).clone(),
+        wanted: vec![[7; 16]; MAX_ROOM_WANTED],
+        range: Some(RoomRange {
+            after: Some(key(1)),
+            before: key(2),
+        }),
+        most: u32::MAX,
+    };
+    assert_eq!(unpack::<RoomAsk>(&pack(&ask).unwrap()), Ok(ask.clone()));
+    let packed = ChatWire::RoomAsk(ask.clone()).pack_call(u64::MAX).unwrap();
+    assert_eq!(
+        schema::open(Carrier::Room, &packed),
+        Ok((ChatWire::RoomAsk(ask.clone()), Some(u64::MAX)))
+    );
+    println!(
+        "SIZE the largest room-ask: {} bytes",
+        pack(&ask).unwrap().len()
+    );
+    // One id more is no ask.
+    let mut over = ask.clone();
+    over.wanted.push([7; 16]);
+    assert!(psio::try_to_pssz(&over).is_err());
+    // AN ANSWER: at most 64 lines and 65 notes, whatever their size.
+    let answer = |lines: usize, notes: usize, text: &str| RoomAnswer {
+        room: named("lobby").clone(),
+        notes: vec![pin_note(); notes],
+        lines: vec![a_line(text); lines],
+        whole: false,
+        start: true,
+    };
+    assert_eq!(
+        [(64, 0), (65, 0), (0, 65), (0, 66)]
+            .map(|(lines, notes)| { psio::try_to_pssz(&answer(lines, notes, "x")).is_ok() }),
+        [true, false, true, false]
+    );
+    // AND AT MOST MAX_ROOM_ANSWER BYTES. One of exactly so many goes whole in one frame of the room's carrier,
+    // the envelope and a call's id around it; one byte more does not pack.
+    let sized = |bytes: usize| {
+        let mut full = answer(8, 0, &"x".repeat(MAX_ROOM_TEXT));
+        let over = psio::to_pssz(&full).len() - bytes;
+        full.lines[7] = a_line(&"x".repeat(MAX_ROOM_TEXT - over));
+        full
+    };
+    let full = sized(MAX_ROOM_ANSWER);
+    let packed = pack(&full).unwrap();
+    let frame = ChatWire::RoomAnswer(full.clone())
+        .pack_call(u64::MAX)
+        .unwrap();
+    assert_eq!(
+        (packed.len(), frame.len() <= MAX_FRAME),
+        (MAX_ROOM_ANSWER, true)
+    );
+    assert_eq!(
+        schema::open(Carrier::Room, &frame),
+        Ok((ChatWire::RoomAnswer(full), Some(u64::MAX)))
+    );
+    let more = psio::to_pssz(&sized(MAX_ROOM_ANSWER + 1));
+    assert_eq!(
+        (
+            more.len(),
+            unpack::<RoomAnswer>(&more),
+            ChatWire::wrap("room-answer", more.clone(), None)
+        ),
+        (
+            MAX_ROOM_ANSWER + 1,
+            Err(WireError::TooLarge),
+            Err(MessageError::TooLarge("room-answer".into()))
+        )
     );
 }

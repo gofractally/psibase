@@ -1253,13 +1253,14 @@ fn the_messages_held_lines_name_and_the_device_does_not_hold_are_missing() {
 }
 
 #[test]
-fn what_lies_before_the_oldest_held_message_is_one_of_four_states() {
+fn what_lies_before_the_oldest_held_message_is_one_of_five_states() {
     let wait = 15_000;
     let known = Before {
         missing: false,
         made_here: false,
         peers: 3,
         asked: None,
+        not_kept: false,
     };
     let lacking = Before {
         missing: true,
@@ -1423,5 +1424,11 @@ fn what_lies_before_the_oldest_held_message_is_one_of_four_states() {
         ),
     ] {
         assert_eq!(earlier(&known, now_ms, wait), state, "{what}");
+        // NOT KEPT comes before every one of them: what the device's own bound dropped, no peer is asked for.
+        let dropped = Before {
+            not_kept: true,
+            ..known
+        };
+        assert_eq!(earlier(&dropped, now_ms, wait), Earlier::NotKept, "{what}");
     }
 }

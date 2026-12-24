@@ -25,6 +25,12 @@
 //!   `summary`, `have`, `want`, `fetched`, `state`. The engine takes them
 //!   from no other carrier ([`Carrier::takes`]): through the dock or the
 //!   mailbox they would be readable by the node, so they are refused there.
+//!   And `room-ask` with `room-answer`, one device's ask of another for a
+//!   public room's earlier messages: unsigned because nothing is believed
+//!   for their sake. Every line and note in an answer is signed by its own
+//!   author and judged by the asker like any other, and what an answer
+//!   says beyond them is one peer's word (`crate::room::earlier`). They
+//!   ride a room's carrier and no other.
 //!   ONE EXCEPTION, which gives the node nothing to read: a `part` also
 //!   rides the two introducers (the dock's and the chain's signal), where
 //!   its bytes are a piece of an `intro`, which is sealed and signed as a
@@ -33,19 +39,20 @@
 //!
 //! CALLS (the optional pairing; a request may be answered by several
 //! devices, and the app chooses): `knock` -> `welcome`, `call-offer` ->
-//! `call-answer`, `summary` -> `have`, `want` -> `fetched`.
+//! `call-answer`, `summary` -> `have`, `want` -> `fetched`, `room-ask` ->
+//! `room-answer`.
 
 use crate::wire::{
     Ack, Call, CallAnswer, CallBind, CallOffer, Fetched, Have, Knock, Message, Part, Proof,
-    RoomLine, RoomNote, Sealed, SignedHello, StateEntries, Summary, Typing, Want, Welcome,
-    WireError, MAX_FRAME, MAX_PART_BYTES, MAX_ROOM_AFTER, MAX_ROOM_NAME, MAX_ROOM_TEXT, MAX_SDP,
-    MAX_SEALED,
+    RoomAnswer, RoomAsk, RoomLine, RoomNote, Sealed, SignedHello, StateEntries, Summary, Typing,
+    Want, Welcome, WireError, MAX_FRAME, MAX_PART_BYTES, MAX_ROOM_AFTER, MAX_ROOM_ANSWER,
+    MAX_ROOM_NAME, MAX_ROOM_TEXT, MAX_ROOM_WANTED, MAX_SDP, MAX_SEALED,
 };
 pub use psibase_client_plugin::message::{MessageError, MessageSchema, Messages};
 
 psibase_client_plugin::messages! {
     /// A message of Chat's, as any carrier has it.
-    pub enum ChatWire: app = "chat", version = 2 {
+    pub enum ChatWire: app = "chat", version = 3 {
         sealed Mail("mail") => Sealed, max = MAX_SEALED;
         sealed Intro("intro") => Sealed, max = MAX_SEALED;
         clear Knock("knock") => Knock, max = 128;
@@ -67,6 +74,9 @@ psibase_client_plugin::messages! {
         clear State("state") => StateEntries, max = MAX_FRAME;
         // Version 2.
         clear RoomNote("room-note") => RoomNote, max = MAX_ROOM_NAME + 140;
+        // Version 3.
+        clear RoomAsk("room-ask") => RoomAsk, max = MAX_ROOM_NAME + 16 * MAX_ROOM_WANTED + 65;
+        clear RoomAnswer("room-answer") => RoomAnswer, max = MAX_ROOM_ANSWER;
     }
     inside {
         // What a `mail` opens to: `Message.body` says which (a text, a
@@ -81,6 +91,7 @@ psibase_client_plugin::messages! {
         "call": "call-offer" => "call-answer";
         "sync": "summary" => "have";
         "fetch": "want" => "fetched";
+        "earlier": "room-ask" => "room-answer";
     }
 }
 
@@ -100,7 +111,9 @@ pub enum Carrier {
     /// What a verified channel's `part`s were put together to: mail only,
     /// as large as a `Sealed` may be.
     Parts,
-    /// A public room's log.
+    /// A public room, between two devices of it: its lines and the notes
+    /// on them as each device hands them on, and one device's ask of the
+    /// other for earlier messages with the answer.
     Room,
 }
 
@@ -119,9 +132,18 @@ impl Carrier {
             Carrier::Handshake => matches!(message, Hello(_) | Proof(_)),
             Carrier::Channel => !matches!(
                 message,
-                Knock(_) | Welcome(_) | RoomLine(_) | RoomNote(_) | Intro(_)
+                Knock(_)
+                    | Welcome(_)
+                    | RoomLine(_)
+                    | RoomNote(_)
+                    | RoomAsk(_)
+                    | RoomAnswer(_)
+                    | Intro(_)
             ),
-            Carrier::Room => matches!(message, RoomLine(_) | RoomNote(_)),
+            Carrier::Room => matches!(
+                message,
+                RoomLine(_) | RoomNote(_) | RoomAsk(_) | RoomAnswer(_)
+            ),
         }
     }
 
@@ -133,14 +155,23 @@ impl Carrier {
             Carrier::Peer => crate::wire::MAX_PEER,
             Carrier::Channel | Carrier::Handshake => MAX_FRAME,
             Carrier::Parts => MAX_SEALED + 64,
-            Carrier::Room => MAX_ROOM_NAME + MAX_ROOM_TEXT + 256,
+            // (An answer with earlier messages fills a frame. A line and a
+            // note keep their own bounds: the envelope's reader refuses a
+            // body over its type's.)
+            Carrier::Room => MAX_FRAME,
         }
     }
 
-    /// Whether what it carries is kept for later: a call's half never goes
-    /// there.
-    pub fn stores(self) -> bool {
-        matches!(self, Carrier::Mailbox | Carrier::Room)
+    /// Whether this carrier keeps `message` for later: a call's half never
+    /// goes there. The mailbox keeps all it takes. Of a room, every device
+    /// keeps the lines and the notes; an ask for earlier messages and its
+    /// answer are a call between two devices, and neither keeps them.
+    pub fn stores(self, message: &ChatWire) -> bool {
+        match self {
+            Carrier::Mailbox => true,
+            Carrier::Room => !matches!(message, ChatWire::RoomAsk(_) | ChatWire::RoomAnswer(_)),
+            _ => false,
+        }
     }
 }
 
@@ -181,7 +212,7 @@ pub fn open(carrier: Carrier, bytes: &[u8]) -> Result<(ChatWire, Option<u64>), R
     if !carrier.takes(&message) {
         return Err(Refused::WrongCarrier(message.name()));
     }
-    if id.is_some() && carrier.stores() {
+    if id.is_some() && carrier.stores(&message) {
         return Err(Refused::Message(MessageError::NotACall(
             message.name().to_string(),
         )));

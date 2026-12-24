@@ -19,6 +19,11 @@
 //!   device does not hold, and what the page draws before the oldest
 //!   message it shows.
 //!
+//! EARLIER MESSAGES ARE ASKED FOR, device to device: `RoomAsk` and
+//! `RoomAnswer` (`crate::wire`). Neither is signed and neither is judged
+//! here: what an answer brings is lines and notes, each judged as history
+//! like any other, and what it says beyond them is one peer's word.
+//!
 //! LIVE AND HISTORY. A line that arrives as it is written ([`Arrival::Live`])
 //! is held to the receiver's clock (`ROOM_LIVE_WINDOW_MS` either way) and to
 //! the writer's rate. One that arrives later, from a device that kept it
@@ -416,6 +421,9 @@ pub struct Before {
     /// The last request, unless the caller forgot it: it does when what the
     /// device holds changes, or a peer comes that was not asked.
     pub asked: Option<Asked>,
+    /// This device dropped messages of the room to stay within what it
+    /// keeps, and takes nothing as old as them again.
+    pub not_kept: bool,
 }
 
 /// What the page draws before the oldest message it shows.
@@ -432,14 +440,19 @@ pub enum Earlier {
     /// The room starts here: a peer asked says nothing is earlier, or this
     /// device made the room. Never while a named message is missing.
     Start,
+    /// This device keeps no more: it dropped what was here to stay within
+    /// what it keeps, and no peer is asked for it.
+    NotKept,
 }
 
 /// The state of what lies before the oldest held message. `now_ms` and
 /// `wait_ms`: the caller's clock, and how long a request stays open with no
 /// answer.
 ///
-/// In this order. The device made the room and misses nothing a line
-/// names: START. Nothing was asked (a request to no peer is none): NONE
+/// In this order. The device dropped what was here to stay within what it
+/// keeps: NOT KEPT, whatever else is so (nothing as old is taken again, so
+/// nothing is asked and nothing can arrive). The device made the room and
+/// misses nothing a line names: START. Nothing was asked (a request to no peer is none): NONE
 /// where there is no peer, else MORE. A request is open until every peer
 /// asked answered or the wait passed since it was made: ARRIVING. It is
 /// over: a peer gave messages, MORE (more may lie behind them); else a
@@ -455,6 +468,9 @@ pub enum Earlier {
 /// device holds changes or a peer comes that was not asked, and the state
 /// is MORE again.
 pub fn earlier(known: &Before, now_ms: u64, wait_ms: u64) -> Earlier {
+    if known.not_kept {
+        return Earlier::NotKept;
+    }
     if known.made_here && !known.missing {
         return Earlier::Start;
     }
