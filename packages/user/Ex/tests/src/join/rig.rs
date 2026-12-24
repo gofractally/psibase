@@ -386,6 +386,9 @@ impl Rig {
             } => return b.transfer(sender, *token, real(from), real(to), *amount),
             A::Two(model::stage2::Action2::SetOpen { bits }) => b.set_open(sender, *bits),
             A::Two(model::stage2::Action2::Poke { market }) => b.poke(sender, *market),
+            A::Two(model::stage2::Action2::SetParams { market, params }) => {
+                b.set_params(sender, *market, crate::MarginParams::of(params))
+            }
             other => panic!("the rig does not play {other:?}"),
         };
         done.refused
@@ -495,9 +498,8 @@ impl Rig {
             .expect("the mock's open block")
             .events;
         let packed: Vec<Vec<u8>> = said.iter().map(ex_mock_backends::ex::packed).collect();
-        // (The protections' events, 8 and above, are not the mock's yet: it
-        // says stage 1's. They are left out of THIS comparison and are
-        // still delivered below, as a node delivers them.)
+        // (Stage 1's alone first, against the list the mock's index reads: where
+        // these differ the cause is stage 1's, and it is said as that.)
         let stage1: Vec<&&EmittedEvent> = ours
             .iter()
             .filter(|e| {
@@ -514,6 +516,34 @@ impl Rig {
                 .map(|(e, p)| format!("{e:?} = {}", hex(p)))
                 .collect();
             panic!("block {block}: the chain's events are not the model's.\nthe chain: {theirs:#?}\nthe model: {mine:#?}");
+        }
+        // ALL THAT THE BLOCK SENT, BYTE FOR BYTE: the protections', the margin's and the forced covers'
+        // events among stage 1's, each action's in the fixed order of one action, as the mock sends them
+        // to the plugin's own tests (`Block::sent`). (The exit queue's two, 12 and 14, neither sends.)
+        let sent: Vec<Vec<u8>> = self
+            .mock
+            .blocks
+            .last()
+            .expect("the mock's open block")
+            .sent
+            .iter()
+            .filter_map(ex_mock_backends::ex::packed_sent)
+            .collect();
+        if sent.len() != ours.len() || sent.iter().zip(&ours).any(|(p, e)| *p != e.event) {
+            let number = |packed: &[u8]| {
+                event_wire::unpack(packed)
+                    .and_then(|(_, body)| event_wire::unpack_body(body))
+                    .map(|(_, index, _)| index)
+            };
+            let theirs: Vec<String> = ours
+                .iter()
+                .map(|e| format!("{:?} = {}", number(&e.event), hex(&e.event)))
+                .collect();
+            let mine: Vec<String> = sent
+                .iter()
+                .map(|p| format!("{:?} = {}", number(p), hex(p)))
+                .collect();
+            panic!("block {block}: what the chain sent is not what the mock sends.\nthe chain: {theirs:#?}\nthe mock: {mine:#?}");
         }
         assert!(
             ours.iter().all(|e| e.blockNum == block),
