@@ -81,7 +81,7 @@ async function mount(query: string, features: Features, hooks: Partial<ExHooks>,
     (window as unknown as Happy).happyDOM.setURL("https://ex.test/?" + query);
     vi.resetModules();
     const margin = await import("./components/margin"), spot = await import("./components/form"); // prettier-ignore
-    const { PageContext } = await import("./view");
+    const { PageContext, needsMore, said: saidOf } = await import("./view");
     const calls: unknown[][] = [];
     const sent = (name: string) => (...args: unknown[]) => (calls.push([name, ...args]), Promise.resolve(APPLIED)); // prettier-ignore
     const all = {
@@ -99,8 +99,10 @@ async function mount(query: string, features: Features, hooks: Partial<ExHooks>,
         user: "alice", markets, hooks: all, features, settings: { scheme: "auto", default_expiry: null, tolerance: 5000 },
         unread: { balances: null, positions: null },
         toast: (word: string) => void words.push(word),
-        act: async (intent: Promise<Receipt>, done: string | ((applied: Receipt) => string | null)) => {
+        act: async (intent: Promise<Receipt>, done: string | ((applied: Receipt) => string | null), collateral?: (atoms: bigint) => string) => {
             const r = await intent;
+            // (a refusal that names an amount of collateral: as the page says it, by the amount the screen reads it with)
+            if (r.refused && collateral && needsMore(r.refused) !== null) return saidOf(r, collateral).text;
             if (r.refused) return r.refused;
             const word = typeof done === "string" ? done : done(r);
             if (word !== null) words.push(word);
@@ -339,6 +341,15 @@ describe("the margin order form, on a network", () => {
         await screen.again(formOf({ ...market, id: 7 }));
         await settle();
         expect([text("#msg"), document.querySelector("#form")?.getAttribute("data-mode")]).toEqual(["", "margin"]);
+    });
+
+    it("the exchange's own refusal at a press that names how much more collateral the loan needs is said under the button with that amount, of the loan's collateral", async () => {
+        // (a sale on a loan of token 1: its collateral is token 2)
+        const refusing = { ...quoting("quote-margin-rests"), place_limit: () => Promise.resolve({ state: "REFUSED", id: null, refused: "needs more collateral: 12345" }) } as unknown as Partial<ExHooks>;
+        await mount("type=limit&side=sell&price=225&amount=40", LIVE, refusing, form);
+        await press("#go");
+        await settle();
+        expect(text("#msg")).toBe(`${coin(12_345n, 2)} more collateral needed`);
     });
 
     it("no amount passes: where the plugin says the smallest order, the button says the collateral is too little for it, with the plugin's figure, and there is no Max press, of a limit sale and of a market purchase; where it is the loan that refuses the smallest order, the kind's sentence with how much more, no Max press, and the way to add collateral is there", async () => {
@@ -1244,6 +1255,17 @@ describe("a refusal is a kind with figures: the one table", () => {
             .toEqual(["The least loan is 5 whole of 1", "Too little in margin for the smallest order (18 whole of null)", "3 of 2 more collateral needed"]); // prettier-ignore
         // AN UNKNOWN KIND, and a refusal without a kind: the plugin's own text, never nothing; no refusal: nothing
         expect([refusalSays("a new rule of the exchange", { ...none, kind: "NOT_A_KIND_YET" }, amount, name)!.says, refusalSays("market closed", null, amount, name)!.says, refusalSays(null, null, amount, name)]).toEqual(["A new rule of the exchange", "Market closed", null]);
+    });
+});
+
+describe("a refusal of the exchange's own at a press, which names an amount of collateral", () => {
+    it("is said with that amount where the screen says which token it is of, and without a figure where nothing does: never the atoms as they came", async () => {
+        const { said: saidOf, words } = await import("./view");
+        const no = (refused: string) => ({ refused, kind: "RISK_GROUPS_IN_USE" });
+        expect(saidOf(no("chain: needs more collateral: 12345"), (atoms) => `${atoms} of the collateral`)).toEqual({ text: "12345 of the collateral more collateral needed", calm: false, raw: null });
+        expect([saidOf(no("chain: needs more collateral: 12345")).text, words("needs more collateral: 12345")]).toEqual(["More collateral needed", "More collateral needed"]);
+        // (another sentence of the exchange's is said as it was, with or without the amount's reading)
+        expect(saidOf(no("chain: under the opening margin"), (atoms) => `${atoms} of the collateral`).text).toBe("Under the opening margin");
     });
 });
 

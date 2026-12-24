@@ -2178,6 +2178,14 @@ fn the_words_are_the_pages() {
             "the page's words for: {refused}"
         );
     }
+    // The exchange's refusal that names an amount of collateral is never said with its atoms as they came.
+    assert_eq!(
+        [
+            model::words("needs more collateral: 12345"),
+            model::words("needs more collateral: soon")
+        ],
+        ["More collateral needed", "Needs more collateral: soon"]
+    );
     for what in ["DEPOSIT", "WITHDRAW", "ENTER", "EXIT"] {
         assert!(
             page.contains(&format!("{what}: \"{}\"", model::what_word(what))),

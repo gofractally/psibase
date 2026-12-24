@@ -13,7 +13,7 @@ import { NewMarket, Sheets } from "./components/dialogs";
 import { OrderForm } from "./components/form";
 import { MarginForm, type MarginSheet, MarginSheets } from "./components/margin";
 import { Book, ChartPanel, type ChartMode, Details, Strip, Trades } from "./components/market";
-import type { Features, Level, MarketId, Mode, OrderId, Price, Receipt, Settings } from "./hooks";
+import type { Features, Level, MarketId, Mode, OrderId, Price, Quantity, Receipt, Settings } from "./hooks";
 import { accountKey } from "./lib/account";
 import { type NarrowTab, useView } from "./lib/address";
 import { HistoryPages, first, isUnread, rowsOf } from "./lib/history";
@@ -250,7 +250,7 @@ export function App() {
             // (Where the wallet must ask the person first, Home shows the wallet's page over this one and the intent waits.)
             // A FAILURE IS SAID BY ITS KIND, in the page's own words, here and wherever the caller writes what this resolves
             // to. The word at the foot of the page is those words and never the text as it came.
-            async act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string | null)) {
+            async act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string | null), collateral?: (atoms: Quantity) => string) {
                 const r = await intent.catch((e: unknown) => brokeOff(e));
                 if ("state" in r && r.state === "APPLIED") {
                     // (null: the caller's word waits for an answer of its own, and nothing is said now)
@@ -258,7 +258,7 @@ export function App() {
                     if (word !== null) say(word);
                     return null;
                 }
-                const no = "state" in r ? said(r) : r;
+                const no = "state" in r ? said(r, collateral) : r;
                 say(no.text);
                 setFailed(no.raw);
                 return no;
