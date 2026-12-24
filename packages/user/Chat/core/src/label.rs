@@ -4,10 +4,12 @@
 //! nothing between. So NO LABEL MAY BEGIN ANOTHER: where one did, bytes
 //! hashed under the shorter could be the very bytes hashed under the
 //! longer, and a signature over the one would be a signature over the
-//! other. Every labelled digest of the crate takes its label from
-//! [`Label`], through [`digest`]. A test holds the table to the rule, and
-//! a known answer for each entry holds each digest to its own label
-//! (`tests/label.rs`).
+//! other. Every labelled digest of the crate, and of Chat's client plugin,
+//! takes its label from [`Label`], through [`digest`]: there is no other
+//! door, so a label that is not in the table does not compile. A test
+//! holds the table to the rule, and a known answer for each entry holds
+//! each digest to its own label (`tests/label.rs`; the plugin's own beside
+//! what they are used in).
 //!
 //! The texts are in use (they are inside signatures, ids and keys that
 //! devices hold): an entry is added, never changed.
@@ -68,6 +70,17 @@ labels! {
     RoomLine = b"psibase chat/1/room-line",
     /// A note on a message of a public room.
     RoomNote = b"psibase chat/1/room-note",
+    /// THE CLIENT PLUGIN'S OWN, from here on. The place of a kept row.
+    RowKey = b"psibase chat/1/rowkey",
+    /// The key of the row of an envelope that is held.
+    Held = b"psibase chat/1/held",
+    /// The mark of a mail of the inbox that was handled.
+    Handled = b"psibase chat/1/handled",
+    /// The id two devices of one account reconcile a group by: of the
+    /// group and the head of its log. (It was "psibase chat/1/grouphead",
+    /// which the group's own label begins. The id is made anew whenever
+    /// two devices reconcile and is kept nowhere, so the text could change.)
+    GroupHead = b"psibase chat/1/head-of-group",
 }
 
 /// SHA-256 of the label and then the bytes.

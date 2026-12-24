@@ -5,7 +5,7 @@
 
 mod common;
 use chat_core::clear::{make_room_line, make_room_note, verify_room_note, ClearError};
-use chat_core::keys::{digest, verify_digest, PinnedKey};
+use chat_core::keys::{verify_digest, PinnedKey};
 use chat_core::room::{
     earlier, judge_line, judge_note, missing, Arrival, Asked, Before, Dropped, Earlier, Judged,
     Pinned, Rate, Reception, Room, Standing, RIGHT_DELETE, RIGHT_PIN,
@@ -14,6 +14,15 @@ use chat_core::schema::{self, Carrier, ChatWire};
 use chat_core::wire::*;
 use common::*;
 use psibase_client_plugin::message::open_envelope;
+use sha2::{Digest, Sha256};
+
+/// SHA-256 of a label's text and then the bytes.
+fn under(label: &str, bytes: &[u8]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(label.as_bytes());
+    h.update(bytes);
+    h.finalize().into()
+}
 
 const NOTE: [u8; 16] = [7; 16];
 const MESSAGE: [u8; 16] = [9; 16];
@@ -27,7 +36,7 @@ fn note(by: &Who, what: RoomNoteWhat) -> RoomNote {
 fn signed_by_hand(by: &Who, note: RoomNoteSigned) -> RoomNote {
     let sig = by
         .id
-        .sign_digest(&digest(b"psibase chat/1/room-note", &psio::to_pssz(&note)));
+        .sign_digest(&under("psibase chat/1/room-note", &psio::to_pssz(&note)));
     RoomNote { note, sig }
 }
 
@@ -50,7 +59,7 @@ fn a_room_note_is_clear_and_signed_by_its_author_under_a_label_of_its_own() {
     // THE LABEL, spelled here as it is published: what is signed is SHA-256 of it and then the packed note.
     assert!(verify_digest(
         &alice.pin().sign,
-        &digest(b"psibase chat/1/room-note", &pack(&delete.note).unwrap()),
+        &under("psibase chat/1/room-note", &pack(&delete.note).unwrap()),
         &delete.sig
     ));
     // Each thing a note says goes through the envelope, clear, as a room's log will carry it.

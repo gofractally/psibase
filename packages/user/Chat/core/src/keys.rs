@@ -170,12 +170,6 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
-/// SHA-256 of any label followed by the bytes: for the client plugin's own
-/// labels. Nothing in this crate calls it: a digest of the crate takes its
-/// label from the table (`crate::label::digest`).
-pub fn digest(domain: &[u8], bytes: &[u8]) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(domain);
-    h.update(bytes);
-    h.finalize().into()
-}
+/// SHA-256 of a label of the table and then the bytes: the one door to a
+/// labelled digest, in this crate and outside it.
+pub use crate::label::digest;

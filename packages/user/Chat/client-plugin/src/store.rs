@@ -33,13 +33,12 @@
 
 use crate::rand;
 use chat_core::keys::digest;
+use chat_core::label::Label;
 use chat_core::store::{open_row, seal_row};
 use chat_core::wire::{Account, Entry, SignedOp};
 use chat_core::{Id, Identity};
 use psibase_client_plugin::{table, Error, Page, Result, Row, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
-
-const DOMAIN_KEY: &[u8] = b"psibase chat/1/rowkey";
 
 /// The messages of one chunk.
 pub const CHUNK: u32 = 32;
@@ -90,7 +89,7 @@ fn place<T: Sealed>(identity: &Identity, own: &[u8]) -> Vec<u8> {
     input.extend_from_slice(T::NAME.as_bytes());
     input.push(0);
     input.extend_from_slice(own);
-    digest(DOMAIN_KEY, &input)[..16].to_vec()
+    digest(Label::RowKey, &input)[..16].to_vec()
 }
 
 fn broken(table: &str) -> Error {
@@ -361,8 +360,36 @@ pub fn key_pic(conv: &Id, hash: &[u8; 32]) -> Vec<u8> {
     [&conv[..], &hash[..]].concat()
 }
 pub fn key_held(bytes: &[u8]) -> Vec<u8> {
-    digest(b"psibase chat/1/held", bytes).to_vec()
+    digest(Label::Held, bytes).to_vec()
 }
 pub const META_DUE: &[u8] = b"due";
 /// The read receipts that wait for the user's next word in their conversation (`engine::owe_read`): `DueRows`.
 pub const META_READS: &[u8] = b"reads";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chat_core::keys::sha256;
+
+    // A device keeps rows whose places and keys were made under these two
+    // labels: by their texts as they are written here, and SHA-256.
+
+    #[test]
+    fn a_rows_place_is_under_the_rowkey_label() {
+        let identity = Identity::from_seed(&[1; 32], b"a chain");
+        let input = [
+            &b"psibase chat/1/rowkey"[..],
+            identity.store_key(),
+            b"Meta\0",
+            META_DUE,
+        ]
+        .concat();
+        assert_eq!(place::<Meta>(&identity, META_DUE), sha256(&input)[..16]);
+    }
+
+    #[test]
+    fn a_held_envelopes_key_is_under_the_held_label() {
+        let input = [&b"psibase chat/1/held"[..], b"an envelope"].concat();
+        assert_eq!(key_held(b"an envelope"), sha256(&input));
+    }
+}
