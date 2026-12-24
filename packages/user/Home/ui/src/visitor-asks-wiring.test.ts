@@ -98,10 +98,11 @@ describe("the place of a page that asked for somebody, while the dock's words ar
         const slot = body("slotIs");
         expect(slot).toContain("const covered = !!slot.cover || atSignIn.has(frame);");
         expect(slot).toContain('if (covered) frame.dataset.waiting = "1";');
-        expect(slot).toContain('frame.toggleAttribute("inert", covered || underAsk || underBackground);');
+        // (Through hold.ts `inertIs`: a frame a hold keeps inert stays so, and is as this says when the hold is over.)
+        expect(slot).toContain("inertIs(frame, covered || underAsk || underBackground);");
         expect(slot).toContain("if (covered && document.activeElement === frame) frame.blur();");
         // (No other test of the slot's cover is left in it for those three.)
-        expect(slot).not.toMatch(/if \(slot\.cover\) frame\.dataset\.waiting|"inert", !!slot\.cover|if \(slot\.cover && document\.activeElement/);
+        expect(slot).not.toMatch(/if \(slot\.cover\) frame\.dataset\.waiting|"inert", !!slot\.cover|inertIs\(frame, !!slot\.cover|if \(slot\.cover && document\.activeElement/);
     });
     it("said to that one place as soon as the frame is known to have asked, before anything is drawn", () => {
         const asked = body("signInAsked");

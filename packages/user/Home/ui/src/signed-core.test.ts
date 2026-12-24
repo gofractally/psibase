@@ -158,6 +158,35 @@ describe("the question: when a press is taken", () => {
         const taken = questions.answer("allow");
         expect([SIGNED_HOLD_MS, early, taken, told()]).toEqual([1200, [false, 0], true, [{ session: 1, ask, answer: "allow", shown_ms: 1200 }]]);
     });
+    it("what is left of the hold, which the sheet draws the two answers off by, is what a press goes by: all of it when the question comes into view, something until the moment a press is taken, nothing from then", () => {
+        const { dummy, questions, pass } = over();
+        dummy.signedAsk("mail");
+        const start = questions.left();
+        pass(1199);
+        const before = [questions.left(), questions.answer("allow")];
+        pass(1);
+        expect([start, before, questions.left(), questions.answer("allow")]).toEqual([1200, [1, false], 0, true]);
+    });
+    it("a part of a ms before the hold is over is before it: not taken; and none that is taken is told as sooner than the hold", () => {
+        const { dummy, questions, pass, told } = over();
+        dummy.signedAsk("mail");
+        pass(1199.6);
+        const before = [questions.left() > 0, questions.answer("allow"), told().length];
+        pass(0.4);
+        const taken = questions.answer("allow");
+        expect([before, taken, told().map((one) => (one as { shown_ms: number }).shown_ms)]).toEqual([[true, false, 0], true, [1200]]);
+    });
+    it("out of view the hold has not begun: nothing of it is waited for, and no end of it comes; back in view all of it is left", () => {
+        const { dummy, questions, pass } = over();
+        dummy.signedAsk("mail");
+        pass(5000);
+        questions.seen(false);
+        const out = questions.left();
+        pass(5000);
+        const still = questions.left();
+        questions.seen(true);
+        expect([out, still, questions.left()]).toEqual([Infinity, Infinity, 1200]);
+    });
     it('"Not now" is held the same, and is a line that says no', () => {
         const { dummy, questions, pass, told } = over();
         const ask = dummy.signedAsk("mail")!;

@@ -34,7 +34,8 @@
 // "paid", in the dock and at the app's own host, and without a service
 // there the chain refuses the transaction ("unknown service account").
 //
-// Run from a directory that holds lib.mjs, chain-tool.mjs and node_modules/playwright-core.
+// Run IN THE TREE (the kinds of names are another package's, Tokens ui/e2e/names.mjs, taken from where it is), with
+// lib.mjs, chain-tool.mjs and held-steps.mjs beside it and `playwright-core` found by its name (lib.mjs asks for it).
 // As a browser that keeps a framed origin's storage apart for each top-level
 // page (Safari's rule), with Vault/e2e/partitioned.mjs beside it (NOT RUN
 // since the walk was moved to the one bar and the welcome, 2026-12-13):
@@ -50,10 +51,16 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { chainTool } from "./chain-tool.mjs";
+import { earsOn, frameHeld, frameIs, heard, keyboardAt, keysAsItComesUp, openInstants, pageOn } from "./held-steps.mjs";
 import { leaveSettings, openSettingsAt } from "./settings-steps.mjs";
-import { HOME, SHIM, T, carryOn, check, done, dockState, frameOf, needsNewAccounts, originOf, person, pressSignInAtWww, rand, root, shots, step } from "./lib.mjs";
+import { HOME, SHIM, T, carryOn, check, done, dockState, frameOf, needsNewAccounts, originOf, person, pressSignInAtWww, root, shots, step } from "./lib.mjs";
+import { readableName } from "../../../Tokens/ui/e2e/names.mjs";
 
-const A = `dk${rand()}`;
+// EACH ACCOUNT'S NAME IS DRAWN READABLE (gofractally/psibase#3248; Tokens ui/e2e/names.mjs): two letters and six at
+// random, as before, but never one that is stored hashed. A hashed name reads back as `#` and thirteen letters where
+// the chain writes an account by its number, and a step that looks for the name there fails by the draw alone (of
+// these shapes, 2 to 17 names in 100 were hashed).
+const A = readableName("dk");
 // THE ASKING APP STANDS AT AN ACCOUNT OF ITS OWN, WHICH NO PACKAGE HAS (a name with a digit in it, as a free name
 // has): the walk makes the account, puts a service that takes any action there, stores its site in the account's
 // files as an app folder (a front page, the test plugin (clpsi's), and a listing), LISTS IT IN THE APP STORE as the
@@ -820,9 +827,8 @@ await step(p, "the shop asks the wallet for a payment nothing covers: THE WALLET
         walked.push(await page.evaluate(() => { const a = document.activeElement; return a?.tagName === "IFRAME" ? `iframe:${a.dataset.app ?? a.id ?? ""}:${a.closest("#ask") ? "window" : "under"}` : (a?.id || a?.tagName || ""); }));
     }
     check(!walked.some((w) => w.endsWith(":under")), `Tab reached a frame under the window: ${walked.join(" > ")}`);
-    // IT TAKES NO PRESS AT FIRST: the page on top is not given the pointer for a moment after it appears, so a press
-    // that was on its way to the asking app's page does not land on Approve.
-    check(await page.evaluate(() => document.getElementById("ask").classList.contains("hold") && getComputedStyle(document.querySelector("#ask iframe")).pointerEvents === "none"), "the approval page takes presses from the moment it appears");
+    // (That the page on top takes no press and no key at first is a step of its own, below: "AS THE WINDOW COMES UP".
+    // Here it would be looked at after a second of other looks, which is most of that moment.)
     const f = approval();
     check(f, "the page on top is not the wallet's approval page");
     const url = new URL(f.url());
@@ -842,7 +848,7 @@ await step(p, "the person approves ON THE WALLET'S PAGE: it comes down, the shop
     const from = pushes.length;
     // (The wallet's page holds Approve for a moment after it comes into view or is given the focus.)
     await page.waitForTimeout(1500);
-    await page.waitForSelector("#ask:not(.hold)", { timeout: T });
+    await pageOn(page, T);
     await approval().getByTestId("approve-yes").click();
     const result = await bought();
     // THE WINDOW GOES when the owning app says it is done (the supervisor's dock-dismiss), with its page.
@@ -907,12 +913,65 @@ await step(p, "declined on the wallet's page: it comes down and the shop hears \
     await startBuying("dock three");
     await page.waitForSelector("#ask:not([hidden])", { timeout: T });
     await page.waitForTimeout(1500);
-    await page.waitForSelector("#ask:not(.hold)", { timeout: T });
+    await pageOn(page, T);
     await approval().getByTestId("approve-no").click();
     const result = await bought();
     check(result.ok && result.value === "declined" && pushes.length === from, `the shop's call: ${JSON.stringify(result)}; pushed ${pushes.length - from}`);
     await page.waitForSelector("#ask", { state: "hidden", timeout: T });
 });
+
+// THE WALLET'S REAL PAGE, HELD (issue 3037; src/hold.ts `holdFrame`, wired in main.ts `ask`). The wallet's approval
+// page is another host's (another origin), in a frame over https: the dock cannot turn its answers off. It holds
+// the frame (inert, drawn pale) and keeps the keyboard out of it, and that is looked at here, where the frame is a
+// real one.
+/** The frame of the wallet's page in the window, as the dock's page has it. */
+const WALLET_FRAME = "#ask-body iframe";
+const keyboardIn = () => keyboardAt(page, approval(), WALLET_FRAME);
+
+// (NOT FATAL: a red here is said, and the walk goes on. Whatever it finds, it ends by declining its own request on
+// the wallet's page, so that nothing of it waits in the wallet.)
+await step(
+    p,
+    "asked again, and looked at AS THE WINDOW COMES UP with the wallet's own page loaded in it: the frame says it is held, and is drawn so; Enter and Space in that moment are not taken; Tab does not walk to the wallet's page, and no key reaches it; and when the moment is over the wallet's page can be pressed",
+    async () => {
+        const bad = [];
+        let said = "";
+        await page.waitForTimeout(QUIET);
+        await startBuying("dock held");
+        await page.waitForSelector("#ask:not([hidden])", { timeout: T });
+        for (const end = Date.now() + T; !approval(); ) {
+            if (Date.now() > end) throw new Error("the wallet's approval page did not come up");
+            await page.waitForTimeout(50);
+        }
+        try {
+            const seen = await keysAsItComesUp(page, approval(), WALLET_FRAME);
+            // (THE OPEN INSTANT on this frame, measured after the looks above and said below; nothing is held of it.)
+            const instants = approval() ? await openInstants(page, approval(), WALLET_FRAME, "decline").catch((e) => ({ error: String(e.message).split("\n")[0] })) : { error: "the page is gone" };
+            if (!frameHeld(seen.first)) bad.push(`when the wallet's page had loaded its frame did not say it was held, or was not drawn so: ${JSON.stringify(seen.first)}`);
+            if (!(seen.still && seen.still.inert && seen.still.marked)) bad.push(`the frame was no longer held when the walk's keys had been pressed (${JSON.stringify(seen.still)}): they showed nothing`);
+            if (seen.stood !== "the window's title bar") bad.push(`as the wallet's page had loaded the keyboard stood on ${seen.stood}, not on the window's title bar: Enter and Space were not pressed there`);
+            if (seen.walked.some((w) => w.startsWith("page:"))) bad.push(`Tab walked to the wallet's page while it was held: ${seen.stood} > ${seen.walked.join(" > ")}`);
+            if (!seen.keys || seen.keys.length) bad.push(`the wallet's page was given keys in that moment: ${JSON.stringify(seen.keys)}`);
+            said = `the frame as its page had loaded: ${JSON.stringify(seen.first)}; the keyboard stood on ${seen.stood}, Enter and Space pressed there; Tab from there: ${seen.walked.join(" > ")}; keys the wallet's page was given: ${JSON.stringify(seen.keys)}; ${seen.own ? `THE WALLET'S PAGE PUT THE KEYBOARD ON ITS OWN "${seen.own}" as it loaded` : "the wallet's page put the keyboard on nothing of its own as it loaded"}; the open instant (the page's own focus() on its "Decline" while held, the dock's clock): ${JSON.stringify(instants)}`;
+        } finally {
+            // WHEN THE MOMENT IS OVER THE WALLET'S PAGE CAN BE PRESSED: "Decline", whatever was found. The wait before
+            // the press holds nothing (a hold that is never over is said by the press), and nothing is held here of
+            // what the press does: the shop's answer and the window coming down are the step before this one, and
+            // are only waited for, so that the next step starts where this one ended.
+            await pageOn(page, T).catch(() => undefined);
+            const unpressed = await (approval()
+                ?.getByTestId("approve-no")
+                .click({ timeout: 10000 })
+                .then(() => "", (e) => String(e.message).split("\n")[0]) ?? "the page is gone");
+            if (unpressed) bad.push(`the wallet's page could not be pressed after the moment: ${unpressed}`);
+            await bought().catch(() => undefined);
+            await page.waitForSelector("#ask", { state: "hidden", timeout: T }).catch(() => undefined);
+        }
+        check(!bad.length, bad.join("; "));
+        return said;
+    },
+    false,
+);
 
 /** What is on top at a point of the dock's tab, and what the dock says of the slots. */
 const topAt = (x, y) =>
@@ -1028,7 +1087,7 @@ await step(p, `EVERY PAGE CHANGE GOES THROUGH THE DOCK: ${SHOP}'s page got ONE w
     const under = await saidTo(f, "refused");
     check(under.length === 1 && under[0].why === "approval-open" && under[0].path === "/page/6" && f.url() === `${PAGES}4`, `asked to go on under the wallet's question: ${JSON.stringify(under)}; the frame is at ${f.url()}`);
     await page.waitForTimeout(1500);
-    await page.waitForSelector("#ask:not(.hold)", { timeout: T });
+    await pageOn(page, T);
     await approval().getByTestId("approve-no").click();
     const result = await bought();
     check(result.ok && result.value === "declined" && pushes.length === pushed, `the shop's call: ${JSON.stringify(result)}; pushed ${pushes.length - pushed}`);
@@ -1470,8 +1529,12 @@ const windowUp = async () => {
  */
 const declineIt = async () => {
     await page.waitForTimeout(1500);
-    // (Nor does the window take a press for a moment after the dock's small bar moved it, coming or going: src/bar-room.ts.)
-    await page.waitForSelector("#ask:not(.hold):not([data-moved])", { timeout: T });
+    // (Nor does the window take a press for a moment after the dock's small bar moved it, coming or going: src/bar-room.ts.
+    // WAITED FOR AS A PERSON SEES IT: the window's own close is off for that moment, and on again when it is over; and
+    // the wallet's own page, in its frame, is held and drawn pale for that moment and for the one after the window
+    // comes up: held-steps.mjs `pageOn`.)
+    await pageOn(page, T);
+    await page.waitForSelector("#ask-x:enabled", { timeout: T });
     await approval().getByTestId("approve-no").click();
     const result = await bought();
     await page.waitForSelector("#ask", { state: "hidden", timeout: T });
@@ -1556,7 +1619,7 @@ await step(p, `THE APPROVAL WINDOW'S PAGE IS UNDER THE SAME RULE: the wallet's a
         await startBuying("dock bare approval");
         await page.waitForSelector("#ask:not([hidden])", { timeout: T });
         await page.waitForTimeout(1500);
-        await page.waitForSelector("#ask:not(.hold)", { timeout: T });
+        await pageOn(page, T);
         const again = new URL(approval().url()).searchParams.get("request");
         check(again === waiting, `asked again, the wallet shows request ${again}, not the one this step left waiting (${waiting}): that one still waits`);
         await approval().getByTestId("approve-no").click();
@@ -1579,7 +1642,46 @@ await step(p, "ONE WINDOW AT A TIME, and an app that asks again at once: a secon
     check(first.length === 1, `the approval pages up: ${first.join(", ")}`);
     await page.waitForTimeout(400);
     check((await offerText()) === "" && (await page.evaluate(() => window.__home.offer)) === null, `a request that came ${QUIET} ms after the last one ended is offered a block: "${await offerText()}"`);
+    // THE KEYBOARD ON AN ANSWER OF THE WALLET'S PAGE WHEN THE BAR MOVES THE WINDOW (issue 3037; src/hold.ts `holdFrame`).
+    // Nothing was pressed since the window came up: when its moment is over the keyboard is the wallet's page's, on
+    // no button of it, and one Tab is the page's own first stop.
+    // (Everything of it that is not so is said in ONE red, at the end of these looks: a run says all of it.)
+    const bad = [];
+    await pageOn(page, T);
+    const given = await keyboardIn();
+    if (given !== "page:body") bad.push(`the window came up and nothing was pressed: when its moment was over the keyboard stood on ${given}, not on the wallet's page (and no button of it)`);
+    await page.keyboard.press("Tab");
+    const stoodOn = await keyboardIn();
+    if (!(stoodOn.startsWith("page:") && stoodOn !== "page:body")) bad.push(`one Tab from there stands on ${stoodOn}, not on a thing of the wallet's page`);
+    await earsOn(approval());
     await startAlso("one at a time: second");
+    // THE BAR COMES AND MOVES THE WINDOW (looked at first, before what the second call was answered: the moment is
+    // short): the wallet's page is held, and the keyboard, which stood on an answer of its own, is on the window's
+    // title bar. Enter and Space in that moment reach nothing of the wallet's.
+    await page.waitForSelector("#block-offer", { timeout: T });
+    const movedHeld = await frameIs(page, WALLET_FRAME);
+    const keptAt = await keyboardIn();
+    // (A person's Enter and Space in that moment: pressed where the keyboard is on the window's title bar or in the
+    // wallet's page. On another thing of the dock's they would be the person's own press of that thing.)
+    if (keptAt === "the window's title bar" || keptAt.startsWith("page:")) {
+        await page.keyboard.press("Enter");
+        await page.keyboard.press("Space");
+    }
+    const keysNow = approval() ? await heard(approval()) : null;
+    const stillHeld = await frameIs(page, WALLET_FRAME);
+    if (!(movedHeld && movedHeld.inert && movedHeld.marked)) bad.push(`the bar moved the window and the wallet's page was not held: ${JSON.stringify(movedHeld)}`);
+    if (!(stillHeld && stillHeld.inert)) bad.push(`the wallet's page was no longer held when the walk's Enter and Space had been pressed (${JSON.stringify(stillHeld)}): they showed nothing`);
+    if (keptAt !== "the window's title bar") bad.push(`when the bar moved the window the keyboard was on ${keptAt}, not on the window's title bar`);
+    if (!keysNow || keysNow.length) bad.push(`Enter and Space in that moment gave the wallet's page ${JSON.stringify(keysNow)}`);
+    // (And when that moment is over the keyboard is the wallet's page's again, on no button of it. Looked at where
+    // the page is still there to be waited for. That the first call still waits is the step's own line, below.)
+    let givenBack = "not looked at";
+    if (approvals().length === 1 && (await page.locator("#ask").isVisible())) {
+        await pageOn(page, T);
+        givenBack = await keyboardIn();
+        if (givenBack !== "page:body") bad.push(`when the moment after the bar's move was over the keyboard stood on ${givenBack}, not on the wallet's page (and no button of it)`);
+    }
+    check(!bad.length, bad.join("; "));
     const second = await also();
     check(!second.ok && /needs-user: tokens [0-9a-f]{32}/.test(second.error), `the second call, made while the window was up: ${JSON.stringify(second)}`);
     const now = approvals();
@@ -1597,7 +1699,7 @@ await step(p, "ONE WINDOW AT A TIME, and an app that asks again at once: a secon
     check(JSON.stringify(await blockedNow()) === "{}", `"Not now" blocked something: ${JSON.stringify(await blockedNow())}`);
     await declineIt();
     check(pushes.length === from, `pushed ${pushes.length - from}`);
-    return `the second call: ${second.error.slice(0, 60)}; the bar: "${said}"`;
+    return `the second call: ${second.error.slice(0, 60)}; the bar: "${said}"; the keyboard: ${given} when the window's moment was over, one Tab on the wallet's "${stoodOn.slice(5)}", on ${keptAt} while the bar's move held the page (Enter and Space gave the page ${JSON.stringify(keysNow)}), and ${givenBack} after`;
 });
 
 // A BLOCKED APP'S REQUEST SHOWS NOTHING, at once or later: watched from before the call until after its answer.
@@ -1991,7 +2093,7 @@ for (const each of LISTED)
 // SWITCHING ACCOUNTS. A second account of the same person in the SAME browser. When the dock's account changes,
 // every app's frame goes with it: none goes on showing or acting as the account that was left. THE SECOND ACCOUNT IS
 // NEW, so it arrives in a welcome of its own, and leaves it the other way: by going somewhere itself.
-const C = `dm${rand()}`;
+const C = readableName("dm");
 const toAccounts = () => page.goto(`${originOf("supervisor")}/sign-in.html?${new URLSearchParams({ step: "account", app: "home", path: "/", asked: "1" })}`);
 const noTrace = async (of, where) => {
     for (const f of page.frames().filter((x) => x.parentFrame() === page.mainFrame())) {
@@ -2103,7 +2205,7 @@ await step(p, `back to ${A}, who comes by the accounts page and NOT from an invi
 // after it; here the Terminal is the first app the account opens, and the Wallet the second. AND THE THIRD WAY OUT OF
 // A WELCOME: this account opens an app themselves while the welcome's first page is in front (`pressApp`: the bar's
 // Home, then the app's icon on the home screen; the network's panel lists only the apps that are open).
-const B = `dl${rand()}`;
+const B = readableName("dl");
 await step(p, `somebody else (${B}), in the welcome, opens the Terminal from the bar FIRST: the welcome is over and its page gone, the terminal is ${B}'s; the Wallet opens beside it second, and back at the terminal it is still ${B}'s`, async () => {
     const q = await person();
     hearProfilesAskingInvite(q.context);
@@ -2155,7 +2257,7 @@ await step(p, `somebody else (${B}), in the welcome, opens the Terminal from the
     return `${asked}; the terminal's first line: ${landing.split("\n")[0].trim().replace(/\s+/g, " ").slice(0, 60)}; ${wallet}`;
 }, false);
 
-const D = `dn${rand()}`;
+const D = readableName("dn");
 /** The invite D makes, for the step after: its link as the Invite app gave it. */
 let madeByD;
 await step(p, `${D} signs up at the host: its welcome is Profile's page alone; then AN INVITER'S OWN INVITES, in the Invite app under the dock: ${D} makes an invite, paying on the wallet's own page, and the app lists it as ${D}'s, open, with what it carries, when the dock is loaded anew; and the invite service refuses ${D} the list of ANOTHER inviter's invites (which account an invite made is its inviter's alone to read, gofractally/psibase#2532)`, async () => {
@@ -2196,7 +2298,7 @@ await step(p, `${D} signs up at the host: its welcome is Profile's page alone; t
     // (The payment is the wallet's question, on the wallet's own page in the dock.)
     await tab.waitForSelector("#ask:not([hidden])", { timeout: T });
     await tab.waitForTimeout(1500);
-    await tab.waitForSelector("#ask:not(.hold)", { timeout: T });
+    await pageOn(tab, T);
     const asked = tab.frames().find((x) => x.parentFrame() === tab.mainFrame() && new URL(x.url() || "about:blank").host === `tokens.${root}` && new URL(x.url()).pathname === "/approve.html");
     check(asked, "the page on top is not the wallet's approval page");
     await asked.getByTestId("approve-yes").click();
@@ -2226,7 +2328,7 @@ await step(p, `${D} signs up at the host: its welcome is Profile's page alone; t
 
 // A PERSON'S INVITE, TAKEN: the acceptance page names the person who invites and the favor that comes of it, and the
 // welcome it ends in has all three pages, Contacts and Favor about that person. (A host's sign-up has neither: above.)
-const E = `do${rand()}`;
+const E = readableName("do");
 await step(p, `A PERSON'S INVITE, TAKEN: a visitor opens the link ${D} made; the invite's page names @${D}, lists the fuel, the gift and "Favor from @${D}", and says nothing of the host; they take it as ${E} and ARRIVE IN THE WELCOME OF ALL THREE PAGES: Profile asks only who they are; Contacts and Favor name @${D}; and in Favor, which now has @${D} to show, the press for names brings Profile's own question up over it`, async () => {
     check(madeByD, `${D} made no invite in the step before`);
     const q = await person();

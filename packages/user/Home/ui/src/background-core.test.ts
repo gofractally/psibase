@@ -148,6 +148,35 @@ describe('the question: "Allow", "Not now", and closed with nothing pressed', ()
         expect(questions.answer(answer)).toBe(false);
         expect([up(), dummy.done, questions.snapshot().sending]).toEqual(["mail", [], false]);
     });
+    it("what is left of the hold, which the sheet draws the two answers off by, is what a press goes by: all of it when the question comes into view, something until the moment a press is taken, nothing from then", () => {
+        const { dummy, questions, pass } = over();
+        dummy.backgroundAsk("mail", "Fetch new mail");
+        const start = questions.left();
+        pass(BACKGROUND_HOLD_MS - 1);
+        const before = [questions.left(), questions.answer("allow")];
+        pass(1);
+        expect([start, before, questions.left(), questions.answer("allow")]).toEqual([BACKGROUND_HOLD_MS, [1, false], 0, true]);
+    });
+    it("a part of a ms before the hold is over is before it: not taken; and none that is taken is told as sooner than the hold", () => {
+        const { dummy, questions, pass } = over();
+        dummy.backgroundAsk("mail", "Fetch new mail");
+        pass(BACKGROUND_HOLD_MS - 0.4);
+        const before = [questions.left() > 0, questions.answer("allow"), dummy.done.length];
+        pass(0.4);
+        const taken = questions.answer("allow");
+        expect([before, taken, dummy.done.map((one) => (one.with as { shown_ms: number }).shown_ms)]).toEqual([[true, false, 0], true, [BACKGROUND_HOLD_MS]]);
+    });
+    it("out of view the hold has not begun: nothing of it is waited for, and no end of it comes; back in view all of it is left", () => {
+        const { dummy, questions, pass } = over();
+        dummy.backgroundAsk("mail", "Fetch new mail");
+        pass(5000);
+        questions.seen(false);
+        const out = questions.left();
+        pass(5000);
+        const still = questions.left();
+        questions.seen(true);
+        expect([out, still, questions.left()]).toEqual([Infinity, Infinity, BACKGROUND_HOLD_MS]);
+    });
     it('"Allow" at its moment: the supervisor is told which question, the answer and how long it was up; taken, the sheet goes and the switch is on', async () => {
         const { dummy, questions, pass, up } = over();
         const ask = dummy.backgroundAsk("mail", "Fetch new mail");

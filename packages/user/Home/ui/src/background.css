@@ -23,7 +23,6 @@
 #bg-ask-change { padding-bottom: 6px; }
 /* (The supervisor did not take the answer: Home's own words for it, where the question stood.) */
 #bg-ask-refused { padding-bottom: 6px; }
-#bg-ask .row.done .press { animation: none; }
 /* WHAT AN APP WROTE, wherever Home shows it (the sheet, a switch's row, a notice): SET APART AS THE APP'S OWN WORDS, a
    block with a ground of its own and a rule at its side, never among Home's sentences. Its line breaks are not kept
    (they could push Home's presses out of sight), and nothing of it runs past its block. */
@@ -43,11 +42,8 @@
 /* (The two presses stay at the sheet's foot, in sight, where its words are taller than the stage and scroll.) */
 #bg-ask .row { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 10px; padding: 10px 0 14px; background: var(--bar); }
 #bg-ask .press:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
-/* FOR A MOMENT AFTER A QUESTION COMES UP its two answers take no press (background-core.ts `BACKGROUND_HOLD_MS`), and
-   are drawn so: dim, then whole at one step. The moment drawn is a little longer than the moment kept, so that a
-   button that looks ready is. */
-@keyframes bg-held { from { opacity: .4; } to { opacity: 1; } }
-#bg-ask .row .press { animation: bg-held 1.25s steps(1, end); }
+/* (FOR A MOMENT AFTER A QUESTION COMES UP its two answers take no press, background-core.ts `BACKGROUND_HOLD_MS`:
+   they are off meanwhile, and drawn as the dock draws a button that is off: dock.css `button[data-held]`.) */
 /* (From above the stage's top edge, which cuts it: it comes out from under the bar.) */
 @keyframes bg-sheet-down { from { transform: translateY(-100%); } to { transform: none; } }
 body[data-width="narrow"] #bg-ask { padding: 0; }

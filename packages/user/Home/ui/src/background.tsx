@@ -10,7 +10,8 @@
 //                   its own, `.app-said`: text, never markup, its line breaks not kept); then what allowing means,
 //                   in Home's three sentences. Nothing an app writes stands outside its block.
 //   two presses     "Allow" (the one primary) and "Not now"; for a moment after the sheet comes into view neither is
-//                   taken, and they are drawn so
+//                   taken: both are off (`disabled`, and drawn as a button that is off), and on by themselves when
+//                   the moment is over (hold.ts, `useHold`)
 //   closing it      the × and Escape: nothing is answered for the person and nothing is kept
 //   refused         the supervisor did not take the answer: the body says so in Home's own words
 //                   (`BACKGROUND_WORDS.notKept`, `.why`), and its one press is "Close"
@@ -41,6 +42,7 @@ import { BACKGROUND_NAME, BACKGROUND_WORDS, type BackgroundNotices, type Backgro
 import type { BackgroundHooks } from "./hooks";
 import { Mark } from "./launcher";
 import { type SheetTurns, whichOf } from "./sheet-turns";
+import { useHold } from "./use-hold";
 
 /** This sheet's name among the dock's own (sheet-turns.ts). */
 export const BACKGROUND_SHEET = "background";
@@ -68,6 +70,8 @@ export function BackgroundSheet(props: BackgroundProps) {
     const { up, refused, moment } = useSyncExternalStore(questions.subscribe, questions.snapshot, questions.snapshot);
     const turns = props.turns ?? ALONE;
     useSyncExternalStore(turns.subscribe, turns.snapshot, turns.snapshot);
+    // (The two answers take no press yet: off from their first picture, on by themselves when the hold is over.)
+    const held = useHold(questions, moment);
     // (Not this sheet's turn: another sheet's question came first, and is asked first.)
     const covered = props.covered === true || (up !== undefined && props.turns !== undefined && !props.turns.mine(BACKGROUND_SHEET, whichOf(up)));
     const head = useRef<HTMLElement>(null);
@@ -131,7 +135,7 @@ export function BackgroundSheet(props: BackgroundProps) {
                     <p id="bg-ask-refused" role="alert">
                         {BACKGROUND_WORDS.notKept(app.name)} {BACKGROUND_WORDS.why[refused]}
                     </p>
-                    <div className="row done">
+                    <div className="row">
                         <button id="bg-ask-done" className="press" type="button" onClick={() => questions.answer("undecided")}>
                             {BACKGROUND_WORDS.close}
                         </button>
@@ -146,12 +150,12 @@ export function BackgroundSheet(props: BackgroundProps) {
                     <p id="bg-ask-fuel">{BACKGROUND_WORDS.fuel}</p>
                     <p id="bg-ask-told">{BACKGROUND_WORDS.told}</p>
                     <p id="bg-ask-change">{BACKGROUND_WORDS.change(backgroundWay())}</p>
-                    {/* (Another question's buttons, and this one's when it comes into view again, are other elements: their moment of taking no press starts anew, and is drawn anew.) */}
-                    <div className="row" key={`${which} ${moment}`}>
-                        <button id="bg-ask-allow" className="press" type="button" onClick={() => questions.answer("allow")}>
+                    {/* (Another question's answers, and this one's when it comes into view again, are held anew: off from the first picture of that hold, `useHold`.) */}
+                    <div className="row">
+                        <button id="bg-ask-allow" className="press" type="button" disabled={held} data-held={held ? "" : undefined} onClick={() => questions.answer("allow")}>
                             {BACKGROUND_WORDS.allow}
                         </button>
-                        <button id="bg-ask-not-now" className="press quiet" type="button" onClick={() => questions.answer("not-now")}>
+                        <button id="bg-ask-not-now" className="press quiet" type="button" disabled={held} data-held={held ? "" : undefined} onClick={() => questions.answer("not-now")}>
                             {BACKGROUND_WORDS["not-now"]}
                         </button>
                     </div>

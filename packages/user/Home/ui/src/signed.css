@@ -24,12 +24,8 @@
 /* (The two presses stay at the sheet's foot, in sight, where its words are taller than the stage and scroll.) */
 #signed-ask .row { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 10px; padding: 10px 0 14px; background: var(--bar); }
 #signed-ask .press:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
-/* FOR A MOMENT AFTER THE QUESTION COMES INTO VIEW its two answers take no press (signed-core.ts `SIGNED_HOLD_MS`), and
-   are drawn so: dim, then whole at one step. The moment drawn is a little longer than the moment kept, so that a
-   button that looks ready is. */
-@keyframes signed-held { from { opacity: .4; } to { opacity: 1; } }
-#signed-ask .row .press { animation: signed-held 1.25s steps(1, end); }
-#signed-ask .row.done .press { animation: none; }
+/* (FOR A MOMENT AFTER THE QUESTION COMES INTO VIEW its two answers take no press, signed-core.ts `SIGNED_HOLD_MS`:
+   they are off meanwhile, and drawn as the dock draws a button that is off: dock.css `button[data-held]`.) */
 /* (From above the stage's top edge, which cuts it: it comes out from under the bar.) */
 @keyframes signed-sheet-down { from { transform: translateY(-100%); } to { transform: none; } }
 body[data-width="narrow"] #signed-ask { padding: 0; }

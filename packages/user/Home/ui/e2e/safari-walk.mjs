@@ -59,6 +59,11 @@
 //      A sign-up that STARTS AT THE INVITE'S LINK never passed a page of Home before the account was made: the
 //      person presses nothing after making the passkey, the passkey is asked for once, and the only thing the node
 //      is asked that it has not got is whether a request of Home's waits (one 404, the question itself).
+//   6b. (MAKE_INVITE) THE WALLET'S REAL PAGE, HELD AS ITS WINDOW COMES UP (issue 3037; src/hold.ts `holdFrame`): the
+//      first person makes the invite, and the wallet asks them on its own page, another origin's, in a frame of the
+//      dock's window. When that page has loaded its frame says it is held and is drawn so; Enter and Space are not
+//      taken; the engine's key for "the next thing" does not walk to the wallet's page; no key reaches it. All of
+//      it is one red (held-steps.mjs `keysAsItComesUp`).
 //   5. signing out ends in Home as nobody; signing in again ends in Home as the person (a passkey, where the vault
 //      asks for one, is asked AT THE VAULT'S PAGE and nowhere else); the wallet shows the balance again and a
 //      second Send is taken.
@@ -70,6 +75,7 @@ import { createHash } from "node:crypto";
 import { accountNumber, accountNumberFromString } from "../../../../shared-ui/lib/account-codec.ts";
 import { hashedName, kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 import { softPasskeys } from "../../../Vault/e2e/soft-passkey.mjs";
+import { frameHeld, keysAsItComesUp, pageOn } from "./held-steps.mjs";
 
 const port = process.argv[2];
 if (!/^\d+$/.test(port ?? "")) {
@@ -699,9 +705,27 @@ const walk = async (view) => {
             await frame.locator("#gift").fill("1");
             await press(frame.locator("#create-invite"));
             await page.waitForSelector("#ask:not([hidden])", { timeout: T });
-            await page.waitForSelector("#ask:not(.hold)", { timeout: T });
-            const asked = page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(originOf("tokens")) && new URL(f.url()).pathname === "/approve.html");
-            check(asked, "the wallet did not ask for the invite's fuel and gift");
+            let asked;
+            for (const end = Date.now() + T; !asked; ) {
+                asked = page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(originOf("tokens")) && new URL(f.url()).pathname === "/approve.html");
+                check(asked || Date.now() < end, "the wallet did not ask for the invite's fuel and gift");
+                if (!asked) await page.waitForTimeout(50);
+            }
+            // THE WALLET'S REAL PAGE AS ITS WINDOW COMES UP, in this engine (issue 3037; src/hold.ts `holdFrame`, wired
+            // in main.ts `ask`; held-steps.mjs `keysAsItComesUp`): its frame says it is held, and is drawn so; Enter and
+            // Space in that moment are not taken; the engine's key for "the next thing" does not walk to the wallet's
+            // page, and no key reaches it. (WebKit: Option-Tab stands on every thing, Tab alone only on fields.)
+            const seen = await keysAsItComesUp(page, asked, "#ask-body iframe", engineName === "webkit" ? "Alt+Tab" : "Tab");
+            // (Everything that was not so is said in ONE red, so that a run says all of it.)
+            const bad = [];
+            if (!frameHeld(seen.first)) bad.push(`when the wallet's page had loaded its frame did not say it was held, or was not drawn so: ${JSON.stringify(seen.first)}`);
+            if (!(seen.still && seen.still.inert && seen.still.marked)) bad.push(`the frame was no longer held when the walk's keys had been pressed (${JSON.stringify(seen.still)}): they showed nothing`);
+            if (seen.stood !== "the window's title bar") bad.push(`as the wallet's page had loaded the keyboard stood on ${seen.stood}, not on the window's title bar: Enter and Space were not pressed there`);
+            if (seen.walked.some((w) => w.startsWith("page:"))) bad.push(`the key for "the next thing" walked to the wallet's page while it was held: ${seen.stood} > ${seen.walked.join(" > ")}`);
+            if (!seen.keys || seen.keys.length) bad.push(`the wallet's page was given keys in that moment: ${JSON.stringify(seen.keys)}`);
+            check(!bad.length, bad.join("; "));
+            console.log(`     (the wallet's page as its window came up: ${JSON.stringify(seen)})`);
+            await pageOn(page, T);
             await press(asked.getByTestId("approve-yes"));
             await frame.locator("#ready:not([hidden]) #link").waitFor({ timeout: T });
             return (await frame.locator("#link").innerText()).trim();
@@ -712,7 +736,9 @@ const walk = async (view) => {
          * and the new account is not.
          */
         const takes = async (link, maker, stale) => {
-            const B = `t${rand()}${view === "phone" ? "ph" : "wd"}`;
+            // (THE SECOND PERSON'S NAME IS DRAWN READABLE TOO (gofractally/psibase#3248): of `t`, six letters and
+            // `ph` or `wd`, as it was drawn, 47 and 68 names in 100 were stored hashed.)
+            const B = readableName(view === "phone" ? "tp" : "tw");
             // (The second person's windows are the walk's from here on: a failure is reported with theirs.)
             const first = [context, page];
             context = await browser.newContext({ ...VIEWS[view], ignoreHTTPSErrors: engineName === "webkit" });

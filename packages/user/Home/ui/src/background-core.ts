@@ -34,6 +34,7 @@
 //
 // NOTHING HERE RUNS ON A CLOCK: the moment a question came into view is read when it comes and again at a press. No
 // app is named.
+import { held, holdLeft } from "./hold";
 import type { BackgroundActed, BackgroundAnswer, BackgroundAsked, BackgroundHooks, BackgroundOver, BackgroundRow, BackgroundSaid, BackgroundWhy } from "./hooks";
 import { SECTIONS } from "./settings-core";
 
@@ -178,6 +179,12 @@ export const backgroundQuestions = (hooks: Pick<BackgroundHooks, "backgroundAsks
             drawn();
         },
         /**
+         * WHAT IS LEFT, in ms, OF THE HOLD ON "ALLOW" AND "NOT NOW" of the question that is up (hold.ts `holdLeft`: the
+         * rule `answer` goes by). 0: they are taken. Without end while the sheet is out of view: the hold has not
+         * begun, and begins when it is back in view (`moment` is then another).
+         */
+        left: (): number => holdLeft(inView ? since : undefined, now(), BACKGROUND_HOLD_MS),
+        /**
          * THE PERSON'S PRESS on the question that is up. False: not taken (none is up, an answer is on its way, or
          * "Allow" or "Not now" came before the question had been in view for `BACKGROUND_HOLD_MS`, or its answer was
          * refused before).
@@ -190,15 +197,16 @@ export const backgroundQuestions = (hooks: Pick<BackgroundHooks, "backgroundAsks
         answer(answer: BackgroundAnswer): boolean {
             const entry = line[0];
             if (!entry || sending) return false;
-            const shown = inView ? Math.round(now() - since) : 0;
+            const at = now();
+            const shown = inView ? Math.round(at - since) : 0;
             if (answer === "undecided") {
                 line = line.filter((one) => one !== entry);
                 drawn();
                 for (const ask of entry.asks) void hooks.backgroundAnswer(ask, answer, shown).catch(() => undefined);
                 return true;
             }
-            // (Out of view the time in view is none: neither is taken.)
-            if (entry.refused !== undefined || shown < BACKGROUND_HOLD_MS) return false;
+            // (Out of view the hold has not begun: neither is taken.)
+            if (entry.refused !== undefined || held(inView ? since : undefined, at, BACKGROUND_HOLD_MS)) return false;
             sending = true;
             drawn();
             const asked = entry.asks;

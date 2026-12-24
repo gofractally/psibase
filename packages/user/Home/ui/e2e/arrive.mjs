@@ -62,17 +62,25 @@
 // found when it ends. Both are chain-tool.mjs's, beside this file (home.mjs prepares its chain with the same).
 // Without PSIBASE and CHAIN_DIR the list must have been set by whoever runs the walk.
 //
-// Environment as for front.mjs: PSIBASE_HOST, PSIBASE_SCHEME, PLAYWRIGHT_CORE, CHROME, SHOTS. The chain must have
+// Environment as for front.mjs: PSIBASE_HOST, PSIBASE_SCHEME, PLAYWRIGHT_CORE, CHROME, SHOTS. FOR A CHAIN WHOSE
+// CERTIFICATE AUTHORITY IS IN NO KEYCHAIN, the two that home.mjs takes: PSIBASE_CA, the DIRECTORY of that CA (the one
+// that holds ca.pem), from which the browser is told the node's key (`pinned`, below: lib.mjs has the same for the
+// walks that launch their browser there); and NODE_EXTRA_CA_CERTS=<that ca.pem>, for the one https request the walk
+// makes itself and not through the browser (the sign-up service's /status). The chain must have
 // sign-up open (the development provider) and the App Store with the apps listed and NOT pre-added. Headless
 // Chromium only. It changes nothing of the chain but the two accounts it makes and the apps they add and remove
 // (and, given the command line, the store's fuel).
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import tls from "node:tls";
 
 import { chainTool } from "./chain-tool.mjs";
+import { readableName } from "../../../Tokens/ui/e2e/names.mjs";
+import { frameIs } from "./held-steps.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "agents/psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
@@ -106,7 +114,30 @@ const hold = (ok, what, seen = "") => {
     console.log(`${ok ? "ok  " : "FAIL"} ${what}${ok || seen === "" ? "" : `  [${typeof seen === "string" ? seen : JSON.stringify(seen)}]`}`);
 };
 
-const browser = await chromium.launch({ executablePath: exe, headless: true });
+/**
+ * A NODE WHOSE CERTIFICATE IS OF A CA THAT IS IN NO KEYCHAIN (PSIBASE_CA: that CA's DIRECTORY, which holds its
+ * certificate as ca.pem; lib.mjs `pinned` is the same for the walks that launch their browser there). The node's own
+ * certificate is asked of the node and CHECKED AGAINST THAT CA here (node's TLS; a certificate the CA did not sign
+ * ends the run); this headless browser alone is then told that certificate's public key, and that every name under
+ * the network's is this machine and no other name is anywhere. Without PSIBASE_CA the browser is told nothing: the
+ * chain's CA is then one the machine trusts.
+ */
+const pinned = async () => {
+    const dir = process.env.PSIBASE_CA;
+    if (!dir || SCHEME !== "https") return [];
+    const ca = path.join(dir, "ca.pem");
+    if (!fs.existsSync(ca) || !fs.statSync(ca).isFile()) throw new Error(`PSIBASE_CA is ${dir}, and there is no certificate at ${ca}: PSIBASE_CA names the DIRECTORY of the certificate authority (the one that holds ca.pem), not a file`);
+    const der = await new Promise((resolve, reject) => {
+        const socket = tls.connect({ host: "127.0.0.1", port: Number(port), servername: `home.${HOST}`, ca: fs.readFileSync(ca) }, () => {
+            const key = socket.getPeerX509Certificate().publicKey.export({ type: "spki", format: "der" });
+            socket.end();
+            resolve(key);
+        });
+        socket.on("error", (e) => reject(new Error(`the node's certificate is not of the CA ${ca} for home.${HOST}: ${e.message}`)));
+    });
+    return [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, `--host-resolver-rules=MAP ${HOST} 127.0.0.1, MAP *.${HOST} 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`];
+};
+const browser = await chromium.launch({ executablePath: exe, headless: true, args: await pinned() });
 const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
 // (The tab the person is on. A sign-up moves them to the vault's window, which is their tab from then on.)
 let page = await context.newPage();
@@ -306,7 +337,10 @@ if (process.env.PSIBASE && process.env.CHAIN_DIR) {
 }
 
 try {
-    const name = `arr${rand()}`;
+    // (EACH ACCOUNT'S NAME IS DRAWN READABLE (gofractally/psibase#3248; Tokens ui/e2e/names.mjs): never one that is
+    // stored hashed, which reads back as `#` and thirteen letters where the chain writes an account by its number. Of
+    // `arr` and six letters at random, 22 names in 100 were hashed.)
+    const name = readableName("arr");
 
     // ---- signed out, at the app's address ----
     await fromOutside(`${HOME}/@${APP}${PLACE}`);
@@ -484,7 +518,8 @@ try {
         await page.waitForFunction((a) => !document.querySelector(`#stage iframe[data-app="${a}"]`)?.dataset.waiting, app, { timeout: T }).catch(() => {});
         return !!got;
     };
-    const held = () => page.evaluate(() => ({ attr: document.body.hasAttribute("data-carried-hold"), pointer: getComputedStyle(document.querySelector("#stage iframe.on") ?? document.body).pointerEvents }));
+    /** The frame of the page in front, as a hold leaves it (held-steps.mjs `frameIs`: inert and marked while it is held; src/hold.ts). */
+    const held = async () => (await frameIs(page, "#stage iframe.on")) ?? { inert: false, marked: false, pale: false, pointer: false };
     const notNow = async () => {
         await page.click('#carried [data-do="carried-no"]');
         await sleep(300);
@@ -515,10 +550,10 @@ try {
         await storeShows(other, `the store for ${other}, at /link?to=mallory#f`);
         const holding = await held();
         hold(!!d && d.carried.asker === APP, `${APP}'s page hands over a link to ${other}'s own address: the store's page of ${other}, the place kept, who asked known`, await dock());
-        hold(holding.attr && holding.pointer === "none", "the store's page takes no press as it comes up at a page's bidding", holding);
+        hold(holding.marked && holding.inert, "the store's page takes no press as it comes up at a page's bidding", holding);
         await sleep(1800);
         const after = await held();
-        hold(!after.attr && after.pointer !== "none", "and takes presses a moment later", after);
+        hold(!after.marked && !after.inert, "and takes presses a moment later", after);
         hold(framesOf(other).length === 0 && askedOf(other).length === before && context.pages().length === 1, `by a link: no frame of ${other}, nothing asked of its host, no tab opened`, { asked: askedOf(other).slice(before, before + 3), tabs: context.pages().length });
         hold(!(other in ((await entered()) ?? {})), `by a link: ${other} is entered as nobody on this device`);
         await notNow();
@@ -641,7 +676,7 @@ try {
             hold(!!d && d.carried.how === "pressed", `the dock's own row for ${ROW} (not installed): the store's page of it`, await dock());
             said = await page.locator("#carried").textContent().catch(() => "");
             hold(said.startsWith(`@${ROW}`) && said.includes("is not one of your apps") && !said.includes("sent"), `the line does not say the person was sent: they pressed the dock's own row`, said);
-            hold(!rowHeld.attr, "the person's own press: the store's page takes presses at once", rowHeld);
+            hold(!rowHeld.marked, "the person's own press: the store's page takes presses at once", rowHeld);
             await sleep(1500);
             // (The dock itself reads the balance of the wallet's plugin, through the supervisor: only a PAGE of it is looked for.)
             hold(framesOf(ROW).length === 0 && docs() === docsBefore, `no frame of ${ROW} and no page of its host loaded`);
@@ -782,7 +817,7 @@ try {
         d = await dock();
         hold(d.carried === null && !(await visible(page.locator("#carried"))), "the place that was kept for the account that left is let go, and the line is gone", d);
         hold(framesOf(other).length === 0 && askedOf(other).length === before, `nothing of ${other} was loaded by it`);
-        const name2 = `arr${rand()}`;
+        const name2 = readableName("arr");
         await until(async () => (new URL(tab.url()).host === `home.${root}` && (await visible(tab.locator('#welcome button[data-do="sign-in"]'))) ? true : undefined), 30000);
         // (That sign-up ends in the vault's window; `tab` became the invite's page, which signUp closes.)
         await (await signUp(name2, tab)).tab.close();
@@ -815,7 +850,8 @@ try {
     hold(drawn.line === `You were sent a link to "${never}", which is not an app on this network.` && drawn.presses.length === 0 && (await hosted(never)) === 0, "the line says it is not an app on this network: no press, and no link to a host that is not there", drawn);
     hold(page.frames().every((f) => f === page.mainFrame() || !f.url().includes(never)), "no frame of it");
     // (A name an account could have, and none does: the accounts service says so.)
-    const nobody = `nsx${rand().slice(0, 4)}7`;
+    // (Drawn readable too, with a digit in it as before: the kind of name a walk would give an account.)
+    const nobody = readableName("ns7");
     stray = await strayAt(nobody);
     drawn = await lead();
     hold(!!stray && drawn.line === `You were sent a link to "${nobody}", which is not an app on this network.` && drawn.presses.length === 0 && (await hosted(nobody)) === 0, "a name no account has: the same plain line, no press, no link", drawn);

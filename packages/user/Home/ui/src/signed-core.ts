@@ -12,7 +12,8 @@
 //   ONE QUESTION AT A TIME, the first app that was asked about first. A question that is over (its line was written
 //   elsewhere, nobody answered in the supervisor's time, its page is gone) goes, wherever it stands. A PRESS ON
 //   "ALLOW" OR "NOT NOW" IS NOT TAKEN FOR A MOMENT after the question comes into view (`SIGNED_HOLD_MS`), counted
-//   while the sheet is in view and from when it came into view (`seen`); closing it is taken at once. A line the
+//   while the sheet is in view and from when it came into view (`seen`), by the one rule of the dock's holds (hold.ts
+//   `holdLeft`; the sheet draws the two off meanwhile, by `left`); closing it is taken at once. A line the
 //   supervisor did not write is said in the sheet, in Home's own words, until the person closes it; refused as too
 //   soon, the question stays to be pressed again.
 //
@@ -38,6 +39,7 @@
 // NOTHING HERE RUNS ON A CLOCK, BUT ONE WAIT: a moment is read when something comes into view and again at a press;
 // and the notice waits `SIGNED_HOLD_MS` once, from when its line is in view, before it says the person has seen it.
 import { BACKGROUND_SECTION, BACKGROUND_WORDS } from "./background-core";
+import { held, holdLeft } from "./hold";
 import type { SignedAsked, SignedElsewhere, SignedHooks, SignedLine, SignedOver, SignedRow, SignedSaid, SignedWhy } from "./hooks";
 import { SECTIONS } from "./settings-core";
 import { MISSED_MAX, TOLD_MAX } from "./signed-wire";
@@ -191,6 +193,12 @@ export const signedQuestions = (hooks: Pick<SignedHooks, "signedAsks" | "signedA
             drawn();
         },
         /**
+         * WHAT IS LEFT, in ms, OF THE HOLD ON "ALLOW" AND "NOT NOW" of the question that is up (hold.ts `holdLeft`: the
+         * rule `answer` goes by). 0: they are taken. Without end while the sheet is out of view: the hold has not
+         * begun, and begins when it is back in view (`moment` is then another).
+         */
+        left: (): number => holdLeft(inView ? since : undefined, now(), SIGNED_HOLD_MS),
+        /**
          * THE PERSON'S PRESS on the question that is up. False: not taken (none is up, a line is on its way, or
          * "Allow" or "Not now" came before the question had been in view for `SIGNED_HOLD_MS`, or its line was
          * refused before).
@@ -204,7 +212,8 @@ export const signedQuestions = (hooks: Pick<SignedHooks, "signedAsks" | "signedA
         answer(press: SignedPress): boolean {
             const entry = line[0];
             if (!entry || sending) return false;
-            const shown = inView ? Math.round(now() - since) : 0;
+            const at = now();
+            const shown = inView ? Math.round(at - since) : 0;
             const ask = entry.asks[0];
             if (press === "closed") {
                 line = line.filter((one) => one !== entry);
@@ -212,8 +221,8 @@ export const signedQuestions = (hooks: Pick<SignedHooks, "signedAsks" | "signedA
                 if (ask) void hooks.signedAnswer(ask, "deny", shown).catch(() => undefined);
                 return true;
             }
-            // (Out of view the time in view is none: neither is taken. Nor where its line was refused: no question about it is left to answer.)
-            if (!ask || shown < SIGNED_HOLD_MS) return false;
+            // (Out of view the hold has not begun: neither is taken. Nor where its line was refused: no question about it is left to answer.)
+            if (!ask || held(inView ? since : undefined, at, SIGNED_HOLD_MS)) return false;
             sending = true;
             drawn();
             const said = (word: SignedSaid) => {

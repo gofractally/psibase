@@ -18,6 +18,7 @@
 // Nothing here touches the page: a builder is given the page's own maker of elements (main.ts `el`) and answers nodes.
 import { namedApp } from "./arrive";
 import { plainWords } from "./background-wire";
+import { heldAs } from "./hold";
 import { MAX_CLAIMANTS } from "./hosts-core";
 import { ALLOWING_MEANS } from "./outside";
 import type { ApprovalSheet } from "./roles-core";
@@ -43,10 +44,10 @@ export const HOST_NO = "host-no";
 /**
  * THE QUESTION, as the bar's children: the dock's sentence (the app by its account first), who registered the domain
  * (from the Hosts registry and from nowhere else), WHAT ALLOWING MEANS, in sight, and the two answers. `held`:
- * neither takes a press yet (main.ts `answerHost`).
+ * neither takes a press yet (main.ts `answerHost`), and both are off and drawn so (hold.ts `heldAs`).
  */
 export const hostQuestion = (el: El, at: HostAsked, held: boolean): Node[] => {
-    const hold: Record<string, string> = held ? { disabled: "" } : {};
+    const hold = heldAs(held);
     return [
         el(
             "span",
