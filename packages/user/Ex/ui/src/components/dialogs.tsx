@@ -74,6 +74,9 @@ function Frame(props: {
     useEffect(() => {
         const d = ref.current;
         if (d && !d.open) d.showModal?.();
+        // (Rows that scroll are given the opening focus by a browser: it stands on the sheet's first control, as it does where they show all they hold.)
+        const at = document.activeElement;
+        if (d && at instanceof HTMLElement && at.parentElement?.parentElement === d && at.classList.contains("body")) at.querySelector<HTMLElement>("button:enabled,input:enabled,select:enabled")?.focus();
     }, []);
     const why = props.why ?? null, unread = why !== null && typeof why !== "string"; // prettier-ignore
     /** What a press was answered with, where it is what the line says. */
@@ -251,7 +254,11 @@ function Chooser(props: {
     id: string; label: string; tokens: TokenInfo[]; value: TokenInfo | undefined; has: (id: number) => Quantity; open: boolean; setOpen: (open: boolean) => void;
     set: (id: number) => void; fixed?: boolean; other: boolean;
 }) {
-    const page = usePage(), tell = useContext(SheetSend), ref = useRef<HTMLButtonElement>(null); // prettier-ignore
+    const page = usePage(), tell = useContext(SheetSend), ref = useRef<HTMLButtonElement>(null), list = useRef<HTMLDivElement>(null); // prettier-ignore
+    // (The sheet's rows scroll where the window is low: a list that opens is brought into their view whole.)
+    useEffect(() => {
+        if (props.open) list.current?.scrollIntoView?.({ block: "nearest" });
+    }, [props.open]);
     const choose = (id: number) => {
         props.set(id);
         props.setOpen(false);
@@ -271,7 +278,7 @@ function Chooser(props: {
                 {!props.fixed && <span className="car" />}
             </button>
             {props.open && (
-                <div className="tokens" role="listbox" id={`${props.id}-list`} aria-labelledby={`${props.id}-l`} onKeyDown={keys}>
+                <div className="tokens" role="listbox" ref={list} id={`${props.id}-list`} aria-labelledby={`${props.id}-l`} onKeyDown={keys}>
                     {props.tokens.map((t) => (
                         <button type="button" role="option" key={t.id} data-v={t.id} aria-selected={t.id === props.value?.id} onClick={() => choose(t.id)}>
                             <Tok t={t} full /><span className="has">{show(props.has(t.id), t.precision, t.precision)}</span>
