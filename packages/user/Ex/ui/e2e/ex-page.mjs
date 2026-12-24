@@ -366,10 +366,52 @@ export const ex = (p, page, scope) => {
          * THE CONTROL IS ON FIRST, as for a person: one that is off takes no press, and the form's button is off, saying
          * so, while the page is asking what the order typed does.
          */
-        send: async (selector, what) => {
+        send: async (selector, what, { scroll = true } = {}) => {
             await until("the page's last word has gone", async () => (await x.count("#toast")) === 0, 15000);
             await until(`${what} is on`, async () => !(await x.scope.locator(selector).first().isDisabled()), 20000);
-            return x.press(selector, what);
+            // (`scroll` false: the button is pressed where it stands, and a press that would need a scroll is red)
+            return press(p, page, x.scope, selector, what, { scroll });
+        },
+        /**
+         * A THING OF THE PAGE IS IN SIGHT WITH NOTHING SCROLLED: whole inside the page's own window and on top there
+         * at its middle and at the middle of each of its four edges, and, under the dock, whole inside what the window
+         * shows of the app's frame (at the same five points the window shows a frame: nothing of Home's over it).
+         * Looked at once it has come to rest; never pressed and never scrolled to. ONE RED LINE where it is not so.
+         * Answers where it stands, for the step's own line.
+         */
+        seen: async (selector, what) => {
+            const loc = x.scope.locator(selector).first();
+            const edges = (r) => [[r.x + r.width / 2, r.y + r.height / 2], [r.x + r.width / 2, r.y + 1], [r.x + r.width / 2, r.y + r.height - 1], [r.x + 1, r.y + r.height / 2], [r.x + r.width - 1, r.y + r.height / 2]]; // prettier-ignore
+            const look = async () => {
+                const own = await loc.evaluate((el) => {
+                    const r = el.getBoundingClientRect();
+                    const five = [[r.x + r.width / 2, r.y + r.height / 2], [r.x + r.width / 2, r.y + 1], [r.x + r.width / 2, r.y + r.height - 1], [r.x + 1, r.y + r.height / 2], [r.x + r.width - 1, r.y + r.height / 2]]; // prettier-ignore
+                    const onTop = r.width > 0 && r.height > 0 && five.every(([px, py]) => { const at = document.elementFromPoint(px, py); return !!at && (at === el || el.contains(at)); }); // prettier-ignore
+                    return { top: r.top, bottom: r.bottom, high: innerHeight, whole: r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight + 0.5 && r.right <= innerWidth + 0.5, onTop };
+                }).catch(() => null); // prettier-ignore
+                const box = await loc.boundingBox().catch(() => null);
+                const framed = !!box && (x.scope === page || (await page.evaluate((points) => points.every(([px, py]) => document.elementFromPoint(px, py)?.tagName === "IFRAME"), edges(box)))); // prettier-ignore
+                return { own, ours: box ? { top: box.y, bottom: box.y + box.height, whole: inWindow(box, page.viewportSize()), framed } : null };
+            };
+            // (at rest: two looks a drawn frame apart that say the same)
+            let at = await look();
+            for (const end = Date.now() + 3000; Date.now() < end; ) {
+                await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
+                const next = await look();
+                const still = JSON.stringify(next) === JSON.stringify(at);
+                at = next;
+                if (still) break;
+            }
+            const y = (v) => Math.round(v), high = page.viewportSize().height, faults = []; // prettier-ignore
+            if (!at.own || !at.ours) faults.push("it is not drawn");
+            else {
+                if (!at.own.whole) faults.push(`it is not whole inside the page's own window (y ${y(at.own.top)} to ${y(at.own.bottom)} of its ${y(at.own.high)})`);
+                else if (!at.own.onTop) faults.push("something else of the page is drawn over it");
+                if (!at.ours.whole) faults.push(`it is not whole inside the window (y ${y(at.ours.top)} to ${y(at.ours.bottom)} of the window's ${high})`);
+                else if (!at.ours.framed) faults.push("the window does not show the app's frame there");
+            }
+            if (faults.length) red(p.tag, `NOT IN SIGHT WITH NOTHING SCROLLED: ${what}: ${faults.join("; ")}`);
+            return at.ours ? `y ${y(at.ours.top)} to ${y(at.ours.bottom)} of the window's ${high}` : "not drawn";
         },
         /**
          * The page scrolled back up to its strip, where the strip's top is above the frame's (a long page that was

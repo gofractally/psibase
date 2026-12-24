@@ -709,6 +709,10 @@ try {
         await exTwo.press("#newmk", "the picker: New market");
         await exTwo.scope.locator("#dlg").waitFor({ timeout: T });
         await until("the sheet's tokens", async () => (await exTwo.text("#ok")) === "Create" && !!(await exTwo.chosen("#m-base")) && !!(await exTwo.chosen("#m-quote")));
+        // (ON A PHONE THE SHEET'S BUTTON IS IN SIGHT WITH NOTHING SCROLLED, as the sheet opens and when it is filled:
+        // the sheet's foot stays and its rows scroll under it. Looked at here and before the first press; each press
+        // of Create is made where the button stands, and is red if it would need a scroll.)
+        const opened = await exTwo.seen("#ok", `the New market sheet's button as the sheet opens, 390 x ${TWO_HIGH}`);
         await twoTokens(exTwo);
         await exTwo.type("#m-b", "1", "the sheet: the token's amount");
         await exTwo.type("#m-q", "2", "the sheet: the priced-in amount");
@@ -719,8 +723,9 @@ try {
         // (THE WALLET'S RULE FOR A QUESTION ASKED AGAIN: the same transfers in the same order as the first time. Each
         // later page is held against the first page, which is held against what was typed.)
         const asFirst = (text) => movedAll(first).length > 0 && said(text) === said(first);
+        const filled = await exTwo.seen("#ok", `the New market sheet's button with the sheet filled, 390 x ${TWO_HIGH}`);
         // ---- ASKED ONCE, AND DECLINED
-        await exTwo.send("#ok", "the sheet: Create");
+        await exTwo.send("#ok", "the sheet: Create", { scroll: false });
         // (390 x 844: the page of two transfers is taller than Home's sheet can be there, and its answers stay in sight)
         const sight = await answersInSight(two, page, `the wallet's page for the market's two transfers, 390 x ${TWO_HIGH}`);
         const first = await answerWallet(two, page, /^Decline$/, "the wallet's page: Decline");
@@ -732,7 +737,7 @@ try {
         // a sheet that had lost an amount would have its Create off.)
         const kept = [await exTwo.value("#m-b"), await exTwo.value("#m-q")];
         // ---- THE SAME PRESS AGAIN: the same two transfers in the same order; closed by Home's own "×"
-        await exTwo.send("#ok", "the sheet: Create, again");
+        await exTwo.send("#ok", "the sheet: Create, again", { scroll: false });
         const second = await walletSays(page);
         if (!asFirst(second)) red(two.tag, `ASKED AGAIN AFTER "Declined", THE WALLET'S PAGE DOES NOT NAME THE SAME TRANSFERS IN THE SAME ORDER: first ${said(first)}, now ${said(second)}`);
         await press(two, page, page, "#ask-x", "Home's window over the wallet's page: its ×");
@@ -743,7 +748,7 @@ try {
         await until("the sheet takes a press again", async () => !(await exTwo.scope.locator("#ok").first().isDisabled()), 30000);
         const closed = await exTwo.text("#dlg #dmsg .said");
         // ---- AND ONCE MORE, while that question waits: the same two; declined, so that nothing waits after this
-        await exTwo.send("#ok", "the sheet: Create, a third time");
+        await exTwo.send("#ok", "the sheet: Create, a third time", { scroll: false });
         const third = await answerWallet(two, page, /^Decline$/, "the wallet's page: Decline");
         if (!asFirst(third)) red(two.tag, `ASKED AGAIN AFTER THE QUESTION WAS CLOSED, THE WALLET'S PAGE DOES NOT NAME THE SAME TRANSFERS IN THE SAME ORDER: first ${said(first)}, now ${said(third)}`);
         await until("the wallet's page has gone", async () => !walletAsk(page));
@@ -757,7 +762,7 @@ try {
         await exTwo.atab("balances");
         const left = await walletFigure(two, exTwo, [[GOLD, PB, purse.two.gold], [SILVER, PQ, purse.two.silver]], "AFTER A MARKET THAT WAS NOT APPROVED");
         const { said: model } = await figures([["two", exTwo]], "after a market that was not approved");
-        return `the wallet's one page: ${sentences(first)}; with nothing scrolled, ${sight}; declined: the sheet says "Declined", with "${kept.join('" and "')}" still in it; Create again: ${said(second)}; closed by Home's ×: the sheet says "${closed}"; Create a third time: ${said(third)}; declined; the sheet closed with Cancel; ${left}; the model: ${model}${offered ? `; Home's bar offered to block the app for asking again at once, ${offered} time${offered === 1 ? "" : "s"}: Not now` : ""}; ${tally(two, pushes)}`;
+        return `the sheet's button, with nothing scrolled: ${opened} as the sheet opens, ${filled} filled; the wallet's one page: ${sentences(first)}; with nothing scrolled, ${sight}; declined: the sheet says "Declined", with "${kept.join('" and "')}" still in it; Create again: ${said(second)}; closed by Home's ×: the sheet says "${closed}"; Create a third time: ${said(third)}; declined; the sheet closed with Cancel; ${left}; the model: ${model}${offered ? `; Home's bar offered to block the app for asking again at once, ${offered} time${offered === 1 ? "" : "s"}: Not now` : ""}; ${tally(two, pushes)}`;
     });
     if (stopHere("asked")) throw Object.assign(new Error("stopped where asked"), { stopped: true });
     await step(two, "B3 TWO's deposit of 1,000 argent under the dock, 390 wide: the sheet says what is in the wallet; ONE press of Deposit, the wallet's page over ours, Approve, and it is in", async () => {
