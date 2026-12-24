@@ -26,6 +26,7 @@ These help implement basic functionality:
 - [psibase::serveActionTemplates]
 - [psibase::servePackAction]
 - [psibase::serveGraphQL]
+- [psibase::servePql]
 - [psibase::IndexView]
   - [psibase::IndexArgs]
   - [psibase::WithBlockContext]
@@ -55,10 +56,24 @@ std::optional<psibase::HttpReply> serveSys(psibase::HttpRequest request)
 }
 ```
 
+A service that answers GraphQL answers pql (the same queries compiled against the schema the service publishes, answered in binary) with one more call and the same reflected query object. `servePql` is in its own header, `<psibase/servePql.hpp>`:
+
+```c++
+std::optional<psibase::HttpReply> serveSys(psibase::HttpRequest request)
+{
+   if (auto result = psibase::servePql(request, Query{}))
+      return result;
+   if (auto result = psibase::serveGraphQL(request, Query{}))
+      return result;
+   return std::nullopt;
+}
+```
+
 {{#cpp-doc ::psibase::serveSimpleUI}}
 {{#cpp-doc ::psibase::serveActionTemplates}}
 {{#cpp-doc ::psibase::servePackAction}}
 {{#cpp-doc ::psibase::serveGraphQL}}
+{{#cpp-doc ::psibase::servePql}}
 {{#cpp-doc ::psibase::IndexView}}
 {{#cpp-doc ::psibase::IndexArgs}}
 {{#cpp-doc ::psibase::WithBlockContext}}
