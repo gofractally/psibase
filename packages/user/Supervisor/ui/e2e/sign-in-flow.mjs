@@ -64,19 +64,9 @@ const C = process.argv[5] ?? readableName("fc1");
 // `openVault`): the order of the steps below keeps every later log-in in that window.
 /** The request by which the invite's page creates the account: the creating transaction, sent from that page. */
 const CREATION = (u) => u.host === `invite.${root}` && u.pathname === "/proxy/transact/push_transaction";
-// OPEN IN THE SAFARI STORAGE MODE (open-lines.mjs; gofractally/psibase#3252): there an account's first entry into
-// the app takes its passkey, although the vault's own pages hold the account's key: for an account chosen for the
-// app a moment after it was made, and at the end of a sign-up that goes on to the app. As any browser nothing is open.
-import { held, openEnd, openOn } from "./signin-lib.mjs";
-openOn(
-    process.env.VAULT_PARTITIONED === "1" && process.env.FRAMES_PARTITIONED === "1"
-        ? {
-              "choosing-an-account-asks-no-passkey": { issue: "3252", says: [/^choosing \S+ for the app asked for a passkey: \{"create":0,"get":1,"narrowed":1\}$/] },
-              "a-sign-up-uses-the-passkey-once": { issue: "3252", says: [/^prompts: \{"create":1,"get":1,"narrowed":1\}$/] },
-              "another-name-uses-the-passkey-once": { issue: "3252", says: [/^prompts: \{"create":1,"get":1,"narrowed":1\}$/] },
-          }
-        : {},
-);
+// (In the Safari storage mode too an account's first entry into the app takes no passkey, for an account chosen for
+// the app a moment after it was made and at the end of a sign-up that goes on to the app: the vault's own page hands
+// its frame under the sign-in pages the account's signing key, gofractally/psibase#3252. No check of this walk is open.)
 const until = async (what, fn, ms = T) => {
     for (const end = Date.now() + ms; ; ) {
         const got = await fn();
@@ -277,7 +267,7 @@ await step(a, `signed in as ${A}, ${B} is made through the provider from the acc
     await page.goto(`${SIGN_IN}?step=account&app=${app}&path=/`);
     await page.click(`text=Continue as ${B}`);
     await carryOn(a, B, { switching: true });
-    held("choosing-an-account-asks-no-passkey", prompts(a).create === 0 && prompts(a).get === 0, `choosing ${B} for the app asked for a passkey: ${JSON.stringify(prompts(a))}`);
+    check(prompts(a).create === 0 && prompts(a).get === 0, `choosing ${B} for the app asked for a passkey: ${JSON.stringify(prompts(a))}`);
     check((await sessionSub(a)) === B, `the app's session is ${await sessionSub(a)}`);
     const device = (await remembered(a)).accounts ?? { accounts: [] };
     // (read on the app's page: nothing of the supervisor's is there)
@@ -445,7 +435,7 @@ await step(d, `a name typed with capitals is written as an account's is: ${D2} i
     page = d.page;
     check(did.join() === "name,to-app,continue", `the visitor had to: ${did.join(", ")}`);
     check(d.nameForm.button === "Create passkey", `the button said "${d.nameForm.button}"`);
-    held("a-sign-up-uses-the-passkey-once", prompts(d).create === 1 && prompts(d).get === 0, `prompts: ${JSON.stringify(prompts(d))}`);
+    check(prompts(d).create === 1 && prompts(d).get === 0, `prompts: ${JSON.stringify(prompts(d))}`);
     check((await sessionSub(d)) === D2, `the app's session is ${await sessionSub(d)}`);
     const keys = await passkeys(d);
     check(keys.length === 1 && keys[0].says === says(D2), `the device's passkeys say ${keys.map((k) => k.says)}`);
@@ -512,7 +502,7 @@ await step(f, `${F} is taken while its owner is choosing it: "Create passkey" op
     // verified again, and the passkey is made for that name.
     const did = await carryOn(f, F2);
     check(did.join() === "name,to-app,continue", `the visitor had to: ${did.join(", ")}`);
-    held("another-name-uses-the-passkey-once", prompts(f).create === 1 && prompts(f).get === 0, `prompts: ${JSON.stringify(prompts(f))}`);
+    check(prompts(f).create === 1 && prompts(f).get === 0, `prompts: ${JSON.stringify(prompts(f))}`);
     check((await sessionSub(f)) === F2, `the app's session is ${await sessionSub(f)}`);
     const now = await passkeys(f);
     check(now.length === 1 && now[0].says === says(F2), `the device's passkeys say ${now.map((k) => k.says)}`);
@@ -798,8 +788,6 @@ await step(a, "in the whole run a passkey was asked for on the vault's host only
     return `${promptedAt.length} prompts, all at vault.${root}`;
 });
 
-const end = openEnd();
-console.log(`\n${results.length} passed, ${end.failed} failed${end.summary}`);
+console.log(`\n${results.length} passed, 0 failed`);
 console.log(`accounts: ${A}, ${B}, ${C}; screenshots in ${shots}`);
 await browser.close();
-if (end.failed) process.exit(1);

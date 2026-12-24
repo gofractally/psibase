@@ -191,12 +191,16 @@ export const keepsAccountKey = async (account: string): Promise<boolean> => {
 };
 
 /**
- * The signing key kept here for `account` on this chain, read out: FOR A
- * GRANT ONLY (enter/page.ts), which is the vault's own page giving it to the
- * vault's own frame under an app, sealed to that frame. Nothing else reads a
- * kept key out; what hands one to anything outside the vault derives it
- * again from the passkey. The caller wipes it. Nothing if none is kept, or
- * the account's vault was locked by its holder.
+ * The signing key kept here for `account` on this chain, read out: FOR TWO
+ * READERS ONLY, each the vault's own page giving it to a frame of the
+ * vault's own, sealed to that frame, in the one visit on the way into an
+ * app (enter/page.ts): THE GRANT for the vault's frame under the app's pages
+ * (enter/make-grant.ts), and THE CARRIED KEY for the vault's frame under the
+ * sign-in pages, which signs the account's sign-in to an app
+ * (passkey/ops.ts `sealKeyForSignIn`; gofractally/psibase#3252). Nothing
+ * else reads a kept key out; what hands one to anything outside the vault
+ * derives it again from the passkey. The caller wipes it. Nothing if none
+ * is kept, or the account's vault was locked by its holder.
  */
 export const signingKeyForGrant = async (account: string): Promise<PrivateKey | undefined> => {
     const chain = bytesToHex(await chainId());

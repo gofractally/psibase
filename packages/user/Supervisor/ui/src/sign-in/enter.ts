@@ -8,6 +8,19 @@
 // it (`enter`), and a second time at most with `enterAgain=1`. The request
 // is the vault's: this page passes it on to the vault's own page byte for
 // byte, in the address, and never reads, logs or keeps it.
+//
+// THE VAULT'S FRAME IN THIS PAGE IS KEPT APART TOO, where the one under an
+// app's pages is, and it signs an account's sign-in to an app. A sign-up
+// makes the passkey on the vault's own page and never passes this one, so
+// that frame then has no key for the new account (gofractally/psibase#3252).
+// The page does not ask for the passkey for that. It asks its vault frame
+// for a request of its own, sends it with the visitor to the vault's own
+// page (`signer`), where they are going anyway, and takes back what that
+// page sealed for the frame (`vk`, in the fragment), which it hands to the
+// frame and puts in no address. The rules of that are here: `owesLogin`,
+// `carriedKeyText`, `finishedByThePage`.
+import { forWantOfKey } from "./quiet-entry";
+
 const query = new URLSearchParams(window.location.search);
 
 /** The two parameters as they came, for every address of this page that carries the destination on. */
@@ -41,6 +54,40 @@ export const sentByApp = (referrer: string, appOrigin: string): boolean => {
 export const grantText = (value: string | null | undefined): string | undefined =>
     typeof value === "string" && /^[A-Za-z0-9._-]{1,16384}$/.test(value) ? value : undefined;
 
+/**
+ * What came back from the vault's page beside the grant (`vk`), if it is of the form an account's sealed signing
+ * key has: the base64url alphabet alone, at most 1,024 characters. It is the vault's, for the vault's frame in this
+ * page, which alone can open it. Anything else is nothing, and the frame is not asked.
+ */
+export const carriedKeyText = (value: string | null | undefined): string | undefined =>
+    typeof value === "string" && /^[A-Za-z0-9_-]{1,1024}$/.test(value) ? value : undefined;
+
+/**
+ * WHETHER THE APP'S LOGIN IS OWED (gofractally/psibase#3252): it could not be made (`failure`), and instead of
+ * asking for the account's passkey here the page goes on to the vault's own page, which hands the vault's frame in
+ * this page the account's signing key in the visit in which the person lets the app use the account. The login is
+ * made when the visitor is back, with that key, and not before.
+ *
+ * Only where all of this holds:
+ * - the failure is that no key for the account is kept where the login is signed;
+ * - `apart`: this page is not in a frame and its vault frame does not see the vault's own storage, so there is a
+ *   vault's own page to go by (anywhere else the vault has no key at all, and the passkey is the way);
+ * - a person pressed for the round (not `quiet`): a round nobody pressed for has rules of its own (quiet-entry.ts);
+ * - the account has a passkey (not `keyFile`): one signed in from a key file has no vault to take a key from;
+ * - not `cameBackWithout`: this tab was back from the vault's page a moment ago with a login owed and no key came
+ *   with it. Then the passkey is asked for, as it was before, and the visitor is not sent round again.
+ */
+export const owesLogin = (round: { quiet: boolean; apart: boolean; keyFile: boolean; cameBackWithout: boolean }, failure: unknown): boolean =>
+    forWantOfKey(failure) && round.apart && !round.quiet && !round.keyFile && !round.cameBackWithout;
+
+/**
+ * Whether the return from the vault's page is FINISHED BY THE PAGE ITSELF (main.ts `resumeHandOver`) and not at
+ * once, before anything of the page runs (last-step.ts): the vault's frame here was asked for a request (`keyAsked`:
+ * what came back is handed to it first), or the app's login is owed (`loginOwed`: it is made first). The session is
+ * posted only after both. `kept`: this tab's record of the visit.
+ */
+export const finishedByThePage = (kept: { keyAsked?: unknown; loginOwed?: unknown }): boolean => kept.keyAsked === true || kept.loginOwed === true;
+
 /** Whether this page was opened from an app's entering page. */
 export const fromEnteringPage = (): boolean => query.has("enter");
 /** And for the second time. */
@@ -72,7 +119,7 @@ export const lastStep = (appOrigin: string, from: URLSearchParams, sealedGrant?:
 export const vaultPageAddress = (
     vaultOrigin: string,
     from: URLSearchParams,
-    to: { account: string; app: string; back: string; handle?: string; owner?: string; active?: string; keyFile?: boolean; quiet?: boolean; entered?: string },
+    to: { account: string; app: string; back: string; handle?: string; owner?: string; active?: string; keyFile?: boolean; quiet?: boolean; entered?: string; signer?: string },
 ): string => {
     const enter = from.get("enter");
     return `${vaultOrigin}/grant.html?${new URLSearchParams({
@@ -89,6 +136,9 @@ export const vaultPageAddress = (
         // mark of the note it left, passkey.ts `tellVaultEntered`): the note is this visit's, and this address alone
         // says that one was left. Without it the vault's page asks the node for none.
         ...(to.entered ? { en: to.entered } : {}),
+        // The vault's frame in THIS page keeps no key of the account's and gave a request for one to be carried to it
+        // (passkey.ts `vaultKeyRequest`): passed on as it came, as `enter` is.
+        ...(to.signer ? { signer: to.signer } : {}),
         return: to.back,
     })}`;
 };

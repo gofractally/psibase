@@ -3,10 +3,11 @@
 //
 //   /grant.html?account=<name>&app=<app>&return=<the sign-in page>
 //              [&enter=<the entering frame's request>] [&pk=<handle>] [&owner=<seq>&active=<seq>]
+//              [&signer=<the request of the vault's frame under the sign-in pages>]
 //
 // Supervisor's sign-in page sends the visitor here as its last step, in a
 // browser where the vault's frame under the sign-in page does not see the
-// vault's own storage. Two things happen here, in this order:
+// vault's own storage. Three things happen here, in this order:
 //
 // 1. THE VAULT'S OWN COPY. The account's vault and its signing key are in
 //    the vault's own storage (this page's) or they are put there now, from
@@ -26,6 +27,18 @@
 //    grant goes back to the sign-in page in the address fragment; the
 //    sealed one-time key is left with the node for the frame (transit.ts).
 //    This is the vault giving to itself: it takes no passkey.
+//
+// 3. THE SIGN-IN PAGES' OWN COPY, when `signer` carries a request of the
+//    vault's frame under the sign-in pages (gofractally/psibase#3252). That
+//    frame signs the account's sign-in to an app, and keeps no key for an
+//    account that was made on the vault's own page: a sign-up never passes
+//    it. IN THE VISIT IN WHICH THE APP'S GRANT IS MADE, AND ONLY THEN, the
+//    account's active key is sealed to that request too (passkey/ops.ts
+//    `sealKeyForSignIn`) and goes back in the fragment beside the grant
+//    (`vk`); its one-time key is left with the node in a slot of its own.
+//    So the sign-in is made after this page's question was answered, and a
+//    visit that ends with no grant (declined, a round nobody pressed for
+//    that would have had to ask, stopped) seals nothing for anyone.
 //
 // WHETHER IT ASKS. A grant is made without a question only when
 // - the app is of a group this browser's vault trusts (enter/groups.ts:
@@ -63,7 +76,7 @@ import { noteIntent } from "../passkey/intent";
 import { type WayOn, wayOn } from "../passkey/way-on";
 import { toB64Url } from "../passkey/labels";
 import { whoseIs } from "../passkey/whose";
-import { adopt } from "../passkey/ops";
+import { adopt, sealKeyForSignIn } from "../passkey/ops";
 import { chainId, idOf, rootHost } from "../session";
 import * as store from "../store";
 import { givenAgain, markOf } from "./again";
@@ -101,12 +114,16 @@ const screen = (title: string, lede: string, busy = false) => {
     $("cancel").hidden = true;
 };
 
-/** Back to the sign-in page: `vg=1` says this page was here; the sealed grant, if one was made, is in the fragment. */
-const leave = (extra: Record<string, string> = {}, sealed?: string) => {
+/**
+ * Back to the sign-in page: `vg=1` says this page was here; the sealed grant, if one was made, is in the fragment,
+ * and beside it (`vk`) the account's key sealed for the vault's frame under the sign-in pages, where one was asked
+ * for and made. Never the second without the first.
+ */
+const leave = (extra: Record<string, string> = {}, sealed?: string, carried?: string) => {
     if (!back) return;
     back.searchParams.set("vg", "1");
     for (const [name, value] of Object.entries(extra)) back.searchParams.set(name, value);
-    back.hash = sealed ? `vg=${sealed}` : "";
+    back.hash = sealed ? `vg=${sealed}${carried ? `&vk=${carried}` : ""}` : "";
     location.replace(back.href);
 };
 
@@ -331,6 +348,9 @@ const start = async () => {
     // FIRST: whatever happens next, it is used.
     const request = decodeRequest(query.get("enter"));
     const wanted = request !== undefined && !request.shared;
+    // (And the request of the vault's frame under the sign-in pages, if that frame keeps no key of the account's:
+    // step 3 above. Read here, used only once the app's grant is made.)
+    const signer = decodeRequest(query.get("signer"));
     // (Taken whether or not there is anything to hand over: it also says the passkey may be used with no question.
     // Not asked for in a round nobody pressed for, which has no press behind it: chosen.ts `chosenFor`.)
     const noted = await chosenFor(app, account, query.get("quiet") === "1");
@@ -416,7 +436,17 @@ const start = async () => {
             // pages are without keys until this is done again.
             console.warn("The keys could not be handed to the app's pages:", e);
         }
-        leave({}, sealed);
+        // THE SIGN-IN PAGES' OWN COPY (step 3 above), ONLY WHERE THE APP'S GRANT WAS MADE: everything that decides
+        // whether this account's keys are handed on in this visit has been decided by now, and for the app. Where the
+        // key cannot be sealed or its one-time key left, the grant goes back alone and the sign-in page asks for the
+        // passkey, as it did before.
+        let carried: string | undefined;
+        if (sealed !== undefined && signer)
+            carried = await sealKeyForSignIn(signer, account).catch((e) => {
+                console.warn("The account's key could not be handed to the vault's frame under the sign-in pages:", e instanceof Error ? e.message : "it could not be sealed");
+                return undefined;
+            });
+        leave({}, sealed, carried);
     } finally {
         v?.fill(0);
     }

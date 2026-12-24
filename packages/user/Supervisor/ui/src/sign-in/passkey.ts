@@ -180,6 +180,35 @@ export const vaultEnterAs = (app: string, account: string, request: string): Pro
         () => undefined,
     );
 
+/**
+ * On the way to the vault's own page, into an app as `account`
+ * (gofractally/psibase#3252): where the vault's frame in this page is kept
+ * apart and keeps no signing key for the account (the account was made on
+ * the vault's own page, which this page is not on the way to), a request of
+ * that frame's for the key to be carried to it. This page hands it on
+ * unread, in the address of the vault's page (enter.ts `signer`). Nothing
+ * where the frame shares the vault's storage, keeps a key, or could not be
+ * asked: the visit is then as it always was.
+ */
+export const vaultKeyRequest = (account: string): Promise<string | undefined> =>
+    ask<{ request?: unknown }>({ op: "pk/key-begin", account }).then(
+        (answer) => (typeof answer.request === "string" ? answer.request : undefined),
+        () => undefined,
+    );
+
+/**
+ * Back from the vault's own page with what it sealed for the vault's frame
+ * in this page (`sealed`: the fragment's `vk`, enter.ts `carriedKeyText`):
+ * handed to the frame, which alone can open it, and nowhere else. Whether
+ * the frame now keeps the account's signing key from it. False where it
+ * does not, whatever the reason: the passkey is then the way, as before.
+ */
+export const vaultKeyFinish = (account: string, sealed: string): Promise<boolean> =>
+    ask<{ kept?: unknown }>({ op: "pk/key-finish", account, sealed }).then(
+        (answer) => answer.kept === true,
+        () => false,
+    );
+
 export class Unsupported extends Error {}
 export class Cancelled extends Error {}
 /** What was kept for the passkey is gone (ten minutes, or released): it is asked for again. */

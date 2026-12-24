@@ -17,11 +17,13 @@ import { appNamePattern } from "../../../../shared-ui/lib/account-form.ts";
 // frame's script was once seen not to find a cookie the vault's page had
 // just written, while the frame's requests carried it. Everything that
 // crosses this way is either sealed to a key only its reader has (the
-// one-time key of a grant, what a passkey unlocked) or is not secret (the
+// one-time key of a grant, what a passkey unlocked, the one-time key of an
+// account's signing key for the frame under the sign-in pages: `signer`,
+// enter/transport.ts "the carried key") or is not secret (the
 // note that an account was chosen for an app, and the sign-in page's note
 // that its record has an app entered as an account: enter/again.ts).
 
-export type Slot = "key" | "chosen" | "entered" | "pk";
+export type Slot = "key" | "chosen" | "entered" | "pk" | "signer";
 
 export const MAX_VALUE = 2048;
 const VALUE = /^[A-Za-z0-9._-]+$/;

@@ -85,3 +85,54 @@ describe("what is taken from an address", () => {
         for (const from of ["", "https://evil.test/", "https://other.net.example/", "http://tokens.net.example/", "https://tokens.net.example.evil.test/", "not a url"]) expect(sentByApp(from, "https://tokens.net.example")).toBe(false);
     });
 });
+
+// THE VAULT'S FRAME IN THIS PAGE HAS NO KEY OF THE ACCOUNT'S (gofractally/psibase#3252): a sign-up makes the passkey
+// on the vault's own page and never passes this one. The passkey is not asked for that: the frame's request goes with
+// the visitor to the vault's own page, and what that page seals for the frame comes back in the fragment.
+describe("the vault's frame under the sign-in page is handed the account's signing key by the vault's own page", () => {
+    const to = { account: "alice", app: "tokens", back: "https://supervisor.psibase.localhost/sign-in.html?app=tokens&path=%2F" };
+    const SIGNER = "AQAE" + "zY98-_".repeat(17) + "zY98-";
+    const noKey = new Error("No key for this account is kept in this browser (0344a1b2c3d4e5f6…). Sign in again.");
+    const pressed = { quiet: false, apart: true, keyFile: false, cameBackWithout: false };
+
+    it("the frame's request goes in the address of the vault's page byte for byte, beside the app's own, and is not there where the frame gave none", async () => {
+        const { vaultPageAddress: address } = await import("./enter");
+        const told = new URL(address(VAULT, q({ app: "tokens", enter: REQUEST }), { ...to, signer: SIGNER }));
+        expect(told.search).toContain(`signer=${SIGNER}`);
+        expect(Object.fromEntries(told.searchParams)).toEqual({ account: "alice", app: "tokens", enter: REQUEST, signer: SIGNER, return: to.back });
+        expect(told.hash).toBe("");
+        for (const not of [{ ...to }, { ...to, signer: undefined }, { ...to, signer: "" }]) expect(new URL(address(VAULT, q({ app: "tokens", enter: REQUEST }), not)).searchParams.has("signer"), JSON.stringify(not)).toBe(false);
+    });
+
+    it("THE APP'S LOGIN IS OWED where it failed for want of the key, in a round a person pressed for, with a vault's own page to go by, for an account that has a passkey", async () => {
+        const { owesLogin } = await import("./enter");
+        expect(owesLogin(pressed, noKey)).toBe(true);
+        expect(owesLogin(pressed, noKey.message)).toBe(true);
+    });
+
+    it("NOT OWED, each for its own reason: another failure; no vault's own page to go by; a round nobody pressed for; an account from a key file; a return from the vault's page a moment ago that brought no key", async () => {
+        const { owesLogin } = await import("./enter");
+        for (const failure of [new Error("alice is frozen"), new Error("alice's vault is locked. Use your passkey to unlock it, then try again."), new Error("Account not found"), undefined]) expect(owesLogin(pressed, failure), String(failure)).toBe(false);
+        expect(owesLogin({ ...pressed, apart: false }, noKey)).toBe(false);
+        expect(owesLogin({ ...pressed, quiet: true }, noKey)).toBe(false);
+        expect(owesLogin({ ...pressed, keyFile: true }, noKey)).toBe(false);
+        expect(owesLogin({ ...pressed, cameBackWithout: true }, noKey)).toBe(false);
+    });
+
+    it("what came back for the frame is taken from the fragment only in a sealed key's form: the URL-safe alphabet alone, at most 1,024 characters", async () => {
+        const { carriedKeyText } = await import("./enter");
+        const sealed = "AbC-_09" + "x".repeat(140);
+        expect(carriedKeyText(sealed)).toBe(sealed);
+        expect(carriedKeyText("x".repeat(1024))).toBe("x".repeat(1024));
+        for (const bad of [null, undefined, "", "a b", "a.b", "a#b", "a&vg=b", "a%20", "<x>", "x".repeat(1025)]) expect(carriedKeyText(bad), String(bad).slice(0, 12)).toBeUndefined();
+    });
+
+    it("THE SESSION IS NOT POSTED AT ONCE on the way back where the frame is to be handed a key first, or the app's login is still to be made: both are the page's to finish. A visit with neither is finished at once, as before", async () => {
+        const { finishedByThePage } = await import("./enter");
+        expect(finishedByThePage({ keyAsked: true })).toBe(true);
+        expect(finishedByThePage({ loginOwed: true })).toBe(true);
+        expect(finishedByThePage({ keyAsked: true, loginOwed: true })).toBe(true);
+        expect(finishedByThePage({})).toBe(false);
+        expect(finishedByThePage({ keyAsked: false, loginOwed: undefined })).toBe(false);
+    });
+});

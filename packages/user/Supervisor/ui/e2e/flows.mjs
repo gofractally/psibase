@@ -158,7 +158,9 @@ const OUTSIDE = OUTSIDE_PAGE.address;
 //       In a window of its own (`window` in the table) the app's tab loads nothing; W in a route is that page visited
 //       in the tab itself, where the browser gave no window
 //   L   the sign-in page (or the switching page) loaded once more to post the session in place of itself (last-step.ts);
-//       not where the round comes back from G: that return is a fresh load and posts at once
+//       not where the round comes back from G: that return is a fresh load and posts at once (unless the page has
+//       something to do first: it hands the vault's frame under it the account's signing key that came back, or makes
+//       the app's login with it, gofractally/psibase#3252; then L follows)
 //   R   the return: the session is posted to the app's host (its entering page, or /common/accept-session), which the node answers with a page
 //   A   the app
 //
@@ -247,15 +249,21 @@ const FLOWS = [
 // what is measured: the day the page is mended the row holds, the run says "NO LONGER OPEN", and the row leaves this
 // list. All of them are open IN THE SAFARI STORAGE MODE ONLY; as any browser every row is held as it stands.
 //
-// gofractally/psibase#3252, one cause seen four ways: after a sign-up (which ends in Home) the place the sign-in page
-// signs an app's log-in from holds no key, and Home's own keys come by the vault's page.
-//   - the sign-ups begun on the way to an app: three loads more than the design, after the vault's window (Home's
-//     entering page, the sign-in page, the vault's page, the sign-in page, and Home), nothing asked;
-//   - a2-open: the first visit to the wallet takes the passkey, where the row has a question and no passkey;
-//   - d5-login-another: stops in its preparation at that same passkey sheet (the tab's device does not hold the
-//     passkey that is asked for);
+// gofractally/psibase#3252: after a sign-up (which ends in Home) the place the sign-in page signs an app's log-in
+// from held no key, and Home's own keys come by the vault's page. THE PASSKEY IS NO LONGER ASKED FOR THAT: the vault's
+// own page hands its frame under the sign-in pages the account's signing key in the visit in which it gives an app's
+// pages theirs. What is left open is loads:
+//   - the sign-ups begun on the way to an app: four loads more than the design, after the vault's window (Home's
+//     entering page, the sign-in page, the vault's page, the sign-in page, which hands its frame the key and is loaded
+//     once more to post, and Home), nothing asked;
+//   - a2-open: the row's visitor signed up from the network's own front page, which passes no vault's page for Home's
+//     keys, so the first visit to the wallet is where the key is handed over. The row's question is asked and no
+//     passkey; the login is made when the visitor is back from the vault's page, and the sign-in page is loaded once
+//     more to post: one load more than the design. (After a sign-up begun on the way to an app the first visit is the
+//     row's own: partition.mjs holds that.)
 //   - c5-login and x4-relogin-address-chooses-nothing: a round that begins at the sign-in page itself passes the
-//     app's entering page and the sign-in page once more (seen; its cause is not shown).
+//     app's entering page and the sign-in page once more (the sign-in page sends a round that came with no request
+//     of the app's frame to the app's entering page for one).
 const LOADS_OVER = (design) => new RegExp(`^\\d+ loads, and the design needs ${design} `);
 const OPEN = openLines(
     SAFARI
@@ -266,8 +274,7 @@ const OPEN = openLines(
               "d4-new-provider": { issue: "3252", says: [LOADS_OVER(9)] },
               "a1-name-taken": { issue: "3252", says: [LOADS_OVER(9)] },
               "a1-passkey-cancelled": { issue: "3252", says: [LOADS_OVER(10)] },
-              "a2-open": { issue: "3252", says: [LOADS_OVER(6), /^the passkey was asked for 1 time\(s\), expected 0$/, /^the vault's page asked 0 time\(s\) \(nothing\), expected 1$/] },
-              "d5-login-another": { issue: "3252", says: [new RegExp(`^STOPPED: did not arrive at ${wallet}: at vault/passkey\\.html, `)] },
+              "a2-open": { issue: "3252", says: [LOADS_OVER(6)] },
               "c5-login": { issue: "3252", says: [LOADS_OVER(9)] },
               "x4-relogin-address-chooses-nothing": { issue: "3252", says: [LOADS_OVER(4)] },
           }

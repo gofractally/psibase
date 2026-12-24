@@ -50,15 +50,13 @@ const B = readableName("pb1");
 const C1 = readableName("pc1");
 const C2 = readableName("pd1");
 accounts({ A, B, C1, C2 });
-// OPEN (open-lines.mjs; gofractally/psibase#3252): after today's sign-up, which ends in Home, an account's first entry
-// into the wallet takes its passkey (the place the sign-in page signs from holds no key of it), and the vault's own
-// page then shows where it would have asked.
+// (After a sign-up, which ends in Home, an account's first entry into another app takes no passkey: the vault's own
+// page hands its frame under the sign-in pages the account's signing key in the visit in which it gives Home's pages
+// theirs, gofractally/psibase#3252. The three checks that were open for it are held as every other.)
 openOn({
-    "first-entry-the-passkey-once": { issue: "3252", says: [/^the passkey: \{"create":1,"get":1,"narrowed":1\}; the vault's passkey page was loaded 2 time\(s\); for the wallet the vault's page shown$/] },
-    "a-second-round-takes-no-passkey": { issue: "3252", says: [/^the second round: the passkey: \{"create":1,"get":1,"narrowed":1\}$/] },
-    "a-new-account-is-chosen-with-no-passkey": { issue: "3252", says: [/^choosing \S+ for the wallet: the passkey: \{"create":0,"get":1,"narrowed":1\}$/] },
-    // OPEN (gofractally/psibase#2905, which decides who leads the visitor there): a press in the wallet that needs a
-    // key its pages do not hold, or one that no longer stands, leads nowhere; the person is told and left on the page.
+    // OPEN (open-lines.mjs; gofractally/psibase#2905, which decides who leads the visitor there): a press in the wallet
+    // that needs a key its pages do not hold, or one that no longer stands, leads nowhere; the person is told and left
+    // on the page.
     "no-key-led-to-the-passkey-and-back": { issue: "2905", says: [/^pressed "Create token" with no key for \S+ under the wallet's pages: led nowhere, the page is still \/issuer$/] },
     "vault-locked-led-to-the-passkey-and-back": { issue: "2905", says: [/^pressed "Create token" with \S+'s vault locked: led nowhere, the page is still \/issuer$/] },
 });
@@ -80,7 +78,8 @@ const visitor = async (label) => {
  * Watches for the vault's page on the way into an app (`/grant.html`) and
  * does what a visitor would: where it asks, presses the control once it is
  * active (`approve`) or the way out; where it only shows, waits. What it
- * showed is noted in `p.grants`.
+ * showed is noted in `p.grants`. (`approve` null: it only looks, and
+ * presses nothing.)
  */
 const atGrantPage = (p, approve = true) => {
     let seen = "";
@@ -101,10 +100,14 @@ const atGrantPage = (p, approve = true) => {
                 // (Seen as it is first shown: the control is not active yet.)
                 const early = await p.page.isDisabled("#act").catch(() => undefined);
                 seen = key;
-                const lede = ((await p.page.textContent("#lede")) ?? "").trim();
+                // NOTED AS IT IS SEEN, before the control is waited for: what carries a sign-up on presses the control
+                // of the vault's pages too (signup-steps.mjs `carryOn`) and may be the first to; the page asked all the same.
+                const asked = { kind: "asked", title, lede: "", inactiveAtFirst: early };
+                p.grants.push(asked);
+                asked.lede = ((await p.page.textContent("#lede", { timeout: 500 }).catch(() => "")) ?? "").trim();
+                if (approve === null) return;
                 await p.page.waitForSelector("#act:not([disabled])", { timeout: 5000 });
-                p.grants.push({ kind: "asked", title, lede, inactiveAtFirst: early });
-                await p.page.click(approve ? "#act" : "#cancel");
+                await p.page.click(approve ? "#act" : "#cancel", { timeout: 5000 });
             }
         } catch {
             // Between pages.
@@ -345,8 +348,7 @@ await step(a, `FIRST ENTRY, end to end: ${A} signs up on the way to the wallet. 
     // THE PASSKEY IS USED ONCE, where it is made: the vault's passkey page is loaded that once (in the window the
     // sign-up goes on in), and the wallet is entered without it.
     const passkeyPages = a.requests.filter((r) => r.method === "GET" && r.url.split(/[?#]/)[0] === `${VAULT}/passkey.html`).length;
-    held(
-        "first-entry-the-passkey-once",
+    check(
         prompts(a).create === 1 && prompts(a).get === 0 && passkeyPages === 1 && a.grants[1].kind === "asked",
         `the passkey: ${JSON.stringify(prompts(a))}; the vault's passkey page was loaded ${passkeyPages} time(s); for the wallet the vault's page ${a.grants[1].kind}`,
     );
@@ -947,7 +949,9 @@ await step(b, `A SIGN-UP WHOSE SEALED KEY IS GONE when the frame asks: ${B} sign
     }
     const rounds = posted(b, "home");
     check(stolen === 1 && rounds.length === 2 && !/again=1/.test(rounds[0].body) && /again=1/.test(rounds[1].body), `rounds: ${rounds.length}; ${rounds.map((r) => (/again=1/.test(r.body) ? "again" : "first")).join(", ")}; taken by something else ${stolen} time(s)`);
-    // Each round went by the vault's own page: it showed in the first (the account was made in this window a moment before), and in the second too.
+    // Each round went by the vault's own page: it showed in the first (the account was made in this window a moment
+    // before); the second, which nobody pressed for, takes no passkey, and the page does there what it does for any
+    // such round (what it did is said at the step's end).
     check(b.grants.length === 2 && b.grants.every((g) => g.title.includes(`home.${rootName}`) && g.title.includes(B)), `the vault's page: ${JSON.stringify(b.grants.map((g) => `${g.kind}: ${g.title}`))}`);
     const by = route(b).split(" > ");
     // The first round was over (the session had come back to Home's entering page) before the vault's page was come by again.
@@ -955,7 +959,7 @@ await step(b, `A SIGN-UP WHOSE SEALED KEY IS GONE when the frame asks: ${B} sign
     const returned = by.indexOf("home/common/enter", first);
     check(by.filter((v) => v === "vault/grant.html").length === 2 && returned > first && by.lastIndexOf("vault/grant.html") > returned, `the visitor went by ${route(b)}`);
     check((await sessionSub(b, "home")) === B, `Home's session is ${await sessionSub(b, "home")}`);
-    held("a-second-round-takes-no-passkey", prompts(b).create === 1 && prompts(b).get === 0, `the second round: the passkey: ${JSON.stringify(prompts(b))}`);
+    check(prompts(b).create === 1 && prompts(b).get === 0, `the second round: the passkey: ${JSON.stringify(prompts(b))}`);
     const placed = grantsIn(await vaultKeeps(b), HOME);
     check(placed.length === 1 && placed[0].app === "home" && placed[0].epoch === 1, `under Home's pages: ${JSON.stringify(placed)}`);
     return `the vault's page ${b.grants.map((g) => g.kind).join(", then ")}; by way of ${route(b)}`;
@@ -1000,7 +1004,7 @@ await step(c, `SWITCHING TO A NEW ACCOUNT FROM THE APP: signed in to the wallet 
     } finally {
         stop();
     }
-    held("a-new-account-is-chosen-with-no-passkey", prompts(c).get === 0 && prompts(c).create === 0, `choosing ${C2} for the wallet: the passkey: ${JSON.stringify(prompts(c))}`);
+    check(prompts(c).get === 0 && prompts(c).create === 0, `choosing ${C2} for the wallet: the passkey: ${JSON.stringify(prompts(c))}`);
     check((await sessionSub(c, wallet)) === C2, `the wallet's session is ${await sessionSub(c, wallet)}`);
     const shown = await pageNames(c, C2, "after switching");
     check(!shown.includes(C1), `the wallet's page still names ${C1}: "${shown.slice(0, 200)}"`);
