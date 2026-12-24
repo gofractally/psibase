@@ -644,6 +644,28 @@ const PAGE: [(&str, &str, &str, &str); 29] = [
     page!("history", "history", r#"{"last":20}"#),
 ];
 
+/// A LINE THAT IS A TRANSFER IS NUMBERED BY THE TOKEN SERVICE: its `seq` is the transfer's number there, whose
+/// low half is the service's own count of all it recorded (the mock's token service counts its own log,
+/// which has not the chain's other records). What both say of such a number is its high half, the time;
+/// the lines' ORDER is held as they come. An answer of the page's `history` with those numbers cut to it.
+pub(super) fn by_time(answer: &Value) -> Value {
+    const OF_A_TRANSFER: [&str; 6] = ["DEPOSIT", "WITHDRAW", "PAYOUT", "MOVE", "ENTER", "EXIT"];
+    let mut answer = answer.clone();
+    if let Some(lines) = answer["data"]["history"].as_array_mut() {
+        for line in lines {
+            if OF_A_TRANSFER.contains(&line["what"].as_str().unwrap_or_default()) {
+                let seq = &line["seq"];
+                let seq = seq
+                    .as_u64()
+                    .or_else(|| seq.as_str().and_then(|s| s.parse().ok()))
+                    .unwrap_or_else(|| panic!("a line's seq: {line}"));
+                line["seq"] = Value::from(seq >> 32);
+            }
+        }
+    }
+    answer
+}
+
 #[psibase::test_case(packages("Tokens", "Ex"))]
 fn the_pages_queries_are_answered_by_the_plugin_over_the_chain_as_over_the_mock(
     chain: Chain,
@@ -700,27 +722,6 @@ fn the_pages_queries_are_answered_by_the_plugin_over_the_chain_as_over_the_mock(
         })
         .collect();
 
-    // A LINE THAT IS A TRANSFER IS NUMBERED BY THE TOKEN SERVICE: its `seq` is the transfer's number there, whose
-    // low half is the service's own count of all it recorded (the mock's token service counts its own log,
-    // which has not the chain's other records). What both say of such a number is its high half, the time;
-    // the lines' ORDER is held as they come.
-    const OF_A_TRANSFER: [&str; 6] = ["DEPOSIT", "WITHDRAW", "PAYOUT", "MOVE", "ENTER", "EXIT"];
-    let by_time = |answer: &Value| -> Value {
-        let mut answer = answer.clone();
-        if let Some(lines) = answer["data"]["history"].as_array_mut() {
-            for line in lines {
-                if OF_A_TRANSFER.contains(&line["what"].as_str().unwrap_or_default()) {
-                    let seq = &line["seq"];
-                    let seq = seq
-                        .as_u64()
-                        .or_else(|| seq.as_str().and_then(|s| s.parse().ok()))
-                        .unwrap_or_else(|| panic!("a line's seq: {line}"));
-                    line["seq"] = Value::from(seq >> 32);
-                }
-            }
-        }
-        answer
-    };
     let mut differences = Vec::new();
     for (((name, file, _, _), chain), mock) in PAGE.iter().zip(&over_chain).zip(&over_mock) {
         assert!(
