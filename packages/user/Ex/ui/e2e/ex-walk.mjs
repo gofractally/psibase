@@ -41,6 +41,7 @@ import {
     PB, PQ, PLACES, SCALE, SETUP, addFromStore, addInStore, answerWallet, atoms, ex, figure, gold, historyLines, inWallet, moved, namedByHome, notNow, offers, openOrAdd, own, sends, sent, sentence,
     silver, takeToken, tally, tokens, walletAsk,
 } from "./ex-page.mjs"; // prettier-ignore
+import { movedAll, sentences, together } from "./ex-page.mjs";
 
 const EX_VEC = process.env.EX_VEC;
 if (!EX_VEC || !fs.existsSync(EX_VEC)) throw new Error("EX_VEC: the model's tool, built from this tree (cargo build -p ex-model --bin ex-vec)");
@@ -321,6 +322,15 @@ try {
         const now = [await x.chosen("#m-base"), await x.chosen("#m-quote")];
         check(now.join() === [GOLD, SILVER].join(), `THE NEW MARKET SHEET CHANGED A TOKEN UNDER WHAT WAS TYPED: it stood with prod.aurum (token ${GOLD}) priced in prod.argent (token ${SILVER}); ${when} it shows "${await x.text("#m-base .hd")}" (token ${now[0]}) priced in "${await x.text("#m-quote .hd")}" (token ${now[1]}), and its line says "${await x.text("#dlg #dmsg")}"`);
     };
+    /**
+     * THE WALLET ASKED ONCE FOR A MARKET'S TWO TRANSFERS: one page, which names `base` atoms of aurum and then `quote`
+     * atoms of argent, each in a payment's own sentence, under its line that the two go together.
+     */
+    const bothNamed = (said, base, quote) => {
+        const named = movedAll(said);
+        return named.length === 2 && named[0][0] === "aurum" && atoms(named[0][1], PB) === base && named[1][0] === "argent" && atoms(named[1][1], PQ) === quote && (said ?? "").includes(together(2));
+    };
+    const bothAsked = (asked, base, quote) => asked.length === 1 && bothNamed(asked[0], base, quote);
     const shareOf = async (x) => Number(((await x.scope.locator("#detailtext").textContent()) ?? "").match(/shares of token (\d+)/)?.[1] ?? 0);
     /**
      * WHAT THE PAGE SAYS IS IN THE WALLET ("In wallet", the Balances rows that are drawn) IS THE WALLET'S OWN, WITH NO
@@ -344,7 +354,7 @@ try {
     // ---------------------------------------------------------------- B2: the network's first market, made on the page
     const bare = await until("the page: no market yet, or a market", async () => ((await exOne.count("#nomarkets")) ? "none" : (await exOne.count("#strip #pair")) ? "some" : undefined));
     if (bare === "none") {
-        await step(one, "B2 no market on the network yet: the page says so, with its one button; ONE makes the first from the page, of two tokens the wallet lists, paid in from the wallet with the market (1,000,000 aurum and 10 argent): the wallet asks TWICE, once for each token, for as long as it has no one question for the several transfers of one action (issue 3230)", async () => {
+        await step(one, "B2 no market on the network yet: the page says so, with its one button; ONE makes the first from the page, of two tokens the wallet lists, paid in from the wallet with the market (1,000,000 aurum and 10 argent): the wallet asks ONCE, for the two transfers together, the aurum first, and Home does not offer to block the exchange", async () => {
             const { page } = one;
             one.markPrompts();
             const pushes = one.pushes.length;
@@ -373,11 +383,13 @@ try {
             await exOne.send("#ok", "the sheet: Create");
             const asked = await sends(one, exOne, "Market created");
             presses += 1 + asked.length + asked.offered;
-            // TWO QUESTIONS OF THE WALLET FOR THE ONE ACTION, and so Home's offer to block may follow: the wallet's call
-            // takes one transfer, and the market's two tokens are two calls. ONE question is the rule (one wallet
-            // question for an action); it waits for the wallet's call that carries several transfers (issue 3230).
-            // When that call is used here this line is "exactly one", and two is the fault.
-            check(asked.length === 2 && moved(asked[0], "aurum", PB) === FIRST.gold && moved(asked[1], "argent", PQ) === FIRST.silver, `the wallet's pages said: ${asked.map(sentence).join(" then ") || "nothing"} (two are expected, one for each token: issue 3230)`);
+            // ONE QUESTION OF THE WALLET FOR THE ONE ACTION (issue 3230): its one page lists the market's two transfers
+            // in the order they are made (the token's, then what it is priced in) under its line that they go
+            // together, and its one answer is for both. Two pages, a page of one transfer, or the two the other way
+            // round, is the fault. HOME'S BAR THAT OFFERS TO BLOCK AN APP WHICH ASKS AGAIN AT ONCE does not come:
+            // nothing was asked again.
+            if (!bothAsked(asked, FIRST.gold, FIRST.silver)) red(one.tag, `THE WALLET DID NOT ASK ONCE FOR THE FIRST MARKET'S TWO TRANSFERS, 1,000,000 aurum then 10 argent, TOGETHER: it asked ${asked.length} time${asked.length === 1 ? "" : "s"}: ${asked.map(sentences).join(" then ") || "nothing"}`);
+            if (asked.offered) red(one.tag, `HOME OFFERED TO BLOCK THE EXCHANGE AFTER THE ONE QUESTION OF THE FIRST MARKET: "${offers.at(-1)}"`);
             purse.one.gold -= FIRST.gold;
             purse.one.silver -= FIRST.silver;
             paidIn("one", 1, FIRST.gold);
@@ -399,7 +411,7 @@ try {
             kept.market = M1;
             fs.writeFileSync(SETUP, JSON.stringify(kept));
             one.read = true;
-            return `${left}; the page said "${says}"; the sheet's tokens, the wallet's: ${listed.join(", ")}; ${presses} PRESSES (New market, the wallet's Let @ex read these, ${presses - asked.offered > 5 ? "the tokens chosen, " : ""}Create, the wallet's Approve twice (one question for each token: issue 3230)${asked.offered ? `, and Not now to Home's bar, which offered to block the app for asking twice at once: "${offers.at(-1)}"` : ""}); the wallet: "${read.slice(0, 90)}…", then ${asked.map(sentence).join(" and ")}; fee ${fee / 1e4}%; market ${M1}, its shares token ${share}; the model: ${said}; ${tally(one, pushes)}`;
+            return `${left}; the page said "${says}"; the sheet's tokens, the wallet's: ${listed.join(", ")}; ${presses} PRESSES (New market, the wallet's Let @ex read these, ${presses - asked.offered > 5 ? "the tokens chosen, " : ""}Create, the wallet's Approve once (ONE question for the two transfers)${asked.offered ? `, and Not now to Home's bar, which offered to block the app: "${offers.at(-1)}"` : ""}); the wallet: "${read.slice(0, 90)}…", then ${asked.map(sentences).join(" and ")}; fee ${fee / 1e4}%; market ${M1}, its shares token ${share}; the model: ${said}; ${tally(one, pushes)}`;
         });
     } else note(one.tag, `the network has a market already (run ${kept.runs} on this chain): the page for a network with none, and the first market made from it, were not walked in this run`);
     await step(one, "B2 the page draws the market: its name, its price, its fee, Live", async () => {
@@ -550,8 +562,10 @@ try {
         await exOne.send("#ok", "the sheet: Create");
         const asked = await sends(one, exOne, "Market created");
         presses += 1 + asked.length + asked.offered; // Create, the wallet's Approve
-        // ONLY WHAT THE EXCHANGE BALANCE LACKS is asked of the wallet: the aurum, all of it. The argent is there.
-        check(asked.length === 1 && moved(asked[0], "aurum", PB) === gold("100"), `the wallet's pages said: ${asked.map(sentence).join(" then ") || "nothing"}`);
+        // ONLY WHAT THE EXCHANGE BALANCE LACKS is asked of the wallet: the aurum, all of it, ONE transfer on the one
+        // page. The argent is there, and no page names it.
+        const lacked = asked.length === 1 ? movedAll(asked[0]) : [];
+        check(lacked.length === 1 && lacked[0][0] === "aurum" && atoms(lacked[0][1], PB) === gold("100"), `the wallet's pages said: ${asked.map(sentences).join(" then ") || "nothing"}`);
         purse.one.gold -= gold("100");
         paidIn("one", 1, gold("100"));
         MM = pools.length + 1;
@@ -674,6 +688,70 @@ try {
         await until('"Show wallet" has gone', async () => (await exTwo.count("#readwallet")) === 0);
         return `the wallet: "${says.slice(0, 120)}…"; passkey asked: ${two.prompts().join(", ") || "nothing"}`;
     });
+    // ---------------------------------------------------------------- ONE QUESTION FOR A MARKET'S TWO TRANSFERS, and what "no" leaves
+    // TWO has both tokens in the wallet and nothing at the exchange: a market of 1 aurum and 2 argent lacks both, and
+    // the wallet is asked ONCE for the two transfers (its page lists both, the aurum first, under its line that they
+    // go together). DECLINED: nothing is paid and no market is made, and the sheet stands with what was typed. THE
+    // SAME PRESS AGAIN asks for the same two transfers in the same order; closed by Home's "×" nothing is decided, and
+    // the press after it finds the same two once more. No market is made here: the sheet is closed with its Cancel.
+    await step(two, "B2 TWO, with nothing at the exchange, starts a market of 1 aurum and 2 argent at a fee of its own: the wallet asks ONCE for the two transfers, the aurum first; declined, nothing is paid and no market is made; Create again asks for the same two in the same order; closed by Home's ×, the same", async () => {
+        const { page } = two;
+        two.markPrompts();
+        const pushes = two.pushes.length;
+        await exTwo.section("chart");
+        await exTwo.press("#pick", "the market's name");
+        await exTwo.press("#newmk", "the picker: New market");
+        await exTwo.scope.locator("#dlg").waitFor({ timeout: T });
+        await until("the sheet's tokens", async () => (await exTwo.text("#ok")) === "Create" && !!(await exTwo.chosen("#m-base")) && !!(await exTwo.chosen("#m-quote")));
+        await twoTokens(exTwo);
+        await exTwo.type("#m-b", "1", "the sheet: the token's amount");
+        await exTwo.type("#m-q", "2", "the sheet: the priced-in amount");
+        // (a fee no market of the two has: a market that stands already is not offered again, and Create is off)
+        await exTwo.type("#m-fee", ((FEE + 9000) / 1e4).toFixed(2), "the sheet: the fee");
+        await tokensStood(exTwo, "with 1, 2 and the fee typed");
+        const said = (text) => movedAll(text).map(([name, amount]) => `${amount} ${name}`).join(" then ") || "no transfer";
+        // (THE WALLET'S RULE FOR A QUESTION ASKED AGAIN: the same transfers in the same order as the first time. Each
+        // later page is held against the first page, which is held against what was typed.)
+        const asFirst = (text) => movedAll(first).length > 0 && said(text) === said(first);
+        // ---- ASKED ONCE, AND DECLINED
+        await exTwo.send("#ok", "the sheet: Create");
+        const first = await answerWallet(two, page, /^Decline$/, "the wallet's page: Decline");
+        if (!bothNamed(first, gold("1"), silver("2"))) red(two.tag, `THE WALLET'S PAGE FOR A MARKET THAT LACKS BOTH TOKENS DOES NOT NAME THE TWO TRANSFERS, 1 aurum then 2 argent, TOGETHER: it names ${said(first)}: ${sentences(first)}`);
+        await until("the wallet's page has gone", async () => !walletAsk(page));
+        await sheetSays(exTwo, "Declined").catch((error) => red(two.tag, error.message));
+        let offered = await notNow(two, page, 'after "Declined"');
+        // (What the sheet holds now is written down, not held: the next press is made with nothing typed again, and
+        // a sheet that had lost an amount would have its Create off.)
+        const kept = [await exTwo.value("#m-b"), await exTwo.value("#m-q")];
+        // ---- THE SAME PRESS AGAIN: the same two transfers in the same order; closed by Home's own "×"
+        await exTwo.send("#ok", "the sheet: Create, again");
+        const second = await walletSays(page);
+        if (!asFirst(second)) red(two.tag, `ASKED AGAIN AFTER "Declined", THE WALLET'S PAGE DOES NOT NAME THE SAME TRANSFERS IN THE SAME ORDER: first ${said(first)}, now ${said(second)}`);
+        await press(two, page, page, "#ask-x", "Home's window over the wallet's page: its ×");
+        await until("the wallet's page has gone", async () => !walletAsk(page));
+        // (What the sheet says of a question that was closed is the page's one line for any question of the wallet's:
+        // the deposit's step above holds it. Here the sheet is waited for until it takes a press again, and what it
+        // says is written down.)
+        await until("the sheet takes a press again", async () => !(await exTwo.scope.locator("#ok").first().isDisabled()), 30000);
+        const closed = await exTwo.text("#dlg #dmsg .said");
+        // ---- AND ONCE MORE, while that question waits: the same two; declined, so that nothing waits after this
+        await exTwo.send("#ok", "the sheet: Create, a third time");
+        const third = await answerWallet(two, page, /^Decline$/, "the wallet's page: Decline");
+        if (!asFirst(third)) red(two.tag, `ASKED AGAIN AFTER THE QUESTION WAS CLOSED, THE WALLET'S PAGE DOES NOT NAME THE SAME TRANSFERS IN THE SAME ORDER: first ${said(first)}, now ${said(third)}`);
+        await until("the wallet's page has gone", async () => !walletAsk(page));
+        await sheetSays(exTwo, "Declined").catch((error) => red(two.tag, error.message));
+        offered += await notNow(two, page, 'after "Declined"');
+        // ---- THE SHEET IS CLOSED. NOTHING PAID AND NOTHING MADE: no transaction left the page; the page says the
+        // wallet has what it had; and nothing is at the exchange (the model's figures: TWO has paid nothing in).
+        await exTwo.press('#dlg button[value="no"]', "the sheet: Cancel");
+        await until("the sheet has gone", async () => (await exTwo.count("#dlg")) === 0);
+        if (two.pushes.length !== pushes) red(two.tag, `A MARKET THAT WAS NOT APPROVED SENT ${two.pushes.length - pushes} TRANSACTION${two.pushes.length - pushes === 1 ? "" : "S"}`);
+        await exTwo.atab("balances");
+        const left = await walletFigure(two, exTwo, [[GOLD, PB, purse.two.gold], [SILVER, PQ, purse.two.silver]], "AFTER A MARKET THAT WAS NOT APPROVED");
+        const { said: model } = await figures([["two", exTwo]], "after a market that was not approved");
+        return `the wallet's one page: ${sentences(first)}; declined: the sheet says "Declined", with "${kept.join('" and "')}" still in it; Create again: ${said(second)}; closed by Home's ×: the sheet says "${closed}"; Create a third time: ${said(third)}; declined; the sheet closed with Cancel; ${left}; the model: ${model}${offered ? `; Home's bar offered to block the app for asking again at once, ${offered} time${offered === 1 ? "" : "s"}: Not now` : ""}; ${tally(two, pushes)}`;
+    });
+    if (stopHere("asked")) throw Object.assign(new Error("stopped where asked"), { stopped: true });
     await step(two, "B3 TWO's deposit of 1,000 argent under the dock, 390 wide: the sheet says what is in the wallet; ONE press of Deposit, the wallet's page over ours, Approve, and it is in", async () => {
         const { page } = two;
         two.markPrompts();
@@ -974,11 +1052,59 @@ try {
         }, { fatal: false });
     } // prettier-ignore
 
+    // ---------------------------------------------------------------- B2: a market paid from the exchange balance alone
+    // ONE holds both tokens at the exchange by now: a market of 1 aurum and 2 argent lacks neither, and THE WALLET IS
+    // ASKED NOTHING: no page of the wallet's comes between Create and "Market created", and one transaction makes it.
+    const FEE3 = FEE + 5000, fee3Text = (FEE3 / 1e4).toFixed(2); // prettier-ignore
+    await step(one, `B2 a market made of what is at the exchange: 1 aurum and 2 argent, fee ${fee3Text}%; both are there, and the wallet is asked nothing`, async () => {
+        one.markPrompts();
+        const pushes = one.pushes.length;
+        const there = [(await exOne.available(GOLD)) ?? 0n, (await exOne.available(SILVER)) ?? 0n];
+        check(there[0] >= gold("1") && there[1] >= silver("2"), `the walk's premise, 1 aurum and 2 argent at the exchange: ONE has ${there[0]} and ${there[1]} atoms there`);
+        await exOne.section("chart");
+        await exOne.up("the market's name");
+        await exOne.press("#pick", "the market's name");
+        await exOne.press("#newmk", "the picker: New market");
+        await exOne.scope.locator("#dlg").waitFor({ timeout: T });
+        await until("the sheet's tokens", async () => (await exOne.text("#ok")) === "Create" && !!(await exOne.chosen("#m-base")) && !!(await exOne.chosen("#m-quote")));
+        await twoTokens(exOne);
+        await exOne.type("#m-b", "1", "the sheet: the token's amount");
+        await exOne.type("#m-q", "2", "the sheet: the priced-in amount");
+        await exOne.type("#m-fee", fee3Text, "the sheet: the fee");
+        await tokensStood(exOne, "with 1, 2 and the fee typed");
+        await exOne.send("#ok", "the sheet: Create");
+        const asked = await sends(one, exOne, "Market created");
+        if (asked.length || asked.offered) red(one.tag, `THE WALLET WAS ASKED FOR A MARKET THE EXCHANGE BALANCE COVERS: ${asked.length} page${asked.length === 1 ? "" : "s"} of the wallet's (${asked.map(sentences).join(" then ") || "none"})${asked.offered ? ", and Home's bar offered to block the app" : ""}`);
+        // (What a wallet's page that should not have come moved all the same is counted, so that the figures after
+        // this step are the walk's own: one fault is one red.)
+        for (const [token, name, places, key] of [[1, "aurum", PB, "gold"], [2, "argent", PQ, "silver"]]) {
+            const paid = asked.flatMap(movedAll).filter((m) => m[0] === name).reduce((sum, m) => sum + atoms(m[1], places), 0n);
+            if (paid) (paidIn("one", token, paid), (purse.one[key] -= paid));
+        } // prettier-ignore
+        const mine = pools.length + 1;
+        did("one", "createMarket", { base: 1, quote: 2, baseAmount: String(gold("1")), quoteAmount: String(silver("2")), feePpm: FEE3 });
+        const M3 = await until("the new market is shown", async () => ((await exOne.text("#feestat")) === `${fee3Text}%` ? exOne.shown() : 0));
+        check(M3 > M2, `the market shown is ${M3}`);
+        const share = await shareOf(exOne);
+        check(share > SILVER && !PLACES.has(share), `the market's share token is ${share}`);
+        PLACES.set(share, PB);
+        pools.push([share, mine + 2, "shares of the market paid from the exchange balance"]);
+        const { vector, said } = await figures([["one", exOne]], "after the market paid from the exchange balance");
+        check(vector.steps[steps.length - 1].expect.refused === null, `the model refuses the market: ${vector.steps[steps.length - 1].expect.refused}`);
+        check(one.pushes.length - pushes === 1, `${one.pushes.length - pushes} transactions left the page for the one market`);
+        // (back to the people's own market, where the walk goes on: its Balances drawn again, both tokens' rows)
+        await exOne.market(M2);
+        await exOne.atab("balances");
+        await until("Balances of the people's market", async () => (await exOne.available(GOLD)) !== null && (await exOne.available(SILVER)) !== null);
+        return `market ${M3} (the model's ${mine}), shares are token ${share}; the wallet's pages: ${asked.length}; the model: ${said}; ${tally(one, pushes)}`;
+    });
+
     // ---------------------------------------------------------------- B8: back to the wallet
     await step(one, "B8 ONE withdraws 50 argent: the wallet's page over ours says what moves, its button; Available is down, and what the page says is in the wallet", async () => {
         one.markPrompts();
         const pushes = one.pushes.length;
-        const before = await exOne.available(SILVER);
+        // (the row is waited for: right after another market was shown the table is drawn anew)
+        const before = (await until("argent's row in Balances", async () => { const there = await exOne.available(SILVER); return there === null ? undefined : { there }; })).there; // prettier-ignore
         await exOne.press(`#acct tr[data-token="${SILVER}"] [data-fund="withdraw"]`, "Balances: Withdraw on argent");
         await exOne.scope.locator("#dlg").waitFor({ timeout: T });
         await exOne.type("#mv-amt", "50", "the sheet: the amount");

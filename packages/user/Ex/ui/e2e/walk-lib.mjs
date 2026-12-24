@@ -154,7 +154,7 @@ export const person = async (label, { width, height, scheme = "light" }) => {
 };
 
 // ------------------------------------------------------------------ looking, then pressing where it is drawn
-const inWindow = (box, vp) => !!box && box.y >= 0 && box.y + box.height <= vp.height + 0.5 && box.x >= 0 && box.x + box.width <= vp.width + 0.5;
+export const inWindow = (box, vp) => !!box && box.y >= 0 && box.y + box.height <= vp.height + 0.5 && box.x >= 0 && box.x + box.width <= vp.width + 0.5;
 const atRest = async (page, loc) => {
     let box = await loc.boundingBox();
     for (const end = Date.now() + 3000; Date.now() < end; ) {

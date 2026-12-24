@@ -76,7 +76,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { CHAIN, OUT, handOff, keeper, pushAsProducer } from "./chain-lib.mjs";
 import { ENGINE, T, check, closeBrowser, counts, frameOf, freeName, homeState, note, notes, openApp, person, press, red, reds, scrolled, shot, signUp, step, until, words } from "./walk-lib.mjs";
-import { PB, PQ, PLACES, SCALE, SETUP, addFromStore, answerWallet, atoms, ex, gold, historyLines, inWallet, moved, namedByHome, offers, own, sends, sent, sentence, silver, takeToken, tally, tokens, walletAsk } from "./ex-page.mjs"; // prettier-ignore
+import { PB, PQ, PLACES, SCALE, SETUP, addFromStore, answerWallet, atoms, ex, gold, historyLines, inWallet, moved, movedAll, namedByHome, offers, own, sends, sent, sentence, sentences, silver, takeToken, tally, together, tokens, walletAsk } from "./ex-page.mjs"; // prettier-ignore
 
 const EX_VEC = process.env.EX_VEC;
 if (!EX_VEC || !fs.existsSync(EX_VEC)) throw new Error("EX_VEC: the model's tool, built from this tree (cargo build -p ex-model --bin ex-vec)");
@@ -366,11 +366,14 @@ try {
         const modes = await x.scope.locator("#form #modes button").evaluateAll((all) => all.map((b) => `${b.textContent.trim()}${b.getAttribute("aria-pressed") === "true" ? " (on)" : ""}`));
         hold(lender, modes.join(", ") === "Spot (on), Margin", `(1) THE FORM OF A MARKET MADE WITH MARGIN OPEN DOES NOT OFFER SPOT AND MARGIN, OPEN ON SPOT: it has "${modes.join(", ")}"`);
         hold(lender, asks(await addressOf(x)).market === String(M), `(7) THE ADDRESS DOES NOT SAY THE MARKET JUST MADE (${M}): "${await addressOf(x)}"`);
-        // ONE QUESTION FOR ONE ACTION is the rule. What the wallet asked for the one market is said as it was.
-        const forMarket = asked.length;
-        if (forMarket !== 1) note(lender.tag, `THE WALLET ASKED ${forMarket} TIMES FOR THE ONE MARKET (both tokens paid in from the wallet): ${asked.map(sentence).join(" then ")}`);
+        // ONE QUESTION FOR ONE ACTION (issue 3230): the wallet's one page lists the market's two transfers in the
+        // order they are made, the aurum first, each in a payment's own sentence under its line that they go
+        // together; and Home does not offer to block the exchange after it, for nothing was asked again.
+        const forMarket = asked.length, named = forMarket === 1 ? movedAll(asked[0]) : []; // prettier-ignore
+        hold(lender, forMarket === 1 && named.length === 2 && named[0][0] === "aurum" && atoms(named[0][1], PB) === POOL.gold && named[1][0] === "argent" && atoms(named[1][1], PQ) === POOL.silver && asked[0].includes(together(2)), `(1) THE WALLET DID NOT ASK ONCE FOR THE MARKET'S TWO TRANSFERS, 1,000,000 aurum then 2,000,000 argent, TOGETHER: it asked ${forMarket} time${forMarket === 1 ? "" : "s"}: ${asked.map(sentences).join(" then ") || "nothing"}`);
+        hold(lender, asked.offered === 0, `(1) HOME OFFERED TO BLOCK THE EXCHANGE AFTER THE ONE QUESTION OF A NEW MARKET: "${offers.at(-1)}"`);
         check(lender.pushes.length - pushes === 1, `${lender.pushes.length - pushes} transactions left the page for the one market`);
-        return `market ${M}, "${await x.text("#strip")}"; the page calls its tokens ${called.join(" and ")}; its form: ${modes.join(", ")}; the address: "${await addressOf(x)}"; THE WALLET'S QUESTIONS: ${readSays ? "1 to let the exchange read, " : ""}${forMarket} for the market (${asked.map(sentence).join(" then ")})${asked.offered ? "; Home's bar offered to block the app for asking again at once: Not now" : ""}; ${tally(lender, pushes)}`;
+        return `market ${M}, "${await x.text("#strip")}"; the page calls its tokens ${called.join(" and ")}; its form: ${modes.join(", ")}; the address: "${await addressOf(x)}"; THE WALLET'S QUESTIONS: ${readSays ? "1 to let the exchange read, " : ""}${forMarket} for the market (${asked.map(sentences).join(" then ")})${asked.offered ? "; Home's bar offered to block the app for asking again at once: Not now" : ""}; ${tally(lender, pushes)}`;
     });
     if (stopHere("market")) throw stopped();
 

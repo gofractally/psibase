@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { act as walletAct, heldFor } from "../../../Tokens/ui/e2e/groups.mjs";
 import { OUT, ROOT, handOff, pushAsProducer, cli } from "./chain-lib.mjs";
-import { T, check, frameOf, homeScreen, homeState, note, openApp, press, storeList, until, words } from "./walk-lib.mjs";
+import { T, check, frameOf, homeScreen, homeState, inWindow, note, openApp, press, scrolled, storeList, until, words } from "./walk-lib.mjs";
 import { namesOf } from "./pooled.mjs";
 
 export const SETUP = path.join(OUT, "walk", "setup.json");
@@ -178,10 +178,18 @@ export const answerWallet = async (p, page, button, what) => {
     const says = words(await frame.locator("body").innerText());
     // (Home covers the wallet's page for a moment after it shows, and the wallet's button is off for as long: a
     // person sees it greyed and waits. Waited for here as what it is: the button on, and the page what the window shows.)
+    // A PAGE OF SEVERAL TRANSFERS IS LONGER THAN A SMALL WINDOW (met at 390x844: its Approve is in the window, its
+    // Decline under the window's foot). A person scrolls the wallet's page to the button they want: done here as
+    // theirs, kept, and said once at the end with what else was reached by scrolling.
     await until("the wallet's button is on and nothing covers it", async () => {
         if (await b.isDisabled()) return false;
         if (scope === page) return true;
-        const box = await b.boundingBox();
+        let box = await b.boundingBox();
+        if (box && !inWindow(box, page.viewportSize())) {
+            scrolled.add(`${p.view}: ${what}`);
+            await b.scrollIntoViewIfNeeded().catch(() => {});
+            box = await b.boundingBox();
+        }
         return !!box && (await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.tagName === "IFRAME", [box.x + box.width / 2, box.y + box.height / 2]));
     });
     await press(p, page, scope, b, what);
@@ -230,6 +238,16 @@ export const moved = (said, name, places) => {
     const m = new RegExp(`Move ([\\d.,]+) prod\\.${name} from your balance to your account at @ex`).exec(said ?? "");
     return m ? atoms(m[1], places) : null;
 };
+/**
+ * Every transfer to the exchange that a page of the wallet's names, in the order the page says them: the token's
+ * name and the amount as the page writes it. (One question for the several transfers of one action lists each of
+ * them in a payment's own sentence.)
+ */
+export const movedAll = (said) => [...(said ?? "").matchAll(/Move ([\d.,]+) prod\.(\w+) from your balance to your account at @ex/g)].map((m) => [m[2], m[1]]);
+/** The wallet's line over the several transfers of one question. */
+export const together = (n) => `${n} transfers, together: all of them or none.`;
+/** What a page of the wallet's said of several transfers, for a line of the walk: from its first transfer on. */
+export const sentences = (said) => `"${(said ?? "").slice(Math.max(0, (said ?? "").indexOf("Move")), Math.max(0, (said ?? "").indexOf("Move")) + 330)}"`;
 export const sentence = (said) => `"${(said ?? "").slice(Math.max(0, (said ?? "").indexOf("Move")), Math.max(0, (said ?? "").indexOf("Move")) + 110)}"`;
 export const tally = (p, pushes) => `passkey asked: ${p.prompts().join(", ") || "nothing"}; transactions: ${p.pushes.length - pushes}`;
 /** Home names who asks through whom, over the wallet's own page, which is a frame of Home's. */
@@ -286,11 +304,23 @@ export const ex = (p, page, scope) => {
             await until(`${what} is on`, async () => !(await x.scope.locator(selector).first().isDisabled()), 20000);
             return x.press(selector, what);
         },
+        /**
+         * The page scrolled back up to its strip, where the strip's top is above the frame's (a long page that was
+         * scrolled to a button further down): a person who wants the market's name scrolls up to it. Kept, and said
+         * at the end with what else was reached by scrolling.
+         */
+        up: async (what) => {
+            const strip = x.scope.locator("#strip").first();
+            if (!(await strip.evaluate((el) => el.getBoundingClientRect().top < 0).catch(() => false))) return;
+            scrolled.add(`${p.view}: ${what}`);
+            await strip.scrollIntoViewIfNeeded().catch(() => {});
+        },
         /** The market shown is `id` (the picker, where it is another). */
         shown: async () => Number(((await x.scope.locator("#detailtext").textContent().catch(() => "")) ?? "").match(/^market (\d+) /)?.[1] ?? 0),
         market: async (id) => {
             if ((await x.shown()) !== id) {
                 await x.section("chart");
+                await x.up("the market's name");
                 await x.press("#pick", "the market's name");
                 await x.press(`#picker [data-mk="${id}"]`, `the picker: market ${id}`);
             }
