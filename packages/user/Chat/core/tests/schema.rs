@@ -72,6 +72,7 @@ fn sample(name: &str) -> Option<ChatWire> {
                 alice.account,
                 1,
                 1000,
+                0,
                 "good morning",
                 Some([9; 16]),
                 &[[8; 16]],
@@ -617,6 +618,7 @@ fn a_room_line_names_the_messages_its_writer_held_inside_what_it_signs() {
             alice.account,
             1,
             1000,
+            0,
             "x",
             None,
             after,
@@ -668,6 +670,7 @@ fn a_room_line_names_the_messages_its_writer_held_inside_what_it_signs() {
         alice.account,
         u32::MAX,
         u64::MAX,
+        u32::MAX,
         &"x".repeat(MAX_ROOM_TEXT),
         Some([9; 16]),
         &held[..MAX_ROOM_AFTER],
@@ -694,6 +697,7 @@ fn a_room_line_is_clear_and_signed_by_its_author_within_its_bounds() {
         alice.account,
         1,
         1000,
+        0,
         "good morning",
         Some([9; 16]),
         &[],
@@ -713,6 +717,7 @@ fn a_room_line_is_clear_and_signed_by_its_author_within_its_bounds() {
         |l: &mut RoomLine| l.line.room = "other".into(),
         |l: &mut RoomLine| l.line.reply_to = None,
         |l: &mut RoomLine| l.line.at_ms += 1,
+        |l: &mut RoomLine| l.line.expire += 1,
         |l: &mut RoomLine| l.line.salt[0] ^= 1,
     ] {
         let mut changed = line.clone();
@@ -734,7 +739,18 @@ fn a_room_line_is_clear_and_signed_by_its_author_within_its_bounds() {
     );
     // Bounds: a room's name is 3 to 32 bytes, a line 1 to MAX_ROOM_TEXT.
     let make = |room: &str, text: &str| {
-        make_room_line(&alice.id, room, SALT, alice.account, 1, 1, text, None, &[])
+        make_room_line(
+            &alice.id,
+            room,
+            SALT,
+            alice.account,
+            1,
+            1,
+            0,
+            text,
+            None,
+            &[],
+        )
     };
     assert!(
         make("abc", "x").is_ok()

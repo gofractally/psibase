@@ -104,6 +104,7 @@ fn willing<'a>(room: &'a str, key: &'a PinnedKey, now_ms: u64) -> Reception<'a> 
             name: room,
             admins_only: false,
             wait_ms: 0,
+            timer: 0,
         },
         key,
         standing: Standing {

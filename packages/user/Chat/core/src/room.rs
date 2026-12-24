@@ -39,6 +39,12 @@
 //! mean that id. A copy of a line that another member signs is another
 //! line with another id, and shadows nothing.
 //!
+//! A LINE ENDS. A room may have a timer, and a line may ask for an end of
+//! its own (`RoomLineSigned::expire`). [`line_end`] is the one place that
+//! says when a line ends: the judge drops a line at or past its end, live
+//! and as history, and whatever keeps a line or passes it on asks the same
+//! function. A note has no end.
+//!
 //! A DELETE ACTS ON LINES ONLY. A line's id and a note's are made under
 //! two labels, so the 32 bytes of a note show nobody to be the writer of
 //! a line. A holder of the right to delete may name any id; a delete that
@@ -47,8 +53,8 @@
 use crate::clear::{room_line_id_of, room_note_id, verify_room_line, verify_room_note, ClearError};
 use crate::keys::PinnedKey;
 use crate::wire::{
-    RoomDelete, RoomLine, RoomNote, RoomNoteSigned, RoomNoteWhat, ROOM_LIVE_WINDOW_MS,
-    ROOM_RATE_BURST, ROOM_RATE_EVERY_MS,
+    RoomDelete, RoomLine, RoomLineSigned, RoomNote, RoomNoteSigned, RoomNoteWhat,
+    ROOM_LIVE_WINDOW_MS, ROOM_RATE_BURST, ROOM_RATE_EVERY_MS,
 };
 use crate::Id;
 use std::collections::BTreeSet;
@@ -81,6 +87,10 @@ pub struct Room<'a> {
     pub admins_only: bool,
     /// How long after joining an account writes nothing, in milliseconds.
     pub wait_ms: u64,
+    /// The room's timer in seconds; 0: off. As the caller read it for the
+    /// line's time: which time's setting a line is judged by is the
+    /// caller's, as the standing is.
+    pub timer: u32,
 }
 
 /// How a line reached this device.
@@ -140,6 +150,8 @@ pub enum Dropped {
     /// Dated later than the receiver's time and the window; or, live,
     /// earlier.
     OutOfTime,
+    /// A line at or past its end ([`line_end`]).
+    Ended,
     /// Live, and faster than its writer's rate.
     TooFast,
 }
@@ -161,14 +173,35 @@ impl Judged {
     }
 }
 
+/// A line's end, in milliseconds: its own time, and then the smallest
+/// non-zero of the room's timer and the line's own `expire`, which are
+/// seconds. Neither is non-zero: the line does not end. A line that asks
+/// for longer than the room allows is not refused: it lives the room's
+/// time.
+///
+/// THE ONE PLACE THAT SAYS A LINE'S END. `timer`: the room's, as the
+/// caller read it for the line's time. A line is over AT its end: at that
+/// millisecond and after it.
+pub fn line_end(line: &RoomLineSigned, timer: u32) -> Option<u64> {
+    let life = match (timer, line.expire) {
+        (0, 0) => return None,
+        (0, own) => own,
+        (rooms, 0) => rooms,
+        (rooms, own) => rooms.min(own),
+    };
+    Some(line.at_ms.saturating_add(1000 * u64::from(life)))
+}
+
 /// What every line and every note is held to, whoever wrote it and whatever
-/// it says. `right`: what is asked of a note's author beyond that.
+/// it says. `end`: a line's end; a note has none. `right`: what is asked of
+/// a note's author beyond that.
 fn judged(
     at: &Reception,
     room: &str,
     at_ms: u64,
     signed: impl FnOnce() -> Result<(), ClearError>,
     line: bool,
+    end: Option<u64>,
     right: impl FnOnce() -> Result<(), Dropped>,
 ) -> Result<Rate, Dropped> {
     if at.seen {
@@ -197,6 +230,11 @@ fn judged(
         || (live && at_ms.saturating_add(ROOM_LIVE_WINDOW_MS) < at.now_ms)
     {
         return Err(Dropped::OutOfTime);
+    }
+    // (However it arrives; and before the rate: an ended line costs its
+    // writer nothing.)
+    if end.is_some_and(|end| at.now_ms >= end) {
+        return Err(Dropped::Ended);
     }
     if !live {
         return Ok(at.rate);
@@ -228,7 +266,9 @@ fn said(judged: Result<Rate, Dropped>) -> Judged {
 /// it is signed for this room; its author is a member, was not removed,
 /// joined at least the room's wait before it wrote, and is an administrator
 /// where only they write; it is not dated later than the receiver's time
-/// and the window; and, live, not earlier, and within its writer's rate.
+/// and the window; live, it is not dated earlier; it is not at or past its
+/// end ([`line_end`], by the room's timer handed in); and, live, it is
+/// within its writer's rate.
 pub fn judge_line(line: &RoomLine, at: &Reception) -> Judged {
     said(judged(
         at,
@@ -236,14 +276,16 @@ pub fn judge_line(line: &RoomLine, at: &Reception) -> Judged {
         line.line.at_ms,
         || verify_room_line(line, at.key),
         true,
+        line_end(&line.line, at.room.timer),
         || Ok(()),
     ))
 }
 
 /// Judges a note on a message of a public room that reached this device.
 ///
-/// A note is held to all a line is held to but one thing: where only
-/// administrators write, a member still takes back a line of its own. And
+/// A note is held to all a line is held to but two things: where only
+/// administrators write, a member still takes back a line of its own; and
+/// a note has no end, whatever the room's timer. And
 /// its author must have the right to say what it says. PINNED, or no
 /// longer: by a holder of the right to pin. TAKEN BACK: by a holder of the
 /// right to delete; or by the line's own author, who shows that it is so.
@@ -264,6 +306,7 @@ pub fn judge_note(note: &RoomNote, at: &Reception) -> Judged {
         note.note.at_ms,
         || verify_room_note(note, at.key),
         false,
+        None,
         || match &note.note.what {
             RoomNoteWhat::Delete(_) if rights & RIGHT_DELETE != 0 => Ok(()),
             RoomNoteWhat::Delete(RoomDelete {

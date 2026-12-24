@@ -662,6 +662,10 @@ pub struct RoomLineSigned {
     /// The version of `author`'s key row that signed.
     pub author_version: u32,
     pub at_ms: u64,
+    /// The seconds after `at_ms` at which the line ends by its writer's
+    /// own wish; 0: none of its own. The room's timer may end it sooner,
+    /// and never later (`crate::room::line_end`).
+    pub expire: u32,
     #[psio(max = 2000)]
     pub text: String,
     pub reply_to: Option<Id>,

@@ -126,7 +126,9 @@ is gone, and `salt`, 16 random bytes of the writer, stands in its place. A line'
 from the line's author and from what the author signed (`core/src/clear.rs`, `room_line_id`). `room-note`: its own
 `id` is gone too (computed the same way, under a label of the notes' own); and "taken back" names its line by a
 record: the line's id and, when the line's own author takes it back, the 32 bytes that author signed, by which
-anybody sees that the note's author wrote the line.
+anybody sees that the note's author wrote the line. And `room-line` gained `expire`: the seconds after which the
+line ends by its writer's own wish, 0 for none of its own; when a line ends is one function, `line_end` in
+`core/src/room.rs`.
 
 ## 6. What the dock checks — STRICT OR WARN AWAITS THE OWNER
 

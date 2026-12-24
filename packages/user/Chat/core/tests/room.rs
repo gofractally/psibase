@@ -9,8 +9,8 @@ use chat_core::clear::{
 };
 use chat_core::keys::{verify_digest, PinnedKey};
 use chat_core::room::{
-    earlier, judge_line, judge_note, missing, Arrival, Asked, Before, Dropped, Earlier, Judged,
-    Pinned, Rate, Reception, Room, Standing, RIGHT_DELETE, RIGHT_PIN,
+    earlier, judge_line, judge_note, line_end, missing, Arrival, Asked, Before, Dropped, Earlier,
+    Judged, Pinned, Rate, Reception, Room, Standing, RIGHT_DELETE, RIGHT_PIN,
 };
 use chat_core::schema::{self, Carrier, ChatWire};
 use chat_core::wire::*;
@@ -243,6 +243,7 @@ fn reception(key: &PinnedKey) -> Reception<'_> {
             name: ROOM,
             admins_only: false,
             wait_ms: 0,
+            timer: 0,
         },
         key,
         standing: member(),
@@ -261,6 +262,7 @@ fn line(by: &Who, at_ms: u64) -> RoomLine {
         by.account,
         by.version,
         at_ms,
+        0,
         "hello",
         None,
         &[],
@@ -393,6 +395,7 @@ fn what_is_dropped_is_not_passed_on() {
         Dropped::AdminsOnly,
         Dropped::NoRight,
         Dropped::OutOfTime,
+        Dropped::Ended,
         Dropped::TooFast,
     ]
     .into_iter()
@@ -580,6 +583,125 @@ fn a_writer_has_ten_lines_at_once_and_then_one_a_second() {
     assert_eq!(
         judge_line(&line(&alice, again), &history),
         Judged::Accepted(rate)
+    );
+}
+
+// ------------------------------------------------------------ a line's end
+
+/// A line of `by` written at `at_ms` that asks to end `expire` seconds on.
+fn ending(by: &Who, at_ms: u64, expire: u32) -> RoomLine {
+    make_room_line(
+        &by.id,
+        ROOM,
+        SALT,
+        by.account,
+        by.version,
+        at_ms,
+        expire,
+        "hello",
+        None,
+        &[],
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_line_ends_by_the_smallest_non_zero_of_the_rooms_timer_and_its_own() {
+    let alice = who(1);
+    let end = |timer: u32, expire: u32| line_end(&ending(&alice, NOW, expire).line, timer);
+    // Neither: it does not end. One of the two: that one. Both: the smaller, whichever of the two it is.
+    assert_eq!(
+        [
+            end(0, 0),
+            end(60, 0),
+            end(0, 30),
+            end(60, 30),
+            end(30, 60),
+            end(30, 30),
+        ],
+        [
+            None,
+            Some(NOW + 60_000),
+            Some(NOW + 30_000),
+            Some(NOW + 30_000),
+            Some(NOW + 30_000),
+            Some(NOW + 30_000),
+        ]
+    );
+    // The longest life there is, in whole; and from the latest time there is it does not wrap.
+    let late = ending(&alice, u64::MAX - 5, u32::MAX).line;
+    assert_eq!(
+        [end(0, u32::MAX), line_end(&late, 0)],
+        [Some(NOW + 4_294_967_295_000), Some(u64::MAX)]
+    );
+}
+
+#[test]
+fn a_line_at_or_past_its_end_is_dropped_live_and_as_history() {
+    let alice = who(1);
+    let key = alice.pin();
+    // A room whose lines live a minute.
+    let at = Reception {
+        room: Room {
+            timer: 60,
+            ..reception(&key).room
+        },
+        ..reception(&key)
+    };
+    let ended = Judged::Dropped(Dropped::Ended);
+    // Written a minute less a millisecond ago: taken. Written a minute ago: it is at its end.
+    let (last, over) = (line(&alice, NOW - 59_999), line(&alice, NOW - 60_000));
+    assert_eq!(
+        [judge_line(&last, &at), judge_line(&over, &at)],
+        [once(), ended]
+    );
+    // As history the same two, and the same two answers.
+    assert_eq!(
+        [
+            judge_line(&last, &as_history(at)),
+            judge_line(&over, &as_history(at))
+        ],
+        [Judged::Accepted(Rate::default()), ended]
+    );
+    // The line's own end, sooner than the room's. And one that asks for longer than the room allows is not
+    // refused: it lives the room's time.
+    assert_eq!(
+        [
+            judge_line(&ending(&alice, NOW - 4_999, 5), &at),
+            judge_line(&ending(&alice, NOW - 5_000, 5), &at),
+            judge_line(&ending(&alice, NOW - 59_999, 600), &at),
+            judge_line(&ending(&alice, NOW - 60_000, 600), &at),
+        ],
+        [once(), ended, once(), ended]
+    );
+    // In a room with no timer the line's own end holds alone.
+    let plain = reception(&key);
+    assert_eq!(
+        [
+            judge_line(&ending(&alice, NOW - 4_999, 5), &plain),
+            judge_line(&ending(&alice, NOW - 5_000, 5), &plain),
+        ],
+        [once(), ended]
+    );
+    // ITS PLACE AMONG THE REASONS: after the time, and before the rate. Live, older than the window and past
+    // its end: out of time. At its end, from a writer whose rate is spent: ended, and it costs the writer
+    // nothing.
+    let old = line(&alice, NOW - ROOM_LIVE_WINDOW_MS - 1);
+    let spent = Rate {
+        clear_at_ms: NOW + ROOM_RATE_BURST * ROOM_RATE_EVERY_MS,
+    };
+    assert_eq!(
+        [
+            judge_line(&old, &at),
+            judge_line(&over, &Reception { rate: spent, ..at })
+        ],
+        [Judged::Dropped(Dropped::OutOfTime), ended]
+    );
+    // A NOTE HAS NO END: a day old, in the room whose lines live a minute, it is taken as history.
+    let delete = note_at(&alice, NOW - 86_400_000, takes_back_own(&last));
+    assert_eq!(
+        judge_note(&delete, &as_history(at)),
+        Judged::Accepted(Rate::default())
     );
 }
 
@@ -949,6 +1071,7 @@ fn full(by: &Who) -> RoomLineSigned {
         by.account,
         by.version,
         NOW,
+        30,
         "hello",
         Some(MESSAGE),
         &[[1; 16], [2; 16]],
@@ -970,6 +1093,7 @@ fn a_lines_id_is_another_when_any_one_thing_it_signs_is() {
             author: alice.account,
             author_version: alice.version,
             at_ms: NOW,
+            expire: 30,
             text: "hello".into(),
             reply_to: Some(MESSAGE),
             after: vec![[1; 16], [2; 16]],
@@ -986,6 +1110,7 @@ fn a_lines_id_is_another_when_any_one_thing_it_signs_is() {
     assert_ne!(with(|l| l.author += 1), Ok(id), "the author");
     assert_ne!(with(|l| l.author_version += 1), Ok(id), "the version");
     assert_ne!(with(|l| l.at_ms += 1), Ok(id), "the time");
+    assert_ne!(with(|l| l.expire += 1), Ok(id), "its own end");
     assert_ne!(with(|l| l.text.push('!')), Ok(id), "the text");
     assert_ne!(with(|l| l.reply_to = None), Ok(id), "what it answers");
     assert_ne!(with(|l| l.after.truncate(1)), Ok(id), "the earlier");
@@ -1031,6 +1156,7 @@ fn a_copy_of_a_line_that_another_member_signs_is_another_line_and_shadows_nothin
         mallory.account,
         mallory.version,
         NOW,
+        good.line.expire,
         &good.line.text,
         good.line.reply_to,
         &good.line.after,

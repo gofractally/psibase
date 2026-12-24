@@ -205,7 +205,8 @@ pub fn room_line_id_of(author: Account, signed: &[u8; 32]) -> Id {
 /// A line's id. NO LINE CARRIES ITS ID: every device computes it from the
 /// line's author and from what the author signed, which is all of the
 /// record. So nobody picks an id: a line whose room, salt, author, key
-/// version, time, text, reply or earlier messages differ has another id,
+/// version, time, own end, text, reply or earlier messages differ has
+/// another id,
 /// and a copy that another member signs has another id too and shadows
 /// nothing.
 ///
@@ -218,7 +219,9 @@ pub fn room_line_id(line: &RoomLineSigned) -> Result<Id, ClearError> {
 }
 
 /// A line of the public room `room`, by `author`. `salt`: 16 fresh random
-/// bytes, the caller's to draw (this crate draws nothing). `after`: the
+/// bytes, the caller's to draw (this crate draws nothing). `expire`: the
+/// seconds after `at_ms` at which the line ends by its writer's own wish,
+/// 0: none of its own (`crate::room::line_end`). `after`: the
 /// newest messages of the room this device holds, at most
 /// `MAX_ROOM_AFTER`. They are inside what is signed, as all of the line
 /// is.
@@ -230,6 +233,7 @@ pub fn make_room_line(
     author: Account,
     author_version: u32,
     at_ms: u64,
+    expire: u32,
     text: &str,
     reply_to: Option<Id>,
     after: &[Id],
@@ -240,6 +244,7 @@ pub fn make_room_line(
         author,
         author_version,
         at_ms,
+        expire,
         text: text.to_string(),
         reply_to,
         after: after.to_vec(),
