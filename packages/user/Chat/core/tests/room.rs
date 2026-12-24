@@ -4,7 +4,7 @@
 //! messages before the oldest it holds (`chat_core::room`).
 
 mod common;
-use chat_core::clear::{make_room_line, make_room_note, verify_room_note, ClearError};
+use chat_core::clear::{make_room_line, make_room_note, ClearError};
 use chat_core::keys::{verify_digest, PinnedKey};
 use chat_core::room::{
     earlier, judge_line, judge_note, missing, Arrival, Asked, Before, Dropped, Earlier, Judged,
@@ -55,7 +55,7 @@ fn a_room_note_is_clear_and_signed_by_its_author_under_a_label_of_its_own() {
             what: RoomNoteWhat::Delete(MESSAGE),
         }
     );
-    assert_eq!(verify_room_note(&delete, &alice.pin()), Ok(()));
+    assert_eq!(note_believed(&delete, &alice.pin()), Ok(()));
     // THE LABEL, spelled here as it is published: what is signed is SHA-256 of it and then the packed note.
     assert!(verify_digest(
         &alice.pin().sign,
@@ -69,7 +69,7 @@ fn a_room_note_is_clear_and_signed_by_its_author_under_a_label_of_its_own() {
         RoomNoteWhat::Pin(None),
     ] {
         let note = note(&alice, what.clone());
-        assert_eq!(verify_room_note(&note, &alice.pin()), Ok(()), "{what:?}");
+        assert_eq!(note_believed(&note, &alice.pin()), Ok(()), "{what:?}");
         let packed = schema::pack(&ChatWire::RoomNote(note.clone())).unwrap();
         assert!(!open_envelope(&packed).unwrap().sealed);
         assert_eq!(
@@ -79,8 +79,9 @@ fn a_room_note_is_clear_and_signed_by_its_author_under_a_label_of_its_own() {
         );
     }
     // Anything changed: the room, the note's own id, its time, the message it names, what it says of it; and, of
-    // a note that pins, that it pins.
+    // a note that pins, that it pins. And nothing changed, but another's signature under the author's name.
     let pin = note(&alice, RoomNoteWhat::Pin(Some(MESSAGE)));
+    let forged = signed_by_hand(&bob, delete.note.clone());
     let changed: Vec<_> = [
         (
             &delete,
@@ -96,25 +97,22 @@ fn a_room_note_is_clear_and_signed_by_its_author_under_a_label_of_its_own() {
     .map(|(of, change)| {
         let mut changed = of.clone();
         change(&mut changed);
-        verify_room_note(&changed, &alice.pin())
+        changed
     })
+    .chain([forged])
+    .map(|note| note_believed(&note, &alice.pin()))
     .collect();
-    assert_eq!(changed, [Err(ClearError::BadSignature); 6]);
-    // Another account's key; another version of the author's key row; another's signature under the author's name.
+    assert_eq!(changed, [unsigned(ClearError::BadSignature); 7]);
+    // Another account's key; another version of the author's key row.
     assert_eq!(
-        verify_room_note(&delete, &bob.pin()),
-        Err(ClearError::WrongSender)
+        note_believed(&delete, &bob.pin()),
+        unsigned(ClearError::WrongSender)
     );
     let mut later = alice.pin();
     later.version = 2;
     assert_eq!(
-        verify_room_note(&delete, &later),
-        Err(ClearError::WrongKeyVersion)
-    );
-    let forged = signed_by_hand(&bob, delete.note.clone());
-    assert_eq!(
-        verify_room_note(&forged, &alice.pin()),
-        Err(ClearError::BadSignature)
+        note_believed(&delete, &later),
+        unsigned(ClearError::WrongKeyVersion)
     );
     // A room's name is 3 to 32 bytes. No note is made of another; and one its author signed by hand is none.
     let make = |room: &str| {
@@ -153,10 +151,10 @@ fn a_room_note_is_clear_and_signed_by_its_author_under_a_label_of_its_own() {
                     ..delete.note.clone()
                 },
             );
-            verify_room_note(&note, &alice.pin())
+            note_believed(&note, &alice.pin())
         })
         .collect();
-    assert_eq!(by_hand, [Err(ClearError::Malformed); 2]);
+    assert_eq!(by_hand, [unsigned(ClearError::Malformed); 2]);
     // The largest note there is: signed, packed on its own, and whole through the room's carrier.
     let largest = make_room_note(
         &alice.id,

@@ -5,8 +5,8 @@
 
 mod common;
 use chat_core::clear::{
-    make_knock, make_room_line, make_room_note, make_welcome, verify_knock, verify_room_line,
-    verify_welcome, ClearError, KNOCK_WINDOW_MS,
+    make_knock, make_room_line, make_room_note, make_welcome, verify_knock, verify_welcome,
+    ClearError, KNOCK_WINDOW_MS,
 };
 use chat_core::hello::make_hello;
 use chat_core::schema::{self, Carrier, ChatWire, MessageError, MessageSchema, Messages, Refused};
@@ -625,7 +625,7 @@ fn a_room_line_names_the_messages_its_writer_held_inside_what_it_signs() {
     // As many as the bound, those given and in the order given; and none.
     let line = make(&held[..MAX_ROOM_AFTER]).unwrap();
     assert_eq!(line.line.after, held[..MAX_ROOM_AFTER]);
-    assert_eq!(verify_room_line(&line, &alice.pin()), Ok(()));
+    assert_eq!(line_believed(&line, &alice.pin()), Ok(()));
     assert_eq!(make(&[]).unwrap().line.after, Vec::<[u8; 16]>::new());
     // One more than the bound is no line: it is not made, does not pack and does not verify.
     let mut over = line.clone();
@@ -634,12 +634,12 @@ fn a_room_line_names_the_messages_its_writer_held_inside_what_it_signs() {
         (
             make(&held).err(),
             psio::try_to_pssz(&over).is_err(),
-            verify_room_line(&over, &alice.pin())
+            line_believed(&over, &alice.pin())
         ),
         (
             Some(ClearError::Malformed),
             true,
-            Err(ClearError::Malformed)
+            unsigned(ClearError::Malformed)
         )
     );
     // INSIDE WHAT IS SIGNED: one fewer, none, another message, another order; and one more, on a line that named
@@ -656,10 +656,10 @@ fn a_room_line_names_the_messages_its_writer_held_inside_what_it_signs() {
     .map(|(of, change)| {
         let mut changed = of.clone();
         change(&mut changed);
-        verify_room_line(&changed, &alice.pin())
+        line_believed(&changed, &alice.pin())
     })
     .collect();
-    assert_eq!(changed, [Err(ClearError::BadSignature); 5]);
+    assert_eq!(changed, [unsigned(ClearError::BadSignature); 5]);
     // The largest line there is: signed, packed on its own, and whole through the room's carrier.
     let largest = make_room_line(
         &alice.id,
@@ -699,7 +699,7 @@ fn a_room_line_is_clear_and_signed_by_its_author_within_its_bounds() {
         &[],
     )
     .unwrap();
-    assert_eq!(verify_room_line(&line, &alice.pin()), Ok(()));
+    assert_eq!(line_believed(&line, &alice.pin()), Ok(()));
     // Through the envelope, as a room's log will carry it.
     let packed = schema::pack(&ChatWire::RoomLine(line.clone())).unwrap();
     assert!(!open_envelope(&packed).unwrap().sealed);
@@ -718,19 +718,19 @@ fn a_room_line_is_clear_and_signed_by_its_author_within_its_bounds() {
         let mut changed = line.clone();
         change(&mut changed);
         assert_eq!(
-            verify_room_line(&changed, &alice.pin()),
-            Err(ClearError::BadSignature)
+            line_believed(&changed, &alice.pin()),
+            unsigned(ClearError::BadSignature)
         );
     }
     assert_eq!(
-        verify_room_line(&line, &bob.pin()),
-        Err(ClearError::WrongSender)
+        line_believed(&line, &bob.pin()),
+        unsigned(ClearError::WrongSender)
     );
     let mut other = alice.pin();
     other.version = 2;
     assert_eq!(
-        verify_room_line(&line, &other),
-        Err(ClearError::WrongKeyVersion)
+        line_believed(&line, &other),
+        unsigned(ClearError::WrongKeyVersion)
     );
     // Bounds: a room's name is 3 to 32 bytes, a line 1 to MAX_ROOM_TEXT.
     let make = |room: &str, text: &str| {
@@ -759,8 +759,8 @@ fn a_room_line_is_clear_and_signed_by_its_author_within_its_bounds() {
     let mut short = line.clone();
     short.line.room = "ab".into();
     assert_eq!(
-        verify_room_line(&short, &alice.pin()),
-        Err(ClearError::Malformed)
+        line_believed(&short, &alice.pin()),
+        unsigned(ClearError::Malformed)
     );
     assert!(
         schema::pack(&ChatWire::RoomLine(

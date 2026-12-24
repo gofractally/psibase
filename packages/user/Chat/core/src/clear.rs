@@ -4,6 +4,11 @@
 //! on one of its messages). Each is signed by
 //! its sender's chat signing key under a label of its own, and verified
 //! against the key row of the version it names.
+//!
+//! A ROOM'S LINE AND NOTE ARE VERIFIED INSIDE THE CRATE ONLY. That a line
+//! is its author's says nothing of the room it came in, nor of what its
+//! author may do there: `crate::room` asks all of it, and is the one door
+//! that says a line or a note is good.
 
 use crate::keys::{verify_digest, Identity, PinnedKey};
 use crate::label::{digest, Label};
@@ -200,8 +205,9 @@ pub fn make_room_line(
 }
 
 /// Whether a line is its author's: signed by `author`, the key row of the
-/// account and version the line names.
-pub fn verify_room_line(line: &RoomLine, author: &PinnedKey) -> Result<(), ClearError> {
+/// account and version the line names. (For `crate::room::judge_line`,
+/// which asks the rest.)
+pub(crate) fn verify_room_line(line: &RoomLine, author: &PinnedKey) -> Result<(), ClearError> {
     let said = &line.line;
     if !line_allowed(said) {
         return Err(ClearError::Malformed);
@@ -253,8 +259,8 @@ pub fn make_room_note(
 
 /// Whether a note is its author's: signed by `author`, the key row of the
 /// account and version the note names. (Whether its author MAY say what it
-/// says is not asked here.)
-pub fn verify_room_note(note: &RoomNote, author: &PinnedKey) -> Result<(), ClearError> {
+/// says is not asked here: `crate::room::judge_note` asks it, and the rest.)
+pub(crate) fn verify_room_note(note: &RoomNote, author: &PinnedKey) -> Result<(), ClearError> {
     let said = &note.note;
     if !room_named(&said.room) {
         return Err(ClearError::Malformed);
