@@ -619,7 +619,10 @@ dialog.wide{width:min(480px,calc(100vw - 24px))}
      where the row does not hold the press: closed, it stands in 35 px of the form and is pressed over its 44 all
      the same: its box reaches down over the empty band above the lines (no field and no line of the form stands
      under it).
-   A price, a stop's amount and the fields of Advanced have the form's whole width, the token in the box. */
+   A price, a stop's amount and the fields of Advanced have the form's whole width, the token in the box.
+   THE PRICE'S LABEL STANDS INSIDE ITS BOX, AT THE LEFT (form.tsx `PriceLabel`; both forms): the figure is written from
+   the right as everywhere, its token after it, and the label takes no line of its own over the box (that line is the
+   order's lines' instead). The amount and the total keep their labels over their boxes. */
 @media (max-width:700px){
   #form{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:8px;grid-auto-flow:row dense}
   #form>*{grid-column:1/-1}
@@ -638,6 +641,7 @@ dialog.wide{width:min(480px,calc(100vw - 24px))}
   #form .fld.half>span em{flex:0 1 auto;display:flex;min-width:0;font-style:normal}
   #form .fld.half .inp{padding:0 10px}
   #form .fld.half .inp input{padding-right:0}
+  #form .inp>.lbl{flex:none;margin-right:8px;font-size:12px;color:var(--ink2);white-space:nowrap}
   #form>.pct{margin-top:6px}
   #form>.fold{margin-top:0}
   #form>.fold[aria-expanded=false]{margin-bottom:-9px}

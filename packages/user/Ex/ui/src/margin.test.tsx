@@ -771,3 +771,127 @@ describe("the History's lines of a loan paid back and of a payout (`?margin=`): 
         ]);
     });
 });
+
+/** The page in a window of that size (the size is put back after): the unit tests' DOM answers media queries by it. */
+const sized = async <T,>(width: number, height: number, walk: () => Promise<T>): Promise<T> => {
+    const happy = (window as unknown as { happyDOM: { setViewport(size: { width: number; height: number }): void } }).happyDOM;
+    await act(async () => happy.setViewport({ width, height }));
+    try {
+        return await walk();
+    } finally {
+        await act(async () => happy.setViewport({ width: 1024, height: 768 }));
+    }
+};
+
+describe("the price's label: over its box in a wide window, inside the box at the left on a phone", () => {
+    /** The price's field: what the field holds, what its box holds, and how often the label is on the page. */
+    const field = (doc: Document) => ({
+        field: [...one(doc, "#f-price").children].map((e) => e.id || e.className),
+        box: [...one(doc, "#f-price .inp").children].map((e) => e.id || e.tagName.toLowerCase()),
+        labels: doc.querySelectorAll("#l-price").length,
+        says: one(doc, "#l-price").textContent,
+        // (the amount and the total: each label a child of its field, over its box)
+        over: ["#f-amount", "#f-total"].map((f) => [one(doc, f).firstElementChild?.tagName.toLowerCase(), one(doc, f).lastElementChild?.className]),
+    });
+    for (const [form, query] of [["the spot form", ""], ["the margin form", "margin=long&type=limit"]]) {
+        it(`${form}, a wide window: the label is the field's first piece, over the box, and the box holds the figure and its token`, async () => {
+            const doc = await page(query);
+            expect(field(doc)).toEqual({ field: ["l-price", "inp"], box: ["price", "em"], labels: 1, says: "Price", over: [["span", "inp"], ["span", "inp"]] });
+        });
+        it(`${form}, on a phone, at both heights: the label is the box's first piece, the figure after it and the token last, and the field has no line over its box; the amount and the total keep their labels over their boxes`, async () => {
+            for (const [width, height] of [[390, 844], [402, 670]]) {
+                await sized(width, height, async () => {
+                    const doc = await page(query);
+                    expect([width, height, field(doc)]).toEqual([width, height, { field: ["inp"], box: ["l-price", "price", "em"], labels: 1, says: "Price", over: [["span", "inp"], ["span", "inp"]] }]);
+                    // (it is the field's own label still: inside the label element that holds the field)
+                    expect(one(doc, "#l-price").closest("label")?.contains(one(doc, "#price"))).toBe(true);
+                    await act(async () => root?.unmount());
+                });
+            }
+        });
+    }
+});
+
+describe("the margin form's head in a short phone window", () => {
+    /** The head: whether it folds, its pieces in the order they stand (hidden ones marked), and what its press says of itself. */
+    const head = (doc: Document) => {
+        const el = one(doc, "#mhead"), press = el.querySelector("#mfold");
+        return {
+            fold: el.getAttribute("data-fold"),
+            pieces: [...el.children].map((e) => (e.id || (e.querySelector("#mlevel, #mliqnow")?.id ?? e.firstElementChild?.textContent ?? "")) + ((e as HTMLElement).hidden ? " (hidden)" : "")),
+            press: press && { tag: press.tagName.toLowerCase(), open: press.getAttribute("aria-expanded"), opens: press.getAttribute("aria-controls"), says: press.getAttribute("aria-label") },
+        };
+    };
+    const there = (doc: Document) => until("the loan's level in the head", () => !!doc.querySelector("#mhead #mlevel") && !!doc.querySelector("#mhead #mowed"));
+
+    it("opens closed, to its line of the margin level and the liq. price: what is borrowed and the balance are there and hidden, after that line and its press; the press says it is closed and names the two it opens", async () => {
+        await sized(402, 670, async () => {
+            const doc = await page("margin=long&type=limit");
+            await there(doc);
+            expect(head(doc)).toEqual({ fold: "closed", pieces: ["mlevel", "mliqnow", "mfold", "mloan (hidden)", "mcoll (hidden)"], press: { tag: "button", open: "false", opens: "mloan mcoll", says: "Borrowed and collateral" } });
+            // (the two it names are on the page, each once)
+            expect(["mloan", "mcoll"].map((id) => doc.querySelectorAll("#" + id).length)).toEqual([1, 1]);
+        });
+    });
+
+    it("a press opens what is borrowed, with its rate, and the balance's two lines, in place under that line; the press says it is open and is the same press, the focus still on it; pressed again it closes them", async () => {
+        await sized(402, 670, async () => {
+            const doc = await page("margin=long&type=limit");
+            await there(doc);
+            const press = one(doc, "#mfold") as HTMLElement;
+            press.focus();
+            await act(async () => press.click());
+            expect(head(doc)).toEqual({ fold: "open", pieces: ["mlevel", "mliqnow", "mfold", "mloan", "mcoll"], press: { tag: "button", open: "true", opens: "mloan mcoll", says: "Borrowed and collateral" } });
+            expect([one(doc, "#mfold") === press, doc.activeElement === press]).toEqual([true, true]);
+            expect([one(doc, "#mloan").textContent?.replace(/\s+/g, " "), [...doc.querySelectorAll("#mcoll .of")].map((line) => line.textContent)]).toEqual(["Borrowed4,000 USD @ 2.17% APR", ["0.1 BTC", "0 USD"]]);
+            await act(async () => press.click());
+            expect([head(doc).fold, head(doc).press?.open, head(doc).pieces.slice(3), one(doc, "#mfold") === press, doc.activeElement === press]).toEqual(["closed", "false", ["mloan (hidden)", "mcoll (hidden)"], true, true]);
+        });
+    });
+
+    it("what was opened is kept nowhere: the page loaded again opens closed", async () => {
+        await sized(402, 670, async () => {
+            let doc = await page("margin=long&type=limit");
+            await there(doc);
+            await press(doc, "#mfold");
+            expect(head(doc).fold).toBe("open");
+            await act(async () => root?.unmount());
+            doc = await page("margin=long&type=limit");
+            await there(doc);
+            expect([head(doc).fold, head(doc).press?.open]).toEqual(["closed", "false"]);
+        });
+    });
+
+    it("the margin level's row keeps its own press on the closed head: it opens its guide and leaves the head closed", async () => {
+        await sized(402, 670, async () => {
+            const doc = await page("margin=long&type=limit");
+            await there(doc);
+            await press(doc, "#mhead .lvrow");
+            expect([!!doc.querySelector("#lguide"), head(doc).fold, head(doc).press?.open]).toEqual([true, "closed", "false"]);
+        });
+    });
+
+    it("with nothing owed the press names the balance as the head does, and the head is closed the same", async () => {
+        await sized(402, 670, async () => {
+            const doc = await page("margin=none");
+            await until("the head", () => !!doc.querySelector("#mhead #mfold"));
+            expect([head(doc).fold, head(doc).press?.says, head(doc).pieces.slice(2)]).toEqual(["closed", "Borrowed and margin balance", ["mfold", "mloan (hidden)", "mcoll (hidden)"]]);
+        });
+    });
+
+    it("in a phone window that is not short (390x844), in the lowest that is not (730 high), and in a wide one, the head stands open as it did: no press, its lines in their order, none hidden; one pixel lower (729) it folds", async () => {
+        for (const [width, height] of [[390, 844], [402, 730], [1024, 768], [1280, 600]]) {
+            await sized(width, height, async () => {
+                const doc = await page("margin=long&type=limit");
+                await there(doc);
+                expect([width, height, head(doc)]).toEqual([width, height, { fold: null, pieces: ["mloan", "mcoll", "mlevel", "mliqnow"], press: null }]);
+                await act(async () => root?.unmount());
+            });
+        }
+        await sized(402, 729, async () => {
+            const doc = await page("margin=long&type=limit");
+            await there(doc);
+            expect(head(doc).fold).toBe("closed");
+        });
+    });
+});
