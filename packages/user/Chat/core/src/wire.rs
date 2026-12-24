@@ -46,6 +46,11 @@ pub const MAX_ROOM_WANTED: usize = 64;
 pub const MAX_ANSWER_LINES: usize = 64;
 pub const MAX_ANSWER_NOTES: usize = 65;
 pub const MAX_ROOM_ANSWER: usize = MAX_FRAME - 64;
+/// The slots a device keeps of a room, and as many marks, unless its
+/// caller says another number (`crate::held`).
+pub const ROOM_KEEP: u32 = 2000;
+/// The writers of a room a device keeps a rate for at once.
+pub const ROOM_RATES: usize = 4096;
 /// The most bytes of a packed `Frame`.
 pub const MAX_FRAME: usize = 16 * 1024;
 /// The most bytes of a signalling event's data (`chat::signal`).
@@ -879,6 +884,62 @@ pub struct RowAad {
     pub key: Vec<u8>,
 }
 
+/// One row of what a device keeps of a public room (`crate::held`): row
+/// `n` of the room. Row 0 is the room's head; every other is one slot or
+/// one mark.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+pub struct RoomRow {
+    pub room: RoomName,
+    pub n: u32,
+    pub what: RoomRowWhat,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+pub enum RoomRowWhat {
+    Head(RoomHead),
+    /// A line that is held.
+    Line(RoomKept),
+    /// A line that was held and taken back: its place, and the delete
+    /// note that holds.
+    Gone(RoomGone),
+    /// A line that was held and has ended: its place.
+    Ended(RoomKey),
+    /// A delete of a line that was never held: by the note's time and
+    /// the line's id, with the note.
+    Mark(RoomGone),
+}
+
+/// What a device keeps of a room beside its slots and marks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+pub struct RoomHead {
+    /// The most slots, and the most marks.
+    pub keep: u32,
+    /// This device made the room.
+    pub made_here: bool,
+    /// The newest place the bound ever dropped; none: it dropped none.
+    pub edge: Option<RoomKey>,
+    /// The pin note that holds.
+    pub pin: Option<RoomNote>,
+    /// The highest row number in use.
+    pub top: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+pub struct RoomKept {
+    pub key: RoomKey,
+    pub line: RoomLine,
+    /// The line's end, as said when it was taken.
+    pub end: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+pub struct RoomGone {
+    pub key: RoomKey,
+    /// The delete note's id.
+    pub note_id: Id,
+    pub note: RoomNote,
+}
+
 pub const MAX_ROW: usize = 1024 * 1024;
 pub const MAX_ROW_TABLE: usize = 64;
 pub const MAX_ROW_KEY: usize = 1024;
@@ -917,6 +978,7 @@ wire! {
     RoomNote => MAX_ROOM_NAME + 140,
     RoomAsk => MAX_ROOM_NAME + 16 * MAX_ROOM_WANTED + 65,
     RoomAnswer => MAX_ROOM_ANSWER,
+    RoomRow => 2 * MAX_ROOM_NAME + MAX_ROOM_TEXT + 16 * MAX_ROOM_AFTER + 186,
     SignedOp => 1024,
     Op => 1024,
     Entry => MAX_STATE_KEY + MAX_STATE_VALUE + 64,

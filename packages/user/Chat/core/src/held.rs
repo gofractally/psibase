@@ -1,0 +1,853 @@
+//! THE ROOM A DEVICE KEEPS: everything one device holds of ONE public room,
+//! and the only way anything gets into it or out of it ([`HeldRoom`]).
+//!
+//! Pure, like the judge (`crate::room`), which it uses as it is: it reads
+//! no chain, no clock and no store and draws no random bytes. The time,
+//! the writer's key and standing and the room's settings are handed in
+//! with each call ([`Writer`]), and every call that changes the value
+//! answers WHAT TO WRITE ([`Writes`]): the caller keeps the rows, and the
+//! value is made again from them ([`HeldRoom::from_rows`]).
+//!
+//! TAKING IN ([`HeldRoom::take_line`], [`HeldRoom::take_note`]). The value
+//! computes the id, knows whether it was seen, and asks the judge. What
+//! the judge dropped is dropped. What it accepted is kept, unless the
+//! holder has a reason of its own ([`Why`]). PASSED ON is only what
+//! arrived live, was accepted, and was kept or changed something: nothing
+//! dropped, nothing that arrived as history, and no note that says
+//! nothing new. A writer's rate is charged for what is passed on and for
+//! nothing else.
+//!
+//! WHAT IS KEPT. SLOTS, in one order, by ([`RoomKey`]) the line's time and
+//! then its id; at most `keep` of them (handed in at making, at least 2).
+//! A slot is a LINE; or GONE, a line that was taken back: its text is not
+//! in the value from that call on, the slot keeps its place and holds the
+//! delete note; or ENDED, a line whose end has come: its place and its id
+//! and nothing else. Over `keep`, the oldest slot leaves, whatever it is.
+//! THE EDGE is the newest place the bound ever dropped. Nothing at or
+//! under it is taken again, and it never moves back: so a line that was
+//! held and taken back NEVER RETURNS, since its Gone slot leaves only as
+//! the oldest, and then the edge is at or above it.
+//!
+//! MARKS are what is known of deletes of lines the value never held: the
+//! delete note, by the note's time and then the line's id; at most `keep`
+//! of them, the oldest leaves first, and one at or under the edge is
+//! dropped. A mark shows a page nothing and takes no slot: a member that
+//! sends deletes of ids nobody holds, for as long as it likes, pushes out
+//! no line. While its mark is kept, the line is not taken if it comes.
+//! THAT IS A LIMIT: a line the value never held can return when its mark
+//! has left as the oldest of `keep`.
+//!
+//! A DELETE TAKES BACK A LINE DATED AT OR BEFORE THE NOTE, and one dated
+//! before its line does nothing, in whichever order the two come: a note
+//! that comes first gives the value no time for the line but its own. Of
+//! two delete notes of one line the newer holds (the later time, and of
+//! two of one time the larger id of the note), as of two pin notes.
+//!
+//! THE PIN. The holding pin note is kept, to be given on. The pinned line
+//! is never the slot that leaves for the bound; it ends and is taken back
+//! like any other. When the pin moves away from a slot at or under the
+//! edge, that slot stood there for the pin alone and leaves at once. A
+//! LIMIT: a line at or under the edge is not taken for being pinned (it
+//! may be one that was taken back, and nothing is known of what the bound
+//! dropped): of a pin that names one, a page reads the id and no line.
+//!
+//! THE END. Every call that changes the value is handed the time and
+//! first turns the lines whose end has come ([`crate::room::line_end`],
+//! as said when the line was taken) into Ended slots; nothing runs by
+//! itself. What a page reads is asked with a time too and never shows an
+//! ended line. An ended id that a held line names is known, not missing.
+//! A LIMIT: a device that never held the ended line has no such slot; the
+//! line is dropped by the judge if it comes, and its id stays missing
+//! there.
+//!
+//! EVERY BOUND, and what holds it:
+//! - slots (lines, Gone, Ended together): `keep`, by the oldest leaving;
+//! - marks: `keep`, by the oldest leaving;
+//! - the delete note of a Gone slot or a mark: one each; the pin note: one;
+//! - the writers' rates: `ROOM_RATES`. A writer whose time has come is let
+//!   go; a live line or note of one more writer is not taken ([`Why::Busy`]);
+//! - seen: nothing of its own. A line is seen while its slot is a Line or
+//!   Ended; a note while it is the holding pin note or the note of a Gone
+//!   slot or a mark. What could come again otherwise is stopped by a rule:
+//!   the edge, [`Why::TakenBack`], [`Why::Older`].
+//!
+//! Each thing a writer has believed live costs its rate once and takes at
+//! most one slot or one mark, so a member writing as fast as its rate
+//! allows moves the bounds by nothing.
+//!
+//! ROWS. Row 0 is the head; every slot and every mark is one row, at the
+//! lowest free number from 1; the head says the highest in use, so one
+//! room is read alone by its numbers. A call that takes a line or a note
+//! puts at most 2 rows and drops at most 2, and beyond those: one put for
+//! each line that ended by the time handed in, and one drop for each mark
+//! that a risen edge passed. NOT WRITTEN: the writers' rates. A value made
+//! again has every writer with nothing on account (a burst is forgiven).
+//!
+//! TWO VALUES THAT TOOK THE SAME accepted lines and notes show a page the
+//! same, in whatever order they came, WHILE NEITHER HAS DROPPED FOR ITS
+//! BOUND. At the bound the order tells: a line taken back after it was
+//! held keeps a slot, one taken back before it came keeps none.
+
+use crate::clear::{room_line_id, room_note_id};
+use crate::keys::PinnedKey;
+use crate::room::{
+    earlier, judge_line, judge_note, line_end, Arrival, Before, Dropped, Earlier, Judged, Pinned,
+    Rate, Reception, Room, Standing,
+};
+use crate::wire::{
+    Account, RoomDelete, RoomGone, RoomHead, RoomKept, RoomKey, RoomLine, RoomName, RoomNote,
+    RoomNoteWhat, RoomRow, RoomRowWhat, ROOM_RATES,
+};
+use crate::Id;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What the caller read of a writer, for the time of the line or the note
+/// handed in with it: the key row at the version it names, the standing,
+/// and the room's settings (`crate::room::Room`).
+#[derive(Debug, Clone, Copy)]
+pub struct Writer {
+    pub key: PinnedKey,
+    pub standing: Standing,
+    pub admins_only: bool,
+    pub wait_ms: u64,
+    pub timer: u32,
+}
+
+/// A reason of the holder's own not to take what the judge accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// A line that the value knows was taken back.
+    TakenBack,
+    /// At or under the edge, or older than everything a full value holds.
+    BeyondKept,
+    /// Live, and `ROOM_RATES` other writers are on account.
+    Busy,
+    /// A note that is not newer than the one that holds.
+    Older,
+    /// A delete dated before the line it names.
+    BeforeItsLine,
+    /// A delete that names a note the value holds.
+    NotALine,
+    /// A delete of a line whose end has come.
+    LineEnded,
+}
+
+/// What became of a line or a note that was handed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// Accepted, and kept: a line has its slot; a note holds.
+    Kept,
+    /// The judge dropped it.
+    Dropped(Dropped),
+    /// The judge accepted it, and the holder did not take it.
+    Left(Why),
+}
+
+/// What the caller's store is to do after a call: the rows to put, and
+/// the numbers of the rows to drop. No number is in both.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Writes {
+    pub put: Vec<RoomRow>,
+    pub drop: Vec<u32>,
+}
+
+impl Writes {
+    fn put(&mut self, row: RoomRow) {
+        self.drop.retain(|n| *n != row.n);
+        self.put.push(row);
+    }
+
+    fn dropped(&mut self, n: u32) {
+        self.put.retain(|put| put.n != n);
+        self.drop.push(n);
+    }
+}
+
+/// The answer to a line or a note handed in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Took {
+    pub what: Outcome,
+    /// Whether the device hands it to its neighbours.
+    pub pass_on: bool,
+    pub writes: Writes,
+}
+
+/// A line as a page reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown<'a> {
+    pub id: Id,
+    pub author: Account,
+    pub at_ms: u64,
+    pub text: &'a str,
+    pub reply_to: Option<Id>,
+    /// Something before this line is missing: it names a message the
+    /// value does not know, and it is the lowest of the lines in a row
+    /// that do. Never said of the lowest slot of all: what lies before
+    /// that is [`HeldRoom::earlier`]'s to say.
+    pub gap: bool,
+}
+
+#[derive(Debug, Clone)]
+enum Slot {
+    /// The line, and its end as said when it was taken.
+    Line(RoomLine, Option<u64>),
+    /// The delete note that holds, and its id.
+    Gone(Id, RoomNote),
+    Ended,
+}
+
+/// Everything a device holds of one public room. See the module.
+#[derive(Debug, Clone)]
+pub struct HeldRoom {
+    name: RoomName,
+    keep: u32,
+    made_here: bool,
+    /// Each with its row's number.
+    slots: BTreeMap<RoomKey, (u32, Slot)>,
+    /// By the note's time and the line's id: the row's number, the note's
+    /// id, the note.
+    marks: BTreeMap<RoomKey, (u32, Id, RoomNote)>,
+    edge: Option<RoomKey>,
+    pin: Option<RoomNote>,
+    // Made from those.
+    pinned: Pinned,
+    /// A slot's place by its line's id; a mark's by its line's id.
+    ids: BTreeMap<Id, RoomKey>,
+    marked: BTreeMap<Id, RoomKey>,
+    /// The ids of the delete notes held.
+    notes: BTreeSet<Id>,
+    /// The Line slots that end, by their end.
+    ends: BTreeSet<(u64, RoomKey)>,
+    /// The highest row number in use, and the free ones under it.
+    top: u32,
+    free: BTreeSet<u32>,
+    // In memory only.
+    rates: BTreeMap<Account, Rate>,
+}
+
+impl HeldRoom {
+    /// A room of which nothing is held yet, and its first row. `keep`: the
+    /// most slots, and the most marks; at least 2 (`ROOM_KEEP` is the
+    /// caller's default). `made_here`: this device made the room.
+    pub fn new(name: RoomName, keep: u32, made_here: bool) -> (HeldRoom, Writes) {
+        let room = HeldRoom {
+            name,
+            keep: keep.max(2),
+            made_here,
+            slots: BTreeMap::new(),
+            marks: BTreeMap::new(),
+            edge: None,
+            pin: None,
+            pinned: Pinned::default(),
+            ids: BTreeMap::new(),
+            marked: BTreeMap::new(),
+            notes: BTreeSet::new(),
+            ends: BTreeSet::new(),
+            top: 0,
+            free: BTreeSet::new(),
+            rates: BTreeMap::new(),
+        };
+        let writes = Writes {
+            put: vec![room.head()],
+            drop: vec![],
+        };
+        (room, writes)
+    }
+
+    /// The value again, from the rows written for the room `name`; rows of
+    /// other rooms are passed over. None: the room has no head among them.
+    pub fn from_rows(name: &RoomName, rows: impl IntoIterator<Item = RoomRow>) -> Option<HeldRoom> {
+        let rows: Vec<RoomRow> = rows.into_iter().filter(|row| row.room == *name).collect();
+        let head = rows.iter().find_map(|row| match &row.what {
+            RoomRowWhat::Head(head) => Some(head.clone()),
+            _ => None,
+        })?;
+        let (mut room, _) = HeldRoom::new(name.clone(), head.keep, head.made_here);
+        room.edge = head.edge;
+        room.top = head.top;
+        room.free = (1..=head.top).collect();
+        if let Some(note) = head.pin {
+            room.pinned.take(&note.note);
+            room.pin = Some(note);
+        }
+        for row in rows {
+            room.free.remove(&row.n);
+            match row.what {
+                RoomRowWhat::Head(_) => {}
+                RoomRowWhat::Line(kept) => {
+                    room.ends.extend(kept.end.map(|end| (end, kept.key)));
+                    room.ids.insert(kept.key.id, kept.key);
+                    room.slots
+                        .insert(kept.key, (row.n, Slot::Line(kept.line, kept.end)));
+                }
+                RoomRowWhat::Gone(gone) => {
+                    room.ids.insert(gone.key.id, gone.key);
+                    room.notes.insert(gone.note_id);
+                    room.slots
+                        .insert(gone.key, (row.n, Slot::Gone(gone.note_id, gone.note)));
+                }
+                RoomRowWhat::Ended(key) => {
+                    room.ids.insert(key.id, key);
+                    room.slots.insert(key, (row.n, Slot::Ended));
+                }
+                RoomRowWhat::Mark(mark) => {
+                    room.marked.insert(mark.key.id, mark.key);
+                    room.notes.insert(mark.note_id);
+                    room.marks
+                        .insert(mark.key, (row.n, mark.note_id, mark.note));
+                }
+            }
+        }
+        Some(room)
+    }
+
+    /// Every row of the value, by its number: what a store holds that took
+    /// every [`Writes`] the value answered.
+    pub fn rows(&self) -> Vec<RoomRow> {
+        let mut rows = vec![self.head()];
+        rows.extend(
+            self.slots
+                .iter()
+                .map(|(key, (n, slot))| self.slot_row(key, *n, slot)),
+        );
+        rows.extend(
+            self.marks
+                .iter()
+                .map(|(key, (n, note_id, note))| self.mark_row(key, *n, note_id, note)),
+        );
+        rows.sort_by_key(|row| row.n);
+        rows
+    }
+
+    // -------------------------------------------------------------- rows
+
+    fn row(&self, n: u32, what: RoomRowWhat) -> RoomRow {
+        RoomRow {
+            room: self.name.clone(),
+            n,
+            what,
+        }
+    }
+
+    fn head(&self) -> RoomRow {
+        self.row(
+            0,
+            RoomRowWhat::Head(RoomHead {
+                keep: self.keep,
+                made_here: self.made_here,
+                edge: self.edge,
+                pin: self.pin.clone(),
+                top: self.top,
+            }),
+        )
+    }
+
+    fn slot_row(&self, key: &RoomKey, n: u32, slot: &Slot) -> RoomRow {
+        let what = match slot {
+            Slot::Line(line, end) => RoomRowWhat::Line(RoomKept {
+                key: *key,
+                line: line.clone(),
+                end: *end,
+            }),
+            Slot::Gone(note_id, note) => RoomRowWhat::Gone(RoomGone {
+                key: *key,
+                note_id: *note_id,
+                note: note.clone(),
+            }),
+            Slot::Ended => RoomRowWhat::Ended(*key),
+        };
+        self.row(n, what)
+    }
+
+    fn mark_row(&self, key: &RoomKey, n: u32, note_id: &Id, note: &RoomNote) -> RoomRow {
+        self.row(
+            n,
+            RoomRowWhat::Mark(RoomGone {
+                key: *key,
+                note_id: *note_id,
+                note: note.clone(),
+            }),
+        )
+    }
+
+    /// The lowest free row number.
+    fn number(&mut self) -> u32 {
+        match self.free.pop_first() {
+            Some(n) => n,
+            None => {
+                self.top += 1;
+                self.top
+            }
+        }
+    }
+
+    /// A row is dropped and its number is free.
+    fn release(&mut self, n: u32, writes: &mut Writes) {
+        writes.dropped(n);
+        if n < self.top {
+            self.free.insert(n);
+            return;
+        }
+        self.top -= 1;
+        while self.free.remove(&self.top) {
+            self.top -= 1;
+        }
+    }
+
+    /// The head is written when it is not what it was before the call.
+    fn close(&self, head: RoomRow, mut writes: Writes) -> Writes {
+        let now = self.head();
+        if now != head {
+            writes.put(now);
+        }
+        writes
+    }
+
+    // ------------------------------------------------- slots and marks
+
+    /// A slot stands at `key`, as row `n`: new, or in the place of what
+    /// stood there.
+    fn put_slot(&mut self, key: RoomKey, n: u32, slot: Slot, writes: &mut Writes) {
+        writes.put(self.slot_row(&key, n, &slot));
+        self.slots.insert(key, (n, slot));
+    }
+
+    /// A slot leaves, whatever it is: nothing of it stays.
+    fn remove_slot(&mut self, key: &RoomKey, writes: &mut Writes) {
+        let Some((n, slot)) = self.slots.remove(key) else {
+            return;
+        };
+        self.ids.remove(&key.id);
+        match slot {
+            Slot::Line(_, Some(end)) => {
+                self.ends.remove(&(end, *key));
+            }
+            Slot::Gone(note_id, _) => {
+                self.notes.remove(&note_id);
+            }
+            _ => {}
+        }
+        self.release(n, writes);
+    }
+
+    fn remove_mark(&mut self, key: &RoomKey, writes: &mut Writes) {
+        if let Some((n, note_id, _)) = self.marks.remove(key) {
+            self.marked.remove(&key.id);
+            self.notes.remove(&note_id);
+            self.release(n, writes);
+        }
+    }
+
+    /// Whether a mark may stand at `key`: above the edge, and not older
+    /// than every one of a full set (it would leave as it comes).
+    fn mark_fits(&self, key: &RoomKey) -> bool {
+        let full = self.marks.len() >= self.keep as usize;
+        !self.edge.is_some_and(|edge| *key <= edge)
+            && !(full && self.marks.keys().next().is_some_and(|oldest| key < oldest))
+    }
+
+    /// A mark stands at `key`; of a full set the oldest leaves for it.
+    fn put_mark(&mut self, key: RoomKey, note_id: Id, note: RoomNote, writes: &mut Writes) {
+        if self.marks.len() >= self.keep as usize {
+            if let Some(oldest) = self.marks.keys().next().copied() {
+                self.remove_mark(&oldest, writes);
+            }
+        }
+        let n = self.number();
+        writes.put(self.mark_row(&key, n, &note_id, &note));
+        self.marked.insert(key.id, key);
+        self.notes.insert(note_id);
+        self.marks.insert(key, (n, note_id, note));
+    }
+
+    /// The edge rises to `key`, and the marks it passes leave. (It never
+    /// moves back: what calls this hands in a place above the edge. Every
+    /// slot the bound may drop stands above it, and so does a line that is
+    /// older than the oldest of a full value and not under the edge.)
+    fn raise_edge(&mut self, key: RoomKey, writes: &mut Writes) {
+        self.edge = Some(key);
+        while let Some(mark) = self
+            .marks
+            .keys()
+            .next()
+            .copied()
+            .filter(|mark| *mark <= key)
+        {
+            self.remove_mark(&mark, writes);
+        }
+    }
+
+    /// The oldest slot that the bound may drop: never the pinned line's.
+    fn oldest_unpinned(&self) -> Option<RoomKey> {
+        self.slots
+            .keys()
+            .find(|key| Some(key.id) != self.pinned.message)
+            .copied()
+    }
+
+    /// The lines whose end has come are lines no longer: their slots stay,
+    /// bare.
+    fn end_lines(&mut self, now_ms: u64, writes: &mut Writes) {
+        while let Some((end, key)) = self.ends.first().copied().filter(|(end, _)| *end <= now_ms) {
+            self.ends.remove(&(end, key));
+            if let Some(n) = self.slots.get(&key).map(|(n, _)| *n) {
+                self.put_slot(key, n, Slot::Ended, writes);
+            }
+        }
+    }
+
+    /// The line that was pinned is pinned no longer. A slot at or under
+    /// the edge stood there for the pin alone: it leaves now, whatever it
+    /// is, and the edge holds it out from then on.
+    fn unpinned(&mut self, was: Id, writes: &mut Writes) {
+        let under = |key: &RoomKey| self.edge.is_some_and(|edge| *key <= edge);
+        if let Some(key) = self.ids.get(&was).copied().filter(under) {
+            self.remove_slot(&key, writes);
+        }
+    }
+
+    // ---------------------------------------------------------- taking in
+
+    fn judged(
+        &self,
+        by: &Writer,
+        arrival: Arrival,
+        now_ms: u64,
+        seen: bool,
+        author: Account,
+        judge: impl FnOnce(&Reception) -> Judged,
+    ) -> Judged {
+        judge(&Reception {
+            room: Room {
+                name: &self.name,
+                admins_only: by.admins_only,
+                wait_ms: by.wait_ms,
+                timer: by.timer,
+            },
+            key: &by.key,
+            standing: by.standing,
+            arrival,
+            now_ms,
+            seen,
+            rate: self.rates.get(&author).copied().unwrap_or_default(),
+        })
+    }
+
+    /// Whether a writer's rate can be kept: it is on account, or a place
+    /// is free once the writers whose time has come are let go.
+    fn has_rate(&mut self, writer: Account, now_ms: u64) -> bool {
+        if self.rates.contains_key(&writer) || self.rates.len() < ROOM_RATES {
+            return true;
+        }
+        self.rates.retain(|_, rate| rate.clear_at_ms > now_ms);
+        self.rates.len() < ROOM_RATES
+    }
+
+    /// Kept: and what came live costs its writer its rate (`rate`: as the
+    /// judge said it is after this one). History costs nothing and takes
+    /// no place on account.
+    fn charged(&mut self, live: bool, writer: Account, rate: Rate) -> Outcome {
+        if live {
+            self.rates.insert(writer, rate);
+        }
+        Outcome::Kept
+    }
+
+    /// How many writers are on account just now: at most `ROOM_RATES`.
+    pub fn on_account(&self) -> usize {
+        self.rates.len()
+    }
+
+    /// The time is `now_ms`: the lines whose end has come are removed.
+    /// (Every taking call does this first.)
+    pub fn at(&mut self, now_ms: u64) -> Writes {
+        let head = self.head();
+        let mut writes = Writes::default();
+        self.end_lines(now_ms, &mut writes);
+        self.close(head, writes)
+    }
+
+    /// A line of the room reached this device. `by`: what the caller read
+    /// of its author for its time.
+    pub fn take_line(
+        &mut self,
+        line: &RoomLine,
+        by: &Writer,
+        arrival: Arrival,
+        now_ms: u64,
+    ) -> Took {
+        let head = self.head();
+        let mut writes = Writes::default();
+        self.end_lines(now_ms, &mut writes);
+        let what = self.line_in(line, by, arrival, now_ms, &mut writes);
+        Took {
+            what,
+            pass_on: arrival == Arrival::Live && what == Outcome::Kept,
+            writes: self.close(head, writes),
+        }
+    }
+
+    /// A note on a message of the room reached this device.
+    pub fn take_note(
+        &mut self,
+        note: &RoomNote,
+        by: &Writer,
+        arrival: Arrival,
+        now_ms: u64,
+    ) -> Took {
+        let head = self.head();
+        let mut writes = Writes::default();
+        self.end_lines(now_ms, &mut writes);
+        let what = self.note_in(note, by, arrival, now_ms, &mut writes);
+        Took {
+            what,
+            pass_on: arrival == Arrival::Live && what == Outcome::Kept,
+            writes: self.close(head, writes),
+        }
+    }
+
+    fn line_in(
+        &mut self,
+        line: &RoomLine,
+        by: &Writer,
+        arrival: Arrival,
+        now_ms: u64,
+        writes: &mut Writes,
+    ) -> Outcome {
+        let author = line.line.author;
+        let live = arrival == Arrival::Live;
+        let id = room_line_id(&line.line);
+        let held = id
+            .as_ref()
+            .ok()
+            .and_then(|id| self.ids.get(id))
+            .and_then(|key| self.slots.get(key))
+            .map(|(_, slot)| slot);
+        let seen = matches!(held, Some(Slot::Line(..) | Slot::Ended));
+        let taken_back = matches!(held, Some(Slot::Gone(..)));
+        let judged = self.judged(by, arrival, now_ms, seen, author, |at| judge_line(line, at));
+        let (rate, id) = match (judged, id) {
+            (Judged::Dropped(why), _) => return Outcome::Dropped(why),
+            // (An accepted line has an id.)
+            (Judged::Accepted(_), Err(why)) => return Outcome::Dropped(Dropped::Unsigned(why)),
+            (Judged::Accepted(rate), Ok(id)) => (rate, id),
+        };
+        let key = RoomKey {
+            at_ms: line.line.at_ms,
+            id,
+        };
+        let mark = self.marked.get(&id).copied();
+        if taken_back || mark.is_some_and(|mark| mark.at_ms >= key.at_ms) {
+            return Outcome::Left(Why::TakenBack);
+        }
+        if self.edge.is_some_and(|edge| key <= edge) {
+            return Outcome::Left(Why::BeyondKept);
+        }
+        // The slot that leaves for this one, where the value is full: the
+        // oldest but the pinned line's, and never the pinned line itself.
+        let full = self.slots.len() >= self.keep as usize;
+        let oldest = self.oldest_unpinned().filter(|_| full);
+        let pinned = self.pinned.message == Some(id);
+        if !pinned && oldest.is_some_and(|oldest| key < oldest) {
+            // (It would be the one to leave: the bound drops it as it comes.)
+            self.raise_edge(key, writes);
+            return Outcome::Left(Why::BeyondKept);
+        }
+        if live && !self.has_rate(author, now_ms) {
+            return Outcome::Left(Why::Busy);
+        }
+        if let Some(oldest) = oldest {
+            self.remove_slot(&oldest, writes);
+            self.raise_edge(oldest, writes);
+        }
+        // (A delete dated before its line took back nothing: its mark goes.)
+        if let Some(mark) = mark {
+            self.remove_mark(&mark, writes);
+        }
+        let end = line_end(&line.line, by.timer);
+        self.ends.extend(end.map(|end| (end, key)));
+        self.ids.insert(id, key);
+        let n = self.number();
+        self.put_slot(key, n, Slot::Line(line.clone(), end), writes);
+        self.charged(live, author, rate)
+    }
+
+    fn note_in(
+        &mut self,
+        note: &RoomNote,
+        by: &Writer,
+        arrival: Arrival,
+        now_ms: u64,
+        writes: &mut Writes,
+    ) -> Outcome {
+        let author = note.note.author;
+        let live = arrival == Arrival::Live;
+        let id = room_note_id(&note.note);
+        let is_pin = |id: &Id| self.pin.is_some() && self.pinned.note == *id;
+        let seen = id
+            .as_ref()
+            .is_ok_and(|id| self.notes.contains(id) || is_pin(id));
+        let judged = self.judged(by, arrival, now_ms, seen, author, |at| judge_note(note, at));
+        let (rate, id) = match (judged, id) {
+            (Judged::Dropped(why), _) => return Outcome::Dropped(why),
+            // (An accepted note has an id.)
+            (Judged::Accepted(_), Err(why)) => return Outcome::Dropped(Dropped::Unsigned(why)),
+            (Judged::Accepted(rate), Ok(id)) => (rate, id),
+        };
+        // NEWER: the later time, and of two of one time the larger id.
+        let at_ms = note.note.at_ms;
+        let newer = |held_at: u64, held: &Id| (at_ms, id) > (held_at, *held);
+        // What the note changes, if it changes anything.
+        enum Change {
+            Pin(Pinned),
+            /// The slot of the line it takes back.
+            Slot(RoomKey),
+            /// The mark it makes, and the one it takes the place of.
+            Mark(RoomKey, Option<RoomKey>),
+        }
+        let change = match &note.note.what {
+            RoomNoteWhat::Pin(_) => {
+                let mut next = self.pinned;
+                if !next.take(&note.note) {
+                    return Outcome::Left(Why::Older);
+                }
+                Change::Pin(next)
+            }
+            RoomNoteWhat::Delete(RoomDelete { id: line, .. }) => {
+                if self.notes.contains(line) || is_pin(line) {
+                    return Outcome::Left(Why::NotALine);
+                }
+                let slot = self
+                    .ids
+                    .get(line)
+                    .and_then(|key| Some((*key, &self.slots.get(key)?.1)));
+                match slot {
+                    Some((_, Slot::Ended)) => return Outcome::Left(Why::LineEnded),
+                    Some((key, Slot::Line(..))) if at_ms < key.at_ms => {
+                        return Outcome::Left(Why::BeforeItsLine)
+                    }
+                    Some((_, Slot::Gone(held, of))) if !newer(of.note.at_ms, held) => {
+                        return Outcome::Left(Why::Older)
+                    }
+                    // A SLOT has the line: it turns to Gone in place.
+                    Some((key, _)) => Change::Slot(key),
+                    // NO SLOT has it: what is known of the delete is a mark.
+                    None => {
+                        let key = RoomKey { at_ms, id: *line };
+                        let held = self.marked.get(line).copied();
+                        let holds = held.and_then(|held| self.marks.get(&held));
+                        if holds.is_some_and(|(_, held, of)| !newer(of.note.at_ms, held)) {
+                            return Outcome::Left(Why::Older);
+                        }
+                        if held.is_none() && !self.mark_fits(&key) {
+                            return Outcome::Left(Why::BeyondKept);
+                        }
+                        Change::Mark(key, held)
+                    }
+                }
+            }
+        };
+        if live && !self.has_rate(author, now_ms) {
+            return Outcome::Left(Why::Busy);
+        }
+        match change {
+            Change::Pin(next) => {
+                let was = std::mem::replace(&mut self.pinned, next).message;
+                self.pin = Some(note.clone());
+                if let Some(was) = was.filter(|was| Some(*was) != next.message) {
+                    self.unpinned(was, writes);
+                }
+            }
+            Change::Slot(key) => {
+                if let Some((n, was)) = self.slots.remove(&key) {
+                    match was {
+                        Slot::Line(_, Some(end)) => {
+                            self.ends.remove(&(end, key));
+                        }
+                        Slot::Gone(held, _) => {
+                            self.notes.remove(&held);
+                        }
+                        _ => {}
+                    }
+                    self.notes.insert(id);
+                    self.put_slot(key, n, Slot::Gone(id, note.clone()), writes);
+                }
+            }
+            Change::Mark(key, held) => {
+                if let Some(held) = held {
+                    self.remove_mark(&held, writes);
+                }
+                self.put_mark(key, id, note.clone(), writes);
+            }
+        }
+        self.charged(live, author, rate)
+    }
+
+    // ------------------------------------------------- what a page reads
+
+    fn known(&self, id: &Id) -> bool {
+        self.ids.contains_key(id) || self.marked.contains_key(id)
+    }
+
+    /// Every slot, the oldest first: its place; its line, if it is one
+    /// that has not ended at `now_ms`; and whether that line NAMES A
+    /// MESSAGE THE VALUE DOES NOT KNOW (no slot and no mark has it).
+    ///
+    /// With the edge set, the lowest slots up to the first line that
+    /// names only known messages name nothing by this: what they name and
+    /// the value does not know is what its own bound dropped.
+    fn walk(&self, now_ms: u64) -> impl Iterator<Item = (&RoomKey, Option<&RoomLine>, bool)> {
+        let mut dropped_below = self.edge.is_some();
+        self.slots.iter().map(move |(key, (_, slot))| {
+            let line = match slot {
+                Slot::Line(line, end) if !end.is_some_and(|end| end <= now_ms) => Some(line),
+                _ => None,
+            };
+            let names = line.is_some_and(|line| line.line.after.iter().any(|id| !self.known(id)));
+            dropped_below &= line.is_none() || names;
+            (key, line, names && !dropped_below)
+        })
+    }
+
+    /// The room's lines at `now_ms`, in order. A line that was taken back
+    /// or has ended is not there.
+    pub fn lines(&self, now_ms: u64) -> Vec<Shown<'_>> {
+        // Whether a slot stands below, and whether it is a line that names
+        // an unknown message too.
+        let mut below = None;
+        let mut shown = vec![];
+        for (key, line, names) in self.walk(now_ms) {
+            shown.extend(line.map(|line| Shown {
+                id: key.id,
+                author: line.line.author,
+                at_ms: key.at_ms,
+                text: &line.line.text,
+                reply_to: line.line.reply_to,
+                gap: names && below == Some(false),
+            }));
+            below = Some(names);
+        }
+        shown
+    }
+
+    /// The pinned message's id, and its line if the value holds it at
+    /// `now_ms`; none: nothing is pinned.
+    pub fn pin(&self, now_ms: u64) -> Option<(Id, Option<Shown<'_>>)> {
+        let id = self.pinned.message?;
+        let line = self.lines(now_ms).into_iter().find(|line| line.id == id);
+        Some((id, line))
+    }
+
+    /// What lies before the oldest message held (`crate::room::earlier`).
+    /// `peers`: the peers there are to ask.
+    pub fn earlier(&self, peers: u32, now_ms: u64, wait_ms: u64) -> Earlier {
+        let known = Before {
+            missing: self.walk(now_ms).any(|(_, _, names)| names),
+            made_here: self.made_here,
+            peers,
+            asked: None,
+            not_kept: self.edge.is_some(),
+        };
+        earlier(&known, now_ms, wait_ms)
+    }
+}
