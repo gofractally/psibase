@@ -2243,6 +2243,18 @@ pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
             hm.ratio, fm.ratio
         ));
     }
+    if hm.behind != fm.behind {
+        return Err(format!(
+            "the covers the margin account has not handed over for: {:?} != {:?}",
+            hm.behind, fm.behind
+        ));
+    }
+    if !hm.stale.is_empty() {
+        return Err(format!(
+            "a loan was to be read again and was not: {:?}",
+            hm.stale
+        ));
+    }
     // (The person's balances are no part of the picture: the wallet says them. A test holds them to the rows.)
     Ok(())
 }

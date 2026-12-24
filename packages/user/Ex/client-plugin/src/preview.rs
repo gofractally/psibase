@@ -16,7 +16,7 @@
 //! the device. What the picture does not hold: the exit queue (events 12
 //! and 14), and other people's loans (CONTRACT-NOTES 18).
 
-use crate::picture::{MarketP, Open, Side};
+use crate::picture::{MarketP, Open, Owed as OwedP, Side};
 use ex_client_api::live::{
     CurvePoint, Depth, MarginMarket, MarginQuote, MarginSide, MoveQuote, OrderMost, Owes,
     OwesDetails, Pair, ParsedPrice, PoolEntry, Price as LivePrice, Quote, Ratio as LiveRatio,
@@ -29,6 +29,7 @@ use ex_model::margin::{self, Position};
 use ex_model::math::{self, ASK, BID};
 use ex_model::model::{Action, Answer, Event, Gen, Level, Market, OrderInput, Outcome};
 use ex_model::params::bit;
+use ex_model::wide::w;
 use ex_model::wide::W;
 use ex_model::{Address, Faults, Ledger, Model, Price, Ratio};
 
@@ -37,13 +38,19 @@ use ex_model::{Address, Faults, Ledger, Model, Price, Ratio};
 pub struct Me {
     /// The exchange balance of (base, quote); none: ample (funds apart).
     pub spot: Option<(u64, u64)>,
-    /// The margin account of the market: (base, quote), as the wallet says.
+    /// The margin account of the market: (base, quote), as the wallet says,
+    /// less what a forced cover took of it and the account has yet to hand
+    /// over (`picture::Behind`): what is the person's.
     pub margin: (u64, u64),
-    /// What is owed in the market.
-    pub owes: Option<Position>,
+    /// What is owed in the market, as it truly is now.
+    pub owes: Option<OwedP>,
     /// The collateral a unit a forced cover in part wrote on the group the
     /// loan stands in; zero: none, the ladder's figure of its step stands.
     pub ratio: W,
+    /// What of the account's row of the collateral the loan's group counts,
+    /// where the exchange's read said it (`picture::Behind::keeps`); none:
+    /// the figure a filing of the loan now would count ([`model`]).
+    pub keeps: Option<u64>,
 }
 
 /// The chain's time a dry run is made at: the newest the picture heard of
@@ -90,11 +97,12 @@ pub fn model(open: &Open, me: &Me) -> Model {
         for (token, chase) in &two.chases {
             book.chases.insert((m.id, *token), *chase);
         }
-        // What the person owes, on a step of its own: who else is filed on it is not pictured.
-        if let Some(p) = me
+        // What the person owes, in a group of its own, to date with every cover: who else stands in its
+        // group is not pictured, and what the group's record says of them is in what the picture holds.
+        if let Some((p, debt)) = me
             .owes
             .as_ref()
-            .filter(|p| book.debts.contains_key(&(m.id, p.token)))
+            .and_then(|p| Some((p, book.debts.get(&(m.id, p.token))?)))
         {
             // (The group's collateral a unit: what a cover in part wrote, else the ladder's.)
             let ratio = if me.ratio.is_zero() {
@@ -102,20 +110,66 @@ pub fn model(open: &Open, me: &Me) -> Model {
             } else {
                 me.ratio
             };
-            let locked = margin::rung_raw(p.step, Faults::NONE)
-                .and_then(|_| margin::counted(p.units, ratio));
-            if let Some(locked) = locked {
-                book.steps.insert(
-                    (m.id, p.token, p.step),
-                    margin::Step {
+            // THE ROUNDING ALLOWANCE a loan is filed with (`margin_end`): the units of
+            // `roundingDebt` atoms of debt, which its collateral is counted for besides its own,
+            // and `roundingAtoms` of its collateral that no test counts. As a filing now would
+            // set them: the ones the loan was last filed with are in no event and no read.
+            let cover = two.params.map(|params| params.cover).unwrap_or_default();
+            let allow = cover.rounding_atoms as u64;
+            let extra = if cover.rounding_debt == 0 || debt.sd == 0 {
+                Some(0)
+            } else {
+                w(margin::fp(cover.rounding_debt as u64))
+                    .mul(w(debt.shares))
+                    .div_ceil(w(debt.sd))
+                    .to_u128()
+            };
+            // WHAT OF THE ACCOUNT'S ROW THE GROUP COUNTS: the exchange's figure where its read
+            // said one; else what that filing would count, and never more than the row holds.
+            let row = if p.token == m.base {
+                me.margin.1
+            } else {
+                me.margin.0
+            };
+            let held = margin::rung_raw(p.step, Faults::NONE)
+                .and(extra)
+                .and_then(|extra| p.units.checked_add(extra))
+                .and_then(|units| margin::counted(units, ratio))
+                .and_then(|counted| counted.checked_add(allow))
+                .map(|counted| me.keeps.unwrap_or(counted).min(row));
+            if let (Some(held), Some(extra)) = (held, extra) {
+                let allow = allow.min(held);
+                let step = margin::Step {
+                    units: p.units,
+                    locked: held,
+                    held,
+                    members: 1,
+                    ratio: me.ratio,
+                    extra,
+                    allow,
+                    ..margin::Step::made(0)
+                };
+                book.positions.insert(
+                    (ME.to_string(), m.id),
+                    Position {
+                        token: p.token,
+                        step: p.step,
                         units: p.units,
-                        locked,
-                        members: 1,
-                        ratio: me.ratio,
-                        ..margin::Step::default()
+                        principal: p.principal,
+                        cost: p.cost,
+                        round: step.round,
+                        kept: step.kept,
+                        held,
+                        seen: step.covers,
+                        bought: step.bought,
+                        charged: step.charged,
+                        extra,
+                        allow,
                     },
                 );
-                book.positions.insert((ME.to_string(), m.id), p.clone());
+                book.filed
+                    .insert((m.id, p.token, p.step, step.round, step.covers, ME.into()));
+                book.steps.insert((m.id, p.token, p.step), step);
             }
         }
     }
@@ -298,7 +352,6 @@ pub fn kind_of(text: &str) -> Option<&'static str> {
         (INSUFFICIENT, said::INSUFFICIENT),
         (t::OWES_OTHER, said::OWES_OTHER),
         (t::BORROW_SMALL, said::BORROW_TOO_SMALL),
-        (t::STEPS_MAX, said::RISK_GROUPS_IN_USE),
         (t::UNDER_OPENING, said::UNDER_OPENING),
         (t::IN_USE, said::COLLATERAL_IN_USE),
         (t::DEBT_LIMIT, said::DEBT_LIMIT),
@@ -310,6 +363,16 @@ pub fn kind_of(text: &str) -> Option<&'static str> {
     ]
     .into_iter()
     .find_map(|(words, kind)| text.ends_with(words).then_some(kind))
+    .or_else(|| needs_more(text).map(|_| said::RISK_GROUPS_IN_USE))
+}
+
+/// THE FIGURE OF THE REFUSAL `needs more collateral: N` (the service's own
+/// text, alone or at the end of what the host says it with): the atoms of
+/// collateral more with which the loan joins the lowest group in use. None:
+/// another refusal.
+pub fn needs_more(text: &str) -> Option<u64> {
+    let (_, figure) = text.rsplit_once(margin::text::NEEDS_MORE)?;
+    figure.trim().parse().ok()
 }
 
 /// The refusals an action is given for being too large: a smaller one may pass.
@@ -752,6 +815,16 @@ pub fn quote(
                     said::BORROW_TOO_SMALL => {
                         r.token = Some(pays);
                         r.least = open.two.params.map(|p| p.pos.min_borrow as u64);
+                    }
+                    // NO GROUP IS FREE FOR THIS LOAN AND IT REACHES NONE IN USE: the service's
+                    // refusal says how much collateral more joins the lowest of them. The
+                    // groups in use are other people's loans, which nobody is told and the
+                    // picture does not hold: the dry run finds none to join, and its figure
+                    // is then no figure (`more` none). The service's own, after a press, is
+                    // in its text (`needs_more`).
+                    said::RISK_GROUPS_IN_USE => {
+                        r.token = Some(other);
+                        r.more = needs_more(&text).filter(|more| *more < AMPLE);
                     }
                     _ if too_much(&text) => {
                         // The largest amount that is not refused for being too large; said

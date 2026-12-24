@@ -59,11 +59,12 @@ type Query {
   holds nothing and owes nothing too); of all (null), at most 100:
   the markets in which they owe and those whose margin account the
   wallet says holds something (of the tokens of the markets this
-  device knows). What an account HOLDS is the wallet's figure, live;
-  what is OWED is the exchange's, by its own arithmetic, as of
-  `Owes.asOf`. A row is said once its market is open here (selecting
-  this opens each: its pool, book, tape and every event of it) and
-  the wallet has said both its tokens.
+  device knows). What an account HOLDS is the wallet's figure, live,
+  less what a forced cover sold and the account has yet to hand
+  over; what is OWED is the exchange's, forced covers in it, by its
+  own arithmetic, as of `Owes.asOf`. A row is said once its market
+  is open here (selecting this opens each: its pool, book, tape and
+  every event of it) and the wallet has said both its tokens.
   """
   positions(market: Int): [Position!]
   """
@@ -108,13 +109,16 @@ type Query {
   margin order that borrowed at its posting), MOVE (funds moved into
   or out of a margin account), FORCED_COVER (the exchange sold some
   of a margin account's collateral and paid its loan down with it),
-  DEPOSIT, WITHDRAW. The trades, payouts, pool, loan, move and cover
+  DEPOSIT, WITHDRAW. The trades, payouts, pool, loan and move
   lines are
   the exchange's own lines of the person, as many as it keeps; what
   filled a resting order, one fill at a time, is kept by nobody (the
   order's row says what rests and what is ready: `orders`). The
   deposits and withdrawals are the person's transfers with the
-  exchange. Whether a line may be missing: `historyState`.
+  exchange. A forced cover's line is what the exchange says of the
+  loan itself: it keeps no line of one, and once the account has
+  handed over what was sold the line is held in memory only
+  (`Entry`). Whether a line may be missing: `historyState`.
   """
   history(market: Int, what: [String!], order: UInt64, last: Int, before: UInt64): [Entry!]
   """
@@ -381,9 +385,13 @@ type MarginSide {
 
 """
 The person's margin account of one market: one a market. `held`:
-its two balances, as the wallet says them (live). `inOrders`,
-`claimable`: what the person's margin orders of the market hold and
-can collect. `owes`: null, nothing is owed.
+its two balances, as the wallet says them (live), LESS WHAT A
+FORCED COVER SOLD OF THE COLLATERAL AND THE ACCOUNT HAS YET TO
+HAND OVER (the wallet's own figure has it until the person's next
+action in the market, or anybody's that settles it; the exchange
+says how much). `inOrders`, `claimable`: what the person's margin
+orders of the market hold and can collect. `owes`: null, nothing
+is owed.
 """
 type Position {
   market: Int!
@@ -503,9 +511,12 @@ COLLATERAL_IN_USE (taking this out, or resting it in an order,
 would leave less than 1.25 times what is owed: `most` passes);
 DEBT_LIMIT (the pool lends no more of the token: `most`,
 `mostBorrow`);
-UNDER_MAINTENANCE, RISK_GROUP_FULL, RISK_GROUPS_IN_USE (the
-service's further limits on a loan: `most`, `mostBorrow` where an
-amount passes);
+UNDER_MAINTENANCE, RISK_GROUP_FULL (the service's further limits on
+a loan: `most`, `mostBorrow` where an amount passes);
+RISK_GROUPS_IN_USE (the loan needs more collateral than it has to
+stand with the loans there are: `more`, atoms of `token`, the
+collateral, where it is known. The other loans are nobody's to
+see, so of an order that is only tried here it is not known);
 POOL_LENT_OUT (the pool cannot pay this out now);
 OFF_GRID (an order's price has more digits than a price this far
 from the average may have: `below`, `above`, the nearest prices
@@ -595,15 +606,24 @@ was borrowed). MOVE: funds moved into or out of a margin account
 (`token`, `amount`; `to`: MARGIN, SPOT or WALLET; `incoming`: into
 the margin account). FORCED_COVER (margin; the exchange's doing,
 in an action of anybody's): the exchange sold some of the margin
-account's collateral and paid the loan down with it. `side`: SELL,
-base was sold (quote was owed); BUY, base was bought back with
-quote (base was owed). `base`, `quote`: the two amounts, the one
-sold and the one paid back, the charge in what was sold; `avg`:
-quote over base, the cover's own price; `token`, `amount`: the
-token owed and what of the loan was paid back (not `incoming`:
+account's collateral and paid the loan down with it. ONE LINE FOR
+ALL THE FORCED COVERS OF THE LOAN SINCE ITS ACCOUNT LAST ACTED IN
+THE MARKET OR WAS LAST SETTLED, as the exchange itself says them,
+together; `time`: the last of them. `side`: SELL, base was sold
+(quote was owed); BUY, base was bought back with quote (base was
+owed). `base`, `quote`: the two amounts, the one sold and the one
+paid back, the charge in what was sold; `avg`: quote over base,
+the person's own price of it, the charge in it; `token`, `amount`:
+the token owed and what of the loan was paid back (not `incoming`:
 nothing came to the person); `fee`: THE CHARGE, in atoms of
 `feeToken`, which is the token SOLD (the collateral's), as the
-exchange takes it: nothing is converted here. `seq`: the line's place in the list,
+exchange takes it: nothing is converted here. THE EXCHANGE KEEPS
+NO LINE OF A FORCED COVER: the line is what it says of the loan
+while the account has yet to hand over what was sold, and what it
+says once, to the person alone, when that is handed over. From
+then on the line is held in this plugin's memory and nowhere else:
+a page that is loaded again after that has no line of the cover.
+`seq`: the line's place in the list,
 and what `before` takes. `final`: the line is older than an hour, or
 (a deposit, a withdrawal) is kept on the device. `mode`: of a line
 of the exchange's own, SPOT or MARGIN (the person's margin account

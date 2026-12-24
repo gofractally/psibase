@@ -318,7 +318,7 @@ describe("the margin order form, on a network", () => {
         await press("#go");
         await press("#o-most");
         // (the press fills the whole figure, not the rounded one the button shows: nothing was sent by either press)
-        expect([calls, (document.querySelector("#amount") as HTMLInputElement).value, under.most]).toEqual([[], "483.9226", 4_839_226n]);
+        expect([calls, (document.querySelector("#amount") as HTMLInputElement).value, under.most]).toEqual([[], "483.9224", 4_839_224n]);
 
         await mount("type=limit&side=sell&price=220.1&amount=40", LIVE, quoting("quote-off-grid"), form);
         expect([go().disabled, text("#go"), text("#o-below"), text("#o-above")]).toEqual([true, "This price has too many digits here", "218.75", "225.00"]);
