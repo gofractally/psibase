@@ -159,7 +159,7 @@ const RAW_RUNTIME_STATE =
           ["@vitejs/plugin-react", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:4.7.0"],\
           ["@yarnpkg/sdks", "npm:3.3.0"],\
           ["autoprefixer", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:10.5.0"],\
-          ["axios", "npm:1.18.0"],\
+          ["axios", "npm:1.22.0"],\
           ["class-variance-authority", "npm:0.7.1"],\
           ["clsx", "npm:2.1.1"],\
           ["cmdk", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:1.1.1"],\
@@ -9354,14 +9354,13 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["axios", [\
-      ["npm:1.18.0", {\
-        "packageLocation": "../.caches/yarn/axios-npm-1.18.0-063f207ba7-f88aae13fd.zip/node_modules/axios/",\
+      ["npm:1.22.0", {\
+        "packageLocation": "../.caches/yarn/axios-npm-1.22.0-f35a38803f-6005369fc7.zip/node_modules/axios/",\
         "packageDependencies": [\
-          ["axios", "npm:1.18.0"],\
-          ["follow-redirects", "virtual:063f207ba73aeb594b4cbb985624b766bdfff5fe9ec287dc83dec93d908f45cfc60a6db9f3d27e4af84015b1b37f649763b4c6b352728a09b7864711c4f33d97#npm:1.16.2"],\
-          ["form-data", "npm:4.0.6"],\
-          ["https-proxy-agent", "npm:5.0.1"],\
-          ["proxy-from-env", "npm:2.1.0"]\
+          ["axios", "npm:1.22.0"],\
+          ["follow-redirects", "virtual:f35a38803f2bbc6e96ede6728ba48c5a7f4cf6c5e5f86c5adb6eb9cc7deb6992fc706e7182bdb35b156788c333768ec92fae29439cad66a0e346bb1dd1a462e0#npm:1.16.3"],\
+          ["form-data", "npm:4.0.7"],\
+          ["https-proxy-agent", "npm:5.0.1"]\
         ],\
         "linkType": "HARD"\
       }]\
@@ -11805,19 +11804,19 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["follow-redirects", [\
-      ["npm:1.16.2", {\
-        "packageLocation": "../.caches/yarn/follow-redirects-npm-1.16.2-fb70e4b665-ff38c8ceb9.zip/node_modules/follow-redirects/",\
+      ["npm:1.16.3", {\
+        "packageLocation": "../.caches/yarn/follow-redirects-npm-1.16.3-4551c9ce14-0ad440d1d9.zip/node_modules/follow-redirects/",\
         "packageDependencies": [\
-          ["follow-redirects", "npm:1.16.2"]\
+          ["follow-redirects", "npm:1.16.3"]\
         ],\
         "linkType": "SOFT"\
       }],\
-      ["virtual:063f207ba73aeb594b4cbb985624b766bdfff5fe9ec287dc83dec93d908f45cfc60a6db9f3d27e4af84015b1b37f649763b4c6b352728a09b7864711c4f33d97#npm:1.16.2", {\
-        "packageLocation": "./.yarn/__virtual__/follow-redirects-virtual-ac95ae14cc/2/.caches/yarn/follow-redirects-npm-1.16.2-fb70e4b665-ff38c8ceb9.zip/node_modules/follow-redirects/",\
+      ["virtual:f35a38803f2bbc6e96ede6728ba48c5a7f4cf6c5e5f86c5adb6eb9cc7deb6992fc706e7182bdb35b156788c333768ec92fae29439cad66a0e346bb1dd1a462e0#npm:1.16.3", {\
+        "packageLocation": "./.yarn/__virtual__/follow-redirects-virtual-f05ff61da7/2/.caches/yarn/follow-redirects-npm-1.16.3-4551c9ce14-0ad440d1d9.zip/node_modules/follow-redirects/",\
         "packageDependencies": [\
           ["@types/debug", null],\
           ["debug", null],\
-          ["follow-redirects", "virtual:063f207ba73aeb594b4cbb985624b766bdfff5fe9ec287dc83dec93d908f45cfc60a6db9f3d27e4af84015b1b37f649763b4c6b352728a09b7864711c4f33d97#npm:1.16.2"]\
+          ["follow-redirects", "virtual:f35a38803f2bbc6e96ede6728ba48c5a7f4cf6c5e5f86c5adb6eb9cc7deb6992fc706e7182bdb35b156788c333768ec92fae29439cad66a0e346bb1dd1a462e0#npm:1.16.3"]\
         ],\
         "packagePeers": [\
           "@types/debug",\
@@ -11837,13 +11836,13 @@ const RAW_RUNTIME_STATE =
       }]\
     ]],\
     ["form-data", [\
-      ["npm:4.0.6", {\
-        "packageLocation": "../.caches/yarn/form-data-npm-4.0.6-fb3ea14cf3-43947a77bf.zip/node_modules/form-data/",\
+      ["npm:4.0.7", {\
+        "packageLocation": "../.caches/yarn/form-data-npm-4.0.7-8651c9b16d-602389fbaf.zip/node_modules/form-data/",\
         "packageDependencies": [\
           ["asynckit", "npm:0.4.0"],\
           ["combined-stream", "npm:1.0.8"],\
           ["es-set-tostringtag", "npm:2.1.0"],\
-          ["form-data", "npm:4.0.6"],\
+          ["form-data", "npm:4.0.7"],\
           ["hasown", "npm:2.0.4"],\
           ["mime-types", "npm:2.1.35"]\
         ],\
@@ -14757,15 +14756,6 @@ const RAW_RUNTIME_STATE =
         "linkType": "HARD"\
       }]\
     ]],\
-    ["proxy-from-env", [\
-      ["npm:2.1.0", {\
-        "packageLocation": "../.caches/yarn/proxy-from-env-npm-2.1.0-ce678f045b-ed01729fd4.zip/node_modules/proxy-from-env/",\
-        "packageDependencies": [\
-          ["proxy-from-env", "npm:2.1.0"]\
-        ],\
-        "linkType": "HARD"\
-      }]\
-    ]],\
     ["pump", [\
       ["npm:3.0.4", {\
         "packageLocation": "../.caches/yarn/pump-npm-3.0.4-bcc74e507a-2780e66b54.zip/node_modules/pump/",\
@@ -15794,7 +15784,7 @@ const RAW_RUNTIME_STATE =
           ["@vitejs/plugin-react", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:4.7.0"],\
           ["@yarnpkg/sdks", "npm:3.3.0"],\
           ["autoprefixer", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:10.5.0"],\
-          ["axios", "npm:1.18.0"],\
+          ["axios", "npm:1.22.0"],\
           ["class-variance-authority", "npm:0.7.1"],\
           ["clsx", "npm:2.1.1"],\
           ["cmdk", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:1.1.1"],\
