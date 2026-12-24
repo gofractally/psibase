@@ -752,7 +752,9 @@ try {
             const would = play([{ sender: who, action: "take", args: order(gold(plan.refused)) }]);
             check(would.answer.refused !== null, `the walk's own "refused" order is taken by the model: ${JSON.stringify(would.answer.result)}`);
             const button = x.scope.locator("#go");
-            await until("the button says why", async () => (await button.isDisabled()) && !/^(Buy |Sell )/.test(await x.text("#go")), 20000).catch(() => {});
+            // (while the page asks whether the order would pass, the button is off and says "Checking the order": a person
+            // waits for what it says after that)
+            await until("the button says why", async () => (await button.isDisabled()) && !/^(Buy |Sell |Checking the order$)/.test(await x.text("#go")), 20000).catch(() => {});
             const off = await button.isDisabled(), why = await x.text("#go"), under = await x.text("#msg"); // prettier-ignore
             hold(p, off, `(4) THE BUTTON IS ON FOR AN ORDER THE RULE REFUSES (the model: "${would.answer.refused}"): it says "${why}"; a press would be refused afterwards`);
             // THE REASON IS THE BUTTON'S OWN WORDS: how much more collateral the order needs. The figure is written with
