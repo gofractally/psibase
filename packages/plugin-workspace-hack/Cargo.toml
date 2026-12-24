@@ -26,6 +26,7 @@ async-graphql = { version = "7" }
 chrono = { version = "0.4" }
 crypto-common = { version = "0.1", default-features = false, features = ["getrandom", "std"] }
 digest = { version = "0.10", features = ["mac", "oid", "std"] }
+form_urlencoded = { version = "1" }
 futures-channel = { version = "0.3", default-features = false, features = ["sink", "std"] }
 futures-sink = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["async-await-macro", "channel", "io", "sink"] }
@@ -33,6 +34,7 @@ generic-array = { version = "0.14", default-features = false, features = ["more_
 getrandom-468e82937335b1c9 = { package = "getrandom", version = "0.3", default-features = false, features = ["std"] }
 getrandom-6f8ce4dd05d13bba = { package = "getrandom", version = "0.2", default-features = false, features = ["js", "std"] }
 hmac = { version = "0.12", default-features = false, features = ["reset"] }
+memchr = { version = "2" }
 percent-encoding = { version = "2" }
 psio = { path = "../../external/psio/rust/psio", features = ["async-graphql", "chrono"] }
 rand_core = { version = "0.6", default-features = false, features = ["std"] }
@@ -46,9 +48,11 @@ zeroize = { version = "1", default-features = false, features = ["alloc"] }
 [build-dependencies]
 async-graphql = { version = "7" }
 chrono = { version = "0.4" }
+form_urlencoded = { version = "1" }
 futures-channel = { version = "0.3", default-features = false, features = ["sink", "std"] }
 futures-sink = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["async-await-macro", "channel", "io", "sink"] }
+memchr = { version = "2" }
 percent-encoding = { version = "2" }
 psio = { path = "../../external/psio/rust/psio", features = ["async-graphql", "chrono"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }

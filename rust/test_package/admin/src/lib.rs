@@ -1,3 +1,5 @@
+use psibase_rust_workspace_hack as _;
+
 #[allow(warnings)]
 mod bindings;
 
