@@ -3364,3 +3364,203 @@ Ordered by the coordinator, on issue 3015. `cli-view/src/model.rs`,
   `a_pool_entry_entered_before_its_reading_waits_for_it`. The older
   `a_margin_account_the_wallet_has_not_said_...` now reads the words
   where it read `…`.
+
+## 23. On the service with forced covers by the group's record (2026-12-23)
+
+The page stack was joined to the service that has forced covers (the
+model of 22 and 23 Dec). THIS SECTION SAYS HOW THINGS STAND NOW; where
+22.1, 22.3 (its last LIMIT), 22.4 (the history's line) and 22.5 (the two
+history tests) say otherwise, this is the newer word.
+
+### 23.1 The service's new shapes, as taken up
+
+- THE PARAMETERS are 29: `sweep`, `roundingAtoms`, `roundingDebt` and
+  `collectMost` after `chaseWindow`, in the read (read 4) and in event
+  16, into `MarginParams.cover`. The dry run files a loan with the
+  rounding allowance as the service does (`preview::model`): the tests
+  of "enough collateral" count `roundingAtoms` atoms fewer than the
+  account holds and `roundingDebt` atoms more than is owed.
+- EVENT 15 has nine members: after `charge`, `covers` (how many covers
+  it is for), `time` and `seq` (the newest of them: the cover's own
+  second and number, not the action's). It is sent AT THE HAND-OVER
+  (23.2), not at the cover.
+- EVENT 18, to its account alone: `{ account, order, market, unpaid }`,
+  what a claim left unpaid on an order (the absolute figure), after the
+  order's event 4. An order's row has `unpaid` in the read too. What an
+  order can collect is what its shares earned AND what a claim left
+  unpaid (`MyOrder::follow`; a lone order's is its generation's `due`,
+  which has it).
+- THE READ OF WHAT IS OWED (`me.margin`) says the loan AS IT TRULY IS
+  NOW, forced covers in it, and of the covers its margin account has
+  yet to hand over for: `keeps`, `owes`, `covers`, `seq`, `time`,
+  `repaid`, `charge`. `units` "0": the loan's group was covered whole.
+  (`answers` is not asked.)
+- THE REFUSAL `needs more collateral: N` took the place of the one that
+  said every group was in use. Its kind stays `RISK_GROUPS_IN_USE`,
+  with `more` = N where the text has it (`preview::needs_more`). NO
+  DRY RUN SAYS IT: it depends on the other people's loans, which no
+  device is told, so the picture has one group, the person's own. A
+  person meets it at the press, in the receipt. The page says it in the
+  form's own sentence, `… more collateral needed`, with the amount in
+  the collateral's token where the screen knows the loan (the margin
+  form, the Transfer and Close sheets), and `More collateral needed`
+  where nothing says which token the atoms are of (the terminal too).
+
+### 23.2 Between a forced cover and its hand-over
+
+A FORCED COVER WRITES ITS GROUP'S RECORD AND NO LOAN'S ROW. The covered
+account's row, its margin account's rows at the wallet and the events
+to it stand as they were until THE HAND-OVER: the account's own next
+action in the market, or anybody's that collects it (one account an
+action by default, `sweep`). Only then come its event 15 and its event
+10. Event 13 (to everybody) says a cover was made of a TOKEN in a
+MARKET and names no account and no group.
+
+So the plugin cannot keep the loan by events alone. WHAT IT DOES: on an
+event 13 of the token the person owes in that market the market is
+marked (`Mine::stale`, with the cover's number), and when the block's
+events are folded `me.margin` is read ONCE, as of that block
+(`wire::owed_query`), and what it says is held: what is owed
+(`Mine::owes`), what a cover wrote on the group (`Mine::ratio`), and
+the covers not handed over for (`Mine::behind`: what was sold and is
+still in the account, what that paid back, the charge, and what the
+account keeps). While the read is out nothing is said of the loan
+(`World::one_block`). The person's own events 15 and 10 end `behind`.
+
+- AN ACTION'S EVENTS COME BY THEIR KIND, NOT IN THE ORDER THEY WERE
+  MADE. One action can hand over for the account and THEN cover it
+  again (its clock step covers and collects; its own effect makes a
+  further cover due, and it collects no more). Its events are then both
+  covers' 13, then 15 and 10 of the hand-over, whose row has not the
+  second cover in it. So event 10 ends the mark only where event 15
+  said the hand-over reached the newest cover heard of
+  (`Mine::reached`, by the covers' numbers); else the read is made.
+- COST: one small read (the person's own rows of `me.margin`, at most
+  100) for a block that brought a forced cover of a token THEY owe in
+  that market and no hand-over of theirs that reached it. Nothing for a
+  block without one, nothing for a person who owes nothing there,
+  nothing by any clock. A read that fails leaves the mark, and the
+  next block that is heard reads again.
+- WHAT A VIEW IS TOLD MEANWHILE is the loan as it will stand after the
+  hand-over: `owes` as the read says; `held` THE WALLET'S FIGURE LESS
+  WHAT THE COVERS SOLD (it is in the account still and is not the
+  person's); the forced-cover price of the loan as it is; every quote
+  made on a loan filed with what the account keeps (`Me::keeps`).
+- NOT KNOWN TO THE DEVICE: whether the next block's clock step covers
+  ANOTHER person's loan first, or this one again. A quote is of the
+  picture's time.
+
+### 23.3 The history's line of a forced cover
+
+THE EXCHANGE KEEPS NO LINE OF A FORCED COVER (its index has six kinds
+and none for a cover; a cover with a row on the tape hands the index a
+record that makes no line). So the line is NOT one of the exchange's
+lines any more, and the mock's index writes none.
+
+- WHILE THE ACCOUNT HAS YET TO HAND OVER: one line from `Mine::behind`,
+  for ALL the covers since the loan was last written, together (what
+  was sold, what it paid back, the charge; `time`: the newest of
+  them). The exchange does not say them one by one.
+- AT THE HAND-OVER: the person's event 15 says the same figures, once.
+  It is kept IN MEMORY (`World::handed`, the newest 100) and is the
+  line from then on.
+- A PLUGIN THAT STARTS AGAIN AFTER THE HAND-OVER HAS NO LINE OF THAT
+  COVER, and a fork that takes the event back takes the line with it.
+  Nothing invents one. What still says it then: the wallet's record of
+  the transfer out of the margin account (not shown as a line: it
+  names no market's trade), and the cover's row among the market's
+  recent trades, which names nobody.
+- THE HISTORY WANTS THE PERSON'S PART for this (`Root::history`): a
+  view that shows the history alone still has the loans' rows read and
+  followed. Where that part cannot be held the other lines are said
+  all the same.
+- `Entry.time` of the line is THE COVER'S OWN SECOND as the exchange
+  says it. A cover that became due while nobody acted in the market is
+  dated by the exchange inside that quiet time (at its start where the
+  price alone made it due), so the line can read earlier than the
+  action that carried it out.
+
+### 23.4 A part the node refused is asked again at a navigation
+
+A part of the one subscription whose answer the node refused (the
+person's part, for a session it no longer knew) was never asked again
+while that subscription stood: a navigation cleared the failure and
+then waited for an answer nothing would send. `again()` now opens the
+one subscription anew where a part it names could not be read. (Met
+because the history wants the person's part: 23.3.)
+
+### 23.5 Tests
+
+`client-plugin/tests/margin.rs`, on the mock playing the model:
+
+- `a_forced_cover_is_a_line_of_the_covered_persons_history`: the lines
+  are the exchange's events 15 to her, with the cover's own time, and
+  (where one waits) the read's; what the lines of the hand-overs say
+  was sold is what left her margin account.
+- `a_forced_cover_is_said_before_the_margin_account_has_handed_over_for_it`:
+  no action collects for another (`sweep` 0). Another's trade covers
+  her, then another's poke again: nothing of hers is written; what she
+  owes, her account less what was sold, the forced-cover price and ONE
+  line are the model's own read each time. Then her own deposit hands
+  over: the event's figures are the model's read at that second, the
+  line is the event's, the account is its rows, and what is held is
+  what a reload reads.
+- `a_cover_made_after_the_hand_over_in_the_same_action_is_not_missed`:
+  one action hands over for her and then covers her again; a view is
+  told the read.
+- `agrees` (the fold against a reload) compares `behind` and requires
+  no read to be owed.
+- Each red under a fault planted in the plugin, one at a time, each
+  file put back: event 13 not marked; the account not less what was
+  sold; the waiting covers no line; event 15 not kept for its line;
+  event 10 not ending what waits; event 10 always ending the mark; a
+  navigation not opening the subscription anew.
+- `a_market_purchase_on_loan_under_the_least_it_may_hand_over_is_not_offered`
+  adds collateral an atom at a time until the model makes an order
+  (the rounding allowance moved the count from 15 atoms to 17).
+- `ui/src/queries/answers.fixture.json` was written again. EVERY FIGURE
+  THAT MOVED IN IT IS THE ROUNDING ALLOWANCE'S, but the forced cover's
+  line, whose time is the cover's own second: with both allowances set
+  to nought by the model's own `setParams` the fixture is the one of
+  before again in every figure but that line's `time` (and its `seq`
+  and `final`, which follow from it).
+
+### 23.6 The join's play of a forced cover, and what parts from the service's reads
+
+`tests/src/join/loan.rs` plays a forced cover on the real services
+(`a_forced_cover_is_told_as_the_services_own_reads_say_it`): covers that
+wait, the person's own hand-over, another's action that covers and
+hands over, the whole cover. After every block the views are held to
+`me.margin`, `me.coverLine`, `public.trades` and the events. The rig
+now holds EVERY event a block sends, byte for byte, against the played
+exchange.
+
+TWO THINGS PART THE FORCED-COVER PRICE A VIEW IS TOLD FROM THE READ
+`me.coverLine`, and the join says each where it meets it:
+
+- THE TIME. The read answers as of the open block; the plugin says the
+  line as of the time its picture of the market is of (the last block
+  that said something of the market). A second or two apart in the
+  play: one atom in one reserve of `at` or `inADay`, in 4 of its 35
+  blocks (11552171/17312762 against 11552171/17312763). On a market
+  nobody touched for an hour the picture is an hour old. (The preview's
+  clock, issue 3008: mended by its own change, not here.)
+- THE DUE TIME'S REACH. `dueAt` here is the time at which interest
+  alone brings the cover however far it is; the read says none where
+  that is over a year on. In the play the plugin says times six years
+  on where the read says none. No page draws a due time.
+
+WHAT NO TEST TELLS APART:
+
+- A dry run files the loan with what the read said the account keeps
+  (`Me::keeps`) rather than with what that filing would count. In every
+  play here the two are the same figure: with the first replaced by the
+  second no test and no line of the join turns red.
+- EVENT 18 (what a claim left unpaid on an order) is folded into the
+  order's row and into what it can collect. NO PLAY REACHES IT, in the
+  plugin's tests or in the join: it needs an order a cover bought from,
+  the pool's row unable to pay its owner, and covered borrowers behind
+  at the most an action may collect (the model's own play of it has
+  twenty-eight people). That fold is unproven.
+- A cover made after a hand-over in the same action is held in the
+  plugin's own tests (23.5), not in the join.
