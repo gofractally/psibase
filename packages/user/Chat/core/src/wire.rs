@@ -51,6 +51,9 @@ pub const MAX_ROOM_ANSWER: usize = MAX_FRAME - 64;
 pub const ROOM_KEEP: u32 = 2000;
 /// The writers of a room a device keeps a rate for at once.
 pub const ROOM_RATES: usize = 4096;
+/// The peers whose answers are counted for one request for what lies
+/// below a held room's floor (`crate::held`).
+pub const ROOM_ASK_PEERS: u32 = 64;
 /// The most bytes of a packed `Frame`.
 pub const MAX_FRAME: usize = 16 * 1024;
 /// The most bytes of a signalling event's data (`chat::signal`).
@@ -813,6 +816,14 @@ pub struct RoomKey {
     pub id: Id,
 }
 
+impl RoomKey {
+    /// Above every line's place.
+    pub const LAST: RoomKey = RoomKey {
+        at_ms: u64::MAX,
+        id: [0xff; 16],
+    };
+}
+
 /// A stretch of a room: what stands after `after` and before `before`,
 /// neither of the two with it.
 #[derive(
@@ -822,6 +833,27 @@ pub struct RoomRange {
     /// None: from the room's first message.
     pub after: Option<RoomKey>,
     pub before: RoomKey,
+}
+
+impl RoomRange {
+    /// Every place: what a device asks that holds nothing of the room, a
+    /// FIRST ASK.
+    pub const ALL: RoomRange = RoomRange {
+        after: None,
+        before: RoomKey::LAST,
+    };
+
+    /// Whether a line at `key` stands inside.
+    pub fn holds(&self, key: &RoomKey) -> bool {
+        !self.after.is_some_and(|after| *key <= after) && *key < self.before
+    }
+
+    /// Whether a note dated `at_ms` is inside. A note has no place among
+    /// the lines and goes by its time alone; the times of the two ends
+    /// are inside.
+    pub fn dated(&self, at_ms: u64) -> bool {
+        !self.after.is_some_and(|after| at_ms < after.at_ms) && at_ms <= self.before.at_ms
+    }
 }
 
 /// AN ASK FOR EARLIER MESSAGES OF A ROOM, from one device to another.
@@ -850,12 +882,13 @@ pub struct RoomAsk {
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct RoomAnswer {
     pub room: RoomName,
-    /// Notes: that a message asked for was taken back, in the line's
-    /// place; and the note that says which message is pinned. At most
-    /// `MAX_ANSWER_NOTES`.
+    /// Notes: the note that says which message is pinned; that a message
+    /// asked for by its id was taken back, in the line's place; and the
+    /// delete notes dated inside the stretch. At most `MAX_ANSWER_NOTES`.
     #[psio(max = 65)]
     pub notes: Vec<RoomNote>,
-    /// Lines, the newest first. At most `MAX_ANSWER_LINES`.
+    /// Lines: the pinned one, those asked for by their ids, then the
+    /// stretch's, the newest first. At most `MAX_ANSWER_LINES`.
     #[psio(max = 64)]
     pub lines: Vec<RoomLine>,
     /// The answerer left out nothing it holds of what was asked.
@@ -922,6 +955,9 @@ pub struct RoomHead {
     pub pin: Option<RoomNote>,
     /// The highest row number in use.
     pub top: u32,
+    /// The floor: the lowest place the device was filled down to in order
+    /// (`crate::held`); none: it took nothing in order yet.
+    pub floor: Option<RoomKey>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
