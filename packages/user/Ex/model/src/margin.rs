@@ -788,13 +788,21 @@ pub fn utilisation(sd: u128, xd: u64) -> u64 {
 }
 
 /// T `rate_step`.
-pub fn rate_step(rate: u128, util_ppm: u64, p: &PositionParams) -> u128 {
+pub fn rate_step(rate: u128, util_ppm: u64, p: &PositionParams, f: Faults) -> u128 {
     let (floor, ceiling) = (per_year(p.rate_floor_ppm), per_year(p.rate_ceiling_ppm));
     let target = p.rate_target_ppm as i128;
     let dev = p.rate_gain_ppm as i128 * (util_ppm as i128 - target) / target;
     let most = p.rate_max_step_ppm as i128;
     let dev = dev.clamp(-most, most);
     let next = (rate as i128 + rate as i128 * dev / PPM as i128).max(0) as u128;
+    // PLANTED (MgRateStepPastCeiling): a step up is not held to the ceiling.
+    if f.has(Fault::MgRateStepPastCeiling) {
+        return next.max(floor);
+    }
+    // PLANTED (MgRateStepPastFloor): a step down is not held to the floor.
+    if f.has(Fault::MgRateStepPastFloor) {
+        return next.min(ceiling.max(rate.min(next)));
+    }
     next.clamp(floor, ceiling.max(rate.min(next)))
 }
 
@@ -813,9 +821,15 @@ pub fn catch_up(
     let at_limit = at_limit && !f.has(Fault::MgRateLimitIgnored);
     while steps < periods.min(p.rate_catchup_max as u64) {
         let next = if at_limit {
-            (rate + rate * p.rate_max_step_ppm as u128 / PPM).clamp(floor, ceiling.max(rate))
+            // PLANTED (MgRateLimitNotHeld): the step up is held to nothing.
+            let top = if f.has(Fault::MgRateLimitNotHeld) {
+                u128::MAX
+            } else {
+                ceiling.max(rate)
+            };
+            (rate + rate * p.rate_max_step_ppm as u128 / PPM).clamp(floor, top)
         } else {
-            rate_step(rate, util_ppm, p)
+            rate_step(rate, util_ppm, p, f)
         };
         if next == rate {
             break;
@@ -2503,18 +2517,13 @@ pub fn check_state(m: &crate::model::Model) -> Result<(), String> {
                 "margin: debt {key:?}: what is lent is no whole number of atoms"
             ));
         }
-        let Some(m2) = m.s2.markets.get(&key.0) else {
+        if !m.s2.markets.contains_key(&key.0) {
             return Err(format!("margin: debt {key:?} of no market"));
-        };
-        let p = &m2.params.pos;
-        if d.rate < per_year(p.rate_floor_ppm)
-            || d.rate > per_year(p.rate_ceiling_ppm).max(per_year(p.rate_initial_ppm))
-        {
-            return Err(format!(
-                "margin: debt {key:?}: the rate {} is out of its bounds",
-                d.rate
-            ));
         }
+        // (No state says where a rate must stand: `setParams` may lower
+        // the ceiling under a standing rate, or raise the floor over it,
+        // and the rate then comes inside by the rule's own steps. What an
+        // action may do to a rate is held in `check2::check_step`.)
     }
     crate::cover::check_state(m)
 }

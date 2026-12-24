@@ -80,6 +80,84 @@ fn every_planted_fault_fails_its_family() {
     );
 }
 
+/// A RATE AND A BOUND `setParams` MOVED PAST IT (the family `rate`): each
+/// planted fault of the family is caught in a play of the family BY THE
+/// LINE OF THE STEP CHECK IT BREAKS (`check2::check_step`), at the step
+/// where it first shows. (That the family catches each at all is the test
+/// above; this one says by which line.)
+#[test]
+fn a_rate_fault_breaks_its_own_line_of_the_step_check() {
+    let lines = [
+        (
+            Fault::MgRateParamsPull,
+            "rate-over-a-lowered-ceiling",
+            7,
+            "the action made no clock step of the market",
+        ),
+        (
+            Fault::MgRateParamsPull,
+            "rate-at-the-debt-limit-over-the-ceiling",
+            6,
+            "no period of it passed in the action",
+        ),
+        (
+            Fault::MgRateStepPastCeiling,
+            "rate-over-a-lowered-ceiling",
+            21,
+            "it was inside its bounds and left them",
+        ),
+        (
+            Fault::MgRateLimitNotHeld,
+            "rate-at-the-debt-limit-over-the-ceiling",
+            7,
+            "it rose while over its ceiling",
+        ),
+        (
+            Fault::MgRateStepPastFloor,
+            "rate-under-a-raised-floor",
+            8,
+            "it fell while under its floor",
+        ),
+    ];
+    for (fault, play, step, line) in lines {
+        match vector::check(&common::file(play), Faults::one(fault)) {
+            Err(Trouble::Invariant(at, text)) if at == step && text.contains(line) => {}
+            other => panic!(
+                "{}: in {play} the step check was to say `{line}` at step {step}; it gave {other:?}",
+                fault.name()
+            ),
+        }
+    }
+    // With no fault the same plays pass (`every_vector_passes`), and the
+    // action that moves a bound steps by the settings it found (C1): the
+    // rate rises in the very `setParams` that lowers the ceiling under it.
+    let v = common::file("rate-step-in-the-action-that-moves-the-bound");
+    let rate = |step: usize| {
+        v["steps"][step]["expect"]["events"]
+            .as_array()
+            .expect("events")
+            .iter()
+            .find(|e| e["name"] == "debtChanged" && e["fields"][1] == 1)
+            .map(|e| {
+                e["fields"][4]
+                    .as_str()
+                    .expect("the rate")
+                    .parse::<u128>()
+                    .unwrap()
+            })
+            .expect("the base debt's row")
+    };
+    assert_eq!(v["steps"][7]["action"], "setParams");
+    assert!(
+        rate(7) > rate(6) && rate(8) == rate(7) && rate(9) == rate(7),
+        "the rate in and after the action that lowers the ceiling: {} {} {} {}",
+        rate(6),
+        rate(7),
+        rate(8),
+        rate(9)
+    );
+}
+
 /// The runner itself: a vector whose expectation is wrong is reported, with
 /// the place.
 #[test]

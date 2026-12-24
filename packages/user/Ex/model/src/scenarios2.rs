@@ -123,6 +123,7 @@ pub fn all() -> Vec<(String, Value)> {
     out.extend(across());
     out.extend(proportion_entries());
     out.extend(margins());
+    out.extend(rates());
     out.extend(covers());
     out.extend(collecting());
     out.extend(plays());
@@ -1682,6 +1683,79 @@ fn covers() -> Vec<(String, Value)> {
         ));
     }
     out
+}
+
+// ----- a rate and a bound `setParams` moved past it (CONTRACT-NOTES.md, 23 Dec): the family `rate` ----
+
+/// `margin-rate` as far as its poke at 15401: bob owes a little of the base
+/// and its rate stands at about 4.07% a year.
+fn rate_play(name: &str, note: &str) -> V {
+    let note = format!("{note} (The steps of `margin-rate` as far as its poke at 15401 come first: bob owes a little of the base, about 1% of the reserve, and its rate stands at about 4.07% a year. A period is an hour.)");
+    s2(name, &["MG7"], &note, M)
+        .usual()
+        .wait(3 * 3600)
+        .step("carol", poke(1))
+        .step("bob", mv("toMargin", 2, 500_000_000))
+        .step("bob", sell_m(10_000_000))
+        .step("carol", poke(1))
+        .wait(3_598)
+        .step("carol", poke(1))
+}
+
+fn rates() -> Vec<(String, Value)> {
+    // The ceiling and the start at 3% a year; the debt limit at 0.9% of the
+    // reserve, under what is lent.
+    const LOW: [(&str, u64); 2] = [("rateCeilingPpm", 30_000), ("rateInitialPpm", 30_000)];
+    const LIMIT: (&str, u64) = ("debtLimitPpm", 9_000);
+    // A poke an hour, `n` times.
+    let hours = |v: V, n: u32| (0..n).fold(v, |v, _| v.wait(3_600).step("carol", poke(1)));
+    vec![
+        hours(
+            hours(
+                rate_play("rate-over-a-lowered-ceiling", "A RATE OVER A LOWERED CEILING COMES DOWN ONE STEP A PERIOD, AND NOT BY `setParams` ITSELF. `ex` lowers the ceiling and the start to 3% a year, in a second in which somebody has already poked the market: the rate stays as it is in that action. Little is borrowed, so each period that passes takes it down one step of 5%: six periods bring it inside its bounds, where it goes on as ever, and three quiet periods are three steps at once. Then `ex` sets the part of the reserve lent at which the rate stands still to 0.5%, under what is lent: the rate climbs a step a period up to the ceiling and stays there.")
+                    .step("carol", poke(1))
+                    .same()
+                    .step("ex", set_params(1, &LOW)),
+                7,
+            )
+            .wait(3 * 3_600)
+            .step("carol", poke(1))
+            .step("ex", set_params(1, &[LOW[0], LOW[1], ("rateTargetPpm", 5_000)]))
+            .wait(3_599)
+            .step("carol", poke(1)),
+            6,
+        )
+        .done(),
+        hours(
+            hours(
+                rate_play("rate-at-the-debt-limit-over-the-ceiling", "A RATE OVER A LOWERED CEILING STAYS WHERE IT STANDS WHILE THE DEBT IS AT ITS LIMIT: IT DOES NOT CLIMB. `ex` lowers the ceiling and the start to 3% a year and sets the debt limit to 0.9% of the reserve, under what is lent. At the limit the rate would take its largest step up each period; over the ceiling it is held to where it stands, period after period. With the limit back at its default it comes down a step a period.")
+                    .step("ex", set_params(1, &[LOW[0], LOW[1], LIMIT])),
+                3,
+            )
+            .step("ex", set_params(1, &LOW))
+            .wait(3_599)
+            .step("carol", poke(1)),
+            1,
+        )
+        .done(),
+        hours(
+            rate_play("rate-under-a-raised-floor", "A RATE UNDER A RAISED FLOOR IS LIFTED TO THE FLOOR BY THE FIRST PERIOD THAT PASSES. `ex` raises the floor and the start to 6% a year. Nothing moves in that action, nor in a poke a second later in the same period. The first period that passes lifts the rate to the floor at once, though little is borrowed, and it stays there.")
+                .step("ex", set_params(1, &[("rateFloorPpm", 60_000), ("rateInitialPpm", 60_000)]))
+                .step("carol", poke(1))
+                .wait(3_599)
+                .step("carol", poke(1)),
+            1,
+        )
+        .done(),
+        hours(
+            rate_play("rate-step-in-the-action-that-moves-the-bound", "THE ACTION THAT MOVES A BOUND TAKES ITS OWN CLOCK STEP BY THE OLD SETTINGS (C1). `ex` sets the debt limit to 0.9% of the reserve, under what is lent, and an hour later, as the first action after the period's end, lowers the ceiling and the start to 3% a year. That action begins with the market's clock step, which is taken with the settings as they were: the rate takes its largest step up, to about 4.28%, over the ceiling the same action then sets. From there it stays where it stands.")
+                .step("ex", set_params(1, &[LIMIT]))
+                .wait(3_600)
+                .step("ex", set_params(1, &[LOW[0], LOW[1], LIMIT])),
+            2,
+        )
+        .done(),
+    ]
 }
 
 fn margins() -> Vec<(String, Value)> {

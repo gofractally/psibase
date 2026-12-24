@@ -212,6 +212,12 @@ faults! {
     MgRestAskFetchedUp = "margin", "what a loan resting in an ask will fetch at the order's price is rounded up";
     MgRatePeriodBegun = "", "a rate period that has begun counts as a whole one";
     MgRateTimeToNow = "", "the rate's periods are counted up to now: the part of a period that has passed is lost";
+    // 23 Dec: a rate and a bound `setParams` moved past it: the family `rate`, one for each
+    // line of the step check (`check2::check_step`).
+    MgRateLimitNotHeld = "rate", "at the debt limit the rate's step up is held to nothing: a rate over its ceiling climbs on";
+    MgRateParamsPull = "rate", "`setParams` brings a rate over the new ceiling down to it at once";
+    MgRateStepPastCeiling = "rate", "a step up is not held to the ceiling";
+    MgRateStepPastFloor = "rate", "a step down is not held to the floor";
     MgLentWithInterest = "", "what the pool has lent counts the interest charged so far";
     // 21 Dec: a margin order's loan between its two parts (`margin::loan_split`), and the
     // refusal of a pool's row asked for what it has lent.

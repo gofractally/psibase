@@ -12596,3 +12596,91 @@ judge whole, printers too: 59 green, the bands held to the tested schedule as be
 none uncaught; `FeeFloorOff` fails the two plays of this hour and no other file;
 `FeeFloorAtCap` fails 68, the 11 of its family among them (the nine that were there before
 and the two).
+
+## 23 Dec: THE RATE AND ITS BOUNDS ARE HELD AS WHAT AN ACTION MAY DO, NOT AS WHAT A STATE MUST SHOW (a check that was stricter than the rule)
+
+No rule changes. "Interest and the rate, at the market's clock step" says what a rate does when
+`setParams` has moved a bound past it: at the debt limit it is held to [floor, max(ceiling,
+rate)], else to [floor, max(ceiling, min(rate, next))]. So a rate over a lowered ceiling comes
+down one step a period where little is borrowed, stands where it is at the debt limit, and never
+climbs; and a rate under a raised floor is lifted to the floor by the first period that passes.
+`rate_step` and `catch_up` do exactly that, and the service's rate is `catch_up` itself (it
+calls this crate's function), so it agrees to the atom (a replay of a node's markets with a
+lowered ceiling, 23 Dec).
+
+WHAT WAS WRONG was this model's own state check. `margin::check_state` called a rate over
+`max(ceiling, initial)` or under the floor "out of its bounds", in any state. That is stricter
+than the rule: the writer refused every play in which `setParams` lowers the ceiling under a
+standing rate, and it would refuse a rate under a just-raised floor until the next period.
+
+THE MEND, on the checking side only: what `rate_step`, `catch_up` and `set_params` do, and the
+service, are as they were. The two bounds are out of `check_state`. What an action may do to a
+rate is held where the action is known, in `check2::check_step`, on every debt row before and
+after, by the settings in force BEFORE the action:
+- the rate moves only in a clock step of its market (the first action of a later second that
+  names it) in which a whole period of it is counted (the row's `rate_time` moves on); no
+  other action moves it, `setParams` neither;
+- a rate inside [floor, ceiling] stays inside;
+- a rate over the ceiling does not rise;
+- a rate under the floor does not fall.
+No field was added: the lines read the debt rows' `rate` and `rate_time`, the market's `time`
+and its settings.
+
+WHY THE SETTINGS BEFORE AND NOT AFTER (do not "mend" this to AFTER). A rate moves in an
+action's clock step alone, and the action `setParams` makes the market's clock step FIRST, with
+the old values (C1). So where
+`setParams` is the first action after a period's end, the step of that period is taken by the
+bounds the action found, and the new bounds hold from the next step on. Held to the settings
+after the action, the lines would call that step wrong (a rate at the debt limit stepping up,
+by the old ceiling, in the very action that lowers the ceiling under it): the play
+`rate-step-in-the-action-that-moves-the-bound`, which the lines refused when they were first
+written with the settings after. For every other action the settings before and after are the
+same.
+
+NOT SAID BY THESE LINES, and held by the plays' figures instead: how fast a rate over the ceiling
+comes down (one step a period) inside a clock step that counts a period; and that the step of
+the action `setParams` is taken by the old values. WHERE THE MARGIN PART IS OPEN, as in every
+play of this family, the clock step of an action that names a market is made before the
+action's own effect (`Run::act`), `setParams` like every other; the planted fault
+`ParamsBeforeClock` writes the new values before `set_params`' own call of the step, which
+then has nothing left to do, so that fault turns the order round only where the margin part is
+not open, and NONE of these four plays fails under it (seen 23 Dec). What holds the old values
+in `rate-step-in-the-action-that-moves-the-bound` is the play's own figure, the rate after that
+action: with the new ceiling in force the rate would stand still there, and the file says it
+goes up a step.
+
+THE PLAYS: the family `rate` (`src/scenarios2.rs`, `rates`; the files `vectors/stage2/rate-*`,
+which the service replays). Each begins with the steps of `margin-rate` as far as its poke at
+15401: bob owes a little of the base and its rate stands at about 4.07% a year.
+- `rate-over-a-lowered-ceiling`: little is borrowed; `setParams` (not the first action of its
+  second) lowers the ceiling and the start under the standing rate. The rate stays as it is in
+  that action, comes down one step each period until it is inside, three steps at once after
+  three quiet periods, and then behaves as ever: `ex` sets the part lent at which the rate
+  stands still under what is lent, and the rate climbs a step a period to the ceiling and
+  stays there.
+- `rate-at-the-debt-limit-over-the-ceiling`: the same lowering with the debt at its limit: the
+  rate stays where it stands, period after period, and does not climb; with the limit lifted
+  it comes down a step a period.
+- `rate-under-a-raised-floor`: `setParams` raises the floor (and the start) over the standing
+  rate: nothing moves in that action nor in an action of the same period; the first later
+  period lifts the rate to the floor at once, and it stays there.
+- `rate-step-in-the-action-that-moves-the-bound`: the debt at its limit; `setParams`, the
+  first action after a period's end, lowers the ceiling under the rate: its own clock step
+  takes the rate one largest step UP, by the settings as they were, and from then on the rate
+  stays where it stands.
+
+THE PLANTED FAULTS, one for each line, each caught by a play of the family
+(`every_planted_fault_fails_its_family`, and `ex-vec faults`), and each BY THE LINE IT BREAKS
+(`tests/vectors.rs`, `a_rate_fault_breaks_its_own_line_of_the_step_check`):
+- `MgRateParamsPull` (`setParams` brings a rate over the new ceiling down to it at once): "the
+  action made no clock step of the market" in `rate-over-a-lowered-ceiling`, "no period of it
+  passed in the action" in `rate-at-the-debt-limit-over-the-ceiling`. Where the `setParams`
+  itself counts a period (`rate-step-in-the-action-that-moves-the-bound`) no line of the step
+  check can see it, since a rate over a ceiling may come down in a step: there the play's
+  figures catch it (the rate after that action).
+- `MgRateStepPastCeiling` (a step up is not held to the ceiling): "it was inside its bounds and
+  left them", in `rate-over-a-lowered-ceiling` where the rate climbs to the ceiling.
+- `MgRateLimitNotHeld` (at the debt limit the step up is held to nothing): "it rose while over
+  its ceiling", in `rate-at-the-debt-limit-over-the-ceiling`.
+- `MgRateStepPastFloor` (a step down is not held to the floor): "it fell while under its
+  floor", in `rate-under-a-raised-floor`.

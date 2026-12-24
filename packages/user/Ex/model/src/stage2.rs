@@ -1432,6 +1432,16 @@ impl Run {
                 m2.queue.qcarry = 0;
             }
             m2.params = params;
+            // PLANTED (MgRateParamsPull): a rate over the new ceiling is
+            // brought down to it at once.
+            if f.has(Fault::MgRateParamsPull) {
+                let ceiling = crate::margin::per_year(params.pos.rate_ceiling_ppm);
+                for ((market, _), d) in self.m.s2.margin.debts.iter_mut() {
+                    if *market == mk {
+                        d.rate = d.rate.min(ceiling);
+                    }
+                }
+            }
         }
         self.x2.params.push(mk);
         Ok(())
