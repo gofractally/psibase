@@ -649,6 +649,9 @@ fn a_withdrawal_is_locked_signed_by_two_providers_proven_and_retired(
 /// the node; HERE a real query service is asked those texts and its
 /// answers are read by that reader, so a field it no longer answers, or a
 /// number it writes another way, fails here.
+// (The reader is the plugin's, whole: it holds fields the page shows and
+// these tests never look at, which the compiler would call dead code here.)
+#[allow(dead_code)]
 #[path = "../../client-plugin/src/queries.rs"]
 mod plugin;
 /// What the plugin makes of an answer: its own reader's data.
