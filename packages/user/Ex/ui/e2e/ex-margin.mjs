@@ -202,11 +202,18 @@ const STATES = [
 
 const results = [];
 let failed = 0;
+// EVERY WAY OUT CLOSES THE BROWSER THE WALK LAUNCHED, with its contexts and pages: an error thrown and a stop from
+// outside too (the walk itself closes each page as its step ends, and each context after its window).
+let launched = null;
+const leave = (code) => void Promise.resolve(launched?.close()).catch(() => {}).finally(() => process.exit(code));
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => leave(130));
+process.on("uncaughtException", (e) => (console.error(e), leave(1)));
 for (const engine of ENGINES) {
     // (the key that goes from control to control: WebKit, as Safari does unless told otherwise, goes with Tab alone
     // only to fields, and with Option to every control)
     const TAB = engine === "webkit" ? "Alt+Tab" : "Tab";
     const browser = await pw[engine].launch({ headless: true });
+    launched = browser;
     for (const [width, height, keptOnly = ONLY_KEPT] of SIZES) {
         const narrow = width <= 700, where = `${engine} ${width}x${height}`; // prettier-ignore
         const context = await browser.newContext({ viewport: { width, height }, hasTouch: narrow, locale: "en-US" });
@@ -3042,6 +3049,8 @@ for (const engine of ENGINES) {
                         need: (() => { const [first, next] = [...lines.children].map((c) => c.getBoundingClientRect()).filter((b) => b.height > 0).sort((p, q) => p.top - q.top); return tenth(first.top - l.top + 3 * (next.top - first.top) + first.height + (parseFloat(getComputedStyle(lines).paddingBottom) || 0) + (parseFloat(getComputedStyle(lines).borderBottomWidth) || 0)); })(),
                         // (the head's last two lines, "Margin level" and "Liq. price": on one line, or two; and what the level says)
                         head2: (() => { const two = [...form.querySelectorAll("#mhead > .mpair")].map((e) => e.getBoundingClientRect()); return two.length === 2 ? { one: Math.abs(two[0].top - two[1].top) <= 0.5, level: form.querySelector("#mhead > .mpair").children[1]?.textContent.replace(/\s+/g, " ").trim() ?? "" } : null; })(),
+                        // (a head that is the balance alone, as a short phone window has it with nothing owed: of its pieces only the balance is drawn)
+                        alone: [...form.querySelectorAll("#mhead > *")].filter((e) => e.getBoundingClientRect().height > 0).map((e) => e.id).join() === "mcoll",
                         // (Advanced: in the row of the kinds of order, or a line of its own)
                         adv: (() => { const adv = form.querySelector("#adv"); return adv ? { row: !!adv.closest(".types"), high: tenth(adv.getBoundingClientRect().height) } : null; })(),
                     }; // prettier-ignore
@@ -3077,7 +3086,8 @@ for (const engine of ENGINES) {
                     return [...lines.children].map((e) => ({ e, id: e.id, b: e.getBoundingClientRect() })).filter(({ e, b }) => { const on = b.height > 0 ? document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2) : null; return b.top >= l.top - 0.5 && b.bottom <= l.bottom + 0.5 && !!on && e.contains(on); }).sort((p, q) => p.b.top - q.b.top).map(({ id }) => id); // prettier-ignore
                 });
             // (the margin form's cells: the state of the mock's account and what the head's level is to say there. Whether the
-            // head's last two lines share one line is the "head" part's to hold; here it is said beside each cell's spare.)
+            // head's last two lines share one line is the "head" part's to hold; here it is said beside each cell's spare.
+            // In a short window a head with nothing owed is the balance alone, and has no level to say.)
             const HEADS = { none: ["nothing owed", /^—$/], long: ["a loan standing, the level a figure", /^[\d.]+x$/], risk: ['a level that says "Near liq. price"', /^▲ Near liq\. price ?[\d.]+x$/], edge: ['a level that says "Under 1.25x"', /^Under 1\.25x ?[\d.]+x$/] };
             const CELLS = [
                 ["spot", "light", "buy", null], ["spot", "dark", "buy", null], ["spot", "light", "sell", null],
@@ -3097,10 +3107,11 @@ for (const engine of ENGINES) {
                 ok(money.every((r) => r.whole) && new RegExp(`^${side === "buy" ? "You pay" : "You get"} ?≈ [\\d,.]+ USD$`).test(money[0].says) && /^Fee( [\d.]+%)? ?[\d,.]+ (USD|BTC)$/.test(money[1].says), `${cell}: what is ${side === "buy" ? "paid" : "got"} and the fee are not whole in view above the button with nothing scrolled, each on top at its own middle, or do not say a figure and its token`, { money, held: at.held, room: at.room, free: at.free });
                 if (margin) {
                     // THE HEAD AS THE CELL NAMES IT, and Advanced in the row of kinds: what gives the lines their room
-                    ok(!!at.head2 && levelSays.test(at.head2.level) && !!at.adv && at.adv.row, `${cell}: the walk's premise, a head whose level says ${levelSays}, and Advanced a press in the row of the kinds of order`, { head: at.head2, adv: at.adv });
+                    const alone = state === "none" && height < 730;
+                    ok((alone ? at.alone && at.head2 === null : !at.alone && !!at.head2 && levelSays.test(at.head2.level)) && !!at.adv && at.adv.row, `${cell}: the walk's premise, ${alone ? "a head that is the balance alone" : `a head whose level says ${levelSays}`}, and Advanced a press in the row of the kinds of order`, { head: at.head2, alone: at.alone, adv: at.adv });
                     // ALL FOUR WANTED LINES, whole in view: what the order borrows or repays, its liq. price, and the two above
                     const loan = by(at.rows.some((r) => r.id === "r-borrow") ? "r-borrow" : "r-repay"), liq = by("r-liq"), spare = tenthOf(at.free - at.need), four = !at.held || at.room >= 4; // prettier-ignore
-                    results.push(`SAYS  ${where}: ${cell}: ${spare} px to spare over its four wanted lines (the lines have ${at.free} px, four take ${at.need}; ${at.held ? `held, room for ${at.room}` : "nothing held"}; the head's last two lines ${at.head2?.one ? "share one line" : "are two"})`);
+                    results.push(`SAYS  ${where}: ${cell}: ${spare} px to spare over its four wanted lines (the lines have ${at.free} px, four take ${at.need}; ${at.held ? `held, room for ${at.room}` : "nothing held"}; ${alone ? "the head is the balance alone" : `the head's last two lines ${at.head2?.one ? "share one line" : "are two"}`})`);
                     ok(four && spare >= SPARE, `${cell}: the window does not leave the order's lines ${SPARE} px or more over what the four wanted lines take`, { spare, free: at.free, need: at.need, held: at.held, room: at.room, pitch: at.pitch, head: at.head2, adv: at.adv });
                     // (an order the exchange would refuse, a purchase on a level that does not hold: the two lines have their places and say a dash)
                     const refused = state === "risk" && side === "buy";
@@ -3303,6 +3314,10 @@ for (const engine of ENGINES) {
         // whether it is open and names what it opens; reached and pressed with the keys, the focus stays on it. NOTHING
         // IS KEPT: the page loaded again opens closed. In a window that is not short (390x844) the head is as it was:
         // no press, its five lines.
+        // WITH NOTHING OWED A SHORT WINDOW'S HEAD IS THE BALANCE ALONE, the same 44 px: its name and what the account holds,
+        // whole, clear of the head's last 44 px. IT HAS NO PRESS: nothing in it is one, and the keys pass it by. (How
+        // the balance stands in it width by width, and a loan opened and paid back there by presses: the sample
+        // walk's, e2e/ex-mock.mjs.)
         if (part("head") && narrow) {
             // (CHEVRON: what the chevron of the head's own press takes of a line the two share, with the gap before it; STRIP: where
             // they are two lines, the lines end that far before the head's right edge, and the strip is the head's press)
@@ -3336,7 +3351,7 @@ for (const engine of ENGINES) {
                     // line has for the two.)
                     const level = lines.find((line) => line.name === "Margin level"), liq = lines.find((line) => line.name === "Liq. price"), shared = !!level && !!liq && Math.abs(level.top - liq.top) <= 0.5; // prettier-ignore
                     const right = !press ? inner.right : shared ? inner.right - CHEVRON : hb.right - STRIP;
-                    return { wide: innerWidth, left: tenth(inner.left), right: tenth(right), room: inner.right - inner.left - (press ? CHEVRON : 0), type: cs.fontSize, lines, bar: bar && tenth(bar.width), words: head.querySelector(".lvrow .tag, #mlevel .tag")?.textContent ?? null, fold: head.getAttribute("data-fold"), box: { top: tenth(hb.top), bottom: tenth(hb.bottom), high: tenth(hb.height) } };
+                    return { wide: innerWidth, left: tenth(inner.left), right: tenth(right), room: inner.right - inner.left - (press ? CHEVRON : 0), type: cs.fontSize, lines, bar: bar && tenth(bar.width), words: head.querySelector(".lvrow .tag, #mlevel .tag")?.textContent ?? null, fold: head.getAttribute("data-fold"), box: { top: tenth(hb.top), bottom: tenth(hb.bottom), high: tenth(hb.height) }, edge: tenth(hb.right) };
                 }, [CHEVRON, STRIP]);
             const lineOf = (at, name) => at.lines.find((line) => line.name === name) ?? null;
             /** The two lines as they stand: on one line or on two, and what is not as it should be then (nothing: sound). */
@@ -3412,10 +3427,10 @@ for (const engine of ENGINES) {
                 return page.waitForSelector(`#mhead[data-fold="${to}"]`, { timeout: 5000 }).then(() => true, () => false); // prettier-ignore
             };
             if (short) {
-                for (const [state, level, scheme] of [["long", true, "light"], ["long", true, "dark"], ["risk", true, "light"], ["edge", true, "light"], ["none", false, "light"], ["none", false, "dark"]]) {
-                    const cell = `on a phone, in a short window, the margin form's head, ${scheme}, ${state === "none" ? "nothing owed" : state === "long" ? "a loan standing, the level a figure" : `a level that says words (${state})`}`;
+                for (const [state, scheme] of [["long", "light"], ["long", "dark"], ["risk", "light"], ["edge", "light"]]) {
+                    const cell = `on a phone, in a short window, the margin form's head, ${scheme}, ${state === "long" ? "a loan standing, the level a figure" : `a level that says words (${state})`}`;
                     const page = await fresh(`scheme=${scheme}&flags=network&margin=${state}&form=margin`);
-                    if (level) await page.waitForSelector("#mhead #mlevel");
+                    await page.waitForSelector("#mhead #mlevel");
                     // AS IT OPENS: closed, 44 px high, its line of the margin level and the liq. price alone
                     const at = await headOf(page), is = standing(at), shut = await pressesOf(page); // prettier-ignore
                     results.push(`SAYS  ${where}: ${cell}: closed, ${shut.box.high} px high; Margin level and Liq. price ${is.one ? "share one line" : "are two lines"} (the two take ${tenthOf((lineOf(at, "Margin level")?.take ?? 0) + (lineOf(at, "Liq. price")?.take ?? 0))} px, the line has ${tenthOf(at.room)}); the head's press ${shut.inside.head} of ${shut.inside.head + shut.inside.level + shut.inside.neither} points of the head, the level's row ${shut.inside.level}; at its chevron the head's press is ${shut.own.strip} px wide and ${shut.own.high} high`);
@@ -3428,8 +3443,8 @@ for (const engine of ENGINES) {
                     ok(shut.inside.neither === 0 && shut.inside.head > 0 && shut.outside.head === 0 && shut.outside.level === 0, `${cell}: a point of the closed head is neither the head's press nor the margin level's row's, or a point outside the head is one of theirs (the press does not lie wholly inside the head)`, { inside: shut.inside, outside: shut.outside, box: shut.box });
                     // (its own box is the head's box; and around its chevron it is the head's press 44 px each way, the level's row not over it)
                     ok(!!shut.press && Math.abs(shut.press.drawn[1] - shut.box.top) <= 0.5 && Math.abs(shut.press.drawn[3] - shut.box.bottom) <= 0.5 && Math.abs(shut.press.drawn[2] - shut.press.drawn[0] - shut.box.wide) <= 0.5 && shut.own.strip >= STRIP && shut.own.high >= 43, `${cell}: the head's own press is not the head's box, 44 px high from edge to edge, or around its chevron it is not the head's press ${STRIP} px wide and 44 high (the margin level's row lies over it there)`, { press: shut.press?.drawn, box: shut.box, own: shut.own });
-                    ok(level ? shut.inside.level > 0 && !!shut.level && shut.level.pressed[1] - shut.level.pressed[0] >= 40 : shut.inside.level === 0, `${cell}: ${level ? "the margin level's row has no press of its own on the closed head, 44 px wide at least" : "with no level to read there is a press of the level's row"}`, { inside: shut.inside, level: shut.level });
-                    if (level) {
+                    ok(shut.inside.level > 0 && !!shut.level && shut.level.pressed[1] - shut.level.pressed[0] >= 40, `${cell}: the margin level's row has no press of its own on the closed head, 44 px wide at least`, { inside: shut.inside, level: shut.level });
+                    {
                         // (44 px to a finger, on top at its own middle: not under the head's press)
                         const row = { wide: await page.evaluate(() => Math.round(document.querySelector("#mhead .lvrow")?.getBoundingClientRect().width ?? 0)), high: await pressHigh(page, "#mhead .lvrow") };
                         ok(row.wide >= 44 && row.high >= 43 && row.high <= 45, `${cell}: the margin level's row is not pressed over the head's 44 px (and no more), on top at its own middle`, row);
@@ -3445,10 +3460,10 @@ for (const engine of ENGINES) {
                     ok(beside.length >= 6 && beside.every((k) => k.high >= 44 && k.own), `${cell}: a press of the rows over and under the head is not pressed over its whole height (a press of the head lies on it)`, beside);
                     // PRESSED WHERE IT IS DRAWN: the three lines open in place under the line, which stays where it was
                     const opened = await pressHead(page, "open"), open = await headOf(page), now = await pressesOf(page), again = standing(open); // prettier-ignore
-                    const under = ["Borrowed", state === "none" ? "Margin balance" : "Collateral"].map((name) => lineOf(open, name)), bar = [lineOf(at, "Margin level"), lineOf(open, "Margin level"), lineOf(at, "Liq. price"), lineOf(open, "Liq. price")]; // prettier-ignore
+                    const under = ["Borrowed", "Collateral"].map((name) => lineOf(open, name)), bar = [lineOf(at, "Margin level"), lineOf(open, "Margin level"), lineOf(at, "Liq. price"), lineOf(open, "Liq. price")]; // prettier-ignore
                     ok(opened && now.press?.expanded === "true" && now.press.controls.every((c) => c.there && !c.hidden && c.high > 0) && open.lines.length === 5 && under.every((line) => !!line), `${cell}: a press on the head's press, where it is drawn, does not open what is borrowed and the balance's two lines, or the press does not say that it is open`, { opened, press: now.press, lines: open.lines.map((l) => [l.name, l.says]) });
                     ok(bar.every((line) => !!line) && bar[0].top === bar[1].top && bar[2].top === bar[3].top && under.every((line) => !!line && line.top >= Math.max(bar[1].bottom, bar[3].bottom) - 0.5) && Math.abs(now.box.top - shut.box.top) <= 0.5 && again.wrong.length === 0 && again.one === is.one, `${cell}: opened, the lines are not in place under the line of the margin level and the liq. price, or that line has moved or stands otherwise than it did closed`, { closed: brief(at), open: brief(open), under, wrong: again.wrong });
-                    ok(state === "none" ? under[0]?.says === "—" : /^[\d,.]+ USD @ [\d.]+% APR$/.test(under[0]?.says ?? "") && open.lines.filter((l) => /BTC$|USD$/.test(l.says) && !/APR/.test(l.says)).length === 2, `${cell}: opened, the head does not say what is borrowed with its rate and the balance's two tokens`, open.lines.map((l) => [l.name, l.says]));
+                    ok(/^[\d,.]+ USD @ [\d.]+% APR$/.test(under[0]?.says ?? "") && open.lines.filter((l) => /BTC$|USD$/.test(l.says) && !/APR/.test(l.says)).length === 2, `${cell}: opened, the head does not say what is borrowed with its rate and the balance's two tokens`, open.lines.map((l) => [l.name, l.says]));
                     ok(open.lines.every((l) => !l.cut) && now.outside.head === 0 && now.outside.level === 0, `${cell}: opened, a line of the head is cut, or a press of the head lies outside it`, { lines: open.lines.filter((l) => l.cut), outside: now.outside });
                     // PRESSED AGAIN AT THE SAME PLACE: closed again, 44 px
                     const closed = await pressHead(page, "closed"), back = await pressesOf(page); // prettier-ignore
@@ -3474,6 +3489,28 @@ for (const engine of ENGINES) {
                     ok((await page.getAttribute("#mhead", "data-fold")) === "closed" && (await page.getAttribute("#mfold", "aria-expanded")) === "false", `${cell}: opened and the page loaded again, the head does not open closed (what was opened is kept somewhere)`);
                     await page.close();
                 }
+                // WITH NOTHING OWED THE HEAD IS THE BALANCE ALONE, AND HAS NO PRESS
+                for (const scheme of ["light", "dark"]) {
+                    const cell = `on a phone, in a short window, the margin form's head, ${scheme}, nothing owed`;
+                    const page = await fresh(`scheme=${scheme}&flags=network&margin=none&form=margin`);
+                    await page.waitForSelector("#mhead #mcoll .tok");
+                    const at = await headOf(page), shut = await pressesOf(page), drawn = await page.evaluate(() => [...document.querySelectorAll("#mhead > *")].filter((e) => e.getBoundingClientRect().height > 0).map((e) => e.id)); // prettier-ignore
+                    results.push(`SAYS  ${where}: ${cell}: the balance alone, ${shut.box.high} px high (${at.lines.map((l) => `${l.name} ${l.says}`).join("; ")}), nothing in it a press`);
+                    ok(shut.fold === null && Math.abs(shut.box.high - 44) <= 0.5 && drawn.join() === "mcoll" && at.lines.length === 1 && at.lines[0].name === "Margin balance" && /^[\d,.]+ USD$/.test(at.lines[0].says) && !at.lines[0].cut, `${cell}: the head is not the balance alone, 44 px high: its name and what the account holds, whole, and no line that would say a dash`, { fold: shut.fold, box: shut.box, drawn, lines: at.lines.map((l) => [l.name, l.says, l.cut]) });
+                    ok(at.lines.every((l) => l.top >= shut.box.top - 0.5 && l.bottom <= shut.box.bottom + 0.5 && l.nameLeft >= at.left - 0.5 && l.figRight <= at.edge - STRIP + 0.5) && Math.abs((Math.min(...at.lines.map((l) => l.top)) + Math.max(...at.lines.map((l) => l.bottom))) / 2 - (shut.box.top + shut.box.bottom) / 2) <= 1, `${cell}: the balance does not stand within the head, at its middle, clear of the head's last ${STRIP} px (the room of a loan's chevron, which stays empty)`, { box: shut.box, lines: at.lines.map((l) => [l.name, l.top, l.bottom, l.nameLeft, l.figRight]) });
+                    // NO PRESS: nothing in the head is a press, takes the focus, or says of itself that it opens something
+                    const presses = await page.evaluate(() => [...document.querySelectorAll("#mhead *")].filter((e) => e.tabIndex >= 0 || e.matches("button, a, [role], [aria-expanded], [aria-controls]")).map((e) => e.id || e.tagName.toLowerCase()));
+                    ok(presses.length === 0, `${cell}: something in the head is a press, takes the focus, or says that it opens something`, presses);
+                    // WITH THE KEYS: back from the amount through the form, past where the head stands, to Spot / Margin: nothing of the head takes the focus
+                    await tap(page, "#form #amount");
+                    const passed = [];
+                    for (let n = 0; n < 14 && !passed.includes("in the head") && !passed.includes("Spot / Margin"); n++) {
+                        await page.keyboard.press(`Shift+${TAB}`);
+                        passed.push(await page.evaluate(() => { const on = document.activeElement; return on?.closest("#mhead") ? "in the head" : on?.closest("#form .modes") ? "Spot / Margin" : on?.id || on?.textContent?.trim().slice(0, 16) || on?.tagName; })); // prettier-ignore
+                    }
+                    ok(passed.at(-1) === "Spot / Margin", `${cell}: back through the form with the keys, the focus stops in the head, or does not come to Spot / Margin over it`, passed);
+                    await page.close();
+                }
             }
             /** A page of the margin form whose head shows its five lines: in a short window the head's own press is pressed first. */
             const withHead = async (query, level = true) => {
@@ -3484,16 +3521,17 @@ for (const engine of ENGINES) {
                 return page;
             };
             for (const scheme of ["light", "dark"]) {
-                // NOTHING OWED: two dashes, one line
-                let page = await withHead(`scheme=${scheme}&flags=network&margin=none&form=margin`, false);
-                let at = await headOf(page), is = standing(at); // prettier-ignore
-                ok(at.lines.length === 5 && ["Borrowed", "Margin level", "Liq. price"].every((name) => lineOf(at, name)?.says === "—"), `on a phone, the margin form's head, ${scheme}, nothing owed: the walk's premise, a head whose three lines of a loan say a dash`, at.lines.map((l) => [l.name, l.says]));
-                ok(is.one && is.wrong.length === 0, `on a phone, the margin form's head, ${scheme}, nothing owed: "Margin level" and "Liq. price" do not share one line, two pairs, each its name and then its dash, the first from the left edge, the second ending at the right edge`, { wrong: is.wrong, ...brief(at) });
-                await page.close();
+                // NOTHING OWED: two dashes, one line (in a window that is not short: a short one's head is then the balance alone, above)
+                if (!short) {
+                    const page = await withHead(`scheme=${scheme}&flags=network&margin=none&form=margin`, false);
+                    const at = await headOf(page), is = standing(at); // prettier-ignore
+                    ok(at.lines.length === 5 && ["Borrowed", "Margin level", "Liq. price"].every((name) => lineOf(at, name)?.says === "—"), `on a phone, the margin form's head, ${scheme}, nothing owed: the walk's premise, a head whose three lines of a loan say a dash`, at.lines.map((l) => [l.name, l.says]));
+                    ok(is.one && is.wrong.length === 0, `on a phone, the margin form's head, ${scheme}, nothing owed: "Margin level" and "Liq. price" do not share one line, two pairs, each its name and then its dash, the first from the left edge, the second ending at the right edge`, { wrong: is.wrong, ...brief(at) });
+                    await page.close();
+                }
                 // A LOAN STANDING: a figure in all five places, the level with its bar
-                page = await withHead(`scheme=${scheme}&flags=network&margin=long&form=margin`);
-                at = await headOf(page);
-                is = standing(at);
+                const page = await withHead(`scheme=${scheme}&flags=network&margin=long&form=margin`);
+                const at = await headOf(page), is = standing(at); // prettier-ignore
                 ok(at.lines.length === 5 && at.lines.every((l) => /\d/.test(l.says)) && /^[\d.]+x$/.test(lineOf(at, "Margin level")?.says ?? "") && /^≈ [\d,.]+$/.test(lineOf(at, "Liq. price")?.says ?? "") && at.bar > 0 && at.words === null, `on a phone, the margin form's head, ${scheme}, a loan standing: the walk's premise, a figure in all five places of the head, the level a figure with its bar and no words`, { lines: at.lines.map((l) => [l.name, l.says]), bar: at.bar, words: at.words });
                 // (one line where the two fit it: in a short window the head's own press stands at the line's end and takes its width of it)
                 ok(is.one === is.fits && (short || is.one) && is.wrong.length === 0, `on a phone, the margin form's head, ${scheme}, a loan standing: "Margin level" and "Liq. price" do not share one line where they fit it, two pairs, each its name and then its figure, the first from the left edge, the second ending at the right edge, ${BETWEEN} px or more between them, nothing cut, in the head's own type`, { one: is.one, fits: is.fits, wrong: is.wrong, ...brief(at) });
@@ -4653,6 +4691,7 @@ for (const engine of ENGINES) {
         await context.close();
     }
     await browser.close();
+    launched = null;
 }
 console.log(results.join("\n"));
 console.log(failed ? `${failed} FAILED` : "all passed");
