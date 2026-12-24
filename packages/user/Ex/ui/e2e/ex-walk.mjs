@@ -28,6 +28,10 @@
 // tape are compared with what the model says, to the atom. Nothing here computes a trade.
 //
 //   EX_VEC=<ex-vec built from this tree>   ENGINE=chromium|webkit   node ex-walk.mjs
+//
+// TWO_HIGH=<px>: TWO's window that high and not 844. A LOWER WINDOW IS A PLANTED RUN'S: in one so low that the
+// wallet's page for ONE transfer is taller than Home's sheet can be, a wallet page that does not keep its answers in
+// sight is red at the deposit's line too (at 844 only the page of two transfers is that tall).
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -38,7 +42,7 @@ import {
 } from "./walk-lib.mjs"; // prettier-ignore
 import { pooled } from "./pooled.mjs";
 import {
-    PB, PQ, PLACES, SCALE, SETUP, addFromStore, addInStore, answerWallet, atoms, ex, figure, gold, historyLines, inWallet, moved, namedByHome, notNow, offers, openOrAdd, own, sends, sent, sentence,
+    PB, PQ, PLACES, SCALE, SETUP, addFromStore, addInStore, answerWallet, answersInSight, atoms, ex, figure, gold, historyLines, inWallet, moved, namedByHome, notNow, offers, openOrAdd, own, sends, sent, sentence,
     silver, takeToken, tally, tokens, walletAsk,
 } from "./ex-page.mjs"; // prettier-ignore
 import { movedAll, sentences, together } from "./ex-page.mjs";
@@ -177,6 +181,8 @@ const rowOf = (vector, account, token) => BigInt(vector.final.rows.find((r) => r
 const from = Date.now();
 let one, two, twoAgain;
 const stopHere = (name) => process.env.STOP === name;
+/** How high TWO's window is (the head of this file: `TWO_HIGH`). */
+const TWO_HIGH = Number(process.env.TWO_HIGH) || 844;
 try {
     // THIS WALK'S PREMISE: NOTHING OF THE EXCHANGE'S SECOND STAGE IS OPEN ON THE CHAIN. The model it replays beside
     // the page has nothing open: no margin, no speed limit of the pool, no coarser grid far from the average. A part
@@ -199,7 +205,7 @@ try {
     console.log(`the walk: ${ENGINE}; tokens ${GOLD} (aurum, ${PB} places) and ${SILVER} (argent, ${PQ} places); run ${kept.runs}, the people's market at ${FEE / 1e4}%; the device's zone is ${ZONE}`);
 
     one = await person("one", { width: 1280, height: 800, scheme: "light" });
-    two = await person("two", { width: 390, height: 844, scheme: "dark" });
+    two = await person("two", { width: 390, height: TWO_HIGH, scheme: "dark" });
     const A = freeName("one"), B = freeName("two"); // prettier-ignore
     for (const [p, name] of [[one, A], [two, B]]) {
         await step(p, `a new account from the network's front page: ${name}`, async () => {
@@ -715,6 +721,8 @@ try {
         const asFirst = (text) => movedAll(first).length > 0 && said(text) === said(first);
         // ---- ASKED ONCE, AND DECLINED
         await exTwo.send("#ok", "the sheet: Create");
+        // (390 x 844: the page of two transfers is taller than Home's sheet can be there, and its answers stay in sight)
+        const sight = await answersInSight(two, page, `the wallet's page for the market's two transfers, 390 x ${TWO_HIGH}`);
         const first = await answerWallet(two, page, /^Decline$/, "the wallet's page: Decline");
         if (!bothNamed(first, gold("1"), silver("2"))) red(two.tag, `THE WALLET'S PAGE FOR A MARKET THAT LACKS BOTH TOKENS DOES NOT NAME THE TWO TRANSFERS, 1 aurum then 2 argent, TOGETHER: it names ${said(first)}: ${sentences(first)}`);
         await until("the wallet's page has gone", async () => !walletAsk(page));
@@ -749,7 +757,7 @@ try {
         await exTwo.atab("balances");
         const left = await walletFigure(two, exTwo, [[GOLD, PB, purse.two.gold], [SILVER, PQ, purse.two.silver]], "AFTER A MARKET THAT WAS NOT APPROVED");
         const { said: model } = await figures([["two", exTwo]], "after a market that was not approved");
-        return `the wallet's one page: ${sentences(first)}; declined: the sheet says "Declined", with "${kept.join('" and "')}" still in it; Create again: ${said(second)}; closed by Home's ×: the sheet says "${closed}"; Create a third time: ${said(third)}; declined; the sheet closed with Cancel; ${left}; the model: ${model}${offered ? `; Home's bar offered to block the app for asking again at once, ${offered} time${offered === 1 ? "" : "s"}: Not now` : ""}; ${tally(two, pushes)}`;
+        return `the wallet's one page: ${sentences(first)}; with nothing scrolled, ${sight}; declined: the sheet says "Declined", with "${kept.join('" and "')}" still in it; Create again: ${said(second)}; closed by Home's ×: the sheet says "${closed}"; Create a third time: ${said(third)}; declined; the sheet closed with Cancel; ${left}; the model: ${model}${offered ? `; Home's bar offered to block the app for asking again at once, ${offered} time${offered === 1 ? "" : "s"}: Not now` : ""}; ${tally(two, pushes)}`;
     });
     if (stopHere("asked")) throw Object.assign(new Error("stopped where asked"), { stopped: true });
     await step(two, "B3 TWO's deposit of 1,000 argent under the dock, 390 wide: the sheet says what is in the wallet; ONE press of Deposit, the wallet's page over ours, Approve, and it is in", async () => {
@@ -767,15 +775,16 @@ try {
         const wallet = await exTwo.text("#mv-r-avail");
         await exTwo.type("#mv-amt", "1000", "the sheet: the amount");
         await exTwo.send("#ok", "the dialog: Transfer");
-        const asked = await sends(two, exTwo, "Transferred");
+        const asked = await sends(two, exTwo, "Transferred", undefined, `the wallet's page for one transfer, 390 x ${TWO_HIGH}`);
         check(asked.length === 1 && moved(asked[0], "argent", PQ) === silver("1000"), `the wallet's page said ${asked.map(sentence).join(" then ") || "nothing"}`);
         paidIn("two", 2, silver("1000"));
         purse.two.silver -= silver("1000");
         await until("1,000 argent available under the dock", async () => (await exTwo.available(SILVER)) === silver("1000"));
         check((await exTwo.count("#dlg")) === 0, "the sheet is still open");
         await shot(two, page, "b3-two-deposit-under-the-dock");
-        return `the sheet: "${wallet}"; the wallet: ${sentence(asked[0])}; ${tally(two, pushes)}`;
+        return `the sheet: "${wallet}"; the wallet: ${sentence(asked[0])}; with nothing scrolled, ${asked.sight}; ${tally(two, pushes)}`;
     });
+    if (stopHere("deposit")) throw Object.assign(new Error("stopped where asked"), { stopped: true });
 
     // ---------------------------------------------------------------- B4: the take by TWO, and both against the model
     let tape;
