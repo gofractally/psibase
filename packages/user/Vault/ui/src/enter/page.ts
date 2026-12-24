@@ -39,6 +39,14 @@
 //    So the sign-in is made after this page's question was answered, and a
 //    visit that ends with no grant (declined, a round nobody pressed for
 //    that would have had to ask, stopped) seals nothing for anyone.
+//    A LIMIT: that frame keeps ONE waiting request, and the node keeps ONE
+//    sealed one-time key for it, whichever tab the round is in. Two tabs
+//    of one browser on their way into apps at the same moment replace each
+//    other's: what comes back to the earlier one then opens nothing, and
+//    that tab asks for the account's passkey, as every such visit did
+//    before this step. Nobody is given anything by it. A request and a
+//    one-time key per round need the node to keep more than one value in
+//    transit under a name, which it does not.
 //
 // WHETHER IT ASKS. A grant is made without a question only when
 // - the app is of a group this browser's vault trusts (enter/groups.ts:
