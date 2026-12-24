@@ -309,7 +309,13 @@ What else was chosen (each is small to change):
   credits is HELD FOR the account by the bridge (`btc.<account>.16`),
   which the account may withdraw into its own balance once it has accepted
   the token. A withdrawal's allowance is taken out of what is held. Nothing
-  is minted to, credited to or debited from an account's balance.
+  is minted to, credited to or debited from an account's balance. The
+  bridge mints and burns the token, which is its work, and has given up
+  all three of an issuer's rights over what others hold: it can neither
+  take the token back, freeze it nor cancel it (`UNRECALLABLE`,
+  `UNFREEZABLE`, `UNCANCELLABLE`, set where the token is created, in
+  `init`). Whoever holds the account `btc` can still replace the bridge's
+  program.
 - **A Bitcoin server each person chooses** (the wallet's own, in
   Settings), from which the page brings the headers and the proofs of the
   account's own deposits and payments out, and to which it sends a signed
