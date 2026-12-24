@@ -136,3 +136,40 @@ describe("the vault's frame under the sign-in page is handed the account's signi
         expect(finishedByThePage({ keyAsked: false, loginOwed: undefined })).toBe(false);
     });
 });
+
+// BACK FROM THE VAULT'S OWN PAGE, where the page itself finishes the round (main.ts `resumeHandOver`). The marks and
+// the fragment are words in an address: a page that holds the window can write them while the visitor is on the
+// vault's page. What is believed of such an address is here.
+describe("back from the vault's own page: what its address is believed for", () => {
+    const BACK = `https://supervisor.psibase.localhost/sign-in.html?app=tokens&path=%2F&enter=${REQUEST}&via=enter`;
+    const AT = 1_700_000_000_000;
+    const kept = (over: Record<string, unknown> = {}) => ({ app: "tokens", path: "/", back: BACK, at: AT, ...over });
+    const tokens = { app: "tokens", path: "/" };
+
+    it("the address without the two marks and the fragment is the one the vault's page was asked to come back to; the grant and the sealed key are read from the fragment, EACH ONLY IN ITS OWN FORM", async () => {
+        const { readReturn } = await import("./enter");
+        expect(readReturn(`${BACK}&vg=1#vg=AbC-_09.s1&vk=AbC-_09x`)).toEqual({ here: BACK, sealed: "AbC-_09.s1", carried: "AbC-_09x", error: null });
+        expect(readReturn(`${BACK}&vg=1&vg_error=declined`)).toEqual({ here: BACK, sealed: undefined, carried: undefined, error: "declined" });
+        // What a page could write there to have more than a grant put in the last step's address: nothing of it is taken.
+        for (const text of ["a%26again%3D1", "a%23b", "a%20b", "made~up", "%3Cx%3E", "x".repeat(16385)]) expect(readReturn(`${BACK}&vg=1#vg=${text}`).sealed, text.slice(0, 16)).toBeUndefined();
+        expect(readReturn(`${BACK}&vg=1#vg=AAAA&vk=a.b`)).toMatchObject({ sealed: "AAAA", carried: undefined });
+    });
+
+    it("THE TAB'S RECORD IS THE ROUND'S ONLY FOR THE VERY ADDRESS IT WAS KEPT FOR: an address a page wrote for the same app and path, with another request in it, with something more, or with something less, is not that round coming back", async () => {
+        const { returnsTo } = await import("./enter");
+        expect(returnsTo(kept(), BACK, tokens, AT + 5000)).toBe(true);
+        for (const here of [BACK.replace(REQUEST, REQUEST.replace("aZ", "bY")), `${BACK}&enterAgain=1`, `${BACK}&quiet=1`, BACK.replace("&via=enter", ""), BACK.replace("supervisor.", "supervisor.evil.")])
+            expect(returnsTo(kept(), here, tokens, AT + 5000), here.slice(-40)).toBe(false);
+    });
+
+    it("nor without a record, with one for another app or another path, with one that names no address, or with one older than ten minutes", async () => {
+        const { returnsTo } = await import("./enter");
+        for (const none of [undefined, null]) expect(returnsTo(none, BACK, tokens, AT)).toBe(false);
+        expect(returnsTo(kept({ app: "notes" }), BACK, tokens, AT + 5000)).toBe(false);
+        expect(returnsTo(kept({ path: "/issuer" }), BACK, tokens, AT + 5000)).toBe(false);
+        expect(returnsTo(kept({ back: undefined }), BACK, tokens, AT + 5000)).toBe(false);
+        expect(returnsTo(kept(), BACK, tokens, AT + 10 * 60 * 1000 - 1)).toBe(true);
+        expect(returnsTo(kept(), BACK, tokens, AT + 10 * 60 * 1000)).toBe(false);
+        expect(returnsTo(kept({ at: "now" }), BACK, tokens, AT + 5000)).toBe(false);
+    });
+});

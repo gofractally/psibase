@@ -63,6 +63,37 @@ export const carriedKeyText = (value: string | null | undefined): string | undef
     typeof value === "string" && /^[A-Za-z0-9_-]{1,1024}$/.test(value) ? value : undefined;
 
 /**
+ * BACK FROM THE VAULT'S OWN PAGE (`vg=1` in this page's address): what the address says, EACH TEXT TAKEN ONLY IN ITS
+ * OWN FORM (`grantText`, `carriedKeyText`: anything else is nothing), and the address as it stands once the two marks
+ * and the fragment are out of it (`here`), which is the address the vault's page was asked to come back to if this is
+ * that round coming back. `error`: why the vault's page gave nothing, where it says so.
+ */
+export const readReturn = (href: string): { here: string; sealed: string | undefined; carried: string | undefined; error: string | null } => {
+    const here = new URL(href);
+    const fragment = new URLSearchParams(here.hash.slice(1));
+    const error = here.searchParams.get("vg_error");
+    for (const name of ["vg", "vg_error"]) here.searchParams.delete(name);
+    here.hash = "";
+    return { here: here.href, sealed: grantText(fragment.get("vg")), carried: carriedKeyText(fragment.get("vk")), error };
+};
+
+/**
+ * WHETHER THIS TAB'S RECORD IS OF THE ROUND THAT IS NOW BACK (main.ts `resumeHandOver`). The marks and the fragment
+ * are words in an address, and a page that holds the window can write them while the visitor is on the vault's
+ * page: what follows them posts the session with what the fragment carried, or takes the app's sign-in back. So the
+ * record has to be the one this tab kept a moment ago FOR THIS VERY ADDRESS, whole (`back`: where the vault's page
+ * was asked to come back to), and not only for an app and a path of the same names: an address with anything else
+ * in it is not the round's, whatever it says. As the return that is made at once holds it (last-step.ts).
+ * `here`: this page's address without the marks and the fragment (`readReturn`).
+ */
+export const returnsTo = (
+    kept: { app?: unknown; path?: unknown; back?: unknown; at?: unknown } | null | undefined,
+    here: string,
+    destination: { app: string; path: string },
+    now: number,
+): boolean => !!kept && kept.app === destination.app && kept.path === destination.path && kept.back === here && typeof kept.at === "number" && now - kept.at < 10 * 60 * 1000;
+
+/**
  * WHETHER THE APP'S LOGIN IS OWED (gofractally/psibase#3252): it could not be made (`failure`), and instead of
  * asking for the account's passkey here the page goes on to the vault's own page, which hands the vault's frame in
  * this page the account's signing key in the visit in which the person lets the app use the account. The login is

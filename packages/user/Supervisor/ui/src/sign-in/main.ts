@@ -53,7 +53,7 @@ import {
 } from "./handover-request";
 import { APP_NAME, readDestination, resolveAppOrigin, siblingOrigin } from "./destination";
 import { logInLink, logInWords } from "./login-link";
-import { carriedKeyText, enterParams, enteringAgain, fromEnteringPage, lastStep, owesLogin, vaultPageAddress, viaEnteringPage } from "./enter";
+import { enterParams, enteringAgain, fromEnteringPage, lastStep, owesLogin, readReturn, returnsTo, vaultPageAddress, viaEnteringPage } from "./enter";
 import { clearFast } from "./fast-switch";
 import { nobodyInFront } from "./front";
 import { DOCK_ORIGIN, fromDock, inDock, keysOpened, leave } from "./in-dock";
@@ -824,13 +824,9 @@ const owedWithoutKey = (account: string) => `psibase.sign-in.owed-without-key.${
  */
 const resumeHandOver = async (): Promise<boolean> => {
     if (query.get("vg") !== "1") return false;
-    const here = new URL(window.location.href);
-    const sealed = new URLSearchParams(here.hash.slice(1)).get("vg");
-    const carried = carriedKeyText(new URLSearchParams(here.hash.slice(1)).get("vk"));
-    const error = here.searchParams.get("vg_error");
-    for (const name of ["vg", "vg_error"]) here.searchParams.delete(name);
-    here.hash = "";
-    window.history.replaceState(window.history.state, "", here.href);
+    // (What the address says, each text only in its own form, and the address without the marks: enter.ts `readReturn`.)
+    const { here, sealed, carried, error } = readReturn(window.location.href);
+    window.history.replaceState(window.history.state, "", here);
     let kept: HandOver | undefined;
     try {
         kept = JSON.parse(window.sessionStorage.getItem(HAND_OVER_KEY) ?? "null") as HandOver;
@@ -838,10 +834,12 @@ const resumeHandOver = async (): Promise<boolean> => {
         kept = undefined;
     }
     window.sessionStorage.removeItem(HAND_OVER_KEY);
-    // ONLY WHERE THIS TAB WAS ON ITS WAY INTO THIS APP A MOMENT AGO, by its own record of it: `vg` and `vg_error` are
-    // words in an address, which any page of any site can write, and what follows them takes the app's sign-in
-    // back. Without the record the marks are out of the address and the visit goes on as any other.
-    if (!kept || kept.app !== destination.app || kept.path !== destination.path || !(Date.now() - kept.at < 10 * 60 * 1000)) return false;
+    // ONLY WHERE THIS TAB WAS ON ITS WAY INTO THIS APP A MOMENT AGO, by its own record of it, KEPT FOR THIS VERY
+    // ADDRESS (enter.ts `returnsTo`): `vg`, `vg_error` and the fragment are words in an address, which any page
+    // that holds the window can write, and what follows them posts the session with what the fragment carried or
+    // takes the app's sign-in back. Without the record the marks are out of the address and the visit goes on as
+    // any other.
+    if (!kept || !returnsTo(kept, here, destination, Date.now())) return false;
     if (error === "quiet") {
         // The app sent the visitor here by itself and the vault's page would have had to ask:
         // nothing was asked or given, and the visitor goes back to the page they opened.
@@ -896,7 +894,7 @@ const resumeHandOver = async (): Promise<boolean> => {
             return true;
         }
     }
-    await postSession({ token: kept.token, exp: kept.exp }, kept.visitorOnly, sealed ?? undefined);
+    await postSession({ token: kept.token, exp: kept.exp }, kept.visitorOnly, sealed);
     return true;
 };
 
