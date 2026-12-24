@@ -8,7 +8,9 @@
 // say saying a dim dash:
 //  - THE HEAD: Borrowed, the balance (both tokens of the market, a line each; a token the account has none of says
 //    0), Margin level and Liq. price. A loan opened or paid back, and a token that arrives in the account or leaves
-//    it, change what the lines say and move nothing under the head.
+//    it, change what the lines say and move nothing under the head. (In a short phone window the head is 44 px: with a
+//    loan its line of the margin level and the liq. price, and its own press that opens the rest (`HeadPress`); with
+//    nothing owed the balance alone, which is all such a head has to say, and nothing to press (`balanceLines`).)
 //  - THE LINES OF WHAT THE ORDER DOES (`#mlines`): their places are those of the kind of order (Limit or Market), not
 //    of its figures. Figures that come, change or go move nothing: the button stands where it stood.
 // Elsewhere (a position's row, the sheets) a figure the plugin does not say is not drawn.
@@ -201,10 +203,14 @@ function Held({ held, market: m }: { held: Two; market: Market }) {
  * name (`label`) stands beside the first. A token the account has none of says 0, dim. `known` false (nobody signed
  * in; an account that could not be read, or that has not been said yet): no figure is drawn, and each line says a
  * dash before its token. So a token that arrives or leaves changes a figure and never the number of lines.
+ * `only` (A SHORT PHONE WINDOW'S HEAD WITH NOTHING OWED, which is the balance and nothing else: `balanceLines`):
+ * written the same way, of THE TOKENS THE ACCOUNT HOLDS and no other, the base token first; an account that holds
+ * nothing says 0 of both, dim; one that is not known says one dim dash and names no token.
  */
-function Balance({ label, held, market: m, known }: { label: string; held: Two; market: Market; known: boolean }) {
-    const both = [[held.base, m.base], [held.quote, m.quote]] as [Quantity, TokenInfo][]; // prettier-ignore
-    return <>{both.map(([v, t], i) => <div key={t.id}><span id={i ? undefined : "l-mcoll"}>{i ? "" : label}</span><span className={known && v > 0n ? "of" : "of dim"}>{known ? holds(v, t) : "—"} <Tok t={t} m={m} /></span></div>)}</>; // prettier-ignore
+function Balance({ label, held, market: m, known, only }: { label: string; held: Two; market: Market; known: boolean; only?: boolean }) {
+    const both = [[held.base, m.base], [held.quote, m.quote]] as [Quantity, TokenInfo][], has = both.filter(([v]) => v > 0n); // prettier-ignore
+    if (only && !known) return <div><span id="l-mcoll">{label}</span><NoFigure /></div>; // prettier-ignore
+    return <>{(only && has.length ? has : both).map(([v, t], i) => <div key={t.id}><span id={i ? undefined : "l-mcoll"}>{i ? "" : label}</span><span className={known && v > 0n ? "of" : "of dim"}>{known ? holds(v, t) : "—"} <Tok t={t} m={m} /></span></div>)}</>; // prettier-ignore
 }
 /**
  * A LOAN AND WHAT IT COSTS NOW, ON ONE LINE: what is owed and, where the rate is given (`ppm`: the plugin's
@@ -248,12 +254,21 @@ function Liq({ at, later = null, px, warn, id, mark }: { at: Two; later?: Two | 
  * between the pairs, against the head's own width. After every drawing of the form and when the window changes its
  * size; no timer. THE FORM ASKS FOR THIS BEFORE IT HOLDS ITS LINES (form.tsx `useHeldLines`), so that the lines are
  * held to the room the head leaves them as it then stands.
+ * THE HEAD THAT IS THE BALANCE ALONE (`data-only`: a short phone window, nothing owed) is measured here too, the same
+ * way and at the same moments: how its name and its one or two amounts stand in the head's 44 px is `balanceLines`,
+ * said to the style sheet as `data-lines`. Its pieces are measured as they stand with nothing giving way (the form
+ * said before is taken off first), so this measure cannot answer itself either.
  */
-function useSharedLine(narrow: boolean) {
+function useHeadFit(narrow: boolean) {
     const head = useRef<HTMLDivElement>(null), on = useRef(narrow); // prettier-ignore
     const measure = useRef(() => {
         const el = head.current;
         if (!el) return;
+        // (the head that is the balance alone. The room is the balance's own box, which ends where the chevron's room begins; the gap between two amounts is the style sheet's.)
+        el.removeAttribute("data-lines");
+        const wide = (piece: Element | null | undefined) => piece?.getBoundingClientRect().width ?? 0;
+        const balance = el.matches("[data-only]") ? el.querySelector(":scope > .mbal") : null, lines = balance ? [...balance.children] : []; // prettier-ignore
+        if (balance && wide(balance) > 0) el.setAttribute("data-lines", balanceLines(wide(balance), wide(lines[0]?.firstElementChild), lines.map((line) => wide(line.lastElementChild)), parseFloat(getComputedStyle(balance).columnGap) || 0)); // prettier-ignore
         const pairs = on.current ? [...el.querySelectorAll(":scope > .mpair")] : [];
         if (pairs.length !== 2) return void el.removeAttribute("data-pairs");
         const style = getComputedStyle(el), between = parseFloat(style.columnGap) || 0, press = [...el.children].some((piece) => piece.classList.contains("hfold")); // prettier-ignore
@@ -273,6 +288,25 @@ function useSharedLine(narrow: boolean) {
     }, [measure]);
     return head;
 }
+/**
+ * HOW THE BALANCE STANDS IN A HEAD THAT IS THE BALANCE ALONE (a short phone window, nothing owed), within that head's
+ * two lines' height. A rule of widths and of nothing else. `room`: what a line of the head has. `name`: what the
+ * balance's name takes, with the gap after it. `amounts`: what each amount takes with its token, one or two of them
+ * (an account that is not known: its dash). `gap`: what stands between two amounts on one line.
+ *  - "one": everything on one line, wherever one line holds it.
+ *  - "under" (two amounts): the name and the first amount on the first line, the second amount under the first.
+ *  - "over": the name on the first line, and under it the amount, or the two side by side.
+ * NOTHING IS CUT WHERE TWO LINES HOLD EVERYTHING. Only where they do not (two amounts too wide for one line, the first
+ * of them too wide to stand beside the name) it is "under" and THE NAME GIVES WAY beside the first amount: the style
+ * sheet shortens it there, after it a token's long name, and never a figure.
+ */
+export function balanceLines(room: number, name: number, amounts: number[], gap: number): "one" | "under" | "over" {
+    const [first = 0, second] = amounts;
+    if (second === undefined) return name + first <= room ? "one" : "over";
+    if (name + first + gap + second <= room) return "one";
+    if (name + first <= room) return "under";
+    return first + gap + second <= room ? "over" : "under";
+}
 
 /**
  * IN A SHORT PHONE WINDOW THE HEAD OPENS CLOSED (lib/use.ts `useShort`: what "short" is, and why): its line of the
@@ -282,11 +316,13 @@ function useSharedLine(narrow: boolean) {
  * PRESS ANYWHERE ON THE CLOSED HEAD IS ITS PRESS (its box is the head's own 44 px, and nothing outside the head;
  * margin.css), but for the margin level's own row, which keeps its press and its guide and lies over this one.
  * Pressed, it opens what is borrowed, with its rate, and the balance's two lines, in place under that line; pressed
- * again it closes them. The person's choice for this visit: kept nowhere. `says`: what it opens, for one who hears
- * the page.
+ * again it closes them. The person's choice for this visit: kept nowhere.
+ * ONLY A HEAD WITH A LOAN HAS IT. With nothing owed the lines it would open say nothing (three dashes), so such a
+ * head is the balance alone (`Balance`, `balanceLines`): no press, no chevron, nothing that takes the focus. The
+ * chevron's room, the head's last 44 px, stays empty: the balance has the room that the two lines of a loan's head have.
  */
-function HeadPress({ open, set, says }: { open: boolean; set: (open: boolean) => void; says: string }) {
-    return <button type="button" className="hfold" id="mfold" aria-expanded={open} aria-controls="mloan mcoll" aria-label={says} onClick={() => set(!open)} />;
+function HeadPress({ open, set }: { open: boolean; set: (open: boolean) => void }) {
+    return <button type="button" className="hfold" id="mfold" aria-expanded={open} aria-controls="mloan mcoll" aria-label="Borrowed and collateral" onClick={() => set(!open)} />;
 }
 
 /** What the margin account of a market is, from the queries the page holds open: the plugin's own answers. */
@@ -359,10 +395,12 @@ export function MarginForm(props: {
     // (what is in view ends at the kept box, and what a press or a choice opens is brought there: form.tsx)
     const kept = useKeptBox();
     // (on a phone the head's last two lines share one where they fit it: asked for before the lines are held, which are held to the room the head leaves)
-    const narrow = useNarrow(), head = useSharedLine(narrow); // prettier-ignore
+    const narrow = useNarrow(), head = useHeadFit(narrow); // prettier-ignore
     // (in a short phone window the head opens closed, to its line of the margin level and the liq. price: `HeadPress`. The person's choice for this visit, kept nowhere.)
-    const folds = useShort();
+    // (with nothing owed there it is the balance alone and does not open; a head that was open is closed with it, so that a loan opened later finds the head as high as it left it)
+    const folds = useShort(), only = folds && !props.position?.owes; // prettier-ignore
     const [headOpen, setHeadOpen] = useState(false);
+    if (only && headOpen) setHeadOpen(false);
     // (and Advanced is a press at the end of the row of kinds there, where the row holds it: form.tsx)
     const [kinds, foldInRow] = useFoldInRow(narrow, type !== "stop");
     // (the lines give way before the form leaves the window, and the ones that say what the order costs leave last)
@@ -761,7 +799,7 @@ export function MarginForm(props: {
     // ---- the head's lines (their order is the form's, below: a short phone window has the level and the liq. price first)
     const headLoan = <div key="loan" id="mloan" hidden={folds && !headOpen}><span>Borrowed</span>{owes && owedToken ? <Loan id="mowed" owed={owes.amount} token={owedToken} m={market} ppm={owes.rate_ppm} /> : <NoFigure />}</div>; // prettier-ignore
     // (what the account holds is collateral where a loan stands; with nothing owed it is the account's balance)
-    const headBalance = <div key="balance" className="mbal" id="mcoll" hidden={folds && !headOpen}><Balance label={owes ? "Collateral" : "Margin balance"} held={held} market={market} known={!lost && props.answered !== false} /></div>; // prettier-ignore
+    const headBalance = <div key="balance" className="mbal" id="mcoll" hidden={folds && !only && !headOpen}><Balance label={owes ? "Collateral" : "Margin balance"} held={held} market={market} known={!lost && props.answered !== false} only={only} /></div>; // prettier-ignore
     // (the level as a figure where the plugin says one; else that the collateral does not carry the loan, where it does not)
     // prettier-ignore
     const headLevel = owes && features.margin_level && owes.level != null
@@ -778,11 +816,13 @@ export function MarginForm(props: {
                 (`#mcoll` holds both), Margin level, Liq. price. A loan opened or paid back, a token that arrives or leaves:
                 none adds a line or takes one away, and nothing under the head moves. A line with nothing to say says a
                 dim dash (`NoFigure`). ON A PHONE THE LAST TWO (`.mpair`) SHARE ONE LINE where the two fit it, each its
-                name and then its figure (`useSharedLine`): they are two lines of the head all the same, side by side.
+                name and then its figure (`useHeadFit`): they are two lines of the head all the same, side by side.
                 IN A SHORT PHONE WINDOW THOSE TWO COME FIRST, WITH THE HEAD'S OWN PRESS (`HeadPress`), and the other
-                three stand under them once that press has opened them: closed, the head is that line alone. */}
-            <div className="mhead" id="mhead" data-standing={st} data-fold={folds ? (headOpen ? "open" : "closed") : undefined} ref={head}>
-                {folds ? [headLevel, headLiq, <HeadPress key="press" open={headOpen} set={setHeadOpen} says={owes ? "Borrowed and collateral" : "Borrowed and margin balance"} />, headLoan, headBalance] : [headLoan, headBalance, headLevel, headLiq]}
+                three stand under them once that press has opened them: closed, the head is that line alone.
+                WITH NOTHING OWED such a window's head IS THE BALANCE AND NOTHING ELSE (`data-only`): no line that
+                would say a dash, no press. */}
+            <div className="mhead" id="mhead" data-standing={st} data-fold={folds && !only ? (headOpen ? "open" : "closed") : undefined} data-only={only ? "balance" : undefined} ref={head}>
+                {only ? [headBalance] : folds ? [headLevel, headLiq, <HeadPress key="press" open={headOpen} set={setHeadOpen} />, headLoan, headBalance] : [headLoan, headBalance, headLevel, headLiq]}
             </div>
             <div className="sides">
                 <button className="b" aria-pressed={buy} onClick={() => { setSide("BUY"); setMsg(""); setWorstTyped(false); }}>Buy</button>
