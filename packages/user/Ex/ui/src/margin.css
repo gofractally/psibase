@@ -125,17 +125,51 @@
 #form[data-mode=margin] #mlines .cost{margin-left:5px}
 #form[data-mode=margin] #mlines .tail{margin-left:.3em;color:inherit}
 #form[data-mode=margin] #mlines .dim{font-weight:400}
-/* THE LINES GIVE WAY BEFORE THE FORM LEAVES THE WINDOW (margin.tsx `useHeldLines`): held to the room there is, they
-   scroll inside their own height, and a shade at an edge says there is more that way (it goes when the lines are
-   scrolled to that edge). Nothing of this where the form fits.
-   THE SHADE DARKENS TOWARD THE EDGE IN BOTH SCHEMES: a shadow on the panel, never lighter than the panel (on the dark
-   scheme a shade of the ink's colour is a light band, and reads as a fault). */
-:is(#mlines,#lines)[data-held]{--shade:rgb(20 24 31/.24);--shade-dark:rgb(0 0 0/.6);overflow:hidden auto;overscroll-behavior:contain;align-content:start;
-  background:linear-gradient(var(--panel),var(--panel)) top/100% 9px no-repeat local,linear-gradient(var(--panel),var(--panel)) bottom/100% 9px no-repeat local,
-    linear-gradient(var(--shade),transparent) top/100% 7px no-repeat scroll,linear-gradient(transparent,var(--shade)) bottom/100% 7px no-repeat scroll}
+/* THE LINES GIVE WAY BEFORE THE FORM LEAVES THE WINDOW (form.tsx `useHeldLines`, lib/held.ts): held to the room there
+   is, they scroll inside their own height. Nothing of this where the form fits. ONE RULE AT EVERY WIDTH, in both
+   forms (the spot form's list, `#lines`, is held only to its own places, when a line that is seldom there stands).
+   THE LINES THAT SAY WHAT THE ORDER COSTS ARE THE LAST TO LEAVE THE VIEW (which they are, and in what order: the
+   form's own list, margin.tsx and form.tsx `KEEPS`; the form marks them, `data-kept`).
+   WITH ROOM FOR ANOTHER LINE BESIDES THEM (`data-keeps=foot`) they stay at the foot of the list and the others pass
+   under them: what an order costs is in view with the button whatever the lines are scrolled to, and a line that is
+   brought into view is brought over the kept lines, not under them (`--kept-lines`: the room they take with the gap
+   over them; `--kept-top`: where the first of them begins, from the box's foot). A SURCHARGE'S LINE IS PART OF THE
+   FEE (it says why the fee is what it is): the two are kept or leave together, the surcharge right under the fee.
+   WHERE THEY ARE ALL THE ROOM HAS (`data-keeps=first`) no place is held for the others: the list begins with the
+   kept lines, in the list's own order, nothing is kept at its foot, and every other line is a scroll of the list
+   away, under them.
+   THE SIGN THAT MORE LINES ARE A SCROLL AWAY NEVER LIES OVER A LINE'S LETTERS, and darkens the panel in both schemes
+   (on the dark scheme a shade of the ink's colour is a light band, and reads as a fault). The box ends at the foot of
+   a line: a shade laid over its edge would lie over the line there. So what says that more lines are below is the
+   kept lines' own top edge, 2 px of the shade's tone in the gap over the first of them (no more than that gap); and
+   what says that more are above stands in the box's own room over its first line. Both go at the end they speak
+   of. WHERE THE LIST BEGINS WITH THE KEPT LINES there is ONE sign, the same 2 px, over the first line in view, in
+   the box's own room over it. It stands as long as the list is held, at its top and scrolled (a line is a scroll
+   away, one way or the other), and NOTHING is drawn under the last line in view: the button's box follows it. */
+:is(#mlines,#lines)[data-held]{--shade:rgb(20 24 31/.24);--shade-dark:rgb(0 0 0/.6);overflow:hidden auto;overscroll-behavior:contain;align-content:start;scroll-padding:var(--pad) 0 var(--kept-lines);
+  background:linear-gradient(var(--panel),var(--panel)) top/100% 9px no-repeat local,linear-gradient(var(--panel),var(--panel)) left 0 bottom var(--kept-top)/100% 9px no-repeat local,
+    linear-gradient(var(--shade),transparent) top/100% 4px no-repeat scroll,linear-gradient(var(--shade),var(--shade)) left 0 bottom var(--kept-top)/100% min(2px,var(--lgap)) no-repeat scroll}
+:is(#mlines,#lines)[data-held][data-keeps=first]{background:linear-gradient(var(--shade),var(--shade)) left 0 top calc(var(--pad) - 2px)/100% 2px no-repeat scroll}
 @media (prefers-color-scheme:dark){:root:not([data-scheme=light]) :is(#mlines,#lines)[data-held]{--shade:var(--shade-dark)}}
 :root[data-scheme=dark] :is(#mlines,#lines)[data-held]{--shade:var(--shade-dark)}
 :is(#mlines,#lines)[data-held]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+:is(#mlines,#lines)[data-keeps=foot]>[data-kept]{position:sticky;z-index:2;background:var(--panel);box-shadow:0 var(--lgap) 0 var(--panel)}
+:is(#mlines,#lines)[data-keeps=first]>[data-kept]{order:-1}
+/* (a kept line is a layer of its own: the whole of a token pressed in it opens over the button's box, as from any other line) */
+:is(#mlines,#lines)[data-held]>div:has(.tok.turned){z-index:4}
+/* (A HELD LIST ENDS AT THE FOOT OF ITS LAST LINE: a token of that line is pressed over its 44 px from the line's foot
+   upward. Nothing of it then reaches under the list's end, and the list scrolls no further than its lines: scrolled to
+   its end it shows its last lines whole, the first of the kept lines among them.) */
+#form.panel :is(#mlines,#lines)[data-held]>div:last-child .tok::before,
+#form.panel :is(#mlines,#lines)[data-keeps=first]>div:nth-last-child(1 of :not([data-kept])) .tok::before{top:auto;bottom:0;transform:translateX(-50%)}
+/* (the list is held to the room over the button's box, to the pixel where that room is just its lines: it stands
+   over the box by its own measure. The few points the page keeps free over the box, for the ring of a field that has
+   the focus, are not asked of the list nor of its last line: brought into view, neither moves the page. Where the
+   list begins with the kept lines nothing is kept at its foot, and a line brought into view comes to stand at the
+   box's own foot: it asks those few points of the page no more than the box does, and of its own box all of itself.) */
+:is(#mlines,#lines)[data-held],:is(#mlines,#lines)[data-held]>div:last-child{scroll-margin-bottom:-4px}
+:is(#mlines,#lines)[data-held][data-keeps=first]{scroll-padding-bottom:4px}
+:is(#mlines,#lines)[data-keeps=first]>div{scroll-margin-bottom:-4px}
 #form[data-mode=margin] .sides{padding-top:8px}
 #form[data-mode=margin] #go{margin-top:9px}
 /* THE BUTTON IS OF ONE HEIGHT, WHATEVER IT SAYS. The reason it is off is words, not a short label, and may take two
@@ -302,31 +336,7 @@ tr:has(+tr.hloan) td{border-bottom:0}
    not: such a head is two lines there.
    THE ROW OF PARTS IS FOUR PRESSES OF ONE WIDTH, 25% / 50% / 75% / Max, as in Spot: the most of an order is worked
    out when one of them is pressed and stands nowhere before (margin.tsx).
-   WHERE THE LINES ARE HELD TO THEIR ROOM (`[data-held]`), THE LINES THAT SAY WHAT THE ORDER COSTS ARE THE LAST TO
-   LEAVE THE VIEW (`data-room`: how many whole lines the room has, form.tsx). The last to leave is the liq. price
-   after the order, before it what is paid or got, before it the fee; the others take what room is left over.
-   WITH ROOM FOR FOUR OR MORE the three stay at the foot of the list and the others pass under them: what an order
-   costs is in view with the button whatever the lines are scrolled to, and a line that is brought into view is
-   brought over the kept lines, not under them. The shade that says there are more lines below stands over the
-   kept lines (`--keeps`: how many are kept; `--kept-lines`: the room they take with the gap over them;
-   `--kept-top`: where the first of them begins, from the box's foot).
-   WITH ROOM FOR THREE OR FEWER NO PLACE IS HELD FOR THE OTHERS: the list begins with the three, in that order (room
-   for three: all of them; for two: the liq. price and what is paid or got; for one: the liq. price), and nothing
-   is kept at its foot, so that every other line is a scroll of the list away, under them.
-   THE SHADE NEVER LIES OVER A LINE'S LETTERS HERE. The box ends at the foot of a line and its lines stand 2 px apart:
-   a shade of 7 px would lie over the lower part of the line above the kept lines. So what says that more lines are
-   below is the kept lines' own top edge, 2 px of the shade's tone in the gap over the first of them; and what says
-   that more are above stands in the box's own 4 px over its first line. Both go at the end they speak of, as
-   everywhere. WITH ROOM FOR THREE OR FEWER there is ONE sign, the same 2 px, over the first line in view: in the
-   box's own room over its first line, which at every place the list rests at is the gap between two lines. It
-   stands as long as the list is held, at its top and scrolled (a line is a scroll away, one way or the other), and
-   NOTHING is drawn under the last line in view: the button's box follows it.
-   THE SPOT FORM'S LIST (`#lines`) is held only to its own places, when a line that is seldom there stands (a limit
-   order filled in part: five lines in the room of four; form.tsx `useHeldLines`): what is paid or got and the fee
-   stay at its foot, the last to leave, the others pass under them, and the sign is the same 2 px over the first
-   of the two. A SURCHARGE'S LINE IS PART OF THE FEE (it says why the fee is what it is) and is seen right under it
-   without a scroll: where it stands the kept lines are three, what is paid or got, the fee and the surcharge under
-   it, 3 px closer than a line of its own (ex.css `.sum .of`), and the others have the room that is left. */
+   (WHERE THE LINES ARE HELD TO THEIR ROOM, which lines stay in view, and the signs: the one rule of every width, above.) */
 @media (max-width:700px){
   #form .mhead{--line:18px;margin-top:4px;padding-top:2px;padding-bottom:2px;column-gap:12px}
   #form .mhead>.mpair>*{flex:none}
@@ -340,47 +350,29 @@ tr:has(+tr.hloan) td{border-bottom:0}
   /* (the shared line is the head's last, and under the head the row of the kinds of order begins: there the level's
      row is pressed over its 44 px from the head's foot upward, and takes nothing of that row's own height) */
   #form .mhead[data-pairs=one]>.lvrow::after{inset:auto 0 -2px;height:44px}
-  #form[data-mode=margin] #mlines[data-held]{--keeps:3;--kept-lines:calc(var(--keeps)*(var(--mline) + 2px));--kept-top:max(0px,calc(var(--kept-lines) - 2px));
-    scroll-padding-bottom:var(--kept-lines);background-position:top,left 0 bottom var(--kept-top),top,left 0 bottom var(--kept-top);
-    background-image:linear-gradient(var(--panel),var(--panel)),linear-gradient(var(--panel),var(--panel)),linear-gradient(var(--shade),transparent),linear-gradient(var(--shade),var(--shade));
-    background-size:100% 9px,100% 9px,100% 4px,100% 2px}
-  #form[data-mode=margin] #mlines:is([data-room="1"],[data-room="2"],[data-room="3"]){--keeps:0;
-    background-image:none,none,linear-gradient(var(--shade),var(--shade)),none;background-position:top,top,left 0 top 2px,top;background-size:auto,auto,100% 2px,auto}
-  #form[data-mode=margin] #mlines[data-held]:not([data-room="1"],[data-room="2"],[data-room="3"])>:is(#r-liq,#r-est,#r-fee){position:sticky;z-index:2;background:var(--panel);box-shadow:0 2px 0 var(--panel)}
-  #form[data-mode=margin] #mlines[data-held]:is([data-room="1"],[data-room="2"],[data-room="3"])>#r-liq{order:-3}
-  #form[data-mode=margin] #mlines[data-held]:is([data-room="1"],[data-room="2"],[data-room="3"])>#r-est{order:-2}
-  #form[data-mode=margin] #mlines[data-held]:is([data-room="1"],[data-room="2"],[data-room="3"])>#r-fee{order:-1}
-  /* (a kept line is a layer of its own: the whole of a token pressed in it opens over the button's box, as from any other line) */
-  #form[data-mode=margin] #mlines[data-held]>div:has(.tok.turned){z-index:4}
-  /* (A HELD LIST ENDS AT THE FOOT OF ITS LAST LINE: a token of that line is pressed over its 44 px from the line's foot
-     upward. Nothing of it then reaches under the list's end, and the list scrolls no further than its lines: scrolled to
-     its end, a room of four lines shows the last four whole, the first of the kept lines among them.) */
-  #form[data-mode=margin] #mlines[data-held]>div:last-child .tok::before,
-  #form[data-mode=margin] #mlines[data-held]:is([data-room="1"],[data-room="2"],[data-room="3"])>div:nth-last-child(1 of :not(#r-liq,#r-est,#r-fee)) .tok::before{top:auto;bottom:0;transform:translateX(-50%)}
-  /* (the list is held to the room over the button's box, to the pixel where that room is just four lines: it stands
-     over the box by its own measure. The few points the page keeps free over the box, for the ring of a field that has
-     the focus, are not asked of the list nor of its last line: brought into view, neither moves the page.) */
-  #form[data-mode=margin] #mlines[data-held],#form[data-mode=margin] #mlines[data-held]>div:last-child{scroll-margin-bottom:-4px}
-  /* (with room for three lines or fewer nothing is kept at the list's foot, and a line brought into view comes to stand
-     at the box's own foot: it asks those few points of the page no more than the box does, and of its own box all of
-     itself) */
-  #form[data-mode=margin] #mlines[data-held]:is([data-room="1"],[data-room="2"],[data-room="3"]){scroll-padding-bottom:4px}
-  #form[data-mode=margin] #mlines[data-held]:is([data-room="1"],[data-room="2"],[data-room="3"])>div{scroll-margin-bottom:-4px}
-  #form[data-mode=margin] #mlines[data-held]>#r-fee{bottom:0}
-  #form[data-mode=margin] #mlines[data-held]>#r-est{bottom:calc(var(--mline) + 2px)}
-  #form[data-mode=margin] #mlines[data-held]>#r-liq{bottom:calc(2*(var(--mline) + 2px))}
-  /* (THE SPOT FORM'S HELD LIST: its lines stand 5 px apart; the two kept lines, the gap over them for a line that is
-     brought into view, the sign in the lowest 2 px of that gap; and the list scrolls no further than its lines.
-     `--under-fee`: what the kept lines hold under the fee's line, the surcharge's line and its 2 px, or nothing) */
-  #form #lines[data-held]{--under-fee:0px;--kept-lines:calc(2*(var(--sline) + 5px) + var(--under-fee));--kept-top:calc(var(--kept-lines) - 5px);scroll-padding-bottom:var(--kept-lines);
-    background-position:top,left 0 bottom var(--kept-top),top,left 0 bottom var(--kept-top);
-    background-image:linear-gradient(var(--panel),var(--panel)),linear-gradient(var(--panel),var(--panel)),linear-gradient(var(--shade),transparent),linear-gradient(var(--shade),var(--shade));
-    background-size:100% 9px,100% 9px,100% 4px,100% 2px}
-  #form #lines[data-held]:has(>#r-surcharge){--under-fee:calc(var(--sline) + 2px)}
-  #form #lines[data-held]>:is(#r-est,#r-fee,#r-surcharge){position:sticky;z-index:2;background:var(--panel);box-shadow:0 5px 0 var(--panel)}
-  #form #lines[data-held]>div:has(.tok.turned){z-index:4}
-  #form #lines[data-held]>div:last-child .tok::before{top:auto;bottom:0;transform:translateX(-50%)}
-  #form #lines[data-held]>#r-surcharge{bottom:0}
-  #form #lines[data-held]>#r-fee{bottom:var(--under-fee)}
-  #form #lines[data-held]>#r-est{bottom:calc(var(--sline) + 5px + var(--under-fee))}
+  /* THE HEAD IN A SHORT PHONE WINDOW (`data-fold`; margin.tsx `HeadPress`, lib/use.ts `useShort`) OPENS CLOSED: its
+     line of the margin level and the liq. price, the head 44 px high with that line at its middle (one line where the
+     two fit it beside the chevron, else two lines of 19 px), and at the line's right end the chevron of the head's
+     own press, drawn as the Advanced fold's. THE PRESS IS THE HEAD'S OWN BOX, those 44 px from edge to edge and
+     nothing outside them: a finger anywhere on the closed head opens it. THE MARGIN LEVEL'S ROW KEEPS ITS OWN PRESS,
+     which lies over that one and never under it, the head's 44 px high and nothing of it outside the head: from the
+     head's left edge to the end of the row. Where the two share the line the row ends before "Liq. price", and
+     that pair and the chevron are the head's press; where they are two lines the lines end 44 px before the head's
+     right edge, and that strip with the chevron in it is the head's press, 44 px each way.
+     (`--chev`: what the chevron takes of a shared line after the gap; margin.tsx reads it when it measures whether
+     the two fit one line.) OPEN, what is borrowed and the balance's two lines stand under that line, in place; the
+     line and its press stay where they were. */
+  #form .mhead[data-fold]{--chev:6px;position:relative;grid-template-columns:minmax(0,1fr) calc(var(--chev) + 15px);grid-template-rows:19px 19px;grid-auto-rows:auto}
+  #form .mhead[data-fold]>[hidden]{display:none}
+  #form .mhead[data-fold]>.mpair{grid-column:1;height:19px}
+  #form .mhead[data-fold]>:not(.mpair,.hfold){grid-column:1/-1}
+  #form .mhead[data-fold][data-pairs=one]{grid-template-columns:minmax(0,1fr) auto var(--chev);grid-template-rows:38px}
+  #form .mhead[data-fold][data-pairs=one]>.mpair{grid-column:auto;height:38px}
+  #form .mhead[data-fold]>.lvrow{z-index:1}
+  #form .mhead[data-fold]>.lvrow::after{inset:-3px 0 auto -11px;height:44px}
+  #form .mhead[data-fold]>.hfold{position:absolute;grid-area:auto;inset:-1px -1px auto;height:44px;display:flex;align-items:center;justify-content:flex-end;padding:0 12.5px 0 0;border-radius:8px;color:var(--ink2)}
+  #form .mhead[data-fold]>.hfold:hover{color:var(--ink)}
+  #form .mhead[data-fold]>.hfold::before{content:"";width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:translateY(-30%) rotate(45deg)}
+  #form .mhead[data-fold]>.hfold[aria-expanded=true]::before{transform:translateY(20%) rotate(225deg)}
+  #form .mhead[data-fold]>.hfold:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 }
