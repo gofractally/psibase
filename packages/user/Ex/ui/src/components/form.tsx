@@ -8,7 +8,7 @@ import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, 
 
 import type { Balance, Level, Market, Mode, OrderInput, OrderKind, Ppm, Price, Quantity, Quote, Ratio, Side } from "../hooks";
 import { clean, fieldText, parseAmount, pct, shortStamp, stamp, totalOf, totalText, typedStamp, typedTime } from "../lib/num";
-import { heldHeight } from "../lib/held";
+import { hold } from "../lib/held";
 import { quoteFloor, withinReach } from "../lib/price";
 import { first } from "../lib/history";
 import { unreadSaid } from "../lib/failure";
@@ -149,48 +149,97 @@ export function useKeptBox() {
  * the button's box. TO WHOLE LINES: the box ends at the foot of a line, never across one, so that no line is cut by
  * its edge. WITH ROOM FOR NOT ONE WHOLE LINE nothing is held and the form is as it was, the button kept at the
  * window's edge and the page scrolling under it. WHERE THE FORM FITS nothing is held and nothing scrolls.
- * MEASURED BY THE FORM ITSELF with nothing held (the hold is taken off for the measure and put back before anything
- * is painted, and the lines stay scrolled to where they were): after every drawing of the form, when the window
- * changes its size, and when the strip over the form does. Where the lines are held and nothing has changed, the
- * box is left alone. No timer.
+ * THE LINES THAT SAY WHAT THE ORDER COSTS ARE THE LAST TO LEAVE THE VIEW, AT EVERY WIDTH (`keeps`: their names, in
+ * the order they are kept, each a unit of one line or of lines that stay or leave together; lib/held.ts `hold`).
+ * WITH ROOM FOR ANOTHER LINE BESIDES THEM they stand at the list's foot and the others pass under them (`data-keeps`
+ * "foot" on the list, `data-kept` and how far over the foot on each such line): what an order costs is in view with
+ * the button whatever the lines are scrolled to. WHERE THEY ARE ALL THE ROOM HAS the list begins with them
+ * (`data-keeps` "first") and every other line is a scroll away, under them. `--kept-top`: how far over the list's
+ * foot the first kept line begins; `--kept-lines`: that with the gap over it; `--lgap`: the gap between two lines;
+ * `--pad`: the box's own room over its first line (margin.css draws its signs by them).
+ * MEASURED BY THE FORM ITSELF with nothing held (the hold and what it marks are taken off for the measure and put
+ * back before anything is painted, and the lines stay scrolled to where they were): after every drawing of the form,
+ * when the window changes its size, and when the strip over the form does. Where the lines are held and nothing has
+ * changed, the box is left alone. No timer.
  * `toWindow` false (this form's): the window holds nothing, and the form scrolls under its button as it did; only a
  * line more than the places have room for is scrolled to (below: the room is never more than the places').
- * HOW MANY WHOLE LINES THE HELD BOX SHOWS is said on it (`data-room`): what a form keeps at the foot of that room
- * (margin.css: on a phone the margin form's money lines) leaves one line of it at least to the others, so that every
- * line can be scrolled to.
+ * HOW MANY WHOLE LINES THE HELD BOX SHOWS is said on it (`data-room`).
  */
-export function useHeldLines(toWindow = true) {
+export function useHeldLines(keeps: readonly (readonly string[])[], toWindow = true) {
     const lines = useRef<HTMLDivElement>(null);
-    // (what the lines are held to now, and what they hold then: null where nothing is held)
-    const now = useRef<{ room: number; holds: number } | null>(null);
+    // (what the lines are held to now, what they hold then, and which of the kept lines are on the list: null where nothing is held)
+    const now = useRef<{ room: number; holds: number; of: string } | null>(null);
     const measure = useRef(() => {
         const el = lines.current, form = el?.parentElement; // prettier-ignore
         if (!el || !form) return;
         /** The room: the window's height under the form's top, the page not scrolled, less all of the form that is not the lines. */
         const room = () => { if (!toWindow) return Infinity; const all = form.getBoundingClientRect(); return window.innerHeight - (all.top + window.scrollY) - (all.height - el.getBoundingClientRect().height); }; // prettier-ignore
-        // HELD, AND NOTHING HAS CHANGED (the same room, the lines holding what they held): the box is not touched. A
-        // drawing of the form that changes nothing (a price that moved) then breaks off no scroll that is under way.
-        if (now.current && Math.floor(room()) === now.current.room && el.scrollHeight === now.current.holds) return;
+        const rows = [...el.children].filter((line): line is HTMLElement => line instanceof HTMLElement), of = keeps.map((unit) => unit.filter((id) => rows.some((line) => line.id === id)).join("+")).join(","); // prettier-ignore
+        // HELD, AND NOTHING HAS CHANGED (the same room, the lines holding what they held, the same kept lines on the
+        // list): the box is not touched. A drawing of the form that changes nothing (a price that moved) then breaks
+        // off no scroll that is under way.
+        if (now.current && Math.floor(room()) === now.current.room && el.scrollHeight === now.current.holds && of === now.current.of) return;
         const at = el.scrollTop;
-        el.style.maxHeight = "";
-        // (and what the room said of the lines' order goes with the hold: a form may begin a list held to few lines
-        // with the lines that leave last, margin.css; the lines are measured as they stand in their own order)
-        el.removeAttribute("data-room");
-        // (where each line ends, from the box's top, with nothing held: the box ends at the foot of one of them, never across one)
-        const box = el.getBoundingClientRect(), style = getComputedStyle(el), under = (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0); // prettier-ignore
-        const drawn = [...el.children].map((line) => ({ box: line.getBoundingClientRect(), extra: line.hasAttribute("data-extra") })).filter((line) => line.box.height > 0);
-        const ends = drawn.map((line) => line.box.bottom - box.top + under);
+        // (the hold is taken off, and with it what it said of the lines' places: the lines are measured as they stand in their own order)
+        el.style.maxHeight = el.style.marginBottom = "";
+        for (const mark of ["data-room", "data-keeps"]) el.removeAttribute(mark);
+        for (const line of rows) {
+            if (line.hasAttribute("data-kept")) line.style.bottom = "";
+            if (line.hasAttribute("data-unit")) line.style.scrollMarginTop = line.style.scrollMarginBottom = "";
+            for (const mark of ["data-kept", "data-unit"]) line.removeAttribute(mark);
+        }
+        const box = el.getBoundingClientRect(), style = getComputedStyle(el), under = (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0), gap = parseFloat(style.rowGap) || 0; // prettier-ignore
+        const drawn = rows.map((line) => ({ line, box: line.getBoundingClientRect() })).filter((line) => line.box.height > 0);
+        // (each line: how high it is, and the gap over it AS IT STANDS under the line before it: a surcharge's line stands closer under its fee than a line of its own)
+        const all = drawn.map((line, i) => ({ high: line.box.height, gap: i ? line.box.top - drawn[i - 1].box.bottom : gap }));
+        const over = drawn.length ? drawn[0].box.top - box.top : 0;
         // THE ROOM IS NEVER MORE THAN THE PLACES': a line that is seldom there (`data-extra`) is a line more inside the
-        // room of the lines that always stand, and takes none of its own. (Each such line with the gap to the next.)
-        const gap = parseFloat(style.rowGap) || 0, more = drawn.filter((line) => line.extra).reduce((sum, line) => sum + line.box.height + gap, 0); // prettier-ignore
-        const space = Math.min(room(), box.height - more), high = heldHeight(ends, space); // prettier-ignore
-        el.toggleAttribute("data-held", high !== null);
-        if (high === null) return void (el.removeAttribute("tabindex"), el.removeAttribute("data-room"), (now.current = null));
-        el.style.maxHeight = `${Math.round(high * 100) / 100}px`;
-        el.setAttribute("data-room", String(ends.filter((end) => end <= high + 0.5).length));
+        // room of the lines that always stand, and takes none of its own: what it takes AS IT STANDS, its height and
+        // the gap over it, so that no line of the places is lost to a gap that is not there.
+        const more = drawn.reduce((sum, line, i) => sum + (line.line.hasAttribute("data-extra") ? all[i].high + all[i].gap : 0), 0);
+        const units = keeps.map((unit) => unit.map((id) => drawn.findIndex((line) => line.line.id === id)).filter((i) => i >= 0));
+        const places = box.height - more, left = room(), held = hold(all, units, Math.min(left, places) - over - under); // prettier-ignore
+        el.toggleAttribute("data-held", held !== null);
+        if (held === null) {
+            for (const mark of ["--kept-top", "--kept-lines", "--lgap", "--pad"]) el.style.removeProperty(mark);
+            return void (el.removeAttribute("tabindex"), (now.current = null));
+        }
+        const px = (v: number) => `${Math.round(v * 100) / 100}px`;
+        el.style.maxHeight = px(over + held.high + under);
+        // (WHERE THE PLACES ARE THE ROOM, what the whole lines leave of it stays under the list, so that the list takes
+        // the room of its places to the pixel: nothing under the lines moves when a line that is seldom there comes or goes)
+        if (places <= left && places - over - under - held.high > 0.05) el.style.marginBottom = px(places - over - under - held.high);
+        el.setAttribute("data-room", String(held.shows));
+        el.setAttribute("data-keeps", held.first ? "first" : "foot");
+        // (the kept lines from the last up: how far over the list's foot each stands; under a line that is not the next on the list, the list's own gap)
+        let foot = 0;
+        for (let k = held.kept.length - 1; k >= 0; k--) {
+            const i = held.kept[k], line = drawn[i].line; // prettier-ignore
+            line.setAttribute("data-kept", "");
+            if (!held.first) line.style.bottom = px(foot);
+            foot += all[i].high + (k > 0 ? (held.kept[k - 1] === i - 1 ? all[i].gap : gap) : 0);
+        }
+        // A UNIT OF TWO LINES IS BROUGHT INTO VIEW WHOLE where the list begins with its kept lines and the rest scrolls (at
+        // the list's foot a kept unit is always in view): a key or a reader that brings the fee brings the surcharge
+        // under it, and the other way round. (A line brought to the box's foot stands on it: margin.css, the 4 px.)
+        // WHERE THE ROOM IS LESS THAN THE UNIT (room for one line) nothing is asked: each line is brought alone, and
+        // the page is not moved for what the box cannot show.
+        if (held.first)
+            for (const unit of units) {
+                if (unit.length < 2 || !unit.every((i, n) => n === 0 || i === unit[n - 1] + 1)) continue;
+                const [top, last] = [unit[0], unit[unit.length - 1]], span = (from: number, to: number) => all.slice(from, to).reduce((sum, line) => sum + line.high + line.gap, 0); // prettier-ignore
+                if (span(top, last + 1) - all[top].gap > held.high + 0.5) continue;
+                for (const i of unit) drawn[i].line.setAttribute("data-unit", "");
+                drawn[top].line.style.scrollMarginBottom = px(span(top + 1, last + 1) - 4);
+                drawn[last].line.style.scrollMarginTop = px(all.slice(top, last).reduce((sum, line, n) => sum + line.high + all[top + n + 1].gap, 0));
+            }
+        el.style.setProperty("--kept-top", px(held.first ? 0 : foot + under));
+        el.style.setProperty("--kept-lines", px(held.first ? 0 : foot + under + gap));
+        el.style.setProperty("--lgap", px(gap));
+        el.style.setProperty("--pad", px(parseFloat(style.paddingTop) || 0));
         el.tabIndex = 0;
         el.scrollTop = at;
-        now.current = { room: Math.floor(room()), holds: el.scrollHeight };
+        now.current = { room: Math.floor(room()), holds: el.scrollHeight, of };
     }).current;
     useLayoutEffect(measure);
     useLayoutEffect(() => {
@@ -262,6 +311,15 @@ export function FoldSet({ says }: { says: string[] }) {
 }
 
 /**
+ * THE LABEL OF THE PRICE'S FIELD (both forms'). In a wide window it stands over the field's box, as every label of the
+ * form. ON A PHONE IT STANDS INSIDE THE BOX, AT THE LEFT (the caller draws it there; ex.css `.inp>.lbl`): the figure
+ * is written from the right as everywhere, its token after it at the right, and the label has no line of its own,
+ * which the order's lines have of the window instead. The amount and the total keep their labels over their boxes
+ * (each has its token beside it there). It is the field's label either way: a press on it is a press in the field.
+ */
+export const PriceLabel = ({ says }: { says: string }) => <span id="l-price" className="lbl">{says}</span>;
+
+/**
  * WHAT A PRESS OR A CHOICE HAS JUST OPENED IS BROUGHT INTO VIEW (the fields of Advanced, the date of "A date", the
  * fields an order type adds): no further than it needs, and wholly above the kept box (the window's scroll padding).
  * `shows`: what is open at that place now, "" for nothing. The place is scrolled to when that changes to something;
@@ -277,6 +335,9 @@ export function useShown(id: string, shows: string) {
         was.current = shows;
     }, [id, shows]);
 }
+
+/** THE SPOT FORM'S LINES THAT LEAVE LAST where its list is held: what is paid or got, then the fee with its surcharge right under it (`useHeldLines`). */
+const KEEPS = [["r-est"], ["r-fee", "r-surcharge"]];
 
 export function OrderForm(props: {
     market: Market; book: Level[]; balances: Balance[]; orderCount: number;
@@ -314,7 +375,7 @@ export function OrderForm(props: {
     const [msg, setMsg] = useState<Answered>("");
     const [busy, setBusy] = useState(false);
     const nextKey = useRef(1);
-    const kept = useKeptBox(), lines = useHeldLines(false); // prettier-ignore
+    const kept = useKeptBox(), lines = useHeldLines(KEEPS, false); // prettier-ignore
     // ON A PHONE THE AMOUNT AND THE TOTAL STAND SIDE BY SIDE, their boxes of one width (ex.css `.half`): each box holds
     // its figure alone, and the token stands on the label's line, beside the label. (A stop has no total: its amount
     // has the form's whole width, the token in the box as everywhere else.)
@@ -706,10 +767,11 @@ export function OrderForm(props: {
                 {features.stage2 && <button aria-pressed={type === "stop"} onClick={() => { setType("stop"); setMsg(""); }}>Stop</button>}
                 {foldInRow && <FoldPress open={adv} says={["Advanced"]} set={setAdv} />}
             </div>
+            {/* (ON A PHONE THE PRICE'S LABEL STANDS INSIDE ITS BOX, at the left: `PriceLabel`) */}
             {type !== "market" && (
                 <label className="fld" id="f-price">
-                    <span id="l-price">{type === "stop" ? "Trigger price" : "Price"}</span>
-                    <div className="inp"><Figure id="price" placeholder="0" value={price} set={typePrice} places={px.typed} /><em><Tok t={market.quote} m={market} /></em></div>
+                    {!narrow && <PriceLabel says={type === "stop" ? "Trigger price" : "Price"} />}
+                    <div className="inp">{narrow && <PriceLabel says={type === "stop" ? "Trigger price" : "Price"} />}<Figure id="price" placeholder="0" value={price} set={typePrice} places={px.typed} /><em><Tok t={market.quote} m={market} /></em></div>
                 </label>
             )}
             <label className={halves ? "fld half" : "fld"} id="f-amount">

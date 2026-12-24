@@ -63,17 +63,32 @@ export function useSize(ref: RefObject<HTMLElement | null>): { w: number; h: num
     return size;
 }
 
-/** Whether the narrow layout is on (700 px and narrower). */
-export function useNarrow(): boolean {
-    const query = "(max-width:700px)";
-    const [narrow, setNarrow] = useState(() => typeof matchMedia === "function" && matchMedia(query).matches);
+/** Whether the window is as a media query says, kept as the window changes. */
+function useMedia(query: string): boolean {
+    const [is, setIs] = useState(() => typeof matchMedia === "function" && matchMedia(query).matches);
     useEffect(() => {
         if (typeof matchMedia !== "function") return;
         const media = matchMedia(query);
-        const read = () => setNarrow(media.matches);
+        const read = () => setIs(media.matches);
         read();
         media.addEventListener("change", read);
         return () => media.removeEventListener("change", read);
-    }, []);
-    return narrow;
+    }, [query]);
+    return is;
 }
+
+/** Whether the narrow layout is on (700 px and narrower). */
+export const useNarrow = (): boolean => useMedia("(max-width:700px)");
+
+/**
+ * A SHORT PHONE WINDOW: the narrow layout in a window lower than 730 px (the exchange's frame on a phone under Home's
+ * bar is 670 high; a phone's whole screen, 844, is not short). MEASURED, in windows 390 and 402 wide: the margin form
+ * with its head open, the head at its tallest (a level that says in words that it does not hold: five lines, 96 px),
+ * a limit order and something set inside Advanced has 86.2 px for the order's lines in a window 730 high, and four
+ * lines (the liq. price, what is paid or got, the fee, and one more) take 83: a window 727 px high is the lowest in
+ * which the open head leaves them all four with nothing scrolled. In any lower window the open head costs one of
+ * them: there the head opens closed (components/margin.tsx). (A narrower window needs more for the same four with its
+ * head open, the form being taller there: 740 px at 360 wide.)
+ */
+export const SHORT = "(max-width:700px) and (max-height:729px)";
+export const useShort = (): boolean => useMedia(SHORT);

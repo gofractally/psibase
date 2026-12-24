@@ -42,11 +42,11 @@ import { unreadSaid } from "../lib/failure";
 import { about, amount as exact, atMost, clean, fieldText, parseAmount, pct, shortStamp, stamp, totalOf, totalText, typedStamp, units } from "../lib/num";
 import { baseFloor, quoteFloor } from "../lib/price";
 import { readRows, unreadOf } from "../lib/rows";
-import { useKept, useLive, useNarrow } from "../lib/use";
+import { useKept, useLive, useNarrow, useShort } from "../lib/use";
 import { CHECKING, NOT_AVAILABLE, type Pending, type Refused, WHILE_ANY_DEVICE, WHILE_THIS_DEVICE, expiryWords, namedIn, noBalances, prices, refusalSays, stopWords, tokenLabel, usePage, words } from "../view";
 import { Answer, type Answered, Mark, calmly, useUnread } from "./answer";
 import { Figure } from "./figure";
-import { EXPIRIES, FeeLines, FoldPress, FoldSet, dateTyped, expiryTime, useFoldInRow, useHeldLines, useKeptBox, useMarketTotal, useShown } from "./form";
+import { EXPIRIES, FeeLines, FoldPress, FoldSet, PriceLabel, dateTyped, expiryTime, useFoldInRow, useHeldLines, useKeptBox, useMarketTotal, useShown } from "./form";
 import { Of, Pair, Tok } from "./token";
 
 import "../margin.css";
@@ -256,7 +256,9 @@ function useSharedLine(narrow: boolean) {
         if (!el) return;
         const pairs = on.current ? [...el.querySelectorAll(":scope > .mpair")] : [];
         if (pairs.length !== 2) return void el.removeAttribute("data-pairs");
-        const style = getComputedStyle(el), room = el.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0), between = parseFloat(style.columnGap) || 0; // prettier-ignore
+        const style = getComputedStyle(el), between = parseFloat(style.columnGap) || 0, press = [...el.children].some((piece) => piece.classList.contains("hfold")); // prettier-ignore
+        // (where the head has its own press, a short phone window, its chevron stands at the shared line's right end: what the chevron takes there, as the head's style says it, and a gap of the line)
+        const room = el.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0) - (press ? (parseFloat(style.getPropertyValue("--chev")) || 0) + between : 0);
         const take = pairs.reduce((sum, pair) => sum + [...pair.children].reduce((all, piece) => all + piece.getBoundingClientRect().width, 0), 0);
         if (room > 0 && take + between <= room) el.setAttribute("data-pairs", "one");
         else el.removeAttribute("data-pairs");
@@ -270,6 +272,21 @@ function useSharedLine(narrow: boolean) {
         return () => window.removeEventListener("resize", measure);
     }, [measure]);
     return head;
+}
+
+/**
+ * IN A SHORT PHONE WINDOW THE HEAD OPENS CLOSED (lib/use.ts `useShort`: what "short" is, and why): its line of the
+ * margin level and the liq. price alone, the head 44 px high, so that an order's lines have the window. THIS IS ITS
+ * PRESS, at that line's right end, drawn as the Advanced fold's chevron and built as that fold is: it says whether
+ * the head is open and names the lines it opens (`aria-expanded`, `aria-controls`), and the focus stays on it. A
+ * PRESS ANYWHERE ON THE CLOSED HEAD IS ITS PRESS (its box is the head's own 44 px, and nothing outside the head;
+ * margin.css), but for the margin level's own row, which keeps its press and its guide and lies over this one.
+ * Pressed, it opens what is borrowed, with its rate, and the balance's two lines, in place under that line; pressed
+ * again it closes them. The person's choice for this visit: kept nowhere. `says`: what it opens, for one who hears
+ * the page.
+ */
+function HeadPress({ open, set, says }: { open: boolean; set: (open: boolean) => void; says: string }) {
+    return <button type="button" className="hfold" id="mfold" aria-expanded={open} aria-controls="mloan mcoll" aria-label={says} onClick={() => set(!open)} />;
 }
 
 /** What the margin account of a market is, from the queries the page holds open: the plugin's own answers. */
@@ -291,6 +308,17 @@ function useRefusal(m: Market | undefined, counted: TokenInfo | undefined) {
 }
 
 // ------------------------------------------------------------------ the form
+/**
+ * THE MARGIN FORM'S LINES THAT LEAVE LAST where its list is held, in the order they are kept (form.tsx `useHeldLines`,
+ * lib/held.ts): FIRST THE LIQ. PRICE after the order; THEN THE FEE, which with a surcharge is a unit of two lines, the
+ * fee and right under it "of which surcharge": the two stay or leave together; THEN WHAT IS PAID OR GOT; then the
+ * other lines in their own order. A unit that does not fit whole in what is left is passed over for the next that
+ * fits. So, with no surcharge, room for one line shows the liq. price, for two the liq. price and the fee, for three
+ * the liq. price, what is paid and the fee; with a surcharge, room for two shows the liq. price and what is paid, for
+ * three the liq. price, the fee and its surcharge, for four all four. Shown in the list's own order.
+ */
+const KEEPS = [["r-liq"], ["r-fee", "r-surcharge"], ["r-est"]];
+
 export function MarginForm(props: {
     market: Market; book: Level[]; position: Position | undefined; margin: MarginMarket | null; orders: Order[];
     /** False while the plugin has not said the person's account of this market (not yet; or nobody is signed in, and there is none to say): no figure of it is drawn until it has (left out: it has). */
@@ -332,10 +360,13 @@ export function MarginForm(props: {
     const kept = useKeptBox();
     // (on a phone the head's last two lines share one where they fit it: asked for before the lines are held, which are held to the room the head leaves)
     const narrow = useNarrow(), head = useSharedLine(narrow); // prettier-ignore
+    // (in a short phone window the head opens closed, to its line of the margin level and the liq. price: `HeadPress`. The person's choice for this visit, kept nowhere.)
+    const folds = useShort();
+    const [headOpen, setHeadOpen] = useState(false);
     // (and Advanced is a press at the end of the row of kinds there, where the row holds it: form.tsx)
     const [kinds, foldInRow] = useFoldInRow(narrow, type !== "stop");
-    // (the lines give way before the form leaves the window)
-    const lines = useHeldLines();
+    // (the lines give way before the form leaves the window, and the ones that say what the order costs leave last)
+    const lines = useHeldLines(KEEPS);
     // (on a phone the amount and the total stand side by side, each box its figure alone, the token on the label's line: form.tsx, ex.css `.half`)
     const halves = narrow && type !== "stop";
     useShown(type === "stop" ? "f-worst" : "adv", type === "stop" ? "stop" : "fold");
@@ -727,6 +758,16 @@ export function MarginForm(props: {
         features.margin_level && ppm != null ? <LevelBar ppm={ppm} needed={needed} standing={holds ? "ok" : "under"} id={id} after /> : !holds ? <StandingTag st="under" needed={needed} /> : null;
     // (the Stop tab's most, by its field: cut, never rounded up, with its token; a dash where there is none)
     const mostSays = <b id="mmax">{canFill ? <>{upTo(stopMost, market.base)} <Tok t={market.base} m={market} /></> : "—"}</b>;
+    // ---- the head's lines (their order is the form's, below: a short phone window has the level and the liq. price first)
+    const headLoan = <div key="loan" id="mloan" hidden={folds && !headOpen}><span>Borrowed</span>{owes && owedToken ? <Loan id="mowed" owed={owes.amount} token={owedToken} m={market} ppm={owes.rate_ppm} /> : <NoFigure />}</div>; // prettier-ignore
+    // (what the account holds is collateral where a loan stands; with nothing owed it is the account's balance)
+    const headBalance = <div key="balance" className="mbal" id="mcoll" hidden={folds && !headOpen}><Balance label={owes ? "Collateral" : "Margin balance"} held={held} market={market} known={!lost && props.answered !== false} /></div>; // prettier-ignore
+    // (the level as a figure where the plugin says one; else that the collateral does not carry the loan, where it does not)
+    // prettier-ignore
+    const headLevel = owes && features.margin_level && owes.level != null
+        ? <LevelRow key="level" className="mrow mpair" ppm={owes.level} needed={needed} st={st} at={owes.at} px={px} opens={asked.get("guide") === "level"}><span>Margin level<GuideSign /></span><span className="mlv"><StandingTag st={st} needed={needed} /><LevelBar ppm={owes.level} needed={needed} standing={st} id="mlevel" bar={st === "ok"} /></span></LevelRow>
+        : <div key="level" className="mpair"><span>Margin level</span>{owes && st !== "ok" ? <span className="mlv" id="mlevel" data-standing={st}><StandingTag st={st} needed={needed} /></span> : <NoFigure />}</div>;
+    const headLiq = <div key="liq" className="mpair"><span>Liq. price</span>{owes?.at ? <Liq at={owes.at} px={px} warn={st === "near"} id="mliqnow" /> : <NoFigure />}</div>; // prettier-ignore
     return (
         <section className="panel" id="form" data-mode="margin">
             <div className="seg modes" id="modes">
@@ -737,16 +778,11 @@ export function MarginForm(props: {
                 (`#mcoll` holds both), Margin level, Liq. price. A loan opened or paid back, a token that arrives or leaves:
                 none adds a line or takes one away, and nothing under the head moves. A line with nothing to say says a
                 dim dash (`NoFigure`). ON A PHONE THE LAST TWO (`.mpair`) SHARE ONE LINE where the two fit it, each its
-                name and then its figure (`useSharedLine`): they are two lines of the head all the same, side by side. */}
-            <div className="mhead" id="mhead" data-standing={st} ref={head}>
-                <div><span>Borrowed</span>{owes && owedToken ? <Loan id="mowed" owed={owes.amount} token={owedToken} m={market} ppm={owes.rate_ppm} /> : <NoFigure />}</div>
-                {/* (what the account holds is collateral where a loan stands; with nothing owed it is the account's balance) */}
-                <div className="mbal" id="mcoll"><Balance label={owes ? "Collateral" : "Margin balance"} held={held} market={market} known={!lost && props.answered !== false} /></div>
-                {/* (the level as a figure where the plugin says one; else that the collateral does not carry the loan, where it does not) */}
-                {owes && features.margin_level && owes.level != null
-                    ? <LevelRow className="mrow mpair" ppm={owes.level} needed={needed} st={st} at={owes.at} px={px} opens={asked.get("guide") === "level"}><span>Margin level<GuideSign /></span><span className="mlv"><StandingTag st={st} needed={needed} /><LevelBar ppm={owes.level} needed={needed} standing={st} id="mlevel" bar={st === "ok"} /></span></LevelRow>
-                    : <div className="mpair"><span>Margin level</span>{owes && st !== "ok" ? <span className="mlv" id="mlevel" data-standing={st}><StandingTag st={st} needed={needed} /></span> : <NoFigure />}</div>}
-                <div className="mpair"><span>Liq. price</span>{owes?.at ? <Liq at={owes.at} px={px} warn={st === "near"} id="mliqnow" /> : <NoFigure />}</div>
+                name and then its figure (`useSharedLine`): they are two lines of the head all the same, side by side.
+                IN A SHORT PHONE WINDOW THOSE TWO COME FIRST, WITH THE HEAD'S OWN PRESS (`HeadPress`), and the other
+                three stand under them once that press has opened them: closed, the head is that line alone. */}
+            <div className="mhead" id="mhead" data-standing={st} data-fold={folds ? (headOpen ? "open" : "closed") : undefined} ref={head}>
+                {folds ? [headLevel, headLiq, <HeadPress key="press" open={headOpen} set={setHeadOpen} says={owes ? "Borrowed and collateral" : "Borrowed and margin balance"} />, headLoan, headBalance] : [headLoan, headBalance, headLevel, headLiq]}
             </div>
             <div className="sides">
                 <button className="b" aria-pressed={buy} onClick={() => { setSide("BUY"); setMsg(""); setWorstTyped(false); }}>Buy</button>
@@ -763,10 +799,11 @@ export function MarginForm(props: {
                 {/* (ON A PHONE ADVANCED IS A PRESS AT THE END OF THIS ROW, where the row holds it: form.tsx `useFoldInRow`) */}
                 {foldInRow && <FoldPress open={adv} says={["Advanced"]} set={setAdv} />}
             </div>
+            {/* (ON A PHONE THE PRICE'S LABEL STANDS INSIDE ITS BOX, at the left: form.tsx `PriceLabel`) */}
             {type !== "market" && (
                 <label className="fld" id="f-price">
-                    <span id="l-price">{type === "stop" ? "When the price reaches" : "Price"}</span>
-                    <div className="inp"><Figure id="price" placeholder="0" value={price} set={typePrice} places={px.typed} /><em><Tok t={market.quote} m={market} /></em></div>
+                    {!narrow && <PriceLabel says={type === "stop" ? "When the price reaches" : "Price"} />}
+                    <div className="inp">{narrow && <PriceLabel says={type === "stop" ? "When the price reaches" : "Price"} />}<Figure id="price" placeholder="0" value={price} set={typePrice} places={px.typed} /><em><Tok t={market.quote} m={market} /></em></div>
                 </label>
             )}
             <label className={halves ? "fld half" : "fld"} id="f-amount">

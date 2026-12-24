@@ -3,7 +3,7 @@
 //
 //   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-margin.mjs
 //   EX_ENGINES=chromium,webkit   EX_FILE=<another build of the page>   EX_KEPT=1 (only the kept box's measure)
-//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit,held,figure,transfer,rows,level,heads,way,stays,moves,spot,foot,head,advanced,most,notice,tabs,nochart,same,offer,bals (only these parts, by name: the ones a name is given to below)
+//   EX_ONLY=opens,total,history,sheet,coin,orders,position,cover,max,closed,tape,fit,held,figure,transfer,rows,level,heads,way,stays,moves,spot,foot,head,price,advanced,most,notice,tabs,nochart,same,offer,bals (only these parts, by name: the ones a name is given to below)
 //
 // ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and it is not guessed: EX_PLAYWRIGHT, the node_modules folder
 // that holds playwright-core. Not set, or naming nothing that is there, is said and the walk ends.
@@ -57,8 +57,11 @@
 //     behind the button's box; where the form fits nothing is held; where there is less room the form is as it was
 //     and the cell is named with its pixels (a "note" line, no failure); the measure is taken again when the window
 //     or the strip over the form changes, the lines staying where they were scrolled to; a drawing of the form that
-//     changes none of its heights leaves the held lines alone; the shade at the edge where more lines are is darker
-//     than the panel in the dark scheme and in the light one, and the edge where none are is painted as the panel;
+//     changes none of its heights leaves the held lines alone; AT EVERY WIDTH the lines that say what the order costs
+//     (its liq. price, what is paid, the fee) are kept at the foot of a held list, and the sign that more lines are a
+//     scroll away is 2 px of a shade in the gap over them, darker than the panel in the dark scheme and in the light
+//     one, over no line's letters, and gone at the end it speaks of; with room for three lines or fewer the list
+//     begins with the kept lines and one sign stands over the first line in view;
 //   - "rows": THE PERSON'S ROWS THAT COULD NOT BE READ ARE NEVER DRAWN AS "NOTHING THERE" (`show=norows`): both forms
 //     say no figure and their button is off, whole and in view, saying so, and a press at it or at Max does nothing; a
 //     pane has its mark and Refresh and never "none"; the Transfer, Close, pool, Deposit and Withdraw sheets say a dash
@@ -121,13 +124,21 @@
 //     stand side by side in boxes of one width, each box its figure alone, the token once on the label's line by its
 //     coin and its name; no name and no figure of the form is cut; the row of parts is four presses of one width and
 //     44 px, 25% / 50% / 75% / Max, no figure in them; the lines the margin form keeps at the foot of a held list
-//     leave room to scroll to every other; a window lower than the form has the button in view all the same;
+//     leave room to scroll to every other; THE ONE KEEP RULE, room by room, with and without a surcharge (first the
+//     liq. price, then the fee, which with its surcharge is one unit of two lines, then what is paid or got; a unit
+//     that does not fit whole is passed over); the spot form's list loses no line of its places to a gap; a window
+//     lower than the form has the button in view all the same;
 //   - "head": "MARGIN LEVEL" AND "LIQ. PRICE" SHARE ONE LINE OF THE MARGIN FORM'S HEAD, two pairs, each its name and
 //     then its figure, the first from the head's left edge, the second ending at its right edge, 12 px or more
 //     between them, nothing cut and the type the head's own: with nothing owed and with a loan standing (a figure in
 //     all five places), light and dark; the level's row is pressed over 44 px and opens its guide. Where the two do
 //     not fit one line (a level that says in words that it does not hold; every narrower window down to 300) they
-//     are two lines, name left and figure right, whole, the same type;
+//     are two lines, name left and figure right, whole, the same type; IN A SHORT WINDOW (402x670) THE HEAD OPENS
+//     CLOSED to that line, 44 px high, its own press the whole of the head and nothing outside it, the level's row
+//     keeping its press over it; pressed, it opens what is borrowed and the balance in place, the focus staying;
+//   - "price" (also in a wide window, where the label stands over the box): THE PRICE'S LABEL STANDS INSIDE ITS BOX,
+//     at the left, the figure written from the right and the token at the right, no line over the box, nothing cut,
+//     in both forms and in every window down to 300 wide; the amount and the total keep their labels over theirs;
 //   - "advanced" (also in a wide window, where the fold is a line of its own): ADVANCED IS A PRESS AT THE RIGHT END
 //     OF THE ROW OF THE KINDS OF ORDER and has no line of its own: the word and its chevron, 44 px to a finger, on
 //     the kinds' line; pressed it opens the fold's fields in view under the form's fields, pressed again it closes;
@@ -1042,20 +1053,20 @@ for (const engine of ENGINES) {
         /** The two edges of the lines' box, as they are painted, and the panel's own lightness. */
         const edges = async (page, list = "#mlines") => {
             await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
-            // (the row of points read at the lower edge: in a wide window the second over it, inside a shade of 7; on a
-            // phone the one next over it: the shade is 2 px there, or 1)
-            const box = await page.evaluate(([narrow, list]) => {
+            // (the row of points read at the lower edge: the one next over it, at every width: the sign is 2 px there, or
+            // the gap between two lines where that is less)
+            const box = await page.evaluate(([list]) => {
                 const lines = document.querySelector(list), b = lines.getBoundingClientRect(), panel = getComputedStyle(document.querySelector("#form")).backgroundColor.match(/[\d.]+/g).map(Number); // prettier-ignore
                 // (THE LOWER EDGE OF WHAT SCROLLS: the box's own, or, where lines are kept at the foot of the list, the top of the first of them: the shade stands over the kept lines)
                 const foot = [...lines.children].find((e) => getComputedStyle(e).position === "sticky")?.getBoundingClientRect().top ?? b.bottom;
-                // (and the two rows of points next over where the box's first line begins, in the box's own room over it: where a list with room for three lines or fewer has its one sign)
-                return { left: b.left, wide: b.width, over: Math.ceil(b.top + parseFloat(getComputedStyle(lines).borderTopWidth)) + 1, sign: Math.round(b.top + parseFloat(getComputedStyle(lines).borderTopWidth) + parseFloat(getComputedStyle(lines).paddingTop)) - 2, under: narrow ? Math.round(foot) - 1 : Math.floor(foot) - 2, panel: +(0.2126 * panel[0] + 0.7152 * panel[1] + 0.0722 * panel[2]).toFixed(1), at: Math.round(lines.scrollTop), more: lines.scrollHeight - lines.clientHeight };
-            }, [narrow, list]);
+                // (and the two rows of points next over where the box's first line begins, in the box's own room over it: where a list that begins with its kept lines has its one sign)
+                return { left: b.left, wide: b.width, over: Math.ceil(b.top + parseFloat(getComputedStyle(lines).borderTopWidth)) + 1, sign: Math.round(b.top + parseFloat(getComputedStyle(lines).borderTopWidth) + parseFloat(getComputedStyle(lines).paddingTop)) - 2, under: Math.round(foot) - 1, panel: +(0.2126 * panel[0] + 0.7152 * panel[1] + 0.0722 * panel[2]).toFixed(1), at: Math.round(lines.scrollTop), more: lines.scrollHeight - lines.clientHeight };
+            }, [list]);
             const row = async (y) => most(await lightAlong(page, box.left + 1, y, box.wide - 2));
-            return { panel: box.panel, at: box.at, more: box.more, top: await row(box.over), bottom: await row(box.under), bottom2: narrow ? await row(box.under - 1) : null, sign: narrow ? [await row(box.sign), await row(box.sign + 1)] : [], above: narrow ? await row(box.sign - 1) : null };
+            return { panel: box.panel, at: box.at, more: box.more, top: await row(box.over), bottom: await row(box.under), bottom2: await row(box.under - 1), sign: [await row(box.sign), await row(box.sign + 1)], above: await row(box.sign - 1) };
         };
         /**
-         * ON A PHONE THE SHADE NEVER LIES OVER A LINE'S LETTERS. The line next to an edge of what scrolls ("bottom":
+         * THE SIGN NEVER LIES OVER A LINE'S LETTERS, AT ANY WIDTH. The line next to an edge of what scrolls ("bottom":
          * the line over the first of the lines kept at the list's foot; "top": the first line whole under the box's
          * top), and how each row of pixels of that line's box is painted where the line has no letters (between its
          * name and its figure): the panel's own lightness there means that nothing of the shade lies over the line.
@@ -1066,7 +1077,8 @@ for (const engine of ENGINES) {
                 const kept = rows.filter((e) => getComputedStyle(e).position === "sticky"), foot = kept[0]?.getBoundingClientRect().top ?? null; // prettier-ignore
                 // (the lines as they are drawn from the box's top down, which is not everywhere the order they are written in; those whole inside the box)
                 const free = rows.filter((e) => !kept.includes(e)).map((e) => ({ e, r: e.getBoundingClientRect() })).filter(({ r }) => r.top >= b.top - 0.5 && r.bottom <= (foot ?? b.bottom) + 0.5).sort((p, q) => p.r.top - q.r.top);
-                const it = edge === "bottom" ? free.at(-1) : free[0];
+                // ("top": the first line whole under the box's top, whichever it is: scrolled to its end a list with room for one line besides the kept ones begins with a kept line, in its own place)
+                const it = edge === "bottom" ? free.at(-1) : rows.map((e) => ({ e, r: e.getBoundingClientRect() })).filter(({ r }) => r.top >= b.top - 0.5 && r.bottom <= b.bottom + 0.5).sort((p, q) => p.r.top - q.r.top)[0];
                 if (!it) return null;
                 const name = document.createRange(), rest = document.createRange(); // prettier-ignore
                 name.selectNodeContents(it.e.firstElementChild);
@@ -1262,23 +1274,30 @@ for (const engine of ENGINES) {
                 ok(set === 0 && Math.abs(now.scroll[2] - was.top) <= 1, "the margin form, its lines held and scrolled to their end: a drawing of the form that changes none of its heights (a price that moved) sets the lines' box anew, or the lines are not where they were scrolled to", { was, set, now });
                 await page.close();
             }
-            // THE SHADE AT AN EDGE OF THE HELD LINES DARKENS, IN BOTH SCHEMES: a shadow on the panel, never a lighter band
-            // (and never a black one on a light panel).
-            // Read from a picture of the row of pixels just inside that edge: how light most of the row is painted (its
-            // letters are the fewer). Where more lines are that way the row is darker than the panel; where none are
-            // (the lines at their top: the top edge; scrolled to their end: the bottom edge) it is painted as the panel.
-            // In the dark scheme by the person's setting, in the dark scheme by the device's with nothing set, and in the
-            // light scheme set on a dark device.
+            // THE LINES THAT SAY WHAT THE ORDER COSTS ARE KEPT, AND THE SIGN THAT MORE LINES ARE A SCROLL AWAY DARKENS THE PANEL
+            // AND LIES OVER NO LINE: ONE RULE AT EVERY WIDTH (a wide window has it as a phone does). With room for another
+            // line besides them the liq. price, what is paid and the fee stand at the list's foot; what says that more
+            // lines are below is the shade's tone in the gap over the first of them (2 px, or the gap where that is
+            // less), and what says that more are above stands in the box's own room over its first line. No shade is
+            // laid over the box's edge, where it would lie over a line.
+            // Read from a picture of a row of pixels: how light most of the row is painted (its letters are the fewer).
+            // Where more lines are that way the row is darker than the panel, a shade and no black band; where none are
+            // (the lines at their top: the top edge; scrolled to their end: the gap over the kept lines) it is painted as
+            // the panel. In the dark scheme by the person's setting, in the dark scheme by the device's with nothing set,
+            // and in the light scheme set on a dark device.
             {
                 const high = narrow ? height : 756, [, query, adv] = CELLS[4]; // prettier-ignore
-                // (ON A PHONE ALSO IN LOWER WINDOWS, ones that leave the list room for three lines or fewer: nothing is kept at
-                // the list's foot there, and ONE sign says that a line is a scroll away, over the first line in view. `few`: the
-                // room; two lines in every scheme, three and one in the light scheme.)
-                for (const [scheme, said, device, few] of [["dark", "&scheme=dark", "light"], ["dark", "", "dark"], ["light", "&scheme=light", "dark"]].flatMap((cell, i) => (narrow ? [[...cell, 0], [...cell, 2], ...(i === 2 ? [[...cell, 3], [...cell, 1]] : [])] : [[...cell, 0]]))) {
+                // (ALSO IN LOWER WINDOWS, ones that leave the list room for three lines or fewer: the list begins with its kept
+                // lines there, nothing is kept at its foot, and ONE sign says that a line is a scroll away, over the first
+                // line in view. `few`: the room; two lines in every scheme, three and one in the light scheme.)
+                for (const [scheme, said, device, few] of [["dark", "&scheme=dark", "light"], ["dark", "", "dark"], ["light", "&scheme=light", "dark"]].flatMap((cell, i) => [[...cell, 0], [...cell, 2], ...(i === 2 ? [[...cell, 3], [...cell, 1]] : [])])) {
                     const held = await stands(query + said, high, adv, device);
-                    if (few) {
+                    // (`want`: the room looked for. A wide window as the cell opens leaves the list room for three lines or
+                    // fewer: the cell with the three kept at the list's foot is the window that leaves it room for four.)
+                    const want = few || (narrow ? 0 : 4);
+                    if (want) {
                         let room = null;
-                        for (let lower = high; lower >= high - 400 && room !== few; lower -= 10) {
+                        for (let lower = high + 200; lower >= high - 400 && room !== want; lower -= 10) {
                             await held.setViewportSize({ width, height: lower });
                             room = await held.evaluate(async () => {
                                 await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)));
@@ -1286,21 +1305,28 @@ for (const engine of ENGINES) {
                                 return lines.hasAttribute("data-held") ? Number(lines.getAttribute("data-room")) : null;
                             });
                         }
-                        ok(room === few && (await held.evaluate(() => [...document.querySelectorAll("#mlines > div")].every((e) => getComputedStyle(e).position !== "sticky"))), `the margin form, its lines held, the ${scheme} scheme, on a phone, the window made lower: the walk's premise, a window that leaves the list room for ${few} line(s), none of them kept at its foot`, room);
+                        ok(room === want && (!few || (await held.evaluate(() => [...document.querySelectorAll("#mlines > div")].every((e) => getComputedStyle(e).position !== "sticky")))), `the margin form, its lines held, the ${scheme} scheme, the window made lower: the walk's premise, a window that leaves the list room for ${want} line(s)${few ? ", none of them kept at its foot" : ""}`, room);
                         await held.evaluate(() => scrollTo(0, 0));
                     }
-                    const first = await edges(held), low = narrow ? await lineAt(held, "bottom") : null, head = few ? await lineAt(held, "top") : null; // prettier-ignore
+                    const kept = await held.evaluate(() => [...document.querySelectorAll("#mlines > div")].filter((e) => getComputedStyle(e).position === "sticky").map((e) => e.id));
+                    const first = await edges(held), low = await lineAt(held, "bottom"), head = few ? await lineAt(held, "top") : null; // prettier-ignore
                     await held.evaluate(() => { const lines = document.querySelector("#mlines"); lines.scrollTop = lines.scrollHeight; }); // prettier-ignore
-                    const last = await edges(held), up = narrow ? await lineAt(held, "top") : null, end = few ? await lineAt(held, "bottom") : null; // prettier-ignore
+                    const last = await edges(held), up = await lineAt(held, "top"), end = few ? await lineAt(held, "bottom") : null; // prettier-ignore
                     const name = `the margin form, its lines held, the ${scheme} scheme (${said ? "the person's setting" : "the device's, nothing set"}, a ${device} device)${few ? `, in a lower window that leaves the list room for ${few} line(s)` : ""}`;
                     const read = [first.top, first.bottom, last.top, last.bottom, ...first.sign, ...last.sign].every((v) => v !== null);
                     ok(read && first.more > 8 && first.at === 0 && last.at >= last.more - 1 && (scheme === "dark") === first.panel < 128, `${name}: the walk's premise, a panel of that scheme and lines held with more of them than are in view, at their top and then at their end`, { first, last });
                     const plain = (light) => light !== null && Math.abs(light - first.panel) <= 3;
                     if (!few) {
-                        ok(read && first.bottom <= first.panel - 5 && last.top <= last.panel - 5, `${name}: the shade at the edge where more lines are is not darker than the panel (a lighter band, or no shade)`, { first, last });
+                        // THE THREE THAT SAY WHAT THE ORDER COSTS, kept at the list's foot: in a wide window as on a phone
+                        ok(JSON.stringify(kept) === JSON.stringify(["r-liq", "r-est", "r-fee"]), `${name}: the lines kept at the foot of the list are not the liq. price, what is paid and the fee (at every width)`, kept);
+                        ok(read && first.bottom <= first.panel - 5 && last.top <= last.panel - 5, `${name}: the sign at the edge where more lines are is not darker than the panel (a lighter band, or no sign)`, { first, last });
                         // (a shade, and no black band: the scheme's own, not the other scheme's laid on this panel)
-                        ok(read && first.bottom >= first.panel - 70 && last.top >= last.panel - 70, `${name}: the shade at the edge where more lines are is a dark band, not a shade (more than 70 of 255 darker than the panel)`, { first, last });
-                        ok(read && plain(first.top) && plain(last.bottom), `${name}: the edge where no more lines are is not painted as the panel is (a shade stays there)`, { first, last });
+                        ok(read && first.bottom >= first.panel - 70 && last.top >= last.panel - 70, `${name}: the sign at the edge where more lines are is a dark band, not a shade (more than 70 of 255 darker than the panel)`, { first, last });
+                        ok(read && plain(first.top) && plain(last.bottom) && plain(last.bottom2), `${name}: the edge where no more lines are is not painted as the panel is (a sign stays there)`, { first, last });
+                        // (THE SIGN STANDS IN THE GAP OVER THE KEPT LINES: no row of the line above them is painted otherwise than the
+                        // panel; and scrolled to the end, none of the first line whole in view.)
+                        ok(!!low.at && low.at.kept > 0 && (low.rows?.length ?? 0) >= 16 && low.rows.every(plain), `${name}: the sign that says more lines are below lies over the letters of a line (a row of the line above the lines kept at the list's foot is not painted as the panel is where the line has no letters), or no line is kept at the list's foot`, { panel: first.panel, low });
+                        ok(!!up.at && (up.rows?.length ?? 0) >= 16 && up.rows.every(plain), `${name}, the lines scrolled to their end: the sign that says more lines are above lies over the first line whole in view (a row of that line's box, where it has no letters, is not painted as the panel is), or there is no such line`, { panel: first.panel, up });
                     } else {
                         // ROOM FOR THREE LINES OR FEWER: ONE SIGN, the two rows of points over the first line in view, as long as
                         // the list is held (at its top, and scrolled to its end); NOTHING under the last line in view, and
@@ -1309,19 +1335,11 @@ for (const engine of ENGINES) {
                         ok(read && signs.every((v) => v <= first.panel - 5), `${name}: no sign over the first line in view says that a line is a scroll away (the two rows of points over that line are not darker than the panel), with the list at its top or scrolled to its end`, { first, last });
                         ok(read && signs.every((v) => v >= first.panel - 70), `${name}: the sign over the first line in view is a dark band, not a shade (more than 70 of 255 darker than the panel)`, { first, last });
                         ok(read && plain(first.bottom) && plain(last.bottom) && plain(first.above), `${name}: something is drawn under the last line in view (its last row of points is not painted as the panel is: a sign over the button's box), or the sign at the list's top is more than its two rows of points`, { first, last });
-                    }
-                    if (low && up && !few) {
-                        // (WHERE LINES ARE KEPT AT THE LIST'S FOOT the shade stands in the gap over them: no row of the line
-                        // above them is painted otherwise than the panel.)
-                        ok(!!low.at && low.at.kept > 0 && (low.rows?.length ?? 0) >= 16 && low.rows.every(plain), `${name}, on a phone: the shade that says more lines are below lies over the letters of a line (a row of the line above the lines kept at the list's foot is not painted as the panel is where the line has no letters), or no line is kept at the list's foot`, { panel: first.panel, low });
-                        ok(!!up.at && (up.rows?.length ?? 0) >= 16 && up.rows.every(plain), `${name}, on a phone, the lines scrolled to their end: the shade that says more lines are above lies over the first line whole in view (a row of that line's box, where it has no letters, is not painted as the panel is), or there is no such line`, { panel: first.panel, up });
-                    }
-                    if (few) {
                         // (THE SIGN LIES OVER NO LINE: every row of the first and of the last line whole in view, where the line
                         // has no letters, is painted as the panel is; with the list at its top, and scrolled to its end.)
                         const lines = { "the first line in view, the list at its top": head, "the last line in view, the list at its top": low, "the first line in view, the list scrolled to its end": up, "the last line in view, the list scrolled to its end": end };
                         const over = Object.entries(lines).filter(([, line]) => !line?.at || (line.rows?.length ?? 0) < 16 || !line.rows.every(plain)).map(([which]) => which);
-                        ok(over.length === 0, `${name}, on a phone: the sign lies over a line, or under one (a row of a line's box, where the line has no letters, is not painted as the panel is: ${over.join("; ")})`, { panel: first.panel, head, low, up, end });
+                        ok(over.length === 0, `${name}: the sign lies over a line, or under one (a row of a line's box, where the line has no letters, is not painted as the panel is: ${over.join("; ")})`, { panel: first.panel, head, low, up, end });
                     }
                     await held.close();
                 }
@@ -3033,15 +3051,25 @@ for (const engine of ENGINES) {
                 page.evaluate(async () => {
                     const lines = document.querySelector("#form").querySelector("#mlines, #lines"), frame = () => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))), out = []; // prettier-ignore
                     const whole = (e) => { const b = e.getBoundingClientRect(), l = lines.getBoundingClientRect(), box = document.querySelector("#gobox").getBoundingClientRect(), on = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return b.top >= l.top - 0.5 && b.bottom <= Math.min(l.bottom, box.top) + 0.5 && !!on && e.contains(on); }; // prettier-ignore
+                    // (THE FEE AND ITS SURCHARGE ARE ONE UNIT: wherever the fee is whole in view, its surcharge is whole in view right under it, no further than a line of its own would stand)
+                    const unit = () => { const fee = lines.querySelector("#r-fee"), over = lines.querySelector("#r-surcharge"); return !fee || !over || !whole(fee) || (whole(over) && over.getBoundingClientRect().top - fee.getBoundingClientRect().bottom >= 0 && over.getBoundingClientRect().top - fee.getBoundingClientRect().bottom <= (parseFloat(getComputedStyle(lines).rowGap) || 0) + 0.5); }; // prettier-ignore
                     for (const e of [...lines.children].filter((x) => x.getBoundingClientRect().height > 0)) {
                         e.scrollIntoView({ block: "nearest" });
                         await frame();
-                        out.push({ id: e.id, whole: whole(e), kept: [...lines.children].filter((k) => getComputedStyle(k).position === "sticky").every(whole), page: Math.round(scrollY), at: Math.round(lines.scrollTop) });
+                        out.push({ id: e.id, whole: whole(e), kept: [...lines.children].filter((k) => getComputedStyle(k).position === "sticky").every(whole), unit: unit(), page: Math.round(scrollY), at: Math.round(lines.scrollTop) });
                     }
                     return out;
                 });
-            /** The lines kept at the foot of a held list with room for so many whole lines: the three that say what the order costs where the room is four or more; with less nothing is kept there (the list begins with them). */
-            const keptIn = (room) => (room >= 4 ? ["r-liq", "r-est", "r-fee"] : []);
+            /** The lines kept at the foot of a held list with room for so many whole lines: the three that say what the order costs where the room has a line more than them (with a surcharge they are four); with less nothing is kept there (the list begins with them). */
+            const keptIn = (room, surcharge = false) => { const money = ["r-liq", "r-est", "r-fee", ...(surcharge ? ["r-surcharge"] : [])]; return room > money.length ? money : []; }; // prettier-ignore
+            // THE ONE KEEP RULE OF THE MARGIN FORM, as it was ruled (the owner's, 23 Dec), by the room in whole lines: first the
+            // liq. price; then the fee's unit (one line, or two with a surcharge) if it fits whole in what is left; then
+            // what is paid or got; a unit that does not fit whole is passed over for the next that fits. Written out,
+            // per room, for a list with no surcharge and for one with: the lines in view, in the list's own order.
+            const RULED = {
+                plain: { 1: ["r-liq"], 2: ["r-liq", "r-fee"], 3: ["r-liq", "r-est", "r-fee"] },
+                surcharge: { 1: ["r-liq"], 2: ["r-liq", "r-est"], 3: ["r-liq", "r-fee", "r-surcharge"], 4: ["r-liq", "r-est", "r-fee", "r-surcharge"] },
+            };
             /** The lines whole in view inside the lines' own box, as they are drawn from its top down. */
             const drawnIn = (page) =>
                 page.evaluate(() => {
@@ -3095,16 +3123,24 @@ for (const engine of ENGINES) {
                 await inView(page, cell);
                 await page.close();
             }
-            // EVERY ROOM A LOWER WINDOW LEAVES THE LINES, AND WHICH LINES LEAVE LAST (the owner's, 23 Dec): the last to leave
-            // is the liq. price after the order, before it what is paid or got, before it the fee; the others take what
-            // room is left over. This window is made lower a pixel at a time, from 700 high down to where the list is no
-            // longer held; a level that says so in words, a market sale typed. IN THE LOWEST WINDOW OF EACH ROOM (there
-            // the list stands on the button's box to the pixel), with nothing scrolled: room for four shows what the order
-            // repays and the three, kept at the list's foot; room for three the three, for two the liq. price and what is
-            // got, for one the liq. price, and nothing is kept at the foot. Every line is reached inside the list's own
-            // box, and the page does not move.
-            {
-                const page = await typedOrder("flags=network&margin=risk&form=margin", { side: "sell" });
+            // EVERY ROOM A LOWER WINDOW LEAVES THE LINES, AND WHICH LINES LEAVE LAST (the owner's, 23 Dec: ONE KEEP RULE, with or
+            // without a surcharge, `RULED` above). This window is made lower a pixel at a time, from 700 high down to
+            // where the list is no longer held. IN THE LOWEST WINDOW OF EACH ROOM (there the list stands on the button's
+            // box to the pixel), with nothing scrolled:
+            //   WITH NO SURCHARGE (a level that says so in words, a market sale typed): room for one line shows the liq.
+            //   price; for two the liq. price and the fee; for three the liq. price, what is got and the fee, and the
+            //   list begins with them, nothing kept at its foot; room for four or more shows the first of the other
+            //   lines and those three, kept at the list's foot.
+            //   WITH A SURCHARGE (after a forced cover, a market purchase typed): the fee and "of which surcharge" right
+            //   under it are ONE UNIT of two lines. Room for one line shows the liq. price; for two the liq. price and
+            //   what is paid (the unit does not fit whole and is passed over); for three the liq. price, the fee and its
+            //   surcharge; for four all four; room for five or more the first of the other lines and those four, kept
+            //   at the list's foot. At no place the list rests at is the fee whole in view without its surcharge whole
+            //   in view right under it, and the surcharge is the line next under the fee wherever the two stand.
+            // Every line is reached inside the list's own box, and the page does not move.
+            for (const [kind, query, side, says] of [["plain", "flags=network&margin=risk&form=margin", "sell", 'a level that says "Near liq. price", a market sale typed'], ["surcharge", "flags=network&margin=covered&form=margin", "buy", "after a forced cover, a market purchase that pays a surcharge"]]) {
+                const surcharge = kind === "surcharge", page = await typedOrder(query, { side, amount: surcharge ? "0.01" : "0.02" }); // prettier-ignore
+                if (surcharge) await page.waitForFunction(() => !!document.querySelector("#form #r-surcharge"), null, { timeout: 10000 }).catch(() => null);
                 const roomAt = async (high) => {
                     await page.setViewportSize({ width, height: high });
                     return page.evaluate(async () => {
@@ -3114,25 +3150,35 @@ for (const engine of ENGINES) {
                     });
                 };
                 const lowest = new Map();
-                for (let high = 700, held = false; high >= 480; high--) {
+                for (let high = 700, held = false; high >= 440; high--) {
                     const room = await roomAt(high);
                     if (room === null && held) break;
                     if (room !== null) (lowest.set(room, high), (held = true));
                 }
-                ok([4, 3, 2, 1].every((room) => lowest.has(room)), `on a phone, the margin form, a level that says "Near liq. price", a market sale typed, this window made lower: the walk's premise, windows in which the list is held to four, three, two and one line`, [...lowest]);
+                const money = ["r-liq", "r-est", "r-fee", ...(surcharge ? ["r-surcharge"] : [])], rooms = Array.from({ length: money.length + 1 }, (_, i) => i + 1); // prettier-ignore
+                ok(rooms.every((room) => lowest.has(room)), `on a phone, the margin form, ${says}, this window made lower: the walk's premise, windows in which the list is held to ${rooms.join(", ")} line(s)`, [...lowest]);
                 for (const [room, high] of lowest) {
-                    if (room > 4) continue;
-                    const cell = `on a phone, the margin form, a level that says "Near liq. price", a market sale typed, in the lowest window that leaves its lines room for ${room} (${width}x${high})`;
+                    if (room > money.length + 1) continue;
+                    const cell = `on a phone, the margin form, ${says}, in the lowest window that leaves its lines room for ${room} (${width}x${high})`;
                     await roomAt(high);
                     await page.evaluate(() => { scrollTo(0, 0); document.querySelector("#mlines").scrollTop = 0; }); // prettier-ignore
-                    const at = await stands(page), by = (id) => at.rows.find((r) => r.id === id) ?? { id, whole: false }; // prettier-ignore
-                    ok(at.held && at.room === room && at.scrolled === 0 && at.linesAt === 0 && at.wide <= 0, `${cell}: the walk's premise, a list held to that room, nothing scrolled`, { held: at.held, room: at.room, scrolled: at.scrolled, lines: at.linesAt });
-                    results.push(`SAYS  ${where}: ${cell}: ${tenthOf(at.free - at.need)} px over what four lines take (the lines have ${at.free} px)`);
-                    const wanted = ["r-repay", "r-liq", "r-est", "r-fee"].slice(room === 4 ? 0 : 1, room === 4 ? 4 : 1 + room), drawn = await drawnIn(page); // prettier-ignore
-                    ok(sameAs(drawn, wanted) && wanted.every((id) => by(id).whole), `${cell}: the lines whole in view above the button, nothing scrolled, are not ${wanted.join(", ")} in that order (the liq. price is the last to leave, before it what is got, before it the fee)`, { drawn, whole: at.rows.filter((r) => r.whole).map((r) => r.id), free: at.free, need: at.need });
-                    ok(sameAs(at.rows.filter((r) => r.kept).map((r) => r.id), keptIn(room)), `${cell}: the lines kept at the foot of the list are not those a room of ${room} lines keeps (${keptIn(room).join(", ") || "none"})`, { room: at.room, kept: at.rows.filter((r) => r.kept).map((r) => r.id) });
+                    const at = await stands(page), by = (id) => at.rows.find((r) => r.id === id) ?? { id, whole: false }, ids = at.rows.map((r) => r.id); // prettier-ignore
+                    ok(at.held && at.room === room && at.scrolled === 0 && at.linesAt === 0 && at.wide <= 0 && surcharge === ids.includes("r-surcharge") && money.every((id) => ids.includes(id)), `${cell}: the walk's premise, a list ${surcharge ? "with" : "without"} a surcharge's line held to that room, nothing scrolled`, { held: at.held, room: at.room, scrolled: at.scrolled, lines: at.linesAt, rows: ids });
+                    // (a room with a line more than the kept ones: the first of the other lines, then the kept ones at the list's foot)
+                    const wanted = RULED[kind][room] ?? [...ids.filter((id) => !money.includes(id)).slice(0, room - money.length), ...money], drawn = await drawnIn(page); // prettier-ignore
+                    results.push(`SAYS  ${where}: ${cell}: in view ${drawn.map((id) => by(id).name ?? id).join(", ")} (the lines have ${at.free} px; ${tenthOf(at.free - at.need)} px over what four lines take)`);
+                    ok(sameAs(drawn, wanted) && wanted.every((id) => by(id).whole), `${cell}: the lines whole in view above the button, nothing scrolled, are not ${wanted.join(", ")} in that order (first the liq. price; then the fee${surcharge ? " with its surcharge, one unit of two lines," : ""} where it fits whole; then what is ${side === "buy" ? "paid" : "got"}; then the others)`, { drawn, whole: at.rows.filter((r) => r.whole).map((r) => r.id), free: at.free, need: at.need });
+                    ok(sameAs(at.rows.filter((r) => r.kept).map((r) => r.id), keptIn(room, surcharge)), `${cell}: the lines kept at the foot of the list are not those a room of ${room} lines keeps (${keptIn(room, surcharge).join(", ") || "none"})`, { room: at.room, kept: at.rows.filter((r) => r.kept).map((r) => r.id) });
+                    // (THE SURCHARGE IS THE LINE NEXT UNDER THE FEE, wherever the two stand: in view or a scroll away, never at the list's end apart from it)
+                    if (surcharge) {
+                        const under = await page.evaluate(() => Math.round((document.querySelector("#form #r-surcharge").getBoundingClientRect().top - document.querySelector("#form #r-fee").getBoundingClientRect().bottom) * 10) / 10);
+                        ok(under >= 0 && under <= at.pitch - at.line + 0.5 && drawn.includes("r-fee") === drawn.includes("r-surcharge"), `${cell}: the surcharge's line is not the line next under the fee (${under} px under it), or one of the two is in view without the other`, { under, pitch: at.pitch, line: at.line, drawn });
+                    }
                     const all = await reached(page);
                     ok(all.length === at.rows.length && all.every((r) => r.whole && r.kept && r.page === 0), `${cell}: a line of the held list cannot be brought whole into view inside the lines' own box (it stays under the lines kept at its foot), or a kept line leaves the view meanwhile, or the page moved`, all);
+                    // (A ROOM FOR ONE LINE cannot show a unit of two: there the fee and its surcharge are brought into view one after the other, which is said)
+                    if (room >= 2) ok(all.every((r) => r.unit), `${cell}: with a line of the list brought into view the fee is whole in view without its surcharge whole in view right under it`, all.filter((r) => !r.unit));
+                    else if (surcharge) results.push(`note  ${where}: ${cell}: a room for one line shows the fee and its surcharge one after the other, each whole (a unit of two lines has no room there)`);
                 }
                 await page.close();
             }
@@ -3206,8 +3252,15 @@ for (const engine of ENGINES) {
                 const first = await edges(page, "#lines"), low = await lineAt(page, "bottom", "#lines"); // prettier-ignore
                 await page.evaluate(() => { const lines = document.querySelector("#lines"); lines.scrollTop = lines.scrollHeight; }); // prettier-ignore
                 const last = await edges(page, "#lines"), up = await lineAt(page, "top", "#lines"), ended = await drawnIn(page); // prettier-ignore
-                // (how far its lines let it scroll: each line it has more than its room, with its gap, less what the surcharge's line stands closer to the fee)
-                const far = (ids.length - at.room) * at.pitch - (at.pitch - at.line - under);
+                // NO LINE OF THE LIST'S PLACES IS LOST TO A GAP (the owner's, 23 Dec): the surcharge's line is one more than the
+                // places, and stands closer under the fee than a line of its own; the list still shows as many whole lines
+                // as it has places (all its lines but one), and takes the room of those places to the pixel, so that the
+                // button stands where it stood before the surcharge came.
+                const takes = await page.evaluate(() => { const lines = document.querySelector("#lines"); return Math.round((lines.getBoundingClientRect().height + (parseFloat(getComputedStyle(lines).marginBottom) || 0)) * 10) / 10; }); // prettier-ignore
+                results.push(`SAYS  ${where}: ${cell}: the list has ${ids.length} lines and shows ${at.room} whole; it takes ${takes} px (its ${ids.length - 1} places take ${tenthOf(at.need + (ids.length - 5) * at.pitch)})`);
+                ok(at.room === ids.length - 1 && Math.abs(takes - (at.need + (ids.length - 5) * at.pitch)) <= 0.6, `${cell}: the list does not show as many whole lines as it has places (${ids.length - 1}: a line is lost to the gap the surcharge's line does not take), or it does not take the room of its places to the pixel`, { rows: ids, room: at.room, takes, places: tenthOf(at.need + (ids.length - 5) * at.pitch) });
+                // (how far its lines let it scroll: each line it has more than its room, with its gap)
+                const far = (ids.length - at.room) * at.pitch;
                 ok(sameAs(ended, ids.slice(-at.room)) && Math.abs(last.at - far) <= 1 && last.at >= last.more - 1, `${cell}, the list scrolled to its end: it does not show its last ${at.room} lines whole (${ids.slice(-at.room).join(", ")}), or it scrolls further than its lines (${tenthOf(far)} px)`, { ended, at: last.at, more: last.more, far });
                 const read = [first.top, first.bottom, first.bottom2, last.top, last.bottom, last.bottom2].every((v) => v !== null), plain = (light) => light !== null && Math.abs(light - first.panel) <= 3; // prettier-ignore
                 ok(read && first.at === 0 && first.more > 8 && (scheme === "dark") === first.panel < 128, `${cell}: the walk's premise, a panel of that scheme and a list with more lines than are in view, read at its top and at its end`, { first, last });
@@ -3238,14 +3291,31 @@ for (const engine of ENGINES) {
         // cut, the same type: a level that does not hold, which says so in words; and, the loan standing, every window
         // from this one down to 300 wide: at each width the two are one line or two by whether they fit with 12 px
         // between them, and whole either way; back at this width they are one line again.
+        // IN A SHORT PHONE WINDOW (lower than 730 px: 402x670, the exchange's frame under Home's bar) THE HEAD OPENS CLOSED,
+        // to that line alone: the head stands 44 px high, the two lines at its middle (one line where the two fit it
+        // beside the head's own press, else two), what is borrowed and the balance not drawn. THE HEAD'S OWN PRESS stands
+        // at the line's right end, drawn as a fold's chevron, and IS THE WHOLE OF THE CLOSED HEAD AND NOTHING OUTSIDE IT:
+        // every point of the head's 44 px is that press's or the margin level's row's, and no point over, under or beside
+        // the head is either's. THE MARGIN LEVEL'S ROW KEEPS ITS OWN PRESS, 44 px to a finger, inside the head and over
+        // the head's press, never under it: pressed where it is drawn it opens its guide and the head stays closed.
+        // Pressed where it is drawn the head's press opens what is borrowed (with its rate) and the balance's two lines
+        // IN PLACE, under the line, the line and the press where they were; pressed again it closes them. It says
+        // whether it is open and names what it opens; reached and pressed with the keys, the focus stays on it. NOTHING
+        // IS KEPT: the page loaded again opens closed. In a window that is not short (390x844) the head is as it was:
+        // no press, its five lines.
         if (part("head") && narrow) {
-            const BETWEEN = 12;
+            // (CHEVRON: what the chevron of the head's own press takes of a line the two share, with the gap before it; STRIP: where
+            // they are two lines, the lines end that far before the head's right edge, and the strip is the head's press)
+            const BETWEEN = 12, CHEVRON = 18, STRIP = 44; // prettier-ignore
+            const short = height < 730;
             const headOf = (page) =>
-                page.evaluate(async () => {
+                page.evaluate(async ([CHEVRON, STRIP]) => {
                     await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)));
                     const tenth = (v) => Math.round(v * 10) / 10, head = document.querySelector("#mhead"), cs = getComputedStyle(head), hb = head.getBoundingClientRect(); // prettier-ignore
                     const inner = { left: hb.left + parseFloat(cs.borderLeftWidth) + parseFloat(cs.paddingLeft), right: hb.right - parseFloat(cs.borderRightWidth) - parseFloat(cs.paddingRight) };
-                    const lines = [...head.querySelectorAll(":scope > div:not(.mbal), :scope > .lvrow, :scope > .mbal > div")].map((line) => {
+                    const press = !!head.querySelector(":scope > #mfold");
+                    // (the lines that are drawn: a closed head has two)
+                    const lines = [...head.querySelectorAll(":scope > div:not(.mbal), :scope > .lvrow, :scope > .mbal > div")].filter((line) => line.getBoundingClientRect().height > 0).map((line) => {
                         // (a line's name: its words, with the sign beside them; what it says: all that stands after the name)
                         const b = line.getBoundingClientRect(), name = line.children[0], words = document.createRange(), rest = document.createRange(); // prettier-ignore
                         words.selectNodeContents(name);
@@ -3261,13 +3331,19 @@ for (const engine of ENGINES) {
                         };
                     });
                     const bar = head.querySelector(".lvl .lb")?.getBoundingClientRect() ?? null;
-                    return { wide: innerWidth, left: tenth(inner.left), right: tenth(inner.right), room: inner.right - inner.left, type: cs.fontSize, lines, bar: bar && tenth(bar.width), words: head.querySelector(".lvrow .tag, #mlevel .tag")?.textContent ?? null };
-                });
+                    // (`right`: where the two lines of the level and the liq. price end: the head's right edge; in a head with its own press,
+                    // where the chevron begins with the gap before it (the two on one line), or the press's strip (two lines). `room`: what one
+                    // line has for the two.)
+                    const level = lines.find((line) => line.name === "Margin level"), liq = lines.find((line) => line.name === "Liq. price"), shared = !!level && !!liq && Math.abs(level.top - liq.top) <= 0.5; // prettier-ignore
+                    const right = !press ? inner.right : shared ? inner.right - CHEVRON : hb.right - STRIP;
+                    return { wide: innerWidth, left: tenth(inner.left), right: tenth(right), room: inner.right - inner.left - (press ? CHEVRON : 0), type: cs.fontSize, lines, bar: bar && tenth(bar.width), words: head.querySelector(".lvrow .tag, #mlevel .tag")?.textContent ?? null, fold: head.getAttribute("data-fold"), box: { top: tenth(hb.top), bottom: tenth(hb.bottom), high: tenth(hb.height) } };
+                }, [CHEVRON, STRIP]);
+            const lineOf = (at, name) => at.lines.find((line) => line.name === name) ?? null;
             /** The two lines as they stand: on one line or on two, and what is not as it should be then (nothing: sound). */
             const standing = (at) => {
-                const [level, liq] = at.lines.slice(3), near = (x, y) => Math.abs(x - y) <= 0.5, wrong = []; // prettier-ignore
+                const level = lineOf(at, "Margin level"), liq = lineOf(at, "Liq. price"), near = (x, y) => Math.abs(x - y) <= 0.5, wrong = []; // prettier-ignore
+                if (!level || !liq || at.lines.length !== (at.fold === "closed" ? 2 : 5)) return { one: false, fits: false, wrong: [`the head has not its lines (${at.fold === "closed" ? "closed: Margin level and Liq. price alone" : "five, Margin level and Liq. price among them"})`] };
                 const one = near(level.top, liq.top), fits = level.take + liq.take + BETWEEN <= at.room; // prettier-ignore
-                if (at.lines.length !== 5 || level.name !== "Margin level" || liq.name !== "Liq. price") return { one, fits, wrong: ["the head has not its five lines, the last two Margin level and Liq. price"] };
                 for (const line of [level, liq]) {
                     if (line.cut || line.nameLeft < line.left - 0.5 || line.figRight > line.right + 0.5 || line.figRight > at.right + 0.5 || line.nameLeft < at.left - 0.5) wrong.push(`${line.name}: cut, or not whole within its line and the head`);
                     if (line.figLeft < line.nameRight - 0.5) wrong.push(`${line.name}: its figure stands over its name`);
@@ -3276,31 +3352,152 @@ for (const engine of ENGINES) {
                 if (one) {
                     if (!near(level.bottom, liq.bottom)) wrong.push("the two are not one line: one is higher than the other");
                     if (!near(level.nameLeft, at.left)) wrong.push("the first pair does not begin at the head's left edge");
-                    if (!near(liq.figRight, at.right)) wrong.push("the second pair does not end at the head's right edge");
+                    if (!near(liq.figRight, at.right)) wrong.push("the second pair does not end at the head's right edge (in a short window: where the chevron of the head's own press begins, with the gap before it)");
                     for (const line of [level, liq]) if (line.figLeft - line.nameRight > 10) wrong.push(`${line.name}: its figure does not stand next after its name (${tenthOf(line.figLeft - line.nameRight)} px after it)`);
                     if (liq.nameLeft - level.figRight < BETWEEN - 0.5) wrong.push(`the two pairs are ${tenthOf(liq.nameLeft - level.figRight)} px apart: under ${BETWEEN}`);
                 } else {
                     if (liq.top < level.bottom - 0.5) wrong.push("the two are neither one line nor one under the other");
-                    for (const line of [level, liq]) if (!near(line.nameLeft, at.left) || !near(line.figRight, at.right)) wrong.push(`${line.name}: on a line of its own its name is not at the head's left edge, or its figure does not end at the right edge`);
+                    for (const line of [level, liq]) if (!near(line.nameLeft, at.left) || !near(line.figRight, at.right)) wrong.push(`${line.name}: on a line of its own its name is not at the head's left edge, or its figure does not end at the right edge (in a short window: ${STRIP} px before the head's edge, where the strip of the head's own press begins)`);
                 }
                 return { one, fits, wrong };
             };
-            const brief = (at) => ({ wide: at.wide, head: [at.left, at.right], lines: at.lines.slice(3).map((line) => ({ ...line, take: tenthOf(line.take) })), bar: at.bar });
+            const brief = (at) => ({ wide: at.wide, head: [at.left, at.right], fold: at.fold, lines: at.lines.filter((line) => line.name === "Margin level" || line.name === "Liq. price").map((line) => ({ ...line, take: tenthOf(line.take) })), bar: at.bar });
+            /**
+             * THE CLOSED HEAD AND ITS TWO PRESSES, read point by point: the head's box; what the head's own press says of
+             * itself; of the points of the head's box (a row of them every 4 px across, at seven heights from its top to
+             * its foot), whose press each is: the head's own, the margin level's row's, or neither; and of the points
+             * just outside the box (3 px over it, under it and beside it), how many are either's. `own`: what is the head's
+             * own press around its chevron, the chevron's place being 16 px before the head's right edge at its middle:
+             * how far from the head's right edge leftward (`strip`), and how high at the chevron (`high`).
+             */
+            const pressesOf = (page) =>
+                page.evaluate(() => {
+                    const tenth = (v) => Math.round(v * 10) / 10, head = document.querySelector("#mhead"), b = head.getBoundingClientRect(), press = head.querySelector("#mfold"), row = head.querySelector(".lvrow"); // prettier-ignore
+                    const whose = (x, y) => { const on = document.elementFromPoint(x, y); return on && press && press.contains(on) ? "head" : on && row && row.contains(on) ? "level" : "neither"; }; // prettier-ignore
+                    const inside = { head: 0, level: 0, neither: 0 }, outside = { head: 0, level: 0, neither: 0 }, xs = [], level = { left: Infinity, right: -Infinity }; // prettier-ignore
+                    for (let x = b.left + 2; x <= b.right - 2; x += 4) xs.push(x);
+                    // (the head's corners are round, 8 px: a point beside the curve is not the head's, and is not asked)
+                    for (const y of [b.top + 1, b.top + 8, b.top + 15, b.top + b.height / 2, b.bottom - 15, b.bottom - 8, b.bottom - 1])
+                        for (const x of xs) {
+                            if ((y < b.top + 8 || y > b.bottom - 8) && (x < b.left + 8 || x > b.right - 8)) continue;
+                            const is = whose(x, y);
+                            inside[is]++;
+                            if (is === "level") (level.left = Math.min(level.left, x)), (level.right = Math.max(level.right, x));
+                        }
+                    for (const x of xs) for (const y of [b.top - 3, b.bottom + 3]) outside[whose(x, y)]++;
+                    for (const y of [b.top + 4, b.top + b.height / 2, b.bottom - 4]) for (const x of [b.left - 3, b.right + 3]) outside[whose(x, y)]++;
+                    const controls = (press?.getAttribute("aria-controls") ?? "").split(" ").filter(Boolean), r = row?.getBoundingClientRect() ?? null, p = press?.getBoundingClientRect() ?? null; // prettier-ignore
+                    const own = { strip: 0, high: 0 };
+                    while (own.strip < 400 && whose(b.right - 1 - own.strip, b.top + b.height / 2) === "head") own.strip++;
+                    for (let y = b.top + 0.5; y < b.bottom; y += 1) if (whose(b.right - 16, y) === "head") own.high++;
+                    return {
+                        own,
+                        fold: head.getAttribute("data-fold"), box: { top: tenth(b.top), bottom: tenth(b.bottom), high: tenth(b.height), wide: tenth(b.width) },
+                        press: press && { tag: press.tagName.toLowerCase(), expanded: press.getAttribute("aria-expanded"), says: press.getAttribute("aria-label"), drawn: p && [tenth(p.left), tenth(p.top), tenth(p.right), tenth(p.bottom)], controls: controls.map((id) => { const e = document.getElementById(id); return { id, there: !!e, hidden: !!e && e.hidden, high: e ? tenth(e.getBoundingClientRect().height) : null }; }) },
+                        inside, outside, level: row && r ? { drawn: [tenth(r.left), tenth(r.right)], pressed: [tenth(level.left), tenth(level.right)] } : null,
+                        focus: document.activeElement?.id || document.activeElement?.tagName,
+                    };
+                });
+            /** The head's own press, pressed where its chevron is drawn (16 px before the head's right edge, at its middle), in view and on top there; waited for: the head saying it is open, or closed. */
+            const pressHead = async (page, to) => {
+                await page.locator("#mhead #mfold").scrollIntoViewIfNeeded();
+                const at = await page.evaluate(() => {
+                    const press = document.querySelector("#mhead #mfold"), b = press?.getBoundingClientRect(); // prettier-ignore
+                    if (!b) return null;
+                    const x = b.right - 16, y = b.top + b.height / 2, on = document.elementFromPoint(x, y); // prettier-ignore
+                    return { x, y, own: !!on && press.contains(on), top: Math.round(b.top), under: Math.round(b.bottom - innerHeight) };
+                });
+                ok(!!at && at.own && at.top >= 0 && at.under <= 0, "the head's own press is pressed at its chevron but is not in view there, on top", at);
+                if (at) await page.mouse.click(at.x, at.y);
+                return page.waitForSelector(`#mhead[data-fold="${to}"]`, { timeout: 5000 }).then(() => true, () => false); // prettier-ignore
+            };
+            if (short) {
+                for (const [state, level, scheme] of [["long", true, "light"], ["long", true, "dark"], ["risk", true, "light"], ["edge", true, "light"], ["none", false, "light"], ["none", false, "dark"]]) {
+                    const cell = `on a phone, in a short window, the margin form's head, ${scheme}, ${state === "none" ? "nothing owed" : state === "long" ? "a loan standing, the level a figure" : `a level that says words (${state})`}`;
+                    const page = await fresh(`scheme=${scheme}&flags=network&margin=${state}&form=margin`);
+                    if (level) await page.waitForSelector("#mhead #mlevel");
+                    // AS IT OPENS: closed, 44 px high, its line of the margin level and the liq. price alone
+                    const at = await headOf(page), is = standing(at), shut = await pressesOf(page); // prettier-ignore
+                    results.push(`SAYS  ${where}: ${cell}: closed, ${shut.box.high} px high; Margin level and Liq. price ${is.one ? "share one line" : "are two lines"} (the two take ${tenthOf((lineOf(at, "Margin level")?.take ?? 0) + (lineOf(at, "Liq. price")?.take ?? 0))} px, the line has ${tenthOf(at.room)}); the head's press ${shut.inside.head} of ${shut.inside.head + shut.inside.level + shut.inside.neither} points of the head, the level's row ${shut.inside.level}; at its chevron the head's press is ${shut.own.strip} px wide and ${shut.own.high} high`);
+                    ok(shut.fold === "closed" && Math.abs(shut.box.high - 44) <= 0.5, `${cell}: the head does not open closed, or closed it does not stand 44 px high`, { fold: shut.fold, box: shut.box });
+                    ok(at.lines.length === 2 && is.wrong.length === 0 && is.one === is.fits, `${cell}: the closed head does not show its line of the margin level and the liq. price alone, whole, one line where the two fit it beside the press and two where they do not`, { wrong: is.wrong, one: is.one, fits: is.fits, lines: at.lines.map((l) => [l.name, l.says]), ...brief(at) });
+                    ok(at.lines.every((l) => l.top >= shut.box.top - 0.5 && l.bottom <= shut.box.bottom + 0.5) && Math.abs((Math.min(...at.lines.map((l) => l.top)) + Math.max(...at.lines.map((l) => l.bottom))) / 2 - (shut.box.top + shut.box.bottom) / 2) <= 1, `${cell}: the closed head's line does not stand within the head, at its middle`, { box: shut.box, lines: at.lines.map((l) => [l.name, l.top, l.bottom]) });
+                    // THE HEAD'S OWN PRESS: says it is closed and names what it opens, which is there and not drawn
+                    ok(!!shut.press && shut.press.tag === "button" && shut.press.expanded === "false" && shut.press.controls.length === 2 && shut.press.controls.every((c) => c.there && c.hidden && c.high === 0) && /^Borrowed and /.test(shut.press.says ?? ""), `${cell}: the head has no press of its own that says it is closed and names the lines it opens (what is borrowed, the balance), there and not drawn`, shut.press);
+                    // ITS PRESS IS THE WHOLE OF THE CLOSED HEAD AND NOTHING OUTSIDE IT; the level's row's lies inside the head too
+                    ok(shut.inside.neither === 0 && shut.inside.head > 0 && shut.outside.head === 0 && shut.outside.level === 0, `${cell}: a point of the closed head is neither the head's press nor the margin level's row's, or a point outside the head is one of theirs (the press does not lie wholly inside the head)`, { inside: shut.inside, outside: shut.outside, box: shut.box });
+                    // (its own box is the head's box; and around its chevron it is the head's press 44 px each way, the level's row not over it)
+                    ok(!!shut.press && Math.abs(shut.press.drawn[1] - shut.box.top) <= 0.5 && Math.abs(shut.press.drawn[3] - shut.box.bottom) <= 0.5 && Math.abs(shut.press.drawn[2] - shut.press.drawn[0] - shut.box.wide) <= 0.5 && shut.own.strip >= STRIP && shut.own.high >= 43, `${cell}: the head's own press is not the head's box, 44 px high from edge to edge, or around its chevron it is not the head's press ${STRIP} px wide and 44 high (the margin level's row lies over it there)`, { press: shut.press?.drawn, box: shut.box, own: shut.own });
+                    ok(level ? shut.inside.level > 0 && !!shut.level && shut.level.pressed[1] - shut.level.pressed[0] >= 40 : shut.inside.level === 0, `${cell}: ${level ? "the margin level's row has no press of its own on the closed head, 44 px wide at least" : "with no level to read there is a press of the level's row"}`, { inside: shut.inside, level: shut.level });
+                    if (level) {
+                        // (44 px to a finger, on top at its own middle: not under the head's press)
+                        const row = { wide: await page.evaluate(() => Math.round(document.querySelector("#mhead .lvrow")?.getBoundingClientRect().width ?? 0)), high: await pressHigh(page, "#mhead .lvrow") };
+                        ok(row.wide >= 44 && row.high >= 43 && row.high <= 45, `${cell}: the margin level's row is not pressed over the head's 44 px (and no more), on top at its own middle`, row);
+                        // (pressed only where it is on top at its own middle: a row that lies under the head's press is said above, and is not pressed)
+                        if (row.high > 0) await tap(page, "#mhead .lvrow");
+                        const guide = row.high > 0 && (await page.waitForFunction(() => !!document.querySelector("#lguide")?.open, null, { timeout: 5000 }).then(() => true, () => false)); // prettier-ignore
+                        ok(guide && (await page.getAttribute("#mhead", "data-fold")) === "closed", `${cell}: a press on the margin level's row, where it is drawn, does not open its guide, or opens the head`);
+                        await page.keyboard.press("Escape");
+                        await page.waitForFunction(() => !document.querySelector("#lguide"), null, { timeout: 5000 }).catch(() => null);
+                    }
+                    // (and it takes nothing of the rows over and under the head: each press there is its own over its whole height)
+                    const beside = await page.evaluate(() => [...document.querySelectorAll("#form .modes button, #form .sides button, #form .types button")].map((k) => { const b = k.getBoundingClientRect(), own = (y) => { const top = document.elementFromPoint(b.left + b.width / 2, y); return !!top && k.contains(top); }; return { says: k.textContent, high: Math.round(b.height), own: own(b.top + 1) && own(b.bottom - 1) }; })); // prettier-ignore
+                    ok(beside.length >= 6 && beside.every((k) => k.high >= 44 && k.own), `${cell}: a press of the rows over and under the head is not pressed over its whole height (a press of the head lies on it)`, beside);
+                    // PRESSED WHERE IT IS DRAWN: the three lines open in place under the line, which stays where it was
+                    const opened = await pressHead(page, "open"), open = await headOf(page), now = await pressesOf(page), again = standing(open); // prettier-ignore
+                    const under = ["Borrowed", state === "none" ? "Margin balance" : "Collateral"].map((name) => lineOf(open, name)), bar = [lineOf(at, "Margin level"), lineOf(open, "Margin level"), lineOf(at, "Liq. price"), lineOf(open, "Liq. price")]; // prettier-ignore
+                    ok(opened && now.press?.expanded === "true" && now.press.controls.every((c) => c.there && !c.hidden && c.high > 0) && open.lines.length === 5 && under.every((line) => !!line), `${cell}: a press on the head's press, where it is drawn, does not open what is borrowed and the balance's two lines, or the press does not say that it is open`, { opened, press: now.press, lines: open.lines.map((l) => [l.name, l.says]) });
+                    ok(bar.every((line) => !!line) && bar[0].top === bar[1].top && bar[2].top === bar[3].top && under.every((line) => !!line && line.top >= Math.max(bar[1].bottom, bar[3].bottom) - 0.5) && Math.abs(now.box.top - shut.box.top) <= 0.5 && again.wrong.length === 0 && again.one === is.one, `${cell}: opened, the lines are not in place under the line of the margin level and the liq. price, or that line has moved or stands otherwise than it did closed`, { closed: brief(at), open: brief(open), under, wrong: again.wrong });
+                    ok(state === "none" ? under[0]?.says === "—" : /^[\d,.]+ USD @ [\d.]+% APR$/.test(under[0]?.says ?? "") && open.lines.filter((l) => /BTC$|USD$/.test(l.says) && !/APR/.test(l.says)).length === 2, `${cell}: opened, the head does not say what is borrowed with its rate and the balance's two tokens`, open.lines.map((l) => [l.name, l.says]));
+                    ok(open.lines.every((l) => !l.cut) && now.outside.head === 0 && now.outside.level === 0, `${cell}: opened, a line of the head is cut, or a press of the head lies outside it`, { lines: open.lines.filter((l) => l.cut), outside: now.outside });
+                    // PRESSED AGAIN AT THE SAME PLACE: closed again, 44 px
+                    const closed = await pressHead(page, "closed"), back = await pressesOf(page); // prettier-ignore
+                    ok(closed && back.press?.expanded === "false" && Math.abs(back.box.high - 44) <= 0.5 && back.press.controls.every((c) => c.hidden && c.high === 0) && JSON.stringify(back.press.drawn) === JSON.stringify(shut.press?.drawn), `${cell}: pressed again where it stands, the head's press does not close the head to its 44 px again, or it had moved`, { closed, back: back.press, was: shut.press, box: back.box });
+                    // WITH THE KEYS: reached from the amount, back through the form; Enter opens and closes; the focus stays on it
+                    await tap(page, "#form #amount");
+                    let reached = false;
+                    for (let n = 0; n < 14 && !reached; n++) {
+                        await page.keyboard.press(`Shift+${TAB}`);
+                        reached = await page.evaluate(() => document.activeElement?.id === "mfold");
+                    }
+                    const turn = async (to) => {
+                        await page.keyboard.press("Enter");
+                        await page.waitForSelector(`#mhead[data-fold="${to}"]`, { timeout: 5000 }).catch(() => null);
+                        return pressesOf(page);
+                    };
+                    const keyed = [await turn("open"), await turn("closed")];
+                    ok(reached && keyed[0].press?.expanded === "true" && keyed[0].focus === "mfold" && keyed[0].press.controls.every((c) => !c.hidden) && keyed[1].press?.expanded === "false" && keyed[1].focus === "mfold" && keyed[1].press.controls.every((c) => c.hidden), `${cell}: reached with the keys and pressed with them, the head's press does not open the lines it names with the focus staying on it, or does not close them again the same way`, { reached, open: { press: keyed[0].press, focus: keyed[0].focus }, closed: { press: keyed[1].press, focus: keyed[1].focus } });
+                    // NOTHING IS KEPT: opened, and the page loaded again, the head opens closed
+                    await pressHead(page, "open");
+                    await page.reload();
+                    await page.waitForSelector("#form #mhead");
+                    ok((await page.getAttribute("#mhead", "data-fold")) === "closed" && (await page.getAttribute("#mfold", "aria-expanded")) === "false", `${cell}: opened and the page loaded again, the head does not open closed (what was opened is kept somewhere)`);
+                    await page.close();
+                }
+            }
+            /** A page of the margin form whose head shows its five lines: in a short window the head's own press is pressed first. */
+            const withHead = async (query, level = true) => {
+                const page = await fresh(query);
+                if (level) await page.waitForSelector("#mhead #mlevel");
+                if (short) await pressHead(page, "open");
+                else ok((await page.getAttribute("#mhead", "data-fold")) === null && (await page.locator("#mfold").count()) === 0, `on a phone, in a window ${height} high (not short), the margin form's head: it has a press of its own, or folds (the head stands open as it did)`, query);
+                return page;
+            };
             for (const scheme of ["light", "dark"]) {
                 // NOTHING OWED: two dashes, one line
-                let page = await fresh(`scheme=${scheme}&flags=network&margin=none&form=margin`);
+                let page = await withHead(`scheme=${scheme}&flags=network&margin=none&form=margin`, false);
                 let at = await headOf(page), is = standing(at); // prettier-ignore
-                ok(at.lines.length === 5 && at.lines[0].says === "—" && at.lines[3].says === "—" && at.lines[4].says === "—", `on a phone, the margin form's head, ${scheme}, nothing owed: the walk's premise, a head whose three lines of a loan say a dash`, at.lines.map((l) => [l.name, l.says]));
+                ok(at.lines.length === 5 && ["Borrowed", "Margin level", "Liq. price"].every((name) => lineOf(at, name)?.says === "—"), `on a phone, the margin form's head, ${scheme}, nothing owed: the walk's premise, a head whose three lines of a loan say a dash`, at.lines.map((l) => [l.name, l.says]));
                 ok(is.one && is.wrong.length === 0, `on a phone, the margin form's head, ${scheme}, nothing owed: "Margin level" and "Liq. price" do not share one line, two pairs, each its name and then its dash, the first from the left edge, the second ending at the right edge`, { wrong: is.wrong, ...brief(at) });
                 await page.close();
-                // A LOAN STANDING: a figure in all five places, the level with its bar; one line
-                page = await fresh(`scheme=${scheme}&flags=network&margin=long&form=margin`);
-                await page.waitForSelector("#mhead #mlevel");
+                // A LOAN STANDING: a figure in all five places, the level with its bar
+                page = await withHead(`scheme=${scheme}&flags=network&margin=long&form=margin`);
                 at = await headOf(page);
                 is = standing(at);
-                ok(at.lines.length === 5 && at.lines.every((l) => /\d/.test(l.says)) && /^[\d.]+x$/.test(at.lines[3].says) && /^≈ [\d,.]+$/.test(at.lines[4].says) && at.bar > 0 && at.words === null, `on a phone, the margin form's head, ${scheme}, a loan standing: the walk's premise, a figure in all five places of the head, the level a figure with its bar and no words`, { lines: at.lines.map((l) => [l.name, l.says]), bar: at.bar, words: at.words });
-                ok(is.one && is.wrong.length === 0, `on a phone, the margin form's head, ${scheme}, a loan standing: "Margin level" and "Liq. price" do not share one line, two pairs, each its name and then its figure, the first from the left edge, the second ending at the right edge, ${BETWEEN} px or more between them, nothing cut, in the head's own type`, { wrong: is.wrong, ...brief(at) });
-                // THE LEVEL'S ROW, on the shared line: 44 px high to a finger, and a press where it is drawn opens its guide
+                ok(at.lines.length === 5 && at.lines.every((l) => /\d/.test(l.says)) && /^[\d.]+x$/.test(lineOf(at, "Margin level")?.says ?? "") && /^≈ [\d,.]+$/.test(lineOf(at, "Liq. price")?.says ?? "") && at.bar > 0 && at.words === null, `on a phone, the margin form's head, ${scheme}, a loan standing: the walk's premise, a figure in all five places of the head, the level a figure with its bar and no words`, { lines: at.lines.map((l) => [l.name, l.says]), bar: at.bar, words: at.words });
+                // (one line where the two fit it: in a short window the head's own press stands at the line's end and takes its width of it)
+                ok(is.one === is.fits && (short || is.one) && is.wrong.length === 0, `on a phone, the margin form's head, ${scheme}, a loan standing: "Margin level" and "Liq. price" do not share one line where they fit it, two pairs, each its name and then its figure, the first from the left edge, the second ending at the right edge, ${BETWEEN} px or more between them, nothing cut, in the head's own type`, { one: is.one, fits: is.fits, wrong: is.wrong, ...brief(at) });
+                // THE LEVEL'S ROW: 44 px high to a finger, and a press where it is drawn opens its guide
                 const row = { wide: await page.evaluate(() => Math.round(document.querySelector("#mhead .lvrow")?.getBoundingClientRect().width ?? 0)), high: await pressHigh(page, "#mhead .lvrow") };
                 ok(row.wide >= 44 && row.high >= 43, `on a phone, the margin form's head, ${scheme}, a loan standing: the margin level's row is not 44 px to a finger, each way, on the line it shares`, row);
                 // (and it takes nothing of the row of the kinds of order under the head: each of those is its own over its whole height)
@@ -3315,32 +3512,103 @@ for (const engine of ENGINES) {
             }
             // A LEVEL THAT DOES NOT HOLD SAYS SO IN WORDS, and the two do not fit one line: two lines, whole
             for (const [state, words] of [["risk", "▲ Near liq. price"], ["edge", "Under 1.25x"]]) {
-                const page = await fresh(`flags=network&margin=${state}&form=margin`);
-                await page.waitForSelector("#mhead #mlevel");
+                const page = await withHead(`flags=network&margin=${state}&form=margin`);
                 const at = await headOf(page), is = standing(at); // prettier-ignore
                 ok(at.words === words && !is.fits, `on a phone, the margin form's head, a level that says "${words}": the walk's premise, a head that says so, whose last two lines do not fit one line with ${BETWEEN} px between them`, { words: at.words, ...brief(at) });
                 ok(!is.one && is.wrong.length === 0, `on a phone, the margin form's head, a level that says "${words}": the two lines that do not fit one are not two lines, name left and figure right, nothing cut, in the head's own type`, { wrong: is.wrong, ...brief(at) });
                 await page.close();
             }
             // EVERY NARROWER WINDOW DOWN TO 300, the loan standing: one line or two by whether the two fit, whole either way
-            const page = await fresh("flags=network&margin=long&form=margin");
+            // (in a short window from 480 wide, where the two fit beside the head's press whatever the letters' widths: the head closed, as it opens)
+            const page = await fresh("flags=network&margin=long&form=margin"), from = short ? 480 : width; // prettier-ignore
             await page.waitForSelector("#mhead #mlevel");
             const swept = [];
-            for (let wide = width; wide >= 300; wide -= 2) {
+            for (let wide = from; wide >= 300; wide -= 2) {
                 await page.setViewportSize({ width: wide, height });
                 const at = await headOf(page);
                 swept.push({ wide, at, ...standing(at) });
             }
-            await page.setViewportSize({ width, height });
+            await page.setViewportSize({ width: from, height });
             const back = await headOf(page), again = standing(back); // prettier-ignore
-            const astray = swept.filter((w) => w.at.wide !== w.wide || w.one !== w.fits || w.wrong.length > 0);
-            ok(swept[0].one && !swept[swept.length - 1].one, `on a phone, the margin form's head, a loan standing, the window made narrower: the walk's premise, one line at ${width} wide and two at ${swept[swept.length - 1].wide}`, swept.filter((w, i) => i === 0 || i === swept.length - 1).map((w) => ({ wide: w.wide, one: w.one, fits: w.fits })));
-            ok(astray.length === 0, `on a phone, the margin form's head, a loan standing, in every window from ${width} down to 300 wide: at some width the two lines are not one line where they fit with ${BETWEEN} px between them and two where they do not, or are not whole there`, astray.slice(0, 4).map((w) => ({ wide: w.wide, one: w.one, fits: w.fits, wrong: w.wrong, ...brief(w.at) })));
+            const astray = swept.filter((w) => w.at.wide !== w.wide || w.one !== w.fits || w.wrong.length > 0 || (short && Math.abs(w.at.box.high - 44) > 0.5));
+            ok(swept[0].one && !swept[swept.length - 1].one, `on a phone, the margin form's head, a loan standing, the window made narrower: the walk's premise, one line at ${from} wide and two at ${swept[swept.length - 1].wide}`, swept.filter((w, i) => i === 0 || i === swept.length - 1).map((w) => ({ wide: w.wide, one: w.one, fits: w.fits })));
+            ok(astray.length === 0, `on a phone, the margin form's head, a loan standing, in every window from ${from} down to 300 wide: at some width the two lines are not one line where they fit with ${BETWEEN} px between them and two where they do not, or are not whole there${short ? ", or the closed head is not 44 px high" : ""}`, astray.slice(0, 4).map((w) => ({ wide: w.wide, one: w.one, fits: w.fits, wrong: w.wrong, box: w.at.box, ...brief(w.at) })));
             // (never smaller type: the head's own type is one and the same at every width, where the two share a line and where they do not)
             const types = [...new Set(swept.map((w) => w.at.type))];
-            ok(types.length === 1, `on a phone, the margin form's head, a loan standing, in every window from ${width} down to 300 wide: the head's type is not the same where its last two lines share one and where they do not`, types);
-            ok(again.one && again.wrong.length === 0, `on a phone, the margin form's head, a loan standing: back in a window ${width} wide the two do not share one line again`, { wrong: again.wrong, ...brief(back) });
+            ok(types.length === 1, `on a phone, the margin form's head, a loan standing, in every window from ${from} down to 300 wide: the head's type is not the same where its last two lines share one and where they do not`, types);
+            ok(again.one && again.wrong.length === 0, `on a phone, the margin form's head, a loan standing: back in a window ${from} wide the two do not share one line again`, { wrong: again.wrong, ...brief(back) });
             await page.close();
+        }
+
+        // ---- "price": ON A PHONE THE PRICE'S LABEL STANDS INSIDE ITS BOX, AT THE LEFT (the owner's, 23 Dec), in both forms,
+        // at every phone width: the label once, in the box, beginning where the box's own room begins and at its middle;
+        // then the figure, written from the right; then the token, ending where the box's room ends. The field is its
+        // box alone: no line stands over it (the label's own line went to the order's lines). Nothing of the three is
+        // cut, with a price of six digits before the point typed; a press on the label is a press in the field. THE
+        // AMOUNT AND THE TOTAL KEEP THEIR LABELS OVER THEIR BOXES. So in every window from this one down to 300 wide.
+        // The mock-up's stop, whose label is long ("When the price reaches"): inside its box the same, whole. IN A WIDE
+        // WINDOW the label stands over the box, as every label of the form.
+        if (part("price") && (narrow || !keptOnly)) {
+            const fieldOf = (page) =>
+                page.evaluate(async () => {
+                    await new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn)));
+                    const tenth = (v) => Math.round(v * 10) / 10, form = document.querySelector("#form"), f = form.querySelector("#f-price"), label = f.querySelector("#l-price"), box = f.querySelector(".inp"), input = f.querySelector("#price"), tok = f.querySelector(".tok"), nm = tok.querySelector(".nm"); // prettier-ignore
+                    const fb = f.getBoundingClientRect(), b = box.getBoundingClientRect(), l = label.getBoundingClientRect(), i = input.getBoundingClientRect(), t = tok.getBoundingClientRect(), bs = getComputedStyle(box), fr = form.getBoundingClientRect(); // prettier-ignore
+                    // (the amount's and the total's labels: over their boxes)
+                    const over = ["#f-amount", "#f-total"].map((id) => { const fld = form.querySelector(id), lab = fld?.querySelector(":scope > span"), inp = fld?.querySelector(".inp"); return { id, there: !!fld, bottom: lab ? tenth(lab.getBoundingClientRect().bottom) : null, box: inp ? tenth(inp.getBoundingClientRect().top) : null, inBox: !!inp?.querySelector(":scope > span") }; }); // prettier-ignore
+                    return {
+                        wide: innerWidth, labels: document.querySelectorAll("#l-price").length, says: label.textContent, form: [tenth(fr.left), tenth(fr.right)],
+                        field: { top: tenth(fb.top), high: tenth(fb.height) }, box: { left: tenth(b.left), right: tenth(b.right), top: tenth(b.top), bottom: tenth(b.bottom), high: tenth(b.height), room: [tenth(b.left + parseFloat(bs.borderLeftWidth) + parseFloat(bs.paddingLeft)), tenth(b.right - parseFloat(bs.borderRightWidth) - parseFloat(bs.paddingRight))] },
+                        label: { inBox: box.contains(label), left: tenth(l.left), right: tenth(l.right), top: tenth(l.top), bottom: tenth(l.bottom), cut: label.scrollWidth > label.clientWidth, lines: label.getClientRects().length, type: getComputedStyle(label).fontSize },
+                        figure: { left: tenth(i.left), right: tenth(i.right), wide: tenth(i.width), from: getComputedStyle(input).textAlign, says: input.value, cut: input.scrollWidth > input.clientWidth },
+                        token: { left: tenth(t.left), right: tenth(t.right), name: nm.textContent, cut: nm.scrollWidth > nm.clientWidth }, over, sideways: document.documentElement.scrollWidth - innerWidth,
+                    };
+                });
+            /** What is not as it should be on a phone (nothing: sound). */
+            const inside = (at, says) => {
+                const wrong = [], near = (x, y, by = 0.6) => Math.abs(x - y) <= by; // prettier-ignore
+                if (at.labels !== 1 || at.says !== says) wrong.push(`the label "${says}" does not stand once`);
+                if (!at.label.inBox || !near(at.label.left, at.box.room[0]) || at.label.top < at.box.top || at.label.bottom > at.box.bottom || !near((at.label.top + at.label.bottom) / 2, (at.box.top + at.box.bottom) / 2, 1.5)) wrong.push("the label does not stand inside the box, at the left, at the box's middle");
+                if (!near(at.field.top, at.box.top) || !near(at.field.high, at.box.high)) wrong.push(`the field is not its box alone: a line stands over the box (the field ${at.field.high} px, its box ${at.box.high})`);
+                if (at.figure.left < at.label.right - 0.5 || at.token.left < at.figure.right - 0.5 || !near(at.token.right, at.box.room[1]) || at.figure.from !== "right") wrong.push("the figure does not stand after the label, written from the right, with the token after it at the box's right end");
+                if (at.label.cut || at.label.lines !== 1 || at.token.cut || at.figure.cut) wrong.push("the label, the figure or the token's name is cut (or the label is broken in two)");
+                if (!near(at.box.left, at.form[0] + 12, 1) || !near(at.box.right, at.form[1] - 12, 1)) wrong.push("the box has not the form's whole width");
+                if (at.over.some((o) => o.there && (o.inBox || o.bottom === null || o.bottom > o.box + 0.5))) wrong.push("the amount or the total has not its label over its box");
+                if (at.sideways > 0) wrong.push("the page is wider than the window");
+                return wrong;
+            };
+            for (const [form, query, says] of [["spot", "flags=network&margin=none&form=spot", "Price"], ["margin", "flags=network&margin=long&form=margin", "Price"], ...(narrow ? [["margin", "margin=long&type=stop", "When the price reaches"]] : [])]) {
+                const cell = `${narrow ? "on a phone" : "in a wide window"}, the ${form} form${says === "Price" ? "" : ", the mock-up's stop"}, the price's field`;
+                const page = await fresh(query);
+                await page.waitForSelector("#form #f-price #price");
+                // (a price of six digits before the point, typed by a person where the field is drawn)
+                await tap(page, "#form #price");
+                await page.fill("#form #price", "123456.78");
+                const at = await fieldOf(page);
+                if (!narrow) {
+                    ok(at.labels === 1 && at.says === says && !at.label.inBox && at.label.bottom <= at.box.top + 0.5 && at.field.high > at.box.high + 10 && !at.label.cut && !at.figure.cut, `${cell}: the label does not stand once, over the field's box, as every label of the form`, at);
+                    await page.close();
+                    continue;
+                }
+                const wrong = inside(at, says);
+                results.push(`SAYS  ${where}: ${cell}: the field takes ${at.field.high} px, its box ${at.box.high}; "${at.says}" ${at.label.left} to ${at.label.right}, the figure "${at.figure.says}" ${at.figure.left} to ${at.figure.right}, ${at.token.name} ${at.token.left} to ${at.token.right}, in a box ${at.box.left} to ${at.box.right}`);
+                ok(at.figure.says === "123,456.78" && wrong.length === 0, `${cell}: ${wrong.join("; ") || "the walk's premise, a price of six digits before the point typed"}`, at);
+                // A PRESS ON THE LABEL IS A PRESS IN THE FIELD
+                await page.evaluate(() => document.activeElement?.blur());
+                await tap(page, "#form #l-price");
+                ok((await page.evaluate(() => document.activeElement?.id)) === "price", `${cell}: a press on the label, where it is drawn, does not put the caret into the price's field`);
+                // EVERY NARROWER WINDOW DOWN TO 300
+                if (says === "Price") {
+                    const astray = [];
+                    for (let wide = width; wide >= 300; wide -= 6) {
+                        await page.setViewportSize({ width: wide, height });
+                        const now = await fieldOf(page), not = inside(now, says); // prettier-ignore
+                        if (now.wide !== wide || not.length) astray.push({ wide, not, label: now.label, figure: now.figure, token: now.token, box: now.box });
+                    }
+                    ok(astray.length === 0, `${cell}, in every window from ${width} down to 300 wide: at some width the label is not inside its box at the left, the figure after it and the token at the right, nothing cut`, astray.slice(0, 3));
+                }
+                await page.close();
+            }
         }
 
         // ---- "advanced": ON A PHONE "ADVANCED" IS A PRESS AT THE RIGHT END OF THE ROW OF THE KINDS OF ORDER (the owner's
@@ -3848,7 +4116,8 @@ for (const engine of ENGINES) {
             const measure = (s) => {
                 const e = document.querySelector(s), kept = document.querySelector("#gobox").getBoundingClientRect(); // prettier-ignore
                 if (!e) return { there: false, whole: false, itself: false };
-                const b = e.getBoundingClientRect(), top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2), inBox = !!e.closest("#gobox"); // prettier-ignore
+                // (the point asked: the control's centre; of the head's own press, a short phone window's, its chevron: the margin level's row lies over the head's middle)
+                const b = e.getBoundingClientRect(), top = document.elementFromPoint(e.id === "mfold" ? b.right - 16 : b.left + b.width / 2, b.top + b.height / 2), inBox = !!e.closest("#gobox"); // prettier-ignore
                 // (a narrow window keeps the row of the page's tabs at its top edge: what is in view begins under it)
                 const row = document.querySelector("#ntabs")?.getBoundingClientRect(), begins = row && row.height > 0 ? Math.max(0, row.bottom) : 0; // prettier-ignore
                 return {
@@ -4048,10 +4317,12 @@ for (const engine of ENGINES) {
             }
             // (the measure means something only where a control stood under the box, or below the window, before it was
             // brought. In three columns that is a window of 800: in one of 900 the margin form, denser under 940, has
-            // no control under the box in any state walked here, and only its lines are)
-            ok(hidden > 0 || (!narrow && height > 800), "no control was ever out of view before it was scrolled to: the walk did not measure a kept box that covers", hidden);
-            // (a wide window 900 high has the date field above the box as the page opens: there is nothing to cross there)
-            if (height <= 800 || narrow) ok(crossed > 0, "the kept box never crossed the date field: the walk did not measure a press on a field half under it", crossed);
+            // no control under the box in any state walked here, and only its lines are. On a phone it is the short
+            // window, 670: in one of 844 every state walked here fits the window whole since the price's label stands
+            // inside its box, and no control is under the box.)
+            ok(hidden > 0 || height > 800, "no control was ever out of view before it was scrolled to: the walk did not measure a kept box that covers", hidden);
+            // (a window higher than 800 has the date field above the box as the page opens: there is nothing to cross there)
+            if (height <= 800) ok(crossed > 0, "the kept box never crossed the date field: the walk did not measure a press on a field half under it", crossed);
             // (and in a wide window 800 high the lines of a limit order with an expiry are held: their box was one of the stops)
             if (!narrow && height === 800) ok(stops > 0, "the lines' box was never one of the form's stops: the walk did not scroll and tab to lines that are held", stops);
         }

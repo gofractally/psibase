@@ -1687,6 +1687,73 @@ async function address(context, narrow, tag) {
     await other.page.close();
 }
 
+// ------------------------------------------- by the window: the price's label, the margin form's head
+/**
+ * THE PRICE'S LABEL AND THE MARGIN FORM'S HEAD, BY THE WINDOW (src/components/form.tsx `PriceLabel`,
+ * src/components/margin.tsx `HeadPress`), on the sample's margin account with a loan standing.
+ * THE PRICE'S LABEL, in both forms: on a phone it stands inside the price's box, at the left, whole, the figure after
+ * it and the token last, and the field is its box alone (no line over it); in a wide window it stands over the box.
+ * The amount's and the total's stand over their boxes at every width.
+ * THE HEAD: in a short phone window (lower than 730 px) it opens closed, 44 px high, to its line of the margin level
+ * and the liq. price; pressed where its chevron is drawn it opens what is borrowed, with its rate, and the collateral,
+ * in place and in the window; pressed there again it closes them. In any other window the head has no press of its
+ * own and its lines all stand.
+ */
+async function byWindow(context, narrow, height, tag) {
+    const w = await open(context, "tick=off&margin=long&tab=order", narrow);
+    const { page } = w;
+    const mode = async () => (await w.attr("#form", "data-mode")) ?? "spot";
+    await w.until("the margin form with its head, as the sample page opens", async () => (await mode()) === "margin" && (await w.count("#mhead #mlevel")) === 1);
+    const head = () => page.evaluate(() => {
+        const h = document.querySelector("#form #mhead"), b = h.getBoundingClientRect(), press = h.querySelector("#mfold"); // prettier-ignore
+        const drawn = (selector) => { const r = h.querySelector(selector)?.getBoundingClientRect(); return !!r && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; }; // prettier-ignore
+        // (the chevron's place: 16 px before the head's right edge, at the middle of its first 44 px)
+        const x = b.right - 16, y = b.top + 22, on = document.elementFromPoint(x, y); // prettier-ignore
+        return { fold: h.getAttribute("data-fold"), high: Math.round(b.height * 10) / 10, press: press && { open: press.getAttribute("aria-expanded"), x, y, own: !!on && press.contains(on), inside: b.top >= 0 && b.top + 44 <= innerHeight }, loan: drawn("#mloan"), balance: drawn("#mcoll"), level: drawn("#mlevel"), liq: drawn("#mliqnow") };
+    }); // prettier-ignore
+    let at = await head();
+    if (narrow && height < 730) {
+        ok(at.fold === "closed" && Math.abs(at.high - 44) <= 0.5 && at.press?.open === "false" && at.level && at.liq && !at.loan && !at.balance, `in a short phone window the margin form's head does not open closed, 44 px high, to its line of the margin level and the liq. price: ${JSON.stringify(at)}`);
+        const turn = async (to) => {
+            const now = await head();
+            ok(!!now.press && now.press.own && now.press.inside, `the head's own press is not there to be pressed at its chevron, in the window and on top: ${JSON.stringify(now)}`);
+            await page.mouse.click(now.press.x, now.press.y);
+            await w.until(`the head ${to} after a press at its chevron`, async () => (await w.attr("#mhead", "data-fold")) === to);
+            await w.overflow("after the head's own press");
+            return head();
+        };
+        at = await turn("open");
+        const loan = await w.text("#mloan");
+        ok(at.press?.open === "true" && at.loan && at.balance && at.level && at.liq && /^Borrowed ?[\d,.]+ ?USD ?@ [\d.]+% APR$/.test(loan), `pressed at its chevron the head does not open what is borrowed, with its rate, and the collateral, in the window: ${JSON.stringify(at)} "${loan}"`);
+        await shot(w, `${tag} head open`);
+        at = await turn("closed");
+        ok(Math.abs(at.high - 44) <= 0.5 && at.press?.open === "false" && !at.loan && !at.balance && at.level && at.liq, `pressed again at its chevron the head does not close to its 44 px: ${JSON.stringify(at)}`);
+    } else ok(at.fold === null && at.press === null && at.loan && at.balance && at.level && at.liq, `in a window that is not a short phone window the margin form's head has a press of its own, or not all its lines stand: ${JSON.stringify(at)}`);
+    const label = () => page.evaluate(() => {
+        const field = document.querySelector("#form #f-price"), l = field?.querySelector("#l-price"), box = field?.querySelector(".inp"), figure = box?.querySelector("input"), token = box?.querySelector(".tok"); // prettier-ignore
+        if (!field || !l || !box || !figure || !token) return null;
+        const lb = l.getBoundingClientRect(), b = box.getBoundingClientRect(), f = figure.getBoundingClientRect(), t = token.getBoundingClientRect(), words = document.createRange(); // prettier-ignore
+        words.selectNodeContents(l);
+        const over = (selector) => { const input = document.querySelector(selector), name = input?.closest(".fld")?.querySelector(":scope > span")?.getBoundingClientRect(), its = input?.closest(".inp")?.getBoundingClientRect(); return !!name && !!its && name.height > 0 && name.bottom <= its.top + 0.5; }; // prettier-ignore
+        return {
+            says: l.textContent, whole: lb.width > 0 && words.getBoundingClientRect().width <= lb.width + 0.5, inBox: lb.left >= b.left && lb.right <= b.right && lb.top >= b.top && lb.bottom <= b.bottom,
+            inOrder: lb.left - b.left <= 16 && lb.right <= f.left + 0.5 && f.right <= t.left + 0.5, alone: Math.abs(field.getBoundingClientRect().height - b.height) <= 0.5, over: lb.bottom <= b.top + 0.5, others: over("#amount") && over("#total"),
+        };
+    }); // prettier-ignore
+    for (const form of ["margin", "spot"]) {
+        if (form === "spot") {
+            await w.press("#form #modes button:first-child");
+            await w.until("the spot form", async () => (await mode()) === "spot");
+        }
+        await w.press("#form .types button:first-child");
+        await w.until(`the ${form} form's limit order, its price's field`, async () => (await w.count("#form #f-price #price")) === 1);
+        const l = await label();
+        ok(!!l && l.says === "Price" && l.whole && l.others && (narrow ? l.inBox && l.inOrder && l.alone : l.over && !l.inBox), `the ${form} form: ${narrow ? "on a phone the price's label does not stand inside its box at the left, whole, the figure after it and the token last, with no line over the box" : "in a wide window the price's label does not stand over its box"}, or the amount's and the total's do not stand over theirs: ${JSON.stringify(l)}`);
+        if (narrow) await shot(w, `${tag} price label ${form}`);
+    }
+    await done(w, `${tag} by the window`);
+}
+
 // --------------------------------------------------------------------- run
 const server = spawn(process.execPath, [SERVE, FILE, String(PORT)], { stdio: ["ignore", "pipe", "inherit"] });
 const results = [];
@@ -1738,6 +1805,7 @@ try {
             for (const scheme of SCHEMES) await run(`tokens, ${scheme}`, scheme === "dark" ? "light" : "dark", (c) => tokens(c, narrow, scheme, `${tag}-${scheme}`));
             await run("stage 2 switch on", "light", (c) => stage2(c, narrow, tag));
             await run("the address says the view", "light", (c) => address(c, narrow, tag));
+            await run("the price's label and the margin form's head, by the window", "light", (c) => byWindow(c, narrow, height, tag));
             if (!narrow) await run("a wide device that is touched", "light", (c) => touched(c, tag), true);
         }
         await browser.close();
