@@ -51,9 +51,15 @@ pub const MAX_ROOM_ANSWER: usize = MAX_FRAME - 64;
 pub const ROOM_KEEP: u32 = 2000;
 /// The writers of a room a device keeps a rate for at once.
 pub const ROOM_RATES: usize = 4096;
-/// The peers whose answers are counted for one request for what lies
-/// below a held room's floor (`crate::held`).
+/// The peers one ask of a held room goes to: an answer of a peer
+/// numbered beyond them is not taken, and theirs are the answers counted
+/// for one request for what lies below the floor (`crate::held`).
 pub const ROOM_ASK_PEERS: u32 = 64;
+/// How long before the time of its newest slot a device that comes back
+/// asks for notes (`crate::held`): a note written after a line can be
+/// dated before it, by as much as two clocks may differ and both be
+/// believed live.
+pub const ROOM_AWAY_MS: u64 = 2 * ROOM_LIVE_WINDOW_MS;
 /// The most bytes of a packed `Frame`.
 pub const MAX_FRAME: usize = 16 * 1024;
 /// The most bytes of a signalling event's data (`chat::signal`).

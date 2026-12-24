@@ -1499,7 +1499,7 @@ fn what_lies_below_the_floor_is_asked_once_and_each_peer_asked_is_counted_once()
     };
     let (mut changed, mut joined) = (over(), over());
     changed.line(&line(&alice, 40, THEN + 40 * S, &[]), &by, History, NOW);
-    joined.room.peer_came();
+    joined.room.peer_came(3);
     assert_eq!([state(&changed, 2), state(&joined, 2)], [Earlier::More; 2]);
     // MORE PEERS THAN 64 are asked as 64: when 64 have answered, the request is over.
     let mut many = holding();
@@ -1895,7 +1895,7 @@ fn the_pinned_message_is_asked_for_by_its_id_until_an_answer_did_not_bring_it() 
     device.answer(&wanted, &nothing(false), 0);
     assert_eq!(device.ask(1), None);
     // until a peer comes that was not asked: then everything is asked again, what lies below with it.
-    device.room.peer_came();
+    device.room.peer_came(2);
     let again = RoomAsk {
         range: below.range,
         ..wanted
@@ -2131,9 +2131,10 @@ fn what_lies_below_the_floor_is_asked_in_order_and_a_line_that_came_before_its_t
         )
     );
     // BELOW THE FLOOR is what it asks next, not below line 1; and line 3 by its id, which line 8 names. The
-    // floor is written: the value made again from its rows asks the same.
+    // floor is written: the value made again from its rows asks the same, after its two asks above.
     let second = asks(&[i(3)], Some((None, k(8))), 3);
     let mut again = HeldRoom::from_rows(lobby(), asker.stored()).unwrap();
+    let _above = [again.ask(1, NOW, 3), again.ask(1, NOW, 3)];
     assert_eq!(again.ask(1, NOW, 3), Some(second.clone()));
     // Line 3 comes for its id, before its turn, and lines 6 and 5 in theirs: the floor is at line 5. A page is
     // told that something is missing before line 3, which names a message nobody here knows, and before line 5:
@@ -2205,7 +2206,7 @@ fn the_floor_comes_down_only_to_a_line_that_is_held_and_came_in_its_turn() {
         device
     };
     let floor = |device: &mut Device| {
-        device.room.peer_came();
+        device.room.peer_came(2);
         device.ask(1)
     };
     let (forty, thirty) = (l(&alice, 40), l(&alice, 30));
@@ -2266,5 +2267,138 @@ fn the_floor_comes_down_only_to_a_line_that_is_held_and_came_in_its_turn() {
             ],
             [(vec![], vec![KEPT]), (vec![], vec![KEPT])]
         )
+    );
+}
+
+// ------------------------------------------- asking above, of a device that comes back
+
+/// The two asks of a device that comes back holding `newest` as its newest slot: for the lines above it,
+/// with what it wants by id; and for the notes from 240 seconds before its time on, and no lines.
+fn above(newest: RoomKey, wanted: &[Id], most: u32) -> [Option<RoomAsk>; 2] {
+    let since = RoomKey {
+        at_ms: newest.at_ms - 240 * S,
+        id: [0; 16],
+    };
+    [
+        Some(asks(wanted, Some((Some(newest), ALL.1)), most)),
+        Some(asks(&[], Some((Some(since), ALL.1)), 0)),
+    ]
+}
+
+#[test]
+fn a_device_that_comes_back_asks_what_came_after_its_newest_slot_before_anything_else() {
+    // Six lines, each naming the one before it. The device holds all but line 4: a gap.
+    let made = chain(6, &[]);
+    let (i, k) = (|n: u16| id(&made[&n]), |n: u16| key(&made[&n]));
+    let mut device = Device::holding(16, false, &made, &[1, 2, 3, 5, 6]);
+    let gap = Some(asks(&[i(4)], Some((Some(k(3)), k(5))), 10));
+    let [lines, notes] = above(k(6), &[i(4)], 10);
+    // A PEER COMES WHILE IT HAD NONE: it comes back. First the lines above its newest slot; then the notes; then
+    // what it asked before, the gap.
+    device.room.peer_came(1);
+    assert_eq!(
+        [device.ask(1), device.ask(1), device.ask(1)],
+        [lines.clone(), notes.clone(), gap.clone()]
+    );
+    // A PEER THAT COMES TO A DEVICE THAT HAS ONE is asked nothing for this: the gap, as before.
+    device.room.peer_came(2);
+    assert_eq!(device.ask(2), gap);
+    // With nobody to ask, nothing is asked, and nothing is used up: it waits for a peer.
+    device.room.peer_came(1);
+    assert_eq!([device.ask(0), device.ask(1)], [None, lines.clone()]);
+    // THE VALUE MADE AGAIN FROM ITS ROWS comes back too.
+    let mut again = HeldRoom::from_rows(lobby(), device.stored()).unwrap();
+    assert_eq!(
+        [again.ask(1, NOW, 10), again.ask(1, NOW, 10)],
+        [lines, notes]
+    );
+    // A VALUE THAT HOLDS NOTHING asks neither: its first ask is everything.
+    let mut empty = Device::new(16, false);
+    empty.room.peer_came(1);
+    assert_eq!(empty.ask(1), Some(asks(&[], Some(ALL), 10)));
+    // A newest line dated in time's first four minutes: the notes are asked from time's beginning.
+    let mut early = Device::new(16, false);
+    early.line(&line(&who(1), 1, S, &[]), &reads(&who(1), 0), History, NOW);
+    early.room.peer_came(1);
+    let from_zero = asks(&[], Some((Some(RoomKey::default()), ALL.1)), 0);
+    assert_eq!(early.ask(1).and(early.ask(1)), Some(from_zero));
+}
+
+#[test]
+fn a_device_that_was_away_learns_what_was_taken_back_pinned_and_written_meanwhile() {
+    let (alice, carol) = (who(1), who(3));
+    let by = reads(&alice, 0);
+    let admin = reads(&carol, RIGHT_DELETE | RIGHT_PIN);
+    // An old line, 90; then six lines, each naming the one before it. Two devices hold line 90 and the first
+    // four.
+    let made = chain(6, &[]);
+    let (i, k) = (|n: u16| id(&made[&n]), |n: u16| key(&made[&n]));
+    let old = line(&alice, 90, THEN - 1000 * S, &[]);
+    let holding = |made_here: bool| {
+        let mut device = Device::new(16, made_here);
+        device.line(&old, &by, History, NOW);
+        for n in 1..=4 {
+            device.line(&made[&n], &by, History, NOW);
+        }
+        device
+    };
+    let (mut home, mut away) = (holding(true), holding(false));
+    // WHILE ONE IS AWAY the other takes: lines 5 and 6; a delete of line 2 and a pin of line 3, dated after
+    // line 4; and a delete of line 90 by a writer whose clock is behind: dated 240 seconds before line 4.
+    let gone = delete(&carol, k(4).at_ms + S / 2, i(2));
+    let pinning = pin(&carol, k(5).at_ms, Some(i(3)));
+    let slow = delete(&carol, k(4).at_ms - 240 * S, id(&old));
+    for n in [5, 6] {
+        home.line(&made[&n], &by, History, NOW);
+    }
+    for note in [&gone, &pinning, &slow] {
+        home.note(note, &admin, History, NOW);
+    }
+    // IT COMES BACK. What it asks is answered by the other and taken, ask by ask.
+    away.room.peer_came(1);
+    let round = |away: &mut Device| {
+        let ask = away.ask(1).unwrap();
+        let answer = home.room.answer(&ask, 1, NOW, WAIT).unwrap();
+        away.answer(&ask, &answer, 0);
+        answer
+    };
+    // THE LINES ABOVE bring lines 5 and 6, and the notes dated from line 4's time on: line 2 is gone, line 3 is
+    // pinned.
+    round(&mut away);
+    assert_eq!(
+        (away.shown(NOW), away.pinned(NOW)),
+        (vec![90, 1, 3, 4, 5, 6], Some((i(3), Some(3))))
+    );
+    // THE NOTES ABOVE bring no line;
+    let notes = round(&mut away);
+    assert_eq!(notes.lines, vec![]);
+    // and the delete dated 240 seconds before line 4 with the rest: line 90 is gone, and the device reads what
+    // the other reads.
+    assert_eq!(
+        (away.shown(NOW), away.pinned(NOW)),
+        (home.shown(NOW), home.pinned(NOW))
+    );
+}
+
+#[test]
+fn an_ask_goes_to_at_most_64_peers_and_nothing_is_taken_from_one_beyond_them() {
+    let made = chain(4, &[]);
+    let mut device = Device::holding(16, false, &made, &[1, 2, 3]);
+    device.room.peer_came(1);
+    let lines = device.ask(100).unwrap();
+    let brings = RoomAnswer {
+        lines: vec![made[&4].clone()],
+        ..nothing(false)
+    };
+    // Peer 64 was not asked, whatever the caller did: its line is not taken. Peer 63 was.
+    assert_eq!(
+        [
+            device.answer(&lines, &brings, 64),
+            device.answer(&lines, &brings, 63)
+        ],
+        [
+            (vec![], vec![Outcome::Left(Why::NotAsked)]),
+            (vec![], vec![KEPT])
+        ]
     );
 }

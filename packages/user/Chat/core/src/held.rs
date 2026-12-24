@@ -83,7 +83,22 @@
 //! below the floor is asked, and what the lowest lines name is what the
 //! bound dropped. What is remembered of asking counts only while the
 //! floor and the ids missed are what they were, and until a peer comes
-//! that was not asked ([`HeldRoom::peer_came`]).
+//! that was not asked ([`HeldRoom::peer_came`]). An ask goes to at most
+//! `ROOM_ASK_PEERS` peers.
+//!
+//! ASKING ABOVE. A device that was away knows nothing of what came
+//! meanwhile, and nothing it holds names it. So a device that COMES BACK
+//! asks two things before every other, once each. It comes back when the
+//! value is made again from its rows, and when a peer comes while it had
+//! none; a peer that comes to a device that has one is asked nothing for
+//! this. THE LINES ABOVE: a range from the slot that was the newest then,
+//! up; its answer is taken like any other, the notes dated from that
+//! slot's time on with it. THE NOTES ABOVE: a range from `ROOM_AWAY_MS`
+//! before that slot's time, up, and no lines (`most` 0): a delete or a
+//! pin made while the device was away can be dated before the newest line
+//! it holds. (An ask of its own: an answer fills with lines first, and the
+//! lines of that stretch are ones the device holds.) A value that holds
+//! no slot asks neither: its first ask is everything.
 //!
 //! ANSWERING ([`HeldRoom::answer`]). Only what a page of the answerer
 //! reads: a line that is held and has not ended. To a first ask the pin
@@ -109,9 +124,12 @@
 //! from its newest end) that were not asked for by their ids, and of a
 //! first answer not the line its pin note names: the floor comes down to
 //! the lowest of them that is held.
+//! Nothing is taken of the answer of a peer numbered `ROOM_ASK_PEERS` or
+//! more: no ask went to it.
 //! LIMITS: a note written while a device was away reaches it only
-//! inside a range it asks; and lines in a gap that an answer filled from
-//! its newest end are asked on only while the lowest that came names
+//! inside a range it asks, and of the notes above only as many as one
+//! answer holds; and lines in a gap that an answer filled from its
+//! newest end are asked on only while the lowest that came names
 //! another.
 //!
 //! EVERY BOUND, and what holds it:
@@ -123,6 +141,7 @@
 //!   go; a live line or note of one more writer is not taken ([`Why::Busy`]);
 //! - what is remembered of asking: one request, and the ids missed when
 //!   it was noted, at most `keep` times `MAX_ROOM_AFTER`;
+//! - what is still to ask above: one place or one time;
 //! - seen: nothing of its own. A line is seen while its slot is a Line or
 //!   Ended; a note while it is the holding pin note or the note of a Gone
 //!   slot or a mark. What could come again otherwise is stopped by a rule:
@@ -140,8 +159,8 @@
 //! that a risen edge passed. An answer taken writes what its notes and
 //! its lines write one by one, as one answer. NOT WRITTEN: the writers'
 //! rates and what is remembered of asking. A value made again has every
-//! writer with nothing on account (a burst is forgiven), and has asked
-//! nothing.
+//! writer with nothing on account (a burst is forgiven), has asked
+//! nothing, and asks above first: its device comes back.
 //!
 //! TWO VALUES THAT TOOK THE SAME accepted lines and notes show a page the
 //! same, in whatever order they came, WHILE NEITHER HAS DROPPED FOR ITS
@@ -157,7 +176,7 @@ use crate::room::{
 use crate::wire::{
     pack, Account, RoomAnswer, RoomAsk, RoomDelete, RoomGone, RoomHead, RoomKept, RoomKey,
     RoomLine, RoomName, RoomNote, RoomNoteWhat, RoomRange, RoomRow, RoomRowWhat, MAX_ROOM_WANTED,
-    ROOM_ASK_PEERS, ROOM_RATES,
+    ROOM_ASK_PEERS, ROOM_AWAY_MS, ROOM_RATES,
 };
 use crate::Id;
 use std::cmp::Reverse;
@@ -266,6 +285,19 @@ struct Asking {
     pin: Option<Id>,
 }
 
+/// What a device that came back has still to ask above (see the
+/// module). In memory only.
+#[derive(Debug, Clone, Copy, Default)]
+enum Above {
+    #[default]
+    Nothing,
+    /// The lines above this slot, the newest when it came back; and then
+    /// the notes.
+    Lines(RoomKey),
+    /// The notes dated from this time on.
+    Notes(u64),
+}
+
 /// A line as a page reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shown<'a> {
@@ -319,6 +351,7 @@ pub struct HeldRoom {
     // In memory only.
     rates: BTreeMap<Account, Rate>,
     asking: Asking,
+    above: Above,
 }
 
 impl HeldRoom {
@@ -344,6 +377,7 @@ impl HeldRoom {
             free: BTreeSet::new(),
             rates: BTreeMap::new(),
             asking: Asking::default(),
+            above: Above::Nothing,
         };
         let writes = Writes {
             put: vec![room.head()],
@@ -397,6 +431,8 @@ impl HeldRoom {
                 }
             }
         }
+        // (Made again, its device comes back.)
+        room.above = room.back();
         Some(room)
     }
 
@@ -1053,21 +1089,47 @@ impl HeldRoom {
     }
 
     /// What to ask of the `peers` peers there are, at `now_ms`, for at
-    /// most `most` lines: the caller sends it to each of them, and hands
-    /// it back with each answer ([`HeldRoom::take_answer`]). None: there
-    /// is nothing to ask now. See the module.
+    /// most `most` lines: the caller sends it to each of them, to at most
+    /// `ROOM_ASK_PEERS`, and hands it back with each answer
+    /// ([`HeldRoom::take_answer`]). None: there is nothing to ask now.
+    /// See the module.
     pub fn ask(&mut self, peers: u32, now_ms: u64, most: u32) -> Option<RoomAsk> {
         if peers == 0 {
             return None;
         }
+        // ABOVE, before every other and once each: the lines, then the
+        // notes, which are asked with no lines.
+        let above = match self.above {
+            Above::Nothing => None,
+            Above::Lines(newest) => {
+                self.above = Above::Notes(newest.at_ms.saturating_sub(ROOM_AWAY_MS));
+                Some(RoomRange {
+                    after: Some(newest),
+                    before: RoomKey::LAST,
+                })
+            }
+            Above::Notes(at_ms) => {
+                self.above = Above::Nothing;
+                let since = RoomKey { at_ms, id: [0; 16] };
+                return Some(RoomAsk {
+                    room: self.name.clone(),
+                    wanted: vec![],
+                    range: Some(RoomRange {
+                        after: Some(since),
+                        before: RoomKey::LAST,
+                    }),
+                    most: 0,
+                });
+            }
+        };
         let missing = self.missing(now_ms);
         let noted = self.asking(&missing);
         let passed = noted.and_then(|noted| noted.passed);
         let request = noted.and_then(|noted| noted.request);
         let pin_asked = noted.and_then(|noted| noted.pin);
-        // THE RANGE: the newest gap; with none left, below the floor, unless
-        // that was asked and no peer gave.
-        let mut range = self.gap(now_ms, passed);
+        // THE RANGE: above; else the newest gap; with none left, below the
+        // floor, unless that was asked and no peer gave.
+        let mut range = above.or_else(|| self.gap(now_ms, passed));
         let asked_below = request.is_some_and(|(asked, _)| asked.gave == 0);
         let below = range.is_none() && self.edge.is_none() && !asked_below;
         if below {
@@ -1121,9 +1183,21 @@ impl HeldRoom {
     }
 
     /// A peer came that was not asked: what was asked in vain may be
-    /// asked again.
-    pub fn peer_came(&mut self) {
+    /// asked again. `peers`: the peers there are now, this one with them.
+    /// With this one alone the device had none: it comes back, and asks
+    /// above first (see the module).
+    pub fn peer_came(&mut self, peers: u32) {
         self.asking = Asking::default();
+        if peers <= 1 {
+            self.above = self.back();
+        }
+    }
+
+    /// What a device that comes back has to ask above: of a value that
+    /// holds no slot, nothing.
+    fn back(&self) -> Above {
+        let newest = self.slots.keys().next_back();
+        newest.map_or(Above::Nothing, |newest| Above::Lines(*newest))
     }
 
     // ------------------------------------------------------- answering
@@ -1232,8 +1306,9 @@ impl HeldRoom {
 
     // ------------------------------------------------ an answer taken
 
-    /// The answer of peer number `from` (of the peers the ask went to) to
-    /// an ask this value made: the caller hands the ask back with it.
+    /// The answer of peer number `from` (of the peers the ask went to,
+    /// who are numbered from 0) to an ask this value made: the caller
+    /// hands the ask back with it.
     /// `writer`: what the caller read of an author, by its account and
     /// key version, for a time; none: it knows nothing of it yet. See the
     /// module.
@@ -1248,7 +1323,8 @@ impl HeldRoom {
         let head = self.head();
         let mut writes = Writes::default();
         self.end_lines(now_ms, &mut writes);
-        let ours = ask.room == self.name && answer.room == self.name;
+        // (No ask went to a peer numbered beyond `ROOM_ASK_PEERS`.)
+        let ours = ask.room == self.name && answer.room == self.name && from < ROOM_ASK_PEERS;
         let wanted = |id: &Id| ours && ask.wanted.contains(id);
         let range = ask.range.filter(|_| ours);
         // Whether it answers the request that stands: the ask below the
