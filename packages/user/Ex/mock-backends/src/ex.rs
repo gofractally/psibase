@@ -741,6 +741,12 @@ fn packed_record((index, of, data): (u8, Option<String>, Vec<u8>)) -> Vec<u8> {
     packed
 }
 
+/// [`packed`], of anything a block sends (`Block::sent`); none where the mock
+/// does not send it (`record2`).
+pub fn packed_sent(s: &Sent) -> Option<Vec<u8>> {
+    record_of(s).map(packed_record)
+}
+
 /// The body a subscriber is sent for `e` if `reader` may read it.
 pub fn body(e: &Event, reader: Option<&str>) -> Option<Vec<u8>> {
     body_of(&Sent::One(e.clone()), reader)
