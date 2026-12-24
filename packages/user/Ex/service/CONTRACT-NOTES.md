@@ -1501,7 +1501,48 @@ A forced cover that bought something has a row of its own on the tape, beside th
 - HELD BY: every margin play of the chain test is played through the model beside the chain,
   and the tape the query service answers (`public.trades`, the newest 100) is held row for row
   to the model's own (`Model::trades`) wherever its newest row changed, and at the end; there
-  `indexed` must say every record handed was indexed (`tests/src/reads.rs`).
+  `indexed` must say every record handed was indexed (`tests/src/reads.rs`). That nothing
+  else is fed is asked at the end of each such play, of each market: the last price is the
+  newest TRADE's of the model's tape (none where nobody traded); where the model's ring still
+  has every row the market ever had, the candles of a minute are its trades put together by
+  the minute, a cover's rows left out; and every pool point of a minute stands at a minute in
+  which the play made a block (a cover's own second lies in the quiet time before). Two plays
+  of `tests/vectors-2`, written by the model: `tape-first-row-a-cover` (the cover's row is the
+  tape's first: no last price, no candle) and `tape-a-cover-after-a-trade` (the last price
+  and the one candle are the trade's alone).
+- THE LIMIT OF GAS of a cover's record is 300,000. Found by halving the limit under the two
+  plays: the worst is the record that MAKES the market's ring (the first row of a tape),
+  recorded at 210,937 and lost at 208,984; a record into a ring that is there is recorded at
+  125,000. The worst leaves 29.7% of the limit unused (the rule of `index::GAS`: a quarter).
+- PLANTED, 22 faults, each run alone and put back, each red:
+  - in `ex`: a cover of a part of a group hands no record; what it bought and what it sold
+    are handed in each other's place (`cover-stream-loan`: the tape is not the model's). A
+    group covered whole hands no record; what the two covers of one action paid each other
+    is left out of what was bought (`whole-cover-both-tokens-after`: bought 251 where the
+    model says 500,501, and the other cover's row gone; `gap-every-group-both-tokens` does
+    NOT see this one, no two covers pay each other there).
+  - in `ex`, the record itself (`tape-a-cover-after-a-trade`, the tape row for row): handed
+    as a trade's (`cover` false); the two amounts in each other's place; the other side; a
+    number that is not the cover's; a price that is not the row's own. Handed and not
+    counted: `indexed` says handed 5, done 6. The row's time is the block's, not the
+    cover's own second (`cover-stream-falling`).
+  - the limit of gas set to the figure at which the record was seen lost (208,984):
+    `tape-first-row-a-cover`, "the tape of market 1 is answered []".
+  - in the index service: a cover's record feeds the candles and the last price (the last
+    price is answered the cover's, the newest trade of the model's tape is another); it
+    feeds the pool's points (`cover-stream-interest`: a pool point in a minute in which the
+    play made no block); the row is written as a trade's; the record is counted and no row
+    written; the two cover sides are written as each other; they are read as each other; a
+    cover that bought the base is read as a trade (`tape-a-cover-after-a-trade`); a cover
+    that sold the base is read as a trade (`gap-every-group-both-tokens`).
+  - in the query: the read says no row is a cover's; the read says the other side.
+- NOT TESTED: that the index service turns away a cover's record that names a line of
+  somebody's history, or a kind it does not know (`ex` hands no such record and nothing else
+  may call it). The candles of a market whose ring is full (240 rows and more) are not put
+  together again from the tape: there only the last price and the pool points' minutes are
+  held. A pool point made by a cover's record in the very minute of a block would not be seen
+  by the check of the minutes (the cover plays have their covers' seconds in quiet times,
+  minutes from any block).
 
 ## Building and testing
 
