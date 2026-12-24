@@ -144,7 +144,6 @@ describe("back from the vault's own page: what its address is believed for", () 
     const BACK = `https://supervisor.psibase.localhost/sign-in.html?app=tokens&path=%2F&enter=${REQUEST}&via=enter`;
     const AT = 1_700_000_000_000;
     const kept = (over: Record<string, unknown> = {}) => ({ app: "tokens", path: "/", back: BACK, at: AT, ...over });
-    const tokens = { app: "tokens", path: "/" };
 
     it("the address without the two marks and the fragment is the one the vault's page was asked to come back to; the grant and the sealed key are read from the fragment, EACH ONLY IN ITS OWN FORM", async () => {
         const { readReturn } = await import("./enter");
@@ -157,20 +156,26 @@ describe("back from the vault's own page: what its address is believed for", () 
 
     it("THE TAB'S RECORD IS THE ROUND'S ONLY FOR THE VERY ADDRESS IT WAS KEPT FOR: an address a page wrote for the same app and path, with another request in it, with something more, or with something less, is not that round coming back", async () => {
         const { returnsTo } = await import("./enter");
-        expect(returnsTo(kept(), BACK, tokens, AT + 5000)).toBe(true);
+        expect(returnsTo(kept(), BACK, AT + 5000)).toBe(true);
         for (const here of [BACK.replace(REQUEST, REQUEST.replace("aZ", "bY")), `${BACK}&enterAgain=1`, `${BACK}&quiet=1`, BACK.replace("&via=enter", ""), BACK.replace("supervisor.", "supervisor.evil.")])
-            expect(returnsTo(kept(), here, tokens, AT + 5000), here.slice(-40)).toBe(false);
+            expect(returnsTo(kept(), here, AT + 5000), here.slice(-40)).toBe(false);
     });
 
-    it("nor without a record, with one for another app or another path, with one that names no address, or with one older than ten minutes", async () => {
+    it("THE NAME THE ROUND SIGNED IN UNDER NEED NOT BE THE NAME IN THE ADDRESS (the network's own name is `www` for the plugins; a name whose host is redirected is signed in under the app that serves it): the record of such a round is the round's, by its address", async () => {
         const { returnsTo } = await import("./enter");
-        for (const none of [undefined, null]) expect(returnsTo(none, BACK, tokens, AT)).toBe(false);
-        expect(returnsTo(kept({ app: "notes" }), BACK, tokens, AT + 5000)).toBe(false);
-        expect(returnsTo(kept({ path: "/issuer" }), BACK, tokens, AT + 5000)).toBe(false);
-        expect(returnsTo(kept({ back: undefined }), BACK, tokens, AT + 5000)).toBe(false);
-        expect(returnsTo(kept(), BACK, tokens, AT + 10 * 60 * 1000 - 1)).toBe(true);
-        expect(returnsTo(kept(), BACK, tokens, AT + 10 * 60 * 1000)).toBe(false);
-        expect(returnsTo(kept({ at: "now" }), BACK, tokens, AT + 5000)).toBe(false);
+        const asked = BACK.replace("app=tokens", "app=psibase");
+        expect(returnsTo(kept({ app: "www", back: asked }), asked, AT + 5000)).toBe(true);
+        // (And not another address's, though it names the app the record has.)
+        expect(returnsTo(kept({ app: "www", back: asked }), BACK.replace("app=tokens", "app=www"), AT + 5000)).toBe(false);
+    });
+
+    it("nor without a record, with one that names no address, or with one older than ten minutes", async () => {
+        const { returnsTo } = await import("./enter");
+        for (const none of [undefined, null]) expect(returnsTo(none, BACK, AT)).toBe(false);
+        expect(returnsTo(kept({ back: undefined }), BACK, AT + 5000)).toBe(false);
+        expect(returnsTo(kept(), BACK, AT + 10 * 60 * 1000 - 1)).toBe(true);
+        expect(returnsTo(kept(), BACK, AT + 10 * 60 * 1000)).toBe(false);
+        expect(returnsTo(kept({ at: "now" }), BACK, AT + 5000)).toBe(false);
     });
 });
 

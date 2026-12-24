@@ -840,7 +840,7 @@ const resumeHandOver = async (): Promise<boolean> => {
     // that holds the window can write, and what follows them posts the session with what the fragment carried or
     // takes the app's sign-in back. Without the record the marks are out of the address and the visit goes on as
     // any other.
-    const ours = kept && returnsTo(kept, here, destination, Date.now()) ? kept : undefined;
+    const ours = kept && returnsTo(kept, here, Date.now()) ? kept : undefined;
     // THE REQUEST THE VAULT'S FRAME HERE KEEPS WAITING DOES NOT OUTLIVE THE ROUND (enter.ts `requestOnReturn`): it is
     // handed its answer further down, which uses it up, or it is dropped now, before anything else is done: on
     // "Not now", on a round nobody was there to answer, where the vault's page stopped or sealed nothing for the
@@ -849,6 +849,11 @@ const resumeHandOver = async (): Promise<boolean> => {
     if (request === "drop") await vaultKeyDrop();
     if (!ours) return false;
     kept = ours;
+    // THE APP IS THE ONE THE ROUND SIGNED THE ACCOUNT IN TO, BY THE NAME THE RECORD HAS. This page has read the app's
+    // name out of its address and nothing more yet; the name the app is signed in under is found further on in
+    // `start` (a name whose host the node redirects to another app's; the network's own name, which is `www` for the
+    // plugins). What follows takes a login back, makes one, or posts the session: each for the app of the round.
+    if (typeof kept.app === "string" && APP_NAME.test(kept.app)) destination.app = kept.app;
     if (error === "quiet") {
         // The app sent the visitor here by itself and the vault's page would have had to ask:
         // nothing was asked or given, and the visitor goes back to the page they opened.

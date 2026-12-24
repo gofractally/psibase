@@ -85,13 +85,15 @@ export const readReturn = (href: string): { here: string; sealed: string | undef
  * was asked to come back to), and not only for an app and a path of the same names: an address with anything else
  * in it is not the round's, whatever it says. As the return that is made at once holds it (last-step.ts).
  * `here`: this page's address without the marks and the fragment (`readReturn`).
+ *
+ * THE ADDRESS IS WHAT IS COMPARED, AND NOT THE APP'S NAME BESIDE IT IN THE RECORD. The address has the app and the
+ * path the visitor asked for in it. The record's `app` is the name the round signed the account in under, which is
+ * found after the address is read and is not always the name in it: a name whose host the node redirects to another
+ * app's is signed in under that app's, and the network's own name is `www` for the plugins (main.ts `start`,
+ * `nameForPlugins`). Compared with the name in the address, such a round's own return was taken for nobody's.
  */
-export const returnsTo = (
-    kept: { app?: unknown; path?: unknown; back?: unknown; at?: unknown } | null | undefined,
-    here: string,
-    destination: { app: string; path: string },
-    now: number,
-): boolean => !!kept && kept.app === destination.app && kept.path === destination.path && kept.back === here && typeof kept.at === "number" && now - kept.at < 10 * 60 * 1000;
+export const returnsTo = (kept: { back?: unknown; at?: unknown } | null | undefined, here: string, now: number): boolean =>
+    !!kept && typeof kept.back === "string" && kept.back === here && typeof kept.at === "number" && now - kept.at < 10 * 60 * 1000;
 
 /**
  * WHAT BECOMES OF THE REQUEST THE VAULT'S FRAME HERE KEEPS WAITING (passkey.ts `vaultKeyRequest`) when the visitor is
