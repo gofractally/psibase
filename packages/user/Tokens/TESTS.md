@@ -331,6 +331,18 @@ Also `ui/src/lib/*.test.ts` and `ui/src/approve/ask.test.ts` (4 files, vitest).
 - `packages/user/Tokens/ui/e2e/chain-cli.mjs`: a helper for the two above, not a test.
 - `packages/user/Tokens/ui/e2e/groups.mjs`: the selectors of a token's three groups
   for every browser suite; not a test.
+- `packages/user/Tokens/ui/e2e/approve-foot.mjs`: the answers of the wallet's question
+  stay in sight (`approve.html`, `#decide .foot`), in Chromium or Playwright's WebKit
+  (`WALK_BROWSER=webkit`), WITH NO CHAIN: it loads `approve.html` without its program
+  and puts a question's words in by hand, so it checks the style sheet and nothing the
+  page writes. On a phone in the dock's sheet (390 x 700) and in a low window, for two
+  and four transfers of one action and for one payment with its second button: the
+  question is taller than its window and, with nothing scrolled, Approve, Decline and
+  the line a press answers in are whole inside it; a press at a button's middle reaches
+  the button; scrolled to the end, every line is above the foot. On a desk nothing
+  scrolls. `PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> node
+  approve-foot.mjs [approve.html]`. No unit test can make this check (nothing is laid
+  out there).
 - `tools/tokens-demo/*.sh`, `tools/page-load/*.mjs`: demos and timing, not tests.
 
 ## Rule table coverage
