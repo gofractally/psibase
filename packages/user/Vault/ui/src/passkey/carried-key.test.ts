@@ -328,6 +328,37 @@ describe("A SIGN-OUT THAT LANDS WHILE THE VAULT'S OWN PAGE WAITS ON ITS QUESTION
     });
 });
 
+describe("THE WAITING REQUEST DOES NOT OUTLIVE ITS ROUND: back from the vault's own page with nothing sealed to it, the frame is told to drop it (`pk/key-drop`)", () => {
+    const drop = (frame: Place) => at(frame).ops.passkeyOp({ op: "pk/key-drop" });
+
+    it("the request goes, whichever account it was made for, and the node is asked nothing; what a vault's page seals to that request afterwards opens nothing in the frame", async () => {
+        const own = await open(true);
+        await signedIn(own, "alice", 0x2a);
+        const frame = await open(false);
+        const request = await begin(frame, "alice");
+        expect(frame.rows.has("signer-key")).toBe(true);
+        asked.length = 0;
+        expect(await drop(frame)).toEqual({});
+        expect(frame.rows.has("signer-key")).toBe(false);
+        expect(frame.rows.size).toBe(0);
+        expect(asked).toEqual([]);
+        // (The vault's page still shows the address it was opened with, and seals for it.)
+        const sealed = await seal(own, request, "alice");
+        expect(sealed).toBeDefined();
+        expect(await finish(frame, "alice", sealed)).toBe(false);
+        expect(kept(frame)).toEqual([]);
+    });
+
+    it("where nothing waits nothing is done, and the keys the frame keeps are as they were", async () => {
+        const frame = await open(false);
+        await at(frame).keystore.keepAccountKey("bob", signing(), 1);
+        const before = kept(frame);
+        expect(await drop(frame)).toEqual({});
+        expect(kept(frame)).toEqual(before);
+        expect(asked).toEqual([]);
+    });
+});
+
 describe("what the frame does not keep (`pk/key-finish` answers that it kept nothing, and nothing is in its storage)", () => {
     /** The vault's own page with `account` signed in, a frame with a request for it, and what the page sealed to that request. */
     const sealedFor = async (account: string) => {

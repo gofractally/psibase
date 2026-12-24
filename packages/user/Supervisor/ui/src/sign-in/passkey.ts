@@ -209,6 +209,18 @@ export const vaultKeyFinish = (account: string, sealed: string): Promise<boolean
         () => false,
     );
 
+/**
+ * Back from the vault's own page with nothing for the vault's frame in this page to open, or back in a tab that has
+ * no record of the round: the request that frame keeps waiting (`vaultKeyRequest`) is dropped. It does not outlive
+ * the round it was made for. (Where the frame cannot be asked, nothing is done: what waits there opens nothing
+ * without what a vault's page seals to it.)
+ */
+export const vaultKeyDrop = (): Promise<void> =>
+    ask<unknown>({ op: "pk/key-drop" }).then(
+        () => undefined,
+        () => undefined,
+    );
+
 export class Unsupported extends Error {}
 export class Cancelled extends Error {}
 /** What was kept for the passkey is gone (ten minutes, or released): it is asked for again. */

@@ -53,7 +53,7 @@ import {
 } from "./handover-request";
 import { APP_NAME, readDestination, resolveAppOrigin, siblingOrigin } from "./destination";
 import { logInLink, logInWords } from "./login-link";
-import { enterParams, enteringAgain, fromEnteringPage, lastStep, owesLogin, readReturn, returnsTo, vaultPageAddress, viaEnteringPage } from "./enter";
+import { enterParams, enteringAgain, fromEnteringPage, lastStep, owesLogin, readReturn, requestOnReturn, returnsTo, vaultPageAddress, viaEnteringPage } from "./enter";
 import { clearFast } from "./fast-switch";
 import { nobodyInFront } from "./front";
 import { DOCK_ORIGIN, fromDock, inDock, keysOpened, leave } from "./in-dock";
@@ -115,6 +115,7 @@ import {
     tellVaultEntered,
     vaultHoldsRequestFor,
     vaultEnterAs,
+    vaultKeyDrop,
     vaultKeyFinish,
     vaultKeyRequest,
 } from "./passkey";
@@ -839,7 +840,15 @@ const resumeHandOver = async (): Promise<boolean> => {
     // that holds the window can write, and what follows them posts the session with what the fragment carried or
     // takes the app's sign-in back. Without the record the marks are out of the address and the visit goes on as
     // any other.
-    if (!kept || !returnsTo(kept, here, destination, Date.now())) return false;
+    const ours = kept && returnsTo(kept, here, destination, Date.now()) ? kept : undefined;
+    // THE REQUEST THE VAULT'S FRAME HERE KEEPS WAITING DOES NOT OUTLIVE THE ROUND (enter.ts `requestOnReturn`): it is
+    // handed its answer further down, which uses it up, or it is dropped now, before anything else is done: on
+    // "Not now", on a round nobody was there to answer, where the vault's page stopped or sealed nothing for the
+    // frame, and in a tab that has no record of this round.
+    const request = requestOnReturn(ours, { carried, error });
+    if (request === "drop") await vaultKeyDrop();
+    if (!ours) return false;
+    kept = ours;
     if (error === "quiet") {
         // The app sent the visitor here by itself and the vault's page would have had to ask:
         // nothing was asked or given, and the visitor goes back to the page they opened.
@@ -860,7 +869,7 @@ const resumeHandOver = async (): Promise<boolean> => {
         return true;
     }
     const account = typeof kept.account === "string" ? kept.account : "";
-    const placed = kept.keyAsked === true && account !== "" && carried !== undefined && (await vaultKeyFinish(account, carried));
+    const placed = request === "answer" && carried !== undefined && (await vaultKeyFinish(account, carried));
     if (kept.loginOwed === true) {
         if (!account) return false;
         if (!placed) {

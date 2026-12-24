@@ -173,3 +173,41 @@ describe("back from the vault's own page: what its address is believed for", () 
         expect(returnsTo(kept({ at: "now" }), BACK, tokens, AT + 5000)).toBe(false);
     });
 });
+
+// THE REQUEST THE VAULT'S FRAME KEEPS WAITING (its private half, the account's name, the time) is for one round. What
+// the page does about it when the visitor is back from the vault's page, whichever way the round ended.
+describe("the vault frame's waiting request does not outlive the round it was made for", () => {
+    const asked = { keyAsked: true, account: "4you" };
+    const came = { carried: "AbC-_09x", error: null };
+
+    it("ANSWERED where this round asked for it and a sealed key came back with no refusal: handed to the frame, which uses the request up", async () => {
+        const { requestOnReturn } = await import("./enter");
+        expect(requestOnReturn(asked, came)).toBe("answer");
+    });
+
+    it('DROPPED on every other return of a round that asked for it: "Not now", a round nobody was there to answer, a page that stopped, and a return with nothing sealed for the frame', async () => {
+        const { requestOnReturn } = await import("./enter");
+        for (const error of ["declined", "quiet", "stopped", "anything"]) {
+            expect(requestOnReturn(asked, { carried: undefined, error }), error).toBe("drop");
+            // (A refusal is a refusal whatever else the address carries.)
+            expect(requestOnReturn(asked, { carried: "AbC-_09x", error }), error).toBe("drop");
+        }
+        expect(requestOnReturn(asked, { carried: undefined, error: null })).toBe("drop");
+        // (A record that asked and names nobody to keep the key for: there is nothing to hand the frame.)
+        for (const account of [undefined, "", 7]) expect(requestOnReturn({ keyAsked: true, account }, came), String(account)).toBe("drop");
+    });
+
+    it("DROPPED in a tab that has no record of the round (none, one for another address, an old one): what waits was not made for a round this tab can finish", async () => {
+        const { requestOnReturn } = await import("./enter");
+        expect(requestOnReturn(undefined, came)).toBe("drop");
+        expect(requestOnReturn(undefined, { carried: undefined, error: "declined" })).toBe("drop");
+    });
+
+    it("LEFT ALONE where the record says the frame gave no request for this round (it keeps a key, or shares the vault's storage): the frame is not asked anything on the way back", async () => {
+        const { requestOnReturn } = await import("./enter");
+        for (const kept of [{ account: "4you" }, { keyAsked: false, account: "4you" }, { keyAsked: "yes", account: "4you" }]) {
+            expect(requestOnReturn(kept, came), JSON.stringify(kept)).toBe("none");
+            expect(requestOnReturn(kept, { carried: undefined, error: "declined" }), JSON.stringify(kept)).toBe("none");
+        }
+    });
+});

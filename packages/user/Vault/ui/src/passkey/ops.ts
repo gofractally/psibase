@@ -11,7 +11,10 @@
 // besides what a passkey unlocked (gofractally/psibase#3252): the account's
 // active key, sealed to a request this frame made for that account
 // (`pk/key-begin`, `sealKeyForSignIn`, `pk/key-finish`). The sign-in page
-// passes the request and the sealed text on, and can open neither.
+// passes the request and the sealed text on, and can open neither. The
+// request waits here until the visitor is back: it is used up by what was
+// sealed to it (`pk/key-finish`), and dropped where nothing was
+// (`pk/key-drop`) or the account is signed out (`pk/forget-account`).
 import { accountNamePattern, appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { forgetAccountKey, keepAccountKey, keepsAccountKey, keptStands, signAsAccount, signingKeyForGrant } from "../keystore";
 import { openWith } from "../session";
@@ -500,6 +503,11 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
             if (!ACCOUNT.test(account)) throw new PasskeyError("invalid-input", "not an account");
             return { kept: await keepCarriedKey(account, request.sealed) };
         }
+        case "pk/key-drop":
+            // THE WAITING REQUEST DOES NOT OUTLIVE ITS ROUND: its private half, the account's name and the time are
+            // of no use once the visitor is back with nothing sealed to it, and are not left lying here.
+            await deleteRecord(KEY_REQUEST);
+            return {};
         case "pk/terminal": {
             const note = await getRecord<TerminalRecord>(terminalNoteId(bytesToHex(await fetchChainId()), String(request.account)));
             return (note ? { at: note.at, publicKey: note.publicKey } : {}) satisfies TerminalNote;

@@ -174,6 +174,12 @@ export type PasskeyOp =
      * moved since), nothing is kept and the passkey is the way, as before.
      */
     | { op: "pk/key-finish"; account: string; sealed: string }
+    /**
+     * Back from that page with NOTHING for this frame to open (the visitor said no, nobody was there to ask, the
+     * page stopped or sealed nothing), or back in a tab that has no record of the round: the request this frame
+     * keeps waiting is dropped, whichever account it was made for. It is not kept past the round it was made for.
+     */
+    | { op: "pk/key-drop" }
     | { op: "pk/relabel"; userId: string; label: PasskeyLabel }
     | { op: "pk/discard"; credentialId: string };
 

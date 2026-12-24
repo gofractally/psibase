@@ -94,6 +94,24 @@ export const returnsTo = (
 ): boolean => !!kept && kept.app === destination.app && kept.path === destination.path && kept.back === here && typeof kept.at === "number" && now - kept.at < 10 * 60 * 1000;
 
 /**
+ * WHAT BECOMES OF THE REQUEST THE VAULT'S FRAME HERE KEEPS WAITING (passkey.ts `vaultKeyRequest`) when the visitor is
+ * back from the vault's page. IT DOES NOT OUTLIVE THE ROUND IT WAS MADE FOR, whichever way the round ended:
+ * - `answer`: this tab's record says the frame gave a request for this round, the vault's page reports no refusal,
+ *   and a text in a sealed key's form came back: it is handed to the frame, which uses the request up
+ *   (`vaultKeyFinish`), whether or not it opens.
+ * - `none`: the record says the frame gave no request for this round (it keeps a key, or shares the vault's storage).
+ * - `drop`: everything else. The visitor said "Not now"; nobody was there to ask; the vault's page stopped; it came
+ *   back with nothing sealed for the frame; or this tab has no record of the round at all (`kept` undefined: none,
+ *   one for another address, an old one).
+ * `kept`: the tab's record, only where it is this round's (`returnsTo`).
+ */
+export const requestOnReturn = (kept: { keyAsked?: unknown; account?: unknown } | undefined, back: { carried: string | undefined; error: string | null }): "answer" | "none" | "drop" => {
+    if (!kept) return "drop";
+    if (kept.keyAsked !== true) return "none";
+    return !back.error && back.carried !== undefined && typeof kept.account === "string" && kept.account !== "" ? "answer" : "drop";
+};
+
+/**
  * WHETHER THE APP'S LOGIN IS OWED (gofractally/psibase#3252): it could not be made (`failure`), and instead of
  * asking for the account's passkey here the page goes on to the vault's own page, which hands the vault's frame in
  * this page the account's signing key in the visit in which the person lets the app use the account. The login is

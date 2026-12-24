@@ -46,4 +46,19 @@ describe("the sign-in page and its vault frame, where the frame has no key of th
             expect(await vaultKeyFinish("alice", "SEALED"), JSON.stringify(said)).toBe(false);
         }
     });
+
+    it("NOTHING CAME BACK FOR THE FRAME: it is told to drop the request it keeps waiting, as Supervisor's own page, naming no account; and the page goes on whatever the frame says, or if it cannot be asked", async () => {
+        const { vaultKeyDrop } = await import("./passkey");
+        answer = () => ({ ok: true, value: {} });
+        expect(await vaultKeyDrop()).toBeUndefined();
+        expect(asked).toEqual([{ service: "supervisor", account: "supervisor", request: { op: "pk/key-drop" } }]);
+        for (const said of [{ ok: false, code: "failed", message: "the vault did not answer" }, { ok: true, value: { kept: true } }]) {
+            answer = () => said;
+            expect(await vaultKeyDrop(), JSON.stringify(said)).toBeUndefined();
+        }
+        answer = () => {
+            throw new Error("no frame");
+        };
+        expect(await vaultKeyDrop()).toBeUndefined();
+    });
 });
