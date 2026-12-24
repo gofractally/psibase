@@ -29,9 +29,9 @@ const DAY: u32 = 86_400;
 const SOLD_SHORT: u64 = 10_139_418;
 
 /// The tested model's first pool (1,000,000,000 base, 150,000,000,000 quote,
-/// fee 0.1%) made by carol on a chain whose parts 35 are open (the trade
-/// protections, the exit queue, margin); alice and bob hold both tokens at
-/// the exchange.
+/// fee 0.1%) made by carol on a chain whose parts 3 are open (the trade
+/// protections and margin: all the exchange has); alice and bob hold both
+/// tokens at the exchange.
 fn chain() -> MockEx {
     let mut ledger = Ledger::default();
     for id in [BASE, QUOTE] {
@@ -58,7 +58,7 @@ fn chain() -> MockEx {
     let mut chain = MockEx::new(ledger);
     chain.next_block(T0);
     chain
-        .act("ex", &Action::Two(Action2::SetOpen { bits: 35 }))
+        .act("ex", &Action::Two(Action2::SetOpen { bits: 3 }))
         .unwrap();
     chain
         .act(
@@ -282,10 +282,7 @@ fn the_packed_events_unpack_to_the_models_rows() {
             .iter()
             .map(|d| psio::from_pssz::<OpenChanged>(d).unwrap())
             .collect::<Vec<_>>(),
-        [OpenChanged {
-            open: 35,
-            built: 35
-        }]
+        [OpenChanged { open: 3, built: 3 }]
     );
     let (block, _) = alice_sells_short(&mut chain);
     let p = position(&chain, "alice").expect("alice owes");
@@ -389,7 +386,7 @@ fn the_reads_say_the_parts_the_clock_the_parameters_and_the_debts() {
     );
     assert_eq!(
         public["public"]["config"],
-        json!({ "open": 35, "built": 35, "marginOpen": true })
+        json!({ "open": 3, "built": 3, "marginOpen": true })
     );
     let market = &public["public"]["market"];
     let (m, m2) = (&chain.model.markets[&MK], &chain.model.s2.markets[&MK]);

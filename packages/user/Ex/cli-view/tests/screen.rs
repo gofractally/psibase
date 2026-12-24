@@ -2718,7 +2718,7 @@ fn the_history_says_funds_moved_a_loan_and_a_payment_with_its_interest_in_the_to
     let mut host = Host::start();
     host.act(
         "ex",
-        Action::Two(ex_model::stage2::Action2::SetOpen { bits: 35 }),
+        Action::Two(ex_model::stage2::Action2::SetOpen { bits: 3 }),
     )
     .unwrap();
     // (1: 10,000 of token 1, here BTC, against 2,000,000.00 of token 2, which the market gave no name.)
@@ -3373,7 +3373,7 @@ fn margin_host_on(ledger: Ledger) -> Host {
     let mut host = Host::on(ledger);
     host.act(
         "ex",
-        Action::Two(ex_model::stage2::Action2::SetOpen { bits: 35 }),
+        Action::Two(ex_model::stage2::Action2::SetOpen { bits: 3 }),
     )
     .unwrap();
     for (quote, base_amount, quote_amount, base_name, quote_name) in [
