@@ -26,9 +26,10 @@ export type Page = {
     /**
      * Sends an intent; says `done` when it is applied (the words, or the words for that receipt; null: nothing is
      * said now, the caller says its word later by `toast`), or the page's words for the failure (`said`). Resolves to
-     * what was said of the failure, or null.
+     * what was said of the failure, or null. `collateral`: an amount of the collateral of the loan the intent is about,
+     * for reading (a refusal of the exchange's that names such an amount is said with it).
      */
-    act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string | null)): Promise<Said | null>;
+    act(intent: Promise<Receipt>, done: string | ((applied: Receipt) => string | null), collateral?: (atoms: Quantity) => string): Promise<Said | null>;
     /** The wallet is asked to let this app read the balances: `act`, which says "Wallet shown". */
     read(): Promise<Said | null>;
     /** The market shown is changed. */
@@ -236,6 +237,7 @@ export function stopWords(sell: boolean, state: StopState, here: boolean, price:
  * typed as it reads must pass, and a figure rounded for reading could say more than there is).
  */
 type Coin = (amount: Quantity, token: TokenId | null, whole?: boolean) => string;
+const MORE_NEEDED = "More collateral needed";
 const cannotNow = (r: Refusal, coin: Coin) => "This loan cannot be taken at this collateral now" + (r.more !== null ? `: ${coin(r.more, r.token)} more needed` : "");
 export const REFUSALS: Record<string, (r: Refusal, coin: Coin, name: (token: TokenId | null) => string) => string> = {
     NOT_OPEN: () => "Margin is not open yet",
@@ -243,7 +245,7 @@ export const REFUSALS: Record<string, (r: Refusal, coin: Coin, name: (token: Tok
     INSUFFICIENT: (r, coin) => (r.most !== null ? `Only ${coin(r.most, r.token, true)} available` : "Not enough balance"),
     OWES_OTHER: (r, _coin, name) => `You owe ${name(r.token)} in this market: repay it first`,
     BORROW_TOO_SMALL: (r, coin) => (r.least !== null ? `The least loan is ${coin(r.least, r.token, true)}` : "This loan is too small"),
-    UNDER_OPENING: (r, coin) => (r.more !== null ? `${coin(r.more, r.token)} more collateral needed` : "More collateral needed"),
+    UNDER_OPENING: (r, coin) => (r.more !== null ? `${coin(r.more, r.token)} more collateral needed` : MORE_NEEDED),
     COLLATERAL_IN_USE: () => "Your collateral is backing your loan",
     DEBT_LIMIT: () => "The pool lends no more of this now",
     RISK_GROUPS_IN_USE: cannotNow,
@@ -314,14 +316,28 @@ export const FORCED_COVER = "Forced cover";
 export const coverSold = (e: Pick<Entry, "side" | "base" | "quote">, m: Pick<Market, "base" | "quote">): [Quantity, TokenInfo] => (e.side === "SELL" ? [e.base ?? 0n, m.base] : [e.quote ?? 0n, m.quote]);
 export const coverCharge = (e: Pick<Entry, "fee" | "fee_token">): [Quantity, TokenId] | null => (e.fee !== null && e.fee_token !== null ? [e.fee, e.fee_token] : null);
 
-export const words = (refused: string): string => WORDS[refused] ?? refused.charAt(0).toUpperCase() + refused.slice(1);
+/**
+ * THE EXCHANGE'S OWN REFUSAL AT A PRESS THAT NAMES AN AMOUNT: the loan as it would stand needs so many atoms more of
+ * its collateral (`needs more collateral: N`, the service's sentence). Its figure; null: another sentence. (Nothing
+ * says it before the press: it depends on other people's loans, which no device is told.)
+ */
+export const needsMore = (refused: string): Quantity | null => {
+    const figure = /^needs more collateral: (\d+)$/.exec(refused);
+    return figure ? BigInt(figure[1]) : null;
+};
+export const words = (refused: string): string => WORDS[refused] ?? (needsMore(refused) !== null ? MORE_NEEDED : refused.charAt(0).toUpperCase() + refused.slice(1));
 /**
  * WHAT THE PAGE SAYS OF A RECEIPT THAT IS A REFUSAL (`lib/failure.ts`): by its kind, never the text as it came. The
  * exchange's own refusals (the service's sentence, the plugin's) are said by the table above; one the plugin knows by
  * a kind of its own (`KIND_WORDS`) is said in that kind's words.
  */
 const KIND_WORDS: Record<string, string> = { BAD_NAME: WORDS["bad name"] };
-export const said = (receipt: Pick<Receipt, "refused" | "undecided" | "kind">): Said => {
+/** `collateral`: an amount of the loan's collateral, for reading: a refusal that names one is said with it, as the form says it before a press. */
+export const said = (receipt: Pick<Receipt, "refused" | "undecided" | "kind">, collateral?: (atoms: Quantity) => string): Said => {
     const known = receipt.kind ? KIND_WORDS[receipt.kind] : undefined;
-    return known ? { text: known, calm: false, raw: null } : failureSaid(receipt.refused ?? "refused", receipt.undecided, words);
+    const sentence = (text: string) => {
+        const more = collateral ? needsMore(text) : null;
+        return more !== null && collateral ? `${collateral(more)} more collateral needed` : words(text);
+    };
+    return known ? { text: known, calm: false, raw: null } : failureSaid(receipt.refused ?? "refused", receipt.undecided, sentence);
 };
