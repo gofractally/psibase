@@ -183,7 +183,16 @@ pub struct World {
     pub bound: Vec<(String, u64)>,
     /// The history's records were read from the device.
     pub history_ready: bool,
+    /// THE HAND-OVERS FOR FORCED COVERS OF THE PERSON'S LOANS heard since
+    /// the plugin started, oldest first: (market, what the person's own
+    /// event 15 said), the newest [`HANDED_KEPT`]. In memory only: the
+    /// exchange keeps no line of a cover in anybody's history, so a plugin
+    /// that starts again has none of them.
+    pub handed: Vec<(u32, crate::picture::Cover)>,
 }
+
+/// How many hand-overs for forced covers are kept for the history.
+pub const HANDED_KEPT: usize = 100;
 
 impl World {
     /// WHETHER WHAT THE EXCHANGE SAYS OF THE PERSON'S MARGIN ACCOUNT OF A
@@ -259,6 +268,11 @@ impl World {
         };
         if !mine.followed || !self.held.followed {
             return true;
+        }
+        // A forced cover of the token owed there was heard of, and the read that says what
+        // is owed now has not come: what is held of the loan is of an earlier block.
+        if mine.stale.contains_key(&market) {
+            return false;
         }
         let heard = mine.block >= self.held.block;
         match mine.rows.get(&market) {
@@ -510,12 +524,27 @@ impl Root {
             return Ok(None);
         };
         let (id, base, quote) = (open.market.id, open.market.base, open.market.quote);
-        let row = |token: u32| w.held.margin.get(&(id, token)).copied().unwrap_or(0);
+        // WHAT A FORCED COVER TOOK AND THE ACCOUNT HAS YET TO HAND OVER is in the wallet's row
+        // still and is the person's no more: it leaves with their next action in the market
+        // (or with anybody's that collects it), before anything else of that action.
+        let behind = mine.behind.get(&id);
+        let row = |token: u32| {
+            let due = behind
+                .filter(|b| b.cover.token != token)
+                .map_or(0, |b| b.cover.sold);
+            w.held
+                .margin
+                .get(&(id, token))
+                .copied()
+                .unwrap_or(0)
+                .saturating_sub(due)
+        };
         Ok(Some(preview::Me {
             spot: Some(spot),
             margin: (row(base), row(quote)),
-            owes: mine.owes.get(&id).cloned(),
+            owes: mine.owes.get(&id).copied(),
             ratio: mine.ratio.get(&id).copied().unwrap_or_default(),
+            keeps: behind.map(|b| b.keeps),
         }))
     }
 
@@ -558,6 +587,29 @@ impl Root {
             },
             owes: preview::owes(open, &me)?,
         }))
+    }
+
+    /// THE LINES OF THE FORCED COVERS of the person's loans: those their
+    /// margin accounts have handed over for since the plugin started (the
+    /// person's own event 15), and those not handed over for yet (the read
+    /// of what they owe). Of the markets the picture knows the tokens of.
+    fn covers(&self, w: &World) -> Vec<Entry> {
+        let behind = w
+            .picture
+            .mine
+            .iter()
+            .filter(|mine| mine.user == self.user)
+            .flat_map(|mine| mine.behind.iter().map(|(market, b)| (*market, b.cover)));
+        let now = self.now;
+        w.handed
+            .iter()
+            .copied()
+            .chain(behind)
+            .filter_map(|(market, cover)| {
+                let m = w.picture.market(market)?;
+                Some(history::cover_entry(market, m.base, m.quote, &cover, now))
+            })
+            .collect()
     }
 
     /// Whether this device has a live picture of `market`.
@@ -877,17 +929,19 @@ impl Root {
     /// holds nothing and owes nothing too); of all (null), at most 100:
     /// the markets in which they owe and those whose margin account the
     /// wallet says holds something (of the tokens of the markets this
-    /// device knows). What an account HOLDS is the wallet's figure, live;
-    /// what is OWED is the exchange's, by its own arithmetic, as of
-    /// `Owes.asOf`. A row is said once its market is open here (selecting
-    /// this opens each: its pool, book, tape and every event of it) and
-    /// the wallet has said both its tokens.
+    /// device knows). What an account HOLDS is the wallet's figure, live,
+    /// less what a forced cover sold and the account has yet to hand
+    /// over; what is OWED is the exchange's, forced covers in it, by its
+    /// own arithmetic, as of `Owes.asOf`. A row is said once its market
+    /// is open here (selecting this opens each: its pool, book, tape and
+    /// every event of it) and the wallet has said both its tokens.
     fn positions(&self, market: Option<u32>) -> Result<Vec<Position>, String> {
         let found = self.mine(|w, mine| {
             let markets: Vec<u32> = match market {
                 Some(market) => vec![market],
                 None => {
                     let mut all: BTreeSet<u32> = mine.owes.keys().copied().collect();
+                    all.extend(mine.behind.keys().copied());
                     all.extend(
                         w.held
                             .margin
@@ -1098,13 +1152,16 @@ impl Root {
     /// move paid back some of a loan), MOVE (funds moved into or out of a
     /// margin account), FORCED_COVER (the exchange sold some of a margin
     /// account's collateral and paid its loan down with it), DEPOSIT,
-    /// WITHDRAW. The trade, loan and cover lines are the exchange's own
-    /// lines of the person, as many as it keeps; what filled a resting
-    /// order, one fill at a time, is kept by nobody (the order's row says
-    /// what rests and what is ready: `orders`). The deposits, withdrawals,
-    /// payouts, moves and pool lines are the person's transfers with the
-    /// exchange, as the wallet records them. Whether a line may be
-    /// missing: `historyState`.
+    /// WITHDRAW. The trade and loan lines are the exchange's own lines of
+    /// the person, as many as it keeps; what filled a resting order, one
+    /// fill at a time, is kept by nobody (the order's row says what rests
+    /// and what is ready: `orders`). The deposits, withdrawals, payouts,
+    /// moves and pool lines are the person's transfers with the exchange,
+    /// as the wallet records them. A forced cover's line is what the
+    /// exchange says of the loan itself: it keeps no line of one, and
+    /// once the account has handed over what was sold the line is held in
+    /// memory only (`Entry`). Whether a line may be missing:
+    /// `historyState`.
     fn history(
         &self,
         market: Option<u32>,
@@ -1116,11 +1173,15 @@ impl Root {
         self.signed_in()?;
         let last = last.unwrap_or(100).min(100) as usize;
         self.touched.borrow_mut().history = true;
+        // The person's part says the forced covers their margin accounts have not handed over for: it is
+        // wanted with the history. (Where it cannot be held the other lines are said all the same.)
+        let _ = self.mine(|_, _| ());
         let w = self.world.borrow();
         let select = |w: &World| {
             history::select(
                 &w.history,
                 &w.lines,
+                &self.covers(w),
                 market,
                 what.as_deref(),
                 order,

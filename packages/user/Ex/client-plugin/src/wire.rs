@@ -5,10 +5,11 @@
 
 use crate::history::{Line, Stand};
 use crate::picture::{
-    Base, Candle, Clock, Ev, Gen, MarketP, Mine, MyOrder, Open, Point, Rank, Side, Trade, Two,
+    Base, Behind, Candle, Clock, Cover, Ev, Gen, MarketP, Mine, MyOrder, Open, Owed, Point, Rank,
+    Side, Trade, Two,
 };
 use ex_model::cover::Chase;
-use ex_model::margin::{Debt, Position};
+use ex_model::margin::Debt;
 use ex_model::params::MarginParams;
 use ex_model::wide::W;
 use ex_model::Price;
@@ -60,6 +61,7 @@ pub mod index {
     pub const COVERED: u8 = 15;
     pub const PARAMS_CHANGED: u8 = 16;
     pub const OPEN_CHANGED: u8 = 17;
+    pub const ORDER_UNPAID: u8 = 18;
 }
 
 // The records, fields in the order of actions.md section 5 (pssz).
@@ -212,10 +214,15 @@ pub struct CoverMade {
     pub accounts: u32,
     pub seq: u64,
 }
-/// 15, sent to its account alone (margin part 3): a forced cover touched
-/// that account's loan in `market`. `sold`: atoms of the other token that
-/// left its margin account, the charge in it; `repaid`: atoms of `token`
-/// (the token owed) it owes less; `charge`: atoms of the token sold.
+/// 15, sent to its account alone (margin part 3): THE HAND-OVER. The action
+/// that brings the account's loan in `market` to date (its own next action
+/// there, or anybody's that collects it) says ONE for all the forced covers
+/// of its group since it was last brought to date. `sold`: atoms of the
+/// other token that leave its margin account in that action, the charge in
+/// it; `repaid`: atoms of `token` (the token owed) it owes less; `charge`:
+/// atoms of the token sold; `covers`: how many covers the event says;
+/// `time`, `seq`: the last of them, its own second and its number on the
+/// tape (event 13's), not the action's.
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct Covered {
     pub account: AccountNumber,
@@ -224,6 +231,18 @@ pub struct Covered {
     pub sold: u64,
     pub repaid: u64,
     pub charge: u64,
+    pub covers: u32,
+    pub time: u32,
+    pub seq: u64,
+}
+/// 18, sent to its account alone: what a claim left unpaid on an order,
+/// whenever it changes; the absolute value. After the order's event 4.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct OrderUnpaid {
+    pub account: AccountNumber,
+    pub order: u64,
+    pub market: u32,
+    pub unpaid: u64,
 }
 /// 11: a token's debt row in a market, whole.
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
@@ -239,7 +258,7 @@ pub struct DebtChanged {
     pub residual: u128,
     pub steps: u32,
 }
-/// A market's parameters: 25 numbers, in the order of `MarginParams::fields`.
+/// A market's parameters: 29 numbers, in the order of `MarginParams::fields`.
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct ParamsW {
     pub speed_ppm: u32,
@@ -267,6 +286,10 @@ pub struct ParamsW {
     pub rate_catchup_max: u32,
     pub cover_min: u32,
     pub chase_window: u32,
+    pub sweep: u32,
+    pub rounding_atoms: u32,
+    pub rounding_debt: u32,
+    pub collect_most: u32,
 }
 impl ParamsW {
     fn params(&self) -> MarginParams {
@@ -327,7 +350,10 @@ impl ParamsW {
             self.rate_initial_ppm,
             self.rate_catchup_max,
         );
-        (p.cover.cover_min, p.cover.chase_window) = (self.cover_min, self.chase_window);
+        let c = &mut p.cover;
+        (c.cover_min, c.chase_window, c.sweep) = (self.cover_min, self.chase_window, self.sweep);
+        (c.rounding_atoms, c.rounding_debt, c.collect_most) =
+            (self.rounding_atoms, self.rounding_debt, self.collect_most);
         p
     }
 }
@@ -472,7 +498,7 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
                 market: e.market,
                 held: e.held,
                 // (Units 0: nothing is owed.)
-                owes: (e.units != 0).then_some(Position {
+                owes: (e.units != 0).then_some(Owed {
                     token: e.token,
                     step: e.step,
                     units: e.units,
@@ -498,6 +524,23 @@ pub fn event(body: &[u8], service: u64) -> Option<Ev> {
             Ev::Covered {
                 account: e.account.value,
                 market: e.market,
+                cover: Cover {
+                    token: e.token,
+                    sold: e.sold,
+                    repaid: e.repaid,
+                    charge: e.charge,
+                    covers: e.covers,
+                    time: e.time,
+                    seq: e.seq,
+                },
+            }
+        }
+        index::ORDER_UNPAID => {
+            let e = psio::from_pssz::<OrderUnpaid>(data).ok()?;
+            Ev::OrderUnpaid {
+                account: e.account.value,
+                order: e.order,
+                unpaid: e.unpaid,
             }
         }
         index::DEBT_CHANGED => {
@@ -544,10 +587,11 @@ const LEVEL: &str =
     "edges { node { price { m x } generation remaining shares acc } } pageInfo { hasNextPage }";
 const TRADE: &str = "seq side base quote px { m x } time cover";
 const ORDER: &str =
-    "id market side kind mode price { m x } generation shares acc0 remaining claimable open";
-/// What the person owes in a market (`me.margin`).
+    "id market side kind mode price { m x } generation shares acc0 remaining claimable unpaid open";
+/// What the person owes in a market (`me.margin`): the loan as it truly is
+/// now, and the forced covers its margin account has not handed over for.
 const OWED: &str =
-    "edges { node { market token units step principal cost ratio } } pageInfo { hasNextPage endCursor }";
+    "edges { node { market token units step principal cost ratio keeps owes covers seq time repaid charge } } pageInfo { hasNextPage endCursor }";
 
 /// What stage 2 adds to an open market's row: its surcharge pots (by the
 /// name the model's vector asks them, `surchargePot`), its clock, its
@@ -672,6 +716,13 @@ pub fn points_query(market: u32, interval: u32, before: Option<u32>) -> String {
 pub fn mine_query(user: u64) -> String {
     let user = crate::names::text(user);
     format!("query {{ me(user: \"{user}\") {{ orders(first: 100) {{ edges {{ node {{ {ORDER} }} }} pageInfo {{ hasNextPage endCursor }} }} margin(first: 100) {{ {OWED} }} }} }}")
+}
+
+/// What the person owes, alone: read again when a forced cover of a token
+/// they owe was heard of (`picture::Mine::stale`).
+pub fn owed_query(user: u64) -> String {
+    let user = crate::names::text(user);
+    format!("query {{ me(user: \"{user}\") {{ margin(first: 100) {{ {OWED} }} }} }}")
 }
 
 /// A further page of the person's orders.
@@ -1039,6 +1090,55 @@ struct JOwed {
     /// bits, as decimal text); "0": none is written.
     #[serde(deserialize_with = "text_wide")]
     ratio: W,
+    /// What of the margin account's row stays counted for the loan, and
+    /// what of it that row has yet to hand the pool.
+    #[serde(deserialize_with = "u64_any")]
+    keeps: u64,
+    #[serde(deserialize_with = "u64_any")]
+    owes: u64,
+    /// The forced covers of the loan's group since its row was last
+    /// written (0: none, and the four after it are 0): the number on the
+    /// tape and the second of the last of them, and the person's part of
+    /// what they paid back and of their charge.
+    covers: u32,
+    #[serde(deserialize_with = "u64_any")]
+    seq: u64,
+    time: u32,
+    #[serde(deserialize_with = "u64_any")]
+    repaid: u64,
+    #[serde(deserialize_with = "u64_any")]
+    charge: u64,
+}
+
+/// One market's row of what the person owes, as the picture keeps it: the
+/// loan (none: its group was covered whole, nothing is owed), the
+/// collateral a unit a cover wrote on its group (zero: none), and the
+/// covers its margin account has not handed over for (none: it has).
+pub type OwedRow = (u32, Option<Owed>, W, Option<Behind>);
+
+impl JOwed {
+    fn row(&self) -> OwedRow {
+        let owed = (self.units != 0).then_some(Owed {
+            token: self.token,
+            step: self.step,
+            units: self.units,
+            principal: self.principal,
+            cost: self.cost,
+        });
+        let behind = (self.covers != 0).then_some(Behind {
+            cover: Cover {
+                token: self.token,
+                sold: self.owes,
+                repaid: self.repaid,
+                charge: self.charge,
+                covers: self.covers,
+                time: self.time,
+                seq: self.seq,
+            },
+            keeps: self.keeps,
+        });
+        (self.market, owed, self.ratio, behind)
+    }
 }
 
 /// A packed 256-bit figure as the model's wide number (limb 0 the least).
@@ -1161,6 +1261,10 @@ struct JOrder {
     remaining: u64,
     #[serde(deserialize_with = "u64_any")]
     claimable: u64,
+    /// What a claim left unpaid on the order. REQUIRED: `claimable` has it
+    /// in it, and the picture keeps the two apart.
+    #[serde(deserialize_with = "u64_any")]
+    unpaid: u64,
     open: bool,
 }
 impl JOrder {
@@ -1185,6 +1289,7 @@ impl JOrder {
             margin,
             remaining: self.remaining,
             earned: self.claimable,
+            unpaid: self.unpaid,
             open: self.open,
         })
     }
@@ -1471,35 +1576,22 @@ pub fn mine(body: &[u8], block: u32, user: u64) -> Result<(Mine, Option<String>)
         block,
         followed: true,
         user,
-        owes: margin
-            .edges
-            .iter()
-            .map(|e| {
-                let o = &e.node;
-                (
-                    o.market,
-                    Position {
-                        token: o.token,
-                        step: o.step,
-                        units: o.units,
-                        principal: o.principal,
-                        cost: o.cost,
-                    },
-                )
-            })
-            .collect(),
         ..Mine::default()
     };
-    mine.ratio = margin
-        .edges
-        .iter()
-        .filter(|e| !e.node.ratio.is_zero())
-        .map(|e| (e.node.market, e.node.ratio))
-        .collect();
+    for e in &margin.edges {
+        mine.owed(e.node.row());
+    }
     for e in &orders.edges {
         mine.put(e.node.order()?);
     }
     Ok((mine, next))
+}
+
+/// The answer of [`owed_query`]: one row a market in which the person owes
+/// or has yet to hand over for a cover.
+pub fn owed(body: &[u8]) -> Result<Vec<OwedRow>, String> {
+    let margin = me(body)?.margin.ok_or_else(|| missing("margin"))?;
+    Ok(margin.edges.iter().map(|e| e.node.row()).collect())
 }
 
 pub fn orders_page(body: &[u8]) -> Result<(Vec<MyOrder>, Option<String>), String> {
@@ -1555,15 +1647,10 @@ pub fn lines(body: &[u8]) -> Result<(Vec<Line>, Option<Stand>), String> {
                 "EXITED" => crate::history::Kind::Exited,
                 "BORROWED" => crate::history::Kind::Borrowed,
                 "MOVED" => crate::history::Kind::Moved,
-                "COVERED" => crate::history::Kind::Covered,
                 other => return Err(format!("the exchange's answer: a line of kind {other}")),
             };
-            // (A loan's line and a forced cover's are of a token: the exchange says which.)
-            let of_a_loan = [
-                crate::history::Kind::Borrowed,
-                crate::history::Kind::Covered,
-            ];
-            if of_a_loan.contains(&kind) && l.loan_token.is_none() {
+            // (A loan's line is of a token: the exchange says which.)
+            if kind == crate::history::Kind::Borrowed && l.loan_token.is_none() {
                 return Err(missing("history.loanToken"));
             }
             Ok(Line {

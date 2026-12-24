@@ -2,7 +2,7 @@
 //! what to ask next, and what an answer changes. The asking and the
 //! device's table are the caller's.
 //!
-//! A LINE OF THE HISTORY IS READ FROM ONE OF TWO PLACES, and from nowhere
+//! A LINE OF THE HISTORY IS READ FROM ONE OF THREE PLACES, and from nowhere
 //! else; NO KIND OF LINE HAS TWO SOURCES, and none falls back on the other:
 //!
 //! - THE PERSON'S TRANSFERS WITH `ex`, from the wallet's record of the
@@ -20,13 +20,22 @@
 //!   what only the exchange knows. The trades they made as the taker, with
 //!   the price and the fee (FILL); a loan taken when an order was posted
 //!   (BORROW); a loan paid back by a payout or by a move into the margin
-//!   account, with the interest in it (REPAY); a forced cover
-//!   (FORCED_COVER). The exchange's index keeps the newest of them, a
-//!   line an action of the person's own, and answers them to the person
-//!   alone. ITS LINES OF A PAYOUT, A MOVE AND A POOL ARE NOT SHOWN: the
-//!   transfer says each of those. Of such a line only what the transfer
-//!   cannot say is shown, as a line of its own: what it paid back of a
-//!   loan and the interest in that (REPAY).
+//!   account, with the interest in it (REPAY). The exchange's index keeps
+//!   the newest of them, a line an action of the person's own, and answers
+//!   them to the person alone. ITS LINES OF A PAYOUT, A MOVE AND A POOL
+//!   ARE NOT SHOWN: the transfer says each of those. Of such a line only
+//!   what the transfer cannot say is shown, as a line of its own: what it
+//!   paid back of a loan and the interest in that (REPAY).
+//! - THE FORCED COVERS OF THE PERSON'S LOANS (FORCED_COVER), from what the
+//!   exchange says of the loan itself ([`cover_entry`]): THE EXCHANGE
+//!   KEEPS NO LINE OF A COVER IN ANYBODY'S HISTORY (a cover is nobody's
+//!   own action). While the margin account has not handed over for the
+//!   covers, the read of the loan says them (`me.margin`: how many, the
+//!   last one's time, what they paid back, the charge, what leaves the
+//!   account); when it hands over, the person's own event 15 says the
+//!   same figures once, and nothing says them again. So such a line is
+//!   held in memory from that event on: A PLUGIN THAT STARTS AGAIN AFTER
+//!   THE HAND-OVER HAS NO LINE OF THE COVER.
 //!
 //! Nothing says what a resting order was filled by, one fill at a time:
 //! nobody keeps that. What an order still has resting and what it has
@@ -76,7 +85,8 @@
 //! the oldest it keeps, every transfer walked is shown, however old.
 
 use crate::memo::what;
-use ex_client_api::live::{Entry, Ratio, BUY};
+use crate::picture::Cover;
+use ex_client_api::live::{Entry, Ratio, BUY, SELL};
 use std::collections::BTreeMap;
 
 /// A record this much older than the device's clock is final.
@@ -379,9 +389,6 @@ pub enum Kind {
     Exited,
     Borrowed,
     Moved,
-    /// A forced cover touched the person's loan (margin part 3): the
-    /// exchange's doing, in an action of anybody's.
-    Covered,
 }
 
 /// One line of `me.history` as the exchange answers it.
@@ -424,9 +431,9 @@ pub struct Line {
 /// order the placing left resting; of a MARGIN order, what the action
 /// borrowed, paid back, and the interest in that. A loan at an order's
 /// posting (BORROW): what was borrowed, of the token the order offers. A
-/// forced cover (FORCED_COVER). A LOAN PAID BACK BY A PAYOUT OR BY A MOVE
-/// INTO THE MARGIN ACCOUNT (REPAY): how much of the token owed, and the
-/// interest in that; the payout's one order, or that it was a move (`to`).
+/// LOAN PAID BACK BY A PAYOUT OR BY A MOVE INTO THE MARGIN ACCOUNT (REPAY):
+/// how much of the token owed, and the interest in that; the payout's one
+/// order, or that it was a move (`to`).
 ///
 /// NOT SHOWN, because the person's transfer says each (`memo.rs`): a
 /// payout, a move, a pool entered or left. A payout's and a move's line is
@@ -453,32 +460,6 @@ pub fn entry(l: &Line) -> Entry {
             // (The loan's token is the exchange's to say: a loan's line has it.)
             token: l.loan_token.unwrap_or_default(),
             amount: l.borrowed,
-            ..common
-        },
-        // (The exchange sold collateral and paid the loan down with it. The charge is of the token sold,
-        // which is the one of the market's two that is not owed.)
-        Kind::Covered => Entry {
-            what: what::FORCED_COVER.into(),
-            side: Some(l.side.clone()),
-            token: l.loan_token.unwrap_or_default(),
-            amount: l.repaid,
-            incoming: false,
-            base: Some(l.base),
-            quote: Some(l.quote),
-            fee: Some(l.fee),
-            fee_token: l.loan_token.map(|owed| {
-                if owed == l.base_token {
-                    l.quote_token
-                } else {
-                    l.base_token
-                }
-            }),
-            avg: (l.base != 0).then_some(Ratio {
-                quote: l.quote,
-                base: l.base,
-            }),
-            // (The exchange says no interest of a cover's payment.)
-            interest: None,
             ..common
         },
         Kind::Took => {
@@ -514,6 +495,48 @@ pub fn entry(l: &Line) -> Entry {
             what: what::NONE.into(),
             ..Entry::default()
         },
+    }
+}
+
+/// THE LINE OF THE FORCED COVERS OF A LOAN that one hand-over is for (all of
+/// the loan's group since its row was last written, said together: the
+/// exchange says them so), in a market of tokens `base` and `quote`. THE
+/// EXCHANGE'S OWN FIGURES, none worked out here: what leaves the margin
+/// account (`sold`, the charge in it), of the market's token that is not
+/// owed; what is owed less (`repaid`); the charge, of the token sold; the
+/// time of the last of the covers. `side`: SELL where the quote token is
+/// owed (base was sold), BUY where the base is (it was bought back).
+pub fn cover_entry(market: u32, base: u32, quote: u32, c: &Cover, now: u32) -> Entry {
+    let sells = c.token == quote;
+    let (b, q) = if sells {
+        (c.sold, c.repaid)
+    } else {
+        (c.repaid, c.sold)
+    };
+    // (Its place among the lines of its second: above the exchange's lines, by its number on the tape.)
+    let low = 0x4000_0000 | (((c.seq >> 32) & 0x7fff) << 15) | (c.seq & 0x7fff);
+    Entry {
+        seq: order_key(c.time, true, low),
+        time: c.time,
+        what: what::FORCED_COVER.into(),
+        market: Some(market),
+        side: Some(if sells { SELL } else { BUY }.to_string()),
+        token: c.token,
+        amount: c.repaid,
+        incoming: false,
+        base: Some(b),
+        quote: Some(q),
+        fee: Some(c.charge),
+        fee_token: Some(if sells { base } else { quote }),
+        avg: (b != 0).then_some(Ratio { quote: q, base: b }),
+        is_final: now.saturating_sub(c.time) > FINAL_AGE_S,
+        mode: Some("MARGIN".to_string()),
+        borrowed: Some(0),
+        repaid: Some(c.repaid),
+        // (The exchange says no interest of a cover's payment.)
+        interest: None,
+        loan_token: Some(c.token),
+        ..Entry::default()
     }
 }
 
@@ -742,10 +765,13 @@ impl Lines {
 /// line's `seq`) that fit. From the transfers walked, the lines a transfer
 /// is; from the exchange's own lines of the person, those that only the
 /// exchange can say ([`entry`]): a line it keeps of something a transfer
-/// says is not shown a second time.
+/// says is not shown a second time; and `covers`, the lines of the forced
+/// covers of the person's loans ([`cover_entry`]).
+#[allow(clippy::too_many_arguments)]
 pub fn select(
     transfers: &Reader,
     lines: &Lines,
+    covers: &[Entry],
     market: Option<u32>,
     what: Option<&[String]>,
     order: Option<u64>,
@@ -757,6 +783,7 @@ pub fn select(
     let own = lines
         .rows
         .values()
+        .chain(covers)
         .filter(|e| e.what != what::NONE && e.time >= from)
         .cloned();
     // (Above an unfinished walk's gap every transfer is shown; below it only once it is closed.)

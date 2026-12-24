@@ -596,11 +596,19 @@ fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result
                                 }
                             }
                         }
-                        // A FORCED COVER TOUCHED THE PERSON'S LOAN, in an action of anybody's: its line is in an
-                        // answer as of this block, and the index is to have taken that action's record of the
-                        // market (asked with the lines, as after an action of the person's own).
-                        Ev::Covered { account, market } if account == user => {
-                            w.lines.note(update.block, Some(*market));
+                        // THE HAND-OVER FOR FORCED COVERS OF THE PERSON'S LOAN, in their own action or in
+                        // anybody's: what the event says is all that will ever say it (the exchange keeps no
+                        // line of a cover in anybody's history), so it is kept, in memory, for the history's
+                        // line of it.
+                        Ev::Covered {
+                            account,
+                            market,
+                            cover,
+                        } if account == user => {
+                            w.handed.push((*market, *cover));
+                            if w.handed.len() > query::HANDED_KEPT {
+                                w.handed.remove(0);
+                            }
                         }
                         _ => {}
                     }
@@ -646,6 +654,8 @@ fn ended(part: &Part, why: &str) {
                 // A fork: of the history only what is final stands.
                 w.history.reset();
                 w.lines.reset();
+                // (A hand-over heard on the fork that is gone was not made.)
+                w.handed.clear();
             }
         }
     }
@@ -726,6 +736,25 @@ async fn after(part: &Part) -> Result<()> {
                     }
                 }
                 w.orders_after = more;
+            }
+            // A FORCED COVER OF A TOKEN THE PERSON OWES WAS HEARD OF (event 13, which names no account): what
+            // they owe is read again, as of the block that said it. One read for each such event that their
+            // own event 10 did not follow; nothing is read for any other block, and no clock reads.
+            loop {
+                let due = w
+                    .borrow()
+                    .picture
+                    .mine
+                    .as_ref()
+                    .filter(|m| m.user == *user && !m.stale.is_empty())
+                    .map(|m| m.block);
+                let Some(block) = due else { break };
+                let (body, _) = read(wire::owed_query(*user), block).await?;
+                let rows = wire::owed(&body).map_err(Error::new)?;
+                let mut w = w.borrow_mut();
+                if let Some(mine) = w.picture.mine.as_mut().filter(|m| m.user == *user) {
+                    mine.read_again(rows);
+                }
             }
             let bound = std::mem::take(&mut w.borrow_mut().bound);
             for (key, order) in bound {

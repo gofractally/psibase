@@ -39,9 +39,8 @@ pub const LINE_EXITED: u8 = 4;
 /// row.
 pub const LINE_BORROWED: u8 = 5;
 pub const LINE_MOVED: u8 = 6;
-/// MARGIN, PART 3 (assumed of the index): a forced cover touched the person's loan. One line for each
-/// event 15, of ITS account (the covered one, whoever sent the action).
-pub const LINE_COVERED: u8 = 7;
+// (MARGIN, PART 3: a forced cover leaves NO line in anybody's history. The index keeps its row of the tape
+// and counts its record; nothing else.)
 /// Where a move's funds went (`LineRow::to`).
 pub const TO_MARGIN: u8 = 1;
 pub const TO_SPOT: u8 = 2;
@@ -190,7 +189,7 @@ struct DebtChanged {
     residual: u128,
     steps: u32,
 }
-/// `MarginParams`: one record of 25 numbers, in the order of `MarginParams::fields`.
+/// `MarginParams`: one record of 29 numbers, in the order of `MarginParams::fields`.
 #[derive(PsszPack)]
 struct ParamsW {
     speed_ppm: u32,
@@ -218,6 +217,10 @@ struct ParamsW {
     rate_catchup_max: u32,
     cover_min: u32,
     chase_window: u32,
+    sweep: u32,
+    rounding_atoms: u32,
+    rounding_debt: u32,
+    collect_most: u32,
 }
 #[derive(PsszPack)]
 struct ParamsChanged {
@@ -257,7 +260,8 @@ struct CoverMade {
     /// Its number on the tape, in the sequence trades and covers share.
     seq: u64,
 }
-/// 15, to the account alone: what a cover took of its position.
+/// 15, to the account alone: the hand-over for the covers of its group since its position was last
+/// written, all in one.
 #[derive(PsszPack)]
 struct Covered {
     account: AccountNumber,
@@ -266,6 +270,17 @@ struct Covered {
     sold: u64,
     repaid: u64,
     charge: u64,
+    covers: u32,
+    time: u32,
+    seq: u64,
+}
+/// 18, to the account alone: what a claim left unpaid on an order.
+#[derive(PsszPack)]
+struct OrderUnpaid {
+    account: AccountNumber,
+    order: u64,
+    market: u32,
+    unpaid: u64,
 }
 
 /// A 256-bit figure of the model as it is packed (limb 0 the least).
@@ -302,6 +317,10 @@ fn params_w(p: &MarginParams) -> ParamsW {
         rate_catchup_max: p.pos.rate_catchup_max,
         cover_min: p.cover.cover_min,
         chase_window: p.cover.chase_window,
+        sweep: p.cover.sweep,
+        rounding_atoms: p.cover.rounding_atoms,
+        rounding_debt: p.cover.rounding_debt,
+        collect_most: p.cover.collect_most,
     }
 }
 
@@ -476,6 +495,9 @@ fn record2(e: &Event2) -> Option<(u8, Option<String>, Vec<u8>)> {
             sold,
             repaid,
             charge,
+            covers,
+            time,
+            seq,
         }) => (
             15,
             Some(of.clone()),
@@ -486,6 +508,24 @@ fn record2(e: &Event2) -> Option<(u8, Option<String>, Vec<u8>)> {
                 sold: *sold,
                 repaid: *repaid,
                 charge: *charge,
+                covers: *covers,
+                time: *time,
+                seq: *seq,
+            }),
+        ),
+        Event2::Cover(CoverEvent::OrderUnpaid {
+            account: of,
+            order,
+            market,
+            unpaid,
+        }) => (
+            18,
+            Some(of.clone()),
+            psio::to_pssz(&OrderUnpaid {
+                account: account(of),
+                order: *order,
+                market: *market,
+                unpaid: *unpaid,
             }),
         ),
         Event2::QueueChanged { .. } | Event2::ExitChanged { .. } => return None,
@@ -819,7 +859,6 @@ fn kind_word(kind: u8) -> &'static str {
         LINE_EXITED => "EXITED",
         LINE_BORROWED => "BORROWED",
         LINE_MOVED => "MOVED",
-        LINE_COVERED => "COVERED",
         _ => "PAID",
     }
 }
@@ -895,15 +934,13 @@ pub struct PersonIndex {
 }
 
 /// What ONE action hands the index (`ex::index::Record`): its market, and
-/// the SENDER's own line where the action leaves one.
+/// the SENDER's own line where the action leaves one. (MARGIN, PART 3: a
+/// forced cover that has a row on the tape hands a record of its own,
+/// before its action's: counted, and no line of anybody's.)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Handed {
     pub market: u32,
     pub line: Option<(String, LineRow)>,
-    /// MARGIN, PART 3 (assumed of the index): the lines of the accounts whose loans the action's forced
-    /// covers touched, one for each event 15 and in their order. A cover is made before the action's own
-    /// effect, so these are written before the sender's own line.
-    pub covered: Vec<(String, LineRow)>,
 }
 
 #[derive(Debug, Clone)]
@@ -1142,8 +1179,7 @@ impl MockEx {
             // the sender's lines and to nobody else's.
             for h in &b.handed {
                 *self.done.entry(h.market).or_default() += 1;
-                // (The covered accounts' lines first, then the sender's own.)
-                for (who, line) in h.covered.iter().chain(&h.line) {
+                if let Some((who, line)) = &h.line {
                     let person = self.people.entry(who.clone()).or_default();
                     person.lines.push_back(*line);
                     person.written += 1;
@@ -1208,21 +1244,20 @@ impl MockEx {
             self.tokens
                 .record(self.time, *token, from, to, *amount, sender, "", "");
         }
-        // (An action that covered somebody hands the index a record though it leaves the sender no line.)
-        let covered = self.covered(&out);
-        let handed = match self.handed(sender, action, &out, &principal, order_was) {
-            Some(h) => Some(Handed { covered, ..h }),
-            None => covered.first().map(|(_, l)| l.market).map(|market| Handed {
-                market,
-                line: None,
-                covered,
-            }),
-        };
+        let handed = self.handed(sender, action, &out, &principal, order_was);
         let rows = ex_model::tape::rows_of(&self.model, &out, Faults::NONE);
+        // (A forced cover's row of the tape is a record of its own, handed before its action's.)
+        let covers = rows
+            .iter()
+            .filter(|(_, row)| row.cover)
+            .map(|(market, _)| Handed {
+                market: *market,
+                line: None,
+            });
         let open = self.blocks.last_mut().expect("an open block");
         open.events.extend(out.events.iter().cloned());
         open.sent.extend(in_order(&out));
-        open.handed.extend(handed);
+        open.handed.extend(covers.chain(handed));
         open.rows.extend(rows);
         Ok(out)
     }
@@ -1483,54 +1518,7 @@ impl MockEx {
         Some(Handed {
             market,
             line: line.map(|l| (sender.to_string(), l)),
-            covered: vec![],
         })
-    }
-
-    /// MARGIN, PART 3 (assumed of the index): THE LINE OF A FORCED COVER, one for each event 15 of the
-    /// action, of the account the event is sent to. The event's own three figures and nothing worked out:
-    /// `sold` (atoms of the collateral's token that left the margin account, the charge in it), `repaid`
-    /// (atoms of the token owed) and `charge` (atoms of the token sold). Where the QUOTE was owed, base
-    /// was sold for it: `side` SELL, `base` what was sold, `quote` what was paid back. Where the BASE was
-    /// owed, base was bought back with quote: `side` BUY, `base` what was paid back, `quote` what was
-    /// sold. `fee`: the charge; `repaid` and `loanToken`: what was paid back, and of which token; `mode`
-    /// MARGIN. No interest is said on it.
-    fn covered(&self, out: &Outcome) -> Vec<(String, LineRow)> {
-        out.more
-            .events
-            .iter()
-            .filter_map(|e| match e {
-                Event2::Cover(CoverEvent::Covered {
-                    account,
-                    market,
-                    token,
-                    sold,
-                    repaid,
-                    charge,
-                }) => {
-                    let sell = *token == self.model.markets.get(market)?.quote;
-                    let (base, quote) = if sell {
-                        (*sold, *repaid)
-                    } else {
-                        (*repaid, *sold)
-                    };
-                    Some((
-                        account.clone(),
-                        LineRow {
-                            side: if sell { ASK } else { BID },
-                            base,
-                            quote,
-                            fee: *charge,
-                            mode: 1,
-                            repaid: *repaid,
-                            loan_token: *token,
-                            ..LineRow::of(LINE_COVERED, *market, self.time)
-                        },
-                    ))
-                }
-                _ => None,
-            })
-            .collect()
     }
 
     /// The line of a pool entered or left: what was pooled, and nothing else.
@@ -1843,7 +1831,8 @@ impl MockEx {
         json!({
             "id": id, "market": o.market, "side": side_word(o.side), "kind": kind, "mode": mode,
             "price": price(o.price), "generation": o.g, "shares": o.s.to_string(), "acc0": o.acc0.to_string(),
-            "remaining": remaining, "claimable": claimable.unwrap_or(u64::MAX), "open": gen.open,
+            "remaining": remaining, "claimable": claimable.unwrap_or(u64::MAX), "unpaid": o.unpaid,
+            "open": gen.open,
         })
     }
 
@@ -1910,9 +1899,11 @@ impl MockEx {
                 page_size(field, "last", 100),
                 field.number("before").unwrap_or(u64::MAX),
             ),
-            // WHAT THE PERSON OWES (assumed of the query service): one row for each market in which they
-            // owe something, in the order of the markets; the cursor is the market. (What their margin
-            // rows hold is the token service's to say: the wallet's `heldBy`.)
+            // WHAT THE PERSON OWES, as the query service says it: one row for each market in which they have
+            // a position's row, in the order of the markets; the cursor is the market. EACH ROW BROUGHT TO
+            // DATE by the model's own read (`Model::position`: the hand-over's arithmetic, nothing written),
+            // forced covers of its group in it. (What their margin rows hold is the token service's to say:
+            // the wallet's `heldBy`.)
             "margin" => {
                 let size = page_size(field, "first", 100);
                 let after = field.number("after").map(|a| a as u32);
@@ -1927,18 +1918,28 @@ impl MockEx {
                     .filter(|((_, market), _)| after.is_none_or(|a| *market > a))
                     .take(size + 1)
                     .map(|((_, market), p)| {
-                        (
+                        let book = &self.model.s2.margin;
+                        let now = self
+                            .model
+                            .position(user, *market)
+                            .ok_or_else(|| "fault: margin books".to_string())?;
+                        // (What a cover in part wrote on the group it stands in; "0": nothing, or the
+                        // group was covered whole.)
+                        let ratio = book
+                            .group(*market, p)
+                            .map_or(ex_model::wide::W::ZERO, |s| s.ratio);
+                        Ok((
                             market.to_string(),
                             json!({
-                                "market": market, "token": p.token, "units": p.units.to_string(), "step": p.step,
-                                "principal": p.principal, "cost": p.cost,
-                                // (What a cover in part wrote on the group it stands in; "0": nothing.)
-                                "ratio": self.model.s2.margin.steps.get(&(*market, p.token, p.step))
-                                    .map_or(ex_model::wide::W::ZERO, |s| s.ratio).to_string(),
+                                "market": market, "token": now.token, "units": now.units.to_string(), "step": now.step,
+                                "principal": now.principal, "cost": now.cost, "ratio": ratio.to_string(),
+                                "keeps": now.keeps, "owes": now.owes, "answers": now.answers.to_string(),
+                                "covers": now.covers, "seq": now.seq, "time": now.time, "repaid": now.repaid,
+                                "charge": now.charge,
                             }),
-                        )
+                        ))
                     })
-                    .collect();
+                    .collect::<Result<_, String>>()?;
                 let more = rows.len() > size;
                 rows.truncate(size);
                 connection(rows, more, after.is_some())

@@ -291,17 +291,27 @@ shape! {
     /// part of that which was interest; `order`: the payout's one order,
     /// null: a `cancelAll`'s payouts together, or a move; `to`: MARGIN
     /// where it was a move; not `incoming`). What was paid out or moved
-    /// is that payout's or that move's own line. FORCED_COVER (margin; the
-    /// exchange's doing, in an action of anybody's): the exchange sold
-    /// some of the margin account's collateral and paid the loan down
-    /// with it. `side`: SELL, base was sold (quote was owed); BUY, base
-    /// was bought back with quote (base was owed). `base`, `quote`: the
-    /// two amounts, the one sold and the one paid back, the charge in
-    /// what was sold; `avg`: quote over base, the cover's own price;
-    /// `token`, `amount`: the token owed and what of the loan was paid
-    /// back (not `incoming`: nothing came to the person); `fee`: THE
-    /// CHARGE, in atoms of `feeToken`, which is the token SOLD (the
-    /// collateral's), as the exchange takes it: nothing is converted here.
+    /// is that payout's or that move's own line.
+    ///
+    /// FORCED_COVER (margin; the exchange's doing, in an action of
+    /// anybody's): the exchange sold some of the margin account's
+    /// collateral and paid the loan down with it. ONE LINE FOR ALL THE
+    /// FORCED COVERS OF THE LOAN SINCE ITS ACCOUNT LAST ACTED IN THE
+    /// MARKET OR WAS LAST SETTLED, as the exchange itself says them,
+    /// together; `time`: the last of them. `side`: SELL, base was sold
+    /// (quote was owed); BUY, base was bought back with quote (base was
+    /// owed). `base`, `quote`: the two amounts, the one sold and the one
+    /// paid back, the charge in what was sold; `avg`: quote over base,
+    /// the person's own price of it, the charge in it; `token`, `amount`:
+    /// the token owed and what of the loan was paid back (not `incoming`:
+    /// nothing came to the person); `fee`: THE CHARGE, in atoms of
+    /// `feeToken`, which is the token SOLD (the collateral's), as the
+    /// exchange takes it: nothing is converted here. THE EXCHANGE KEEPS
+    /// NO LINE OF A FORCED COVER: the line is what it says of the loan
+    /// while the account has yet to hand over what was sold, and what it
+    /// says once, to the person alone, when that is handed over. From
+    /// then on the line is held in this plugin's memory and nowhere else:
+    /// a page that is loaded again after that has no line of the cover.
     ///
     /// `final`: the line is older than an hour, or (a transfer's line) is
     /// kept on the device. `mode`: SPOT or MARGIN (the person's margin
@@ -418,9 +428,12 @@ shape! {
     /// would leave less than 1.25 times what is owed: `most` passes);
     /// DEBT_LIMIT (the pool lends no more of the token: `most`,
     /// `mostBorrow`);
-    /// UNDER_MAINTENANCE, RISK_GROUP_FULL, RISK_GROUPS_IN_USE (the
-    /// service's further limits on a loan: `most`, `mostBorrow` where an
-    /// amount passes);
+    /// UNDER_MAINTENANCE, RISK_GROUP_FULL (the service's further limits on
+    /// a loan: `most`, `mostBorrow` where an amount passes);
+    /// RISK_GROUPS_IN_USE (the loan needs more collateral than it has to
+    /// stand with the loans there are: `more`, atoms of `token`, the
+    /// collateral, where it is known. The other loans are nobody's to
+    /// see, so of an order that is only tried here it is not known);
     /// POOL_LENT_OUT (the pool cannot pay this out now);
     /// OFF_GRID (an order's price has more digits than a price this far
     /// from the average may have: `below`, `above`, the nearest prices
@@ -589,9 +602,13 @@ shape! {
 
 shape! {
     /// The person's margin account of one market: one a market. `held`:
-    /// its two balances, as the wallet says them (live). `inOrders`,
-    /// `claimable`: what the person's margin orders of the market hold and
-    /// can collect. `owes`: null, nothing is owed.
+    /// its two balances, as the wallet says them (live), LESS WHAT A
+    /// FORCED COVER SOLD OF THE COLLATERAL AND THE ACCOUNT HAS YET TO
+    /// HAND OVER (the wallet's own figure has it until the person's next
+    /// action in the market, or anybody's that settles it; the exchange
+    /// says how much). `inOrders`, `claimable`: what the person's margin
+    /// orders of the market hold and can collect. `owes`: null, nothing
+    /// is owed.
     pub struct Position {
         pub market: u32,
         pub held: Pair,
