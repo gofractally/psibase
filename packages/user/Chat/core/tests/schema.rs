@@ -534,6 +534,13 @@ fn a_knock_says_who_and_nothing_else_and_is_its_senders() {
         verify_knock(&knock, carol.account, bob.account, &carol.pin(), 10_500),
         Err(ClearError::WrongSender)
     );
+    // Nor under a key row that is another account's, though it holds the sender's own key.
+    let mut borrowed = alice.pin();
+    borrowed.account = carol.account;
+    assert_eq!(
+        verify_knock(&knock, alice.account, bob.account, &borrowed, 10_500),
+        Err(ClearError::WrongSender)
+    );
     let mut other = alice.pin();
     other.version = 2;
     assert_eq!(
@@ -588,6 +595,39 @@ fn a_knock_says_who_and_nothing_else_and_is_its_senders() {
     assert_eq!(
         verify_welcome(&welcome, &knock.knock, &forged, 11_500),
         Err(ClearError::BadSignature)
+    );
+    // Nor under a key row that is another account's; nor under another version of the key; nor old.
+    let mut borrowed = bob.pin();
+    borrowed.account = carol.account;
+    assert_eq!(
+        verify_welcome(&welcome, &knock.knock, &borrowed, 11_500),
+        Err(ClearError::WrongSender)
+    );
+    let mut other = bob.pin();
+    other.version = 2;
+    assert_eq!(
+        verify_welcome(&welcome, &knock.knock, &other, 11_500),
+        Err(ClearError::WrongKeyVersion)
+    );
+    assert_eq!(
+        verify_welcome(
+            &welcome,
+            &knock.knock,
+            &bob.pin(),
+            11_000 + KNOCK_WINDOW_MS + 1
+        ),
+        Err(ClearError::Stale)
+    );
+    // A welcome to somebody else's knock is not this knock's, though the two have one nonce.
+    let carols = make_knock(&carol.id, carol.account, 1, bob.account, 10_000, [5; 16]);
+    assert_eq!(
+        verify_welcome(
+            &make_welcome(&bob.id, bob.account, 1, &carols, 11_000),
+            &knock.knock,
+            &bob.pin(),
+            11_500
+        ),
+        Err(ClearError::WrongKnock)
     );
 }
 
