@@ -128,6 +128,20 @@ fn a_rate_fault_breaks_its_own_line_of_the_step_check() {
             ),
         }
     }
+    // THE ONE FAULT OF THE FAMILY NO LINE OF THE STEP CHECK CAN SEE (a rate
+    // over its ceiling may stand still): with the new settings in force in
+    // the action's own clock step, the rate does not go up in the
+    // `setParams` that lowers the ceiling under it, and the play's own
+    // figure says so.
+    match vector::check(
+        &common::file("rate-step-in-the-action-that-moves-the-bound"),
+        Faults::one(Fault::MgRateParamsFirst),
+    ) {
+        Err(Trouble::Differs(at)) if at.starts_with(".steps[7].expect.events") => {}
+        other => panic!(
+            "MgRateParamsFirst: the play was to differ in the events of step 7; it gave {other:?}"
+        ),
+    }
     // With no fault the same plays pass (`every_vector_passes`), and the
     // action that moves a bound steps by the settings it found (C1): the
     // rate rises in the very `setParams` that lowers the ceiling under it.

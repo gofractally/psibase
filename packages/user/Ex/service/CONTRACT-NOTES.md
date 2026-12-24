@@ -1544,6 +1544,35 @@ A forced cover that bought something has a row of its own on the tape, beside th
   by the check of the minutes (the cover plays have their covers' seconds in quiet times,
   minutes from any block).
 
+## The rate and a bound moved past it: the model's four plays, replayed (2026-12-23)
+
+No rule changed here. The model's family `rate` (`vectors/stage2/rate-*`: `ex` lowers the
+ceiling under a standing rate, with little lent and with the debt at its limit; raises the floor
+over it; lowers the ceiling as the first action after a period's end) is replayed by the chain
+test (`stage2_rate_*`) and agrees to the atom: the service's rate is the model's `catch_up`
+itself, and the action `setParams` makes the market's clock step, with the old settings, before
+the new ones are written.
+
+- WHERE THAT STEP IS MADE. With margin open, the clock step of `setParams` is made by the
+  wrapper of every action that names a market (`cover::covered`, the model's `Run::act`), before
+  `two::set_params` runs; the step `two::set_params` itself makes first is the one that counts
+  only where margin is not open.
+- PLANTED in the service, each run alone under the replay named and put back, each red unless
+  said:
+  - the action `setParams` writes the new settings before the wrapper's clock step
+    (`rate-step-in-the-action-that-moves-the-bound`, step 7: the rate stands at 23821962742
+    where the file says it goes up to 25013060879);
+  - `two::set_params` writes the new settings before its own clock step: NOT red under
+    `rate-step-in-the-action-that-moves-the-bound` (the wrapper has made the step by then);
+    red under the model's `params-set`, where margin is not open (step 7, the clock's average);
+  - the rate's step is not told that the debt is at its limit
+    (`rate-at-the-debt-limit-over-the-ceiling`, step 7: the rate comes down where the file says
+    it stands);
+  - the rate's step is given twice the ceiling that is set (`rate-over-a-lowered-ceiling`,
+    step 21: the rate climbs past the ceiling);
+  - the rate's step is given half the floor that is set (`rate-under-a-raised-floor`, step 8:
+    the rate falls where the file says it is lifted to the floor).
+
 ## Building and testing
 
 - The tests are compiled into the service crate (`#[path]` module in `service/src/lib.rs`): the

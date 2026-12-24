@@ -218,6 +218,7 @@ faults! {
     MgRateParamsPull = "rate", "`setParams` brings a rate over the new ceiling down to it at once";
     MgRateStepPastCeiling = "rate", "a step up is not held to the ceiling";
     MgRateStepPastFloor = "rate", "a step down is not held to the floor";
+    MgRateParamsFirst = "rate", "where the margin part is open, the new settings of `setParams` are in force in the action's own clock step";
     MgLentWithInterest = "", "what the pool has lent counts the interest charged so far";
     // 21 Dec: a margin order's loan between its two parts (`margin::loan_split`), and the
     // refusal of a pool's row asked for what it has lent.

@@ -947,6 +947,14 @@ impl Run {
             }
             return Ok(answer);
         }
+        // PLANTED (MgRateParamsFirst): the new settings of `setParams` are in force in the
+        // action's own clock step. (`ParamsBeforeClock` does not reach this: its early
+        // write comes in `set_params`, after the step made here.)
+        if let Action::Two(crate::stage2::Action2::SetParams { market, params }) = action {
+            if *market == mk && self.f().has(Fault::MgRateParamsFirst) {
+                self.m.s2.markets.get_mut(&mk).expect("market").params = *params;
+            }
+        }
         self.clock_step(mk)?;
         self.covers(mk, crate::cover::ACTION, &|run: &mut Run| {
             run.act_plain(action)

@@ -12639,15 +12639,19 @@ same.
 
 NOT SAID BY THESE LINES, and held by the plays' figures instead: how fast a rate over the ceiling
 comes down (one step a period) inside a clock step that counts a period; and that the step of
-the action `setParams` is taken by the old values. WHERE THE MARGIN PART IS OPEN, as in every
-play of this family, the clock step of an action that names a market is made before the
-action's own effect (`Run::act`), `setParams` like every other; the planted fault
-`ParamsBeforeClock` writes the new values before `set_params`' own call of the step, which
-then has nothing left to do, so that fault turns the order round only where the margin part is
-not open, and NONE of these four plays fails under it (seen 23 Dec). What holds the old values
-in `rate-step-in-the-action-that-moves-the-bound` is the play's own figure, the rate after that
-action: with the new ceiling in force the rate would stand still there, and the file says it
-goes up a step.
+the action `setParams` is taken by the old values (a rate over its ceiling that stands still
+breaks no line). The second has a planted fault of its own, `MgRateParamsFirst`: WHERE THE
+MARGIN PART IS OPEN, as in every play of this family, the clock step of an action that names a
+market is made before the action's own effect (`Run::act`), `setParams` like every other, and
+with the fault on the new values are written before that step. The play
+`rate-step-in-the-action-that-moves-the-bound` then differs in the events of its `setParams`:
+the file says the rate goes up a step (25013060879), with the new ceiling in force it stands
+still (23821962742).
+
+DO NOT RELY ON `ParamsBeforeClock` WHERE THE MARGIN PART IS OPEN: it reaches nothing there,
+because its early write comes inside `set_params`, after `Run::act` has already made the
+action's clock step with the old values (none of the four plays fails under it; seen 23 Dec).
+It turns the order round only where the margin part is not open (the family `params`).
 
 THE PLAYS: the family `rate` (`src/scenarios2.rs`, `rates`; the files `vectors/stage2/rate-*`,
 which the service replays). Each begins with the steps of `margin-rate` as far as its poke at
@@ -12669,8 +12673,9 @@ which the service replays). Each begins with the steps of `margin-rate` as far a
   takes the rate one largest step UP, by the settings as they were, and from then on the rate
   stays where it stands.
 
-THE PLANTED FAULTS, one for each line, each caught by a play of the family
-(`every_planted_fault_fails_its_family`, and `ex-vec faults`), and each BY THE LINE IT BREAKS
+THE PLANTED FAULTS, each caught by a play of the family
+(`every_planted_fault_fails_its_family`, and `ex-vec faults`): four, one for each line, each BY
+THE LINE IT BREAKS, and a fifth that no line can see, by the play's figures
 (`tests/vectors.rs`, `a_rate_fault_breaks_its_own_line_of_the_step_check`):
 - `MgRateParamsPull` (`setParams` brings a rate over the new ceiling down to it at once): "the
   action made no clock step of the market" in `rate-over-a-lowered-ceiling`, "no period of it
@@ -12684,3 +12689,6 @@ THE PLANTED FAULTS, one for each line, each caught by a play of the family
   its ceiling", in `rate-at-the-debt-limit-over-the-ceiling`.
 - `MgRateStepPastFloor` (a step down is not held to the floor): "it fell while under its
   floor", in `rate-under-a-raised-floor`.
+- `MgRateParamsFirst` (where the margin part is open, the new settings of `setParams` are in
+  force in the action's own clock step; an inert hook in `Run::act`): no line of the step check,
+  the events of step 7 of `rate-step-in-the-action-that-moves-the-bound` differ.
