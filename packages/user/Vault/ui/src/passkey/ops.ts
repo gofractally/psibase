@@ -257,7 +257,8 @@ type KeyRequest = { id: string; account: string; privateKey: CryptoKey; publicHa
  */
 export const sealKeyForSignIn = async (request: Request, account: string): Promise<string | undefined> => {
     if (request.shared) return undefined;
-    const key = await signingKeyForGrant(account);
+    // (Only a key that stands now, the epochs read at this line: keystore.ts `signingKeyForGrant`.)
+    const key = (await signingKeyForGrant(account, epochs()))?.key;
     if (!key) return undefined;
     try {
         const plain = encodeCarriedKey({ chainId: await fetchChainId(), account, epoch: presentEpoch(account), curve: key.curve, secret: key.secret });

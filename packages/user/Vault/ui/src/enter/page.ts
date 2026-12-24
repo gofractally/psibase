@@ -53,6 +53,17 @@
 // active for the first second after the page is shown or comes back into
 // view, against a press that was meant for something else.
 //
+// AFTER THE ANSWER, THE LOOK AGAIN. What step 1 found is as old as the
+// question let it get: the account may have been signed out of this browser
+// in another tab while the page waited, and of that only the account's
+// raised epoch reaches this storage. So once nothing is left to wait for,
+// and before anything is made or sealed, the epochs are read again. Where
+// the key no longer stands it goes, and the visitor goes on by the passkey,
+// as where step 1 finds no key. What makes the grant reads the key out only
+// while it stands and makes the grant at the epoch the key was kept at
+// (make-grant.ts, keystore.ts `signingKeyForGrant`): a sign-out that lands
+// later than this look still leaves a grant that is behind as it is made.
+//
 // The app is named from `app`, which is Supervisor's word (the trust the
 // vault places in it for every signature), never from text an app
 // supplied. And a grant is bound to its app twice: the name is inside it,
@@ -206,6 +217,12 @@ const stop = async (title: string, detail: string, retry?: { label: string; run:
     }
     return new Promise<never>(() => undefined);
 };
+
+/**
+ * Whether the account's signing key kept here stands AT THIS MOMENT, by the account's epoch as it reads now. One that
+ * does not is forgotten and its vault locked, as every page of the vault does as it starts (keystore.ts `forgetStaleKeys`).
+ */
+const stillStands = async (): Promise<boolean> => !(await forgetStaleKeys(epochs())).includes(account) && (await keepsAccountKey(account));
 
 const safeKeyId = (key: string): string | undefined => {
     try {
@@ -376,7 +393,8 @@ const start = async () => {
      * and nothing else. What they answer is noted for this tab, and not asked again when they are back.
      */
     const beforePasskey = async (): Promise<void> => {
-        const trusted = chosen || (wanted && (await enteredByGroup(bytesToHex(await chainId()), app).catch(() => false)));
+        // (`approved`: they said yes to this page's question in this visit already. It is not put to them twice.)
+        const trusted = chosen || approved || (wanted && (await enteredByGroup(bytesToHex(await chainId()), app).catch(() => false)));
         if (!trusted) {
             // (Nobody asked to be signed in to this app: nothing is asked, and nothing is used or handed over.)
             if (query.get("quiet") === "1") {
@@ -424,6 +442,20 @@ const start = async () => {
             // here by itself: `quiet`): nothing is asked, and nothing is handed over.
             if (query.get("quiet") === "1") return leave({ vg_error: "quiet" });
             if (!(await ask(`Let ${appHost} use ${account}`, "Not now"))) return leave({ vg_error: "declined" });
+            approved = true;
+        }
+        // THE LOOK OF STEP 1, AGAIN, NOW THAT NOTHING IS LEFT TO WAIT FOR. This page's question stands for as long as
+        // the visitor lets it: the account may have been signed out of this browser in another tab since the page
+        // looked (its epoch is raised there, which is all of a sign-out that reaches this storage). The key found
+        // at the start is then one from before the sign-out, and whoever presses yes now may be somebody else. So
+        // the epochs are read again HERE, after the answer and before anything is made or sealed: a key that no
+        // longer stands goes and its vault is locked (keystore.ts `forgetStaleKeys`), and the page goes on as it
+        // does where it finds no key, by the account's passkey, which comes after the question and never in its
+        // place (`beforePasskey`: asked where nobody has answered in this visit, not twice where somebody has).
+        if (!(await stillStands())) {
+            v.fill(0);
+            await beforePasskey();
+            await toPasskey();
         }
         screen("One moment", `Preparing ${account}'s keys for ${appHost}.`, true);
         let sealed: string | undefined;

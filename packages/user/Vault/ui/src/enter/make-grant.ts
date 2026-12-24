@@ -15,7 +15,7 @@ import { chainId, idOf, portableForDockGrant, settingsKeyOf } from "../session";
 import * as store from "../store";
 import { put } from "../transit";
 import { DOCK_APP } from "./dock";
-import { presentEpoch } from "./epoch";
+import { epochs, presentEpoch } from "./epoch";
 import { MAX_SEALED_TEXT, encodeGrant } from "./grant";
 import { type Request, type Sealed, sealFor } from "./transport";
 
@@ -45,8 +45,12 @@ export const sealedGrantFor = async (v: Uint8Array, request: Request, account: s
     const chain = await chainId();
     const chainHex = bytesToHex(chain);
     const scope = { chainId: chain, account };
-    const signingKey = await signingKeyForGrant(account);
-    if (!signingKey) throw new Error(`This browser's vault has no signing key for ${account}.`);
+    // THE KEY, ONLY IF IT STANDS NOW, with the epochs read at this line (keystore.ts `signingKeyForGrant`): whoever
+    // calls this decided a while ago that a grant may be made, and may have shown a question since. An account that
+    // was signed out of this browser meanwhile has no key here that is handed on: its passkey is the way.
+    const kept = await signingKeyForGrant(account, epochs());
+    if (!kept) throw new Error(`This browser's vault has no signing key for ${account} that stands.`);
+    const signingKey = kept.key;
     const vs = serviceSecret(v, scope, app);
     const partitionId = `partition:${chainHex}:${account}:${app}`;
     // The partition secret: the same for as long as this browser's vault
@@ -55,8 +59,12 @@ export const sealedGrantFor = async (v: Uint8Array, request: Request, account: s
     const partition =
         (await store.getRecord<Partition>(partitionId)) ?? ({ id: partitionId, secret: crypto.getRandomValues(new Uint8Array(32)) } as Partition);
     await store.putRecord(partition);
-    // (The epoch the grant is made at, and, once it is made, the one its record says: below.)
-    const epoch = presentEpoch(account);
+    // THE EPOCH THE GRANT IS MADE AT IS THE ONE ITS KEY WAS KEPT AT (and, once it is made, the one its record says:
+    // below), not the account's epoch as it reads further down: where the account is signed out between the look
+    // above and the seal below, the grant is behind as it is made, and the frame it is for drops it (kept.ts).
+    const epoch = kept.keptAt;
+    // (The epoch is in a cookie, which the vault's own page renews when it hands keys on: epoch.ts `presentEpoch`.)
+    presentEpoch(account);
     const contents = await store.readContents(await idOf(account), stateKey(v, scope));
     const own = <T>(all: Record<string, T> | undefined): [string, T][] =>
         Object.entries(all ?? {})

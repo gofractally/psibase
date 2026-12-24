@@ -201,14 +201,27 @@ export const keepsAccountKey = async (account: string): Promise<boolean> => {
  * else reads a kept key out; what hands one to anything outside the vault
  * derives it again from the passkey. The caller wipes it. Nothing if none
  * is kept, or the account's vault was locked by its holder.
+ *
+ * ONLY A KEY THAT STANDS AT THE MOMENT IT IS READ OUT (`keptStands`, by
+ * `epochs`: the accounts' present epochs as the caller reads them FOR THIS
+ * CALL, not as an earlier step of its page found them), AND WITH THE EPOCH
+ * IT WAS KEPT AT, which is the epoch its reader hands it on at. The page
+ * that hands keys on looks at what it keeps as it starts and may then show
+ * a question for as long as the visitor lets it: the account may have been
+ * signed out of this browser in another tab meanwhile, which raises its
+ * epoch and nothing else in this storage. A key from before that is not
+ * read out here; and one that is read out a moment before such a raise goes
+ * on at the epoch it was kept at, which is behind for the frame that gets
+ * it. (Nothing is forgotten here: `forgetStaleKeys` is that.)
  */
-export const signingKeyForGrant = async (account: string): Promise<PrivateKey | undefined> => {
+export const signingKeyForGrant = async (account: string, epochs: Epochs): Promise<{ key: PrivateKey; keptAt: number } | undefined> => {
     const chain = bytesToHex(await chainId());
     for (const id of await store.idsWith("key:")) {
         const kept = await store.getRecord<Kept>(id);
         if (kept?.account !== account || kept.chain !== chain || !kept.key) continue;
+        if (kept.epoch === undefined || !keptStands(kept.epoch, epochs[account])) return undefined;
         if (await lockedByHolder(account, chain)) return undefined;
-        return unseal(kept.key, kept);
+        return { key: await unseal(kept.key, kept), keptAt: kept.epoch };
     }
     return undefined;
 };
