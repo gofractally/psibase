@@ -54,6 +54,8 @@ pub const DELTA_ATTEST_TABLE: NativeTable = 26;
 pub const ADMIN_SOCKET_TABLE: NativeTable = 27;
 /// [`LocalBuildRow`]: subjective, in `nativeSubjective`; the node's own.
 pub const LOCAL_BUILD_TABLE: NativeTable = 28;
+/// [`MarkedOutletRow`]: subjective, in `nativeSubjective`; x-notify's.
+pub const MARKED_OUTLET_TABLE: NativeTable = 29;
 
 pub const NATIVE_TABLE_PRIMARY_INDEX: NativeIndex = 0;
 
@@ -1919,6 +1921,11 @@ pub fn earlier_local_build_key() -> KeyPrefixType {
     (LOCAL_BUILD_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
 }
 
+/// Where [`MarkedOutletRow`] is: the table and the index, nothing after.
+pub fn marked_outlet_key() -> KeyPrefixType {
+    (MARKED_OUTLET_TABLE, NATIVE_TABLE_PRIMARY_INDEX)
+}
+
 /// The timer a node wakes a service for (table 19, `nativeSession`).
 #[derive(
     Debug,
@@ -2199,6 +2206,42 @@ impl LocalBuildRow {
     pub const DB: DbId = DbId::NativeSubjective;
     pub fn key(&self) -> (NativeTable, NativeIndex, u8) {
         local_build_key()
+    }
+}
+
+/// Whether the node hands the UI events that carry the notify mark
+/// (`ui_events.rs`, `UI_EVENT_NOTIFY_BIT`) to the node-local service
+/// `x-notify`, once their block is irreversible (table 29,
+/// `nativeSubjective`; gofractally/psibase#2856).
+///
+/// One writer and one reader. The node takes a put or a removal of the
+/// row from the code of the local service `x-notify` only, whatever else
+/// holds a handle to the database, and it alone reads the row: at start,
+/// and when the row is written. No row, or `on` false: the node keeps no
+/// marked event aside and calls nothing. The C++ node holds a write of the
+/// row to the same rule and does nothing with the row (it has no outlet:
+/// gofractally/psibase#2857).
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct MarkedOutletRow {
+    pub on: bool,
+}
+
+impl MarkedOutletRow {
+    pub const DB: DbId = DbId::NativeSubjective;
+    pub fn key(&self) -> KeyPrefixType {
+        marked_outlet_key()
     }
 }
 

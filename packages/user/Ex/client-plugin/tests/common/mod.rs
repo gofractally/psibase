@@ -505,6 +505,11 @@ pub struct Host {
     /// The node follows a subscription with events (false: it answers and
     /// says `no-place`; the next subscription is held until `place`).
     pub follows: bool,
+    /// THE HOST SAYS THE TIME OF THE BLOCK an update is of, as a host that knows the block's header does
+    /// (`Update::time`). False: it says none.
+    pub says_time: bool,
+    /// The newest block this host said the time of, and that time: what the plugin was told of the head.
+    pub said: Option<(u32, u32)>,
     /// The node refuses every subscription with these words (kind `refused`): nothing is answered.
     pub refuse_subscriptions: Option<String>,
     /// THE NODE NO LONGER KNOWS THE PERSON'S SESSION (it ran out there; the plugin was told nothing): what
@@ -878,6 +883,8 @@ impl Host {
                 ..Wallet::default()
             },
             follows: true,
+            says_time: true,
+            said: None,
             refuse_subscriptions: None,
             no_session: false,
             subs: BTreeMap::new(),
@@ -1056,6 +1063,7 @@ impl Host {
         }
         let answer = answer.into_bytes();
         let block = self.chain.head();
+        let time = self.time_of(block);
         broker::reply(
             plugin,
             id,
@@ -1064,6 +1072,7 @@ impl Host {
                 block,
                 answer: Some(answer),
                 events: Vec::new(),
+                time,
             }),
         );
         if self.follows {
@@ -1588,6 +1597,25 @@ impl Host {
         self.block_after(1);
     }
 
+    /// The time of a block of the chain's, as the host says it with an update of that block; none where
+    /// the host says no times (`says_time`).
+    fn time_of(&mut self, block: u32) -> Option<u32> {
+        let time = self
+            .says_time
+            .then(|| {
+                self.chain
+                    .blocks
+                    .iter()
+                    .find(|b| b.number == block)
+                    .map(|b| b.time)
+            })
+            .flatten()?;
+        if self.said.is_none_or(|(newest, _)| block >= newest) {
+            self.said = Some((block, time));
+        }
+        Some(time)
+    }
+
     /// Every subscription that was answered before `block` ended is sent the block's events, whole.
     fn send_events(&mut self, block: u32) {
         let ids: Vec<u64> = self
@@ -1598,6 +1626,7 @@ impl Host {
             .collect();
         for id in ids {
             let events = self.chain.events(block, self.reader());
+            let time = self.time_of(block);
             broker::reply(
                 plugin,
                 id,
@@ -1606,6 +1635,7 @@ impl Host {
                     block,
                     answer: None,
                     events,
+                    time,
                 }),
             );
         }

@@ -9,6 +9,7 @@
 //! and nothing else. A memo never passes through here as a sentence.
 
 use crate::api;
+use psibase_client_plugin::names::kept;
 
 // ---------------------------------------------------------------------
 // Sentences that name accounts
@@ -42,14 +43,14 @@ pub struct Names(std::cell::RefCell<Vec<String>>);
 impl Names {
     /// `@account`, noted. An empty account is "someone" and no name.
     /// `account` is the text a record holds the account as; what is
-    /// written and noted is its NAME (`names::written`: the spelling of a
+    /// written and noted is its NAME (`kept::written_held`: the spelling of a
     /// hashed account, never the `#` text of its number once the host was
     /// asked).
     pub fn at(&self, account: &str) -> String {
         if account.is_empty() {
             return "someone".to_string();
         }
-        let account = crate::names::written(account);
+        let account = kept::written_held(account);
         let mut names = self.0.borrow_mut();
         if !names.iter().any(|n| *n == account) {
             names.push(account.clone());

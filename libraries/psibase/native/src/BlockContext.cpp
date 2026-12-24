@@ -221,12 +221,12 @@ namespace psibase
    // (getSequence: the block's second, a root and a count per block) unique
    // for the life of the chain.
    //
-   // The second after a block's time. Not time + 1: the type's arithmetic is
-   // unsigned and would wrap after the last second it holds (2106), where
-   // this refuses.
+   // The second after a block's time: the rule is block.hpp's
+   // (earliestNextBlockTime), which refuses after the last second the
+   // type holds (2106).
    static BlockTime secondAfter(BlockTime time)
    {
-      return blockTimeFromSeconds(secondsOf(time) + 1);
+      return earliestNextBlockTime(time);
    }
 
    StatusRow BlockContext::start(std::optional<BlockTime> time,
@@ -373,6 +373,7 @@ namespace psibase
             if (uiEvents)
             {
                uiEvents->blockNum = current.header.blockNum;
+               uiEvents->time     = current.header.time.time_since_epoch().count();
                uiEvents->previous = current.header.previous;
                // Said once for each limit the chain sets
                if (auto need = streamTo->ringShortOf(std::uint64_t{maxEvents[0]} + maxEvents[1] + 1))
@@ -1728,6 +1729,7 @@ namespace psibase
       if (uiEvents && streamTo)
       {
          uiEvents->blockNum = current.header.blockNum;
+         uiEvents->time     = current.header.time.time_since_epoch().count();
          uiEvents->previous = current.header.previous;
          streamTo->stream(*uiEvents);
       }
@@ -1943,6 +1945,7 @@ namespace psibase
       if (uiEvents)
       {
          uiEvents->blockNum = current.header.blockNum;
+         uiEvents->time     = current.header.time.time_since_epoch().count();
          uiEvents->blockId  = blockId;
          uiEvents->previous = current.header.previous;
       }

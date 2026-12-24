@@ -75,7 +75,7 @@ def parse(message):
     events = []
     if kind == EVENTS:
         (fixed, block, sub, at) = struct.unpack_from('<IIII', message, 1)
-        assert (fixed, at) == (12, 12), (fixed, at)
+        assert (fixed, at) == (16, 16), (fixed, at)
         items = message[5 + at:]
         if items:
             (first,) = struct.unpack_from('<I', items, 0)

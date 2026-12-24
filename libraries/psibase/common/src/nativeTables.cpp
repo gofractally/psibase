@@ -239,6 +239,15 @@ namespace psibase
       return runOriginKey(run);
    }
 
+   auto markedOutletKey() -> KeyPrefixType
+   {
+      return std::tuple{markedOutletTable, nativeTablePrimaryIndex};
+   }
+   auto MarkedOutletRow::key() const -> KeyPrefixType
+   {
+      return markedOutletKey();
+   }
+
    auto adminSocketKey(std::int32_t fd) -> AdminSocketKeyType
    {
       return std::tuple{adminSocketTable, nativeTablePrimaryIndex, fd};

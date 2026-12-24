@@ -208,9 +208,21 @@ fn chain_as_pictured(host: &Host) -> MockEx {
     chain
 }
 
-/// What the CHAIN would do with an action at the time the picture is of: on a copy of it.
+/// The chain as it would be if its open block had THE EARLIEST TIME THE
+/// NEXT BLOCK CAN HAVE after the head the host said: the second after
+/// that block's time (a block's time is later than its parent's, in whole
+/// seconds). It is the time a PREVIEW of an action is made for: what the
+/// action does if it lands in the very next block.
+fn chain_at_the_next_block(host: &Host) -> MockEx {
+    let mut chain = host.chain.clone();
+    let (_, head) = host.said.expect("the host said a block's time");
+    chain.time = head + 1;
+    chain
+}
+
+/// What the CHAIN would do with an action at the earliest time the next block can have: on a copy of it.
 fn chain_would(host: &Host, who: &str, action: &Action) -> Result<Outcome, String> {
-    chain_as_pictured(host).act(who, action)
+    chain_at_the_next_block(host).act(who, action)
 }
 
 fn row(host: &Host, who: &str, token: u32) -> u64 {
@@ -663,7 +675,12 @@ fn a_margin_order_borrows_at_its_posting_and_the_quote_says_so_before_the_press(
         "{row}"
     );
     let id = n(&row["id"]);
-    let (_, repaid) = lent(&chain_would(&host, "alice", &Action::Cancel { order: id }).unwrap());
+    // (A READING: what a cancel would pay back as the loan stands, at the time the picture is of.)
+    let (_, repaid) = lent(
+        &chain_as_pictured(&host)
+            .act("alice", &Action::Cancel { order: id })
+            .unwrap(),
+    );
     assert!(repaid > 0);
     assert_eq!(n(&row["cancelRepays"]), repaid, "{row}");
     assert_eq!(n(&row["claimRepays"]), 0, "nothing of it is filled: {row}");
@@ -2189,10 +2206,21 @@ fn a_forced_cover_in_part_changes_what_is_owed_and_writes_the_price_anew() {
 /// What a spot purchase of `amount` BTC is quoted, and what the chain would
 /// charge for it at the picture's own time: each as (base, quote, fee,
 /// what is paid over the fee).
+///
+/// AT THE PICTURE'S OWN TIME, NOT THE NEXT BLOCK'S, and that is a limit of
+/// the preview said here: in this world the clock's step of the next block
+/// covers a little more of alice's loan (it sells her BTC to the pool),
+/// and bob's picture holds nobody's loan but his own (CONTRACT-NOTES 18).
+/// His preview makes the clock's step to the next block's time and covers
+/// nobody, so it is the chain's figures without that cover: here the
+/// chain's at the time the picture is of. The press itself pays what the
+/// chain then charges (a few atoms other, while her loan is being covered).
 fn purchase(host: &mut Host, amount: u64) -> ([u64; 4], [u64; 4]) {
     let q = quote(host, "SPOT", "BUY", amount, (1_000, 1), Some(0));
     assert!(q["refused"].is_null(), "{q}");
-    let out = chain_would(host, "bob", &take(1, BUY, amount, 1_000, 1)).unwrap();
+    let out = chain_as_pictured(host)
+        .act("bob", &take(1, BUY, amount, 1_000, 1))
+        .unwrap();
     let ex_model::Answer::Take(t) = &out.result else {
         panic!("a take's answer")
     };
@@ -3112,14 +3140,14 @@ fn alone_as_beside_the_positions(host: &mut Host, who: &str, side: u8, amount: u
 /// loan and then a sale that pays part of it back are each quoted alone:
 /// what the quote says is borrowed and paid back, what the account holds
 /// after, what is owed after and the collateral are THE CHAIN'S OWN, the
-/// same order made on a copy of the chain at the time the picture is of.
-/// Then the order is made, and the block ends.
+/// same order made on a copy of the chain at the earliest time the next
+/// block can have. Then the order is made, and the block ends.
 fn a_margin_quote_asked_alone_is_the_persons_own(who: &str) {
     let mut host = loan_world(who);
     for (side, amount) in [(BUY, 50_000u64), (SELL, 100_000)] {
         let q = alone_as_beside_the_positions(&mut host, who, side, amount);
         let m = &q["margin"];
-        let mut chain = chain_as_pictured(&host);
+        let mut chain = chain_at_the_next_block(&host);
         let made = chain
             .act(who, &margin_take(side, amount))
             .expect("the scene: the chain takes the order");

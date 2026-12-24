@@ -144,7 +144,10 @@ try {
         await page.goto(`${WALLET}/`);
         await through(`tokens.${root}`);
         const row = main().locator('[data-testid="token-row"]', { hasText: UNIT });
-        await row.locator('[data-testid="token-amount"]').getByText("0.0000", { exact: true }).waitFor({ timeout: T });
+        // (The wallet's list has a line only for what is not zero, gofractally/psibase#2848: the visitor's own psi
+        // has no line, and what waits from genesis is the row's "Held for you" line.)
+        await row.locator('[data-testid="token-held-for-you"]').waitFor({ timeout: T });
+        if (await row.locator('[data-testid="token-amount"]').count()) throw new Error(`the visitor's row shows psi of their own before they accepted it: "${(await row.innerText()).replace(/\s+/g, " ")}"`);
         if ((await balance()) !== "0" && (await balance()) !== "0.0000") throw new Error(`the visitor has ${await balance()} psi before accepting it`);
         await row.click();
         const psi = Number(new URL(page.url()).pathname.split("/").pop());

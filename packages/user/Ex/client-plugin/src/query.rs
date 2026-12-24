@@ -143,6 +143,12 @@ impl Purse {
 #[derive(Debug, Clone, Default)]
 pub struct World {
     pub picture: Picture,
+    /// THE NEWEST BLOCK THE HOST SAID THE TIME OF, and that time (its
+    /// header's, seconds): `host::Update::time` of any part's update. None:
+    /// the host has said no block's time yet (the first answer after a
+    /// connect usually says none). A preview is made as of the second
+    /// after it ([`Root::preview_at`]); nothing else reads it.
+    pub head: Option<(u32, u32)>,
     /// How many times an answer made an open market (`lib.rs::opened`).
     pub opened: u64,
     pub tokens: BTreeMap<u32, TokenMeta>,
@@ -281,6 +287,11 @@ pub struct Touched {
     /// one block ([`World::one_block`]): THE ANSWER IS NOT SAID. Nothing
     /// new is said of the query until they are (`lib.rs::evaluate`).
     pub apart: BTreeSet<u32>,
+    /// A PREVIEW WAS ASKED WHILE THE TIME OF THE BLOCK THE PICTURE IS OF IS
+    /// NOT KNOWN ([`Root::preview_at`]): THE ANSWER IS NOT SAID, as with
+    /// `apart`. It is not answered "as of now" and not as a refusal; the
+    /// query is answered when an update says a block's time.
+    pub untimed: bool,
 }
 
 pub struct Root {
@@ -342,6 +353,26 @@ impl Root {
         }
         self.wants.borrow_mut().insert(want);
         Ok(())
+    }
+
+    /// THE TIME A PREVIEW OF AN ACTION IN AN OPEN MARKET IS MADE AT: the
+    /// earliest time the next block can have (`preview::next_block`), from
+    /// the time of the head block as the host said it. Never the device's
+    /// clock (`now`), never a figure of the plugin's.
+    ///
+    /// None: NOT KNOWN. The host has said no block's time, or the picture
+    /// of the market is of a later block than the one whose time was said.
+    /// The query is then not answered (`Touched::untimed`) and the caller
+    /// says a placeholder that nobody is sent.
+    fn preview_at(&self, w: &World, open: &Open) -> Option<u32> {
+        let at = match w.head {
+            Some((block, time)) if block >= open.block => preview::next_block(time),
+            _ => None,
+        };
+        if at.is_none() {
+            self.touched.borrow_mut().untimed = true;
+        }
+        at
     }
 
     fn signed_in(&self) -> Result<(), String> {
@@ -944,9 +975,12 @@ impl Root {
     ) -> Result<Option<MoveQuote>, String> {
         self.signed_in()?;
         let found = self.open(market, |w, open| {
+            let Some(at) = self.preview_at(w, open) else {
+                return Ok(Some(MoveQuote::default()));
+            };
             Ok::<_, String>(self.me_in(w, open)?.map(|me| {
                 self.joins(w, open);
-                preview::margin_move(open, token, amount, &to, &me)
+                preview::margin_move(open, token, amount, &to, &me, at)
             }))
         })?;
         // (Where the wallet could not say the person's rows the move is not "not held yet": it fails, in the
@@ -1209,6 +1243,9 @@ impl Root {
         );
         let margin = preview::mode_number(&mode) == 1;
         let found = self.open(market, |w, open| {
+            let Some(at) = self.preview_at(w, open) else {
+                return Ok(Quote::default());
+            };
             // (Where the wallet could not say the person's rows the quote is not answered with the person
             // left out: it fails, in the wallet's words.)
             let me = self.me_in(w, open)?;
@@ -1226,6 +1263,7 @@ impl Root {
                 &mode,
                 at_least,
                 me.as_ref(),
+                at,
             ))
         })?;
         let found = found.transpose()?;
@@ -1249,7 +1287,16 @@ impl Root {
     /// would do now.
     fn pool_entry(&self, market: u32, base: u64, quote: u64) -> Result<PoolEntry, String> {
         let found = self.open(market, |w, open| {
-            Ok::<_, String>(preview::pool_entry(open, base, quote, self.funds(w, open)?))
+            let Some(at) = self.preview_at(w, open) else {
+                return Ok(PoolEntry::default());
+            };
+            Ok::<_, String>(preview::pool_entry(
+                open,
+                base,
+                quote,
+                self.funds(w, open)?,
+                at,
+            ))
         })?;
         let found = found.transpose()?;
         Ok(found.unwrap_or_else(|| PoolEntry {

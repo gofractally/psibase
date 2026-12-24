@@ -11,8 +11,11 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <optional>
 #include <psio/pssz.hpp>
+#include <rapidjson/document.h>
 #include <span>
 #include <string>
 #include <utility>
@@ -274,4 +277,36 @@ TEST_CASE("block time: a header or a status row of before the change is not read
       CHECK(isExactPssz<StatusRow>(bytes));
       CHECK(trusted(bytes, [](auto b) { (void)psio::from_pssz<StatusRow>(b); }) == "(read)");
    }
+}
+
+// The earliest time the next block can have (block.hpp), by the vectors the
+// Rust function is held to as well
+// (rust/psibase/tests/next_block_time.rs): the same answer for each time,
+// and a refusal where the file says there is none.
+TEST_CASE("block time: the earliest time of the next block, as the vectors say")
+{
+   std::ifstream in{PSIBASE_NEXT_BLOCK_TIME_VECTORS, std::ios::binary};
+   REQUIRE(in.good());
+   std::string text{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+   rapidjson::Document doc;
+   doc.Parse(text.data(), text.size());
+   REQUIRE(!doc.HasParseError());
+   const auto& cases = doc["cases"];
+   REQUIRE(cases.Size() == 9);
+   unsigned refused = 0;
+   for (const auto& c : cases.GetArray())
+   {
+      const auto time = BlockTime{seconds32(c["time"].GetUint())};
+      INFO("time " << c["time"].GetUint());
+      if (c["next"].IsNull())
+      {
+         CHECK_THROWS(earliestNextBlockTime(time));
+         ++refused;
+      }
+      else
+      {
+         CHECK(secondsOf(earliestNextBlockTime(time)) == std::int64_t{c["next"].GetUint()});
+      }
+   }
+   CHECK(refused == 1);
 }

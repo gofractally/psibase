@@ -723,6 +723,26 @@ await step(a, "the wallet's addresses did not move: the older way to the vault (
     return `m/84'/1'/0'/0/0 of the app's seed "bitcoin" is ${own} by both ways`;
 });
 
+await step(a, "opened at its own address (a typed address, a bookmark, a link), the app does not start there: the tab is handed to Home, with the app open at the same screen", async () => {
+    // FAULT CAUGHT: the page's entry starts at the app's own address (gofractally/psibase#2892): the app draws
+    // there, outside Home, with prompts of its own. (The last step: the tab is loaded anew by it.)
+    await page.goto(`${originOf(APP)}/relay`);
+    await shows("where the tab is", async () => `${new URL(page.url()).origin}${new URL(page.url()).pathname}`, `${HOME}/@${APP}/relay`);
+    // FAULT CAUGHT: Home is reached, but with the app at its first screen: the place the person asked for is lost.
+    await shows(
+        "where the app's frame is",
+        async () => {
+            const f = frameOf(page, APP);
+            return f ? `${new URL(f.url()).origin}${new URL(f.url()).pathname}` : "(the dock has no frame of the app)";
+        },
+        `${originOf(APP)}/relay`,
+    );
+    // (The page is drawn there: its first line is in the frame, whatever the vault asks before it shows the screen.)
+    await shows("the app's first line, in the dock", async () => String((await frameOf(page, APP)?.getByTestId("places").count()) > 0), "true", 90000);
+    await shot("11-own-address-is-home");
+    return `the tab is at ${page.url()}`;
+});
+
 check(elsewhere.size === 0, `the wallet asked servers this script does not play: ${[...elsewhere]}`);
 check(unplayed.size === 0, `the wallet asked a server for what this script does not answer: ${[...unplayed]}`);
 await done();

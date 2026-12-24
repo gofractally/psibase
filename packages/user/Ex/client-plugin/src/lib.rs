@@ -489,6 +489,12 @@ fn take(part: &Part, update: &host::Update, service: u64) -> std::result::Result
     let w = &mut *w;
     // A block was heard of: lines of the history that were answered as of too early a block are due again.
     w.lines.heard(update.block);
+    // The newest block the host said the time of: what a preview is made after (`Root::preview_at`).
+    if let Some(time) = update.time {
+        if w.head.is_none_or(|(block, _)| update.block >= block) {
+            w.head = Some((update.block, time));
+        }
+    }
     if let Some(answer) = &update.answer {
         match part {
             Part::Base => w.picture.base = Some(wire::base(answer, update.block)?),
@@ -794,6 +800,7 @@ async fn follow(named: Vec<Part>, sub: Sub) -> Result<()> {
                                 block: update.block,
                                 answer,
                                 events: update.events.clone(),
+                                time: update.time,
                             },
                             service,
                         )
@@ -1996,7 +2003,9 @@ async fn evaluate(query: &[u8], selects: &mut Selects) -> Result<Live> {
             // whole answer it has, and a view that opens the query now is answered when they are. Nothing is
             // asked and no clock is: the query is run again when either source says something (the wallet's
             // answer, the subscription's next update or its end), which is the only thing that can make them one.
-            if !touched.apart.is_empty() {
+            // A PREVIEW ASKED WHILE THE BLOCK'S TIME IS NOT KNOWN (`Touched::untimed`) is not said either: an
+            // update that says a block's time has the query run again.
+            if !touched.apart.is_empty() || touched.untimed {
                 changed.await;
                 round = 0;
                 held_in.clear();

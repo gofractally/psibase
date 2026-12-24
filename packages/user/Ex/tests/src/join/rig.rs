@@ -82,6 +82,10 @@ pub struct Rig {
     txs: BTreeMap<u64, Vec<Step>>,
     next_tx: u64,
     sleepers: Vec<(u64, u64)>,
+    /// THE HOST SAYS THE TIME OF THE BLOCK an update is of, as a host that knows the block's header does
+    /// (`Update::time`). False: it says none, as a host says of a block it was told nothing else of (the
+    /// first answer after a connect, usually).
+    pub says_time: bool,
     pub slept: Vec<u32>,
     /// The words of every transaction sent under a permission given before (`submit_under`).
     pub under: Vec<String>,
@@ -211,6 +215,7 @@ impl Rig {
             txs: BTreeMap::new(),
             next_tx: 1,
             sleepers: Vec::new(),
+            says_time: true,
             slept: Vec::new(),
             under: Vec::new(),
             unsent: Vec::new(),
@@ -291,6 +296,21 @@ impl Rig {
     /// The number of the last finished block: what a read is as of.
     pub fn head(&self) -> u32 {
         self.mock.block - 1
+    }
+
+    /// The time of the last finished block, as the host says it with an answer as of that block; none
+    /// where the host says no times (`says_time`).
+    fn head_time(&self) -> Option<u32> {
+        let head = self.head();
+        self.says_time
+            .then(|| {
+                self.mock
+                    .blocks
+                    .iter()
+                    .find(|b| b.number == head)
+                    .map(|b| b.time)
+            })
+            .flatten()
     }
 
     fn stamp(&self) -> Stamp {
@@ -439,6 +459,12 @@ impl Rig {
         done.and(said)
     }
 
+    /// The device's clock is set to `seconds` (since 1970), whatever the chain's time is. (The next block
+    /// that ends sets it to the chain's again.)
+    pub fn device_clock(&mut self, seconds: u32) {
+        broker::set_now(seconds as u64 * 1000);
+    }
+
     /// The open block ends and the next opens a second later.
     pub fn roll(&mut self) {
         self.roll_after(1);
@@ -476,6 +502,8 @@ impl Rig {
     /// The open block ends and the next opens `seconds` later: its time. (The device's clock is the caller's.)
     fn ends(&mut self, seconds: u32) -> u32 {
         let block = self.mock.block;
+        // (The time of the block that ends here: what the host says with its events.)
+        let ended_at = self.mock.time;
         assert_eq!(
             self.b.block(),
             block,
@@ -546,6 +574,7 @@ impl Rig {
                     block,
                     answer: None,
                     events: bodies.clone(),
+                    time: self.says_time.then_some(ended_at),
                 }),
             );
         }
@@ -1117,6 +1146,7 @@ impl Rig {
                                 block: self.head(),
                                 answer: Some(answer),
                                 events: Vec::new(),
+                                time: self.head_time(),
                             }),
                         );
                         self.subs.insert(id, text);

@@ -11,10 +11,19 @@
 //!
 //! STAGE 2: the parts that are open, the market's clock, parameters,
 //! surcharge pots and debts are in the dry run as the picture has them,
-//! and the person's margin account and what they owe ([`Me`]). A dry run
-//! is made AT THE CHAIN'S TIME the picture is of ([`as_of`]): no clock of
-//! the device. What the picture does not hold: the exit queue (events 12
-//! and 14), and other people's loans (CONTRACT-NOTES 18).
+//! and the person's margin account and what they owe ([`Me`]).
+//!
+//! THE TIME OF A DRY RUN. A preview of an action (the quote, the margin
+//! move, the pool entry) is made AS OF THE EARLIEST TIME THE NEXT BLOCK
+//! CAN HAVE ([`next_block`]): the action's own first step, the market's
+//! clock, is made to that time by the model's run, as the service's quote
+//! makes it at the block its query answers at. The caller gives the time;
+//! it is never a clock of the device and never a figure of this file's. A
+//! READING (what is owed now, the margin market) says what the picture is
+//! of, at the chain's time the picture heard of ([`as_of`]).
+//!
+//! What the picture does not hold: the exit queue (events 12 and 14), and
+//! other people's loans (CONTRACT-NOTES 18).
 
 use crate::picture::{MarketP, Open, Side};
 use ex_client_api::live::{
@@ -45,11 +54,24 @@ pub struct Me {
     pub ratio: W,
 }
 
-/// The chain's time a dry run is made at: the newest the picture heard of
-/// in the market. (The market's clock made its step at that time: a dry
-/// run makes none, and charges no interest the chain has not charged.)
+/// The chain's time a READING is of: the newest the picture heard of in
+/// the market. (The market's clock made its step at that time.)
 pub fn as_of(open: &Open) -> u32 {
     open.chain_time.max(open.two.clock.map_or(0, |c| c.time))
+}
+
+/// THE TIME A PREVIEW IS MADE AT, given the time of the head block as the
+/// host said it (`host::Update::time`): the earliest time the next block
+/// can have, by the chain's own rule (`psibase::earliest_next_block_time`),
+/// which is the time the query service answers a quote at. None: there is
+/// no such time (the head is at the last second a block's time holds).
+///
+/// A real next block is dated the LATER of this and its producer's clock:
+/// where blocks come more than a second apart an action can land later
+/// than its preview was made for.
+pub fn next_block(head_time: u32) -> Option<u32> {
+    psibase::earliest_next_block_time(psibase::BlockTime::from_ticks(head_time))
+        .map(|time| time.ticks())
 }
 
 /// The account the dry run is made as.
@@ -562,6 +584,7 @@ pub fn quote(
     mode: &str,
     at_least: Option<u64>,
     me: Option<&Me>,
+    now: u32,
 ) -> Quote {
     let refused = |text: &str| Quote {
         refused: Some(text.to_string()),
@@ -620,7 +643,6 @@ pub fn quote(
             kind: kind_number(kind),
         }),
     };
-    let now = as_of(open);
     let run = |mode: u8, amount: u64, me: &Me| model(open, me).step(now, ME, &action(mode, amount));
     // (A buy pays with the quote token, a sell with the base.)
     let (pays, pot) = if side == math::BUY {
@@ -802,7 +824,7 @@ pub fn quote(
 /// exchange balance into the margin account of the market), SPOT (out of
 /// it into the exchange balance) or WALLET (out of it into the person's
 /// own balance). The action itself, run on what is pictured.
-pub fn margin_move(open: &Open, token: u32, amount: u64, to: &str, me: &Me) -> MoveQuote {
+pub fn margin_move(open: &Open, token: u32, amount: u64, to: &str, me: &Me, now: u32) -> MoveQuote {
     let m = &open.market;
     let id = m.id;
     let action = |amount: u64| match to {
@@ -823,7 +845,6 @@ pub fn margin_move(open: &Open, token: u32, amount: u64, to: &str, me: &Me) -> M
         }),
         _ => None,
     };
-    let now = as_of(open);
     let run = |amount: u64| match action(amount) {
         Some(action) => model(open, me).step(now, ME, &action),
         None => Err("bad target".to_string()),
@@ -877,7 +898,13 @@ fn repaid(done: &Outcome) -> u64 {
 /// What `enterPool(market, base, quote, 0)` would do now, by the service's
 /// integer procedure (the conversion through the pool and the levels, then
 /// the largest number of shares both amounts pay for).
-pub fn pool_entry(open: &Open, base: u64, quote: u64, funds: Option<(u64, u64)>) -> PoolEntry {
+pub fn pool_entry(
+    open: &Open,
+    base: u64,
+    quote: u64,
+    funds: Option<(u64, u64)>,
+    now: u32,
+) -> PoolEntry {
     let m = &open.market;
     let before = LiveRatio {
         quote: m.y,
@@ -899,7 +926,6 @@ pub fn pool_entry(open: &Open, base: u64, quote: u64, funds: Option<(u64, u64)>)
         spot: Some((base.max(1), quote.max(1))),
         ..Me::default()
     };
-    let now = as_of(open);
     let (after, done) = match model(open, &ample).step(now, ME, &action) {
         Ok(done) => done,
         Err(text) => return refused(text),
@@ -1129,4 +1155,20 @@ pub fn curve(m: &MarketP, points: u32) -> Vec<CurvePoint> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_block;
+
+    /// The expected times are the rule's own (a block's time is later than
+    /// its parent's, in whole seconds, and 32 bits hold no second after the
+    /// last): doc/consensus/vectors/next-block-time.json says the same.
+    #[test]
+    fn a_preview_is_made_at_the_second_after_the_heads_and_at_none_after_the_last() {
+        assert_eq!(next_block(0), Some(1));
+        assert_eq!(next_block(1_766_000_000), Some(1_766_000_001));
+        assert_eq!(next_block(u32::MAX - 1), Some(u32::MAX));
+        assert_eq!(next_block(u32::MAX), None);
+    }
 }

@@ -10,6 +10,25 @@ pub type Checksum256 = [u8; 32];
 pub type BlockNum = u32;
 pub type BlockTime = TimePointSec32;
 
+/// THE EARLIEST TIME THE NEXT BLOCK CAN HAVE, given the time in a block's
+/// header: the second after it. `None` where 32 bits of seconds hold no
+/// second after (`time` is the last one, in 2106).
+///
+/// It is a rule of consensus, said here once: a block's time is later
+/// than its parent's, in whole seconds. The node dates a block that is
+/// given no time by it, and names it in the status row as the time of the
+/// block after the head, which is the time a query runs at. A producer
+/// dates a real next block the LATER of this and its own clock, so this is
+/// the earliest time an action sent now can land at, not always the time
+/// it lands at. (The node refuses the last second as a block's own time;
+/// that is the node's check, not this function's.)
+///
+/// C++ `psibase::earliestNextBlockTime` (block.hpp); both are held to
+/// `doc/consensus/vectors/next-block-time.json`.
+pub fn earliest_next_block_time(time: BlockTime) -> Option<BlockTime> {
+    time.ticks().checked_add(1).map(BlockTime::from_ticks)
+}
+
 /// A synchronous call
 ///
 /// An Action represents a synchronous call between services.
