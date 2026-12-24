@@ -307,6 +307,69 @@ fn number(account: &str) -> u64 {
     psibase::AccountNumber::from_exact(account).map_or(0, |a| a.value)
 }
 
+/// The signed-in account has `app` now (`on`) or no longer: put into
+/// what is kept WITH NO READ. `added`: how many accounts added the app,
+/// where that is known (the service's event says it; an add kept on this
+/// device changes no count). Whether the account has the app, and its own
+/// apps: the card joins them if a card of the app is held and the app is
+/// not a pre-added one; else that one list is read.
+fn fold_mine(k: &mut Kept, app: &str, on: bool, added: Option<u64>) {
+    let app = app.to_string();
+    each_card(&mut k.reads, &app, &|card| {
+        if let (false, Some(added)) = (card.pre_added, added) {
+            card.added = added;
+        }
+    });
+    if let Some((_, Ok(value))) = k.reads.get_mut(&Need::App(app.clone())) {
+        if let Some(Some(page)) = value.downcast_ref::<Option<AppPage>>() {
+            let mut page = page.clone();
+            page.mine = on;
+            *value = Rc::new(Some(page));
+        }
+    }
+    let card = card_held(&k.reads, &app);
+    let mut folded = true;
+    if let Some((_, Ok(value))) = k.reads.get_mut(&Need::MyCards) {
+        if let Some(cards) = value.downcast_ref::<Vec<Card>>() {
+            let mut cards = cards.clone();
+            let at = cards.iter().position(|c| c.account == app);
+            match (on, at, card) {
+                (false, Some(at), _) => {
+                    cards.remove(at);
+                }
+                (false, None, _) | (true, Some(_), _) => {}
+                // The store's order: the pre-added apps, then the
+                // ones the account added, by account.
+                (true, None, Some(card)) if !card.pre_added => {
+                    let place = cards
+                        .iter()
+                        .position(|c| !c.pre_added && number(&c.account) > number(&app))
+                        .unwrap_or(cards.len());
+                    if cards.len() < MAX_CARDS {
+                        cards.insert(place, card);
+                    }
+                }
+                // (No card of it is held, or it is a pre-added
+                // app, whose place the store's list says.)
+                (true, None, _) => folded = false,
+            }
+            *value = Rc::new(cards);
+        }
+    }
+    if !folded {
+        k.mine += 1;
+    }
+}
+
+/// THE PLUGIN'S OWN WORD that the signed-in account has `app` now (`on`)
+/// or no longer, WITH NO TRANSACTION: an add kept on this device
+/// (`crate::kept`), or one taken back before it reached the chain. Folded
+/// as the service's own event is, and every view is told at once.
+pub fn own_mine(app: &str, on: bool) {
+    kept(|k| fold_mine(k, app, on, None));
+    tell();
+}
+
 /// ONE EVENT OF THE SERVICE, as a subscriber is sent it (its type bits and
 /// its data), of `block`, for the signed-in `user`: put into what is kept
 /// with no read where the event says enough, and otherwise what it
@@ -341,50 +404,9 @@ pub fn took(user: &str, block: u32, type_bits: u64, data: &[u8]) -> bool {
                 return false;
             }
             let app = app.to_string();
-            each_card(&mut k.reads, &app, &|card| {
-                if !card.pre_added {
-                    card.added = added;
-                }
-            });
-            if let Some((_, Ok(value))) = k.reads.get_mut(&Need::App(app.clone())) {
-                if let Some(Some(page)) = value.downcast_ref::<Option<AppPage>>() {
-                    let mut page = page.clone();
-                    page.mine = on;
-                    *value = Rc::new(Some(page));
-                }
-            }
-            let card = card_held(&k.reads, &app);
-            let mut folded = true;
-            if let Some((_, Ok(value))) = k.reads.get_mut(&Need::MyCards) {
-                if let Some(cards) = value.downcast_ref::<Vec<Card>>() {
-                    let mut cards = cards.clone();
-                    let at = cards.iter().position(|c| c.account == app);
-                    match (on, at, card) {
-                        (false, Some(at), _) => {
-                            cards.remove(at);
-                        }
-                        (false, None, _) | (true, Some(_), _) => {}
-                        // The store's order: the pre-added apps, then the
-                        // ones the account added, by account.
-                        (true, None, Some(card)) if !card.pre_added => {
-                            let place = cards
-                                .iter()
-                                .position(|c| !c.pre_added && number(&c.account) > number(&app))
-                                .unwrap_or(cards.len());
-                            if cards.len() < MAX_CARDS {
-                                cards.insert(place, card);
-                            }
-                        }
-                        // (No card of it is held, or it is a pre-added
-                        // app, whose place the store's list says.)
-                        (true, None, _) => folded = false,
-                    }
-                    *value = Rc::new(cards);
-                }
-            }
-            if !folded {
-                k.mine += 1;
-            }
+            // (The chain has spoken of this app: an add of it kept here is over.)
+            crate::kept::settled(&app);
+            fold_mine(k, &app, on, Some(added));
             true
         }
         AppStoreUi::Reviewed {

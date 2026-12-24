@@ -199,7 +199,7 @@ fn the_accounts_apps_are_read_once_where_no_card_of_the_added_app_is_held() {
     };
     let asked = serve_with(&with_chat);
     assert_eq!(asked.len(), 1, "one read of the list: {asked:?}");
-    assert!(asked[0].contains("myCards"));
+    assert!(asked[0].contains("cardsOf(account: \"alice\""));
     assert_eq!(
         mine_q.read(&last(b).expect("my apps").answer)["data"]["myApps"][1]["account"],
         json!("chat")
@@ -594,15 +594,18 @@ fn the_plugins_own_command_is_read_again_only_where_the_events_are_not_followed(
     items(a);
     // NOT FOLLOWED (the node has said nothing on the subscription): after
     // `add` is applied, the page is read again.
+    // (An app whose listing states a need: its add is a transaction. One that states none is kept on the
+    // device and sends nothing: tests/add.rs.)
+    let needs = |answer: String| answer.replace(r#""minQuota":0"#, r#""minQuota":3145728"#);
     let added = Cell::new(false);
     let after = |query: &str| {
         if query.contains(r#"app(account: "todo")"#) && added.get() {
-            Ok(format!(
+            Ok(needs(format!(
                 r#""app":{}"#,
                 page(&card("todo", "To do", 3, false), true, "null")
-            ))
+            )))
         } else {
-            node(query)
+            node(query).map(needs)
         }
     };
     call(20, "add", psio::to_pssz(&("todo".to_string(),)));
@@ -610,9 +613,19 @@ fn the_plugins_own_command_is_read_again_only_where_the_events_are_not_followed(
     let asked = serve_with(&after);
     assert_eq!(
         answered(20),
-        Some(Ok(psio::to_pssz(&"Added to your dock".to_string())))
+        Some(Ok(psio::to_pssz(
+            &"Added to @alice's apps. To do may keep up to 256 KB in @alice's files.".to_string()
+        )))
     );
-    assert_eq!(asked.len(), 1, "the page, once: {asked:?}");
+    assert_eq!(
+        asked.len(),
+        2,
+        "what the listing states, before the add; then the page, once: {asked:?}"
+    );
+    assert_eq!(
+        files().submitted,
+        vec![vec!["add:todo".to_string(), "ipfs.grant".to_string()]]
+    );
     assert_eq!(
         app_page.read(&last(a).expect("the page").answer)["data"]["app"]["mine"],
         json!(true)

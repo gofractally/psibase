@@ -76,12 +76,13 @@ is not held by any of this: `/apps` is a folder of theirs like any other.
 |---|---|---|
 | `AppGrant` | `{user, app, quota}` | the user lets `app` store up to `quota` bytes under `/apps/<app>` |
 | `AppDefault` | `{app, quota}` | what a BUNDLED app has for every user who has not said otherwise (at most 1 MiB; set by this service's own account only) |
-| `AppEnded` | `{user, app}` | the user ended an app's default |
+| `AppEnded` | `{user, app}` | the user ENDED this app's grant (`revoke`), whatever gave it: neither the network's default nor `grantFirst` gives it again, on any device; the user's own `grant` does, and removes the row |
 
 | Action | Sender | |
 |---|---|---|
-| `grant(app, quota)` | the user | gives or changes the quota (0 < quota ≤ 1 TiB) |
-| `revoke(app)` | the user | ends it (a default too); the files stay until the user removes them |
+| `grant(app, quota)` | the user | gives or changes the quota (0 ≤ quota ≤ 1 TiB), and takes back a `revoke`. A quota of 0 is a grant of its own meaning, not a revoke: the app may still take files out of its folder and can add nothing (a write is refused only where it leaves the folder larger than it was and over the quota). Sent alone from Files' Apps list, or with `appstore.add` of an app whose listing states a need (the larger of that and 262,144, one question) |
+| `grantFirst(app)` | the user | THE FIRST GRANT of an app the account added (gofractally/psibase#2624): 262,144 bytes (`ADDED_QUOTA`, the service's own figure: the action has no amount), ONLY where the user has decided nothing about the app: no grant row, no ended row, no network default in force. Anywhere else it does NOTHING and is no error. It leads an app's first write with no question; it never fails that write, never brings back a grant the user ended, and never changes a quota the user gave |
+| `revoke(app)` | the user | ends it and writes `AppEnded`, for every app; the app can then neither write nor take files out; the files stay until the user removes them |
 | `setAppPath(app, path, id)` | the user | puts stored content `id` at `/apps/<app>/<path>`, making the folders above it; empty `id` removes. Refused without a grant, and where the folder would then hold more than the quota and more than before |
 | `setAppPathIf(app, path, id, was)` | the user | `setAppPath`, set only if what is at the path is what the writer read: `was` is the content id read there, or none where nothing was (the write then creates, and is refused where a file is). Refused otherwise with the fixed words of `core::CHANGED_SINCE_READ`, and nothing changes. An empty `id` is refused: this form takes nothing out |
 | `setDefault(app, quota)` | `ipfs` | the network's default for a bundled app (0 removes it) |
@@ -135,7 +136,40 @@ the same two, AS PART OF A TRANSACTION THE CALLING PLUGIN OPENED (`tx`: its hand
 actions are added to it with this plugin's word that the user allowed them (the grant, read
 from the chain just before), nothing is submitted here, and the write answers the file's
 content id in binary (36 bytes: `ipfs_core::Cid::to_bytes`); with no grant nothing is added
-(the write asks the user, the remove is refused). For this app's OWN PAGE: `app_folders`, `app_set_quota`, `app_end(app,
+(the write asks the user, the remove is refused).
+THE FIRST USE BY AN APP THE ACCOUNT ADDED ASKS NOTHING (gofractally/psibase#2624): with no
+grant, an app that the account added in the app store and that asks for no more than 262,144
+bytes (`ADDED_QUOTA`) is given its place BY ITSELF. `app_request` answers that it may write;
+`app_write` sends `grantFirst(app)`, the bytes and `setAppPath` as ONE transaction (the host
+signs that shape for the app's own page and no other: one leading `grantFirst` of exactly
+that app, `Supervisor/ui/src/host/consent.ts`; the amount is the chain's and no host reads
+it); `app_write_into` adds the same three to the caller's transaction, and asks the app store's plugin to add the account's
+adds that have not reached the chain (`appstore.files` `pending_into`). WHETHER THE ACCOUNT
+ADDED THE APP is the app store's plugin's answer (`appstore.files` `added`, which knows an add
+kept on the device and asks the chain for one that landed): never the app's own word, and the
+app asked about is the CALLING app, by the host's stamp. Asked as before, in this app's page:
+an app the account did not add, more than 262,144 bytes, an app the account said no to on
+this device, and AN APP THE ACCOUNT STOPPED: "Stop" is `revoke`, which writes the chain's
+`AppEnded` row; the plugin reads it by key with the folder and does not approve, and
+`grantFirst` gives nothing where it is, so the Stop holds on every device and after a
+device's data is erased. Nothing of it is kept on the device. All of it is of the account the plugin is told: while a
+person acts as another account, the grant is in THAT account's files.
+FOR THE APP STORE'S PLUGIN, and no other caller: AN APP WHOSE LISTING STATES A NEED IS GRANTED
+IN THE TRANSACTION THAT ADDS IT. `app_grant_into(tx, app, min)` adds `grant(app, quota)` to
+the transaction the store's plugin opened for its own `add`, where `quota` is the larger of
+262,144 bytes and `min` (what the listing states), DECIDED HERE; it answers the bytes. The
+person is asked ONCE, in this app's own page, one question for the add and the grant ("Add
+@album? It may keep up to 3.0 MB in your files.", "Add app" / "Don't add", no amount to
+change): while it waits the call ends `needs-user` (`ipfs add-<app>: …`); after a no,
+`declined`, heard once; after a yes (good for ten minutes, and only for the number shown) the
+grant is added with `Allowed::Once` and the yes is used up. An app that has at least that
+much already is added with no question and no action. A `min` above the largest grant
+(1 TiB) is refused in words with nobody asked: that is all "it does not fit" means, because
+NO TOTAL IS KEPT FOR AN ACCOUNT (nothing sums its grants). `app_revoke_into(tx, app)` adds
+`revoke(app)` to the store's transaction of removing the app, with no question (it gives
+nothing away), where a grant is there to end; the files stay. After it the app's
+`setAppPath` is refused, also to remove: the account deletes the files in Files.
+For this app's OWN PAGE: `app_folders`, `app_set_quota`, `app_end(app,
 delete)`, and the two calls of the approval page.
 
 **On the app's own host** (`serveAppFile(app, account, path, request)` of `ipfs+1`): the
@@ -168,7 +202,9 @@ it is answered as on the Files host and never as a page of the app: the type its
 - THE DEFAULT (IP-O26): no size below which an app need not ask. Instead a bundled app has
   a small default the user can see and end: today the dock (`home`), 64 KiB, and Profiles
   (`profiles`), 256 KiB, for the person's picture, set by this package's install. A
-  PROPOSAL, not the owner's decision.
+  PROPOSAL, not the owner's decision. STILL NEEDED after #2624 (an added app gets its grant
+  at its first use, or with its add): for an app nobody adds. The dock is no app of the store, and a pre-added
+  app is in every dock with no `add`, so no transaction carries a grant for either.
 - The book's `setAppPath` has no removal and does not make folders; here an empty id
   removes and the folders above the file are made, so that an app's write is one action.
 - An ended app's files stay and still count as the user's storage; "Stop and delete" removes

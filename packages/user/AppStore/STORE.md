@@ -50,7 +50,8 @@ over, so the folder may say more than the store reads.
     "category": "productivity",
     "links": {
         "source": "https://github.com/gofractally/psibase/tree/main/examples/todo"
-    }
+    },
+    "minQuota": 3145728
 }
 ```
 
@@ -60,6 +61,17 @@ over, so the folder may say more than the store reads.
 | `summary` | One line about it. At most 100 bytes |
 | `category` | One of: `games`, `productivity`, `money`, `social`, `tools`, `media`, `developer`, `network` |
 | `links.source` | Where the source code is. `https` to an ordinary host name, at most 200 characters; anything else is not shown |
+| `minQuota` | The bytes of a person's files the app needs to work, where the 262,144 every added app is given are not enough. A whole number, at most 1,099,511,627,776 (the file store's largest grant). Absent: what every app is given is enough. See "Adding an app" |
+
+`minQuota` is CHECKED WHEN THE LISTING IS MADE by the command line
+(`psibase files deploy` / `list` refuse a folder whose `profile.json` states
+something that is not such a number, before anything is sent). It is not an
+argument of `list`: like the rest of `profile.json` it is read from the listed
+folder by the store's queries. So nobody trusts it afterwards either. A
+`minQuota` the store cannot read (a fraction, a negative number, text) is a
+FAULT of the listing, shown on the app's page in words, and the app cannot be
+added; it is never read as "states nothing". One above the largest grant is
+shown as what it is, and the app cannot be added.
 
 "Works with" on the app's page is read from `dependencies` of the manifest
 (the accounts, and each one's `reason`): at most 16.
@@ -216,6 +228,118 @@ appstore.add(app)       appstore.remove(app)       sent by the account itself
 - Adding is public, as using an app is. It is what a dock is built
   from, and what says who may review an app.
 
+### Adding an app, and its place in the account's files (gofractally/psibase#2624)
+
+WHOSE: every sentence below is of THE ACCOUNT THE PLUGIN IS TOLD
+(`psibase_client_plugin::host::user()`). While a person acts as another
+account (one they entered in the dock), the store's page in the dock and
+the dock's own channel to the store's plugin are both told THAT account
+(`Supervisor/ui/src/host/acting.ts`, `toldAs`), and nothing tells the plugin
+or the page that it is not the person's own. So adding works the same, for
+the account in use, and the page and the plugin always NAME the account
+("Adds to @larimerllc's apps.", "Added to @larimerllc's apps."); they never
+say "your" of it.
+
+**An app whose listing states no need** (`minQuota` absent or 0): Add sends
+NOTHING and asks NOTHING. The store's plugin keeps the add on the device, in
+one row for the account (`client-plugin/src/kept.rs`, by the account's
+number, at most 16), and answers the account's apps and the app's page with
+it at once (a live query that is open is told without a read). The app gets
+its place in the account's files, 262,144 bytes, by itself the first time it
+uses them (the file store's `grantFirst`; Ipfs/README.md, "An app's folder").
+
+**What carries a kept add to the chain**: a transaction of THAT account that
+the store's plugin builds, or is asked into.
+
+| Carries it | How |
+|---|---|
+| any transaction of the store's own, made as that account: an add with a need, a remove, a review, removing a review | the kept adds are its first actions |
+| an app's write into ITS OWN transaction through the Files plugin (`ipfs.apps` `app_write_into`) | Files' plugin asks the store's plugin in (`appstore.files` `pending_into`), which adds each as the store's `add` with its word that the account allowed it |
+| a seventeenth add while sixteen are kept | it is sent now, with them |
+
+| Does NOT carry it | Why |
+|---|---|
+| any other transaction the account makes (a payment, a post, a file stored by hand) | no host asks a plugin for what it has pending when a transaction goes out. The broker has that for ONE named app, the resource service (`top_up`, for fuel). A general one would be a host change, not made here |
+| an app's plain write through the Files plugin (`app_write`) | it is signed in a pinned shape under the file store, which admits the file store's own actions only |
+| a transaction of ANOTHER account at the same client (the person's own, while they act as another; or the other way round) | a kept add is the account's it was made as |
+
+Before a ride the chain is asked, by key, whether the account's add is there
+already (`added(account, app)`): one that is has landed, and its row is
+dropped, so that no transaction carries an add the chain would refuse. An add
+that rode in another app's transaction is not carried again for a minute.
+`remove` of an app whose add never rode drops the row: nothing is sent.
+
+**The account's apps, both halves, are the told account's**: `my_apps` (which
+the dock's list is) and `mine` on an app's page are read by account
+(`cardsOf`, `added`), with that account's kept adds on top, so while a person
+acts as another account they see THAT account's apps and none of their own.
+(`myApps` and `myCards`, which answer for the session that asks, are no
+longer what the plugin reads.) One thing is not the told account's: which
+pre-added apps it took out of its dock, which only the account's own session
+is answered; acting as it, every pre-added app shows.
+
+**A no-need app removed and added again**: the removal's `revoke` says the
+account ended the app's grant, so its next first write is asked about in
+Files; the first grant is given once.
+
+**An app that never writes files, added by somebody who does nothing else in
+the store, stays on that device** until one of the two paths below carries
+it: it is on no other device, in no count and in nobody else's view of that
+account.
+
+**What another device sees**: nothing of a kept add until it reaches the
+chain. If the device's store is cleared before it rode, the add is gone and
+the account adds again. Counts ("Added by 3"), the other queries of the
+store and who may review are the chain's: a kept add is in none of them.
+
+**In a send made as another account** every action is a line of the dock's
+sheet for it (the dock asks the service's own plugin for the line, and writes
+`appstore: add` where that plugin gives none, as the store's does today): a
+kept add that rides is named there, as its own line, without the app's name.
+
+**An app whose listing states a need** (`minQuota` > 0): ONE transaction of
+the kept adds, `appstore.add(app)` and `ipfs.grant(app, quota)`, where
+`quota` is the larger of 262,144 bytes and the need, applied together or not
+at all (the pattern of Supervisor/SHARED-TRANSACTION.md):
+
+1. The store's plugin reads what the listing states, opens a transaction,
+   adds its own actions, and hands the Files app's plugin the handle, the app
+   and the stated number (`ipfs.apps` `app_grant_into`).
+2. Files' plugin decides the number and asks ONE question, in Files' own
+   page: "Add @album? It may keep up to 3.0 MB in your files." with "Add
+   app" and "Don't add". On a yes it adds `grant` with its word
+   (`Allowed::Once`, used up by that one add).
+3. The store's plugin submits. Nobody is asked again.
+
+What `add` answers, which is how a caller (this app's page, the dock's
+`intent(<store>, "add", { account })`) tells the ends apart:
+
+| Answer | Meaning |
+|---|---|
+| `"Added to @alice's apps."` | no stated need: kept, at once, no transaction |
+| `"Added to @alice's apps. Album may keep up to 3.0 MB in @alice's files."` | a stated need: added, with its grant |
+| failure `needs-user: ipfs add-<app>: …` | a stated need, and Files' question waits; nothing was sent. Where the host can show the question (an app's page in the dock) it does, holds the call and delivers it again after the answer. On the dock's OWN channel to this plugin the host shows nothing and the call ends at once with this: the caller calls `add` again after the answer |
+| failure `declined: You did not let Album keep files for you, so it was not added.` | the person said no; nothing was added. Heard once |
+| failure with no kind (the plugin's sentence) | the app cannot be added (its listing states more than any app may be given, or cannot be read), or the account has it already |
+
+BEFORE the press the app's page says whose apps ("Adds to @alice's apps.")
+and what the app may keep (`AppPage.storageSays`, `fits`): "Chat may keep up
+to 256 KB in your files once you use it."; "Album needs up to 3.0 MB of your
+files to work. You are asked before it is added."; or, with Add app off,
+"Hog asks for 1.5 TB of your files. That is more than any app may be given
+(1.0 TB), so it cannot be added." FREE SPACE IS NOT MEASURED: the file store
+keeps no total for an account, so the only bound is its largest grant.
+
+`remove(app)` of an app whose add is on the chain: one transaction,
+`appstore.remove` and, where the app has a grant, `ipfs.revoke` (added by
+Files' plugin, `app_revoke_into`; nobody is asked). The files in `apps/<app>`
+stay the account's until they are deleted in Files.
+
+A PRE-ADDED app is never kept: one an account took out is taken back by a
+transaction (its `add` un-hides it on the chain). It is not "added" for
+Files' first-use rule either: its first write asks, unless the network set a
+default for it (`ipfs.setDefault`: `profiles` today).
+
 ### Pre-added apps
 
 A short list (at most 24) that everybody has without a row each:
@@ -359,7 +483,16 @@ store is a public app: "A visitor", below):
   `search` is the start of a name; at most 48 at a time), `app(account)`
   (the card, the developer's Profile name, control, the description, the
   screenshots there are, works-with, the source link, the terms' text, and whether the asker has the
-  app, the app's rating and the asker's own review), `rating(app)` (the count, the average in
+  app, the app's rating and the asker's own review; `minQuota`, the bytes of a person's files its
+  `profile.json` states it needs, 0 for nothing, and `quotaFault`, why that could not be read, ""
+  where it could), `cardsOf(account, first, after)` (THE APPS OF AN ACCOUNT as cards, in a dock's order: the pre-added ones,
+  then the ones it added, by app; paged over the added ones, at most 48 at a time, the same table read by its
+  key's prefix. To anybody, of any account: an add is public. Which pre-added apps an account took out is
+  its own, and they are left out only where the asker is the account itself. It is what the store's plugin
+  answers `my_apps` from, for the account it is told), `added(account, app)` (whether that account's add of that app is on the chain: one keyed
+  row, answered to anybody of any account, as an add is public; false for a pre-added app. It is what the
+  store's plugin asks for the account it is told, which while a person acts as another account is not the
+  account whose session asks), `rating(app)` (the count, the average in
   tenths and as "4.6", the five bars), `reviews(app, first, after)` (newest first, at most 20 at a
   time; each with its author's Profile name if it has one; public), `myReview(app)`; a card carries
   `reviews` and `rating` (tenths), so a list shows "★ 4.6 (212)" with no further request.

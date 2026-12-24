@@ -48,6 +48,11 @@ export type GrantRequest = {
     tier: number;
     /** What the app's folder holds now. */
     used: number | string;
+    /**
+     * The person is ADDING the app in the app store, and this is the one question of that: yes adds the app with
+     * exactly `bytes`, no adds nothing. No other amount is given here.
+     */
+    adding: boolean;
 };
 
 /** What the network's store uses of the plugin is `ChainMethods` (@psibase/host-stores); the rest is the page's. */

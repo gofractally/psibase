@@ -256,6 +256,17 @@ pub fn link(value: Option<&serde_json::Value>) -> String {
     }
 }
 
+/// What the app states it needs of a person's files, in bytes
+/// (`appstore::min_quota_of` of its `profile.json`); 0: nothing stated,
+/// also where the folder has no `profile.json`. An error: why what it
+/// states cannot be read.
+pub fn min_quota(row: &Listing) -> Result<u64, &'static str> {
+    match text(row, PROFILE, MAX_MANIFEST) {
+        Some(text) => appstore::min_quota_of(&text),
+        None => Ok(0),
+    }
+}
+
 /// The link to the source code of a `profile.json`.
 pub fn source_of(text: &str) -> String {
     let Ok(json) = serde_json::from_str::<serde_json::Value>(text) else {
