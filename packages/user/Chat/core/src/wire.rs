@@ -6,7 +6,7 @@
 //! An enum is a pssz variant: one index byte in declaration order, then
 //! the alternative. New alternatives are added at the end only.
 
-use psio::pssz::Pssz;
+use psio::pssz::{BoundedString, Pssz};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 /// An account, as its number: packs exactly as the chain's `AccountNumber`.
@@ -644,14 +644,54 @@ pub struct Welcome {
     pub sig: [u8; 64],
 }
 
+/// A ROOM'S NAME, and the one type for it. Every record that names a room,
+/// the judge, the makers and what a device keeps of a room hold the name
+/// as this type and as nothing else, so that what names a room can change
+/// in this one place. Today it is the room's key on the chain as text, 3
+/// to 32 bytes, and it packs as that text does.
+///
+/// A VALUE OF THIS TYPE IS NOT THEREBY A NAME. What comes off the wire is
+/// held to 32 bytes by its packing and to nothing more.
+/// [`RoomName::new`] makes only a name; [`RoomName::is_name`] asks, and a
+/// line or a note whose room is none is malformed (`crate::clear`).
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+)]
+#[psio(transparent)]
+pub struct RoomName(pub BoundedString<MAX_ROOM_NAME>);
+
+impl RoomName {
+    /// The room's name `text`; none: it may not be one.
+    pub fn new(text: &str) -> Option<RoomName> {
+        Some(RoomName(BoundedString(text.to_string()))).filter(RoomName::is_name)
+    }
+
+    /// Whether it may be a room's name: 3 to 32 bytes.
+    pub fn is_name(&self) -> bool {
+        (MIN_ROOM_NAME..=MAX_ROOM_NAME).contains(&self.0.len())
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
 /// What a `RoomLine` signs: all of it but the signature. It carries no id:
 /// a line's id is computed from this record and its author
 /// (`crate::clear::room_line_id`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct RoomLineSigned {
-    /// The room's name: its key on the chain.
-    #[psio(max = 32)]
-    pub room: String,
+    pub room: RoomName,
     /// 16 random bytes of the writer, drawn afresh for each line. They
     /// name nothing and nothing compares them. With them inside what is
     /// signed, nobody who holds the id of a line that was taken back can
@@ -720,9 +760,7 @@ pub enum RoomNoteWhat {
 /// note.)
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct RoomNoteSigned {
-    /// The room's name: its key on the chain.
-    #[psio(max = 32)]
-    pub room: String,
+    pub room: RoomName,
     pub author: Account,
     /// The version of `author`'s key row that signed.
     pub author_version: u32,

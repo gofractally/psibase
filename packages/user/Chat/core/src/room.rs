@@ -53,7 +53,7 @@
 use crate::clear::{room_line_id_of, room_note_id, verify_room_line, verify_room_note, ClearError};
 use crate::keys::PinnedKey;
 use crate::wire::{
-    RoomDelete, RoomLine, RoomLineSigned, RoomNote, RoomNoteSigned, RoomNoteWhat,
+    RoomDelete, RoomLine, RoomLineSigned, RoomName, RoomNote, RoomNoteSigned, RoomNoteWhat,
     ROOM_LIVE_WINDOW_MS, ROOM_RATE_BURST, ROOM_RATE_EVERY_MS,
 };
 use crate::Id;
@@ -82,7 +82,7 @@ pub struct Standing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Room<'a> {
     /// Its name: a line or a note that names another room is not of it.
-    pub name: &'a str,
+    pub name: &'a RoomName,
     /// Only administrators write lines.
     pub admins_only: bool,
     /// How long after joining an account writes nothing, in milliseconds.
@@ -197,7 +197,7 @@ pub fn line_end(line: &RoomLineSigned, timer: u32) -> Option<u64> {
 /// a note's author beyond that.
 fn judged(
     at: &Reception,
-    room: &str,
+    room: &RoomName,
     at_ms: u64,
     signed: impl FnOnce() -> Result<(), ClearError>,
     line: bool,

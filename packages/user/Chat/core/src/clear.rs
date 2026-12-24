@@ -14,8 +14,8 @@ use crate::conv::first16;
 use crate::keys::{verify_digest, Identity, PinnedKey};
 use crate::label::{digest, Label};
 use crate::wire::{
-    self, Account, Knock, KnockSigned, RoomLine, RoomLineSigned, RoomNote, RoomNoteSigned,
-    RoomNoteWhat, Welcome, WelcomeSigned, MAX_ROOM_NAME, MAX_ROOM_TEXT, MIN_ROOM_NAME,
+    self, Account, Knock, KnockSigned, RoomLine, RoomLineSigned, RoomName, RoomNote,
+    RoomNoteSigned, RoomNoteWhat, Welcome, WelcomeSigned, MAX_ROOM_TEXT,
 };
 use crate::Id;
 
@@ -154,16 +154,11 @@ pub fn verify_welcome(
     Ok(())
 }
 
-/// Whether these bytes may be a room's name: 3 to 32 of them.
-fn room_named(room: &str) -> bool {
-    (MIN_ROOM_NAME..=MAX_ROOM_NAME).contains(&room.len())
-}
-
 /// Whether a room's name and a line's text are allowed: a name of 3 to 32
 /// bytes, a text of 1 to `MAX_ROOM_TEXT`. (More earlier messages than
 /// `MAX_ROOM_AFTER` do not pack, so such a line has no digest.)
 fn line_allowed(line: &RoomLineSigned) -> bool {
-    room_named(&line.room) && !line.text.is_empty() && line.text.len() <= MAX_ROOM_TEXT
+    line.room.is_name() && !line.text.is_empty() && line.text.len() <= MAX_ROOM_TEXT
 }
 
 fn line_digest(line: &RoomLineSigned) -> Result<[u8; 32], ClearError> {
@@ -228,7 +223,7 @@ pub fn room_line_id(line: &RoomLineSigned) -> Result<Id, ClearError> {
 #[allow(clippy::too_many_arguments)]
 pub fn make_room_line(
     identity: &Identity,
-    room: &str,
+    room: &RoomName,
     salt: [u8; 16],
     author: Account,
     author_version: u32,
@@ -239,7 +234,7 @@ pub fn make_room_line(
     after: &[Id],
 ) -> Result<RoomLine, ClearError> {
     let line = RoomLineSigned {
-        room: room.to_string(),
+        room: room.clone(),
         salt,
         author,
         author_version,
@@ -285,7 +280,7 @@ fn note_digest(note: &RoomNoteSigned) -> [u8; 32] {
 /// note's id is no line's, and the 32 bytes a note signs show nobody to
 /// be the writer of a line. A note without a room's name has none.
 pub fn room_note_id(note: &RoomNoteSigned) -> Result<Id, ClearError> {
-    if !room_named(&note.room) {
+    if !note.room.is_name() {
         return Err(ClearError::Malformed);
     }
     Ok(id_under(Label::NoteId, note.author, &note_digest(note)))
@@ -294,17 +289,17 @@ pub fn room_note_id(note: &RoomNoteSigned) -> Result<Id, ClearError> {
 /// A note on a message of the public room `room`, by `author`.
 pub fn make_room_note(
     identity: &Identity,
-    room: &str,
+    room: &RoomName,
     author: Account,
     author_version: u32,
     at_ms: u64,
     what: RoomNoteWhat,
 ) -> Result<RoomNote, ClearError> {
-    if !room_named(room) {
+    if !room.is_name() {
         return Err(ClearError::Malformed);
     }
     let note = RoomNoteSigned {
-        room: room.to_string(),
+        room: room.clone(),
         author,
         author_version,
         at_ms,
@@ -319,7 +314,7 @@ pub fn make_room_note(
 /// says is not asked here: `crate::room::judge_note` asks it, and the rest.)
 pub(crate) fn verify_room_note(note: &RoomNote, author: &PinnedKey) -> Result<(), ClearError> {
     let said = &note.note;
-    if !room_named(&said.room) {
+    if !said.room.is_name() {
         return Err(ClearError::Malformed);
     }
     if said.author != author.account {

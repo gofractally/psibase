@@ -6,7 +6,7 @@ use chat_core::receive::{Lookup, Membership};
 use chat_core::room::{
     judge_line, judge_note, Arrival, Dropped, Judged, Rate, Reception, Room, Standing,
 };
-use chat_core::wire::{Account, Body, Message, RoomLine, RoomNote, Text};
+use chat_core::wire::{Account, Body, Message, RoomLine, RoomName, RoomNote, Text};
 use chat_core::Id;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -95,10 +95,18 @@ impl Lookup for World {
     }
 }
 
+/// This text as a room's name, whether it may be one or not: what a
+/// device may be handed off the wire. (Kept for the test's whole run.)
+pub fn named(text: &str) -> &'static RoomName {
+    Box::leak(Box::new(RoomName(psio::pssz::BoundedString(
+        text.to_string(),
+    ))))
+}
+
 /// What a device knows when nothing but the signature can be wrong: the
 /// room is the one named, the writer a member with every right, the time
 /// the line's own, and it comes as history, not seen before.
-fn willing<'a>(room: &'a str, key: &'a PinnedKey, now_ms: u64) -> Reception<'a> {
+fn willing<'a>(room: &'a RoomName, key: &'a PinnedKey, now_ms: u64) -> Reception<'a> {
     Reception {
         room: Room {
             name: room,

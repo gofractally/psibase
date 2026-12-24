@@ -265,7 +265,7 @@ fn a_rooms_line_is_signed_under_the_room_line_label() {
     let alice = who(1);
     let line = make_room_line(
         &alice.id,
-        "lobby",
+        named("lobby"),
         [9; 16],
         alice.account,
         alice.version,
@@ -289,7 +289,7 @@ fn a_rooms_note_is_signed_under_the_room_note_label() {
     let alice = who(1);
     let note = make_room_note(
         &alice.id,
-        "lobby",
+        named("lobby"),
         alice.account,
         alice.version,
         1000,
@@ -314,7 +314,7 @@ fn a_rooms_lines_id_is_under_the_line_id_label() {
     let alice = who(1);
     let line = make_room_line(
         &alice.id,
-        "lobby",
+        named("lobby"),
         [9; 16],
         alice.account,
         alice.version,
@@ -344,7 +344,7 @@ fn a_rooms_notes_id_is_under_the_note_id_label() {
     let alice = who(1);
     let note = make_room_note(
         &alice.id,
-        "lobby",
+        named("lobby"),
         alice.account,
         alice.version,
         1000,

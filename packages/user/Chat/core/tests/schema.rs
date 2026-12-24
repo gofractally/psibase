@@ -67,7 +67,7 @@ fn sample(name: &str) -> Option<ChatWire> {
         "room-line" => ChatWire::RoomLine(
             make_room_line(
                 &alice.id,
-                "lobby",
+                named("lobby"),
                 SALT,
                 alice.account,
                 1,
@@ -82,7 +82,7 @@ fn sample(name: &str) -> Option<ChatWire> {
         "room-note" => ChatWire::RoomNote(
             make_room_note(
                 &alice.id,
-                "lobby",
+                named("lobby"),
                 alice.account,
                 1,
                 1000,
@@ -613,7 +613,7 @@ fn a_room_line_names_the_messages_its_writer_held_inside_what_it_signs() {
     let make = |after: &[[u8; 16]]| {
         make_room_line(
             &alice.id,
-            "lobby",
+            named("lobby"),
             SALT,
             alice.account,
             1,
@@ -665,7 +665,7 @@ fn a_room_line_names_the_messages_its_writer_held_inside_what_it_signs() {
     // The largest line there is: signed, packed on its own, and whole through the room's carrier.
     let largest = make_room_line(
         &alice.id,
-        &"r".repeat(MAX_ROOM_NAME),
+        named(&"r".repeat(MAX_ROOM_NAME)),
         SALT,
         alice.account,
         u32::MAX,
@@ -692,7 +692,7 @@ fn a_room_line_is_clear_and_signed_by_its_author_within_its_bounds() {
     let (alice, bob) = (who(1), who(2));
     let line = make_room_line(
         &alice.id,
-        "lobby",
+        named("lobby"),
         SALT,
         alice.account,
         1,
@@ -714,7 +714,7 @@ fn a_room_line_is_clear_and_signed_by_its_author_within_its_bounds() {
     // Anything changed: the text, the room it is said in, its author, what it answers.
     for change in [
         |l: &mut RoomLine| l.line.text.push('!'),
-        |l: &mut RoomLine| l.line.room = "other".into(),
+        |l: &mut RoomLine| l.line.room = named("other").clone(),
         |l: &mut RoomLine| l.line.reply_to = None,
         |l: &mut RoomLine| l.line.at_ms += 1,
         |l: &mut RoomLine| l.line.expire += 1,
@@ -741,7 +741,7 @@ fn a_room_line_is_clear_and_signed_by_its_author_within_its_bounds() {
     let make = |room: &str, text: &str| {
         make_room_line(
             &alice.id,
-            room,
+            named(room),
             SALT,
             alice.account,
             1,
@@ -773,7 +773,7 @@ fn a_room_line_is_clear_and_signed_by_its_author_within_its_bounds() {
     long.line.text = "x".repeat(MAX_ROOM_TEXT + 1);
     assert!(psio::try_to_pssz(&long).is_err());
     let mut short = line.clone();
-    short.line.room = "ab".into();
+    short.line.room = named("ab").clone();
     assert_eq!(
         line_believed(&short, &alice.pin()),
         unsigned(ClearError::Malformed)

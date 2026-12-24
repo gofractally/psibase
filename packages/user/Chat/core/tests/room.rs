@@ -32,7 +32,7 @@ const SALT: [u8; 16] = [7; 16];
 const MESSAGE: [u8; 16] = [9; 16];
 
 fn note(by: &Who, what: RoomNoteWhat) -> RoomNote {
-    make_room_note(&by.id, "lobby", by.account, by.version, 1000, what).unwrap()
+    make_room_note(&by.id, named("lobby"), by.account, by.version, 1000, what).unwrap()
 }
 
 /// "The line with this id is taken back", with nothing to show who wrote
@@ -65,7 +65,7 @@ fn a_room_note_is_clear_and_signed_by_its_author_under_a_label_of_its_own() {
     assert_eq!(
         delete.note,
         RoomNoteSigned {
-            room: "lobby".into(),
+            room: named("lobby").clone(),
             author: alice.account,
             author_version: 1,
             at_ms: 1000,
@@ -112,7 +112,7 @@ fn a_room_note_is_clear_and_signed_by_its_author_under_a_label_of_its_own() {
     let changed: Vec<_> = [
         (
             &delete,
-            (|n| n.note.room = "other".into()) as fn(&mut RoomNote),
+            (|n| n.note.room = named("other").clone()) as fn(&mut RoomNote),
         ),
         (&delete, |n| n.note.at_ms += 1),
         (&delete, |n| n.note.what = takes_back([8; 16])),
@@ -157,7 +157,7 @@ fn a_room_note_is_clear_and_signed_by_its_author_under_a_label_of_its_own() {
     let make = |room: &str| {
         make_room_note(
             &alice.id,
-            room,
+            named(room),
             alice.account,
             1,
             1000,
@@ -174,8 +174,8 @@ fn a_room_note_is_clear_and_signed_by_its_author_under_a_label_of_its_own() {
         ],
         [
             Err(ClearError::Malformed),
-            Ok("abc".to_string()),
-            Ok("r".repeat(MAX_ROOM_NAME)),
+            Ok(named("abc").clone()),
+            Ok(named(&"r".repeat(MAX_ROOM_NAME)).clone()),
             Err(ClearError::Malformed)
         ]
     );
@@ -185,7 +185,7 @@ fn a_room_note_is_clear_and_signed_by_its_author_under_a_label_of_its_own() {
             let note = signed_by_hand(
                 &alice,
                 RoomNoteSigned {
-                    room,
+                    room: named(&room).clone(),
                     ..delete.note.clone()
                 },
             );
@@ -197,7 +197,7 @@ fn a_room_note_is_clear_and_signed_by_its_author_under_a_label_of_its_own() {
     // its own, and whole through the room's carrier.
     let largest = make_room_note(
         &alice.id,
-        &"r".repeat(MAX_ROOM_NAME),
+        named(&"r".repeat(MAX_ROOM_NAME)),
         alice.account,
         u32::MAX,
         u64::MAX,
@@ -240,7 +240,7 @@ fn member() -> Standing {
 fn reception(key: &PinnedKey) -> Reception<'_> {
     Reception {
         room: Room {
-            name: ROOM,
+            name: named(ROOM),
             admins_only: false,
             wait_ms: 0,
             timer: 0,
@@ -257,7 +257,7 @@ fn reception(key: &PinnedKey) -> Reception<'_> {
 fn line(by: &Who, at_ms: u64) -> RoomLine {
     make_room_line(
         &by.id,
-        ROOM,
+        named(ROOM),
         SALT,
         by.account,
         by.version,
@@ -271,7 +271,7 @@ fn line(by: &Who, at_ms: u64) -> RoomLine {
 }
 
 fn note_at(by: &Who, at_ms: u64, what: RoomNoteWhat) -> RoomNote {
-    make_room_note(&by.id, ROOM, by.account, by.version, at_ms, what).unwrap()
+    make_room_note(&by.id, named(ROOM), by.account, by.version, at_ms, what).unwrap()
 }
 
 /// The rate of a writer after one line at `NOW` and none before.
@@ -318,7 +318,7 @@ fn a_line_is_accepted_from_a_member_and_dropped_for_each_thing_that_is_not_so() 
         ..member()
     };
     let elsewhere = Room {
-        name: "other",
+        name: named("other"),
         ..at.room
     };
     for (what, line, at, why) in [
@@ -592,7 +592,7 @@ fn a_writer_has_ten_lines_at_once_and_then_one_a_second() {
 fn ending(by: &Who, at_ms: u64, expire: u32) -> RoomLine {
     make_room_line(
         &by.id,
-        ROOM,
+        named(ROOM),
         SALT,
         by.account,
         by.version,
@@ -702,6 +702,28 @@ fn a_line_at_or_past_its_end_is_dropped_live_and_as_history() {
     assert_eq!(
         judge_note(&delete, &as_history(at)),
         Judged::Accepted(Rate::default())
+    );
+}
+
+#[test]
+fn a_rooms_name_is_3_to_32_bytes_and_packs_as_its_text() {
+    let long = "r".repeat(MAX_ROOM_NAME);
+    let longer = "r".repeat(MAX_ROOM_NAME + 1);
+    // Off the wire it may be any text of up to 32 bytes: it says of itself whether it is a name.
+    assert_eq!(
+        [&"ab"[..], "abc", &long, &longer].map(|text| named(text).is_name()),
+        [false, true, true, false]
+    );
+    // Made: only of what may be a name.
+    let made = |text: &str| RoomName::new(text).map(|name| name.as_str().to_string());
+    assert_eq!(
+        [made("ab"), made("abc"), made(&long), made(&longer)],
+        [None, Some("abc".to_string()), Some(long.clone()), None]
+    );
+    // It packs as its text does: the bytes of a line did not change with the type.
+    assert_eq!(
+        psio::to_pssz(named("lobby")),
+        psio::to_pssz(&"lobby".to_string())
     );
 }
 
@@ -882,7 +904,7 @@ fn a_note_is_held_to_what_a_line_is_but_takes_back_a_line_where_only_administrat
             &delete,
             Reception {
                 room: Room {
-                    name: "other",
+                    name: named("other"),
                     ..at.room
                 },
                 ..at
@@ -979,7 +1001,7 @@ fn a_note_is_held_to_what_a_line_is_but_takes_back_a_line_where_only_administrat
 
 fn pin_note(at_ms: u64, what: RoomNoteWhat) -> RoomNoteSigned {
     RoomNoteSigned {
-        room: ROOM.into(),
+        room: named(ROOM).clone(),
         author: 1001,
         author_version: 1,
         at_ms,
@@ -1052,7 +1074,7 @@ fn the_newest_believed_pin_holds_in_whatever_order_they_come() {
     // What has no room's name is no note and has no id (the judge accepts none such): it moves nothing, however
     // late its time.
     let nameless = RoomNoteSigned {
-        room: "ab".into(),
+        room: named("ab").clone(),
         ..pin_note(9000, RoomNoteWhat::Pin(Some(c)))
     };
     let mut pin = Pinned::default();
@@ -1066,7 +1088,7 @@ fn the_newest_believed_pin_holds_in_whatever_order_they_come() {
 fn full(by: &Who) -> RoomLineSigned {
     make_room_line(
         &by.id,
-        ROOM,
+        named(ROOM),
         SALT,
         by.account,
         by.version,
@@ -1088,7 +1110,7 @@ fn a_lines_id_is_another_when_any_one_thing_it_signs_is() {
     assert_eq!(
         line,
         RoomLineSigned {
-            room: ROOM.into(),
+            room: named(ROOM).clone(),
             salt: SALT,
             author: alice.account,
             author_version: alice.version,
@@ -1105,7 +1127,11 @@ fn a_lines_id_is_another_when_any_one_thing_it_signs_is() {
         change(&mut other);
         room_line_id(&other)
     };
-    assert_ne!(with(|l| l.room = "other".into()), Ok(id), "the room");
+    assert_ne!(
+        with(|l| l.room = named("other").clone()),
+        Ok(id),
+        "the room"
+    );
     assert_ne!(with(|l| l.salt[15] ^= 1), Ok(id), "the salt");
     assert_ne!(with(|l| l.author += 1), Ok(id), "the author");
     assert_ne!(with(|l| l.author_version += 1), Ok(id), "the version");
@@ -1117,7 +1143,7 @@ fn a_lines_id_is_another_when_any_one_thing_it_signs_is() {
     // What is no line has no id: a room's name of two bytes, no text, one earlier message too many.
     assert_eq!(
         [
-            with(|l| l.room = "ab".into()),
+            with(|l| l.room = named("ab").clone()),
             with(|l| l.text.clear()),
             with(|l| l.after = vec![[1; 16]; MAX_ROOM_AFTER + 1]),
         ],
@@ -1134,13 +1160,20 @@ fn a_notes_id_is_another_when_any_one_thing_it_signs_is() {
         change(&mut other);
         room_note_id(&other)
     };
-    assert_ne!(with(|n| n.room = "other".into()), Ok(id), "the room");
+    assert_ne!(
+        with(|n| n.room = named("other").clone()),
+        Ok(id),
+        "the room"
+    );
     assert_ne!(with(|n| n.author += 1), Ok(id), "the author");
     assert_ne!(with(|n| n.author_version += 1), Ok(id), "the version");
     assert_ne!(with(|n| n.at_ms += 1), Ok(id), "the time");
     assert_ne!(with(|n| n.what = RoomNoteWhat::Pin(None)), Ok(id), "what");
     // What has no room's name is no note and has no id.
-    assert_eq!(with(|n| n.room = "ab".into()), Err(ClearError::Malformed));
+    assert_eq!(
+        with(|n| n.room = named("ab").clone()),
+        Err(ClearError::Malformed)
+    );
 }
 
 #[test]
@@ -1151,7 +1184,7 @@ fn a_copy_of_a_line_that_another_member_signs_is_another_line_and_shadows_nothin
     // Mallory's copy: all of Alice's line, the salt too, under Mallory's name and key.
     let copy = make_room_line(
         &mallory.id,
-        ROOM,
+        named(ROOM),
         good.line.salt,
         mallory.account,
         mallory.version,
