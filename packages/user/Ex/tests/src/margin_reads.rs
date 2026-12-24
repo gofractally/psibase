@@ -15,9 +15,11 @@
 //! - part 3's three shapes the plugin's reads already ask: a position's
 //!   `ratio` is the one of the file's last `positionChanged`; a
 //!   market's `chase` rows are the file's LAST `chaseChanged` of each token
-//!   (event 7 carries the row whole); and the tape has one row for each
-//!   `traded` of the file, each `cover` false (a cover's own row on the
-//!   tape is not built: where the file states covers the test says so).
+//!   (event 7 carries the row whole); and, where the file states no
+//!   forced cover, the tape has one row for each `traded` of the file,
+//!   each `cover` false. (Where it states covers, a cover's own rows are
+//!   on the tape, which no event states whole: the tape is then held row
+//!   for row to the model's own, in `reads`.)
 //!   The three reads are asked in the plugin's own words.
 //! - an order's `mode` and `kind`: those of the `placeLimit` step whose
 //!   answer named the order.
@@ -270,14 +272,13 @@ pub(super) fn check(run: &Run, vector: &Value, day: u32) -> R<()> {
         let made = events()
             .filter(|e| e["name"] == "coverMade" && num(&e["fields"][0]) == *market)
             .count();
-        if made > 0 {
-            println!("stage 2 vector: HELD TO THIS BUILD: the tape of market {market} is held to its {traded} `traded` rows; the rows of the file's {made} covers are not built");
-        }
         let tape = whole["public"]["trades"]
             .as_array()
             .cloned()
             .unwrap_or_default();
-        if tape.len() != traded.min(100) || tape.iter().any(|t| t["cover"] != false) {
+        if made > 0 {
+            println!("stage 2 vector: the tape of market {market}: the file states {made} forced covers, whose rows no event states whole: held row for row to the model's own tape (the reads)");
+        } else if tape.len() != traded.min(100) || tape.iter().any(|t| t["cover"] != false) {
             return Err(format!(
                 "margin reads: market {market}'s tape is {}, the vector states {traded} `traded` and no cover",
                 Value::Array(tape)

@@ -1473,6 +1473,36 @@ model's own (`Model::position`, `Model::cover_line`, `Model::payable`) where a b
 and when the play is over. The quote of a spot take that makes a cover first is held to the
 take's own figures in the vector, as every other take's is (`tests/src/stage2.rs`).
 
+## The tape: a forced cover's row (2026-12-23)
+
+A forced cover that bought something has a row of its own on the tape, beside the trades'
+(the model's `tape::Row::of_cover`, by the model's own function).
+
+- WHAT THE ROW SAYS. One who owed the base was made to buy it: `side` BUY, `base` what was
+  bought, `quote` what it cost. One who owed the quote had base sold: `side` SELL, `base` what
+  was sold, `quote` what was bought with it. `px` is the cover's own average of those two
+  amounts (the fee is in it, the charge is not); `time` is the cover's own second, which lies
+  inside a quiet time where interest made the cover due; `seq` is event 13's. `cover` is true.
+  NO ROW where either amount is 0: the cover has its number, and the tape no row of it.
+- NOTHING ELSE IS FED BY A COVER: no candle, no last price, nobody's history. (A cover that
+  moved the pool hands the pool's record as before, which feeds the pool's points.)
+- HOW. `ex` hands the index service one record more for such a cover (kind `COVER`), counted
+  with the market's records (`indexed { handed done }`), with a limit of gas of its own
+  (`index::GAS_COVER`). Handing is queueing: the node runs the index service after the
+  transaction, so a cover's record adds to its action only the queueing of one small record.
+  The index service writes the ring's one slot in place and counts the record; it reads and
+  writes no candle, no point and no line for it.
+- THE RECORD'S SHAPE. What a row of the ring is of is its one member `side`, DECLARED with
+  four values (`TapeSide`: Buy, Sell, CoverBuy, CoverSell), which pssz writes as one byte and
+  reads back as one of the four. A record is 34 bytes as before, the ring 240 records, the row
+  8,174 bytes. The read `trades { side cover }` answers the two apart.
+- A CHAIN IS MADE ANEW FOR IT: a node refuses to install this over a chain whose ring was
+  declared with a plain number in that place (`Incompatible update for table TapeTable`).
+- HELD BY: every margin play of the chain test is played through the model beside the chain,
+  and the tape the query service answers (`public.trades`, the newest 100) is held row for row
+  to the model's own (`Model::trades`) wherever its newest row changed, and at the end; there
+  `indexed` must say every record handed was indexed (`tests/src/reads.rs`).
+
 ## Building and testing
 
 - The tests are compiled into the service crate (`#[path]` module in `service/src/lib.rs`): the

@@ -19,6 +19,10 @@
 //! - `me.coverLine(market)`: the model's `cover_line` at that time, for
 //!   each market; none where the model answers none.
 //! - `public.payable(market, token)`: the model's `payable`, both tokens.
+//! - `public.trades(market, last: 100)`: the model's `trades`, row for row:
+//!   a trade's rows and a forced cover's (`cover` true), newest first.
+//! - when the play is over, what a cover does NOT feed (`fed`): the last
+//!   price, the candles of a minute and the pool's points.
 //!
 //! - `me.coverLineAfter(market, action)`, asked of its sender BEFORE THE
 //!   FIRST STEP OF A BLOCK that is a take, a limit order, a move or a
@@ -47,7 +51,8 @@
 //! market is not what it was when it was last asked: so every state a
 //! cover leaves it in is read before its hand-over, and its line with it.
 //! A token's `payable` is asked where what the collection would bring the
-//! pool's row is not what it was. Everybody, and every token, when the
+//! pool's row is not what it was. A market's tape is asked where its newest
+//! row is not what it was. Everybody, every token and every tape, when the
 //! play is over.
 //!
 //! THE MODEL'S PEOPLE play on the chain under the names
@@ -62,7 +67,7 @@ use ex_model::margin::Now;
 use ex_model::Model;
 use psibase::AccountNumber;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 type R<T> = Result<T, String>;
 
@@ -88,6 +93,15 @@ pub(super) struct Replay {
     /// What was held: positions, of them behind a cover, of them covered
     /// whole, lines, `payable` answers, of them with somebody behind.
     held: [usize; 6],
+    /// The newest row of each market's tape when it was last asked; and
+    /// what was held of the tape: rows, of them rows of forced covers.
+    taped: BTreeMap<u32, Option<u64>>,
+    tape: [usize; 2],
+    /// The times of the play's blocks, as the vector counts them (one for
+    /// each time of the steps); and what was held of what a cover does not
+    /// feed: candles of a minute, pool points.
+    blocks: BTreeSet<u32>,
+    fed: [usize; 2],
     /// `coverLineAfter`, by kind of action ([`ACTIONS`]): asked; refused
     /// as the action then was; a line said, and read again after the
     /// action really done.
@@ -177,6 +191,10 @@ impl Replay {
             positions: BTreeMap::new(),
             brings: BTreeMap::new(),
             held: [0; 6],
+            taped: BTreeMap::new(),
+            tape: [0; 2],
+            blocks: BTreeSet::new(),
+            fed: [0; 2],
             after: [[0; 3]; 6],
             direct: vector["name"]
                 .as_str()
@@ -193,6 +211,7 @@ impl Replay {
         if self.block_time != Some(time) {
             self.block += 1;
             self.block_time = Some(time);
+            self.blocks.insert(time);
         }
         self.m.at_block(self.block);
         let sender = step["sender"].as_str().unwrap_or("");
@@ -400,6 +419,63 @@ impl Replay {
                 self.brings.insert((*id, *token), brings);
                 self.held[4] += 1;
                 self.held[5] += (brings != (0, 0)) as usize;
+            }
+        }
+        // ---- public.trades: the tape, a forced cover's rows among the trades'
+        for (id, ..) in &markets {
+            let want = self.m.trades(*id, Some(100), None);
+            let newest = want.first().map(|r| r.seq);
+            if !all && self.taped.get(id).copied().flatten() == newest {
+                continue;
+            }
+            let query = format!(
+                "{{ public {{ trades(market: {id}, last: 100) {{ seq side base quote px {{ m x }} time cover }} }} }}"
+            );
+            let mut got: Vec<Value> = super::queries::ask(&run.b.chain, None, &query)
+                .map_err(|e| format!("the reads: the tape: {e}"))?["public"]["trades"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            for row in got.iter_mut() {
+                row["seq"] = seq_as_written(num(&row["seq"]), places);
+                back(&mut row["time"]);
+            }
+            let want: Vec<Value> = want
+                .iter()
+                .map(|r| {
+                    json!({
+                        "seq": r.seq.to_string(), "side": if r.side == 0 { "BUY" } else { "SELL" },
+                        "base": r.base, "quote": r.quote, "px": { "m": r.px.m, "x": r.px.x },
+                        "time": r.time, "cover": r.cover,
+                    })
+                })
+                .collect();
+            if got.len() != want.len() || got.iter().zip(&want).any(|(g, w)| !same(w, g)) {
+                return Err(format!(
+                    "the reads: the tape of market {id} is answered {}, the model's own read says {}",
+                    Value::Array(got),
+                    Value::Array(want)
+                ));
+            }
+            self.taped.insert(*id, newest);
+            self.tape[0] += want.len();
+            self.tape[1] += want.iter().filter(|r| r["cover"] == true).count();
+            if all {
+                // Every record the exchange handed over was indexed: none
+                // was lost to its limit of gas.
+                let said = super::queries::ask(
+                    &run.b.chain,
+                    None,
+                    &format!("{{ public {{ indexed(market: {id}) {{ handed done }} }} }}"),
+                )
+                .map_err(|e| format!("the reads: indexed: {e}"))?["public"]["indexed"]
+                    .clone();
+                if said["handed"].is_null() || said["handed"] != said["done"] {
+                    return Err(format!(
+                        "the reads: the index service has not every record the exchange handed it of market {id}: {said}"
+                    ));
+                }
+                self.fed(run, day, *id)?;
             }
         }
         if all {
@@ -674,12 +750,105 @@ impl Replay {
         }
     }
 
+    /// NOTHING ELSE IS FED BY A COVER (the model's tape says so of the last
+    /// price, the candles and the pool's points). Asked when the play is
+    /// over, of market `id`:
+    /// - the last price is the newest TRADE's of the model's tape;
+    /// - where the model's ring still has every row the market ever had,
+    ///   the candles of a minute are its trades, a cover's rows left out,
+    ///   put together by the minute;
+    /// - every pool point of a minute stands at a minute in which the play
+    ///   made a block (a cover's own second lies in the quiet time before).
+    fn fed(&mut self, run: &Run, day: u32, id: u32) -> R<()> {
+        let mut ring = self.m.trades(id, Some(100), None);
+        while let Some(oldest) = ring.last().filter(|_| ring.len() % 100 == 0) {
+            let more = self.m.trades(id, Some(100), Some(oldest.seq));
+            if more.is_empty() {
+                break;
+            }
+            ring.extend(more);
+        }
+        let whole = ring.len() < ex_model::tape::TAPE;
+        // The trades, the oldest first.
+        let trades: Vec<&ex_model::tape::Row> = ring.iter().rev().filter(|r| !r.cover).collect();
+        let said = super::queries::ask(
+            &run.b.chain,
+            None,
+            &format!(
+                "{{ public {{ market(id: {id}) {{ last {{ m x }} }} candles(market: {id}, interval: M1, last: 500) {{ start open {{ m x }} high {{ m x }} low {{ m x }} close {{ m x }} base quote trades }} poolPoints(market: {id}, interval: M1, last: 500) {{ start }} }} }}"
+            ),
+        )
+        .map_err(|e| format!("the reads: the candles: {e}"))?["public"]
+            .clone();
+        let px = |r: &ex_model::tape::Row| json!({ "m": r.px.m, "x": r.px.x });
+        let last = &said["market"]["last"];
+        let right = match trades.last() {
+            Some(newest) => same(&px(newest), last),
+            None => !whole || last.is_null(),
+        };
+        if !right {
+            return Err(format!(
+                "the reads: the last price of market {id} is answered {last}, the newest trade of the model's tape is {:?}",
+                trades.last()
+            ));
+        }
+        if whole {
+            let mut by_minute: BTreeMap<u32, Vec<&ex_model::tape::Row>> = BTreeMap::new();
+            for r in &trades {
+                let at = r.time + day;
+                by_minute.entry(at - at % 60).or_default().push(r);
+            }
+            let want: Vec<Value> = by_minute
+                .iter()
+                .rev()
+                .take(500)
+                .map(|(start, rows)| {
+                    let by_price = |r: &&&ex_model::tape::Row| (r.px.x, r.px.m);
+                    json!({
+                        "start": start,
+                        "open": px(rows[0]),
+                        "high": px(rows.iter().max_by_key(by_price).unwrap()),
+                        "low": px(rows.iter().min_by_key(by_price).unwrap()),
+                        "close": px(rows[rows.len() - 1]),
+                        "base": rows.iter().map(|r| r.base).sum::<u64>(),
+                        "quote": rows.iter().map(|r| r.quote).sum::<u64>(),
+                        "trades": rows.len(),
+                    })
+                })
+                .collect();
+            let got = said["candles"].as_array().cloned().unwrap_or_default();
+            if got.len() != want.len() || got.iter().zip(&want).any(|(g, w)| !same(w, g)) {
+                return Err(format!(
+                    "the reads: the candles of a minute of market {id} are answered {}, the trades of the model's tape make {}",
+                    Value::Array(got),
+                    Value::Array(want)
+                ));
+            }
+            self.fed[0] += want.len();
+        }
+        let minutes: BTreeSet<u32> = self
+            .blocks
+            .iter()
+            .map(|t| (day + t) - (day + t) % 60)
+            .collect();
+        for point in said["poolPoints"].as_array().into_iter().flatten() {
+            let start = num(&point["start"]) as u32;
+            if !minutes.contains(&start) {
+                return Err(format!(
+                    "the reads: market {id} has a pool point at {start}, a minute in which the play made no block"
+                ));
+            }
+            self.fed[1] += 1;
+        }
+        Ok(())
+    }
+
     /// What was held, for the test's own line.
     pub(super) fn said(&self) -> String {
         let (h, a) = (self.held, self.after);
         format!(
-            "the reads held to the model's own: {} positions ({} behind a cover, {} covered whole), {} forced-cover lines, {} answers of what the pool can pay ({} with somebody behind); the line after an action (asked, refused, read again after the action): take {:?}, place {:?}, move in {:?}, move out to spot {:?}, move out to the wallet {:?}, cancel {:?}; the chain's two answers the same figures {:?}",
-            h[0], h[1], h[2], h[3], h[4], h[5], a[0], a[1], a[2], a[3], a[4], a[5], self.shown
+            "the reads held to the model's own: {} positions ({} behind a cover, {} covered whole), {} forced-cover lines, {} answers of what the pool can pay ({} with somebody behind), {} rows of the tape ({} of forced covers), {} candles of a minute and {} pool points with no cover in them; the line after an action (asked, refused, read again after the action): take {:?}, place {:?}, move in {:?}, move out to spot {:?}, move out to the wallet {:?}, cancel {:?}; the chain's two answers the same figures {:?}",
+            h[0], h[1], h[2], h[3], h[4], h[5], self.tape[0], self.tape[1], self.fed[0], self.fed[1], a[0], a[1], a[2], a[3], a[4], a[5], self.shown
         )
     }
 }

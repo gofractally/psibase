@@ -876,7 +876,44 @@ impl<'a, W: World> Act<'a, W> {
             accounts,
             seq,
         });
+        self.cover_taped(td, at, want, sold, seq);
         Ok(())
+    }
+
+    /// A COVER'S ROW ON THE TAPE: event 13's `token`, `time`, `bought`,
+    /// `sold` and `seq` made the tape's row by the model's own function
+    /// (`ex_model::tape::Row::of_cover`), and handed to the index service
+    /// as one record of its own (`index::COVER`), counted with the
+    /// market's records. No record where either amount is 0: the cover
+    /// has its number and the tape no row of it.
+    fn cover_taped(&mut self, token: u32, at: u32, bought: u64, sold: u64, seq: u64) {
+        let row = ex_model::tape::Row::of_cover(self.m.base, token, at, bought, sold, seq, F);
+        let Some(row) = row else {
+            return;
+        };
+        self.p.handed += 1;
+        self.w.index(crate::index::Record {
+            kind: crate::index::COVER,
+            px: crate::Px {
+                m: row.px.m,
+                x: row.px.x,
+            },
+            market: self.m.id,
+            side: row.side,
+            traded_base: row.base,
+            traded_quote: row.quote,
+            fee: 0,
+            seq: row.seq,
+            base: 0,
+            quote: 0,
+            shares: 0,
+            time: row.time,
+            sender: AccountNumber::new(0),
+            line: crate::index::LINE_NONE,
+            order: 0,
+            pooled: None,
+            loan: None,
+        });
     }
 
     /// THE NAMED STEPS COVERED WHOLE (the model's `cover_whole`): one
@@ -1021,6 +1058,7 @@ impl<'a, W: World> Act<'a, W> {
                 accounts,
                 seq,
             });
+            self.cover_taped(td, at, bought[d].got + cross[d], sold[d], seq);
         }
         Ok(())
     }

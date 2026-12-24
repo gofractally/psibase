@@ -174,12 +174,12 @@ mod service {
         Trade {
             seq: t.seq,
             market,
-            side: side_of(t.side),
+            side: side_of(t.side.side()),
             base: t.base,
             quote: t.quote,
             px: px(t.px.into()),
             time: t.time,
-            cover: false,
+            cover: t.side.cover(),
         }
     }
 
@@ -716,8 +716,10 @@ mod service {
         quote: u64,
         px: Px,
         time: u32,
-        /// The row is a forced cover's. PART 3: until it is built no
-        /// cover is made, and every row says false.
+        /// The row is a forced cover's (event 13): `side` BUY, one who
+        /// owed the base was made to buy it; SELL, one who owed the quote
+        /// had base sold; `px` is the cover's own average price, its fee
+        /// in it. False: a trade (event 3).
         cover: bool,
     }
     /// What a line of the person's own history is.

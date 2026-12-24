@@ -90,11 +90,37 @@ pub const GAS: u64 = 1_000_000;
 /// fail if a rebuild ever passes it.
 pub const GAS_PAID: u64 = 140_000;
 
+/// The most gas the indexing of a record of kind [`COVER`] may use: a
+/// forced cover's row for the tape. Its work is the market's row read and
+/// put, and the ring's row read, one record of it overwritten in place,
+/// and put: no candle, no point, no line.
+///
+/// MEASURED (2026-12-23, by halving the limit under the two tape plays of
+/// `tests/vectors-2`): the worst is a cover's record that MAKES the
+/// market's ring, the first row of a tape: recorded at 210,937 and lost
+/// at 208,984 (`tape-first-row-a-cover`). A cover's record into a ring
+/// that is there is recorded at 125,000 (`tape-a-cover-after-a-trade`;
+/// not halved further). By the rule of [`GAS`]: the measured worst leaves
+/// 29.7% of this limit unused (the limit is the measured figure and 42%).
+/// The two plays fail if a rebuild ever passes it ("the tape of market 1
+/// is answered []").
+pub const GAS_COVER: u64 = 300_000;
+
 pub const TRADED: u8 = 0;
 pub const POOL: u8 = 1;
 /// Nothing the index keeps of a market changed: the record is handed for
 /// the sender's line alone (proceeds paid by a claim or a cancel).
 pub const PAID: u8 = 2;
+/// A FORCED COVER'S ROW FOR THE TAPE (event 13; the model's
+/// `tape::Row::of_cover`): `side`, `traded_base`, `traded_quote`, `px`,
+/// `seq` and `time` are the row's (the time is the cover's own: inside the
+/// gap for a cover interest made due). The index keeps the tape's row of
+/// it and NOTHING ELSE: the market's last price, the candles, the day's
+/// figures and the pool's points are a trade's and a pool change's, as
+/// they were. `fee`, `base`, `quote` and `shares` are 0, and it carries
+/// no line: a cover is nobody's own action. One record for each cover
+/// that has a row; a cover one of whose amounts is 0 has none.
+pub const COVER: u8 = 3;
 
 /// `Record.line`: the action leaves no line of the sender's.
 pub const LINE_NONE: u8 = 0;

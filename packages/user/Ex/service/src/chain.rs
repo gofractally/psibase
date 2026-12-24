@@ -429,11 +429,12 @@ impl World for OnChain {
 
     fn index(&mut self, r: crate::index::Record) {
         psibase::index_event(
-            // A record handed for the sender's line alone has its own limit.
-            if r.kind == crate::index::PAID {
-                crate::index::GAS_PAID
-            } else {
-                crate::index::GAS
+            // A record handed for the sender's line alone has its own
+            // limit, and so has a cover's row for the tape.
+            match r.kind {
+                crate::index::PAID => crate::index::GAS_PAID,
+                crate::index::COVER => crate::index::GAS_COVER,
+                _ => crate::index::GAS,
             },
             crate::index::THREAD,
             crate::index::SERVICE,
