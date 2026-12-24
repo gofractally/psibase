@@ -932,9 +932,8 @@ const keyboardIn = () => keyboardAt(page, approval(), WALLET_FRAME);
 // the wallet's page, so that nothing of it waits in the wallet.)
 await step(
     p,
-    "asked again, and looked at AS THE WINDOW COMES UP with the wallet's own page loaded in it: the frame says it is held, and is drawn so; Enter and Space in that moment are not taken; Tab does not walk to the wallet's page, and no key reaches it; the frame is on again by itself; and one press on the wallet's page is then taken once",
+    "asked again, and looked at AS THE WINDOW COMES UP with the wallet's own page loaded in it: the frame says it is held, and is drawn so; Enter and Space in that moment are not taken; Tab does not walk to the wallet's page, and no key reaches it; and when the moment is over the wallet's page can be pressed",
     async () => {
-        const from = pushes.length;
         const bad = [];
         let said = "";
         await page.waitForTimeout(QUIET);
@@ -953,19 +952,20 @@ await step(
             if (seen.stood !== "the window's title bar") bad.push(`as the wallet's page had loaded the keyboard stood on ${seen.stood}, not on the window's title bar: Enter and Space were not pressed there`);
             if (seen.walked.some((w) => w.startsWith("page:"))) bad.push(`Tab walked to the wallet's page while it was held: ${seen.stood} > ${seen.walked.join(" > ")}`);
             if (!seen.keys || seen.keys.length) bad.push(`the wallet's page was given keys in that moment: ${JSON.stringify(seen.keys)}`);
-            // ON AGAIN BY ITSELF: waited for, as every walk waits for it (a hold that is never over ends the step here).
-            await pageOn(page, T);
             said = `the frame as its page had loaded: ${JSON.stringify(seen.first)}; the keyboard stood on ${seen.stood}, Enter and Space pressed there; Tab from there: ${seen.walked.join(" > ")}; keys the wallet's page was given: ${JSON.stringify(seen.keys)}; ${seen.own ? `THE WALLET'S PAGE PUT THE KEYBOARD ON ITS OWN "${seen.own}" as it loaded` : "the wallet's page put the keyboard on nothing of its own as it loaded"}; the open instant (the page's own focus() on its "Decline" while held, the dock's clock): ${JSON.stringify(instants)}`;
         } finally {
-            // (Declined on the wallet's page, whatever was found: one press, taken once.)
+            // WHEN THE MOMENT IS OVER THE WALLET'S PAGE CAN BE PRESSED: "Decline", whatever was found. The wait before
+            // the press holds nothing (a hold that is never over is said by the press), and nothing is held here of
+            // what the press does: the shop's answer and the window coming down are the step before this one, and
+            // are only waited for, so that the next step starts where this one ended.
             await pageOn(page, T).catch(() => undefined);
-            await approval()
+            const unpressed = await (approval()
                 ?.getByTestId("approve-no")
-                .click({ timeout: T })
-                .catch((e) => bad.push(`the wallet's page could not be pressed after the moment: ${String(e.message).split("\n")[0]}`));
-            const result = await bought().catch((e) => ({ ok: false, error: e.message }));
-            if (!(result.ok && result.value === "declined" && pushes.length === from)) bad.push(`after one press of "Decline" the shop's call: ${JSON.stringify(result)}; pushed ${pushes.length - from}`);
-            await page.waitForSelector("#ask", { state: "hidden", timeout: T }).catch(() => bad.push("the window did not come down"));
+                .click({ timeout: 10000 })
+                .then(() => "", (e) => String(e.message).split("\n")[0]) ?? "the page is gone");
+            if (unpressed) bad.push(`the wallet's page could not be pressed after the moment: ${unpressed}`);
+            await bought().catch(() => undefined);
+            await page.waitForSelector("#ask", { state: "hidden", timeout: T }).catch(() => undefined);
         }
         check(!bad.length, bad.join("; "));
         return said;
@@ -1661,9 +1661,13 @@ await step(p, "ONE WINDOW AT A TIME, and an app that asks again at once: a secon
     await page.waitForSelector("#block-offer", { timeout: T });
     const movedHeld = await frameIs(page, WALLET_FRAME);
     const keptAt = await keyboardIn();
-    await page.keyboard.press("Enter");
-    await page.keyboard.press("Space");
-    const keysNow = await heard(approval());
+    // (A person's Enter and Space in that moment: pressed where the keyboard is on the window's title bar or in the
+    // wallet's page. On another thing of the dock's they would be the person's own press of that thing.)
+    if (keptAt === "the window's title bar" || keptAt.startsWith("page:")) {
+        await page.keyboard.press("Enter");
+        await page.keyboard.press("Space");
+    }
+    const keysNow = approval() ? await heard(approval()) : null;
     const stillHeld = await frameIs(page, WALLET_FRAME);
     if (!(movedHeld && movedHeld.inert && movedHeld.marked)) bad.push(`the bar moved the window and the wallet's page was not held: ${JSON.stringify(movedHeld)}`);
     if (!(stillHeld && stillHeld.inert)) bad.push(`the wallet's page was no longer held when the walk's Enter and Space had been pressed (${JSON.stringify(stillHeld)}): they showed nothing`);

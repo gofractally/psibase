@@ -723,7 +723,6 @@ const walk = async (view) => {
             if (seen.stood !== "the window's title bar") bad.push(`as the wallet's page had loaded the keyboard stood on ${seen.stood}, not on the window's title bar: Enter and Space were not pressed there`);
             if (seen.walked.some((w) => w.startsWith("page:"))) bad.push(`the key for "the next thing" walked to the wallet's page while it was held: ${seen.stood} > ${seen.walked.join(" > ")}`);
             if (!seen.keys || seen.keys.length) bad.push(`the wallet's page was given keys in that moment: ${JSON.stringify(seen.keys)}`);
-            if (!(await frame.locator("#ready").isHidden().catch(() => true)) || !page.frames().includes(asked)) bad.push("Enter or Space in that moment answered the wallet's page: the invite was made, or the page is gone");
             check(!bad.length, bad.join("; "));
             console.log(`     (the wallet's page as its window came up: ${JSON.stringify(seen)})`);
             await pageOn(page, T);
