@@ -1,0 +1,380 @@
+//! What a live query of the exchange's plugin selects from (`live(query)`).
+//!
+//! The plugin publishes ONE schema ([`SCHEMA`], the file `schema.bin` beside
+//! this crate's manifest; its descriptions as text beside it,
+//! `schema.graphql`). A view prepares its queries against it when it is
+//! built (psio's `pql_query!`; a page: psio's `prepareArtifact`), sends the
+//! prepared bytes and reads each answer with the reader made for that query.
+//!
+//! It is `mocks/trade/build/plugin.schema` (stage 1) as the tree's coder
+//! writes a schema: names in camelCase, an enum as its word in text
+//! ("BUY", "SELL", ...), an input object as plain arguments. The shapes and
+//! the meaning of every field are that file's; which event keeps each field
+//! current is `live.md` beside it.
+//!
+//! Every answer is made from what the plugin HOLDS (the picture): the one
+//! read of a subscription and then the service's events, folded in. A
+//! resolver never waits and asks nobody.
+
+use psio::{GraphqlObject, PsszPack, PsszUnpack, ToPsszSchema};
+
+/// The schema the plugin publishes: what queries are prepared against.
+/// (Kept the plugin's own by a test of the plugin's crate.)
+pub const SCHEMA: &[u8] = include_bytes!("../schema.bin");
+
+/// Nobody is signed in.
+pub const NOT_SIGNED_IN: &str = "not-signed-in";
+
+pub const BUY: &str = "BUY";
+pub const SELL: &str = "SELL";
+
+macro_rules! shape {
+    ($(#[$m:meta])* pub struct $name:ident { $($(#[$fm:meta])* pub $f:ident : $t:ty,)* }) => {
+        $(#[$m])*
+        #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, GraphqlObject)]
+        pub struct $name { $($(#[$fm])* pub $f: $t,)* }
+    };
+}
+
+// THE `///` LINES FROM HERE ON ARE PUBLISHED: each is the description of its
+// type or field for whoever reads this plugin's query schema.
+
+shape! {
+    /// A printed price, the price a trade reached: m * 2^x quote atoms
+    /// per base atom, 2^31 <= m < 2^32. `text`: the same as a decimal in
+    /// quote units per base unit, rounded to 9 significant digits; a view
+    /// rounds it to the places it shows.
+    pub struct Px {
+        pub m: u32,
+        pub x: i32,
+        pub text: String,
+    }
+}
+
+shape! {
+    /// A price of the market's grid: m * 2^x quote atoms per base atom,
+    /// 512 <= m <= 1023. Where an order rests.
+    pub struct Price {
+        pub m: u32,
+        pub x: i32,
+    }
+}
+
+shape! {
+    /// Any exact price: quote atoms per base atom as a fraction.
+    pub struct Ratio {
+        pub quote: u64,
+        pub base: u64,
+    }
+}
+
+shape! {
+    /// An amount of each of a market's two tokens, in atoms.
+    pub struct Pair {
+        pub base: u64,
+        pub quote: u64,
+    }
+}
+
+shape! {
+    /// The block the picture is as of. (Whether it is live is no field of
+    /// the schema: it is `followed` of every answer, the library's word.
+    /// False: "not live"; the picture is read again only on the person's
+    /// own action or a navigation.)
+    pub struct Stamp {
+        pub block: u32,
+    }
+}
+
+shape! {
+    /// A token as the wallet names it. `name` null: not known to this app.
+    pub struct TokenInfo {
+        pub id: u32,
+        pub name: Option<String>,
+        pub precision: u32,
+        pub listable: bool,
+    }
+}
+
+shape! {
+    /// A market's pool: the reserves the curve trades on, the fees beside
+    /// them (owned by the shares), and the shares outstanding.
+    pub struct Pool {
+        pub base: u64,
+        pub quote: u64,
+        pub fee_base: u64,
+        pub fee_quote: u64,
+        pub shares: u64,
+    }
+}
+
+shape! {
+    /// One interval of trades: open, high, low, close as the price reached
+    /// by the trade that set each; `base`, `quote`: the volume.
+    pub struct Candle {
+        pub start: u32,
+        pub open: Px,
+        pub high: Px,
+        pub low: Px,
+        pub close: Px,
+        pub base: u64,
+        pub quote: u64,
+    }
+}
+
+shape! {
+    /// A market. `bestBid`, `bestAsk` are live for the market whose book is
+    /// open; in a list row they are the values of the load. `last`,
+    /// `prevClose` (the last price before today 00:00 UTC) and `day`
+    /// (today's candle) follow the trades.
+    pub struct Market {
+        pub id: u32,
+        pub base: TokenInfo,
+        pub quote: TokenInfo,
+        pub fee_ppm: u32,
+        pub share_token: u32,
+        pub side_pool_of: Option<u32>,
+        pub pool: Pool,
+        pub best_bid: Option<Price>,
+        pub best_ask: Option<Price>,
+        pub last: Option<Px>,
+        pub prev_close: Option<Px>,
+        pub day: Option<Candle>,
+    }
+}
+
+shape! {
+    /// All limit orders of one price and side. `remaining`: in the token
+    /// the side offers (a bid: quote; an ask: base).
+    pub struct Level {
+        pub side: String,
+        pub price: Price,
+        pub remaining: u64,
+    }
+}
+
+shape! {
+    /// A public trade. `px`: the price it reached.
+    pub struct Trade {
+        pub seq: u64,
+        pub side: String,
+        pub base: u64,
+        pub quote: u64,
+        pub px: Px,
+        pub time: u32,
+    }
+}
+
+shape! {
+    /// One interval of a market's pool with what the charts draw worked
+    /// out: `sizeQuote` = 2 * quote (decimal digits); a share's value as
+    /// exact ratios (the amount over the shares).
+    pub struct PoolPoint {
+        pub start: u32,
+        pub base: u64,
+        pub quote: u64,
+        pub shares: u64,
+        pub fee_base: u64,
+        pub fee_quote: u64,
+        pub size_quote: String,
+        pub share_quote: Ratio,
+        pub share_base: Ratio,
+    }
+}
+
+shape! {
+    /// STAGE 2: the borrowing rate of one token over one interval.
+    pub struct RatePoint {
+        pub start: u32,
+        pub token: u32,
+        pub rate_ppm: u32,
+        pub borrowed: u64,
+        pub lendable: u64,
+    }
+}
+
+shape! {
+    /// One of the person's orders. `remaining`, `claimable`, `open` follow
+    /// the public figures of its price level. `expires` and `auto` are this
+    /// device's own record, not the service's: NONE, ARMED, ASK or DUE.
+    pub struct Order {
+        pub id: u64,
+        pub market: u32,
+        pub side: String,
+        pub kind: String,
+        pub price: Price,
+        pub remaining: u64,
+        pub claimable: u64,
+        pub open: bool,
+        pub expires: Option<u32>,
+        pub auto: String,
+    }
+}
+
+shape! {
+    /// A stop kept on this device. Nothing of it is on the chain until it
+    /// fires. `state`: ARMED, ASK, SENT, DONE, FAILED or CANCELLED.
+    /// `here`: this device armed it and alone may fire it. `watching`: this
+    /// device has a live picture of the market and would act on it.
+    pub struct Stop {
+        pub id: String,
+        pub market: u32,
+        pub side: String,
+        pub trigger: Ratio,
+        pub amount: u64,
+        pub worst_price: Ratio,
+        pub at_least: u64,
+        pub state: String,
+        pub made: u32,
+        pub device: String,
+        pub here: bool,
+        pub watching: bool,
+        pub tx: Option<String>,
+        pub refused: Option<String>,
+    }
+}
+
+shape! {
+    /// The person's funds for one token. `spot`: the exchange balance.
+    /// `wallet`: what is in the person's wallet, as the wallet says it
+    /// (live); null: this app may not read it.
+    pub struct Balance {
+        pub token: TokenInfo,
+        pub wallet: Option<u64>,
+        pub spot: u64,
+        pub in_orders: u64,
+        pub claimable: u64,
+    }
+}
+
+shape! {
+    /// One line of the person's history. `what`: FILL, a trade the person
+    /// made as the taker (`side`; `base`, `quote`: both sides of the deal;
+    /// `fee`; `avg`: its average price, quote/base; `token`, `amount`:
+    /// what the person got; `order`: the order the placing left resting,
+    /// if one). PAYOUT, proceeds of the person's orders paid to them
+    /// (`base`, `quote`: what was paid of each token, null where nothing;
+    /// `order`: the one order, null: several, summed). ENTER, EXIT: the
+    /// person entered or left a market's pool (`base`, `quote`: what was
+    /// paid into the pool for the shares, or out of it for them;
+    /// `incoming`: false for an entry). DEPOSIT, WITHDRAW:
+    /// the person's own transfer into and out of their exchange balance
+    /// (`token`, `amount`, `memo`). `seq`: the line's place in the list,
+    /// and what `before` takes. `final`: the line is older than an hour, or
+    /// (a deposit, a withdrawal) is kept on the device.
+    pub struct Entry {
+        pub seq: u64,
+        pub time: u32,
+        pub what: String,
+        pub market: Option<u32>,
+        pub side: Option<String>,
+        pub order: Option<u64>,
+        pub token: u32,
+        pub amount: u64,
+        pub incoming: bool,
+        pub base: Option<u64>,
+        pub quote: Option<u64>,
+        pub fee: Option<u64>,
+        pub avg: Option<Ratio>,
+        pub memo: String,
+        #[graphql(name = "final")]
+        pub is_final: bool,
+    }
+}
+
+shape! {
+    /// How the history that is shown stands. `behind`: when the person's
+    /// trades and payouts were last read, a line may have been missing: the
+    /// node answered at an earlier block than their last action's, or the
+    /// exchange's index had not taken that action's record. An answer
+    /// that was too early is asked for once more when a later block is
+    /// heard of. A record that was not taken is not asked after: the
+    /// history is read again by the person's next action, or when the
+    /// person asks (`refresh`). No clock asks. `failed`: the last read
+    /// of the history did not come, in the node's words; what is shown is
+    /// what was held before it. Null: it came.
+    pub struct HistoryState {
+        pub behind: bool,
+        pub failed: Option<String>,
+    }
+}
+
+shape! {
+    /// What an order would do now.
+    pub struct Quote {
+        pub base: u64,
+        pub quote: u64,
+        pub fee: u64,
+        pub at_most: u64,
+        pub levels: u32,
+        pub rests_at: Option<Price>,
+        pub rests: u64,
+        pub returned: u64,
+        pub minimum: u64,
+        pub reach: Option<Price>,
+        pub refused: Option<String>,
+        /// The least a MARKET order on this side must hand over, its fee
+        /// with it, in atoms of the token it pays with (BUY: the quote
+        /// token; SELL: the base token): the service's figure, held to
+        /// one whole token of that token. One that would hand over less
+        /// is refused `order too small`. A limit order is not held by it
+        /// (it has `minimum`).
+        pub least_take: u64,
+    }
+}
+
+shape! {
+    /// What entering a pool would do now.
+    pub struct PoolEntry {
+        pub shares: u64,
+        pub sold: Pair,
+        pub bought: Pair,
+        pub fee: u64,
+        pub paid_in: Pair,
+        pub returned: Pair,
+        pub price_before: Ratio,
+        pub price_after: Ratio,
+        pub levels: u32,
+        pub whole: bool,
+        pub refused: Option<String>,
+    }
+}
+
+shape! {
+    /// `read`: the wallet's read grant for this app. `deposit`: false (the
+    /// wallet tells an app nothing of a standing permission for a
+    /// destination).
+    pub struct Permission {
+        pub read: bool,
+        pub deposit: bool,
+    }
+}
+
+shape! {
+    /// A typed decimal price as the exact fraction, and where it would rest.
+    pub struct ParsedPrice {
+        pub limit: Ratio,
+        pub rests_at: Price,
+        pub shown: String,
+    }
+}
+
+shape! {
+    /// One point of a pool's curve: the price the pool would be at after
+    /// `base` atoms were bought from it (negative: sold to it).
+    pub struct CurvePoint {
+        pub base: u64,
+        pub quote: u64,
+    }
+}
+
+shape! {
+    /// One step of the depth chart: everything offered up to `price`,
+    /// levels and the pool together, in base atoms.
+    pub struct Depth {
+        pub side: String,
+        pub price: Price,
+        pub base: u64,
+        pub total: u64,
+    }
+}

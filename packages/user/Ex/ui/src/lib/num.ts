@@ -1,0 +1,118 @@
+// THE EDGE between amounts (whole numbers of a token's smallest unit) and
+// what a person reads and types. Nothing else in the page turns an amount
+// into text or text into an amount.
+import type { Pair, Price, Quantity, Ratio } from "../hooks";
+
+export const pow10 = (n: number): bigint => 10n ** BigInt(n);
+
+/** What was typed becomes a number as it is typed: digits and one point, at most `decimals` after it. Nothing to fix by hand. */
+export function clean(text: string, decimals: number): string {
+    let s = text.replace(/,/g, "").replace(/[^0-9.]/g, "");
+    const i = s.indexOf(".");
+    if (i >= 0) s = s.slice(0, i + 1) + s.slice(i + 1).replace(/\./g, "").slice(0, decimals);
+    if (s.startsWith(".")) s = "0" + s;
+    s = s.replace(/^0+(?=\d)/, "");
+    return decimals === 0 ? s.replace(".", "") : s;
+}
+
+/** Typed text (already clean) as atoms; digits past the token's precision are dropped. */
+export function parseAmount(text: string, precision: number): Quantity {
+    const s = clean(text, precision);
+    if (!s) return 0n;
+    const [whole, part = ""] = s.split(".");
+    return BigInt(whole || "0") * pow10(precision) + BigInt(part.padEnd(precision, "0") || "0");
+}
+
+/** Atoms as plain text for a field: no grouping, no trailing zeros, at most `decimals` places (cut, never rounded up). */
+export function fieldText(atoms: Quantity, precision: number, decimals = precision): string {
+    if (atoms <= 0n) return "";
+    const unit = pow10(precision);
+    const part = (atoms % unit).toString().padStart(precision, "0").slice(0, decimals).replace(/0+$/, "");
+    return (atoms / unit).toString() + (part ? "." + part : "");
+}
+
+export const units = (atoms: Quantity, precision: number): number => Number(atoms) / 10 ** precision;
+
+/** A number with exactly `d` places, grouped. */
+export const fixed = (v: number, d: number): string => v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+/** A number with at most `d` places, grouped, trailing zeros dropped. */
+export const trim = (v: number, d = 4): string => {
+    const s = fixed(v, d);
+    return s.includes(".") ? s.replace(/0+$/, "").replace(/\.$/, "") : s;
+};
+/**
+ * A figure that is WORKED OUT (a pool's size, what shares are worth, fees over a day), for reading: at least `least`
+ * places and as many more as leave four digits that say something, never more than `most` (the places of the token
+ * it is counted in). A fixed two places would make 0 of 0.0003 of a token that is worth much.
+ */
+export const about = (v: number, most: number, least = 0): string => {
+    const size = Math.abs(v);
+    return trim(v, Math.max(0, Math.min(most, Math.max(least, size > 0 && isFinite(size) ? 3 - Math.floor(Math.log10(size)) : 0))));
+};
+/**
+ * An amount for reading: grouped, at most `d` places (rounded half up), trailing zeros dropped. EXACT, whatever its
+ * size: whole-number arithmetic. (An amount is 64 bits; a number holds 53, and a balance read through one loses its
+ * smallest units past 9,007,199,254,740,992 of them.)
+ */
+export const amount = (atoms: Quantity, precision: number, d = precision): string => {
+    const places = Math.max(0, Math.min(d, precision)), cut = pow10(precision - places), unit = pow10(places); // prettier-ignore
+    const size = atoms < 0n ? -atoms : atoms, v = (size + cut / 2n) / cut; // prettier-ignore
+    const whole = (v / unit).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    const part = places ? (v % unit).toString().padStart(places, "0").replace(/0+$/, "") : "";
+    return (atoms < 0n && v > 0n ? "-" : "") + whole + (part ? "." + part : "");
+};
+
+/** Quote atoms per base atom, as quote UNITS per base UNIT. */
+export const priceScale = (basePrecision: number, quotePrecision: number): number => 10 ** quotePrecision / 10 ** basePrecision;
+export const gridNumber = (p: Price, basePrecision: number, quotePrecision: number): number => (p.m * 2 ** p.x) / priceScale(basePrecision, quotePrecision);
+export const ratioNumber = (r: Ratio | Pair, basePrecision: number, quotePrecision: number): number =>
+    r.base > 0n ? Number(r.quote) / Number(r.base) / priceScale(basePrecision, quotePrecision) : 0;
+
+/**
+ * Places a price is read with: fewer for a dear token, and for a price far under 1 (a token of many places priced
+ * in one that is worth much: 0.00001) as many as leave FOUR DIGITS THAT SAY SOMETHING: a grid price is told from the
+ * next one by its fourth. Five places for every such price would make 0.00001 of them all.
+ */
+export const priceDecimals = (price: number): number => (price >= 100 ? 2 : price >= 1 ? 3 : price > 0 ? Math.min(18, Math.max(5, 3 - Math.floor(Math.log10(price)))) : 5);
+export const pct = (ppm: number): string => (ppm / 1e4).toFixed(2) + "%";
+
+// TIMES ARE THE PERSON'S OWN: every time shown is in the device's time zone and written the device's way (a day as
+// "Dec 19", an hour as "2:03 PM" or "14:03", whichever the device says). No time on the page is in another zone, and
+// none names a zone. (`t`: seconds since 1970, as everywhere in hooks.ts.)
+const written = (options: Intl.DateTimeFormatOptions) => {
+    let made: Intl.DateTimeFormat | null = null;
+    return (t: number): string => (made ??= new Intl.DateTimeFormat(undefined, options)).format(new Date(t * 1000));
+};
+/** A time of day with its seconds (the tape). */
+export const clock = written({ hour: "numeric", minute: "2-digit", second: "2-digit" });
+/** A time of day (a chart's axis). */
+export const timeText = written({ hour: "numeric", minute: "2-digit" });
+/** A day (a chart's axis). */
+export const dayText = written({ month: "short", day: "numeric" });
+const dateText = written({ year: "numeric", month: "short", day: "numeric" });
+/**
+ * A day and a time of day (a row). The two are the device's; they are joined HERE, by a comma: a device that joins
+ * them with a word of its own ("Dec 19 at 2:03 PM") would make "cancels at Dec 19 at 2:03 PM" of a row's words.
+ */
+export const shortStamp = (t: number): string => `${dayText(t)}, ${timeText(t)}`;
+/** The same with its year. */
+export const stamp = (t: number): string => `${dateText(t)}, ${timeText(t)}`;
+
+// A TIME THAT IS TYPED is the device's time too, in the field's own form: YYYY-MM-DD HH:MM (digits; the marks are put
+// in as they are typed, form.tsx `dateTyped`).
+const two = (v: number) => String(v).padStart(2, "0");
+/** A time as the field has it. */
+export const typedStamp = (t: number): string => {
+    const d = new Date(t * 1000);
+    return `${String(d.getFullYear()).padStart(4, "0")}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+};
+/** The time a field's text names, in seconds; null: it is not a whole time (yet). */
+export const typedTime = (text: string): number | null => {
+    const m = /^(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d)$/.exec(text);
+    if (!m) return null;
+    const [y, mo, d, h, mi] = m.slice(1).map(Number);
+    const t = new Date(y, mo - 1, d, h, mi).getTime();
+    return isNaN(t) ? null : Math.floor(t / 1000);
+};
+export const inTime = (s: number): string =>
+    s < 90 ? "in " + Math.max(0, Math.round(s)) + " s" : s < 5400 ? "in " + Math.round(s / 60) + " min" : s < 129600 ? "in " + Math.round(s / 3600) + " h" : "in " + Math.round(s / 86400) + " d";

@@ -1,0 +1,1 @@
+query($market: Int) { stops(market: $market) { id market side trigger { quote base } amount worstPrice { quote base } atLeast state made device here watching tx refused } }
