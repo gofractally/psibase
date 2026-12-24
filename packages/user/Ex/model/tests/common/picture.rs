@@ -31,6 +31,9 @@ pub struct Picture {
     /// is compared with a fresh read like every other figure.
     pub dues: BTreeMap<GenKey, (u64, u32)>,
     pub orders: BTreeMap<u64, MyOrder>,
+    /// By order: what a claim left unpaid on it, as event 18 said (stage 2, covers by
+    /// the group's record). No entry: nothing.
+    pub unpaid: BTreeMap<u64, u64>,
     pub max_levels: u32,
     pub min_take: u64,
     pub tape: BTreeMap<u64, (u32, u8, u64, u64)>,
@@ -111,6 +114,9 @@ impl Picture {
                     acc0: o.acc0,
                 },
             );
+            if o.unpaid > 0 {
+                p.unpaid.insert(*id, o.unpaid);
+            }
         }
         p
     }
@@ -196,6 +202,7 @@ impl Picture {
                     );
                 } else {
                     self.orders.remove(order);
+                    self.unpaid.remove(order);
                 }
             }
             Event::Traded {
@@ -228,6 +235,16 @@ impl Picture {
         let had = self.tape.len();
         for e in out.events.iter().chain(out.events.iter()) {
             self.apply(e);
+        }
+        // Event 18 (stage 2): what a claim left unpaid on an order, the absolute value.
+        for e in &out.more.events {
+            use ex_model::cover::CoverEvent::OrderUnpaid;
+            if let ex_model::stage2::Event2::Cover(OrderUnpaid { order, unpaid, .. }) = e {
+                match *unpaid {
+                    0 => self.unpaid.remove(order),
+                    left => self.unpaid.insert(*order, left),
+                };
+            }
         }
         let traded = match &out.result {
             Answer::Enter(r) => r.sold.base + r.bought.base > 0,
@@ -300,6 +317,12 @@ impl Picture {
                 ));
             }
         }
+        if self.unpaid != fresh.unpaid {
+            return Err(format!(
+                "what claims left unpaid: pictured {:?}, is {:?}",
+                self.unpaid, fresh.unpaid
+            ));
+        }
         // The orders, and each maker's figures derived from PUBLIC events only.
         if self.orders != fresh.orders {
             let odd = self
@@ -322,6 +345,10 @@ impl Picture {
                 "order {id}: what its generation is due is not pictured"
             ))?;
             let derived = derive(o, gen, kept);
+            // (What a claim left unpaid of the order's part by its shares is claimable
+            // too; an order alone in its generation goes by all the generation is due.)
+            let left = self.unpaid.get(id).copied().unwrap_or(0);
+            let derived = (derived.0, derived.1 + if kept.1 == 1 { 0 } else { left });
             // SHOWN = PAID: what the picture says an order can collect is what a claim PAYS it.
             let (remaining, _) = m.order_figures(*id).unwrap();
             let pays = m.order_pays(*id);

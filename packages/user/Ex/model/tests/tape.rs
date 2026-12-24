@@ -51,8 +51,17 @@ fn whole(name: &str, faults: Faults) -> (Model, u32, u32) {
 }
 
 /// The numbers of an action's events 13, in order; of its event 3; and the trade each
-/// of its transfers names.
+/// of its transfers names. (A cover's own transfers name no trade: a hand-over's, which
+/// the action makes or leaves to a later one, and what the pool's row pays the orders.
+/// They are asserted so here and left out of the list.)
 fn numbers(out: &Outcome) -> (Vec<u64>, Option<u64>, Vec<Option<u64>>) {
+    assert!(
+        out.transfers
+            .iter()
+            .filter(|t| t.data.w == "cover")
+            .all(|t| t.data.t.is_none()),
+        "a cover's transfer names a trade"
+    );
     let covers = out
         .more
         .events
@@ -69,7 +78,11 @@ fn numbers(out: &Outcome) -> (Vec<u64>, Option<u64>, Vec<Option<u64>>) {
     (
         covers,
         trade,
-        out.transfers.iter().map(|t| t.data.t).collect(),
+        out.transfers
+            .iter()
+            .filter(|t| t.data.w != "cover")
+            .map(|t| t.data.t)
+            .collect(),
     )
 }
 
@@ -103,29 +116,29 @@ fn take(m: &mut Model, block: u32, time: u32, buy: bool, base: u64) -> Outcome {
 }
 
 // PLAY (a), LONG: she owes USD. The file's step 30 (block 28, second 97,500): the other's
-// sale of 5 BTC, before which 0.01188809 of her BTC is sold for 502.3273 USD (the fee in
-// it): 42,254.67 USD a BTC. The cover's own moment is the gap's first second, 93,900.
+// sale of 5 BTC, before which 0.01188781 of her BTC is sold for 502.3158 USD (the fee in
+// it): 42,254.70 USD a BTC. The cover's own moment is the gap's first second, 93,900.
 const LONG_STEPS: usize = 31;
 const LONG_COVER: Row = Row {
     seq: 28 << 32,
     side: SELL,
-    base: 1_188_809,
-    quote: 5_023_273,
+    base: 1_188_781,
+    quote: 5_023_158,
     px: Px {
-        m: 2_268_530_232,
+        m: 2_268_531_728,
         x: -29,
     },
     time: 93_900,
     cover: true,
 };
-/// The sale itself: 5 BTC for 210,550.8751 USD; the pool then stands at 41,924.65.
+/// The sale itself: 5 BTC for 210,550.8748 USD; the pool then stands at 41,924.65.
 const LONG_TRADE: Row = Row {
     seq: 28 << 32 | 1,
     side: SELL,
     base: 500_000_000,
-    quote: 2_105_508_751,
+    quote: 2_105_508_748,
     px: Px {
-        m: 2_250_812_678,
+        m: 2_250_812_679,
         x: -29,
     },
     time: 97_500,
@@ -184,7 +197,7 @@ fn a_cover_takes_the_next_number_and_the_trade_after_it_the_one_after() {
     let named = Some(28 << 32 | 1);
     assert_eq!(
         long(Faults::NONE),
-        (vec![28 << 32], named, vec![None, named, named])
+        (vec![28 << 32], named, vec![named, named])
     );
     // `cover-stream-quiet`: two years with no action, then one clock step (block 2) makes
     // three covers. A purchase follows in the same block.
@@ -205,7 +218,7 @@ fn a_cover_takes_the_next_number_and_the_trade_after_it_the_one_after() {
     // cover's number, and so does every cover after the first.
     let f = Faults::one(Fault::TpCoverSeqNotTaken);
     let same = Some(28 << 32);
-    assert_eq!(long(f), (vec![28 << 32], same, vec![None, same, same]));
+    assert_eq!(long(f), (vec![28 << 32], same, vec![same, same]));
     assert_eq!(
         quiet(f),
         (2, vec![2 << 32, 2 << 32, 2 << 32], Some(2 << 32))
@@ -272,8 +285,8 @@ fn a_read_after_the_block_answers_the_cover_s_row_under_the_trade_s() {
     assert_eq!(
         long(one(Fault::TpCoverAmountsTurned))[1],
         Row {
-            base: 5_023_273,
-            quote: 1_188_809,
+            base: 5_023_158,
+            quote: 1_188_781,
             ..LONG_COVER
         }
     );

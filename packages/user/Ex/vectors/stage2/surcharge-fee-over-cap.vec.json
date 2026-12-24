@@ -2,7 +2,7 @@
   "v": 1,
   "name": "surcharge-fee-over-cap",
   "rules": ["9b", "P"],
-  "note": "THE PLAY, NOT A RULING (a question with the owner, 20 Dec): a market whose fee, 50,000 ppm, is OVER `surchargeCapPpm` (the default 30,000). The tested arithmetic is `min(fee + surcharge, cap)`, and it is kept exactly. (1) A buy from the average, AWAY from it, pays the cap: 3,095,880 on top of 100,100,101 quote (30,000 ppm of what bob hands over), all of it to the fee pot, none to the surcharge pot. (2) A sell back, TOWARD the average, pays the market's fee: 26,316 on top of 500,000 base (50,000 ppm). So in such a market trading away from the average is cheaper than trading toward it. If the answer is that a trade never pays less than the market's fee, (1) pays 5,268,427 and this vector changes with it.",
+  "note": "A MARKET WHOSE FEE IS OVER THE CAP (the owner, 22 Dec: \"a trade never pays less than the market's fee. Wherever the fee is under the cap this is the same as tested.\"). What a pool leg pays is THE LARGER OF THE MARKET'S FEE AND (fee plus surcharge, held to `surchargeCapPpm`). Here the fee is 50,000 ppm and the cap the default 30,000: fee and surcharge held to the cap would be 30,000, under the fee, so every pool leg pays the fee, 50,000 ppm, at any distance from the average, and no part of it is surcharge. (1) A buy of 1,000,000 base from the average, AWAY from it: 5,268,427 on top of 100,100,101 quote (50,000 ppm of the 105,368,528 bob hands over), all of it to the fee pot. (The tested figure alone, `min(fee + surcharge, cap)`, charged 3,095,880 here: the cap, less than the fee.) (2) A sell of 500,000 back, TOWARD the average, pays the fee as it always did: 26,316 on top of 500,000 base. (3) 10,000,000 base more, far out (the quote reserve at 101,061,141,991, 1.06% over the average, where a market at the usual fee has long been at its cap): the fee still, 53,216,684 on top of 1,011,116,978, and the surcharge pot stays empty. A cap set under a market's fee, 0 included, gives the fee in the same way: `surcharge-cap-under-fee`.",
   "config": { "max_levels": 32, "min_take": "10000", "open": 2 },
   "tokens": [
     { "id": 1, "precision": 4, "listable": true },
@@ -67,7 +67,11 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 1,
+                "roundingAtoms": 3,
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             ]
           },
@@ -89,9 +93,9 @@
       "args": { "market": 1, "mode": 0, "side": 0, "amount": "1000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
       "expect": {
         "refused": null,
-        "result": { "base": "1000000", "quote": "100100101", "fee": "3095880", "levels": 0, "stopped": 0, "surcharge": "0" },
+        "result": { "base": "1000000", "quote": "100100101", "fee": "5268427", "levels": 0, "stopped": 0, "surcharge": "0" },
         "transfers": [
-          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "103195981", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "1000000", "q": "100100101", "f": "3095880", "t": "8589934592" } },
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "105368528", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "1000000", "q": "100100101", "f": "5268427", "t": "8589934592" } },
           { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "1000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "1000000", "q": "100100101", "t": "8589934592" } }
         ],
         "events": [
@@ -101,7 +105,7 @@
           },
           {
             "name": "poolChanged",
-            "fields": [1, "999000000", "100100100101", "1000000000", "0", "3095880", 1001]
+            "fields": [1, "999000000", "100100100101", "1000000000", "0", "5268427", 1001]
           },
           {
             "name": "traded",
@@ -110,7 +114,7 @@
               0,
               "1000000",
               "100100101",
-              "3095880",
+              "5268427",
               "1000000",
               0,
               { "m": 3362164166, "x": -25 },
@@ -136,7 +140,7 @@
         "events": [
           {
             "name": "poolChanged",
-            "fields": [1, "999500000", "100050025013", "1000000000", "26316", "3095880", 1001]
+            "fields": [1, "999500000", "100050025013", "1000000000", "26316", "5268427", 1001]
           },
           {
             "name": "traded",
@@ -155,6 +159,41 @@
           }
         ]
       }
+    },
+    {
+      "time": 1001,
+      "sender": "bob",
+      "action": "take",
+      "args": { "market": 1, "mode": 0, "side": 0, "amount": "10000000", "worstPrice": { "quote": "18446744073709551615", "base": "1" }, "atLeast": "0" },
+      "expect": {
+        "refused": null,
+        "result": { "base": "10000000", "quote": "1011116978", "fee": "53216684", "levels": 0, "stopped": 0, "surcharge": "0" },
+        "transfers": [
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.ex.18.1", "amount": "1064333662", "memo": "Payment for a trade", "data": { "v": 1, "w": "pay", "mk": 1, "s": 0, "o": "0", "b": "10000000", "q": "1011116978", "f": "53216684", "t": "8589934594" } },
+          { "token": 1, "from": "ex.ex.18.1", "to": "ex.bob.16.0", "amount": "10000000", "memo": "Order filled", "data": { "v": 1, "w": "fill", "mk": 1, "s": 0, "o": "0", "b": "10000000", "q": "1011116978", "t": "8589934594" } }
+        ],
+        "events": [
+          {
+            "name": "poolChanged",
+            "fields": [1, "989500000", "101061141991", "1000000000", "26316", "58485111", 1001]
+          },
+          {
+            "name": "traded",
+            "fields": [
+              1,
+              0,
+              "10000000",
+              "1011116978",
+              "53216684",
+              "10000000",
+              0,
+              { "m": 3427033063, "x": -25 },
+              1001,
+              "8589934594"
+            ]
+          }
+        ]
+      }
     }
   ],
   "final": {
@@ -162,21 +201,21 @@
       { "address": "ex.alice.16.0", "token": 1, "amount": "9999000000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 2, "amount": "9900000000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 3, "amount": "1000000000", "terms": 35 },
-      { "address": "ex.bob.16.0", "token": 1, "amount": "10000000473684", "terms": 35 },
-      { "address": "ex.bob.16.0", "token": 2, "amount": "9999946879107", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 1, "amount": "10000010473684", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 2, "amount": "9998880372898", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
-      { "address": "ex.ex.18.1", "token": 1, "amount": "999526316", "terms": 33 },
-      { "address": "ex.ex.18.1", "token": 2, "amount": "100053120893", "terms": 33 }
+      { "address": "ex.ex.18.1", "token": 1, "amount": "989526316", "terms": 33 },
+      { "address": "ex.ex.18.1", "token": 2, "amount": "101119627102", "terms": 33 }
     ],
     "queries": [
       {
         "query": "public { market(id: 1) { pool { base quote feeBase feeQuote shares product } } }",
         "answer": {
           "public": {
-            "market": { "pool": { "base": "999500000", "quote": "100050025013", "feeBase": "26316", "feeQuote": "3095880", "shares": "1000000000", "product": "100000000000000000000" } }
+            "market": { "pool": { "base": "989500000", "quote": "101061141991", "feeBase": "26316", "feeQuote": "58485111", "shares": "1000000000", "product": "100000000000000000000" } }
           }
         }
       },
@@ -184,7 +223,7 @@
         "query": "public { market(id: 1) { last { m x } } }",
         "answer": {
           "public": {
-            "market": { "last": { "m": 3358801161, "x": -25 } }
+            "market": { "last": { "m": 3427033063, "x": -25 } }
           }
         }
       },

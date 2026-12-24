@@ -6,9 +6,17 @@
 //!
 //! ```text
 //! TapeRow   { market: u32, written: u64, ring: [TapeTrade; TAPE] }     2 + 4 + 8 + TAPE * 34
-//! TapeTrade { seq: u64, time: u32, side: u8, base: u64, quote: u64, px: TapePx }   34
+//! TapeTrade { seq: u64, time: u32, side: TapeSide, base: u64, quote: u64, px: TapePx }   34
+//! TapeSide  one of Buy, Sell, CoverBuy, CoverSell                                    1
 //! TapePx    { m: u32, x: i8 }                                                        5
 //! ```
+//!
+//! A FORCED COVER'S ROW (event 13) takes a place in the ring as a trade's
+//! does. WHAT A ROW IS OF is the one member `side`, DECLARED with its four
+//! values ([`TapeSide`]): a field-less enum, which pssz writes as its one
+//! byte and reads back as one of the four (any other byte is no record).
+//! So a record is 34 bytes still, the ring holds 240, and nothing sets or
+//! masks a bit.
 //!
 //! `TapeTrade` and `TapePx` are fixed-layout records (`definition_will_not_change`):
 //! no header, no offset, the fields one after the other, so a record is 34
@@ -72,10 +80,68 @@ impl From<TapePx> for ex::Px {
     }
 }
 
-/// One trade of the tape: event 3's `seq`, `time`, `side`, `base`,
-/// `quote` and `px` (`fee`, `poolBase` and `levels` are in the event
-/// only: no reader of the tape shows a trade's fee, and the pool points'
-/// fee sums are made from the record `ex` hands over). No account: the
+/// WHAT A ROW OF THE TAPE IS OF: a trade in which base was bought or
+/// sold (event 3), or a forced cover in which base was bought (one who
+/// owed the base was made to buy it) or sold (one who owed the quote had
+/// base sold): event 13. The read `trades` answers the two apart: `side`
+/// and `cover`.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+)]
+#[repr(u8)]
+pub enum TapeSide {
+    #[default]
+    Buy = 0,
+    Sell = 1,
+    CoverBuy = 2,
+    CoverSell = 3,
+}
+
+impl TapeSide {
+    /// A trade's row (`cover` false) or a forced cover's, of a side as
+    /// `ex` writes it (0: base was bought; 1: sold). None: no side.
+    pub fn of(side: u8, cover: bool) -> Option<TapeSide> {
+        match (side, cover) {
+            (0, false) => Some(TapeSide::Buy),
+            (1, false) => Some(TapeSide::Sell),
+            (0, true) => Some(TapeSide::CoverBuy),
+            (1, true) => Some(TapeSide::CoverSell),
+            _ => None,
+        }
+    }
+
+    /// The side as `ex` writes it (0: base was bought; 1: sold).
+    pub fn side(self) -> u8 {
+        match self {
+            TapeSide::Buy | TapeSide::CoverBuy => 0,
+            TapeSide::Sell | TapeSide::CoverSell => 1,
+        }
+    }
+
+    /// The row is a forced cover's.
+    pub fn cover(self) -> bool {
+        match self {
+            TapeSide::Buy | TapeSide::Sell => false,
+            TapeSide::CoverBuy | TapeSide::CoverSell => true,
+        }
+    }
+}
+
+/// One row of the tape. A trade's: event 3's `seq`, `time`, `side`,
+/// `base`, `quote` and `px` (`fee`, `poolBase` and `levels` are in the
+/// event only: no reader of the tape shows a trade's fee, and the pool
+/// points' fee sums are made from the record `ex` hands over). A forced
+/// cover's: the model's `tape::Row::of_cover` of event 13. No account: the
 /// tape names nobody.
 #[derive(
     Debug,
@@ -94,7 +160,7 @@ impl From<TapePx> for ex::Px {
 pub struct TapeTrade {
     pub seq: u64,
     pub time: u32,
-    pub side: u8,
+    pub side: TapeSide,
     pub base: u64,
     pub quote: u64,
     pub px: TapePx,

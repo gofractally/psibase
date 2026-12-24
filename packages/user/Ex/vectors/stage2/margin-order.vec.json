@@ -67,7 +67,11 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 1,
+                "roundingAtoms": 3,
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             ]
           },
@@ -525,16 +529,16 @@
         }
       },
       {
-        "query": "me(user: \"bob\") { orders { edges { node { id market side kind mode price { m x } generation shares acc0 remaining claimable open } } } }",
+        "query": "me(user: \"bob\") { orders { edges { node { id market side kind mode price { m x } generation shares acc0 remaining claimable unpaid open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "STANDARD", "mode": "MARGIN", "price": { "m": 780, "x": -3 }, "generation": 2, "shares": "97500000", "acc0": "0", "remaining": "97500000", "claimable": "0", "open": true }
+                  "node": { "id": "3", "market": 1, "side": "BUY", "kind": "STANDARD", "mode": "MARGIN", "price": { "m": 780, "x": -3 }, "generation": 2, "shares": "97500000", "acc0": "0", "remaining": "97500000", "claimable": "0", "unpaid": "0", "open": true }
                 },
                 {
-                  "node": { "id": "4", "market": 1, "side": "BUY", "kind": "POST_ONLY", "mode": "MARGIN", "price": { "m": 776, "x": -3 }, "generation": 3, "shares": "97000000", "acc0": "0", "remaining": "97000000", "claimable": "0", "open": true }
+                  "node": { "id": "4", "market": 1, "side": "BUY", "kind": "POST_ONLY", "mode": "MARGIN", "price": { "m": 776, "x": -3 }, "generation": 3, "shares": "97000000", "acc0": "0", "remaining": "97000000", "claimable": "0", "unpaid": "0", "open": true }
                 }
               ]
             }
