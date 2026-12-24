@@ -1837,6 +1837,290 @@ async function byWindow(context, narrow, height, tag) {
     await done(w, `${tag} by the window`);
 }
 
+// ------------------------------------------------ the margin form's head with nothing owed
+/**
+ * THE MARGIN FORM'S HEAD WITH NOTHING OWED (src/components/margin.tsx `Balance`, `balanceLines`).
+ * IN A SHORT PHONE WINDOW (lower than 730 px) IT IS THE BALANCE AND NOTHING ELSE, 44 px high: the balance's name and
+ * what the account holds. IT HAS NO PRESS AND NO CHEVRON: nothing in it takes the focus or says that it opens
+ * anything; the head's last 44 px, the chevron's room, are painted as the head's ground and nothing stands in them;
+ * and a press there, or on the name, changes nothing on the page.
+ * HOW THE BALANCE STANDS, at the window's width and at 390, 360 and 320 (the window made narrower in place): ON ONE LINE
+ * WHEREVER ONE LINE HOLDS IT; else on the head's two lines, the second amount under the first, or, where the first
+ * does not stand beside the name, under the name. Worked out here from what the pieces take when nothing gives way
+ * (10 px after the name, 12 between two amounts), against the room: what the page draws must be that. Everything is
+ * in its room and in the head's 44 px; NO FIGURE IS CUT, and no token's name; THE NAME IS CUT ONLY WHERE TWO LINES
+ * CANNOT HOLD EVERYTHING. The states, each reached by presses (the form's own Transfer) from an address of the
+ * sample: one small amount, two small, the two longest the sample can hold, one longest, an account that holds
+ * nothing, one that is not known (nobody signed in), and the same with a token named by eight letters; and a long
+ * amount with a small one, down to 300 wide, where the two stand side by side under the name.
+ * A LOAN OPENED AND PAID BACK BY PRESSES: the head becomes the line of the margin level and the liq. price, closed,
+ * with its chevron drawn and its press at the chevron its own, in the same box (the same height, at the same place,
+ * and what stands under the head where it stood); opened by that press and left open, then the loan paid back: the
+ * balance alone again, 44 px, no chevron, nothing to press; and a loan opened again finds the head closed.
+ * IN ANY OTHER WINDOW the head with nothing owed is its four names in their order, a dash where there is nothing to
+ * say, both tokens of the market a line each (a 0 for the one not held), and nothing to press.
+ */
+async function headAlone(context, narrow, [width, height], tag) {
+    const NAME_GAP = 10, GAP = 12, EDGE = 0.5; // prettier-ignore
+    let w, page;
+    const start = async (query) => {
+        w = await open(context, `tick=off&tab=order&${query}`, narrow);
+        page = w.page;
+        await w.until("the margin form with its head", async () => (await w.attr("#form", "data-mode")) === "margin" && (await w.count("#mhead #mcoll")) === 1);
+    };
+    /** The head as it is drawn: its box and what stands under it (both from the form's own corner), what it holds, and the balance piece by piece. */
+    const read = () => page.evaluate((nameGap) => {
+        const r1 = (v) => Math.round(v * 10) / 10;
+        const form = document.querySelector("#form").getBoundingClientRect(), h = document.querySelector("#form #mhead"), b = h.getBoundingClientRect(), bal = h.querySelector("#mcoll"), press = h.querySelector("#mfold"); // prettier-ignore
+        const shown = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }; // prettier-ignore
+        const range = (node) => { const r = document.createRange(); r.selectNodeContents(node); return r.getBoundingClientRect(); }; // prettier-ignore
+        const box = (r) => ({ left: r1(r.left), right: r1(r.right), top: r1(r.top), bottom: r1(r.bottom), mid: r1((r.top + r.bottom) / 2) });
+        const pieces = [];
+        for (const line of shown(bal) ? bal.children : []) {
+            const name = line.firstElementChild, amount = line.lastElementChild, token = amount.querySelector(".tok"), nm = token?.querySelector(".nm"); // prettier-ignore
+            if (name !== amount && name.textContent && shown(name)) {
+                const words = range(name), nb = name.getBoundingClientRect(); // prettier-ignore
+                pieces.push({ kind: "name", says: name.textContent, ...box(nb), natural: r1(words.width + nameGap), cut: words.width > nb.width - parseFloat(getComputedStyle(name).paddingRight) + 0.5 });
+            }
+            // (an amount's box: its own where it is a box of the line, else what its figure and its token take)
+            const figure = [...amount.childNodes].find((n) => n.nodeType === 3 && n.textContent.trim()), fb = figure ? range(figure) : null, ab = shown(amount) ? amount.getBoundingClientRect() : range(amount); // prettier-ignore
+            // (a figure is cut where something that clips its own content ends before the figure does)
+            const clips = [amount, line, bal, h].filter((e) => getComputedStyle(e).overflowX !== "visible").map((e) => e.getBoundingClientRect());
+            pieces.push({
+                kind: "amount", says: amount.textContent.replace(/\s+/g, " ").trim(), ...box(ab), natural: r1(ab.width + (nm ? nm.scrollWidth - nm.clientWidth : 0)),
+                figureCut: !!fb && (fb.left < ab.left - 0.5 || clips.some((c) => fb.left < c.left - 0.5 || fb.right > c.right + 0.5)), tokenCut: !!nm && nm.scrollWidth > nm.clientWidth,
+            });
+        }
+        // (the chevron's place: 16 px before the head's right edge, at the middle of its first 44 px)
+        const x = b.right - 16, y = b.top + 22, on = document.elementFromPoint(x, y), rb = bal.getBoundingClientRect(); // prettier-ignore
+        return {
+            wide: innerWidth, only: h.getAttribute("data-only"), fold: h.getAttribute("data-fold"), high: r1(b.height),
+            box: [b.left - form.left, b.top - form.top, b.right - form.left, b.bottom - form.top].map(r1),
+            under: ["#form .types", "#form #amount"].map((selector) => r1(document.querySelector(selector).getBoundingClientRect().top - form.top)),
+            edges: { left: r1(b.left), right: r1(b.right), top: r1(b.top), bottom: r1(b.bottom) },
+            room: { left: r1(rb.left), right: r1(rb.right) }, pieces,
+            // (what of the head, itself or a piece of it, can be pressed, takes the focus, or says of itself that it opens something)
+            can: [h, ...h.querySelectorAll("*")].filter((e) => shown(e) && (e.tabIndex >= 0 || e.matches("button, a, [role=button], [aria-expanded], [aria-controls]"))).map((e) => e.id || e.tagName.toLowerCase()),
+            press: press && { open: press.getAttribute("aria-expanded"), own: !!on && press.contains(on) }, chevron: { x, y, head: on === h },
+            says: [...h.children].filter((e) => e !== press && shown(e)).map((e) => e.textContent.replace(/\s+/g, "")),
+            // (where what the head writes ends at the right: its lines' own content, the press apart)
+            text: r1(Math.max(...[...h.children].filter((e) => e !== press && shown(e)).map((e) => range(e).right))),
+            focus: h.contains(document.activeElement), sheet: !!document.querySelector("dialog[open]"), page: document.documentElement.scrollHeight, address: location.search,
+        };
+    }, NAME_GAP);
+    /** Two pictures of the page drawn: what a press changed is on the page by then. */
+    const drawn = () => page.evaluate(() => new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(next))));
+    /**
+     * WHETHER A CHEVRON IS DRAWN IN THE HEAD'S LAST 44 PX, read from pictures of three rows of points about the head's
+     * middle (from 2 px inside that room to 3 px before the head's edge, clear of its border): true where a point
+     * of a row is not painted as the row's first, the head's ground. Null: pictures the walk cannot read.
+     * WITH A LOAN the head's line may end nearer its edge than 44 px (the two pairs on one line end where the chevron
+     * begins), and a figure's last letters are ink too: the rows are then read from `from`, 2 px after the end of what
+     * the head writes, so that what is found there is the chevron and nothing the head writes.
+     */
+    const chevron = async (at, from = at.edges.right - 42) => {
+        let ink = false;
+        for (const dy of [-3, 0, 3]) {
+            const light = await lightAlong(page, from, Math.round((at.edges.top + at.edges.bottom) / 2) + dy, Math.max(1, at.edges.right - 3 - from));
+            if (!light) return null;
+            ink ||= light.some((v) => Math.abs(v - light[0]) > 12);
+        }
+        return ink;
+    };
+    const same = (a, b) => a.every((v, i) => Math.abs(v - b[i]) <= EDGE);
+    /** What a press could change: the head's box and what it holds, what stands under it, a sheet opened, the page's height, the address. */
+    const state = (at) => JSON.stringify([at.box, at.under, at.only, at.fold, at.says, at.can, at.sheet, at.page, at.address]);
+
+    /**
+     * THE HEAD IS THE BALANCE ALONE, AS THE RULE HAS IT: `says`, the amounts it must write, in their order. Answers
+     * what was read.
+     */
+    const stands = async (where, says) => {
+        const at = await read(), told = `${where}, ${at.wide} wide`, all = JSON.stringify(at.pieces); // prettier-ignore
+        ok(at.only === "balance" && at.fold === null && at.press === null && Math.abs(at.high - 44) <= EDGE, `${told}: the head is not the balance alone, 44 px high: ${JSON.stringify({ only: at.only, fold: at.fold, press: at.press, high: at.high })}`);
+        const names = at.pieces.filter((p) => p.kind === "name"), amounts = at.pieces.filter((p) => p.kind === "amount"), [name] = names, [first, second] = amounts; // prettier-ignore
+        ok(names.length === 1 && name.says === "Margin balance" && at.pieces[0] === name && amounts.map((a) => a.says).join(" | ") === says.join(" | "), `${told}: the head does not say "Margin balance" once and then ${says.join(", ")}: ${all}`);
+        const room = at.room.right - at.room.left;
+        ok(Math.abs(at.room.right - (at.edges.right - 44)) <= EDGE && at.pieces.every((p) => p.left >= at.room.left - EDGE && p.right <= at.room.right + EDGE), `${told}: something of the balance stands outside its room (${at.room.left} to ${at.room.right}; the head's last 44 px, the chevron's room, begin at ${at.edges.right - 44}): ${all}`);
+        ok(at.pieces.every((p) => p.top >= at.edges.top - EDGE && p.bottom <= at.edges.bottom + EDGE), `${told}: something of the balance stands outside the head's 44 px (${at.edges.top} to ${at.edges.bottom}): ${all}`);
+        ok(amounts.every((a) => !a.figureCut), `${told}: a figure is cut: ${all}`);
+        ok(amounts.every((a) => !a.tokenCut), `${told}: a token's name is cut: ${all}`);
+        // (how it stands: every piece on the name's line; or the second amount a line under; or every amount a line under the name)
+        const onLine = (p) => Math.abs(p.mid - name.mid) <= 1, under = (p) => Math.abs(p.mid - name.mid - 19) <= 1; // prettier-ignore
+        const as = amounts.every(onLine) ? "one" : second && onLine(first) && under(second) ? "under" : amounts.every(under) ? "over" : "none of the three";
+        // (the name gives way only where two lines cannot hold everything: two amounts too wide for one line, the first too wide to stand beside the name)
+        ok(!name.cut || (!!second && name.natural + first.natural > room - EDGE && first.natural + GAP + second.natural > room - EDGE), `${told}: the balance's name is cut where two lines hold everything: ${all}`);
+        // (how the rule has it, in this room: and, within half a pixel of a limit, either side of it)
+        const rule = (has) => {
+            const n = name.natural, a = first.natural, b = second?.natural; // prettier-ignore
+            if (b === undefined) return n + a <= has ? "one" : "over";
+            return n + a + GAP + b <= has ? "one" : n + a <= has ? "under" : a + GAP + b <= has ? "over" : "under";
+        };
+        const may = [...new Set([rule(room - EDGE), rule(room + EDGE)])];
+        ok(may.includes(as), `${told}: the balance stands as "${as}", and by what its pieces take when nothing gives way (the name ${name.natural}, the amounts ${amounts.map((a) => a.natural).join(" and ")}, ${GAP} between two) in a room of ${tenth(room)} it is to stand as "${may.join('" or "')}": ${all}`);
+        const middle = (at.edges.top + at.edges.bottom) / 2, lowest = Math.max(...at.pieces.map((p) => p.mid)); // prettier-ignore
+        ok(Math.abs((name.mid + lowest) / 2 - middle) <= 1, `${told}: the balance's line${as === "one" ? " is" : "s are"} not at the middle of the head (${tenth(middle)}): ${all}`);
+        // (the name from the room's left end; each line's last amount to its right end; two amounts on one line the gap apart at least)
+        const ends = [...new Set(amounts.map((a) => a.mid))].map((mid) => Math.max(...amounts.filter((a) => a.mid === mid).map((a) => a.right)));
+        ok(Math.abs(name.left - at.room.left) <= EDGE && ends.every((end) => Math.abs(end - at.room.right) <= EDGE) && (!second || first.mid !== second.mid || second.left - first.right >= GAP - EDGE), `${told}: the name does not begin at the room's left end, or a line's last amount does not end at its right end, or two amounts on one line are closer than ${GAP} px: ${all}`);
+        return at;
+    };
+    /** NOTHING OF THE HEAD CAN BE PRESSED, NO CHEVRON IS DRAWN, AND A PRESS ON IT CHANGES NOTHING. */
+    const noPress = async (where) => {
+        const at = await read(), told = `${where}, ${at.wide} wide`; // prettier-ignore
+        ok(at.can.length === 0 && at.press === null, `${told}: with nothing owed something of the head can be pressed, takes the focus, or says that it opens something: ${at.can.join(", ")}`);
+        ok(at.chevron.head, `${told}: at the chevron's place stands something other than the head's own ground: ${JSON.stringify([at.edges, at.chevron])}`);
+        const ink = await chevron(at);
+        ok(ink === false, `${told}: with nothing owed ${ink === null ? "the walk cannot read the picture of the chevron's room" : "something is drawn in the head's last 44 px, the chevron's room"}`);
+        const name = at.pieces.find((p) => p.kind === "name");
+        // (one press, then what it left; then the other: two presses could undo each other)
+        for (const [place, x, y] of [["at the chevron's place", at.chevron.x, at.chevron.y], ["on the balance's name", name.left + 8, name.mid]]) {
+            await page.mouse.click(x, y);
+            await drawn();
+            const after = await read();
+            ok(state(after) === state(at) && !after.focus, `${told}: a press ${place} changed something, or left the focus in the head: before ${state(at)}, after ${state(after)}, focus in the head: ${after.focus}`);
+        }
+    };
+    /** At each width, the window made narrower in place (and put back at the end): the balance as the rule has it in that room, nothing to press. */
+    const atWidths = async (where, says, widths = [390, 360, 320]) => {
+        for (const wide of [width, ...widths].filter((v, i, all) => v <= width && all.indexOf(v) === i)) {
+            await page.setViewportSize({ width: wide, height });
+            await w.until(`the window ${wide} wide`, async () => (await page.evaluate(() => innerWidth)) === wide);
+            await drawn();
+            await stands(where, says);
+            await noPress(where);
+            if (wide <= 320) await shot(w, `${tag} head alone ${where} ${wide}`);
+        }
+        await page.setViewportSize({ width, height });
+        await w.until(`the window ${width} wide again`, async () => (await page.evaluate(() => innerWidth)) === width);
+        await drawn();
+    };
+    /** By the form's own Transfer: so much of a token into the margin account, from the wallet or from Spot. */
+    const moveIn = async (base, amount, from = "Wallet") => {
+        await w.press("#form #mmove");
+        await w.until("the Transfer dialog", async () => (await w.count("dialog[open] #mv-amt")) === 1);
+        const place = `dialog[open] #mv-place button:has-text("${from}")`, token = `dialog[open] #mv-token button:nth-child(${base ? 2 : 1})`; // prettier-ignore
+        if ((await w.count(place)) && (await w.attr(place, "aria-pressed")) !== "true") await w.press(place);
+        if ((await w.attr(token, "aria-pressed")) !== "true") await w.press(token);
+        await w.type("#mv-amt", amount);
+        await w.until(`the Transfer dialog's button on for ${amount}`, async () => !(await page.isDisabled("dialog[open] #ok")));
+        await w.press("dialog[open] #ok");
+        await w.until("the Transfer dialog gone", async () => (await w.count("dialog[open]")) === 0);
+    };
+    /** The amounts the head's balance writes, in their order; and the wait for the ones named. */
+    const written = () => page.evaluate(() => [...document.querySelectorAll("#mhead #mcoll > div > :last-child")].map((e) => e.textContent.replace(/\s+/g, " ").trim()));
+    const holds = (says) => w.until(`the head says ${says.join(", ")}`, async () => (await written()).join(" | ") === says.join(" | "));
+    /** The wait for an account as the sample opens with it: what it holds is written (until it is known the head says a dash). */
+    const known = () => w.until("the account's balance written in the head", async () => (await w.count("#mhead #mcoll .of")) > 0);
+    /** An order at the market, typed and sent by the form's own button. */
+    const order = async (side, amount) => {
+        await w.press(`#form .sides .${side}`);
+        await w.type("#amount", amount);
+        await w.until(`the form's button on for ${amount}`, async () => !(await page.isDisabled("#go")));
+        await w.press("#go");
+    };
+
+    if (!(narrow && height < 730)) {
+        // ANY OTHER WINDOW: its four names, both tokens
+        await start("margin=none");
+        await known();
+        await drawn();
+        const at = await read(), amounts = at.pieces.filter((p) => p.kind === "amount"); // prettier-ignore
+        ok(at.only === null && at.fold === null && at.press === null && at.can.length === 0 && at.says.join(" | ") === "Borrowed— | Marginbalance0BTC1,000USD | Marginlevel— | Liq.price—" && amounts.length === 2 && amounts[1].mid - amounts[0].mid >= 17, `in a window that is not a short phone window the head with nothing owed is not its four names in their order, a dash where there is nothing to say and both tokens of the market a line each, with nothing to press: ${JSON.stringify(at)}`);
+        await done(w, `${tag} head, nothing owed`);
+        return;
+    }
+
+    // ---- ONE SMALL AMOUNT; and a loan opened and paid back by presses
+    await start("margin=none&type=market");
+    await known();
+    await atWidths("one small amount", ["1,000 USD"]);
+    const alone = await stands("before the loan", ["1,000 USD"]);
+    await noPress("before the loan");
+    await shot(w, `${tag} head alone`);
+    // (a purchase of more than the account's 1,000 USD pays for: the rest is borrowed)
+    await order("b", "0.02");
+    await w.until("the head changed by the order", async () => (await w.attr("#mhead", "data-fold")) !== null || (await written()).join(" | ") !== "1,000 USD");
+    await drawn();
+    let at = await read();
+    ok(at.only === null && at.fold === "closed" && (await w.count("#mhead #mowed")) === 1, `a loan opened: the head is not the line of the margin level and the liq. price, closed, with what is borrowed in it: ${JSON.stringify([at.only, at.fold, at.says])}`);
+    ok(Math.abs(at.high - 44) <= EDGE && same(at.box, alone.box) && same(at.under, alone.under), `a loan opened: the head is not 44 px high in the box it had, or what stands under it has moved: ${JSON.stringify([at.high, at.box, alone.box, at.under, alone.under])}`);
+    ok(at.press?.open === "false" && at.press.own && at.can.includes("mfold") && (await chevron(at, at.text + 2)) === true, `a loan opened: the head's chevron is not drawn, or a press at it is not the head's own: ${JSON.stringify([at.press, at.can, at.text, at.edges.right])}`);
+    // (opened by a press at its chevron, and left open; then half of what was bought is sold, which pays the loan back and leaves some of both tokens)
+    await page.mouse.click(at.chevron.x, at.chevron.y);
+    await drawn();
+    ok((await w.attr("#mhead", "data-fold")) === "open", "a loan opened: a press at the head's chevron does not open the head");
+    await order("s", "0.01");
+    await w.until("the loan gone from the head, and two amounts written", async () => (await w.count("#mhead #mowed")) === 0 && (await written()).length === 2);
+    await drawn();
+    const left = await written();
+    ok(/^0\.0\d+ BTC$/.test(left[0]) && /^[\d,.]+ USD$/.test(left[1]), `the loan paid back: the head does not write what is left of the base token and then of the other: ${left.join(", ")}`);
+    await stands("after the loan is paid back", left);
+    await noPress("after the loan is paid back");
+    // (a loan again: the head that was open when the last was paid back is closed)
+    await order("b", "0.02");
+    await w.until("a loan in the head again", async () => (await w.count("#mhead #mowed")) === 1);
+    await drawn();
+    at = await read();
+    ok(at.fold === "closed" && at.press?.open === "false" && Math.abs(at.high - 44) <= EDGE && same(at.box, alone.box) && same(at.under, alone.under), `a loan opened after the head had been open: the head is not closed, 44 px high in the box it had: ${JSON.stringify([at.fold, at.press, at.high, at.box, alone.box, at.under, alone.under])}`);
+    await done(w, `${tag} head alone, a loan and back`);
+
+    // ---- TWO SMALL AMOUNTS, then THE TWO LONGEST THE SAMPLE CAN HOLD (all the wallet's of both, but its last unit, and all of Spot's)
+    const LONGEST = async () => {
+        await moveIn(true, "0.19999999");
+        await moveIn(false, "81999.9999");
+        await moveIn(false, "25000", "Spot");
+    };
+    await start("margin=none");
+    await moveIn(true, "0.05");
+    await holds(["0.05 BTC", "1,000 USD"]);
+    await atWidths("two small amounts", ["0.05 BTC", "1,000 USD"]);
+    await LONGEST();
+    await holds(["0.24999999 BTC", "107,999.9999 USD"]);
+    await atWidths("the two longest amounts", ["0.24999999 BTC", "107,999.9999 USD"]);
+    await done(w, `${tag} head alone, two amounts`);
+    // ---- ONE LONGEST AMOUNT
+    await start("margin=none");
+    await moveIn(false, "81999.9999");
+    await moveIn(false, "25000", "Spot");
+    await holds(["107,999.9999 USD"]);
+    await atWidths("one longest amount", ["107,999.9999 USD"]);
+    await done(w, `${tag} head alone, one long amount`);
+    // ---- AN ACCOUNT THAT HOLDS NOTHING; ONE THAT IS NOT KNOWN
+    await start("margin=empty");
+    await known();
+    await atWidths("an account that holds nothing", ["0 BTC", "0 USD"]);
+    await done(w, `${tag} head alone, empty`);
+    await start("margin=none&show=signedout");
+    await atWidths("an account that is not known", ["—"]);
+    await done(w, `${tag} head alone, not known`);
+    // ---- A LONG AMOUNT AND A SMALL ONE (the account of 20 USD): at 300 wide the first does not stand beside the name, and the two fit one line under it
+    await start("margin=small");
+    await moveIn(true, "0.24999999");
+    await holds(["0.24999999 BTC", "20 USD"]);
+    await atWidths("a long amount and a small one", ["0.24999999 BTC", "20 USD"], [320, 300]);
+    await done(w, `${tag} head alone, long and small`);
+    // ---- A TOKEN NAMED BY EIGHT LETTERS (and the other by the person's own label): two small amounts, the two longest, and that token alone
+    await start("margin=none&tokens=long");
+    const names = ["BTCONPSI", "My dollar savings"];
+    await moveIn(true, "0.05");
+    await holds([`0.05 ${names[0]}`, `1,000 ${names[1]}`]);
+    await atWidths("eight letters, two small amounts", [`0.05 ${names[0]}`, `1,000 ${names[1]}`]);
+    await LONGEST();
+    await holds([`0.24999999 ${names[0]}`, `107,999.9999 ${names[1]}`]);
+    await atWidths("eight letters, the two longest amounts", [`0.24999999 ${names[0]}`, `107,999.9999 ${names[1]}`]);
+    await done(w, `${tag} head alone, eight letters`);
+    await start("margin=empty&tokens=long");
+    await moveIn(true, "0.24999999");
+    await holds([`0.24999999 ${names[0]}`]);
+    await atWidths("eight letters, that token alone", [`0.24999999 ${names[0]}`]);
+    await done(w, `${tag} head alone, eight letters alone`);
+}
+/** A measure as it is said in a line of the walk: to a tenth of a pixel. */
+function tenth(v) {
+    return Math.round(v * 10) / 10;
+}
+
 // ------------------------------------------------------ the new market sheet's foot
 /**
  * THE NEW MARKET SHEET'S FOOT STAYS IN VIEW: as the sheet opens and in every state it is filled into, its primary
@@ -1982,6 +2266,10 @@ async function sheetFoot(context, narrow, scheme, tag) {
 const server = spawn(process.execPath, [SERVE, FILE, String(PORT)], { stdio: ["ignore", "pipe", "inherit"] });
 const results = [];
 let failed = 0;
+// EVERY WAY OUT CLOSES WHAT THE WALK OPENED: the browser, with its contexts and pages, and the server; an error thrown
+// outside a walk and a stop from outside too (each walk closes its own context, pass or fail).
+let browser = null;
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => void Promise.resolve(browser?.close()).catch(() => {}).finally(() => (server.kill(), process.exit(130)))); // prettier-ignore
 try {
     await new Promise((up, no) => {
         server.stdout.on("data", (d) => String(d).includes("up ") && up());
@@ -1989,7 +2277,7 @@ try {
         setTimeout(() => no(new Error("the server did not start")), 5000);
     });
     for (const engine of ENGINES) {
-        const browser = await pw[engine].launch({ headless: true });
+        browser = await pw[engine].launch({ headless: true });
         const sizes = [...SIZES.map((s) => [...s, false]), ...(process.env.EX_POOL === "off" ? [] : POOL_SIZES.map((s) => [...s, true]))];
         for (const [width, height, pool] of sizes) {
             const narrow = width <= 700;
@@ -2031,12 +2319,15 @@ try {
             await run("stage 2 switch on", "light", (c) => stage2(c, narrow, tag));
             await run("the address says the view", "light", (c) => address(c, narrow, tag));
             await run("the price's label and the margin form's head, by the window", "light", (c) => byWindow(c, narrow, height, tag));
+            await run("the margin form's head with nothing owed", "light", (c) => headAlone(c, narrow, [width, height], tag));
             for (const scheme of SCHEMES) await run(`the new market sheet's foot, ${scheme}`, scheme === "dark" ? "light" : "dark", (c) => sheetFoot(c, narrow, scheme, `${tag}-${scheme}`));
             if (!narrow) await run("a wide device that is touched", "light", (c) => touched(c, tag), true);
         }
         await browser.close();
+        browser = null;
     }
 } finally {
+    await browser?.close().catch(() => {});
     server.kill();
 }
 console.log(results.join("\n"));

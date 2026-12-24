@@ -322,7 +322,7 @@ tr:has(+tr.hloan) td{border-bottom:0}
    THE HEAD IS LOWER STILL: its lines 18 px each, close under the row of Spot / Margin and Buy / Sell. No press
    area is made lower by it (a token and the margin level are pressed over 44 px whatever the line's height).
    "MARGIN LEVEL" AND "LIQ. PRICE" SHARE ONE LINE OF IT WHERE THE TWO FIT (`data-pairs=one`, which the head measures:
-   margin.tsx `useSharedLine`): two pairs, each its name and then its figure, the first from the left edge, the second
+   margin.tsx `useHeadFit`): two pairs, each its name and then its figure, the first from the left edge, the second
    ending at the right edge, a gap between the two at least. Neither names a token, so the line fits whatever the
    market's tokens are called; the order's lines under the head have a line more of the window for it. Where the two
    do not fit one line they are two lines, name left and figure right as every line of the head: nothing is cut and
@@ -373,4 +373,35 @@ tr:has(+tr.hloan) td{border-bottom:0}
   #form .mhead[data-fold]>.hfold::before{content:"";width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:translateY(-30%) rotate(45deg)}
   #form .mhead[data-fold]>.hfold[aria-expanded=true]::before{transform:translateY(20%) rotate(225deg)}
   #form .mhead[data-fold]>.hfold:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+  /* WITH NOTHING OWED THE HEAD IN A SHORT PHONE WINDOW IS THE BALANCE ALONE (`data-only`; margin.tsx `Balance`,
+     `balanceLines`): its name at the left and what the account holds at the right, written as the open head writes
+     it. The head is the same 44 px, and it has NO PRESS AND NO CHEVRON: the lines a press would open say nothing
+     there. THE CHEVRON'S ROOM STAYS EMPTY (the head's last 44 px): the balance has the room that the two lines of a
+     loan's head have, at every width, whatever it holds.
+     HOW IT STANDS (`data-lines`, said by the form once it has measured the pieces; before that, and as they are
+     measured, the pieces stand at their own widths and nothing gives way):
+      - `one`: the name and the one or two amounts on one line, wherever one line holds them;
+      - `under`: the second amount under the first, each at its line's right end, the name beside the first;
+      - `over`: the name on the first line, the amount (or the two, side by side) under it.
+     Two lines are 19 px each in the same 44, as "Margin level" and "Liq. price" have where those two do not fit one.
+     NO FIGURE IS EVER CUT, and where two lines hold everything nothing is. Where they do not, THE NAME GIVES WAY
+     beside the first amount (`under`), after it a token's long name, as everywhere on the page.
+     (`--amounts`: the gap between two amounts on one line; the form reads it as it measures.) */
+  #form .mhead[data-only]{--chev:6px;grid-template-columns:minmax(0,1fr) calc(var(--chev) + 15px);grid-template-rows:38px}
+  #form .mhead[data-only]>.mbal{--amounts:12px;grid-column:1;display:flex;flex-flow:row wrap;align-items:center;align-content:center;justify-content:flex-end;column-gap:var(--amounts);height:38px}
+  #form .mhead[data-only]>.mbal>div{flex:none;height:19px;justify-content:flex-end}
+  #form .mhead[data-only]>.mbal>div:first-child{flex:1 0 auto}
+  #form .mhead[data-only]>.mbal>div>span:first-child{flex:none}
+  #form .mhead[data-only]>.mbal>div+div>span:first-child{display:none}
+  #form .mhead[data-only] .of{display:flex;align-items:center;justify-content:flex-end;flex:none}
+  #form .mhead[data-only][data-lines=one]>.mbal{flex-wrap:nowrap}
+  #form .mhead[data-only][data-lines=under]>.mbal{flex-flow:column nowrap;justify-content:center;align-items:stretch}
+  #form .mhead[data-only][data-lines=under]>.mbal>div{flex:none}
+  #form .mhead[data-only][data-lines=under]>.mbal>div>span:first-child{flex:0 1000000 auto}
+  #form .mhead[data-only][data-lines=under] .of{flex:0 1 auto}
+  #form .mhead[data-only][data-lines=over]>.mbal{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:19px 19px;column-gap:0}
+  #form .mhead[data-only][data-lines=over]>.mbal>div{display:contents}
+  #form .mhead[data-only][data-lines=over]>.mbal>div>span:first-child{grid-area:1/1/2/3;justify-self:start;padding-right:0}
+  #form .mhead[data-only][data-lines=over]>.mbal>div>:last-child{grid-area:2/1;justify-self:end}
+  #form .mhead[data-only][data-lines=over]>.mbal>div+div>:last-child{grid-area:2/2;margin-left:var(--amounts)}
 }

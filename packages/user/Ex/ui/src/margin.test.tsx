@@ -871,12 +871,87 @@ describe("the margin form's head in a short phone window", () => {
         });
     });
 
-    it("with nothing owed the press names the balance as the head does, and the head is closed the same", async () => {
+    /** What of the head, itself or a piece of it, can be pressed, takes the focus, or says of itself that it opens something. */
+    const pressable = (doc: Document) => [one(doc, "#mhead"), ...one(doc, "#mhead").querySelectorAll("*")].filter((e) => e.matches("button, a, input, [tabindex], [role], [aria-expanded], [aria-controls]")).map((e) => e.id || e.tagName.toLowerCase());
+    /** The balance in the head: its lines, each the pieces it holds as they are said. */
+    const balance = (doc: Document) => [...one(doc, "#mhead > #mcoll").children].map((line) => [...line.children].map((piece) => piece.textContent?.replace(/\s+/g, " ").trim() ?? ""));
+    /** An amount typed into the order form, as a person types one. */
+    const typeAmount = (doc: Document, text: string) => act(async () => { const field = one(doc, "#amount") as HTMLInputElement; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, text); field.dispatchEvent(new Event("input", { bubbles: true })); }); // prettier-ignore
+    /** The order as typed, sent by the form's own button once the form offers it. */
+    const send = async (doc: Document) => {
+        const go = () => one(doc, "#go") as HTMLButtonElement;
+        await until("the order's button", () => !go().disabled).catch((e: Error) => Promise.reject(new Error(`${e.message}: it says "${go().textContent}" (${go().title})`)));
+        await press(doc, "#go");
+    };
+    const ALONE = { fold: null, pieces: ["mcoll"], press: null };
+
+    it("with nothing owed the head is the balance and nothing else: the balance's name and what the account holds; no press, no chevron, nothing that takes the focus, no line that would say a dash; and a press on it changes nothing", async () => {
         await sized(402, 670, async () => {
             const doc = await page("margin=none");
-            await until("the head", () => !!doc.querySelector("#mhead #mfold"));
-            expect([head(doc).fold, head(doc).press?.says, head(doc).pieces.slice(2)]).toEqual(["closed", "Borrowed and margin balance", ["mfold", "mloan (hidden)", "mcoll (hidden)"]]);
+            await until("the balance", () => !!doc.querySelector("#mhead #mcoll .of:not(.dim)"));
+            expect([head(doc), one(doc, "#mhead").getAttribute("data-only"), pressable(doc), balance(doc)]).toEqual([ALONE, "balance", [], [["Margin balance", "1,000 USD"]]]);
+            const before = one(doc, "#form").innerHTML;
+            for (const at of ["#mhead", "#l-mcoll", "#mcoll"]) {
+                await press(doc, at);
+                expect([at, one(doc, "#form").innerHTML === before, head(doc)]).toEqual([at, true, ALONE]);
+            }
         });
+    });
+
+    it("that balance is of the tokens the account holds and no other, the base token first; an account that holds nothing says 0 of both, dim; one that is not known says one dash and names no token", async () => {
+        await sized(402, 670, async () => {
+            let doc = await page("margin=none");
+            await until("the balance", () => !!doc.querySelector("#mhead #mcoll .of:not(.dim)"));
+            await act(async () => void (await mock().deposit(3, 5_000_000n, "MARGIN", 1, false)));
+            await until("the second token", () => doc.querySelectorAll("#mhead #mcoll .of").length === 2);
+            expect([balance(doc), toks(doc, "#mcoll"), doc.querySelectorAll("#mcoll .dim").length, head(doc)]).toEqual([[["Margin balance", "0.05 BTC"], ["", "1,000 USD"]], [3, 2], 0, ALONE]);
+            await act(async () => root?.unmount());
+            doc = await page("margin=empty");
+            await until("the empty account", () => doc.querySelectorAll("#mhead #mcoll .of.dim").length === 2);
+            expect([balance(doc), doc.querySelectorAll("#mcoll .of:not(.dim)").length, head(doc)]).toEqual([[["Margin balance", "0 BTC"], ["", "0 USD"]], 0, ALONE]);
+            await act(async () => root?.unmount());
+            doc = await page("margin=none&show=signedout");
+            await until("the head", () => !!doc.querySelector("#mhead #mcoll"));
+            expect([balance(doc), doc.querySelectorAll("#mhead .tok").length, one(doc, "#mcoll > div > :last-child").className, head(doc)]).toEqual([[["Margin balance", "—"]], 0, "dim", ALONE]);
+        });
+    });
+
+    it("a loan opened by an order: the head is the line of the margin level and the liq. price again, closed, with its press, and the balance is under it; the loan paid back by an order: the balance alone again, no press; and a loan opened after the head had been open finds it closed", async () => {
+        await sized(402, 670, async () => {
+            const doc = await page("margin=none&type=market&side=buy&amount=0.02");
+            await until("the balance", () => !!doc.querySelector("#mhead #mcoll .of:not(.dim)"));
+            expect([head(doc), pressable(doc)]).toEqual([ALONE, []]);
+            // (a purchase of more than the account's 1,000 USD pays for: the rest is borrowed)
+            await send(doc);
+            await there(doc);
+            const CLOSED = { fold: "closed", pieces: ["mlevel", "mliqnow", "mfold", "mloan (hidden)", "mcoll (hidden)"], press: { tag: "button", open: "false", opens: "mloan mcoll", says: "Borrowed and collateral" } };
+            expect([head(doc), one(doc, "#mhead").getAttribute("data-only"), one(doc, "#l-mcoll").textContent, toks(doc, "#mowed")]).toEqual([CLOSED, null, "Collateral", [2]]);
+            // (opened by its press; then half of what was bought is sold again, which pays the loan back and leaves some of both tokens)
+            await press(doc, "#mfold");
+            expect(head(doc).fold).toBe("open");
+            await press(doc, "#form .sides .s");
+            await typeAmount(doc, "0.01");
+            await send(doc);
+            await until("the loan paid back", () => !doc.querySelector("#mhead #mowed") && !!doc.querySelector("#mhead[data-only]"));
+            expect([head(doc), pressable(doc), balance(doc).map((line) => line[0]), toks(doc, "#mcoll")]).toEqual([ALONE, [], ["Margin balance", ""], [3, 2]]);
+            // (the same purchase again: the head that was open when the loan was paid back is closed now)
+            await press(doc, "#form .sides .b");
+            await typeAmount(doc, "0.02");
+            await send(doc);
+            await there(doc);
+            expect(head(doc)).toEqual(CLOSED);
+        });
+    });
+
+    it("in a phone window that is not short, and in a wide one, a head with nothing owed is as it was: its four names, a dash where there is nothing to say, both tokens of the market with a 0 for the one not held; no press", async () => {
+        for (const [width, height] of [[390, 844], [402, 730], [1024, 768]]) {
+            await sized(width, height, async () => {
+                const doc = await page("margin=none");
+                await until("the balance", () => !!doc.querySelector("#mhead #mcoll .of:not(.dim)"));
+                expect([width, height, head(doc), one(doc, "#mhead").getAttribute("data-only"), balance(doc), one(doc, "#mloan").textContent]).toEqual([width, height, { fold: null, pieces: ["mloan", "mcoll", "Margin level", "Liq. price"], press: null }, null, [["Margin balance", "0 BTC"], ["", "1,000 USD"]], "Borrowed—"]);
+                await act(async () => root?.unmount());
+            });
+        }
     });
 
     it("in a phone window that is not short (390x844), in the lowest that is not (730 high), and in a wide one, the head stands open as it did: no press, its lines in their order, none hidden; one pixel lower (729) it folds", async () => {
@@ -893,5 +968,34 @@ describe("the margin form's head in a short phone window", () => {
             await there(doc);
             expect(head(doc).fold).toBe("closed");
         });
+    });
+});
+
+describe("how the balance stands in a head that is the balance alone: the rule of widths", () => {
+    // (a line of 241 px, as a window 320 wide has; the balance's name with its gap 102.5; 12 px between two amounts)
+    const ROOM = 241, NAME = 102.5, GAP = 12;
+    const rule = async () => (await import("./components/margin")).balanceLines;
+
+    it("one amount: on the name's line wherever that line holds the two, to the pixel; where it does not, under the name, and the name is not asked to give way", async () => {
+        const lines = await rule(), stands = (...amounts: number[]) => lines(ROOM, NAME, amounts, GAP);
+        expect([stands(89.3), stands(ROOM - NAME), stands(ROOM - NAME + 0.1), stands(143.8), stands(11.3)]).toEqual(["one", "one", "over", "over", "one"]);
+    });
+
+    it("two amounts: one line wherever one line holds the name, the two and the gap between them, to the pixel; else the second under the first, where the first stands beside the name", async () => {
+        const lines = await rule(), stands = (...amounts: number[]) => lines(ROOM, NAME, amounts, GAP);
+        const first = 57.6, fits = ROOM - NAME - GAP - first;
+        expect([stands(first, 59.3), stands(first, fits), stands(first, fits + 0.1), stands(first, fits + GAP), stands(ROOM - NAME, 200)]).toEqual(["one", "one", "under", "under", "under"]);
+    });
+
+    it("two amounts, the first too wide to stand beside the name: the name on the first line and the two side by side under it, wherever a line holds the two and their gap, to the pixel; only where it does not is the second under the first, and the name gives way", async () => {
+        const lines = await rule(), stands = (...amounts: number[]) => lines(ROOM, NAME, amounts, GAP);
+        const first = ROOM - NAME + 0.1, fits = ROOM - GAP - first;
+        expect([stands(first, 59.3), stands(first, fits), stands(first, fits + 0.1), stands(170.1, 225)]).toEqual(["over", "over", "under", "under"]);
+    });
+
+    it("the room decides, not the amounts: what is two lines in a narrow window is one line in a wider one", async () => {
+        const lines = await rule();
+        expect([320, 360, 390, 402].map((window) => lines(window - 79, NAME, [79.4, 89.3], GAP))).toEqual(["under", "under", "one", "one"]);
+        expect([320, 360].map((window) => lines(window - 79, NAME, [143.8], GAP))).toEqual(["over", "one"]);
     });
 });
