@@ -498,14 +498,15 @@ impl Rig {
             .expect("the mock's open block")
             .events;
         let packed: Vec<Vec<u8>> = said.iter().map(ex_mock_backends::ex::packed).collect();
-        // (Stage 1's alone first, against the list the mock's index reads: where
-        // these differ the cause is stage 1's, and it is said as that.)
+        // (Stage 1's alone first, 0 to 6, against the list the mock's index reads: where
+        // these differ the cause is stage 1's, and it is said as that. Event 7 is a forced
+        // cover's no-chase row, not stage 1's: it is held with all the rest below.)
         let stage1: Vec<&&EmittedEvent> = ours
             .iter()
             .filter(|e| {
                 event_wire::unpack(&e.event)
                     .and_then(|(_, body)| event_wire::unpack_body(body))
-                    .is_some_and(|(_, index, _)| index < crate::ui::CLOCK_CHANGED)
+                    .is_some_and(|(_, index, _)| index < crate::ui::CHASE_CHANGED)
             })
             .collect();
         if packed.len() != stage1.len() || packed.iter().zip(&stage1).any(|(p, e)| *p != e.event) {
