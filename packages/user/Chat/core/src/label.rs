@@ -70,6 +70,11 @@ labels! {
     RoomLine = b"psibase chat/1/room-line",
     /// A note on a message of a public room.
     RoomNote = b"psibase chat/1/room-note",
+    /// The id of a line of a public room (`crate::clear::room_line_id`).
+    LineId = b"psibase chat/1/id-of-room-line",
+    /// The id of a note: a label of the notes' own, so that a note's id
+    /// is no line's.
+    NoteId = b"psibase chat/1/id-of-room-note",
     /// THE CLIENT PLUGIN'S OWN, from here on. The place of a kept row.
     RowKey = b"psibase chat/1/rowkey",
     /// The key of the row of an envelope that is held.

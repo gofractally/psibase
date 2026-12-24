@@ -4,7 +4,8 @@ use crate::label::{digest, Label};
 use crate::wire::Account;
 use crate::Id;
 
-fn first16(hash: [u8; 32]) -> Id {
+/// The first 16 bytes of a digest: an id.
+pub(crate) fn first16(hash: [u8; 32]) -> Id {
     let mut out = [0u8; 16];
     out.copy_from_slice(&hash[..16]);
     out

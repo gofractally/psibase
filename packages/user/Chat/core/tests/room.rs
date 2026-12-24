@@ -4,7 +4,9 @@
 //! messages before the oldest it holds (`chat_core::room`).
 
 mod common;
-use chat_core::clear::{make_room_line, make_room_note, ClearError};
+use chat_core::clear::{
+    make_room_line, make_room_note, room_line_id, room_line_signed, room_note_id, ClearError,
+};
 use chat_core::keys::{verify_digest, PinnedKey};
 use chat_core::room::{
     earlier, judge_line, judge_note, missing, Arrival, Asked, Before, Dropped, Earlier, Judged,
@@ -15,6 +17,7 @@ use chat_core::wire::*;
 use common::*;
 use psibase_client_plugin::message::open_envelope;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 
 /// SHA-256 of a label's text and then the bytes.
 fn under(label: &str, bytes: &[u8]) -> [u8; 32] {
@@ -24,11 +27,26 @@ fn under(label: &str, bytes: &[u8]) -> [u8; 32] {
     h.finalize().into()
 }
 
-const NOTE: [u8; 16] = [7; 16];
+const SALT: [u8; 16] = [7; 16];
+/// The id of a line that no device here holds.
 const MESSAGE: [u8; 16] = [9; 16];
 
 fn note(by: &Who, what: RoomNoteWhat) -> RoomNote {
-    make_room_note(&by.id, "lobby", NOTE, by.account, by.version, 1000, what).unwrap()
+    make_room_note(&by.id, "lobby", by.account, by.version, 1000, what).unwrap()
+}
+
+/// "The line with this id is taken back", with nothing to show who wrote
+/// that line.
+fn takes_back(id: [u8; 16]) -> RoomNoteWhat {
+    RoomNoteWhat::Delete(RoomDelete { id, signed: None })
+}
+
+/// The same of this line, with the 32 bytes its author signed.
+fn takes_back_own(line: &RoomLine) -> RoomNoteWhat {
+    RoomNoteWhat::Delete(RoomDelete {
+        id: room_line_id(&line.line).unwrap(),
+        signed: Some(room_line_signed(&line.line).unwrap()),
+    })
 }
 
 /// A note as its author's key signs it, whatever it says: made by hand,
@@ -43,16 +61,18 @@ fn signed_by_hand(by: &Who, note: RoomNoteSigned) -> RoomNote {
 #[test]
 fn a_room_note_is_clear_and_signed_by_its_author_under_a_label_of_its_own() {
     let (alice, bob) = (who(1), who(2));
-    let delete = note(&alice, RoomNoteWhat::Delete(MESSAGE));
+    let delete = note(&alice, takes_back(MESSAGE));
     assert_eq!(
         delete.note,
         RoomNoteSigned {
             room: "lobby".into(),
-            id: NOTE,
             author: alice.account,
             author_version: 1,
             at_ms: 1000,
-            what: RoomNoteWhat::Delete(MESSAGE),
+            what: RoomNoteWhat::Delete(RoomDelete {
+                id: MESSAGE,
+                signed: None
+            }),
         }
     );
     assert_eq!(note_believed(&delete, &alice.pin()), Ok(()));
@@ -63,8 +83,13 @@ fn a_room_note_is_clear_and_signed_by_its_author_under_a_label_of_its_own() {
         &delete.sig
     ));
     // Each thing a note says goes through the envelope, clear, as a room's log will carry it.
+    let shown = RoomNoteWhat::Delete(RoomDelete {
+        id: MESSAGE,
+        signed: Some([5; 32]),
+    });
     for what in [
-        RoomNoteWhat::Delete(MESSAGE),
+        takes_back(MESSAGE),
+        shown.clone(),
         RoomNoteWhat::Pin(Some(MESSAGE)),
         RoomNoteWhat::Pin(None),
     ] {
@@ -78,19 +103,33 @@ fn a_room_note_is_clear_and_signed_by_its_author_under_a_label_of_its_own() {
             "{what:?}"
         );
     }
-    // Anything changed: the room, the note's own id, its time, the message it names, what it says of it; and, of
-    // a note that pins, that it pins. And nothing changed, but another's signature under the author's name.
-    let pin = note(&alice, RoomNoteWhat::Pin(Some(MESSAGE)));
+    // Anything changed: the room, its time, the line it names, what it says of it; the 32 bytes it hands on,
+    // given, taken away, or others; and, of a note that pins, that it pins. And nothing changed, but another's
+    // signature under the author's name.
     let forged = signed_by_hand(&bob, delete.note.clone());
+    let own = note(&alice, shown);
+    let pin = note(&alice, RoomNoteWhat::Pin(Some(MESSAGE)));
     let changed: Vec<_> = [
         (
             &delete,
             (|n| n.note.room = "other".into()) as fn(&mut RoomNote),
         ),
-        (&delete, |n| n.note.id[0] ^= 1),
         (&delete, |n| n.note.at_ms += 1),
-        (&delete, |n| n.note.what = RoomNoteWhat::Delete([8; 16])),
+        (&delete, |n| n.note.what = takes_back([8; 16])),
         (&delete, |n| n.note.what = RoomNoteWhat::Pin(Some(MESSAGE))),
+        (&delete, |n| {
+            n.note.what = RoomNoteWhat::Delete(RoomDelete {
+                id: MESSAGE,
+                signed: Some([5; 32]),
+            })
+        }),
+        (&own, |n| n.note.what = takes_back(MESSAGE)),
+        (&own, |n| {
+            n.note.what = RoomNoteWhat::Delete(RoomDelete {
+                id: MESSAGE,
+                signed: Some([6; 32]),
+            })
+        }),
         (&pin, |n| n.note.what = RoomNoteWhat::Pin(None)),
     ]
     .into_iter()
@@ -102,7 +141,7 @@ fn a_room_note_is_clear_and_signed_by_its_author_under_a_label_of_its_own() {
     .chain([forged])
     .map(|note| note_believed(&note, &alice.pin()))
     .collect();
-    assert_eq!(changed, [unsigned(ClearError::BadSignature); 7]);
+    assert_eq!(changed, [unsigned(ClearError::BadSignature); 9]);
     // Another account's key; another version of the author's key row.
     assert_eq!(
         note_believed(&delete, &bob.pin()),
@@ -119,7 +158,6 @@ fn a_room_note_is_clear_and_signed_by_its_author_under_a_label_of_its_own() {
         make_room_note(
             &alice.id,
             room,
-            NOTE,
             alice.account,
             1,
             1000,
@@ -155,15 +193,18 @@ fn a_room_note_is_clear_and_signed_by_its_author_under_a_label_of_its_own() {
         })
         .collect();
     assert_eq!(by_hand, [unsigned(ClearError::Malformed); 2]);
-    // The largest note there is: signed, packed on its own, and whole through the room's carrier.
+    // The largest note there is (a line taken back by its own author, with the 32 bytes): signed, packed on
+    // its own, and whole through the room's carrier.
     let largest = make_room_note(
         &alice.id,
         &"r".repeat(MAX_ROOM_NAME),
-        NOTE,
         alice.account,
         u32::MAX,
         u64::MAX,
-        RoomNoteWhat::Pin(Some(MESSAGE)),
+        RoomNoteWhat::Delete(RoomDelete {
+            id: MESSAGE,
+            signed: Some([5; 32]),
+        }),
     )
     .unwrap();
     assert_eq!(
@@ -216,7 +257,7 @@ fn line(by: &Who, at_ms: u64) -> RoomLine {
     make_room_line(
         &by.id,
         ROOM,
-        MESSAGE,
+        SALT,
         by.account,
         by.version,
         at_ms,
@@ -228,7 +269,7 @@ fn line(by: &Who, at_ms: u64) -> RoomLine {
 }
 
 fn note_at(by: &Who, at_ms: u64, what: RoomNoteWhat) -> RoomNote {
-    make_room_note(&by.id, ROOM, NOTE, by.account, by.version, at_ms, what).unwrap()
+    make_room_note(&by.id, ROOM, by.account, by.version, at_ms, what).unwrap()
 }
 
 /// The rate of a writer after one line at `NOW` and none before.
@@ -351,7 +392,6 @@ fn what_is_dropped_is_not_passed_on() {
         Dropped::Waiting,
         Dropped::AdminsOnly,
         Dropped::NoRight,
-        Dropped::NotHeld,
         Dropped::OutOfTime,
         Dropped::TooFast,
     ]
@@ -554,66 +594,121 @@ fn a_note_is_believed_of_an_author_who_may_say_it() {
         standing: Standing { rights, ..member() },
         ..at
     };
-    let delete = note_at(&alice, NOW, RoomNoteWhat::Delete(MESSAGE));
+    // A line of Alice's and one of Bob's. The device holds neither: all it is handed is in the note.
+    let (mine, theirs) = (line(&alice, NOW - 5), line(&bob, NOW - 5));
+    let named = |line: &RoomLine| room_line_id(&line.line).unwrap();
+    let handed = |line: &RoomLine| Some(room_line_signed(&line.line).unwrap());
+    // Alice takes back: her own line, showing it; her own, showing nothing; Bob's line, with the 32 bytes of a
+    // line of her own; Bob's line with its own 32 bytes.
+    let own = note_at(&alice, NOW, takes_back_own(&mine));
+    let bare = note_at(&alice, NOW, takes_back(named(&mine)));
+    let crossed = note_at(
+        &alice,
+        NOW,
+        RoomNoteWhat::Delete(RoomDelete {
+            id: named(&theirs),
+            signed: handed(&mine),
+        }),
+    );
+    let anothers = note_at(&alice, NOW, takes_back_own(&theirs));
     let pin = note_at(&alice, NOW, RoomNoteWhat::Pin(Some(MESSAGE)));
     let unpin = note_at(&alice, NOW, RoomNoteWhat::Pin(None));
-    let (mine, theirs) = (Some(alice.account), Some(bob.account));
     let no = Judged::Dropped(Dropped::NoRight);
-    for (what, note, at, wrote, judged) in [
-        ("its own message", &delete, at, mine, once()),
-        ("another's, with no right", &delete, at, theirs, no),
+    for (what, note, at, judged) in [
+        ("its own line, shown by what it signed", &own, at, once()),
+        ("its own line, nothing shown, no right", &bare, at, no),
+        (
+            "another's line, with the 32 bytes of a line of its own",
+            &crossed,
+            at,
+            no,
+        ),
+        (
+            "another's line, with that line's 32 bytes",
+            &anothers,
+            at,
+            no,
+        ),
         (
             "another's, with the right to pin only",
-            &delete,
+            &anothers,
             with(RIGHT_PIN),
-            theirs,
             no,
         ),
         (
             "another's, with the right to delete",
-            &delete,
+            &anothers,
             with(RIGHT_DELETE),
-            theirs,
             once(),
         ),
         (
-            "one not held, with the right to delete",
-            &delete,
+            "nothing shown, with the right to delete",
+            &bare,
             with(RIGHT_DELETE),
-            None,
             once(),
         ),
         (
-            "one not held, with no right",
-            &delete,
-            at,
-            None,
-            Judged::Dropped(Dropped::NotHeld),
+            "32 bytes of another line, with the right to delete",
+            &crossed,
+            with(RIGHT_DELETE),
+            once(),
         ),
-        ("a pin, with no right", &pin, at, mine, no),
-        ("a pin by a moderator", &pin, with(MODERATOR), mine, no),
+        ("a pin, with no right", &pin, at, no),
+        ("a pin by a moderator", &pin, with(MODERATOR), no),
         (
             "a pin, with the right to pin",
             &pin,
             with(RIGHT_PIN),
-            theirs,
             once(),
         ),
-        ("a pin of one not held", &pin, with(RIGHT_PIN), None, once()),
-        ("no pin, by a moderator", &unpin, with(MODERATOR), None, no),
+        ("no pin, by a moderator", &unpin, with(MODERATOR), no),
         (
             "no pin, with the right to pin",
             &unpin,
             with(RIGHT_PIN | MODERATOR),
-            None,
             once(),
         ),
     ] {
-        assert_eq!(judge_note(note, &at, wrote), judged, "{what}");
+        assert_eq!(judge_note(note, &at), judged, "{what}");
         // As history its author must have the same right.
-        let later = judge_note(note, &as_history(at), wrote);
+        let later = judge_note(note, &as_history(at));
         assert_eq!(later, kept(judged), "{what}, as history");
     }
+}
+
+#[test]
+fn a_delete_takes_back_a_line_and_never_a_note() {
+    let alice = who(1);
+    let key = alice.pin();
+    let at = reception(&key);
+    // A note of Alice's own; and her delete that names that note's id and hands on what the note signed.
+    let pinned = note_at(&alice, NOW - 5, RoomNoteWhat::Pin(Some(MESSAGE)));
+    let of_a_note = note_at(
+        &alice,
+        NOW,
+        RoomNoteWhat::Delete(RoomDelete {
+            id: room_note_id(&pinned.note).unwrap(),
+            signed: Some(under(
+                "psibase chat/1/room-note",
+                &pack(&pinned.note).unwrap(),
+            )),
+        }),
+    );
+    // The 32 bytes of a note show nobody to be the writer of a line: it is not believed of the note's author.
+    assert_eq!(
+        judge_note(&of_a_note, &at),
+        Judged::Dropped(Dropped::NoRight)
+    );
+    // A holder of the right to delete names any id. (That such a delete changes nothing is for the part that
+    // keeps a room.)
+    let moderator = Reception {
+        standing: Standing {
+            rights: RIGHT_DELETE,
+            ..member()
+        },
+        ..at
+    };
+    assert_eq!(judge_note(&of_a_note, &moderator), once());
 }
 
 #[test]
@@ -621,8 +716,8 @@ fn a_note_is_held_to_what_a_line_is_but_takes_back_a_line_where_only_administrat
     let (alice, bob) = (who(1), who(2));
     let (key, other) = (alice.pin(), bob.pin());
     let at = reception(&key);
-    let delete = note_at(&alice, NOW, RoomNoteWhat::Delete(MESSAGE));
-    let mine = Some(alice.account);
+    let good = line(&alice, NOW - 5);
+    let delete = note_at(&alice, NOW, takes_back_own(&good));
     // Where only administrators write, a member takes back a line of its own.
     let quiet = Reception {
         room: Room {
@@ -631,21 +726,13 @@ fn a_note_is_held_to_what_a_line_is_but_takes_back_a_line_where_only_administrat
         },
         ..at
     };
-    assert_eq!(judge_note(&delete, &quiet, mine), once());
+    assert_eq!(judge_note(&delete, &quiet), once());
     // Everything else a line is held to. First, what holds however it arrives.
     let mut changed = delete.clone();
-    changed.note.what = RoomNoteWhat::Delete(NOTE);
-    let early = note_at(&alice, NOW - 1, RoomNoteWhat::Delete(MESSAGE));
-    let old = note_at(
-        &alice,
-        NOW - ROOM_LIVE_WINDOW_MS - 1,
-        RoomNoteWhat::Delete(MESSAGE),
-    );
-    let ahead = note_at(
-        &alice,
-        NOW + ROOM_LIVE_WINDOW_MS + 1,
-        RoomNoteWhat::Delete(MESSAGE),
-    );
+    changed.note.what = takes_back(MESSAGE);
+    let early = note_at(&alice, NOW - 1, takes_back_own(&good));
+    let old = note_at(&alice, NOW - ROOM_LIVE_WINDOW_MS - 1, takes_back_own(&good));
+    let ahead = note_at(&alice, NOW + ROOM_LIVE_WINDOW_MS + 1, takes_back_own(&good));
     let spent = Rate {
         clear_at_ms: NOW + ROOM_RATE_BURST * ROOM_RATE_EVERY_MS,
     };
@@ -721,8 +808,8 @@ fn a_note_is_held_to_what_a_line_is_but_takes_back_a_line_where_only_administrat
             Dropped::Waiting,
         ),
     ] {
-        assert_eq!(judge_note(note, &at, mine), Judged::Dropped(why), "{what}");
-        let later = judge_note(note, &as_history(at), mine);
+        assert_eq!(judge_note(note, &at), Judged::Dropped(why), "{what}");
+        let later = judge_note(note, &as_history(at));
         assert_eq!(later, Judged::Dropped(why), "{what}, as history");
     }
     // Then the clock and the rate, by the way it arrives.
@@ -741,7 +828,7 @@ fn a_note_is_held_to_what_a_line_is_but_takes_back_a_line_where_only_administrat
             Dropped::TooFast,
         ),
     ] {
-        assert_eq!(judge_note(note, &at, mine), Judged::Dropped(why), "{what}");
+        assert_eq!(judge_note(note, &at), Judged::Dropped(why), "{what}");
     }
     // A note counts in its writer's one rate, as a line does; and as history it is taken whatever the rate.
     assert_eq!(
@@ -754,7 +841,6 @@ fn a_note_is_held_to_what_a_line_is_but_takes_back_a_line_where_only_administrat
                     },
                     ..at
                 },
-                mine
             ),
             judge_note(
                 &old,
@@ -763,17 +849,15 @@ fn a_note_is_held_to_what_a_line_is_but_takes_back_a_line_where_only_administrat
                     rate: spent,
                     ..at
                 },
-                mine
             ),
         ],
         [Judged::Accepted(spent), Judged::Accepted(spent)]
     );
 }
 
-fn pin_note(id: u8, at_ms: u64, what: RoomNoteWhat) -> RoomNoteSigned {
+fn pin_note(at_ms: u64, what: RoomNoteWhat) -> RoomNoteSigned {
     RoomNoteSigned {
         room: ROOM.into(),
-        id: [id; 16],
         author: 1001,
         author_version: 1,
         at_ms,
@@ -781,17 +865,20 @@ fn pin_note(id: u8, at_ms: u64, what: RoomNoteWhat) -> RoomNoteSigned {
     }
 }
 
+fn id_of(note: &RoomNoteSigned) -> [u8; 16] {
+    room_note_id(note).unwrap()
+}
+
 #[test]
 fn the_newest_believed_pin_holds_in_whatever_order_they_come() {
     let (a, b, c) = ([1; 16], [2; 16], [3; 16]);
-    let first = pin_note(5, 1000, RoomNoteWhat::Pin(Some(a)));
-    let later = pin_note(4, 2000, RoomNoteWhat::Pin(Some(b)));
-    let twin = pin_note(6, 2000, RoomNoteWhat::Pin(Some(c)));
-    let unpin = pin_note(1, 3000, RoomNoteWhat::Pin(None));
-    let delete = pin_note(9, 9000, RoomNoteWhat::Delete(a));
+    let first = pin_note(1000, RoomNoteWhat::Pin(Some(a)));
+    let later = pin_note(2000, RoomNoteWhat::Pin(Some(b)));
+    let unpin = pin_note(3000, RoomNoteWhat::Pin(None));
+    let delete = pin_note(9000, takes_back(a));
     let held = |note: &RoomNoteSigned, message: Option<[u8; 16]>| Pinned {
         at_ms: note.at_ms,
-        note: note.id,
+        note: id_of(note),
         message,
     };
     let mut pin = Pinned::default();
@@ -816,9 +903,16 @@ fn the_newest_believed_pin_holds_in_whatever_order_they_come() {
             (false, held(&unpin, None)),
         ]
     );
-    // In every order of the three that pin, the same one holds at the end:
-    // the later, and of the two of one time the one with the larger id.
-    let notes = [&first, &later, &twin];
+    // Two of one time: the one with the larger id holds. An id is computed, so which of the two has the larger
+    // is found here.
+    let twin = pin_note(2000, RoomNoteWhat::Pin(Some(c)));
+    let (small, large, says) = if id_of(&later) < id_of(&twin) {
+        (&later, &twin, c)
+    } else {
+        (&twin, &later, b)
+    };
+    // In every order of the three that pin, the same one holds at the end.
+    let notes = [&first, small, large];
     for order in [
         [0, 1, 2],
         [0, 2, 1],
@@ -831,8 +925,145 @@ fn the_newest_believed_pin_holds_in_whatever_order_they_come() {
         for n in order {
             pin.take(notes[n]);
         }
-        assert_eq!(pin, held(&twin, Some(c)), "{order:?}");
+        assert_eq!(pin, held(large, Some(says)), "{order:?}");
     }
+    // What has no room's name is no note and has no id (the judge accepts none such): it moves nothing, however
+    // late its time.
+    let nameless = RoomNoteSigned {
+        room: "ab".into(),
+        ..pin_note(9000, RoomNoteWhat::Pin(Some(c)))
+    };
+    let mut pin = Pinned::default();
+    pin.take(&first);
+    assert_eq!((pin.take(&nameless), pin), (false, held(&first, Some(a))));
+}
+
+// --------------------------------------------------------- the computed id
+
+/// A line with something in every field.
+fn full(by: &Who) -> RoomLineSigned {
+    make_room_line(
+        &by.id,
+        ROOM,
+        SALT,
+        by.account,
+        by.version,
+        NOW,
+        "hello",
+        Some(MESSAGE),
+        &[[1; 16], [2; 16]],
+    )
+    .unwrap()
+    .line
+}
+
+#[test]
+fn a_lines_id_is_another_when_any_one_thing_it_signs_is() {
+    let alice = who(1);
+    let line = full(&alice);
+    // The line is what its maker was handed, the salt too.
+    assert_eq!(
+        line,
+        RoomLineSigned {
+            room: ROOM.into(),
+            salt: SALT,
+            author: alice.account,
+            author_version: alice.version,
+            at_ms: NOW,
+            text: "hello".into(),
+            reply_to: Some(MESSAGE),
+            after: vec![[1; 16], [2; 16]],
+        }
+    );
+    let id = room_line_id(&line).unwrap();
+    let with = |change: fn(&mut RoomLineSigned)| {
+        let mut other = line.clone();
+        change(&mut other);
+        room_line_id(&other)
+    };
+    assert_ne!(with(|l| l.room = "other".into()), Ok(id), "the room");
+    assert_ne!(with(|l| l.salt[15] ^= 1), Ok(id), "the salt");
+    assert_ne!(with(|l| l.author += 1), Ok(id), "the author");
+    assert_ne!(with(|l| l.author_version += 1), Ok(id), "the version");
+    assert_ne!(with(|l| l.at_ms += 1), Ok(id), "the time");
+    assert_ne!(with(|l| l.text.push('!')), Ok(id), "the text");
+    assert_ne!(with(|l| l.reply_to = None), Ok(id), "what it answers");
+    assert_ne!(with(|l| l.after.truncate(1)), Ok(id), "the earlier");
+    // What is no line has no id: a room's name of two bytes, no text, one earlier message too many.
+    assert_eq!(
+        [
+            with(|l| l.room = "ab".into()),
+            with(|l| l.text.clear()),
+            with(|l| l.after = vec![[1; 16]; MAX_ROOM_AFTER + 1]),
+        ],
+        [Err(ClearError::Malformed); 3]
+    );
+}
+
+#[test]
+fn a_notes_id_is_another_when_any_one_thing_it_signs_is() {
+    let note = note_at(&who(1), NOW, RoomNoteWhat::Pin(Some(MESSAGE))).note;
+    let id = room_note_id(&note).unwrap();
+    let with = |change: fn(&mut RoomNoteSigned)| {
+        let mut other = note.clone();
+        change(&mut other);
+        room_note_id(&other)
+    };
+    assert_ne!(with(|n| n.room = "other".into()), Ok(id), "the room");
+    assert_ne!(with(|n| n.author += 1), Ok(id), "the author");
+    assert_ne!(with(|n| n.author_version += 1), Ok(id), "the version");
+    assert_ne!(with(|n| n.at_ms += 1), Ok(id), "the time");
+    assert_ne!(with(|n| n.what = RoomNoteWhat::Pin(None)), Ok(id), "what");
+    // What has no room's name is no note and has no id.
+    assert_eq!(with(|n| n.room = "ab".into()), Err(ClearError::Malformed));
+}
+
+#[test]
+fn a_copy_of_a_line_that_another_member_signs_is_another_line_and_shadows_nothing() {
+    let (alice, mallory) = (who(1), who(3));
+    let (key, hers) = (alice.pin(), mallory.pin());
+    let good = line(&alice, NOW);
+    // Mallory's copy: all of Alice's line, the salt too, under Mallory's name and key.
+    let copy = make_room_line(
+        &mallory.id,
+        ROOM,
+        good.line.salt,
+        mallory.account,
+        mallory.version,
+        NOW,
+        &good.line.text,
+        good.line.reply_to,
+        &good.line.after,
+    )
+    .unwrap();
+    // A device, and the ids of what it accepted. The copy reaches it first.
+    let mut accepted = BTreeSet::new();
+    let mut take = |line: &RoomLine, key: &PinnedKey| {
+        let id = room_line_id(&line.line).unwrap();
+        let judged = judge_line(
+            line,
+            &Reception {
+                seen: accepted.contains(&id),
+                ..reception(key)
+            },
+        );
+        if judged.passed_on() {
+            accepted.insert(id);
+        }
+        judged
+    };
+    // The copy is a line of Mallory's, taken as hers. Alice's own comes after it and is not seen: it is taken
+    // too. Each of the two a second time is seen.
+    let seen = Judged::Dropped(Dropped::Seen);
+    assert_eq!(
+        [
+            take(&copy, &hers),
+            take(&good, &key),
+            take(&good, &key),
+            take(&copy, &hers),
+        ],
+        [once(), once(), seen, seen]
+    );
 }
 
 // ------------------------------------------------------- earlier messages

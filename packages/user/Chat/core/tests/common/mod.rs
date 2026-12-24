@@ -140,7 +140,6 @@ pub fn note_believed(note: &RoomNote, key: &PinnedKey) -> Result<(), Dropped> {
     believed(judge_note(
         note,
         &willing(&note.note.room, key, note.note.at_ms),
-        None,
     ))
 }
 

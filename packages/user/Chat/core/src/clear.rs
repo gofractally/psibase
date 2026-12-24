@@ -10,6 +10,7 @@
 //! author may do there: `crate::room` asks all of it, and is the one door
 //! that says a line or a note is good.
 
+use crate::conv::first16;
 use crate::keys::{verify_digest, Identity, PinnedKey};
 use crate::label::{digest, Label};
 use crate::wire::{
@@ -172,14 +173,60 @@ fn line_digest(line: &RoomLineSigned) -> Result<[u8; 32], ClearError> {
     ))
 }
 
-/// A line of the public room `room`, by `author`. `after`: the newest
-/// messages of the room this device holds, at most `MAX_ROOM_AFTER`. They
-/// are inside what is signed, as all of the line is.
+/// What a line's signature is over: the digest, under the line's label, of
+/// the whole packed record. They are the 32 bytes a line's own author
+/// hands on when it takes the line back (`wire::RoomDelete::signed`). A
+/// record that is no allowed line has none.
+pub fn room_line_signed(line: &RoomLineSigned) -> Result<[u8; 32], ClearError> {
+    if !line_allowed(line) {
+        return Err(ClearError::Malformed);
+    }
+    line_digest(line)
+}
+
+/// An id made of an author and of what that author signed: the first 16
+/// bytes of the digest, under an id label, of the author as 8 bytes little
+/// endian and then the 32 bytes signed.
+fn id_under(label: Label, author: Account, signed: &[u8; 32]) -> Id {
+    let mut bytes = [0u8; 40];
+    bytes[..8].copy_from_slice(&author.to_le_bytes());
+    bytes[8..].copy_from_slice(signed);
+    first16(digest(label, &bytes))
+}
+
+/// The id of the line that `author` signed as `signed`
+/// ([`room_line_signed`]). Anybody computes it, holding nothing of the
+/// line: so a note that hands on the 32 bytes of a line shows whether its
+/// own author wrote that line (`crate::room::judge_note`).
+pub fn room_line_id_of(author: Account, signed: &[u8; 32]) -> Id {
+    id_under(Label::LineId, author, signed)
+}
+
+/// A line's id. NO LINE CARRIES ITS ID: every device computes it from the
+/// line's author and from what the author signed, which is all of the
+/// record. So nobody picks an id: a line whose room, salt, author, key
+/// version, time, text, reply or earlier messages differ has another id,
+/// and a copy that another member signs has another id too and shadows
+/// nothing.
+///
+/// Known and accepted: the id is 16 bytes, so an author with about 2^64
+/// work could make two lines OF ITS OWN with one id, and so could two
+/// authors who work together, a line each. A device then shows the one
+/// that came first.
+pub fn room_line_id(line: &RoomLineSigned) -> Result<Id, ClearError> {
+    Ok(room_line_id_of(line.author, &room_line_signed(line)?))
+}
+
+/// A line of the public room `room`, by `author`. `salt`: 16 fresh random
+/// bytes, the caller's to draw (this crate draws nothing). `after`: the
+/// newest messages of the room this device holds, at most
+/// `MAX_ROOM_AFTER`. They are inside what is signed, as all of the line
+/// is.
 #[allow(clippy::too_many_arguments)]
 pub fn make_room_line(
     identity: &Identity,
     room: &str,
-    id: Id,
+    salt: [u8; 16],
     author: Account,
     author_version: u32,
     at_ms: u64,
@@ -189,7 +236,7 @@ pub fn make_room_line(
 ) -> Result<RoomLine, ClearError> {
     let line = RoomLineSigned {
         room: room.to_string(),
-        id,
+        salt,
         author,
         author_version,
         at_ms,
@@ -197,10 +244,7 @@ pub fn make_room_line(
         reply_to,
         after: after.to_vec(),
     };
-    if !line_allowed(&line) {
-        return Err(ClearError::Malformed);
-    }
-    let sig = identity.sign_digest(&line_digest(&line)?);
+    let sig = identity.sign_digest(&room_line_signed(&line)?);
     Ok(RoomLine { line, sig })
 }
 
@@ -231,12 +275,21 @@ fn note_digest(note: &RoomNoteSigned) -> [u8; 32] {
     )
 }
 
-/// A note on a message of the public room `room`, by `author`. `id`: the
-/// note's own, 16 fresh random bytes.
+/// A note's id: a line's function ([`room_line_id`]) over the note's
+/// author and what the note signs, under a label of the notes' own. So a
+/// note's id is no line's, and the 32 bytes a note signs show nobody to
+/// be the writer of a line. A note without a room's name has none.
+pub fn room_note_id(note: &RoomNoteSigned) -> Result<Id, ClearError> {
+    if !room_named(&note.room) {
+        return Err(ClearError::Malformed);
+    }
+    Ok(id_under(Label::NoteId, note.author, &note_digest(note)))
+}
+
+/// A note on a message of the public room `room`, by `author`.
 pub fn make_room_note(
     identity: &Identity,
     room: &str,
-    id: Id,
     author: Account,
     author_version: u32,
     at_ms: u64,
@@ -247,7 +300,6 @@ pub fn make_room_note(
     }
     let note = RoomNoteSigned {
         room: room.to_string(),
-        id,
         author,
         author_version,
         at_ms,

@@ -7,7 +7,10 @@
 //! bytes.
 
 mod common;
-use chat_core::clear::{make_knock, make_room_line, make_room_note, make_welcome};
+use chat_core::clear::{
+    make_knock, make_room_line, make_room_note, make_welcome, room_line_id, room_line_id_of,
+    room_line_signed, room_note_id,
+};
 use chat_core::conv;
 use chat_core::group::{op_hash, sign_op};
 use chat_core::hello::{make_call_bind, make_hello, make_proof};
@@ -286,7 +289,6 @@ fn a_rooms_note_is_signed_under_the_room_note_label() {
     let note = make_room_note(
         &alice.id,
         "lobby",
-        [7; 16],
         alice.account,
         alice.version,
         1000,
@@ -299,6 +301,63 @@ fn a_rooms_note_is_signed_under_the_room_note_label() {
         &pack(&note.note).unwrap(),
         &note.sig
     ));
+}
+
+/// The author as 8 bytes little endian, then the 32 bytes it signed.
+fn author_and(author: Account, signed: &[u8; 32]) -> Vec<u8> {
+    [&author.to_le_bytes()[..], &signed[..]].concat()
+}
+
+#[test]
+fn a_rooms_lines_id_is_under_the_line_id_label() {
+    let alice = who(1);
+    let line = make_room_line(
+        &alice.id,
+        "lobby",
+        [9; 16],
+        alice.account,
+        alice.version,
+        1000,
+        "hello",
+        Some([3; 16]),
+        &[[4; 16]],
+    )
+    .unwrap()
+    .line;
+    // What its author signed: under the line's label, the packed record.
+    let signed = under("psibase chat/1/room-line", &pack(&line).unwrap());
+    assert_eq!(room_line_signed(&line), Ok(signed));
+    // The id: under the label of a line's id, the author and those 32 bytes; of that, the first 16 bytes.
+    let id = first16(under(
+        "psibase chat/1/id-of-room-line",
+        &author_and(alice.account, &signed),
+    ));
+    assert_eq!(room_line_id(&line), Ok(id));
+    // And by the 32 bytes alone, with nothing of the line at hand.
+    assert_eq!(room_line_id_of(alice.account, &signed), id);
+}
+
+#[test]
+fn a_rooms_notes_id_is_under_the_note_id_label() {
+    let alice = who(1);
+    let note = make_room_note(
+        &alice.id,
+        "lobby",
+        alice.account,
+        alice.version,
+        1000,
+        RoomNoteWhat::Pin(Some([3; 16])),
+    )
+    .unwrap()
+    .note;
+    let signed = under("psibase chat/1/room-note", &pack(&note).unwrap());
+    let id = first16(under(
+        "psibase chat/1/id-of-room-note",
+        &author_and(alice.account, &signed),
+    ));
+    assert_eq!(room_note_id(&note), Ok(id));
+    // The same author and the same 32 bytes, taken as a line's: another id.
+    assert_ne!(room_line_id_of(alice.account, &signed), id);
 }
 
 // ------------------------------------------------------ what has no label

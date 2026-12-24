@@ -644,13 +644,20 @@ pub struct Welcome {
     pub sig: [u8; 64],
 }
 
-/// What a `RoomLine` signs: all of it but the signature.
+/// What a `RoomLine` signs: all of it but the signature. It carries no id:
+/// a line's id is computed from this record and its author
+/// (`crate::clear::room_line_id`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct RoomLineSigned {
     /// The room's name: its key on the chain.
     #[psio(max = 32)]
     pub room: String,
-    pub id: Id,
+    /// 16 random bytes of the writer, drawn afresh for each line. They
+    /// name nothing and nothing compares them. With them inside what is
+    /// signed, nobody who holds the id of a line that was taken back can
+    /// try guesses of its text against the id. A writer that does not
+    /// draw them afresh gives away only its own taken-back lines.
+    pub salt: [u8; 16],
     pub author: Account,
     /// The version of `author`'s key row that signed.
     pub author_version: u32,
@@ -674,25 +681,44 @@ pub struct RoomLine {
     pub sig: [u8; 64],
 }
 
+/// The line a `RoomNote` takes back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RoomDelete {
+    /// The line's id.
+    pub id: Id,
+    /// What the line's signature is over
+    /// (`crate::clear::room_line_signed`), handed on by the line's own
+    /// author when it takes the line back. With it anybody sees, holding
+    /// nothing of the line, that the note's author wrote the line named:
+    /// the id computed from that author and these bytes is `id`. They
+    /// give away nothing of the line's text: they are a digest of the
+    /// whole signed record, the writer's 16 random bytes in it. None:
+    /// the note shows no such thing (a holder of the right to delete
+    /// needs none).
+    pub signed: Option<[u8; 32]>,
+}
+
 /// What a `RoomNote` says of a message of its room.
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub enum RoomNoteWhat {
-    /// "This message is taken back."
-    Delete(Id),
+    /// "This line is taken back."
+    Delete(RoomDelete),
     /// "This message is the room's pinned one"; with none: "nothing is
     /// pinned".
     Pin(Option<Id>),
 }
 
-/// What a `RoomNote` signs: all of it but the signature.
+/// What a `RoomNote` signs: all of it but the signature. It carries no id:
+/// a note's is computed as a line's is (`crate::clear::room_note_id`), and
+/// a device takes a note once and passes it on once by it. It has no salt:
+/// what a note says is no secret, and a note is never taken back. (So two
+/// notes of one author that say the same at the same millisecond are one
+/// note.)
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct RoomNoteSigned {
     /// The room's name: its key on the chain.
     #[psio(max = 32)]
     pub room: String,
-    /// The note's own id: a device takes a note once and passes it on once,
-    /// as it does a line.
-    pub id: Id,
     pub author: Account,
     /// The version of `author`'s key row that signed.
     pub author_version: u32,
@@ -763,8 +789,8 @@ wire! {
     Welcome => 128,
     RoomLineSigned => MAX_ROOM_NAME + MAX_ROOM_TEXT + 16 * MAX_ROOM_AFTER + 100,
     RoomLine => MAX_ROOM_NAME + MAX_ROOM_TEXT + 16 * MAX_ROOM_AFTER + 164,
-    RoomNoteSigned => MAX_ROOM_NAME + 64,
-    RoomNote => MAX_ROOM_NAME + 128,
+    RoomNoteSigned => MAX_ROOM_NAME + 74,
+    RoomNote => MAX_ROOM_NAME + 140,
     SignedOp => 1024,
     Op => 1024,
     Entry => MAX_STATE_KEY + MAX_STATE_VALUE + 64,

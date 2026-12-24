@@ -66,7 +66,7 @@ psibase_client_plugin::messages! {
         clear Fetched("fetched") => Fetched, max = 64;
         clear State("state") => StateEntries, max = MAX_FRAME;
         // Version 2.
-        clear RoomNote("room-note") => RoomNote, max = MAX_ROOM_NAME + 128;
+        clear RoomNote("room-note") => RoomNote, max = MAX_ROOM_NAME + 140;
     }
     inside {
         // What a `mail` opens to: `Message.body` says which (a text, a

@@ -12,7 +12,8 @@
 //!
 //! - [`judge_line`] and [`judge_note`]: accept, or drop with a reason. What
 //!   is dropped is not shown and NOT PASSED ON ([`Judged::passed_on`]), so
-//!   what a removed writer sends ends at the first honest device.
+//!   what a removed writer sends ends at the first honest device. They are
+//!   the one door: nothing else says that a line or a note is good.
 //! - [`Pinned`]: of the pin notes a device believed, which one holds.
 //! - [`missing`] and [`earlier`]: the messages that held lines name and the
 //!   device does not hold, and what the page draws before the oldest
@@ -30,11 +31,23 @@
 //! THE STANDING IS THE CALLER'S. A line is judged by the standing handed
 //! in. Whether that is the writer's standing now or at the line's time is
 //! the caller's to decide and to read.
+//!
+//! THE ID IS COMPUTED. No line and no note carries an id: it is the first
+//! 16 bytes of a digest of its author and of what its author signed
+//! (`crate::clear::room_line_id`, `room_note_id`). `seen`, `reply_to`,
+//! `after`, the line a note takes back or pins, and the pin that holds all
+//! mean that id. A copy of a line that another member signs is another
+//! line with another id, and shadows nothing.
+//!
+//! A DELETE ACTS ON LINES ONLY. A line's id and a note's are made under
+//! two labels, so the 32 bytes of a note show nobody to be the writer of
+//! a line. A holder of the right to delete may name any id; a delete that
+//! names a note's id changes nothing.
 
-use crate::clear::{verify_room_line, verify_room_note, ClearError};
+use crate::clear::{room_line_id_of, room_note_id, verify_room_line, verify_room_note, ClearError};
 use crate::keys::PinnedKey;
 use crate::wire::{
-    Account, RoomLine, RoomNote, RoomNoteSigned, RoomNoteWhat, ROOM_LIVE_WINDOW_MS,
+    RoomDelete, RoomLine, RoomNote, RoomNoteSigned, RoomNoteWhat, ROOM_LIVE_WINDOW_MS,
     ROOM_RATE_BURST, ROOM_RATE_EVERY_MS,
 };
 use crate::Id;
@@ -98,7 +111,8 @@ pub struct Reception<'a> {
     pub arrival: Arrival,
     /// The receiver's time.
     pub now_ms: u64,
-    /// Whether this device accepted a line or a note with this id before.
+    /// Whether this device accepted a line or a note with this id before
+    /// (its computed id: `crate::clear::room_line_id`, `room_note_id`).
     pub seen: bool,
     pub rate: Rate,
 }
@@ -123,11 +137,6 @@ pub enum Dropped {
     AdminsOnly,
     /// A note whose author may not say what it says.
     NoRight,
-    /// A note that takes back a message this device does not hold, by an
-    /// author without the right to take back another's: whether the message
-    /// is the author's own cannot be told yet. (The caller may judge it
-    /// again when the message has come.)
-    NotHeld,
     /// Dated later than the receiver's time and the window; or, live,
     /// earlier.
     OutOfTime,
@@ -232,15 +241,21 @@ pub fn judge_line(line: &RoomLine, at: &Reception) -> Judged {
 }
 
 /// Judges a note on a message of a public room that reached this device.
-/// `wrote`: the author of the message the note names, as this device holds
-/// it; none: it does not hold that message.
 ///
 /// A note is held to all a line is held to but one thing: where only
 /// administrators write, a member still takes back a line of its own. And
-/// its author must have the right to say what it says. TAKEN BACK: by the
-/// message's own author, or by a holder of the right to delete. PINNED, or
-/// no longer: by a holder of the right to pin.
-pub fn judge_note(note: &RoomNote, at: &Reception, wrote: Option<Account>) -> Judged {
+/// its author must have the right to say what it says. PINNED, or no
+/// longer: by a holder of the right to pin. TAKEN BACK: by a holder of the
+/// right to delete; or by the line's own author, who shows that it is so.
+///
+/// AN OWN DELETE SHOWS ITS AUTHOR, and the device needs to hold nothing of
+/// the line: the note hands on what the line's signature was over
+/// (`RoomDelete::signed`), and the id of the line that the NOTE'S author
+/// signed as those 32 bytes is the id the note names. Another account's
+/// 32 bytes give another id; so do those of another line. A device that
+/// came after the line was taken back believes the note all the same, and
+/// nothing waits for a line that no device has to give.
+pub fn judge_note(note: &RoomNote, at: &Reception) -> Judged {
     let said_by = note.note.author;
     let rights = at.standing.rights;
     said(judged(
@@ -249,13 +264,13 @@ pub fn judge_note(note: &RoomNote, at: &Reception, wrote: Option<Account>) -> Ju
         note.note.at_ms,
         || verify_room_note(note, at.key),
         false,
-        || match note.note.what {
+        || match &note.note.what {
             RoomNoteWhat::Delete(_) if rights & RIGHT_DELETE != 0 => Ok(()),
-            RoomNoteWhat::Delete(_) => match wrote {
-                Some(author) if author == said_by => Ok(()),
-                Some(_) => Err(Dropped::NoRight),
-                None => Err(Dropped::NotHeld),
-            },
+            RoomNoteWhat::Delete(RoomDelete {
+                id,
+                signed: Some(signed),
+            }) if room_line_id_of(said_by, signed) == *id => Ok(()),
+            RoomNoteWhat::Delete(_) => Err(Dropped::NoRight),
             RoomNoteWhat::Pin(_) if rights & RIGHT_PIN != 0 => Ok(()),
             RoomNoteWhat::Pin(_) => Err(Dropped::NoRight),
         },
@@ -266,8 +281,9 @@ pub fn judge_note(note: &RoomNote, at: &Reception, wrote: Option<Account>) -> Ju
 /// believed says. The default: none was believed.
 ///
 /// NEWEST is the later `at_ms`, and of two of one time the larger id of the
-/// note: both are inside what the note signs, so every device that believed
-/// the same notes holds the same pin, in whatever order they came.
+/// note: the time is inside what the note signs and the id is computed from
+/// it, so every device that believed the same notes holds the same pin, in
+/// whatever order they came.
 ///
 /// WHY A FORGER CANNOT MOVE IT. Only a note that [`judge_note`] accepted is
 /// handed here: one signed by an account that holds the right to pin by the
@@ -294,12 +310,16 @@ impl Pinned {
         let RoomNoteWhat::Pin(message) = note.what else {
             return false;
         };
-        if (note.at_ms, note.id) <= (self.at_ms, self.note) {
+        // (An accepted note has an id.)
+        let Ok(id) = room_note_id(note) else {
+            return false;
+        };
+        if (note.at_ms, id) <= (self.at_ms, self.note) {
             return false;
         }
         *self = Pinned {
             at_ms: note.at_ms,
-            note: note.id,
+            note: id,
             message,
         };
         true
@@ -310,8 +330,9 @@ impl Pinned {
 
 /// The messages that held lines NAME and this device does not hold: each
 /// once, in the order of their ids. `held`: every line the device holds, as
-/// its id and the ids it names (`RoomLineSigned::after`); a message the
-/// device knows was taken back is handed in too, naming nothing.
+/// its id (`crate::clear::room_line_id`) and the ids it names
+/// (`RoomLineSigned::after`); a line the device knows was taken back is
+/// handed in too, naming nothing.
 pub fn missing<'a>(held: impl IntoIterator<Item = (&'a Id, &'a [Id])>) -> Vec<Id> {
     let mut have = BTreeSet::new();
     let mut named = BTreeSet::new();

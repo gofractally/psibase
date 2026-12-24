@@ -120,6 +120,14 @@ is no older line and no older reader of one. The number stayed 1 for it.
 then on; a reader of version 1 reads each type it knows as before, and refuses `room-note` as a name it does not
 know.
 
+**Two more changes in place, for the same reason.** No client has ever sent a `room-line` or a `room-note` (§10):
+there is no older one and no older reader of one, and the number stays 2. `room-line`: the `id` its writer picked
+is gone, and `salt`, 16 random bytes of the writer, stands in its place. A line's id is computed by every device
+from the line's author and from what the author signed (`core/src/clear.rs`, `room_line_id`). `room-note`: its own
+`id` is gone too (computed the same way, under a label of the notes' own); and "taken back" names its line by a
+record: the line's id and, when the line's own author takes it back, the 32 bytes that author signed, by which
+anybody sees that the note's author wrote the line.
+
 ## 6. What the dock checks — STRICT OR WARN AWAITS THE OWNER
 
 `dock.peer` checks the envelope's HEADER, on the way out and again on delivery, and never looks at a body:

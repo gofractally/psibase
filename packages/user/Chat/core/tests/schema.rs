@@ -16,6 +16,7 @@ use common::*;
 use psibase_client_plugin::message::{describe, describe_inside, open_envelope, MessageEnvelope};
 
 const ID: [u8; 16] = [7; 16];
+const SALT: [u8; 16] = [5; 16];
 
 fn sealed(body: Body) -> Sealed {
     let alice = who(1);
@@ -67,7 +68,7 @@ fn sample(name: &str) -> Option<ChatWire> {
             make_room_line(
                 &alice.id,
                 "lobby",
-                ID,
+                SALT,
                 alice.account,
                 1,
                 1000,
@@ -81,7 +82,6 @@ fn sample(name: &str) -> Option<ChatWire> {
             make_room_note(
                 &alice.id,
                 "lobby",
-                ID,
                 alice.account,
                 1,
                 1000,
@@ -613,7 +613,7 @@ fn a_room_line_names_the_messages_its_writer_held_inside_what_it_signs() {
         make_room_line(
             &alice.id,
             "lobby",
-            ID,
+            SALT,
             alice.account,
             1,
             1000,
@@ -664,7 +664,7 @@ fn a_room_line_names_the_messages_its_writer_held_inside_what_it_signs() {
     let largest = make_room_line(
         &alice.id,
         &"r".repeat(MAX_ROOM_NAME),
-        ID,
+        SALT,
         alice.account,
         u32::MAX,
         u64::MAX,
@@ -690,7 +690,7 @@ fn a_room_line_is_clear_and_signed_by_its_author_within_its_bounds() {
     let line = make_room_line(
         &alice.id,
         "lobby",
-        ID,
+        SALT,
         alice.account,
         1,
         1000,
@@ -713,7 +713,7 @@ fn a_room_line_is_clear_and_signed_by_its_author_within_its_bounds() {
         |l: &mut RoomLine| l.line.room = "other".into(),
         |l: &mut RoomLine| l.line.reply_to = None,
         |l: &mut RoomLine| l.line.at_ms += 1,
-        |l: &mut RoomLine| l.line.id[0] ^= 1,
+        |l: &mut RoomLine| l.line.salt[0] ^= 1,
     ] {
         let mut changed = line.clone();
         change(&mut changed);
@@ -734,7 +734,7 @@ fn a_room_line_is_clear_and_signed_by_its_author_within_its_bounds() {
     );
     // Bounds: a room's name is 3 to 32 bytes, a line 1 to MAX_ROOM_TEXT.
     let make = |room: &str, text: &str| {
-        make_room_line(&alice.id, room, ID, alice.account, 1, 1, text, None, &[])
+        make_room_line(&alice.id, room, SALT, alice.account, 1, 1, text, None, &[])
     };
     assert!(
         make("abc", "x").is_ok()
