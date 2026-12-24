@@ -22,8 +22,8 @@ const CHAIN = new Uint8Array(32).fill(7);
 const OTHER_CHAIN = new Uint8Array(32).fill(8);
 
 type Rows = Map<string, unknown>;
-/** The browser's database over `rows`, as far as the store uses it. */
-const database = (rows: Rows) => {
+/** The browser's database over `rows`, as far as the store uses it. `reads`: told the id of each row as it is read. */
+const database = (rows: Rows, reads: (id: string) => void) => {
     const request = <T>(tx: { oncomplete?: () => void }, result: T) => {
         const req = { result };
         queueMicrotask(() => tx.oncomplete?.());
@@ -35,7 +35,7 @@ const database = (rows: Rows) => {
         transaction: () => {
             const tx: { oncomplete?: () => void; objectStore: () => unknown } = {
                 objectStore: () => ({
-                    get: (id: string) => request(tx, rows.get(id)),
+                    get: (id: string) => (reads(id), request(tx, rows.get(id))),
                     put: (row: { id: string }) => (rows.set(row.id, row), request(tx, row.id)),
                     delete: (id: string) => (rows.delete(id), request(tx, undefined)),
                     getAllKeys: () => request(tx, [...rows.keys()]),
@@ -56,6 +56,8 @@ const database = (rows: Rows) => {
 /** One document of the vault's host. */
 interface Place {
     rows: Rows;
+    /** Called with the id of each row of this place as it is read: for what another tab does between two steps of one page. */
+    reads?: (id: string) => void;
     window: Record<string, unknown>;
     chain: Uint8Array;
     ops: typeof import("./ops");
@@ -75,7 +77,7 @@ let now: Place;
 /** Everything that follows runs in `place`: its window and its database are the ones found. */
 const at = (place: Place): Place => {
     now = place;
-    (globalThis as { indexedDB?: unknown }).indexedDB = database(place.rows);
+    (globalThis as { indexedDB?: unknown }).indexedDB = database(place.rows, (id) => place.reads?.(id));
     vi.stubGlobal("window", place.window);
     return place;
 };
@@ -251,6 +253,78 @@ describe("the vault's own page seals the account's active key to that request (`
         expect(transit.size).toBe(0);
         // (And one that does not say so is answered, for that same account.)
         expect(await at(own).ops.sealKeyForSignIn({ ...made, shared: false }, "bob")).toMatch(/^[A-Za-z0-9_-]+$/);
+    });
+});
+
+describe("A SIGN-OUT THAT LANDS WHILE THE VAULT'S OWN PAGE WAITS ON ITS QUESTION (the page looked at the key as it started; it seals after the answer)", () => {
+    /** "Sign out", as the frame of the vault's that is told of it does it (`pk/forget-account`). */
+    const signOut = (frame: Place, account: string) => at(frame).ops.passkeyOp({ op: "pk/forget-account", account });
+
+    it("SIGNED OUT SINCE THE KEY WAS KEPT (the account's epoch is raised; the key is still in the vault's own storage, which a frame cannot reach): NOTHING IS SEALED, and the node is left nothing", async () => {
+        const own = await open(true);
+        await signedIn(own, "alice", 0x2a);
+        const frame = await open(false);
+        const request = await begin(frame, "alice");
+        // (By a frame of the vault's under another site's page: the dock's.)
+        await signOut(await open(false), "alice");
+        expect(kept(own).length).toBe(1);
+        asked.length = 0;
+        expect(await seal(own, request, "alice")).toBeUndefined();
+        expect(asked).toEqual([]);
+        expect(transit.size).toBe(0);
+    });
+
+    it("WHAT IS SEALED SAYS THE EPOCH THE KEY WAS KEPT AT, not the epoch as it reads when it is sealed: a sign-out that lands after the key was read out leaves a text that is behind already, and the frame it was sealed for, whose request still waits, keeps nothing of it", async () => {
+        const own = await open(true);
+        await signedIn(own, "alice", 0x2a);
+        const frame = await open(false);
+        const request = await begin(frame, "alice");
+        const pending = frame.rows.get("signer-key") as { privateKey: CryptoKey; publicHalf: Uint8Array; nonce: Uint8Array };
+        const elsewhere = await open(false);
+        // (The sign-out lands as the page that seals reads the account's vault, which it does after it has looked at the key.)
+        let landed = 0;
+        own.reads = (id) => {
+            if (id === `${bytesToHex(CHAIN)}:alice` && landed++ === 0) elsewhere.epoch.raiseEpoch("alice");
+        };
+        const sealed = (await seal(own, request, "alice"))!;
+        own.reads = undefined;
+        expect(landed).toBeGreaterThan(0);
+        expect(cookies.get("__Host-VE-alice")).toBe("2");
+        const { openWith, decodeCarriedKey, CARRIED_KEY } = frame.transport;
+        const plain = await openWith(pending.privateKey, { publicHalf: pending.publicHalf, nonce: pending.nonce, shared: false }, CARRIED_KEY, "alice", { message: sealed, key: transit.get("signer")! });
+        expect(decodeCarriedKey(plain).epoch).toBe(1);
+        expect(frame.rows.has("signer-key")).toBe(true);
+        expect(await finish(frame, "alice", sealed)).toBe(false);
+        expect(kept(frame)).toEqual([]);
+    });
+
+    it("THE FRAME THAT IS TOLD OF THE SIGN-OUT DROPS THE REQUEST IT KEEPS WAITING FOR THAT ACCOUNT: what a vault's page seals to that request afterwards opens nothing there, though the account's passkey has put its key in the vault's own storage again and the epoch stands", async () => {
+        const own = await open(true);
+        await signedIn(own, "alice", 0x2a);
+        const frame = await open(false);
+        const request = await begin(frame, "alice");
+        expect(frame.rows.has("signer-key")).toBe(true);
+        await signOut(frame, "alice");
+        expect(frame.rows.has("signer-key")).toBe(false);
+        // (Signed in again on the vault's own page, which still shows the address it was opened with.)
+        await signedIn(own, "alice", 0x2a);
+        const sealed = await seal(own, request, "alice");
+        expect(sealed).toBeDefined();
+        asked.length = 0;
+        expect(await finish(frame, "alice", sealed)).toBe(false);
+        expect(asked).toEqual([]);
+        expect(kept(frame)).toEqual([]);
+    });
+
+    it("a request that waits for ANOTHER account stays when one account is signed out, and is answered", async () => {
+        const own = await open(true);
+        const key = await signedIn(own, "bob", 0x2b);
+        const frame = await open(false);
+        const request = await begin(frame, "bob");
+        await signOut(frame, "alice");
+        expect(frame.rows.has("signer-key")).toBe(true);
+        expect(await finish(frame, "bob", await seal(own, request, "bob"))).toBe(true);
+        expect(kept(frame)).toEqual([{ account: "bob", key: idOfPrivate(key), epoch: 1 }]);
     });
 });
 

@@ -249,19 +249,29 @@ type KeyRequest = { id: string; account: string; privateKey: CryptoKey; publicHa
  *
  * WHO CALLS THIS, AND WHEN: the page that hands an account's keys to an app (enter/page.ts), in the visit in which it
  * makes the app's grant and in no other. The person said yes there, or pressed the account for the app a moment ago.
- * The key is the one that page has just found to stand (its epoch, the chain's record). It is read out for this, used
- * and wiped. ONLY THE ACTIVE KEY: nothing a passkey unlocked is here to be sealed.
+ * It is read out for this, used and wiped. ONLY THE ACTIVE KEY: nothing a passkey unlocked is here to be sealed.
  *
- * Nothing where no key is kept here or the account's vault was locked by its holder, and nothing for a request that
- * says its frame shares this storage (that frame reads the key store itself).
+ * ONLY A KEY THAT STANDS AS IT IS SEALED, AND AT THE EPOCH IT WAS KEPT AT (keystore.ts `signingKeyForGrant`, with the
+ * epochs read here): that page looked at the key as it started and may have shown a question since, and the account
+ * may have been signed out of this browser in another tab meanwhile. A key from before that is not sealed. And what
+ * is sealed says the epoch the key was KEPT at, not the epoch as it reads at this line: a sign-out that lands
+ * between the look and the seal leaves a text that is behind already, which the frame it is for refuses
+ * (`keepCarriedKey`).
+ *
+ * ANYONE CAN WRITE A REQUEST (the page takes one from its address after a check of its form, and a page's own script
+ * can make a key pair): what is sealed here is of use only to whoever holds that request's private half, and the
+ * frame keeps the one it made in its own storage, where it cannot be read out.
+ *
+ * Nothing where no key that stands is kept here or the account's vault was locked by its holder, and nothing for a
+ * request that says its frame shares this storage (that frame reads the key store itself).
  */
 export const sealKeyForSignIn = async (request: Request, account: string): Promise<string | undefined> => {
     if (request.shared) return undefined;
-    // (Only a key that stands now, the epochs read at this line: keystore.ts `signingKeyForGrant`.)
-    const key = (await signingKeyForGrant(account, epochs()))?.key;
-    if (!key) return undefined;
+    const kept = await signingKeyForGrant(account, epochs());
+    if (!kept) return undefined;
+    const key = kept.key;
     try {
-        const plain = encodeCarriedKey({ chainId: await fetchChainId(), account, epoch: presentEpoch(account), curve: key.curve, secret: key.secret });
+        const plain = encodeCarriedKey({ chainId: await fetchChainId(), account, epoch: kept.keptAt, curve: key.curve, secret: key.secret });
         try {
             const sealed = await sealFor(request, CARRIED_KEY, account, plain);
             await put_("signer", sealed.key);
@@ -385,6 +395,10 @@ export const passkeyOp = async (request: PasskeyOp): Promise<unknown> => {
         case "pk/forget-account":
             await forgetAccountKey(String(request.account));
             await dropGrant(String(request.account));
+            // And the request this frame keeps waiting for the account's signing key to be carried to it
+            // (`pk/key-begin`): a vault's page that was opened with it before the sign-out may still be showing
+            // its question, and nothing it seals after this is opened here.
+            if ((await getRecord<KeyRequest>(KEY_REQUEST))?.account === String(request.account)) await deleteRecord(KEY_REQUEST);
             // Signed out of this browser: every copy of the account's keys
             // that a frame keeps under some app's pages stops standing
             // (enter/epoch.ts), and the vault's own page asks for the
