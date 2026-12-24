@@ -271,8 +271,8 @@ name exists. Going back is not offered.
 Built so far: the registry of DESIGN.md's stage G (rooms with text names, one admin list, bans, the default room
 row), which step 1 replaces.
 
-**Built in chat-core, of step 2** (`core/src/room.rs`, `core/src/clear.rs`, `core/src/label.rs`; public rooms
-only). Where this differs from sections 5 and 6, this is what is built:
+**Built in chat-core, of step 2** (`core/src/room.rs`, `core/src/clear.rs`, `core/src/label.rs`,
+`core/src/held.rs`; public rooms only). Where this differs from sections 5 and 6, this is what is built:
 
 - **The line.** `RoomLine { line: RoomLineSigned, sig }`, type `room-line`, clear. `RoomLineSigned { room, salt,
   author, author_version, at_ms, expire, text, reply_to, after }`. It has one body, a text of 1 to 2000 bytes. It
@@ -310,14 +310,84 @@ only). Where this differs from sections 5 and 6, this is what is built:
   time its author signed, and of two of one time the one with the larger id; "nothing is pinned" is such a note
   too. Every device that believed the same notes holds the same pin, in whatever order they came.
 - **The walk** (`missing`, `earlier`): the messages that held lines name in `after` and the device does not hold
-  are missing; and what lies before the oldest held message is one of four states (more to ask for, arriving,
-  none to be had now, the room's start), from what the peers asked have answered. The request has no wire form
-  yet.
+  are missing; and what lies before the oldest held message is one of five states (more to ask for, arriving,
+  none to be had now, the room's start, and not kept: the device itself dropped what was there, to stay within
+  what it keeps), from what the peers asked have answered. The request's wire form is the ask below.
 - **Of section 13 only this is built:** "From SEND", for a public room's line. A line carries `expire` inside
   what it signs; the caller hands the judge the room's timer; one function (`line_end`) says a line's end: the
   line's time, and then the smallest non-zero of the two, in seconds (neither: it does not end). The judge drops
-  a line at or past its end, live and as history. A note has no end. Not built: removing a held line when its end
-  comes, the pin of an ended line, "From READ", the timers of small groups and direct chats, the mailbox's `ttl`.
+  a line at or past its end, live and as history. A note has no end. A held line whose end has come is read no
+  more, and of a pin that names it a page reads the id and no line (the room a device keeps, below). Not built:
+  "From READ", the timers of small groups and direct chats, the mailbox's `ttl`.
+- **The room's name** is one type, `RoomName` (`core/src/wire.rs`): the room's key on the chain as text, 3 to 32
+  bytes. The records of a room, the judge and the value below hold it as that type and as nothing else; if a
+  room is to be named by an account, it changes in that one place.
+- **The ask and its answer** (`room-ask`, `room-answer`): clear and unsigned, the two halves of the call
+  `earlier` on a room's carrier, kept by nobody. The schema's number is 3. `RoomAsk { room, wanted, range, most
+  }`: at most 64 ids, and a range of places. A place is `RoomKey`, a line's time and then its id; inside
+  `RoomRange { after, before }` is after < key < before, and no `after` is everything below. `RoomAnswer { room,
+  notes, lines, whole, start }`: at most 65 notes and 64 lines in at most 16320 bytes, so that the call's
+  envelope is within one frame of a room's carrier (16384 bytes). Nothing is believed for an answer's sake: each
+  line and each note in it is signed by its author and judged by the device that asked.
+- **The room a device keeps** (`HeldRoom`, `core/src/held.rs`): one pure value that is everything a device holds
+  of one public room, and the only way in and out of it. It is handed a line or a note with the time and with
+  what the caller read from the chain, has it judged, and answers what became of it, whether the device passes
+  it on (only what came live and was kept; history never), and which rows the caller's store is to put and to
+  drop. Everything it keeps is bounded by a number handed in or a constant:
+  - **Slots**, in the order of (time, id), at most `keep` (2000; never fewer than 2). A slot is a line; or a line
+    that was taken back: it keeps its place, without its text, with the delete note that holds; or a line whose
+    end has come: its place and its id. Over the bound the oldest slot leaves and the edge rises to it. Nothing
+    at or under the edge is taken again, and the edge never moves back: a line that was held and taken back
+    never returns.
+  - **Marks**: a believed delete of a line the device does not hold, in an order of their own (the note's time,
+    the line's id), at most `keep`, none at or under the edge. A mark takes no slot, so a member sending only
+    deletes pushes out no line. Its line is not taken while the mark is kept.
+  - **The pin**: the pin note that holds is kept, to be given on. The pinned line is never the slot that leaves
+    for the bound; when the pin moves away from a slot at or under the edge, the slot leaves at once.
+  - **The floor**: the lowest place the device was filled down to in order, by a line handed in by itself or by
+    the lines an answer gave in their turn for what lies below it. It never moves up. A line that came to stand
+    below it otherwise (asked for by its id, or the pinned line of a first answer, which goes before its turn)
+    stands apart: nothing is asked for its sake, and a page is told that something is missing above it.
+  - **Rates** of 4096 writers at once, in memory. A writer whose time has come is let go; a live line or note of
+    one more writer is not taken. A rate is charged for what is passed on and for nothing else.
+  - **What a page reads**: the lines held and not ended, each with whether something before it is missing (it
+    is the lowest of a row of lines that name unknown messages, or the first line above what stands apart); the
+    pin; the walk's state, which is of what lies below the floor.
+  - **Rows**: `RoomRow { room, n, what }`, the head (row 0: the edge, the floor, the pin note) and one row for
+    each slot and each mark, at most 2298 bytes each. The value made again from its rows is the value, but for
+    the rates and for what it remembers of asking.
+- **Asking** (`HeldRoom::ask`). By id: what held lines name and the device does not know, at most 64, what the
+  newest lines name first; and the pinned message while the device does not know it. By range: the newest gap,
+  from the slot below the lowest of the lines in a row that name unknown messages up to that line. A gap that an
+  answer left as it was is passed over, and the next is asked. With no gap left: everything below the floor,
+  once; that is the request the walk reads, and only an answer to that ask is counted for it, once for each
+  peer asked (at most 64). With the edge set nothing below the floor is asked. What is remembered of asking
+  counts only while the floor and the ids missed are what they were, and until a peer comes that was not
+  asked.
+- **Answering** (`HeldRoom::answer`): only what a page of the answerer reads. To a first ask (its range is
+  everything) the pin note and the pinned line, before anything else. Then what was asked for by id: the line;
+  of one that was taken back, the delete note. Then the range's lines from its newest end; then the notes dated
+  inside the range: the pin note, the delete notes of lines the answerer held, those of lines it never held,
+  each kind the newest first. No line after one that did not go in, and no note after one that did not; then
+  the answer says it is not whole. It says the room starts there only when it is whole, of a range with no
+  `after`, by a device whose own state is the start.
+- **Taking an answer** (`HeldRoom::take_answer`): the caller hands the ask back with it. Taken, as history, the
+  notes before the lines: a line whose id was asked for or whose place is inside the range; a note that names
+  an id asked for or is dated inside the range. Nothing else in it is taken; and nothing of a writer the caller
+  knows nothing of yet: it reads of the writer and hands the answer in again, and only then is the answer
+  counted and does the floor come down. In their turn are the lines inside a range that does not begin under
+  the floor (an answer gives a range from its newest end) that were not asked for by their ids and, of a first
+  answer, are not the line its pin note names: the floor comes down to the lowest of them that is held. An
+  answer taken twice changes nothing the second time.
+- **Limits, as built.** A line the device never held can come when its mark has left as the oldest. A line at or
+  under the edge is not taken for being pinned. A device that never held a line that has ended misses its id
+  for good, and its state before the oldest message is then "none", never the start. With the edge set, what
+  the lowest lines name is taken for what the bound dropped, so a real gap among those lines is not asked for.
+  A note written while a device was away reaches it only inside a range it asks, and nothing asks above the
+  newest slot. An answer gives at most 65 notes, the newest dated inside the range. Lines in a gap that an
+  answer filled from its newest end are asked on only while the lowest that came names another. Two devices
+  that took the same lines and notes read the same page in whatever order they came, while neither has dropped
+  for its bound.
 
 ## 13. Self-deleting messages (owner's ruling; rooms, small groups and direct chats alike)
 
