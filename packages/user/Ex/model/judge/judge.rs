@@ -79,6 +79,57 @@
 //! of those streams is run through this model alone, beside the vector (`side_by_side`):
 //! every step at which the two differ is pinned with the figures of both. That list is what
 //! the stage 2 rebuild has to close.
+//!
+//! MARGIN AND FORCED COVERS BY THE GROUP'S RECORD (22 Dec). A cover here writes its group's
+//! record and no member's row; the tested model covers member by member. So the judge reads
+//! every person's position by THE READ (`Model::position`: the row brought to date against
+//! its group's record, never the row) and compares it with the tested model's member after
+//! every step (`compare_margin`); each cover of a group with the tested model's cover of
+//! that level (`group_covers`); each hand-over with the tested model's member as its own
+//! lines have him by then (`hand_overs`). With one cover between two hand-overs every
+//! figure is the tested model's, to the atom; where a hand-over or a read answers for more
+//! covers, inside EXACTLY the bounds of the notes, and for each bound a fault is planted
+//! one unit or one atom outside it (`a_fault_one_outside_each_bound_is_seen`).
+//!
+//! WHERE THE TESTED MODEL'S SIDE IS SET so that the two can be compared, one place each:
+//! - THE ROUNDING ALLOWANCE (the tested model has none): `as_the_tested_model_counts`.
+//! - THE JOIN OF A GROUP IN USE (the tested model refuses, or takes a new level):
+//!   `joined`.
+//! - ONE ROUNDING FOR SEVERAL COVERS (the tested model rounds its member at each cover):
+//!   `the_row_as_written`, `what_a_whole_cover_left`; its member as its own lines have him:
+//!   `read_cover`.
+//!
+//! THE FINDINGS OF 22 DEC (the owner's to rule; AS BUILT STANDS; no bound was widened):
+//! - A GROUP OF SEVERAL COVERED AGAIN BEFORE ALL OF ITS MEMBERS HAVE HANDED OVER starts
+//!   under the members' sum, which is the tested model's start, and its members keep atoms
+//!   fewer, all to the pool's rounding: `finding_a_group_of_several_covered_again_...`.
+//! - A MEMBER'S PART OF WHAT A COVER BOUGHT (his event's figure) can be an atom under his
+//!   part by the tested model's level: `finding_a_members_part_of_what_a_cover_bought_...`.
+//!
+//! NOT JUDGED, each with its reason (nothing is passed over in silence):
+//! - THE SEVEN PLAYS OF `BEHIND`, STEP FOR STEP, FROM THE STEP OF THE FIRST FINDING ON: the
+//!   tested model's state is atoms apart from there. They are judged step for step up to
+//!   it, and held from their first step to their last by the model alone: every invariant,
+//!   the finding's bound for every member at every cover, and every covering action against
+//!   the same action from the members' sum
+//!   (`the_plays_of_the_finding_are_held_past_it_by_the_model_alone`).
+//! - WITH NOBODY COLLECTING (`sweep` 0): the same seven plays, for the same finding
+//!   (met at the group's second cover); each is held to part from the tested model, so the
+//!   list cannot outlive its reason.
+//! - "NEVER FEWER UNITS THAN HAD EVERY COVER ROUNDED HIM DOWN": the tested model has no
+//!   such figure (it rounds its member up at each cover). Held by the model's own proof
+//!   (`tests/common/per_borrower.rs`).
+//! - A MEMBER WHOSE ROW KEEPS ATOMS FEWER THAN THE TESTED MODEL'S ROUNDING WOULD HAVE HANDED
+//!   BACK TO HIM, WHO THEN ACTS FOR HIMSELF: the tested model has no figure for a member's
+//!   collateral but what his units count, so its member cannot be set to his row. An error
+//!   names him (`the_row_as_written`); no stream meets it.
+//! - ANY STREAM WITH THE ROUNDING ALLOWANCE at another figure than nothing, the defaults
+//!   among them (`as_the_tested_model_counts`).
+//! - WHOM THE COLLECTION TAKES, and that it skips nobody: a read answers the same whether
+//!   the collection has come or not, so no comparison of positions can see it. Held by the
+//!   model's own tests (`tests/cover_accounting.rs`).
+//! - WHAT THE TESTED MODEL WOULD HAVE DONE OF ITSELF WHERE THIS MODEL JOINS, and this
+//!   model's own refusal where every group in use counts more than he has (`joined`).
 
 use ex_model::clock::{self, Deviation};
 use ex_model::cover::CoverEvent;
@@ -92,6 +143,12 @@ use ex_model::{Address, Ledger, Model, Outcome, Pair, Ratio, Token};
 use exchange_margin_model::model as tm;
 use exchange_margin_model::params::Params;
 use serde_json::{json, Value};
+
+/// The model's own proof of the group accounting (the member-by-member lines, the tested
+/// design's start, the walk that holds a stream to them): the judge holds the plays of the
+/// finding to it from the step of the finding on.
+#[path = "../tests/common/per_borrower.rs"]
+mod per_borrower;
 
 const BASE: u32 = 1;
 const QUOTE: u32 = 2;
@@ -350,6 +407,151 @@ struct Both {
     paid: Vec<(usize, u64)>,
     /// The surcharge in the fee of our last take.
     sur: u64,
+    /// COVERS BY THE GROUP'S RECORD: what each of our covers did to each group and what each
+    /// hand-over wrote (who, and the one arithmetic's answer), in the order made, since the
+    /// stream's last step (`Outcome.more.cover_steps`, `handed`).
+    groups: Vec<ex_model::cover::StepCover>,
+    handed: Vec<(usize, ex_model::margin::Now)>,
+    /// THE TESTED MODEL'S COVERS, MEMBER BY MEMBER (`read_cover`): each of its covers of a
+    /// level since the stream's last step, beside our cover of that group; how many of our
+    /// covers it has answered; and what could not be read as a cover of ours.
+    covered: Vec<Group>,
+    paired: usize,
+    misread: Option<String>,
+    /// Each person as the tested model's own lines have him since his row here was last
+    /// written (`Line`).
+    lines: Vec<Line>,
+    /// How many units the tested model's member stands above the row this model last wrote
+    /// for each person (a hand-over that answered for more than one cover rounded him once,
+    /// the tested model at every cover), and the atoms of collateral its rounding would have
+    /// handed him back since.
+    lead: Vec<u128>,
+    back: Vec<u64>,
+    /// What each person's read keeps fewer than the tested model's member counts, atoms of
+    /// each token, as the last comparison found it inside its bound: the pool's here.
+    short: Vec<[i128; 2]>,
+    /// The steps whose collateral a unit a cover of a group of several wrote.
+    spare_ratio: std::collections::BTreeSet<(usize, i32)>,
+    /// What the comparisons have seen (measurements).
+    seen: Saw,
+    /// THE BLOCK our action is in, counted as a file's runner counts it (a new one when
+    /// the time has moved): a cover's number on the tape begins with it.
+    block: u32,
+    at: u32,
+}
+
+/// One of the tested model's covers of one of its members, read from its own figures.
+#[derive(Clone, Debug)]
+struct Part {
+    /// The number of OUR cover it is the tested model's side of.
+    seq: u64,
+    /// His part of what the cover bought and of its charge: by his units of his level's.
+    bought: u64,
+    charged: u64,
+    /// His units before it, and what it took of them (all, when his level was covered whole).
+    units: u128,
+    covered: u128,
+    /// Covered whole: his level's units and what the cover left of its collateral.
+    whole: Option<(u128, u64)>,
+}
+
+/// A PERSON AS THE TESTED MODEL'S MEMBER-BY-MEMBER LINES HAVE HIM since this model last
+/// wrote his row. `units`: its member after the covers a hand-over here has answered for.
+/// `parts`: its covers of him no hand-over has answered for yet. WHAT THE LOAN COST is no
+/// figure of the tested model (it keeps a member's level and units and nothing else): the
+/// judge carries `principal` and `cost` for its member, cut as at a payment of the units
+/// ITS cover took of him (`margin::paid_part`), from the row as this model last wrote it
+/// (`then`, with the row's units).
+#[derive(Clone, Debug, Default)]
+struct Line {
+    units: u128,
+    cost: (u64, u64),
+    then: (u64, u64, u128),
+    parts: Vec<Part>,
+}
+
+/// One cover of one group in both: ours (`g`), and the tested model's level beside it (the
+/// units its members were covered in all, the debt bought, what it cost the level, what was
+/// left of the level's collateral, the charge), how many members, and how many of them the
+/// tested model held above the row this model last wrote.
+#[derive(Clone, Debug)]
+struct Group {
+    g: ex_model::cover::StepCover,
+    units: u128,
+    debt: u64,
+    charge: u64,
+    surplus: u64,
+    penalty: u64,
+    members: u32,
+    above: u32,
+}
+
+/// WHAT THE COMPARISONS OF POSITIONS SAW: measurements, printed by
+/// `what_the_judge_saw`. No test holds a count for assurance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Saw {
+    /// Steps after which the two were compared.
+    steps: u64,
+    /// Covers of a group, and the most members one had.
+    covers: u64,
+    members_most: u32,
+    /// Hand-overs; those that answered for more than one cover; the most covers one
+    /// answered for.
+    hand_overs: u64,
+    many: u64,
+    covers_most: u32,
+    /// The most covers a position's read answered for after a step.
+    reads_most: u32,
+    /// The most units a position stood under the tested model's member; how many
+    /// comparisons after a step found one under it, and how many hand-overs left one so.
+    units_fewer: u128,
+    units_times: u64,
+    handed_fewer: u64,
+    /// The most atoms of collateral a position kept fewer than the tested model's member.
+    atoms_fewer: u64,
+    atoms_times: u64,
+    /// The most `principal` or `cost` came out lower than by the tested model's units.
+    cost_lower: u64,
+    /// The most a hand-over's part of what the covers bought or charged differed.
+    part_off: u64,
+    /// The most units a cover took fewer than the tested model's members add up to.
+    spare_most: u128,
+    /// Times the tested model's member was set to the row this model wrote.
+    sets: u64,
+}
+
+impl Saw {
+    fn add(&mut self, o: &Saw) {
+        self.steps += o.steps;
+        self.covers += o.covers;
+        self.members_most = self.members_most.max(o.members_most);
+        self.hand_overs += o.hand_overs;
+        self.many += o.many;
+        self.covers_most = self.covers_most.max(o.covers_most);
+        self.reads_most = self.reads_most.max(o.reads_most);
+        self.units_fewer = self.units_fewer.max(o.units_fewer);
+        self.units_times += o.units_times;
+        self.handed_fewer += o.handed_fewer;
+        self.atoms_fewer = self.atoms_fewer.max(o.atoms_fewer);
+        self.atoms_times += o.atoms_times;
+        self.cost_lower = self.cost_lower.max(o.cost_lower);
+        self.part_off = self.part_off.max(o.part_off);
+        self.spare_most = self.spare_most.max(o.spare_most);
+        self.sets += o.sets;
+    }
+}
+
+fn floor_of(a: u128, b: u128, d: u128) -> u128 {
+    w(a).mul(w(b))
+        .div_floor(w(d.max(1)))
+        .to_u128()
+        .expect("it fits")
+}
+fn ceil_of(a: u128, b: u128, d: u128) -> u128 {
+    w(a).mul(w(b))
+        .div_ceil(w(d.max(1)))
+        .to_u128()
+        .expect("it fits")
 }
 
 /// A forced cover as each model tells it (our event 13; the tested model's `Batch`): the
@@ -378,7 +580,16 @@ impl Both {
 
     /// OUR action, and the covers it made.
     fn here(&mut self, who: &str, action: &Action) -> Result<Outcome, String> {
+        if self.now != self.at {
+            (self.block, self.at) = (self.block + 1, self.now);
+        }
+        self.ours.at_block(self.block);
         let out = self.ours.apply(self.now, who, action)?;
+        self.groups.extend(out.more.cover_steps.iter().cloned());
+        for (_, whose, now) in &out.more.handed {
+            let i = PEOPLE.iter().position(|p| p == whose).expect("a person");
+            self.handed.push((i, now.clone()));
+        }
         for e in &out.more.events {
             if let Event2::Cover(CoverEvent::CoverMade {
                 token,
@@ -424,9 +635,50 @@ impl Both {
                 levels.map(|(l, v)| (*l, v.members.len() as u32)).collect()
             })
             .collect();
+        // Who stands where there, before its action: what its covers are read against.
+        let mut stand: [std::collections::BTreeMap<i32, Vec<(usize, u128)>>; 2] =
+            Default::default();
+        for d in 0..2 {
+            for (who, p) in self.t.debt[d].pos.iter().enumerate() {
+                if let Some(p) = p {
+                    stand[d].entry(p.level).or_default().push((who, p.units));
+                }
+            }
+        }
+        let mover = match action {
+            tm::Action::Borrow { acct, .. }
+            | tm::Action::Repay { acct, .. }
+            | tm::Action::SetLevel { acct, .. } => Some(*acct),
+            _ => None,
+        };
         self.t.apply(action)?;
+        let events = self.t.events.clone();
+        let mut read = false;
+        for e in &events {
+            if let tm::Event::Batch(b) = e {
+                self.read_cover(b, &mut stand);
+                read = true;
+            }
+        }
+        // The reading holds: its lines leave every member where the tested model has him
+        // (but the one whose own action moved him after its covers).
+        for d in 0..2 {
+            for (tick, members) in &stand[d] {
+                for (who, units) in members {
+                    let is = self.t.debt[d].pos[*who]
+                        .as_ref()
+                        .map(|p| (p.level, p.units));
+                    if read && mover != Some(*who) && is != Some((*tick, *units)) {
+                        self.misread.get_or_insert(format!(
+                            "the judge's reading of the tested model's covers: {} stands at {is:?} there, the lines read leave him {units} units on {tick}",
+                            PEOPLE[*who]
+                        ));
+                    }
+                }
+            }
+        }
         let mut at = None;
-        for e in &self.t.events {
+        for e in &events {
             match e {
                 tm::Event::VirtualLiquidation { at: secs, gap, .. } => {
                     at = Some(self.now - *gap as u32 + *secs as u32)
@@ -460,6 +712,83 @@ impl Both {
             }
         }
         Ok(())
+    }
+
+    /// THE TESTED MODEL'S COVER, MEMBER BY MEMBER, read from its own figures (the one
+    /// place). It tells a cover by level (`BatchLevel`: the units its members were covered
+    /// in all, the debt bought, the charge, what was left) and no member's part. Its line
+    /// for a member is `floor(units * num / 2^20)` of his units, with `num` the part of OUR
+    /// cover of that group (the `n`-th level it covers is the `n`-th group we covered): the
+    /// reading is held to its own figures at once (the members' parts add up to the units
+    /// its level says were covered) and after its action (every member stands where the
+    /// lines leave him, `there`). His part of what the cover bought and charged is by his
+    /// units of his level's, rounded down.
+    fn read_cover(
+        &mut self,
+        b: &tm::Batch,
+        stand: &mut [std::collections::BTreeMap<i32, Vec<(usize, u128)>>; 2],
+    ) {
+        for l in &b.levels {
+            let whole = b.partial_ppm == 0;
+            let g = self.groups.get(self.paired).cloned();
+            self.paired += 1;
+            let was = stand[b.side].remove(&l.tick);
+            let (Some(g), Some(was)) = (g, was) else {
+                self.misread.get_or_insert(format!(
+                    "the tested model covers its {} level {} and we covered no group beside it",
+                    NAME[b.side], l.tick
+                ));
+                continue;
+            };
+            if ((g.token == QUOTE) as usize, g.step, g.num == 0) != (b.side, l.tick, whole) {
+                self.misread.get_or_insert(format!(
+                    "the tested model covers its {} level {} (whole: {whole}) where we covered {:?}",
+                    NAME[b.side], l.tick, g
+                ));
+                continue;
+            }
+            let all: u128 = was.iter().map(|m| m.1).sum();
+            let above = was.iter().filter(|m| self.lead[m.0] > 0).count() as u32;
+            let (mut keep, mut sum) = (vec![], 0u128);
+            for &(who, units) in &was {
+                let covered = if whole {
+                    units
+                } else {
+                    floor_of(units, g.num as u128, ex_model::cover::GRAIN as u128)
+                };
+                sum += covered;
+                self.lines[who].parts.push(Part {
+                    seq: g.seq,
+                    bought: floor_of(l.debt as u128, units, all) as u64,
+                    charged: floor_of(l.penalty as u128, units, all) as u64,
+                    units,
+                    covered,
+                    whole: whole.then_some((all, l.surplus)),
+                });
+                if units > covered {
+                    keep.push((who, units - covered));
+                }
+            }
+            if !whole {
+                if sum != l.units {
+                    self.misread.get_or_insert(format!(
+                        "the judge's reading of the tested model's covers: its {} level {} was covered {} units; {} of 2^20 of each member gives {sum}",
+                        NAME[b.side], l.tick, l.units, g.num
+                    ));
+                }
+                stand[b.side].insert(l.tick, keep);
+            }
+            self.covered.push(Group {
+                g,
+                units: l.units,
+                debt: l.debt,
+                charge: l.charge,
+                surplus: l.surplus,
+                penalty: l.penalty,
+                members: was.len() as u32,
+                above,
+            });
+        }
     }
 
     fn with(faults: Faults, params: Params) -> Both {
@@ -499,6 +828,19 @@ impl Both {
             backs: vec![],
             paid: vec![],
             sur: 0,
+            groups: vec![],
+            handed: vec![],
+            covered: vec![],
+            paired: 0,
+            misread: None,
+            lines: vec![Line::default(); PEOPLE.len()],
+            lead: vec![0; PEOPLE.len()],
+            back: vec![0; PEOPLE.len()],
+            short: vec![[0; 2]; PEOPLE.len()],
+            spare_ratio: Default::default(),
+            seen: Saw::default(),
+            block: 1,
+            at: world.start,
         };
         b.start = [
             (0..PEOPLE.len()).map(|i| b.held(i)).collect(),
@@ -515,8 +857,14 @@ impl Both {
     fn held(&self, who: usize) -> [i128; 2] {
         let (spot, margin) = (Address::spot(PEOPLE[who]), Address::margin(PEOPLE[who], MK));
         let l = &self.ours.ledger;
-        [BASE, QUOTE]
-            .map(|token| l.balance(&spot, token) as i128 + l.balance(&margin, token) as i128)
+        let mut held = [BASE, QUOTE]
+            .map(|token| l.balance(&spot, token) as i128 + l.balance(&margin, token) as i128);
+        // COVERS BY THE GROUP'S RECORD: what a covered row has yet to hand the pool's row is
+        // in the row still and is not the person's (the read `position`, its `owes`).
+        if let Some(now) = self.ours.position(PEOPLE[who], MK) {
+            held[(now.token != QUOTE) as usize] -= now.owes as i128;
+        }
+        held
     }
     fn held_there(&self, who: usize) -> [i128; 2] {
         let mut held = [tm::BASE, tm::QUOTE].map(|token| self.t.wallet[who][token] as i128);
@@ -677,12 +1025,8 @@ impl Both {
         };
         // MAKERS: ours are paid by claim; every open order is claimed now. A buy fills asks
         // (they earn quote), a sell bids (they earn base).
-        for (maker, _, _, order) in self.orders.clone() {
-            if !self.hold {
-                let _ = self
-                    .ours
-                    .apply(self.now, PEOPLE[maker], &Action::Claim { order });
-            }
+        if !self.hold {
+            self.claims();
         }
         // TAKES: the same base atoms there.
         let (sell, most) = if buy {
@@ -701,6 +1045,30 @@ impl Both {
             amount: handed,
             min_out: 0,
         };
+        // THE SPEED LIMIT CUT OUR TAKE (a play's sale sized to the limit as it stood with the
+        // rounding allowance, `as_the_tested_model_counts`): the tested model, handed twice
+        // as much from the same state, stops at the same atom. The take is then compared as
+        // far as both filled it.
+        if self.chase && r.base < amount {
+            let mut asked = self.t.clone();
+            let twice = tm::Action::Trade {
+                acct: who,
+                sell,
+                amount: handed.saturating_mul(2),
+                min_out: 0,
+            };
+            let filled = asked.apply(&twice).ok().and_then(|_| trade_of(&asked));
+            let stops = filled.map(|t| {
+                let base = if buy { t.out } else { t.relay_in + t.book_in };
+                (base, t.stopped > 0)
+            });
+            if stops != Some((r.base, true)) {
+                return Err(format!(
+                    "the limit: ours stops the take at {} of {amount}; the tested model, handed twice as much (base filled, stopped): {stops:?}",
+                    r.base
+                ));
+            }
+        }
         self.there(&trade)
             .map_err(|e| format!("the tested model refuses the trade: {}", e.0))?;
         let t = trade_of(&self.t).ok_or("the tested model made no trade")?;
@@ -710,7 +1078,9 @@ impl Both {
             tested: t,
         });
         // THE FILL, part by part: the same atoms in both.
-        same("the take's base", r.base, amount)?;
+        if !(self.chase && r.base < amount) {
+            same("the take's base", r.base, amount)?;
+        }
         if self.chase {
             // THE COVER STREAMS read the surcharge (not a take the limit stops).
             if t.stopped > 0 {
@@ -877,9 +1247,15 @@ impl Both {
                     tested[k] - self.start[1][i][k],
                 );
                 // MAKERS: what an order earned and a cancel is about to pay.
-                if ours + self.unclaimed[i][k] != tested {
+                // COVERS: and what his position keeps fewer than the tested model's member,
+                // found inside its bound by the comparison of positions (`compare_margin`).
+                if ours + self.unclaimed[i][k] + self.short[i][k] != tested {
+                    let under = match self.short[i][k] {
+                        0 => String::new(),
+                        n => format!("; his position keeps fewer inside its bound: {n}"),
+                    };
                     return Err(format!(
-                        "{who}'s {}: ours moved by {ours}, tested by {tested}; held back for the cancel that follows: {}",
+                        "{who}'s {}: ours moved by {ours}, tested by {tested}; held back for the cancel that follows: {}{under}",
                         NAME[k], self.unclaimed[i][k]
                     ));
                 }
@@ -1121,19 +1497,20 @@ impl Both {
         b.ours
             .apply(1, "ex", &Action::Two(Action2::SetOpen { bits: PARTS | 1 }))
             .expect("margin opens");
+        b.as_the_tested_model_counts(None, None);
         b.ours
             .apply(1, PEOPLE[0], &Action::Two(Action2::Poke { market: MK }))
             .expect("the first clock step");
         b
     }
 
-    /// Our position: the token owed (0 base, 1 quote), its units, its step.
+    /// Our position: the token owed (0 base, 1 quote), its units, its step. THE READ
+    /// `position` (the row brought to date against its group's record), never the row. None:
+    /// no row, or its group was covered whole and nothing is owed.
     fn position(&self, who: usize) -> Option<(usize, u128, i32)> {
         self.ours
-            .s2
-            .margin
-            .positions
-            .get(&(PEOPLE[who].to_string(), MK))
+            .position(PEOPLE[who], MK)
+            .filter(|p| p.units > 0)
             .map(|p| ((p.token == QUOTE) as usize, p.units, p.step))
     }
 
@@ -1199,6 +1576,7 @@ impl Both {
     }
 
     fn moved(&mut self, who: usize, token: usize, amount: u64, into: bool) -> Result<(), String> {
+        self.the_row_as_written(who)?;
         let owes = self.position(who).map(|p| p.0);
         let (market, token_id) = (MK, [BASE, QUOTE][token]);
         let action = if into {
@@ -1220,7 +1598,35 @@ impl Both {
         self.settle_there(who, into && owes == Some(token))
     }
 
+    /// One step of a margin stream in both models.
+    fn op(&mut self, op: MOp) -> Result<(), String> {
+        match op {
+            MOp::Wait(secs) => self.step(Op::Wait(secs)),
+            MOp::Poke(who) => self.step(Op::Poke(who)),
+            MOp::Put(who, token, amount) => self.moved(who, token, amount, true),
+            MOp::Out(who, token, amount) => self.moved(who, token, amount, false),
+            MOp::Buy(who, base) => self.margin_take(who, true, base),
+            MOp::Sell(who, base) => self.margin_take(who, false, base),
+            MOp::Take(who, buy, base) => self.take(who, buy, base),
+            MOp::Ask(who, m, base) => self.place(who, m, base, SELL),
+            MOp::Bid(who, m, base) => self.place(who, m, base, BUY),
+            MOp::LeastCover(atoms) => self.least_cover(atoms),
+            MOp::Line(ppm) => self.line(ppm),
+        }
+    }
+
+    /// MAKERS: ours are paid by claim, and a cover fills orders as a take does: every open
+    /// order is claimed after each action (not after a wait: the claim would be the block's
+    /// first action here and no action there). A claim that pays nothing is refused; one
+    /// that is taken may hand over for the covered (its collection), which is noted.
+    fn claims(&mut self) {
+        for (maker, _, _, order) in self.orders.clone() {
+            let _ = self.here(PEOPLE[maker], &Action::Claim { order });
+        }
+    }
+
     fn margin_take(&mut self, who: usize, buy: bool, base: u64) -> Result<(), String> {
+        self.the_row_as_written(who)?;
         self.mode = 1;
         let done = self.take(who, buy, base);
         self.mode = 0;
@@ -1228,20 +1634,549 @@ impl Both {
         self.settle_there(who, self.repaid)
     }
 
-    /// MARGIN: each token's debt, its steps and who stands on them. `charged`: both have
-    /// charged interest up to now (TIME, above).
-    fn compare_margin(&self, charged: bool) -> Result<(), String> {
+    /// WHERE THE TESTED MODEL'S SIDE IS SET FOR THE HAND-OVER (the one place; with
+    /// `what_a_whole_cover_left`, below). A hand-over that answers for `k` covers rounds a
+    /// member's units once where the tested model rounded them `k` times: his row can stand
+    /// up to `k - 1` units under its member (held to exactly that, `hand_overs`), and the
+    /// units no member answers for stay in the group's until its last member leaves the
+    /// step, when they leave the token's units (a choice of this build; the tested model
+    /// has no such units). Nothing is set while he stands: its member goes on from where it
+    /// is, and every comparison allows him the units it found him under it. WHEN HE ACTS
+    /// FOR HIMSELF (a move, a margin take: he leaves his step here and is filed anew), its
+    /// member is set to the row this model wrote: the units fewer, out of its level and out
+    /// of the token's units; the collateral its level counted for them to its rounding (the
+    /// pool's, as here). From there the two are compared to the atom again.
+    ///
+    /// NOT JUDGED (an error names it, nothing is passed over): a member whose row keeps
+    /// fewer atoms than the tested model's level would count for his units (its rounding
+    /// would have handed them back; it has no figure for a member's collateral but what his
+    /// units count) acts for himself.
+    fn the_row_as_written(&mut self, who: usize) -> Result<(), String> {
+        let Some(now) = self.ours.position(PEOPLE[who], MK).filter(|p| p.units > 0) else {
+            return Ok(());
+        };
+        let d = (now.token == QUOTE) as usize;
+        let Some(p) = self.t.debt[d].pos[who].clone() else {
+            return Ok(());
+        };
+        if self.back[who] > 0 {
+            return Err(format!(
+                "NOT JUDGED: {} acts for himself with {} atoms the tested model's rounding would have handed back to him",
+                PEOPLE[who], self.back[who]
+            ));
+        }
+        // (Held inside its bound by the last comparison.)
+        let fewer = p.units.saturating_sub(now.units);
+        if fewer == 0 {
+            return Ok(());
+        }
+        let before = self.t.locked_at(d, p.units, p.level);
+        let after = self.t.locked_at(d, now.units, p.level);
+        let debt = &mut self.t.debt[d];
+        debt.pos[who] = Some(tm::Pos {
+            level: p.level,
+            units: now.units,
+        });
+        debt.shares -= fewer;
+        let level = debt.levels.get_mut(&p.level).expect("his level");
+        level.units -= fewer;
+        level.locked -= before - after;
+        self.t.surplus_dust[1 - d] += ex_model::margin::fp(before - after);
+        (self.lead[who], self.lines[who].units) = (0, now.units);
+        self.seen.sets += 1;
+        Ok(())
+    }
+
+    /// The same for a member covered WHOLE: the tested model paid him his part of what the
+    /// cover left at the cover; his hand-over here left him `less` atoms fewer (held inside
+    /// its bound, `hand_overs`). They are taken from its wallet to its rounding.
+    fn what_a_whole_cover_left(&mut self, who: usize, token: usize, less: u64) {
+        if less > 0 {
+            self.t.wallet[who][token] -= less;
+            self.t.surplus_dust[token] += ex_model::margin::fp(less);
+            self.seen.sets += 1;
+        }
+    }
+
+    /// EACH COVER OF A GROUP against the tested model's cover of that level: the debt
+    /// bought, what it cost the group and the charge, to the atom; and
+    /// - THE UNITS (a cover in part): this model keeps spare units for its members'
+    ///   roundings, at most one a member but one: it takes at most `members - 1` units
+    ///   fewer than the tested model's members add up to (and one more for each member the
+    ///   tested model holds above this model's row);
+    /// - THE COLLATERAL A UNIT IT WROTE: the tested model's own formula on what ITS cover
+    ///   left its level and on this group's units kept. (A group of one: the tested
+    ///   model's figure itself, which the comparison of the steps holds.)
+    /// - A WHOLE COVER: what it left of the group's collateral.
+    fn group_covers(&mut self) -> Result<(), String> {
+        if self.paired != self.groups.len() {
+            return Err(format!(
+                "the groups covered: ours {}, the tested model's levels {}",
+                self.groups.len(),
+                self.paired
+            ));
+        }
+        for c in std::mem::take(&mut self.covered) {
+            let (g, n) = (&c.g, c.members);
+            let of = format!("{} step {}", NAME[(g.token == QUOTE) as usize], g.step);
+            same(
+                &format!("the members of the group covered on the {of}"),
+                g.members as u64,
+                n as u64,
+            )?;
+            same(
+                &format!("what the cover of the {of} bought"),
+                g.bought,
+                c.debt,
+            )?;
+            same(
+                &format!("what the cover of the {of} cost the group"),
+                g.cost,
+                c.charge,
+            )?;
+            same(
+                &format!("the charge of the cover of the {of}"),
+                g.charge,
+                c.penalty,
+            )?;
+            if g.num == 0 {
+                same(
+                    &format!("what the whole cover of the {of} left"),
+                    g.surplus,
+                    c.surplus,
+                )?;
+            } else {
+                let most = (n as u128 - 1) + c.above as u128;
+                if c.units > g.covered + most {
+                    return Err(format!(
+                        "the units the cover of the {of} took: ours {}, the tested model's members add up to {} (fewer by at most {most})",
+                        g.covered, c.units
+                    ));
+                }
+                self.seen.spare_most = self.seen.spare_most.max(c.units.saturating_sub(g.covered));
+                let keep = g.units - g.covered;
+                let formula = w(((c.surplus - n as u64) as u128) << 64)
+                    .div_floor(w(keep))
+                    .shl(ex_model::margin::FINE);
+                if g.written != formula {
+                    return Err(format!(
+                        "the collateral a unit the cover of the {of} wrote: ours {:?} over 2^64; the tested model's formula on what its cover left its level ({} atoms, {n} members) and the group's {keep} units: {:?}",
+                        g.written.shr(64).to_u128(),
+                        c.surplus,
+                        formula.shr(64).to_u128()
+                    ));
+                }
+                if n > 1 {
+                    self.spare_ratio
+                        .insert(((g.token == QUOTE) as usize, g.step));
+                }
+            }
+            self.seen.covers += 1;
+            self.seen.members_most = self.seen.members_most.max(n);
+        }
+        Ok(())
+    }
+
+    /// EACH HAND-OVER against the tested model's member as its own lines have him at that
+    /// cover (`Line`; a hand-over answers for the covers up to its own number). For `k`
+    /// covers, EXACTLY the bounds of the notes (22 Dec, "THE ROUNDINGS"):
+    /// - units: never more than the tested model's; fewer by at most `k - 1` (and what the
+    ///   last comparison found him under it: its member was not set since);
+    /// - `principal`, `cost`: never more than by the tested model's units covered; lower by
+    ///   at most `k - 1` and the part of the units he holds fewer;
+    /// - his part of what the covers bought and of their charge: within `k - 1` atoms;
+    /// - covered whole: what he keeps of what the cover left: never more; fewer by the part
+    ///   of the units he answers fewer for, and what would have been handed back to him.
+    /// `k = 1`: every figure to the atom. (His counted collateral while he stands is held
+    /// against the tested model's level after every step, `compare_margin`.)
+    /// Answers, for each who still stands, the collateral his row held before the hand-over.
+    fn hand_overs(&mut self) -> Result<Vec<(usize, u64)>, String> {
+        let mut stands = vec![];
+        for (who, now) in std::mem::take(&mut self.handed) {
+            let name = PEOPLE[who];
+            let k = now.covers;
+            let mut line = std::mem::take(&mut self.lines[who]);
+            let n = line.parts.iter().take_while(|p| p.seq <= now.seq).count();
+            let parts: Vec<Part> = line.parts.drain(..n).collect();
+            if k == 0 || k as usize != parts.len() {
+                return Err(format!(
+                    "{name}'s hand-over answers for {k} covers; the tested model covered him {} times since his row was written",
+                    parts.len()
+                ));
+            }
+            let (mut bought, mut charged, mut whole) = (0u64, 0u64, None);
+            for p in &parts {
+                bought += p.bought;
+                charged += p.charged;
+                line.cost.0 -=
+                    ex_model::margin::paid_part(line.cost.0, p.covered, p.units, Faults::NONE);
+                line.cost.1 -=
+                    ex_model::margin::paid_part(line.cost.1, p.covered, p.units, Faults::NONE);
+                line.units = p.units - p.covered;
+                if let Some((all, surplus)) = p.whole {
+                    whole = Some((p.units, all, surplus));
+                }
+            }
+            let (ours, tested) = match whole {
+                Some((stood, _, _)) => (now.answers, stood),
+                None => (now.units, line.units),
+            };
+            let allowed = self.lead[who] + (k as u128 - 1);
+            let fewer = tested
+                .checked_sub(ours)
+                .filter(|f| *f <= allowed && (whole.is_none() || now.units == 0))
+                .ok_or_else(|| {
+                    format!(
+                        "{name}'s units at a hand-over for {k} covers: ours {ours}, tested {tested} (never more; fewer by at most {allowed})"
+                    )
+                })?;
+            for (what, was, is, then) in [
+                ("principal", line.cost.0, now.principal, line.then.0),
+                ("cost", line.cost.1, now.cost, line.then.1),
+            ] {
+                let most = (k as u128 - 1) + ceil_of(then as u128, fewer, line.then.2);
+                let lower = was.checked_sub(is).filter(|d| *d as u128 <= most).ok_or_else(|| {
+                    format!(
+                        "{name}'s {what} at a hand-over for {k} covers: ours {is}; by the tested model's units covered {was} (never more; lower by at most {most})"
+                    )
+                })?;
+                self.seen.cost_lower = self.seen.cost_lower.max(lower);
+            }
+            for (what, is, was) in [
+                ("bought", now.repaid, bought),
+                ("charged", now.charge, charged),
+            ] {
+                if is.abs_diff(was) > k as u64 - 1 {
+                    return Err(format!(
+                        "{name}'s part of what {k} covers {what}: ours {is}; by his units of the tested model's levels {was} (within {})",
+                        k - 1
+                    ));
+                }
+                self.seen.part_off = self.seen.part_off.max(is.abs_diff(was));
+            }
+            let s = &mut self.seen;
+            s.hand_overs += 1;
+            s.many += (k > 1) as u64;
+            s.covers_most = s.covers_most.max(k);
+            s.units_fewer = s.units_fewer.max(fewer);
+            s.handed_fewer += (fewer > 0) as u64;
+            if let Some((stood, all, surplus)) = whole {
+                let left = floor_of(surplus as u128, stood, all) as u64;
+                let most = ceil_of(surplus as u128, fewer, all) as u64
+                    + left.saturating_sub(now.keeps + now.owes);
+                let less = left.checked_sub(now.keeps).filter(|l| *l <= most).ok_or_else(|| {
+                    format!(
+                        "what the whole cover left {name}: his row keeps {}, the tested model paid him {left} (never more; fewer by at most {most})",
+                        now.keeps
+                    )
+                })?;
+                s.atoms_fewer = s.atoms_fewer.max(less);
+                let token = (now.token != QUOTE) as usize;
+                self.what_a_whole_cover_left(who, token, less);
+                self.lead[who] = 0;
+                if !line.parts.is_empty() {
+                    return Err(format!(
+                        "{name} was covered whole and the tested model covered him again"
+                    ));
+                }
+                line = Line::default();
+            } else {
+                self.lead[who] = fewer;
+                line.cost = (now.principal, now.cost);
+                line.then = (now.principal, now.cost, now.units);
+                stands.push((who, now.keeps + now.owes));
+            }
+            self.lines[who] = line;
+        }
+        Ok(stands)
+    }
+
+    /// MARGIN, after every step: each token's debt, its steps, and EVERY PERSON'S POSITION
+    /// AS IT TRULY IS NOW (the read `position`, never the row) against the tested model's
+    /// member. `charged`: both have charged interest up to now (TIME, above).
+    ///
+    /// A POSITION. Its step; its units: never more than the tested model's member, fewer by
+    /// at most what the last hand-over left him under it and `k - 1` for the `k` covers the
+    /// read answers for (one cover, and none: to the unit). ITS COUNTED COLLATERAL: never
+    /// more than the tested model's level counts for its member; fewer by no more than the
+    /// collateral of the units he holds fewer, and by what its rounding would have handed
+    /// back to him (nothing is handed back here). WHAT HE OWES, atoms: the same.
+    ///
+    /// A STEP. Who stands on it; whether a cover wrote its collateral a unit, and the figure
+    /// (but where a cover of a group of several wrote it: held at the cover, `group_covers`).
+    /// Its units: the tested model's level's and the units no member answers for (a group
+    /// of one: the level's, to the unit). Its counted collateral: what its members keep,
+    /// and while some of them have not handed over, at most the atoms it keeps for their
+    /// roundings; the tested model's level counts what ITS members count.
+    ///
+    /// A TOKEN'S DEBT. Its units: the tested model's and the units its steps keep that no
+    /// member answers for. With none of those: the debt, the interest earned, to the last
+    /// bit. With some: the debt is theirs too, and what is held is every borrower's debt in
+    /// atoms and the rounding below. The rate, always.
+    ///
+    /// THE ROUNDING (one figure here, `residual`; two there, `residual` and
+    /// `surplus_dust`): what this model booked and the atoms its groups still keep for
+    /// their members' roundings are what the tested model booked, the atoms its members
+    /// count more than ours keep, and the debt of the units no member answers for.
+    fn compare_margin(&mut self, charged: bool) -> Result<(), String> {
+        if let Some(e) = self.misread.take() {
+            return Err(e);
+        }
+        self.group_covers()?;
+        let stands = self.hand_overs()?;
+        self.seen.steps += 1;
         let book = &self.ours.s2.margin;
+        let (mut lead, mut back, mut lines) =
+            (self.lead.clone(), self.back.clone(), self.lines.clone());
+        let mut short = vec![[0i128; 2]; PEOPLE.len()];
+        let mut seen = self.seen;
+        // Atoms of each token: what our groups still keep for roundings; what the tested
+        // model's members count more than ours keep; and the debt of the spare units.
+        let (mut pending, mut under, mut spare_debt) = ([0u64; 2], [0u64; 2], [0i128; 2]);
         for (d, token) in [BASE, QUOTE].into_iter().enumerate() {
+            let c = 1 - d;
             let (ours, there) = (&book.debts[&(MK, token)], &self.t.debt[d]);
+            // Each step's members: what they keep, their units, the atoms under.
+            let mut sums: std::collections::BTreeMap<i32, (u64, u128, u64)> = Default::default();
+            for who in 0..PEOPLE.len() {
+                let name = PEOPLE[who];
+                let row = book.positions.get(&(name.to_string(), MK));
+                let read = self
+                    .ours
+                    .position(name, MK)
+                    .filter(|p| (p.token == QUOTE) as usize == d);
+                let member = there.pos[who].as_ref();
+                match (read.as_ref().filter(|p| p.units > 0), member) {
+                    (None, None) => {
+                        // Covered whole and not handed over: what the cover left him.
+                        let (Some(r), Some(row)) = (&read, row) else {
+                            continue;
+                        };
+                        let part = lines[who]
+                            .parts
+                            .iter()
+                            .find_map(|p| p.whole.map(|w| (p.units, w)));
+                        let Some((stood, (all, surplus))) = part else {
+                            return Err(format!(
+                                "{name} was covered whole here and not in the tested model"
+                            ));
+                        };
+                        let allowed = lead[who] + (r.covers as u128).saturating_sub(1);
+                        let fewer = stood.checked_sub(r.answers).filter(|f| *f <= allowed).ok_or_else(|| {
+                            format!(
+                                "{name}'s units as a whole cover found them: ours {}, tested {stood} (never more; fewer by at most {allowed})",
+                                r.answers
+                            )
+                        })?;
+                        let left = floor_of(surplus as u128, stood, all) as u64;
+                        let most = ceil_of(surplus as u128, fewer, all) as u64
+                            + left.saturating_sub(r.keeps + r.owes);
+                        let less = left.checked_sub(r.keeps).filter(|l| *l <= most).ok_or_else(|| {
+                            format!(
+                                "what the whole cover left {name}: his row keeps {}, the tested model paid him {left} (never more; fewer by at most {most})",
+                                r.keeps
+                            )
+                        })?;
+                        short[who][c] = less as i128;
+                        under[c] += less;
+                        seen.units_fewer = seen.units_fewer.max(fewer);
+                        seen.units_times += (fewer > 0) as u64;
+                        seen.atoms_fewer = seen.atoms_fewer.max(less);
+                        seen.atoms_times += (less > 0) as u64;
+                        // (What his closed group still keeps for him is counted below.)
+                        let _ = row;
+                    }
+                    (Some(r), Some(p)) => {
+                        if r.step != p.level {
+                            return Err(format!(
+                                "the {} steps: {name} stands on {} here and on {} in the tested model",
+                                NAME[d], r.step, p.level
+                            ));
+                        }
+                        if r.covers as usize != lines[who].parts.len() {
+                            return Err(format!(
+                                "{name}'s position answers for {} covers; the tested model covered him {} times since his row was written",
+                                r.covers,
+                                lines[who].parts.len()
+                            ));
+                        }
+                        let allowed = lead[who] + (r.covers as u128).saturating_sub(1);
+                        let fewer = p.units.checked_sub(r.units).filter(|f| *f <= allowed).ok_or_else(|| {
+                            format!(
+                                "{name}'s units of {} debt: ours {}, tested {} (never more; fewer by at most {allowed})",
+                                NAME[d], r.units, p.units
+                            )
+                        })?;
+                        let ratio = book.ratio(MK, token, r.step, Faults::NONE);
+                        let lock = self.t.locked_at(d, p.units, p.level);
+                        let for_fewer = match fewer {
+                            0 => 0,
+                            _ => ex_model::margin::counted(fewer, ratio).ok_or("overflow")?,
+                        };
+                        // What the tested model's rounding would have handed back: to a
+                        // row still behind, now; to one a hand-over of this step wrote,
+                        // from here on.
+                        let mut now_back = 0;
+                        if r.covers > 0 {
+                            now_back = lock.saturating_sub(r.keeps + r.owes);
+                        } else if let Some((_, then)) = stands.iter().rev().find(|h| h.0 == who) {
+                            back[who] += lock.saturating_sub(*then);
+                        }
+                        let most = for_fewer + back[who] + now_back;
+                        let less = lock.checked_sub(r.keeps).filter(|l| *l <= most).ok_or_else(|| {
+                            format!(
+                                "{name}'s collateral counted on the {} step {}: ours {}, tested {lock} (never more; fewer by at most {most})",
+                                NAME[d], r.step, r.keeps
+                            )
+                        })?;
+                        if charged {
+                            let a = ex_model::margin::owed(r.units, ours.sd, ours.shares);
+                            let b = ex_model::margin::owed(p.units, there.sd, there.shares);
+                            if a > b || (fewer == 0 && a != b) {
+                                return Err(format!(
+                                    "what {name} owes of {}: ours {a}, tested {b}",
+                                    NAME[d]
+                                ));
+                            }
+                        }
+                        short[who][c] = less as i128;
+                        under[c] += less;
+                        let sum = sums.entry(r.step).or_default();
+                        (sum.0, sum.1, sum.2) = (sum.0 + r.keeps, sum.1 + r.units, sum.2 + less);
+                        seen.units_fewer = seen.units_fewer.max(fewer);
+                        seen.units_times += (fewer > 0) as u64;
+                        seen.atoms_fewer = seen.atoms_fewer.max(less);
+                        seen.atoms_times += (less > 0) as u64;
+                        seen.reads_most = seen.reads_most.max(r.covers);
+                        if r.covers == 0 {
+                            // Up to date: the tested model's lines go on from its member,
+                            // what the loan cost from the row.
+                            let row = row.expect("a position has a row");
+                            lead[who] = fewer;
+                            lines[who].units = p.units;
+                            lines[who].cost = (row.principal, row.cost);
+                            lines[who].then = (row.principal, row.cost, row.units);
+                        }
+                    }
+                    (a, b) => {
+                        return Err(format!(
+                        "the {} steps: {name} stands at {:?} here and at {:?} in the tested model",
+                        NAME[d],
+                        a.map(|r| (r.step, r.units)),
+                        b.map(|p| (p.level, p.units))
+                    ))
+                    }
+                }
+            }
+            // THE STEPS.
+            let spare = ours.shares.checked_sub(there.shares).ok_or_else(|| {
+                format!(
+                    "the {} debt's units: ours {}, tested {}",
+                    NAME[d], ours.shares, there.shares
+                )
+            })?;
+            let steps: Vec<(i32, &ex_model::margin::Step)> = book
+                .steps
+                .range((MK, token, i32::MIN)..=(MK, token, i32::MAX))
+                .map(|((_, _, step), s)| (*step, s))
+                .collect();
+            let (here, levels): (Vec<i32>, Vec<i32>) = (
+                steps.iter().map(|s| s.0).collect(),
+                there.levels.keys().copied().collect(),
+            );
+            if here != levels {
+                return Err(format!(
+                    "the {} steps: ours {here:?}, tested {levels:?}",
+                    NAME[d]
+                ));
+            }
+            let mut over = 0u128;
+            for ((step, s), l) in steps.iter().zip(there.levels.values()) {
+                let (keeps, units, less) = sums.get(step).copied().unwrap_or_default();
+                if s.members as usize != l.members.len() {
+                    return Err(format!(
+                        "the {} steps: on step {step} stand {} here and {} in the tested model",
+                        NAME[d],
+                        s.members,
+                        l.members.len()
+                    ));
+                }
+                let written = !self.spare_ratio.contains(&(d, *step));
+                if s.ratio.is_zero() != (l.ratio == 0) || (written && s.ratio != w(l.ratio).shl(64))
+                {
+                    return Err(format!(
+                        "the exact collateral a unit on the {} step {step}: ours {:?}, tested {} times 2^64",
+                        NAME[d], s.ratio, l.ratio
+                    ));
+                }
+                let more = s
+                    .units
+                    .checked_sub(l.units)
+                    .filter(|m| s.members > 1 || *m == 0)
+                    .ok_or_else(|| {
+                        format!(
+                            "the {} steps: the units of step {step}: ours {}, tested {}",
+                            NAME[d], s.units, l.units
+                        )
+                    })?;
+                over += more;
+                let ratio = book.ratio(MK, token, *step, Faults::NONE);
+                let kept = s.locked.checked_sub(keeps);
+                let most = match (s.behind, s.units.saturating_sub(units)) {
+                    (0, _) => 0,
+                    (_, 0) => s.slack,
+                    (_, spare) => {
+                        s.slack + ex_model::margin::counted(spare, ratio).ok_or("overflow")?
+                    }
+                };
+                let kept = kept.filter(|k| *k <= most).ok_or_else(|| {
+                    format!(
+                        "the {} steps: step {step} counts {} and its members keep {keeps} (it keeps for their roundings at most {most})",
+                        NAME[d], s.locked
+                    )
+                })?;
+                if l.locked != keeps + less {
+                    return Err(format!(
+                        "the {} steps: the tested model's level {step} counts {}; its members here keep {keeps} and stand {less} atoms under its members",
+                        NAME[d], l.locked
+                    ));
+                }
+                pending[c] += kept;
+            }
+            if over != spare {
+                return Err(format!(
+                    "the {} debt's units: ours {} are {spare} more than the tested model's; the steps keep {over} that no member answers for",
+                    NAME[d], ours.shares
+                ));
+            }
+            // The groups covered whole: what they still keep for members who have not
+            // handed over is theirs or the pool's rounding.
+            for ((_, _, step, round), cl) in book
+                .closed
+                .range((MK, token, i32::MIN, 0)..=(MK, token, i32::MAX, u32::MAX))
+            {
+                let mut keeps = 0u64;
+                for name in PEOPLE {
+                    let row = book.positions.get(&(name.to_string(), MK));
+                    if row.is_some_and(|p| (p.token, p.step, p.round) == (token, *step, *round)) {
+                        keeps += self.ours.position(name, MK).map_or(0, |r| r.keeps);
+                    }
+                }
+                pending[c] += cl.left.checked_sub(keeps).ok_or_else(|| {
+                    format!(
+                        "the {} steps: the group covered whole on step {step} has {} left and its members keep {keeps}",
+                        NAME[d], cl.left
+                    )
+                })?;
+            }
             let differ = |what: &str, a: u128, b: u128| {
                 Err(format!("the {} {what}: ours {a}, tested {b}", NAME[d]))
             };
-            if charged && ours.sd != there.sd {
+            if charged && spare == 0 && ours.sd != there.sd {
                 return differ("debt", ours.sd, there.sd);
             }
-            if ours.shares != there.shares {
-                return differ("debt's units", ours.shares, there.shares);
+            if charged && ours.sd < there.sd {
+                return differ("debt", ours.sd, there.sd);
             }
             // (Our market was made in the world's first second, the tested one in second 0.)
             let since = there.rate_time + self.ahead as u64;
@@ -1251,61 +2186,43 @@ impl Both {
                     NAME[d], ours.rate, ours.rate_time, there.rate, there.rate_time, self.ahead
                 ));
             }
-            if charged && ours.earned != self.t.equity_interest[d] {
+            if charged && spare == 0 && ours.earned != self.t.equity_interest[d] {
                 return differ("interest earned", ours.earned, self.t.equity_interest[d]);
             }
-            // COVERS: what a cover's rounding leaves is kept in two figures there.
-            let rounding = self.t.residual[d] + self.t.surplus_dust[d];
-            if ours.residual != rounding {
-                return differ("rounding of payments and covers", ours.residual, rounding);
+            if spare > 0 {
+                spare_debt[d] = (ours.sd as i128 - there.sd as i128)
+                    - (ours.earned as i128 - self.t.equity_interest[d] as i128);
             }
-            // The steps (units, counted collateral, how many stand there) and who stands
-            // where with how many units.
-            // COVERS: and the exact collateral a unit a cover in part wrote (0: the ladder's).
-            let steps: Vec<(i32, u128, u64, usize, bool)> = book
-                .steps
-                .range((MK, token, i32::MIN)..=(MK, token, i32::MAX))
-                .map(|((_, _, step), s)| {
-                    let written = !s.ratio.is_zero();
-                    (*step, s.units, s.locked, s.members as usize, written)
-                })
-                .collect();
-            let levels: Vec<(i32, u128, u64, usize, bool)> = there
-                .levels
-                .iter()
-                .map(|(level, l)| (*level, l.units, l.locked, l.members.len(), l.ratio != 0))
-                .collect();
-            for (((_, _, step), s), l) in book
-                .steps
-                .range((MK, token, i32::MIN)..=(MK, token, i32::MAX))
-                .zip(there.levels.values())
-            {
-                if s.ratio != w(l.ratio).shl(64) {
-                    return Err(format!(
-                        "the exact collateral a unit on the {} step {step}: ours {:?}, tested {} times 2^64",
-                        NAME[d], s.ratio, l.ratio
-                    ));
-                }
+        }
+        // THE ROUNDING of each token.
+        for (d, token) in [BASE, QUOTE].into_iter().enumerate() {
+            let ours = book.debts[&(MK, token)].residual + ex_model::margin::fp(pending[d]);
+            let tested =
+                self.t.residual[d] + self.t.surplus_dust[d] + ex_model::margin::fp(under[d]);
+            // (With units no member answers for, their debt is in it; compared when both
+            // have charged interest up to now.)
+            if spare_debt[d] != 0 && !charged {
+                continue;
             }
-            let stand = |who: usize| {
-                book.positions
-                    .get(&(PEOPLE[who].to_string(), MK))
-                    .filter(|p| p.token == token)
-                    .map(|p| (p.step, p.units))
-            };
-            let ours_stand: Vec<_> = (0..PEOPLE.len()).map(stand).collect();
-            let there_stand: Vec<_> = there
-                .pos
-                .iter()
-                .map(|p| p.as_ref().map(|p| (p.level, p.units)))
-                .collect();
-            if (&steps, &ours_stand) != (&levels, &there_stand) {
+            if ours as i128 != tested as i128 + spare_debt[d] {
                 return Err(format!(
-                    "the {} steps: ours {steps:?} with {ours_stand:?}, tested {levels:?} with {there_stand:?}",
-                    NAME[d]
+                    "the {} rounding of payments and covers: ours {} with the {} atoms its groups keep for their members' roundings; tested {} with the {} atoms its members count more and {} of debt no member answers for",
+                    NAME[d],
+                    ours,
+                    pending[d],
+                    tested,
+                    under[d],
+                    spare_debt[d]
                 ));
             }
         }
+        (self.lead, self.back, self.lines, self.short, self.seen) =
+            (lead, back, lines, short, seen);
+        // The steps gone take their mark with them.
+        let book = &self.ours.s2.margin;
+        self.spare_ratio
+            .retain(|(d, step)| book.steps.contains_key(&(MK, [BASE, QUOTE][*d], *step)));
+        (self.groups, self.paired) = (vec![], 0);
         Ok(())
     }
 }
@@ -1315,26 +2232,14 @@ fn judge_margin(stream: &[MOp], faults: Faults) -> Result<(), String> {
     let mut b = Both::margin(faults);
     let mut charged = true;
     for (i, op) in stream.iter().enumerate() {
-        let done = match *op {
-            MOp::Wait(secs) => {
-                assert!(charged, "time passes twice with no action between");
-                charged = false;
-                b.step(Op::Wait(secs))
-            }
-            MOp::Poke(who) => b.step(Op::Poke(who)),
-            MOp::Put(who, token, amount) => b.moved(who, token, amount, true),
-            MOp::Out(who, token, amount) => b.moved(who, token, amount, false),
-            MOp::Buy(who, base) => b.margin_take(who, true, base),
-            MOp::Sell(who, base) => b.margin_take(who, false, base),
-            MOp::Take(who, buy, base) => b.take(who, buy, base),
-            MOp::Ask(who, m, base) => b.place(who, m, base, SELL),
-            MOp::Bid(who, m, base) => b.place(who, m, base, BUY),
-            MOp::LeastCover(atoms) => b.least_cover(atoms),
-            MOp::Line(ppm) => b.line(ppm),
-        };
+        if let MOp::Wait(_) = *op {
+            assert!(charged, "time passes twice with no action between");
+            charged = false;
+        }
+        let done = b.op(*op);
         charged |= !matches!(op, MOp::Wait(_));
-        done.and_then(|_| b.compare())
-            .and_then(|_| b.compare_margin(charged))
+        done.and_then(|_| b.compare_margin(charged))
+            .and_then(|_| b.compare())
             .map_err(|e| format!("step {i} ({op:?}): {e}"))?;
     }
     Ok(())
@@ -1390,7 +2295,7 @@ fn margin_streams_agree_with_the_tested_model() {
 fn margin_faults_are_seen() {
     for (fault, says) in [
         (Fault::MgCollateralPooled, "taker's quote"),
-        (Fault::MgInterestByTheHour, "the base debt:"),
+        (Fault::MgInterestByTheHour, "what taker owes of base:"),
         (Fault::MgUnitsRoundDown, "units of base debt"),
         (Fault::MgRateOneStep, "the base rate"),
         (Fault::MgInterestNotBooked, "the base interest earned"),
@@ -1428,6 +2333,13 @@ fn margin_faults_are_seen() {
 //   at every reserve. A take's surcharge is the tested model's, and the surcharge pots.
 // - THE CHARGE and THE ROUNDING: one pot and one figure a token here (the fee pot; the debt
 //   row's `residual`), two each there (`fees` and `penalty`; `residual` and `surplus_dust`).
+// - A COVER AND ITS MEMBERS (22 Dec): a cover here writes its group's record alone, and each
+//   member is brought to date by his hand-over (his own next action, or the collection). The
+//   tested model's cover is read member by member where it is made (`read_cover`), each
+//   cover of a group is held to it (`group_covers`), each hand-over to its member as those
+//   lines have him (`hand_overs`), and after every step every position as THE READ answers
+//   it (`compare_margin`). The file's head says where the tested model's side is set and
+//   what is not judged.
 
 impl Both {
     fn covers(faults: Faults) -> Both {
@@ -1439,6 +2351,14 @@ impl Both {
     /// plays: 1.25, which the tested model does not have; its own bound for a new loan is
     /// the weaker, and it files the loan on the step this model filed it on).
     fn covers_in(faults: Faults, world: &StreamWorld) -> Both {
+        Both::covers_at(faults, world, None)
+    }
+
+    /// The same with `sweep` set (None: its default). The tested model has no collection:
+    /// its member is covered at the cover, whoever acts. `sweep` 0 here: nobody collects,
+    /// a position is brought to date by its owner's own action alone, and its read answers
+    /// for every cover since.
+    fn covers_at(faults: Faults, world: &StreamWorld, sweep: Option<u32>) -> Both {
         let params = Params::r4();
         assert_eq!(params.nochase_window, 600);
         let mut b = Both::with_in(faults, params, world);
@@ -1450,21 +2370,47 @@ impl Both {
         b.ours
             .apply(1, "ex", &Action::Two(Action2::SetOpen { bits: PARTS | 1 }))
             .expect("margin opens");
-        if let Some(ppm) = world.open_margin {
-            let mut params = b.ours.s2.markets[&MK].params;
-            params.pos.open_margin_ppm = ppm;
-            b.ours
-                .apply(
-                    1,
-                    "ex",
-                    &Action::Two(Action2::SetParams { market: MK, params }),
-                )
-                .expect("the opening margin");
-        }
+        b.as_the_tested_model_counts(world.open_margin, sweep);
         b.ours
             .apply(1, PEOPLE[0], &Action::Two(Action2::Poke { market: MK }))
             .expect("the first clock step");
         b
+    }
+
+    /// THE ROUNDING ALLOWANCE, the one place. The tested model has none: it counts all the
+    /// collateral a level holds, for exactly what its members owe, and nothing in it can be
+    /// set to count atoms fewer or an atom of debt more. So THIS model is run with
+    /// `roundingAtoms` 0 and `roundingDebt` 0, where its filing and its covers are the tested
+    /// model's own figures, and the two are compared so. NOT JUDGED: any stream with the
+    /// allowance at another figure, the defaults (3 and 1) among them: a cover in part keeps
+    /// the allowance aside and writes another collateral a unit than the tested model's, so
+    /// the two part at the first cover. What the allowance does is held by the model's own
+    /// tests (`tests/rounding.rs`, the plays of `tests/margin.rs`). The vectors' files have
+    /// the allowance: each is tied to its stream step for step (`file_ends_elsewhere`), and
+    /// the judged run is that stream with the allowance at nothing.
+    ///
+    /// A PLAY'S SALE SIZED TO THE SPEED LIMIT (`fast`) was sized with the allowance at its
+    /// defaults: with it at nothing the limit cuts that take a few atoms short. The take is
+    /// then compared as it was filled, and the tested model is held to stop at the same
+    /// atom (`take`: handed twice as much, it fills exactly that and no more).
+    ///
+    /// (With it, the opening margin of the stream's world, where it sets one.)
+    fn as_the_tested_model_counts(&mut self, open_margin: Option<u32>, sweep: Option<u32>) {
+        let mut params = self.ours.s2.markets[&MK].params;
+        (params.cover.rounding_atoms, params.cover.rounding_debt) = (0, 0);
+        if let Some(sweep) = sweep {
+            params.cover.sweep = sweep;
+        }
+        if let Some(ppm) = open_margin {
+            params.pos.open_margin_ppm = ppm;
+        }
+        self.ours
+            .apply(
+                1,
+                "ex",
+                &Action::Two(Action2::SetParams { market: MK, params }),
+            )
+            .expect("the allowance at nothing, the opening margin");
     }
 
     fn our_params(&mut self, set: impl FnOnce(&mut MarginParams)) -> Result<(), String> {
@@ -1575,27 +2521,29 @@ fn run_stream(
     stream: &[MOp],
     faults: Faults,
 ) -> Result<(Vec<(usize, Made)>, Both), String> {
-    let mut b = Both::covers_in(faults, world);
+    run_stream_at(world, stream, faults, None)
+}
+
+/// The same with `sweep` set (None: its default).
+fn run_stream_at(
+    world: &StreamWorld,
+    stream: &[MOp],
+    faults: Faults,
+    sweep: Option<u32>,
+) -> Result<(Vec<(usize, Made)>, Both), String> {
+    run_stream_from(Both::covers_at(faults, world, sweep), stream)
+}
+
+/// A stream through both as `b` has them.
+fn run_stream_from(mut b: Both, stream: &[MOp]) -> Result<(Vec<(usize, Made)>, Both), String> {
     let mut charged = true;
     let mut all = vec![];
     for (i, op) in stream.iter().enumerate() {
-        let done = match *op {
-            MOp::Wait(secs) => {
-                assert!(charged, "time passes twice with no action between");
-                charged = false;
-                b.step(Op::Wait(secs))
-            }
-            MOp::Poke(who) => b.step(Op::Poke(who)),
-            MOp::Put(who, token, amount) => b.moved(who, token, amount, true),
-            MOp::Out(who, token, amount) => b.moved(who, token, amount, false),
-            MOp::Buy(who, base) => b.margin_take(who, true, base),
-            MOp::Sell(who, base) => b.margin_take(who, false, base),
-            MOp::Take(who, buy, base) => b.take(who, buy, base),
-            MOp::Ask(who, m, base) => b.place(who, m, base, SELL),
-            MOp::Bid(who, m, base) => b.place(who, m, base, BUY),
-            MOp::LeastCover(atoms) => b.least_cover(atoms),
-            MOp::Line(ppm) => b.line(ppm),
-        };
+        if let MOp::Wait(_) = *op {
+            assert!(charged, "time passes twice with no action between");
+            charged = false;
+        }
+        let done = b.op(*op);
         // NO CHASE: a take hands the pool quote (a purchase) or base (a sale). Where the
         // chase row of that token stands now, it stood for this take (covers come before
         // an action's own effect, and time does not pass inside one).
@@ -1608,13 +2556,8 @@ fn run_stream(
             b.paid.push((i, b.sur));
         }
         charged |= !matches!(op, MOp::Wait(_));
-        // MAKERS: ours are paid by claim, and a cover fills orders as a take does: every open
-        // order is claimed after each action (not after a wait: the claim would be the
-        // block's first action here and no action there).
         if charged {
-            for (maker, _, _, order) in b.orders.clone() {
-                let _ = b.ours.apply(b.now, PEOPLE[maker], &Action::Claim { order });
-            }
+            b.claims();
         }
         // The covers' own figures first, so that a difference is named by what made it.
         done.and_then(|_| b.compare_covers())
@@ -1899,7 +2842,7 @@ fn cover_faults_are_seen() {
         (
             "rising",
             Fault::CvRatioNoHair,
-            "the exact collateral a unit",
+            "the collateral a unit the cover of the base step 510 wrote",
         ),
         ("rising", Fault::CvChargeDropped, "charge: 0"),
         ("falling", Fault::CvChargeDoubled, "the covers made"),
@@ -1914,7 +2857,7 @@ fn cover_faults_are_seen() {
         (
             "crossing",
             Fault::CvSurplusTaken,
-            "rounding of payments and covers",
+            "what the whole cover left taker: his row keeps 0",
         ),
         ("crossing", Fault::CvChargeNotBooked, "fee pot"),
         ("rising", Fault::CvChargeNotBooked, "fee pot"),
@@ -1930,7 +2873,11 @@ fn cover_faults_are_seen() {
             Fault::CvCostEvenly,
             "we refuse the parameters: fault: cover short",
         ),
-        ("groups", Fault::CvSurplusToFirst, "taker's quote"),
+        (
+            "groups",
+            Fault::CvSurplusToFirst,
+            "what the whole cover left lender: his row keeps 9822328, the tested model paid him 4911164",
+        ),
         ("whole-ask", Fault::CvFillsUnpaid, "lender's quote"),
         ("bid", Fault::CvFillsUnpaid, "lender's base"),
         // (Interest for two years charged at once leaves the group short: the alarm.)
@@ -2013,9 +2960,32 @@ fn file_ends_elsewhere(
         Ok(m) => m,
         Err(e) => return vec![format!("the steps: {e}")],
     };
-    let (_, b) = run_stream(world, stream, Faults::NONE)
-        .unwrap_or_else(|e| panic!("{name}: the two differ at {e}"));
-    let here = &b.ours;
+    // THE FILE HAS THE ROUNDING ALLOWANCE (every parameter at its default) and the judged
+    // run has none (`as_the_tested_model_counts`). So the tie has two links: the file's own
+    // steps end where this model ends when it is walked through the stream with the file's
+    // parameters (here); and the judged run ends where the same walk ends with the
+    // allowance at nothing (`the_judged_runs_are_the_streams_with_no_allowance`).
+    ends_elsewhere(&walked(world, stream, Faults::NONE, &[]), &there)
+}
+
+/// The allowance at nothing, as a stream's walk sets it.
+const NO_ALLOWANCE: [(&str, u64); 2] = [("roundingAtoms", 0), ("roundingDebt", 0)];
+
+/// This model alone, walked through a stream of `world` as a file's runner drives it
+/// (`scenarios2::walk`), `set` set before the first step.
+fn walked(
+    world: &StreamWorld,
+    stream: &[MOp],
+    faults: Faults,
+    set: &[(&'static str, u64)],
+) -> Model {
+    ex_model::scenarios2::walk(world, stream, faults, set, &mut |_, _, _, _, _| {}).0
+}
+
+/// Everything in which `there` (the vector's, or the walk's) does not end where `here` (the
+/// judge's) ended: the market, its clock and parameters, the whole margin book, every
+/// person's spot and margin rows. Each line begins with what differs.
+fn ends_elsewhere(here: &Model, there: &Model) -> Vec<String> {
     let mut differ = Vec::new();
     if here.markets[&MK] != there.markets[&MK] {
         differ.push(format!(
@@ -2059,10 +3029,11 @@ fn file_ends_elsewhere(
 /// THE COVER VECTORS ARE THE STREAMS THE JUDGE COMPARES. `ex-vec gen` writes
 /// `stage2/cover-stream-<name>` from the same definitions (`scenarios2::cover_streams`).
 /// This model, set up as the file says and driven by the file's own steps, ends where the
-/// judge's run of the stream against the tested model left this model: the market, its clock
-/// and parameters, the whole margin book, every person's spot and margin rows. (That a
-/// file's `expect` is what this model answers is `ex-vec check`'s.) And each comparison is
-/// seen red: with a fault planted in the model the file drives, that thing ends elsewhere.
+/// stream's walk with the file's parameters ends (and the judged run where that walk ends
+/// with the allowance at nothing: `file_ends_elsewhere`): the market, its clock and
+/// parameters, the whole margin book, every person's spot and margin rows. (That a file's
+/// `expect` is what this model answers is `ex-vec check`'s.) And each comparison is seen
+/// red: with a fault planted in the model the file drives, that thing ends elsewhere.
 #[test]
 fn the_cover_vectors_are_the_streams_the_judge_compares() {
     let streams = cover_streams();
@@ -2138,8 +3109,12 @@ fn run_play(name: &str, faults: Faults) -> Result<(Vec<(usize, Made)>, Both), St
 #[test]
 fn the_plays_agree_with_the_tested_model() {
     let mut wrong = vec![];
-    for (name, _) in play_streams() {
-        let (made, b) = match run_play(name, Faults::NONE) {
+    for (name, stream) in play_streams() {
+        // (The plays of `BEHIND`: as far as the step before the finding; the rest of each
+        // is `the_plays_of_the_finding_are_held_past_it_by_the_model_alone`'s.)
+        let upto = BEHIND.iter().find(|b| b.0 == name).map(|b| b.1);
+        let stream = &stream[..upto.unwrap_or(stream.len())];
+        let (made, b) = match run_stream(&PLAY_WORLD, stream, Faults::NONE) {
             Ok(done) => done,
             Err(e) => {
                 wrong.push(format!("{name}: the two differ at {e}"));
@@ -2157,11 +3132,12 @@ fn the_plays_agree_with_the_tested_model() {
             // Six covers in part of the one position, of USD owed; of BTC owed.
             "long" => made.len() == 6 && parts(0, 1),
             "short" => made.len() == 6 && parts(0, 0),
-            // The two with one safety margin together, twice; then the third with them.
-            "three" => who == [2, 2, 3, 3] && parts(0, 1),
+            // The two with one safety margin together, as far as judged: their first cover.
+            // (The whole play: twice; then the third with them.)
+            "three" => who == [2] && parts(0, 1),
             // A day of quiet: ONE cover of a large part (a tenth and more of what the
             // covered owe), and an hour later only a least one.
-            "sale-1p5" | "sale-3p6" | "sale-10" | "sale-limit" => {
+            "sale-limit" => {
                 made.len() == 2
                     && parts(0, 1)
                     && made[0].1.part_ppm >= 100_000
@@ -2169,8 +3145,10 @@ fn the_plays_agree_with_the_tested_model() {
             }
             // The clock stepped every hour: the first hour's cover is as large, and one
             // follows in each of the twenty-four hours after it.
-            "sale-1p5-hourly" | "sale-3p6-hourly" | "sale-10-hourly" | "sale-limit-hourly" => {
-                made.len() == 25 && parts(0, 1) && made[0].1.part_ppm >= 100_000
+            "sale-limit-hourly" => made.len() == 25 && parts(0, 1) && made[0].1.part_ppm >= 100_000,
+            // The three in one group, as far as judged: their first cover, a large part.
+            _ if upto.is_some() => {
+                made.len() == 1 && who == [3] && parts(0, 1) && made[0].1.part_ppm >= 100_000
             }
             // Interest alone: small covers hour after hour, the rate at its top.
             "interest" => {
@@ -2245,6 +3223,1783 @@ fn the_play_vectors_are_the_plays_the_judge_compares() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// THE JUDGED RUNS ARE THE STREAMS WITH NO ALLOWANCE (the second link of the tie between a
+/// file and what the judge compares, `file_ends_elsewhere`): every cover stream, no chase
+/// stream and play, as the judge ran it against the tested model, left this model where the
+/// same stream's walk leaves it with `roundingAtoms` and `roundingDebt` at 0. Seen red: the
+/// walk with the allowance at its defaults, and the walk of a model with a fault planted.
+#[test]
+fn the_judged_runs_are_the_streams_with_no_allowance() {
+    let mut all: Vec<(&StreamWorld, &str, Vec<MOp>)> = vec![];
+    for (name, stream) in cover_streams().into_iter().chain(chase_streams()) {
+        all.push((&COVER_WORLD, name, stream));
+    }
+    for (name, stream) in play_streams() {
+        all.push((&PLAY_WORLD, name, stream));
+    }
+    let mut wrong = vec![];
+    for (world, name, stream) in &all {
+        // (A play of `BEHIND`: as far as it is judged step for step.)
+        let upto = BEHIND.iter().find(|b| b.0 == *name).map(|b| b.1);
+        let stream = &stream[..upto.unwrap_or(stream.len())];
+        let (_, b) = run_stream(world, stream, Faults::NONE)
+            .unwrap_or_else(|e| panic!("{name}: the two differ at {e}"));
+        let differ = ends_elsewhere(&b.ours, &walked(world, stream, Faults::NONE, &NO_ALLOWANCE));
+        if !differ.is_empty() {
+            let short: Vec<&str> = differ.iter().map(|d| &d[..d.len().min(200)]).collect();
+            wrong.push(format!("{name}: {short:#?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let (world, _, stream) = all.iter().find(|s| s.1 == "rising").expect("a stream");
+    let (_, b) = run_stream(world, stream, Faults::NONE).expect("it agreed above");
+    for (faults, set, says) in [
+        (Faults::NONE, &[][..], "the margin book:"),
+        (
+            Faults::one(Fault::CvChargeNotBooked),
+            &NO_ALLOWANCE[..],
+            "the market:",
+        ),
+    ] {
+        let differ = ends_elsewhere(&b.ours, &walked(world, stream, faults, set));
+        assert!(
+            differ.iter().any(|d| d.starts_with(says)),
+            "a walk that is not the judged run is not seen as `{says}`"
+        );
+    }
+}
+
+// ----- the finding of 22 Dec: a group of several covered again before all handed over -----
+
+/// THE PLAYS WITH SEVERAL BORROWERS IN ONE GROUP (`three`: two in one; the six sales: three
+/// in one), and where each parts from the tested model: the step, and what the judge says
+/// there (`finding_a_group_of_several...`). Each is judged step for step as far as the
+/// step before. (`three` joined the list with the collection at ONE an action, 22 Dec:
+/// with two an action both of its group had handed over before their second cover.)
+const BEHIND: [(&str, usize, &str); 7] = [
+    ("three", 61, "quote through the pool"),
+    (
+        "sale-1p5",
+        61,
+        "the collateral a unit the cover of the quote step -138 wrote",
+    ),
+    (
+        "sale-1p5-hourly",
+        61,
+        "the collateral a unit the cover of the quote step -138 wrote",
+    ),
+    (
+        "sale-3p6",
+        68,
+        "the collateral a unit the cover of the quote step -134 wrote",
+    ),
+    ("sale-3p6-hourly", 68, "the covers made"),
+    (
+        "sale-10",
+        93,
+        "the collateral a unit the cover of the quote step -120 wrote",
+    ),
+    (
+        "sale-10-hourly",
+        93,
+        "the collateral a unit the cover of the quote step -120 wrote",
+    ),
+];
+
+/// A play of `BEHIND` through both with nothing compared: the first step whose covers are
+/// not the same in both, and the two (ours, the tested model's).
+fn first_cover_apart(name: &str) -> Option<(usize, Vec<Made>, Vec<Made>)> {
+    let plays = play_streams();
+    let stream = &plays.iter().find(|p| p.0 == name).expect("a play").1;
+    let mut b = Both::covers_in(Faults::NONE, &PLAY_WORLD);
+    for (i, op) in stream.iter().enumerate() {
+        b.op(*op).ok()?;
+        if !matches!(op, MOp::Wait(_)) {
+            b.claims();
+        }
+        if b.made[0] != b.made[1] {
+            return Some((i, b.made[0].clone(), b.made[1].clone()));
+        }
+        (b.made, b.groups, b.handed, b.covered, b.paired) =
+            ([vec![], vec![]], vec![], vec![], vec![], 0);
+    }
+    None
+}
+
+/// FINDING (22 Dec; the owner's to rule, AS BUILT STANDS): A GROUP OF SEVERAL MEMBERS THAT
+/// IS COVERED AGAIN BEFORE ALL OF THEM HAVE HANDED OVER IS COUNTED FOR ATOMS FEWER THAN THE
+/// TESTED MODEL COUNTS IT FOR. The tested model starts a cover from the sum of its members'
+/// own counted collateral. This model's cover reads the group's record alone, and of a
+/// member who has not handed over the record cannot say what he will keep (each is rounded
+/// up): it starts from what the group holds for certain, the record less the atoms kept
+/// for the members' roundings, one a member but one. What is true, in four points (each
+/// held at every cover by the model's own proof, `tests/common/per_borrower.rs`):
+/// 1. A group of one, and a group all of whose members have handed over: the cover starts
+///    from the members' sum, the tested model's to the atom (every other stream and play
+///    the judge runs).
+/// 2. A group of several covered again before all its members have handed over: the cover
+///    starts UNDER the members' sum by at most `members - 1` atoms for this cover, and by
+///    the atoms its members still behind already stand under the tested model's figure
+///    from the covers before (it carries while somebody stays behind, and ends when all
+///    have handed over: point 1).
+/// 3. Each member then keeps never more than the tested model's member, and fewer by at
+///    most his share of that difference, rounded up.
+/// 4. All of it goes to the pool's rounding, never to a borrower.
+///
+/// THE PLAY (`sale-3p6`, the allowance at nothing, the collection at its default of one an
+/// action): three owe USD in one group. Step 66, a clock step: its first cover in part;
+/// the action's collection hands over for one of the three. Step 68, a clock step an hour
+/// later: its second cover, with two behind. The tested model's level counts 2 atoms more
+/// than this model's cover starts from, and after it all three keep ONE atom of BTC fewer
+/// than the tested model's members (maker and lender with the tested model's units; taker
+/// one unit under it). (With the collection at 2, as it was when this was found, one was
+/// behind at the second cover, and the figures were the same.)
+///
+/// WHAT FOLLOWS in the same plays: counted for atoms fewer, the group's next cover comes
+/// earlier or larger than in the tested model's own run (pinned below), and from there the
+/// two cannot be compared step for step: the plays are held from there by the model alone
+/// (`the_plays_of_the_finding_are_held_past_it_by_the_model_alone`).
+#[test]
+fn finding_a_group_of_several_covered_again_before_all_handed_over_is_counted_atoms_fewer() {
+    let plays = play_streams();
+    for (name, step, says) in BEHIND {
+        let stream = &plays.iter().find(|p| p.0 == name).expect("a play").1;
+        let said = run_stream(&PLAY_WORLD, stream, Faults::NONE)
+            .err()
+            .unwrap_or_default();
+        assert!(
+            said.starts_with(&format!("step {step} (")) && said.contains(says),
+            "{name}: the finding is not where it was: {said}"
+        );
+    }
+    // THE PLAY, figure for figure.
+    let stream = &plays.iter().find(|p| p.0 == "sale-3p6").expect("a play").1;
+    let (_, mut b) = run_stream(&PLAY_WORLD, &stream[..68], Faults::NONE).expect("so far the same");
+    let group = b.ours.s2.margin.steps[&(MK, QUOTE, -134)].clone();
+    let level = b.t.debt[tm::QUOTE].levels[&-134].locked;
+    assert_eq!(
+        (group.members, group.behind, group.slack, level - (group.locked - group.slack)),
+        (3, 2, 2, 2),
+        "three in the group, two behind, two atoms kept for their roundings: the cover starts two atoms under the tested model's level"
+    );
+    b.op(stream[68]).expect("the clock step");
+    let keeps: Vec<(u64, u64, bool)> = [MAKER, TAKER, 3]
+        .into_iter()
+        .map(|who| {
+            let ours = b.ours.position(PEOPLE[who], MK).expect("a position");
+            let p = b.t.debt[tm::QUOTE].pos[who].clone().expect("a member");
+            (
+                ours.keeps,
+                b.t.locked_at(tm::QUOTE, p.units, p.level),
+                ours.units == p.units,
+            )
+        })
+        .collect();
+    assert_eq!(
+        keeps,
+        [
+            (1_025_628_037, 1_025_628_038, true),
+            (1_256_841_925, 1_256_841_926, false),
+            (980_626_888, 980_626_889, true),
+        ],
+        "maker, taker, lender: what each keeps here, what the tested model's member counts, whether with the same units (taker stands one unit of 298,536,769,054,145 under it)"
+    );
+    // WHAT FOLLOWS: the first cover that is not the tested model's, in the plays stepped
+    // every hour: (the step; our second and the tested model's; what each bought).
+    let apart = |name: &str| {
+        let (step, ours, tested) = first_cover_apart(name).expect("they part");
+        (
+            step,
+            (ours[0].time, tested[0].time),
+            (ours[0].bought, tested[0].bought),
+        )
+    };
+    assert_eq!(
+        apart("sale-1p5-hourly"),
+        (65, (94_036, 94_044), (73_030, 73_030)),
+        "eight seconds earlier"
+    );
+    assert_eq!(
+        apart("sale-3p6-hourly"),
+        (68, (83_100, 83_100), (15_242_758, 15_231_458)),
+        "one part of 2^20 larger"
+    );
+    assert_eq!(
+        apart("sale-10-hourly"),
+        (99, (90_333, 90_334), (1_245_737, 1_245_737)),
+        "a second earlier"
+    );
+}
+
+/// Every stream and play, with its world.
+fn all_streams() -> Vec<(&'static StreamWorld, &'static str, Vec<MOp>)> {
+    let mut all: Vec<(&StreamWorld, &str, Vec<MOp>)> = vec![];
+    for (name, stream) in cover_streams().into_iter().chain(chase_streams()) {
+        all.push((&COVER_WORLD, name, stream));
+    }
+    for (name, stream) in play_streams() {
+        all.push((&PLAY_WORLD, name, stream));
+    }
+    all
+}
+
+/// THE OWNER ACTS AFTER HIS COVERS: a cover stream of each token owed, and at its end the
+/// borrower puts collateral in (his own action: his position is brought to date and filed
+/// anew), a minute passes, and the clock is stepped. With nobody collecting his hand-over
+/// answers for every cover of the stream.
+fn owner_streams() -> Vec<(&'static StreamWorld, &'static str, Vec<MOp>)> {
+    let covers = cover_streams();
+    let of = |name: &str| {
+        covers
+            .iter()
+            .find(|s| s.0 == name)
+            .expect("a stream")
+            .1
+            .clone()
+    };
+    let then = |token: usize, amount: u64| {
+        [
+            MOp::Put(TAKER, token, amount),
+            MOp::Wait(60),
+            MOp::Poke(OTHER),
+        ]
+    };
+    let mut rising = of("rising");
+    rising.extend(then(1, 1_000_000));
+    let mut falling = of("falling");
+    falling.extend(then(0, 10_000));
+    vec![
+        (&COVER_WORLD, "rising-then", rising),
+        (&COVER_WORLD, "falling-then", falling),
+    ]
+}
+
+/// NOBODY COLLECTS (`sweep` 0): every stream and play again, the positions brought to date
+/// by their owners' own actions alone. After every step each position's READ answers for
+/// all the covers since its row was written, and is held to the bounds of that many
+/// (`compare_margin`); when the owner acts, the tested model's member is set to the row
+/// written (`the_row_as_written`), and the two go on to the atom. What the runs are there
+/// to reach is said as their premise: reads that answer for more than one cover, a
+/// position found units under the tested model's member, and a member set.
+///
+/// NOT JUDGED WITH `sweep` 0, each for the finding (a group of several covered again
+/// before all of its members have handed over; with nobody collecting, at its second
+/// cover): the plays of `BEHIND`. Each is held to part from the tested
+/// model, so that the list cannot outlive its reason.
+#[test]
+fn the_streams_agree_with_the_tested_model_when_nobody_collects() {
+    let several = BEHIND.map(|b| b.0);
+    let (mut sum, mut wrong) = (Saw::default(), vec![]);
+    // (The streams in which the owner acts after his covers: as built, too.)
+    for (world, name, stream) in owner_streams() {
+        if let Err(e) = run_stream(world, &stream, Faults::NONE) {
+            wrong.push(format!("{name}: the two differ at {e}"));
+        }
+    }
+    for (world, name, stream) in all_streams().into_iter().chain(owner_streams()) {
+        let done = run_stream_at(world, &stream, Faults::NONE, Some(0));
+        match (done, several.contains(&name)) {
+            (Ok((_, b)), false) => {
+                sum.add(&b.seen);
+                let differ = ends_elsewhere(
+                    &b.ours,
+                    &walked(world, &stream, Faults::NONE, &NOBODY_COLLECTS),
+                );
+                if !differ.is_empty() {
+                    wrong.push(format!("{name}: the judged run is not the stream's walk"));
+                }
+            }
+            (Err(_), true) => {}
+            (Ok(_), true) => wrong.push(format!("{name}: agrees, and is listed as not judged")),
+            (Err(e), _) => wrong.push(format!("{name}: the two differ at {e}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(
+        sum.covers_most > 2 && sum.handed_fewer > 0 && sum.sets > 0 && sum.reads_most > 2,
+        "the runs do not reach what they are there for: {sum:?}"
+    );
+}
+
+/// The allowance at nothing and nobody collecting, as a stream's walk sets them.
+const NOBODY_COLLECTS: [(&str, u64); 3] = [("roundingAtoms", 0), ("roundingDebt", 0), ("sweep", 0)];
+
+/// WHAT THE JUDGE SAW (printed; run with `--ignored --nocapture`): over every stream and
+/// play it compares step for step (the plays of `BEHIND` as far as the step before the
+/// finding), how many steps were compared, how many covers and hand-overs, how many
+/// hand-overs answered for more than one cover, and the largest difference of each figure.
+#[test]
+#[ignore]
+fn what_the_judge_saw() {
+    let mut all: Vec<(&StreamWorld, &str, Vec<MOp>)> = vec![];
+    for (name, stream) in cover_streams().into_iter().chain(chase_streams()) {
+        all.push((&COVER_WORLD, name, stream));
+    }
+    for (name, stream) in play_streams() {
+        all.push((&PLAY_WORLD, name, stream));
+    }
+    let mut sum = Saw::default();
+    for (world, name, stream) in &all {
+        let upto = BEHIND.iter().find(|b| b.0 == *name).map(|b| b.1);
+        let stream = &stream[..upto.unwrap_or(stream.len())];
+        let (_, b) = run_stream(world, stream, Faults::NONE)
+            .unwrap_or_else(|e| panic!("{name}: the two differ at {e}"));
+        println!("{name}: {} of its steps; {:?}", stream.len(), b.seen);
+        sum.add(&b.seen);
+    }
+    println!("IN ALL, as built (the collection at its default): {sum:?}");
+    let mut sum = Saw::default();
+    all.extend(owner_streams());
+    for (world, name, stream) in &all {
+        match run_stream_at(world, stream, Faults::NONE, Some(0)) {
+            Ok((_, b)) => {
+                println!("{name}, nobody collecting: {:?}", b.seen);
+                sum.add(&b.seen);
+            }
+            Err(e) => println!(
+                "{name}, nobody collecting: NOT JUDGED past {}",
+                &e[..e.len().min(110)]
+            ),
+        }
+    }
+    println!("IN ALL, sweep 0: {sum:?}");
+    for (name, _, _) in BEHIND {
+        for set in [&NO_ALLOWANCE[..], &[][..]] {
+            let done = held_past_the_finding(name, Faults::NONE, set)
+                .unwrap_or_else(|e| panic!("{name}, {set:?}: {e}"));
+            let s = done.reference.seen;
+            println!(
+                "{name}, whole, the allowance {}: {} covers before all had handed over; a start at most {} under the members' sum; a member at most {} under the tested design's line, the group together {}; a row written at most {} under it; {:?}",
+                if set.is_empty() { "at its defaults" } else { "at nothing" },
+                s.again, s.start_under, s.under_most, s.under_group, s.under_handed, done.ahead
+            );
+        }
+    }
+}
+
+/// The last three figures of a line of the judge: ours, the tested model's, the bound.
+fn figures(line: &str) -> (i128, i128, i128) {
+    let mut all: Vec<i128> = vec![];
+    let mut digits = String::new();
+    for c in line.chars().chain([' ']) {
+        if c.is_ascii_digit() {
+            digits.push(c);
+        } else if !digits.is_empty() {
+            all.push(digits.parse().expect("a figure"));
+            digits.clear();
+        }
+    }
+    let n = all.len();
+    assert!(n >= 3, "no three figures in: {line}");
+    (all[n - 3], all[n - 2], all[n - 1])
+}
+
+/// EVERY BOUND IS AS TIGHT AS THE NOTES STATE. For each bound a fault planted in the model
+/// that puts ONE figure exactly one unit or one atom outside it: the judge's own line for
+/// that figure turns red, and the line's figures are read back: ours is one over the
+/// tested model's where the bound is "never more", and under it by the bound and one where
+/// it is "fewer by at most". (A bound wider by one would leave each of these green.)
+///
+/// With one cover between (`k = 1`) every bound is nothing: one off is red. With two
+/// (`quiet`: the taker is covered twice before anybody acts) the bounds are `k - 1` units,
+/// the collateral of the unit fewer, `k - 1` atoms and the part of the unit fewer, and
+/// `k - 1` atoms of his part of what the covers bought: the faults for more than one cover
+/// add to what the two covers themselves left (a unit, nothing, an atom, an atom under).
+#[test]
+fn a_fault_one_outside_each_bound_is_seen() {
+    let all = all_streams();
+    // (the fault; the stream; `sweep`; the line; ours is OVER the tested model's)
+    let cases: [(Fault, &str, Option<u32>, &str, bool); 20] = [
+        // THE UNITS: never more; at most k - 1 fewer.
+        (
+            Fault::CaUnitOver,
+            "three",
+            None,
+            "maker's units at a hand-over for 1 covers",
+            true,
+        ),
+        (
+            Fault::CaUnitsRoundDown,
+            "rising",
+            None,
+            "taker's units at a hand-over for 1 covers",
+            false,
+        ),
+        (
+            Fault::CaManyUnitFewer,
+            "quiet",
+            None,
+            "taker's units at a hand-over for 2 covers",
+            false,
+        ),
+        (
+            Fault::CaUnitsRoundDown,
+            "rising",
+            Some(0),
+            "taker's units of base debt",
+            false,
+        ),
+        (
+            Fault::CaManyUnitFewer,
+            "quiet",
+            Some(0),
+            "taker's units of base debt",
+            false,
+        ),
+        // THE COLLATERAL HIS ROW KEEPS: never more; fewer by the collateral of the units
+        // he holds fewer.
+        (
+            Fault::CaAtomBack,
+            "rising",
+            Some(0),
+            "taker's collateral counted on the base step 510",
+            true,
+        ),
+        (
+            Fault::CaAtomBack,
+            "sale-1p5",
+            None,
+            "maker's collateral counted on the quote step -138",
+            true,
+        ),
+        (
+            Fault::CaAtomTaken,
+            "rising",
+            None,
+            "taker's collateral counted on the base step 510",
+            false,
+        ),
+        (
+            Fault::CaManyAtomsTaken,
+            "quiet",
+            None,
+            "taker's collateral counted on the base step 510",
+            false,
+        ),
+        // ... of a group covered whole: his part of what the cover left.
+        (
+            Fault::CaLeftOver,
+            "whole-ask",
+            Some(0),
+            "what the whole cover left taker",
+            true,
+        ),
+        (
+            Fault::CaLeftUnder,
+            "whole-ask",
+            None,
+            "what the whole cover left taker",
+            false,
+        ),
+        // PRINCIPAL AND COST: never more; lower by at most k - 1 and the part of the
+        // units he holds fewer.
+        (
+            Fault::CaPrincipalOver,
+            "rising",
+            None,
+            "taker's principal at a hand-over for 1 covers",
+            true,
+        ),
+        (
+            Fault::MgPartRoundsUp,
+            "rising",
+            None,
+            "taker's principal at a hand-over for 1 covers",
+            false,
+        ),
+        (
+            Fault::CaManyPrincipalLower,
+            "quiet",
+            None,
+            "taker's principal at a hand-over for 2 covers",
+            false,
+        ),
+        (
+            Fault::CaCostLower,
+            "rising",
+            None,
+            "taker's cost at a hand-over for 1 covers",
+            false,
+        ),
+        // HIS PART OF WHAT THE COVERS BOUGHT AND CHARGED: within k - 1.
+        (
+            Fault::CaPartOver,
+            "rising",
+            None,
+            "taker's part of what 1 covers bought",
+            true,
+        ),
+        (
+            Fault::CaChargePartOver,
+            "rising",
+            None,
+            "taker's part of what 1 covers charged",
+            true,
+        ),
+        (
+            Fault::CaManyPartUnder,
+            "quiet",
+            None,
+            "taker's part of what 2 covers bought",
+            false,
+        ),
+        // THE UNITS A COVER TAKES: at most one a member but one fewer than the tested
+        // model's members add up to.
+        (
+            Fault::CaSpareOver,
+            "rising",
+            None,
+            "the units the cover of the base step 510 took",
+            false,
+        ),
+        (
+            Fault::CaSpareOver,
+            "three",
+            None,
+            "the units the cover of the quote step",
+            false,
+        ),
+    ];
+    let mut wrong = vec![];
+    for (fault, name, sweep, line, over) in cases {
+        let (world, _, stream) = all.iter().find(|s| s.1 == name).expect("a stream");
+        let upto = BEHIND
+            .iter()
+            .find(|b| b.0 == name)
+            .map_or(stream.len(), |b| b.1);
+        let stream = &stream[..upto];
+        if let Err(e) = run_stream_at(world, stream, Faults::NONE, sweep) {
+            wrong.push(format!("{name}, no fault: {e}"));
+            continue;
+        }
+        let said = match run_stream_at(world, stream, Faults::one(fault), sweep) {
+            Ok(_) => {
+                wrong.push(format!("{fault:?} on {name}: not seen"));
+                continue;
+            }
+            Err(e) => e,
+        };
+        if !said.contains(line) {
+            wrong.push(format!("{fault:?} on {name}: seen by another line: {said}"));
+            continue;
+        }
+        let (ours, tested, bound) = figures(&said);
+        let outside = if over {
+            ours - tested
+        } else {
+            tested - ours - bound
+        };
+        if outside != 1 {
+            wrong.push(format!(
+                "{fault:?} on {name}: {outside} outside its bound, not one: {said}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// ----- the join of a group in use ----------------------------------------------------------
+
+/// THE JOIN OF A GROUP IN USE, the one place. With every step of a token in use
+/// (`stepsMax`) a filing that would need another JOINS the nearest group in use that counts
+/// less collateral than it has; what it holds beyond that group's count is not counted.
+/// The tested model has no join: past its cap (`max_ratio_levels`) it refuses a loan that
+/// needs a new level, and lets any other filing take one. That is a difference by design.
+///
+/// HOW THE TESTED MODEL'S SIDE IS SET: it is told the step this model filed, as for every
+/// loan and every filing (`Borrow`, `SetLevel`: the mappings of margin, above). A level in
+/// use takes a member at any count, so its member stands on the level this model's joined,
+/// counted at that level's figure as here, and the two are compared as everywhere: to the
+/// atom. Both run with ONE step a token: taker borrows, maker with half as much collateral
+/// again a unit joins his group; the line is raised and the group of two is covered in
+/// part twice.
+///
+/// NOT JUDGED: what the tested model would have done of itself where this model joins
+/// (refuse the loan with its `position: ratio level cap`), and this model's own refusal
+/// where every group in use counts more than he has (`needs more collateral: N`; the
+/// tested model has no such figure). The model's own tests hold both (`tests/margin.rs`).
+fn joined(faults: Faults, makers: u64) -> Result<Both, String> {
+    let (_, b) = run_stream_from(one_step_a_token(faults)?, &join_stream(makers))?;
+    Ok(b)
+}
+
+/// Both with ONE step a token (here) and one level a token (the tested model).
+fn one_step_a_token(faults: Faults) -> Result<Both, String> {
+    let mut b = Both::covers_at(faults, &COVER_WORLD, None);
+    b.our_params(|p| p.pos.steps_max = 1)?;
+    b.t.p.max_ratio_levels = 1;
+    Ok(b)
+}
+
+/// Taker borrows; maker, borrowing `makers`, joins his group; the line is raised twice.
+fn join_stream(makers: u64) -> [MOp; 12] {
+    [
+        MOp::Put(TAKER, 1, 6_000_000),
+        MOp::Sell(TAKER, 500_000),
+        MOp::Put(MAKER, 1, 18 * makers),
+        MOp::Sell(MAKER, makers),
+        MOp::Wait(300),
+        MOp::Poke(OTHER),
+        MOp::Line(100_000),
+        MOp::Wait(300),
+        MOp::Poke(OTHER),
+        MOp::Line(150_000),
+        MOp::Wait(300),
+        MOp::Poke(OTHER),
+    ]
+}
+
+#[test]
+fn a_borrower_who_joins_a_group_in_use_stands_where_the_tested_model_is_told() {
+    let b = joined(Faults::NONE, 300_000).unwrap_or_else(|e| panic!("the two differ at {e}"));
+    // What the stream is there to reach: one step, two on it, covered as a group of two.
+    let (taker, maker) = (b.position(TAKER), b.position(MAKER));
+    assert!(
+        taker.is_some() && taker.map(|p| (p.0, p.2)) == maker.map(|p| (p.0, p.2)),
+        "the two do not stand on one step: {taker:?}, {maker:?}"
+    );
+    assert_eq!(b.t.debt[0].levels.len(), 1, "one level in the tested model");
+    assert!(
+        b.seen.members_most == 2 && b.seen.covers >= 2,
+        "the group of two was not covered twice: {:?}",
+        b.seen
+    );
+    // No vanity: with the cap not held he takes a step of his own, and the tested model,
+    // told that step with one level at most, refuses the loan.
+    let said = joined(Faults::one(Fault::MgStepsMaxOff), 300_000).err();
+    assert_eq!(
+        said.as_deref(),
+        Some("step 3 (Sell(1, 300000)): the tested model refuses the loan: position: ratio level cap"),
+        "MgStepsMaxOff is planted"
+    );
+}
+
+/// FINDING (22 Dec, by the stream above with two EQUAL loans; the owner's to rule, AS BUILT
+/// STANDS): IN A GROUP OF SEVERAL A MEMBER'S PART OF WHAT A COVER BOUGHT (the figure of his
+/// event 15) CAN BE ONE ATOM UNDER HIS PART BY THE TESTED MODEL'S LEVEL, WITH ONE COVER
+/// BETWEEN. The notes say "the same for one cover". A group of several keeps units no
+/// member answers for (one a member but one, for its members' roundings), and a member's
+/// part is by his units of ALL the group's units; the tested model's level has its
+/// members' units alone. The two are the same atom unless his part is a whole number of
+/// atoms to within the part of those spare units (a few millionths of an atom here): then
+/// this model's is the atom under. Two members with the SAME units and an even number of
+/// atoms bought is such a case, and certain.
+///
+/// THE PLAY: taker and maker each borrow 500,000 base in the same second (one step a
+/// token: maker joins taker's group; the same units). Step 6, the line is raised: the
+/// group's first cover, and both are handed over for. Step 9, raised again: the cover buys
+/// 208,348 atoms; the tested model's part for maker is 104,174, his event here says 104,173.
+/// Only the event's figure: his units, his collateral and what his loan cost agree.
+#[test]
+fn finding_a_members_part_of_what_a_cover_bought_is_an_atom_under_at_an_exact_share() {
+    let said = joined(Faults::NONE, 500_000).err().unwrap_or_default();
+    assert_eq!(
+        said,
+        "step 9 (Line(150000)): maker's part of what 1 covers bought: ours 104173; by his units of the tested model's levels 104174 (within 0)"
+    );
+    // The cover of that step itself is the same in both, and what it bought is twice the
+    // tested model's part: maker's part is a whole number of atoms.
+    let mut b = one_step_a_token(Faults::NONE).expect("both");
+    for op in &join_stream(500_000)[..9] {
+        b.op(*op).expect("so far");
+        if !matches!(op, MOp::Wait(_)) {
+            b.claims();
+        }
+    }
+    b.made[0].clear();
+    b.made[1].clear();
+    b.op(join_stream(500_000)[9]).expect("the line is raised");
+    let bought = |made: &[Made]| made.iter().map(|c| c.bought).collect::<Vec<_>>();
+    assert_eq!(
+        (bought(&b.made[0]), bought(&b.made[1])),
+        (vec![208_348], vec![208_348]),
+        "what the second cover bought, here and in the tested model"
+    );
+}
+
+// ----- a deposit after covers in part --------------------------------------------------------
+
+/// THE WORLD OF THE PIN (the model's own play, `tests/cover_accounting.rs`
+/// `three_covered_in_part`) AS FAR AS THE TESTED MODEL TAKES IT. The pin's pool is a
+/// thousand times the streams', so that three loans of about a millionth of it stand on
+/// one step; the tested model's amounts end at 2^40 - 1 atoms, so the pool here is seven
+/// times the streams' (1,050,000,000,000 quote), the largest whole multiple it takes. The
+/// same loans, the same raises of the line; the opening margin at the line's own figure.
+/// (And the allowance at nothing, as in every judged run: the figures here are not the
+/// pin's own to the atom.)
+const PIN_WORLD: StreamWorld = StreamWorld {
+    precisions: (4, 4),
+    pool: (7_000_000_000, 1_050_000_000_000),
+    rich: 1 << 41,
+    open_margin: Some(1_000_000),
+    start: 300,
+};
+
+/// The three of the pin and what each borrows, base atoms: taker is its `m1` (the third
+/// is "lender", the fourth of `PEOPLE`).
+const PIN: [(usize, u64); 3] = [(TAKER, 1_000_003), (MAKER, 2_500_001), (3, 777_777)];
+
+/// THE PLAY OF THE PIN up to the deposit: the first `members` of the three sell base they
+/// borrow, each with eighteen times as much quote of his own (one step); then the line is
+/// raised once for each of `covers` covers in part, ten minutes apart (0.12, 0.135, ...;
+/// a clock step first, so that both have charged the ten minutes before the line moves).
+/// `settled`: after each raise everybody is handed over for (a poke each: the collection
+/// takes one an action), so that no cover finds a member behind. Not `settled`: the play
+/// is run with nobody collecting, and every cover after the first finds all behind.
+fn pin_stream(members: usize, covers: u32, settled: bool) -> Vec<MOp> {
+    let mut stream = vec![];
+    for (who, size) in &PIN[..members] {
+        stream.push(MOp::Put(*who, 1, 18 * size));
+        stream.push(MOp::Sell(*who, *size));
+    }
+    // (A cover of any size is made, as in the pin.)
+    stream.push(MOp::LeastCover(1));
+    for i in 0..covers {
+        stream.extend(raised(members, i, settled));
+    }
+    stream
+}
+
+/// Ten minutes on, a clock step; the line is raised for the cover after `i` covers; and,
+/// `settled`, everybody is handed over for.
+fn raised(members: usize, i: u32, settled: bool) -> Vec<MOp> {
+    let mut stream = vec![
+        MOp::Wait(600),
+        MOp::Poke(OTHER),
+        MOp::Line(120_000 + 15_000 * i),
+    ];
+    if settled {
+        stream.extend(std::iter::repeat_n(MOp::Poke(OTHER), members));
+    }
+    stream
+}
+
+/// THE LEAST DEPOSIT OF QUOTE THAT REACHES THE NEXT STEP OF THE LADDER for taker as both
+/// stand: found by this model with the rule before 22 Dec, 08:30 planted (`DpOff`: a
+/// deposit filed by the ladder, refused under the figure the cover wrote), on a copy.
+fn least_that_reaches_a_step(b: &Both) -> u64 {
+    let mut m = b.ours.clone();
+    m.faults = Faults::one(Fault::DpOff);
+    let puts = |amount: u64| {
+        let action = Action::ToMargin {
+            market: MK,
+            token: QUOTE,
+            amount,
+        };
+        m.step(b.now, PEOPLE[TAKER], &action).is_ok()
+    };
+    let (mut lo, mut hi) = (1u64, 1 << 34);
+    assert!(puts(hi), "no deposit reaches a step");
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if puts(mid) {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    lo
+}
+
+/// Taker as each model has him: (this model's read: the step, the units, the collateral
+/// counted), (the tested model's member: the level, the units, what its level counts for
+/// them).
+type Stands = ((i32, u128, u64), (i32, u128, u64));
+
+fn taker_stands(b: &Both) -> Option<Stands> {
+    let r = b.ours.position(PEOPLE[TAKER], MK)?;
+    let p = b.t.debt[0].pos[TAKER]?;
+    Some((
+        (r.step, r.units, r.keeps),
+        (p.level, p.units, b.t.locked_at(0, p.units, p.level)),
+    ))
+}
+
+/// What a play of the deposit left: the least deposit that reached the next step, the
+/// atoms put in, taker before the deposit and after it, the later cover as both made it
+/// (the judge held the two the same), and both models.
+struct Deposited {
+    least: u64,
+    put: u64,
+    before: Stands,
+    after: Stands,
+    later: Vec<Made>,
+    both: Both,
+}
+
+/// ONE PLAY OF THE DEPOSIT THROUGH BOTH, step for step: `pin_stream`, then taker puts in
+/// `amount(least)` atoms of quote (his collateral), then the line is raised once more (the
+/// later cover of his group) and, `settled`, everybody is handed over for. After every
+/// step all that the judge compares everywhere: every cover's own figures, every position
+/// (the step against the level, the units, the collateral counted against what the tested
+/// model's level counts for them), every level's count, every balance, the pool.
+///
+/// THE TESTED MODEL'S SIDE OF A DEPOSIT: it has no margin row and no deposit. Collateral
+/// is what a level counts for a member's units, taken from his wallet when he joins the
+/// level; all else he holds is his wallet's. So a deposit that leaves him on his group is
+/// NO ACTION there (his member stays on its level with its units, and what he put in is
+/// in his wallet still: the judge counts his spot row and his margin row together, as
+/// everywhere); one that files him on a higher step is its `SetLevel` to that step, as
+/// for every filing (`settle_there`).
+fn deposited(
+    faults: Faults,
+    members: usize,
+    covers: u32,
+    settled: bool,
+    amount: impl Fn(u64) -> u64,
+) -> Result<Deposited, String> {
+    // (Not `settled`: nobody collects, `sweep` 0.)
+    let b = Both::covers_at(faults, &PIN_WORLD, (!settled).then_some(0));
+    let (_, b) = run_stream_from(b, &pin_stream(members, covers, settled))
+        .map_err(|e| format!("before the deposit: {e}"))?;
+    let least = least_that_reaches_a_step(&b);
+    let put = amount(least);
+    if put == 0 {
+        return Err(format!(
+            "no deposit is under the next step: {least} reaches it"
+        ));
+    }
+    let before = taker_stands(&b).ok_or("before the deposit: taker has no position")?;
+    let (_, b) = run_stream_from(b, &[MOp::Put(TAKER, 1, put)])
+        .map_err(|e| format!("the deposit of {put}: {e}"))?;
+    let after = taker_stands(&b).ok_or("after the deposit: taker has no position")?;
+    let (made, both) = run_stream_from(b, &raised(members, covers, settled))
+        .map_err(|e| format!("after the deposit of {put}: {e}"))?;
+    Ok(Deposited {
+        least,
+        put,
+        before,
+        after,
+        later: made.into_iter().map(|(_, made)| made).collect(),
+        both,
+    })
+}
+
+/// The least deposit that reaches the next step after the play of the pin, in this world.
+fn least_after(members: usize, covers: u32) -> u64 {
+    let b = Both::covers_at(Faults::NONE, &PIN_WORLD, None);
+    let (_, b) = run_stream_from(b, &pin_stream(members, covers, true)).expect("the play");
+    least_that_reaches_a_step(&b)
+}
+
+/// A DEPOSIT AFTER COVERS IN PART STANDS WHERE THE TESTED MODEL'S MEMBER STANDS (the
+/// owner's ruling by the coordinator, 22 Dec: filed no lower than the cover left him).
+/// The tested model accepts every deposit and files nothing for it. Here a deposit that
+/// does not reach the next step of the ladder leaves him on the group he stood on, at the
+/// figure the cover wrote.
+///
+/// THE STATES, each with everybody handed over for after every cover (so that no cover
+/// finds a member behind, and the two are compared to the atom throughout): the three of
+/// the pin after two covers in part; taker alone, a group of one, after two. IN EACH, for
+/// 1, 10 and 10,000 atoms and for one atom less than reaches the next step (the largest
+/// the rule before refused: 665,674 atoms for the three, 681,847 for the one), the whole
+/// play is the same in both, step for step: the deposit is accepted; his step, his units
+/// and his counted collateral are what they were, and the tested model's member is where
+/// it was; the later cover takes the same of his group in both, to the atom; and so does
+/// each hand-over after it.
+///
+/// A DEPOSIT THAT REACHES THE NEXT STEP files him there in both, as it did before the
+/// ruling: taker alone after two covers; and the three after ONE cover, where his row
+/// already holds what the next step counts and one atom reaches it (no deposit there is
+/// under the next step). For the three after two covers see the finding below.
+#[test]
+fn a_deposit_after_covers_in_part_stands_where_the_tested_models_member_stands() {
+    for (state, members, covers, least) in [
+        ("three after two covers", 3usize, 2u32, 665_675u64),
+        ("one alone after two covers", 1, 2, 681_848),
+    ] {
+        assert_eq!(
+            least_after(members, covers),
+            least,
+            "{state}: the least deposit that reaches the next step"
+        );
+        for put in [1, 10, 10_000, least - 1] {
+            let d = deposited(Faults::NONE, members, covers, true, |_| put)
+                .unwrap_or_else(|e| panic!("{state}, {put} atoms: the two differ: {e}"));
+            assert_eq!(
+                (d.before, d.before.0 .0, d.before.0 .1),
+                (d.after, d.after.1 .0, d.after.1 .1),
+                "{state}, {put} atoms: taker before the deposit and after it; his step and \
+                 units against the tested model's level and units"
+            );
+            // What the play is there to reach: a later cover in part of his group.
+            assert!(
+                d.later
+                    .iter()
+                    .any(|c| c.part_ppm > 0 && c.accounts == members as u32),
+                "{state}, {put} atoms: no later cover in part of the group: {:?}",
+                d.later
+            );
+        }
+    }
+    for (state, members, covers, least) in [
+        ("one alone after two covers", 1usize, 2u32, 681_848u64),
+        ("three after one cover", 3, 1, 1),
+    ] {
+        let d = deposited(Faults::NONE, members, covers, true, |least| least)
+            .unwrap_or_else(|e| panic!("{state}, the least that reaches: the two differ: {e}"));
+        assert!(
+            d.put == least && d.after.0 .0 > d.before.0 .0 && d.after.0 .0 == d.after.1 .0,
+            "{state}: {} atoms do not file him higher in both: {:?}, then {:?}",
+            d.put,
+            d.before,
+            d.after
+        );
+    }
+    // No vanity. The rule before (a deposit filed by the ladder): this model refuses what
+    // the tested model has no refusal for. An atom of what he put in counted as his
+    // group's: his counted collateral is one more than the tested model's level counts.
+    // An atom of the pool's row paid into his margin row: he holds an atom more than the
+    // tested model's wallet and level say, an atom he did not put in.
+    let said = |fault: Fault| {
+        deposited(Faults::one(fault), 3, 2, true, |_| 1)
+            .err()
+            .unwrap_or_else(|| panic!("{fault:?} is planted and the two agree"))
+    };
+    assert_eq!(
+        said(Fault::DpOff),
+        "the deposit of 1: step 0 (Put(2, 1, 1)): we refuse the move: under the maintenance margin"
+    );
+    assert_eq!(
+        said(Fault::DpAtomCounted),
+        "the deposit of 1: step 0 (Put(2, 1, 1)): taker's collateral counted on the base step 514: ours 135952497, tested 135952496 (never more; fewer by at most 0)"
+    );
+    assert_eq!(
+        said(Fault::DpAtomGained),
+        "the deposit of 1: step 0 (Put(2, 1, 1)): taker's quote: ours moved by 119351707, tested by 119351706; held back for the cancel that follows: 0"
+    );
+}
+
+/// FINDING (22 Dec, met by the play of the deposit; NOT OF THE DEPOSIT: the same with the
+/// rule before planted, `DpOff`; the owner's to rule, AS BUILT STANDS): IN A GROUP OF
+/// SEVERAL THAT KEEPS A UNIT NO MEMBER ANSWERS FOR, A MEMBER'S COUNTED COLLATERAL AFTER A
+/// COVER CAN BE ONE ATOM UNDER THE TESTED MODEL'S MEMBER, WITH EVERYBODY HANDED OVER. The
+/// figure a cover writes is what is left over the units kept; this model's group keeps the
+/// units its members' roundings left spare (one here), the tested model's level its
+/// members' units alone. The two figures give a member the same atom unless his count is
+/// a whole number of atoms to within the part of those units: then this model's is the
+/// atom under. The atom stays in the group's count (the two count the same for the group)
+/// and is the pool's rounding once all have handed over. Never an atom more for him.
+///
+/// THE PLAY: the three of the pin after two covers, everybody handed over for; taker puts
+/// in the least that reaches the next step (665,675) and is filed there, in both; ten
+/// minutes on the line is raised to 0.15 and the two who remain are covered: the same
+/// cover in both (257,483 bought). What is left over the tested model's 154,332,144,603
+/// units counts 310,390,940.0006 atoms for maker, rounded up 310,390,941; over this
+/// model's 154,332,144,604 it counts 310,390,939.9986, rounded up 310,390,940.
+#[test]
+fn finding_a_member_is_counted_an_atom_under_where_his_count_is_whole_to_within_a_spare_unit() {
+    for faults in [Faults::NONE, Faults::one(Fault::DpOff)] {
+        let said = deposited(faults, 3, 2, true, |least| least).err();
+        assert_eq!(
+            said.as_deref(),
+            Some("after the deposit of 665675: step 2 (Line(150000)): maker's collateral counted on the base step 514: ours 310390940, tested 310390941 (never more; fewer by at most 0)"),
+            "{faults:?}"
+        );
+    }
+    // The cover of that step itself is the same in both, the two groups count the same,
+    // and this model's keeps one unit that no member answers for.
+    let b = Both::covers_at(Faults::NONE, &PIN_WORLD, None);
+    let (_, b) = run_stream_from(b, &pin_stream(3, 2, true)).expect("the play");
+    let least = least_that_reaches_a_step(&b);
+    let before = [MOp::Put(TAKER, 1, least), MOp::Wait(600), MOp::Poke(OTHER)];
+    let (_, mut b) = run_stream_from(b, &before).expect("the deposit");
+    b.op(MOp::Line(150_000)).expect("the line is raised");
+    assert_eq!(
+        b.made[0], b.made[1],
+        "the cover, here and in the tested model"
+    );
+    let (group, level) = (
+        &b.ours.s2.margin.steps[&(MK, BASE, 514)],
+        &b.t.debt[0].levels[&514],
+    );
+    assert_eq!(
+        (group.units, group.locked, level.units, level.locked),
+        (154_332_144_604, 406_956_912, 154_332_144_603, 406_956_912),
+        "the group's units and count, here and in the tested model"
+    );
+}
+
+/// THE MEASUREMENT (printed; `--ignored --nocapture`; it holds nothing): each play of the
+/// deposit as both models leave it, and the play with nobody collecting (nobody is handed
+/// over for between the covers: the second cover finds all three behind).
+#[test]
+#[ignore]
+fn what_a_deposit_after_covers_in_part_leaves_in_both() {
+    for (state, members, covers, settled) in [
+        (
+            "three after two covers, all handed over",
+            3usize,
+            2u32,
+            true,
+        ),
+        ("one alone after two covers", 1, 2, true),
+        ("three after one cover, all handed over", 3, 1, true),
+        ("three after two covers, nobody collecting", 3, 2, false),
+        ("three after one cover, nobody collecting", 3, 1, false),
+    ] {
+        let amounts: [(&str, fn(u64) -> u64); 5] = [
+            ("1", |_| 1),
+            ("10", |_| 10),
+            ("10,000", |_| 10_000),
+            ("one under the next step", |least| least - 1),
+            ("the least that reaches the next step", |least| least),
+        ];
+        for (name, amount) in amounts {
+            match deposited(Faults::NONE, members, covers, settled, amount) {
+                Ok(d) => println!(
+                    "{state}, {name}: the least that reaches the next step is {}; he puts in \
+                     {}; before (step, units, counted) here {:?}, tested {:?}; after here \
+                     {:?}, tested {:?}; the later covers {:?}; the judge saw {:?}",
+                    d.least,
+                    d.put,
+                    d.before.0,
+                    d.before.1,
+                    d.after.0,
+                    d.after.1,
+                    d.later,
+                    d.both.seen
+                ),
+                Err(e) => println!("{state}, {name}: {e}"),
+            }
+        }
+    }
+}
+
+/// Both sides of the base debt as they stand: this model's groups (step, units, count,
+/// members, behind, kept for roundings) and each member's read (units, keeps, owes, covers
+/// to answer for); the tested model's levels (level, units, count, members) and each
+/// member (units, what its level counts for them).
+fn base_debt_in_both(b: &Both) -> String {
+    let book = &b.ours.s2.margin;
+    let groups: Vec<_> = book
+        .steps
+        .range((MK, BASE, i32::MIN)..=(MK, BASE, i32::MAX))
+        .map(|((_, _, step), s)| (*step, s.units, s.locked, s.members, s.behind, s.slack))
+        .collect();
+    let reads: Vec<_> = PEOPLE
+        .iter()
+        .filter_map(|who| {
+            let r = b.ours.position(who, MK)?;
+            Some((*who, r.step, r.units, r.keeps, r.owes, r.covers))
+        })
+        .collect();
+    let levels: Vec<_> = b.t.debt[0]
+        .levels
+        .iter()
+        .map(|(level, l)| (*level, l.units, l.locked, l.members.len()))
+        .collect();
+    let members: Vec<_> = (0..PEOPLE.len())
+        .filter_map(|who| {
+            let p = b.t.debt[0].pos[who]?;
+            Some((
+                PEOPLE[who],
+                p.level,
+                p.units,
+                b.t.locked_at(0, p.units, p.level),
+            ))
+        })
+        .collect();
+    format!(
+        "here: groups {groups:?}, reads {reads:?}; tested: levels {levels:?}, members {members:?}"
+    )
+}
+
+/// THE MEASUREMENT (printed; `--ignored --nocapture`; it holds nothing): the three of the
+/// pin after two covers, everybody handed over for; taker puts in the least that reaches
+/// the next step and is filed there (as before 22 Dec, 08:30: the same with `DpOff`
+/// planted); then the line is raised again. Both sides before that raise and after it.
+#[test]
+#[ignore]
+fn what_the_cover_after_a_member_filed_higher_leaves_in_both() {
+    for faults in [Faults::NONE, Faults::one(Fault::DpOff)] {
+        let b = Both::covers_at(faults, &PIN_WORLD, None);
+        let (_, b) = run_stream_from(b, &pin_stream(3, 2, true)).expect("the play");
+        let least = least_that_reaches_a_step(&b);
+        println!(
+            "{faults:?}: before the deposit of {least}: {}",
+            base_debt_in_both(&b)
+        );
+        let (_, mut b) = run_stream_from(
+            b,
+            &[MOp::Put(TAKER, 1, least), MOp::Wait(600), MOp::Poke(OTHER)],
+        )
+        .expect("the deposit");
+        println!("{faults:?}: before the raise: {}", base_debt_in_both(&b));
+        let done = b.op(MOp::Line(150_000));
+        b.claims();
+        println!(
+            "{faults:?}: after the raise ({done:?}): {}",
+            base_debt_in_both(&b)
+        );
+        let made = b.made.clone();
+        let compared = b.compare_covers().and_then(|_| b.compare_margin(true));
+        println!(
+            "{faults:?}: the covers here {:?}, tested {:?}; the comparison: {compared:?}",
+            made[0], made[1]
+        );
+    }
+}
+
+// ----- his other actions after covers in part ------------------------------------------------
+
+/// THE MEASUREMENT (printed; `--ignored --nocapture`; it holds nothing): WHAT THE TESTED
+/// MODEL ALONE ANSWERS a borrower covered in part, asked on a copy of its side as each play
+/// of the pin leaves it. A payment back of a part of what he owes (`Repay`, by parts in a
+/// million of his units, from one); a purchase of the token owed and the payment with it
+/// (its buy-back: two actions); a move a level down (its withdrawal of collateral) and a
+/// level up; a loan more on his level. For each: accepted or its refusal, and taker before
+/// and after (his level, his units, what the level counts for them; his wallet).
+///
+/// The tested model has no margin order (the loan of an order as it is posted is this
+/// exchange's own) and pays the makers of an order as it fills, into the wallet: it has
+/// no cancel and no claim that files a position. And it has no borrower who is behind:
+/// its members are brought to date by the cover itself, so with nobody collecting here
+/// its side is the same as with everybody handed over for.
+#[test]
+#[ignore]
+fn what_the_tested_model_answers_a_borrower_covered_in_part() {
+    for (state, members, covers, settled) in [
+        (
+            "three after two covers, all handed over",
+            3usize,
+            2u32,
+            true,
+        ),
+        ("three after one cover, all handed over", 3, 1, true),
+        ("one alone after two covers", 1, 2, true),
+        ("three after one cover, nobody collecting", 3, 1, false),
+    ] {
+        let b = Both::covers_at(Faults::NONE, &PIN_WORLD, (!settled).then_some(0));
+        let b = match run_stream_from(b, &pin_stream(members, covers, settled)) {
+            Ok((_, b)) => b,
+            Err(e) => {
+                println!("{state}: the play: {e}");
+                continue;
+            }
+        };
+        let stands = |t: &tm::Market| {
+            let p = t.debt[0].pos[TAKER]?;
+            Some((p.level, p.units, t.locked_at(0, p.units, p.level)))
+        };
+        let level = stands(&b.t).expect("taker owes").0;
+        let ask = |what: &str, actions: &[tm::Action]| {
+            let mut t = b.t.clone();
+            let mut said = "ACCEPTED".to_string();
+            for a in actions {
+                if let Err(e) = t.apply(a) {
+                    said = format!("REFUSED `{}`", e.0);
+                    break;
+                }
+            }
+            println!(
+                "{state}: taker {what}: {said}; (level, units, counted) {:?} -> {:?}; his \
+                 wallet (base, quote) {:?} -> {:?}; the level's ratio {:?} -> {:?}",
+                stands(&b.t),
+                stands(&t),
+                b.t.wallet[TAKER],
+                t.wallet[TAKER],
+                b.t.debt[0].levels.get(&level).map(|l| l.ratio),
+                t.debt[0].levels.get(&level).map(|l| l.ratio),
+            );
+        };
+        let repay = |ppm: u32| tm::Action::Repay {
+            acct: TAKER,
+            debt: 0,
+            ppm,
+        };
+        for ppm in [1u32, 10, 1_000, 100_000, 500_000, 1_000_000] {
+            ask(
+                &format!("pays back {ppm} parts in a million"),
+                &[repay(ppm)],
+            );
+        }
+        let buys = tm::Action::Trade {
+            acct: TAKER,
+            sell: 1,
+            amount: 2_000_000,
+            min_out: 0,
+        };
+        ask(
+            "buys base for 2,000,000 quote and pays back 10,000 parts in a million",
+            &[buys, repay(10_000)],
+        );
+        let moves = |level: i32| tm::Action::SetLevel {
+            acct: TAKER,
+            debt: 0,
+            level,
+        };
+        ask("moves a level down", &[moves(level - 2)]);
+        ask("moves a level up", &[moves(level + 2)]);
+        let borrows = tm::Action::Borrow {
+            acct: TAKER,
+            debt: 0,
+            amount: 100_000,
+            level,
+        };
+        ask("borrows 100,000 base more on his level", &[borrows]);
+    }
+}
+
+/// What a play of one of his other actions left: taker before the action and after it,
+/// the later cover as both made it, and both models.
+struct Acted {
+    before: Stands,
+    after: Stands,
+    later: Vec<Made>,
+    both: Both,
+}
+
+/// THE MOST QUOTE TAKER CAN TAKE OUT of his margin row and stay on his step, as both
+/// stand (all that his step does not count): found by this model on a copy.
+fn most_that_leaves(b: &Both) -> u64 {
+    let step_in = |m: &Model| m.position(PEOPLE[TAKER], MK).map(|r| r.step);
+    let stands = step_in(&b.ours);
+    let leaves = |amount: u64| {
+        let action = Action::ToSpot {
+            market: MK,
+            token: QUOTE,
+            amount,
+        };
+        b.ours
+            .step(b.now, PEOPLE[TAKER], &action)
+            .is_ok_and(|(m, _)| step_in(&m) == stands)
+    };
+    let (mut lo, mut hi) = (0u64, 1 << 34);
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        if leaves(mid) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
+/// ONE PLAY OF AN ACTION OF HIS OWN THROUGH BOTH, step for step: `pin_stream`, then
+/// taker's `op` (a payment back: the token owed into his margin row, `Put` of base; a
+/// buy-back: a margin take that buys base, `Buy`), then the line is raised once more and,
+/// `settled`, everybody is handed over for. `bare`: once all have borrowed, taker takes
+/// out all that his step does not count (so that what a cover leaves in his row reaches
+/// no higher step). After every step all that the judge compares everywhere. THE TESTED
+/// MODEL'S SIDE: the trade, if any, from his wallet, then `Repay` with the parts in a
+/// million that remove the units this model removed, and `SetLevel` only where this
+/// model filed him on another step (`settle_there`).
+fn acted(
+    faults: Faults,
+    members: usize,
+    covers: u32,
+    settled: bool,
+    bare: bool,
+    op: MOp,
+) -> Result<Acted, String> {
+    let b = Both::covers_at(faults, &PIN_WORLD, (!settled).then_some(0));
+    let stream = pin_stream(members, covers, settled);
+    let (loans, rest) = stream.split_at(2 * members);
+    let (_, mut b) = run_stream_from(b, loans).map_err(|e| format!("the loans: {e}"))?;
+    if bare {
+        let spare = most_that_leaves(&b);
+        if spare == 0 {
+            return Err("the loans: his step counts all his row holds".into());
+        }
+        (_, b) = run_stream_from(b, &[MOp::Out(TAKER, 1, spare)])
+            .map_err(|e| format!("what his step does not count leaves: {e}"))?;
+    }
+    let (_, b) = run_stream_from(b, rest).map_err(|e| format!("before the action: {e}"))?;
+    let before = taker_stands(&b).ok_or("before the action: taker has no position")?;
+    let (_, b) = run_stream_from(b, &[op]).map_err(|e| format!("the action: {e}"))?;
+    let after = taker_stands(&b).ok_or("after the action: taker has no position")?;
+    let (made, both) = run_stream_from(b, &raised(members, covers, settled))
+        .map_err(|e| format!("after the action: {e}"))?;
+    Ok(Acted {
+        before,
+        after,
+        later: made.into_iter().map(|(_, made)| made).collect(),
+        both,
+    })
+}
+
+/// The actions of the plays: payments back of 1, 100 and 1,000 atoms of base by a move
+/// (one atom is one part in a million of what he owes here), and margin takes that buy
+/// 1,000 and 5,000 atoms of base.
+fn his_small_actions() -> [(&'static str, MOp); 5] {
+    [
+        ("pays back 1 atom", MOp::Put(TAKER, 0, 1)),
+        ("pays back 100 atoms", MOp::Put(TAKER, 0, 100)),
+        ("pays back 1,000 atoms", MOp::Put(TAKER, 0, 1_000)),
+        ("buys back 1,000 atoms", MOp::Buy(TAKER, 1_000)),
+        ("buys back 5,000 atoms", MOp::Buy(TAKER, 5_000)),
+    ]
+}
+
+/// A PAYMENT BACK AND A BUY-BACK AFTER COVERS IN PART LEAVE HIM WHERE THE TESTED MODEL'S
+/// MEMBER STANDS (the ruling of 22 Dec by the coordinator: the model is brought to the
+/// tested design). The tested model accepts every `Repay` and leaves its member on his
+/// level with the units left, counted at the level's figure
+/// (`what_the_tested_model_answers_a_borrower_covered_in_part` prints its answers). Here
+/// such an action that reaches no higher step leaves him on the group he stood on, with
+/// the units he has left, counted at the figure the cover wrote.
+///
+/// THE STATES, each with everybody handed over for after every cover: the three of the
+/// pin after two covers in part; taker alone after two; the three after one, where taker
+/// took out before it all that his step did not count. IN EACH, for every action of
+/// `his_small_actions`, the whole play is the same in both, step for step: the action is
+/// accepted; he stands on the step he stood on with fewer units, the tested model's units
+/// to the unit, counted for what its level counts for them to the atom; the later cover
+/// takes the same of his group in both; and so does each hand-over after it.
+///
+/// WHERE HIS ROW ALREADY HOLDS WHAT THE NEXT STEP COUNTS (the three after one cover as the
+/// pin's play leaves them: one atom put in reaches it) every action of his files him on
+/// that step, as it did before the ruling and as a deposit does: the tested model's
+/// member is brought there by its own move a level up, which it accepts in that state,
+/// and the two are the same to the atom.
+#[test]
+fn a_payment_back_after_covers_in_part_stands_where_the_tested_models_member_stands() {
+    for (state, members, covers, bare) in [
+        ("three after two covers", 3usize, 2u32, false),
+        ("one alone after two covers", 1, 2, false),
+        (
+            "three after one cover, nothing spare in his row",
+            3,
+            1,
+            true,
+        ),
+    ] {
+        for (what, op) in his_small_actions() {
+            let d = acted(Faults::NONE, members, covers, true, bare, op)
+                .unwrap_or_else(|e| panic!("{state}, taker {what}: the two differ: {e}"));
+            assert!(
+                d.after.0 == d.after.1
+                    && d.after.0 .0 == d.before.0 .0
+                    && d.after.0 .1 < d.before.0 .1,
+                "{state}, taker {what}: (step, units, counted) here and in the tested model \
+                 {:?}; before {:?}",
+                d.after,
+                d.before
+            );
+            // What the play is there to reach: a later cover in part of his group.
+            assert!(
+                d.later
+                    .iter()
+                    .any(|c| c.part_ppm > 0 && c.accounts == members as u32),
+                "{state}, taker {what}: no later cover in part of the group: {:?}",
+                d.later
+            );
+        }
+    }
+    for (what, op) in his_small_actions() {
+        let d = acted(Faults::NONE, 3, 1, true, false, op)
+            .unwrap_or_else(|e| panic!("three after one cover, taker {what}: the two differ: {e}"));
+        assert!(
+            d.after.0 == d.after.1 && d.after.0 .0 > d.before.0 .0 && d.after.0 .1 < d.before.0 .1,
+            "three after one cover, taker {what}: he is not filed higher in both: {:?}; \
+             before {:?}",
+            d.after,
+            d.before
+        );
+    }
+    // No vanity. The rule of 08:30 (only a deposit leaves him on his group): this model
+    // refuses what the tested model accepts. An atom more counted than his units at the
+    // group's figure: one more than the tested model's level counts. An atom of the
+    // pool's row paid into his margin row: an atom more than its wallet and level say.
+    // The group keeps the units he paid back: more units than the tested model's debt.
+    let said = |fault: Fault, op: MOp| {
+        acted(Faults::one(fault), 3, 2, true, false, op)
+            .err()
+            .unwrap_or_else(|| panic!("{fault:?} is planted and the two agree"))
+    };
+    let (pays, buys) = (MOp::Put(TAKER, 0, 100), MOp::Buy(TAKER, 1_000));
+    assert_eq!(
+        said(Fault::RpOff, pays),
+        "the action: step 0 (Put(2, 0, 100)): we refuse the move: under the maintenance margin"
+    );
+    assert_eq!(
+        said(Fault::RpOff, buys),
+        "the action: step 0 (Buy(2, 1000)): we refuse the take: under the maintenance margin"
+    );
+    assert_eq!(
+        said(Fault::RpAtomKept, pays),
+        "the action: step 0 (Put(2, 0, 100)): taker's collateral counted on the base step 514: ours 135935503, tested 135935502 (never more; fewer by at most 0)"
+    );
+    assert_eq!(
+        said(Fault::RpAtomKept, buys),
+        "the action: step 0 (Buy(2, 1000)): taker's collateral counted on the base step 514: ours 135782012, tested 135782011 (never more; fewer by at most 0)"
+    );
+    assert_eq!(
+        said(Fault::DpAtomGained, pays),
+        "the action: step 0 (Put(2, 0, 100)): taker's quote: ours moved by 119351707, tested by 119351706; held back for the cancel that follows: 0"
+    );
+    assert_eq!(
+        said(Fault::DpAtomGained, buys),
+        "the action: step 0 (Buy(2, 1000)): taker's quote: ours moved by 119201701, tested by 119201700; held back for the cancel that follows: 0"
+    );
+    assert_eq!(
+        said(Fault::RpUnitsStay, pays),
+        "the action: step 0 (Put(2, 0, 100)): the base debt's units: ours 223432620119 are 1 more than the tested model's; the steps keep 6529085 that no member answers for"
+    );
+}
+
+/// THE MEASUREMENT (printed; `--ignored --nocapture`; it holds nothing): each play of his
+/// small actions as both models leave it, also with nobody collecting (somebody behind),
+/// and what each planted fault says.
+#[test]
+#[ignore]
+fn what_a_payment_back_after_covers_in_part_leaves_in_both() {
+    for (state, members, covers, settled, bare) in [
+        (
+            "three after two covers, all handed over",
+            3usize,
+            2u32,
+            true,
+            false,
+        ),
+        ("one alone after two covers", 1, 2, true, false),
+        ("three after one cover, all handed over", 3, 1, true, false),
+        (
+            "three after one cover, nothing spare in his row",
+            3,
+            1,
+            true,
+            true,
+        ),
+        (
+            "three after two covers, nobody collecting",
+            3,
+            2,
+            false,
+            false,
+        ),
+        (
+            "three after one cover, nobody collecting",
+            3,
+            1,
+            false,
+            false,
+        ),
+    ] {
+        for (what, op) in his_small_actions() {
+            match acted(Faults::NONE, members, covers, settled, bare, op) {
+                Ok(d) => println!(
+                    "{state}, taker {what}: before (step, units, counted) here {:?}, tested \
+                     {:?}; after here {:?}, tested {:?}; the later covers {:?}; the judge saw {:?}",
+                    d.before.0, d.before.1, d.after.0, d.after.1, d.later, d.both.seen
+                ),
+                Err(e) => println!("{state}, taker {what}: {e}"),
+            }
+        }
+    }
+    for fault in [
+        Fault::RpOff,
+        Fault::RpAtomKept,
+        Fault::DpAtomGained,
+        Fault::RpUnitsStay,
+    ] {
+        for (what, op) in [
+            ("pays back 100 atoms", MOp::Put(TAKER, 0, 100)),
+            ("buys back 1,000 atoms", MOp::Buy(TAKER, 1_000)),
+        ] {
+            for (state, members) in [("three", 3usize), ("one alone", 1)] {
+                println!(
+                    "{fault:?}, {state} after two covers, taker {what}: {:?}",
+                    acted(Faults::one(fault), members, 2, true, false, op)
+                        .err()
+                        .unwrap_or("the two agree".into())
+                );
+            }
+        }
+    }
+}
+
+// ----- what no group counts goes back to his wallet ------------------------------------------
+
+/// ONE PLAY OF "PUT IN UNDER A STEP, LATER TAKEN OUT" THROUGH BOTH, step for step:
+/// `pin_stream` with everybody handed over for; taker puts `x` atoms of quote into his
+/// margin row (0: he pokes instead); `between`: the line is raised once more and everybody
+/// is handed over for, a cover of his group between the two moves; taker moves `out` atoms
+/// of quote back to his spot row (0: he pokes instead); the line is raised once more and
+/// everybody is handed over for. After every step all that the judge compares everywhere.
+/// THE TESTED MODEL'S SIDE of both moves is no action: there the atoms never left his
+/// wallet (the judge counts his spot row and his margin row together against it).
+fn put_then_out(
+    faults: Faults,
+    members: usize,
+    covers: u32,
+    x: u64,
+    between: bool,
+    out: u64,
+) -> Result<Both, String> {
+    let b = Both::covers_at(faults, &PIN_WORLD, None);
+    let (_, b) = run_stream_from(b, &pin_stream(members, covers, true))
+        .map_err(|e| format!("before the moves: {e}"))?;
+    // (Where he does not move, a poke of his stands in its place: the same actions go by
+    // in the play that the moves are compared with.)
+    let (mut stream, mut raises) = (vec![], covers);
+    stream.push(match x {
+        0 => MOp::Poke(TAKER),
+        x => MOp::Put(TAKER, 1, x),
+    });
+    if between {
+        stream.extend(raised(members, raises, true));
+        raises += 1;
+    }
+    stream.push(match out {
+        0 => MOp::Poke(TAKER),
+        out => MOp::Out(TAKER, 1, out),
+    });
+    stream.extend(raised(members, raises, true));
+    let (_, b) = run_stream_from(b, &stream).map_err(|e| format!("the play: {e}"))?;
+    Ok(b)
+}
+
+/// Where two plays ended differently: the margin book, the ledger's rows, the tested
+/// model's state (empty: the same in all three).
+fn ended_apart(a: &Both, b: &Both) -> Vec<String> {
+    let mut apart = vec![];
+    if a.ours.s2.margin != b.ours.s2.margin {
+        apart.push(format!(
+            "the margin book (taker {:?} and {:?})",
+            taker_stands(a),
+            taker_stands(b)
+        ));
+    }
+    if a.ours.ledger != b.ours.ledger {
+        let rows = |m: &Model| -> Vec<String> {
+            let held = m.ledger.rows.iter();
+            held.map(|(k, r)| format!("{k:?}: {}", r.amount)).collect()
+        };
+        let (here, there) = (rows(&a.ours), rows(&b.ours));
+        let differ: Vec<&String> = here.iter().filter(|r| !there.contains(r)).collect();
+        apart.push(format!("the ledger ({differ:?})"));
+    }
+    if a.t != b.t {
+        apart.push("the tested model's state".into());
+    }
+    apart
+}
+
+/// WHAT HE PUT IN UNDER A STEP AND TOOK OUT AGAIN NEVER LEFT HIS WALLET (the owner, 18 Dec:
+/// "margin to wallet is also allowed on same invariants"; the ruling of 22 Dec by the
+/// coordinator). In the tested model a deposit that reaches no step is no action, and so
+/// is taking it out again: those atoms are his wallet's throughout.
+///
+/// THE STATES, each with everybody handed over for after every cover: the three of the pin
+/// after two covers in part; taker alone after two. IN EACH, for 1 and 10,000 atoms and
+/// for one atom less than reaches the next step, taken out again at once and taken out
+/// after a later cover of his group: the whole play is the same in both, step for step,
+/// and it ENDS IN THE STATE OF THE PLAY IN WHICH THE ATOMS NEVER LEFT HIS WALLET, to the
+/// atom: this model's whole margin book and ledger, and the tested model's whole state.
+#[test]
+fn what_he_put_in_under_a_step_and_took_out_again_never_left_his_wallet() {
+    for (state, members, covers) in [
+        ("three after two covers", 3usize, 2u32),
+        ("one alone after two covers", 1, 2),
+    ] {
+        let least = least_after(members, covers);
+        assert!(least > 10_001, "{state}: {least} atoms reach the next step");
+        for between in [false, true] {
+            let never = put_then_out(Faults::NONE, members, covers, 0, between, 0)
+                .unwrap_or_else(|e| panic!("{state}, nothing put in: the two differ: {e}"));
+            for x in [1, 10_000, least - 1] {
+                let b = put_then_out(Faults::NONE, members, covers, x, between, x).unwrap_or_else(
+                    |e| {
+                        panic!("{state}, {x} atoms, a cover between {between}: the two differ: {e}")
+                    },
+                );
+                let apart = ended_apart(&b, &never);
+                assert!(
+                    apart.is_empty(),
+                    "{state}, {x} atoms put in and taken out, a cover between {between}: the \
+                     play does not end where the atoms never left his wallet: {apart:?}"
+                );
+            }
+        }
+    }
+    // No vanity. The rule before (a move out filed by the ladder): this model refuses what
+    // the tested model has no refusal for. An atom of the pool's row paid into his margin
+    // row as he moves an atom out: an atom more than its wallet and level say.
+    let said = |fault: Fault, x: u64, out: u64| {
+        put_then_out(Faults::one(fault), 3, 2, x, false, out)
+            .err()
+            .unwrap_or_else(|| panic!("{fault:?} is planted and the two agree"))
+    };
+    assert_eq!(
+        said(Fault::OutOff, 10_000, 10_000),
+        "the play: step 1 (Out(2, 1, 10000)): we refuse the move: collateral in use"
+    );
+    assert_eq!(
+        said(Fault::DpAtomGained, 0, 1),
+        "the play: step 1 (Out(2, 1, 1)): taker's quote: ours moved by 119351707, tested by \
+         119351706; held back for the cancel that follows: 0"
+    );
+    // ... and the end of the play: after a third cover the ladder's own step for what his
+    // row holds is not past the line, and the rule before files him there as he takes the
+    // atoms out. The two agree step for step (the tested model is moved to the level this
+    // model filed him on), and the play does not end where the atoms never left his wallet.
+    let never = put_then_out(Faults::NONE, 3, 2, 0, true, 0).expect("the play");
+    let before = put_then_out(Faults::one(Fault::OutOff), 3, 2, 10_000, true, 10_000)
+        .unwrap_or_else(|e| panic!("the rule before, a cover between: the two differ: {e}"));
+    let apart = ended_apart(&before, &never);
+    assert!(
+        apart.iter().any(|t| t.starts_with("the margin book")),
+        "the rule before is planted and the play ends where the atoms never left his wallet: \
+         {apart:?}"
+    );
+}
+
+/// THE MEASUREMENT (printed; `--ignored --nocapture`; it holds nothing): each play of the
+/// two moves against the play without them, and what each planted fault says.
+#[test]
+#[ignore]
+fn what_a_move_out_after_covers_in_part_leaves_in_both() {
+    for (state, members, covers) in [
+        ("three after two covers", 3usize, 2u32),
+        ("one alone after two covers", 1, 2),
+    ] {
+        let least = least_after(members, covers);
+        println!("{state}: the least deposit that reaches the next step is {least}");
+        for between in [false, true] {
+            let never = put_then_out(Faults::NONE, members, covers, 0, between, 0);
+            for x in [1, 10_000, least - 1] {
+                let b = put_then_out(Faults::NONE, members, covers, x, between, x);
+                match (&b, &never) {
+                    (Ok(b), Ok(never)) => println!(
+                        "{state}, {x} atoms put in and taken out, a cover between {between}: \
+                         ended apart in {:?}; taker {:?}; the judge saw {:?}",
+                        ended_apart(b, never),
+                        taker_stands(b),
+                        b.seen
+                    ),
+                    _ => println!(
+                        "{state}, {x} atoms, a cover between {between}: {:?}; nothing put in: {:?}",
+                        b.as_ref().err(),
+                        never.as_ref().err()
+                    ),
+                }
+            }
+        }
+    }
+    for fault in [
+        Fault::OutOff,
+        Fault::DpAtomGained,
+        Fault::OutSlackDropped,
+        Fault::OutCountedAtom,
+        Fault::OutLadderFirst,
+        Fault::OutUp,
+    ] {
+        for (x, out) in [(10_000u64, 10_000u64), (0, 1)] {
+            for between in [false, true] {
+                let never = put_then_out(Faults::NONE, 3, 2, 0, between, 0).expect("the play");
+                let said = match put_then_out(Faults::one(fault), 3, 2, x, between, out) {
+                    Ok(b) => format!(
+                        "the two agree; ended apart from the play without the moves in {:?}",
+                        ended_apart(&b, &never)
+                    ),
+                    Err(said) => said,
+                };
+                println!(
+                    "{fault:?}, three after two covers, {x} put in, {out} taken out, a cover \
+                     between {between}: {said}"
+                );
+            }
+        }
+    }
+}
+
+// ----- the plays of the finding, from the finding on ---------------------------------------
+
+/// THE PLAYS OF `BEHIND` FROM THE STEP OF THE FINDING ON. Step for step against the
+/// tested model they cannot be compared from there (its state is an atom apart, and its
+/// next cover comes a hair later or smaller). They are not left unjudged: each whole play
+/// is walked through this model alone, with the allowance at nothing (as the judge runs)
+/// and at its defaults, and after every step it is held to
+/// (a) every invariant of the model (`check_invariants`);
+/// (b) the bound of the finding for every member: at every cover, this cover's start is
+///     the members' sum or under it by at most one atom a member but one and what the
+///     members still behind stand under already, and each member is left never more than
+///     the tested design's member-by-member cover from the members' sum, fewer by at most
+///     his part of that, rounded up; at every hand-over, the row is the member-by-member
+///     way's (`per_borrower::Reference`);
+/// (c) every covering action against THE SAME ACTION FROM THE MEMBERS' SUM: no cover comes
+///     later, none is smaller (`per_borrower::no_later_no_smaller`).
+///
+/// WHAT (c) IS: this model's own cover rule run a second time from this model's state with
+/// each group's start set to its members' sum, which is the tested design's start. It is
+/// NOT a second run of the tested model: that model cannot be set to a state of this one
+/// (its members are an atom apart by then). The rule itself is tied to the tested model
+/// step for step everywhere else in this file.
+fn held_past_the_finding(
+    name: &str,
+    faults: Faults,
+    set: &[(&'static str, u64)],
+) -> Result<per_borrower::Walked, String> {
+    let plays = play_streams();
+    let stream = &plays.iter().find(|p| p.0 == name).expect("a play").1;
+    per_borrower::walk_held(&PLAY_WORLD, stream, faults, set, MK)
+}
+
+#[test]
+fn the_plays_of_the_finding_are_held_past_it_by_the_model_alone() {
+    for (name, _, _) in BEHIND {
+        for set in [&NO_ALLOWANCE[..], &[][..]] {
+            let done = held_past_the_finding(name, Faults::NONE, set)
+                .unwrap_or_else(|e| panic!("{name}, {set:?}: {e}"));
+            // What the walk is there to reach: the finding, and a covering action made a
+            // second time from the members' sum.
+            let seen = done.reference.seen;
+            assert!(
+                seen.again > 0 && seen.start_under > 0 && done.ahead.covers > 0,
+                "{name}, {set:?}: the walk does not reach the finding: {seen:?}, {:?}",
+                done.ahead
+            );
+        }
+    }
+    // No vanity, (a), (b) and (c): a fault planted in the model turns the walk red by name.
+    for (fault, says) in [
+        (Fault::CaOwedNotCounted, "[invariants]"),
+        (
+            Fault::CaStartTwoUnder,
+            "[a cover leaves each member what the tested design's would from the members' sum]",
+        ),
+        (
+            Fault::CaSlackOver,
+            "[a cover starts from the members' sum, or under it by the atoms kept for roundings]",
+        ),
+        (
+            Fault::CaAtomBack,
+            "[his row keeps what the member-by-member way leaves it, never more]",
+        ),
+    ] {
+        let said = held_past_the_finding("sale-3p6", Faults::one(fault), &NO_ALLOWANCE)
+            .err()
+            .unwrap_or_else(|| panic!("{fault:?} is planted and the walk is green"));
+        assert!(
+            said.starts_with(says),
+            "{fault:?} is planted and another check is red: {said}"
+        );
+    }
+    // (c): from the state before a covering action, a model that covers later (a cover due
+    // inside the gap is made at its end) and one that covers smaller (a part of 2^20 less).
+    let done = held_past_the_finding("sale-3p6-hourly", Faults::NONE, &NO_ALLOWANCE)
+        .unwrap_or_else(|e| panic!("{e}"));
+    for fault in [Fault::CvGapIgnored, Fault::CaPartSmaller] {
+        let red = done.sent.iter().any(|(m, time, who, a)| {
+            let mut ahead = per_borrower::Ahead::default();
+            let there = per_borrower::from_the_members_sum(m, MK, &mut ahead).expect("a group");
+            let mut planted = m.clone();
+            planted.faults = Faults::one(fault);
+            match (planted.step(*time, who, a), there.step(*time, who, a)) {
+                (Ok((_, real)), Ok((_, there))) => {
+                    per_borrower::no_later_no_smaller(&real, &there, MK, &mut ahead)
+                        .is_err_and(|e| e.starts_with("[a cover comes no later and is no smaller"))
+                }
+                _ => false,
+            }
+        });
+        assert!(red, "{fault:?} is planted and no covering action is red");
+    }
 }
 
 // ----- margin, part 2: the ladder ---------------------------------------------------------

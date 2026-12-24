@@ -663,13 +663,20 @@ pub fn finals(m: &Model, stage2: bool) -> Value {
                 node.insert("acc0".into(), s(o.acc0));
                 node.insert("remaining".into(), s(remaining));
                 node.insert("claimable".into(), s(claimable.unwrap_or(u64::MAX)));
+                if stage2 {
+                    node.insert("unpaid".into(), s(o.unpaid));
+                }
                 node.insert("open".into(), json!(open));
                 json!({ "node": node })
             })
             .collect();
-        let mode = if stage2 { " mode" } else { "" };
+        let (mode, unpaid) = if stage2 {
+            (" mode", " unpaid")
+        } else {
+            ("", "")
+        };
         queries.push(json!({
-            "query": format!("me(user: \"{owner}\") {{ orders {{ edges {{ node {{ id market side kind{mode} price {{ m x }} generation shares acc0 remaining claimable open }} }} }} }}"),
+            "query": format!("me(user: \"{owner}\") {{ orders {{ edges {{ node {{ id market side kind{mode} price {{ m x }} generation shares acc0 remaining claimable{unpaid} open }} }} }} }}"),
             "answer": { "me": { "orders": { "edges": nodes } } }
         }));
     }

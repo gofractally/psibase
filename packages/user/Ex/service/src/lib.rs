@@ -17,6 +17,7 @@
 #![allow(non_snake_case)]
 
 pub mod chain;
+pub mod cover;
 pub mod index;
 pub mod margin;
 pub mod math;
@@ -24,6 +25,7 @@ pub mod rules;
 #[cfg(test)]
 #[path = "../../tests/src/mod.rs"]
 mod tests;
+pub mod trial;
 pub mod two;
 
 /// The most bytes of a market's name of a token (rule 3, point (e)).
@@ -169,6 +171,9 @@ pub struct TakeResult {
     pub borrowed: u64,
     /// Margin (mode 1): atoms of the token owed that were paid back.
     pub repaid: u64,
+    /// Margin, part 3: how many forced covers (events 13) the action made
+    /// before its own effect, in any mode.
+    pub covers: u32,
 }
 
 /// What `placeLimit` did. `order`: 0 when nothing rests. `rested` and
@@ -198,6 +203,9 @@ pub struct PlaceResult {
     pub borrowed: u64,
     /// Margin (mode 1): atoms of the token owed that were paid back.
     pub repaid: u64,
+    /// Margin, part 3: how many forced covers (events 13) the action made
+    /// before its own effect, in any mode.
+    pub covers: u32,
 }
 
 /// What `cancelAll` did (rule 7b). `cancelled`: the orders it cancelled, at
@@ -300,12 +308,22 @@ pub struct MarginParams {
     pub rateInitialPpm: u32,
     /// The most rate steps one clock step makes.
     pub rateCatchupMax: u32,
-    // MARGIN PART 3's two (the model's `CoverParams`), in its order. Kept
-    // and told; read by nothing until forced covers are built.
+    // MARGIN PART 3's six (the model's `CoverParams`), in its order.
     /// The least debt a cover in part buys, atoms.
     pub coverMin: u32,
     /// Seconds: how long after a cover the no-chase row holds; 0: off.
     pub chaseWindow: u32,
+    /// The most covered positions any action that names the market hands
+    /// over for, besides its sender's own; 0: none.
+    pub sweep: u32,
+    /// The rounding allowance: every test of "enough collateral" counts
+    /// this many atoms fewer than the margin row holds.
+    pub roundingAtoms: u32,
+    /// And this many atoms more than the position owes.
+    pub roundingDebt: u32,
+    /// The most covered positions one action hands over for so that the
+    /// row its own payment comes from holds it; 0: none for a payment.
+    pub collectMost: u32,
 }
 
 /// The UI events' numbers (`event-wire`) and their data: the pssz record
@@ -322,7 +340,14 @@ pub mod ui {
     /// balance is the token service's to say, and the wallet's plugin says
     /// it live. The number is not given to another event.)
     pub const CONFIG_CHANGED: u8 = 6;
-    /// The protections' events. (12 to 15 are not sent by this build;
+    /// Margin, part 3, forced covers: 7 the no-chase row a cover wrote,
+    /// 13 a purchase a cover made, 15 what a covered account handed over,
+    /// 18 what a claim left unpaid on an order.
+    pub const CHASE_CHANGED: u8 = 7;
+    pub const COVER_MADE: u8 = 13;
+    pub const COVERED: u8 = 15;
+    pub const ORDER_UNPAID: u8 = 18;
+    /// The protections' events. (12 and 14 are not sent by this build;
     /// their numbers are kept for them.)
     pub const CLOCK_CHANGED: u8 = 8;
     pub const SURCHARGE_CHANGED: u8 = 9;
@@ -360,10 +385,136 @@ pub mod ui {
         pub principal: u64,
         pub cost: u64,
         /// PART 3: the collateral a unit that a forced cover in part wrote
-        /// on the step the position stands on, 256 bits as four u64 limbs,
-        /// the least first (the bytes of psio's `Uint256`); 0: none wrote
-        /// one. Until covers are built none is made, and this is 0.
+        /// on the group the position stands in, 256 bits as four u64
+        /// limbs, the least first (the bytes of psio's `Uint256`); 0: none
+        /// wrote one (the ladder's own figure of `step`).
         pub ratio: [u64; 4],
+    }
+
+    /// 7, to everybody: the no-chase row a cover wrote, whole. `token`:
+    /// the token the cover bought from the pool. `top`, `low`: the pool's
+    /// price before and after the cover (log2 of quote a base, Q32).
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct ChaseChanged {
+        pub market: u32,
+        pub token: u32,
+        pub top: i64,
+        pub low: i64,
+        pub since: u32,
+    }
+
+    /// 13, to everybody: one for each purchase a cover made (the due
+    /// groups of one token, covered together at one price), in the order
+    /// made. No group and no account is named.
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct CoverMade {
+        pub market: u32,
+        /// The token owed, which the cover bought.
+        pub token: u32,
+        /// 0: inside the gap since the last block, at `time`; 1: at the
+        /// clock step after the gap; 2: before the sender's action.
+        pub cause: u8,
+        pub time: u32,
+        /// Atoms of the token owed bought and paid back.
+        pub bought: u64,
+        /// Atoms of the other token it cost the covered, the fee in it,
+        /// the charge not.
+        pub sold: u64,
+        pub fee: u64,
+        /// The charge, atoms of the token sold, to the pool's fee pot.
+        pub charge: u64,
+        /// Of `bought`: from the pool; and paid by the collateral of the
+        /// covers of the other token made in the same round.
+        pub fromPool: u64,
+        pub crossed: u64,
+        /// The part of each covered position that was covered, in ppm;
+        /// 0: the groups were covered whole.
+        pub partPpm: u32,
+        /// How many positions were covered.
+        pub accounts: u32,
+        /// The cover's number on the tape (`traded.seq`'s sequence).
+        pub seq: u64,
+    }
+
+    /// 15, to the account only: sent by the action that brings the
+    /// account's position to date, ONE for all the covers of its group
+    /// since it was last brought to date. Event 10 follows.
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Covered {
+        pub account: AccountNumber,
+        pub market: u32,
+        /// The token owed.
+        pub token: u32,
+        /// Atoms of the other token that leave the account's margin row
+        /// in this action, the charge in it.
+        pub sold: u64,
+        /// Atoms of the token owed the account owes less.
+        pub repaid: u64,
+        /// The account's part of the charge, atoms of the token sold.
+        pub charge: u64,
+        /// How many covers this one event says (at least 1).
+        pub covers: u32,
+        /// The last of them: its own time and its number on the tape.
+        pub time: u32,
+        pub seq: u64,
+    }
+
+    /// 18, to the account only: what a claim left unpaid on an order,
+    /// whenever it changes; the absolute value. After the order's event 4.
+    #[derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct OrderUnpaid {
+        pub account: AccountNumber,
+        pub order: u64,
+        pub market: u32,
+        pub unpaid: u64,
     }
 
     /// 11, to everybody: a token's debt in a market after an action that
@@ -923,6 +1074,10 @@ pub mod tables {
         /// The level's figure (`acc`) when the order joined or was last
         /// paid: what it can claim is what it earned since then.
         pub acc0: u128,
+        /// What a claim left unpaid on the order: the row the orders are
+        /// paid from did not hold all of it, covered borrowers being
+        /// behind. The next claim pays it first. Event 18 says it.
+        pub unpaid: u64,
     }
     impl OrderRow {
         #[secondary_key(1)]
@@ -1069,11 +1224,48 @@ pub mod tables {
         pub principal: u64,
         /// Atoms of the other token those were traded for.
         pub cost: u64,
+        /// THE GROUP it stands in: the round of its step (`StepRow.round`).
+        /// Where the step of that round is no longer there, the group was
+        /// covered whole and its record is the `ClosedRow` of
+        /// (market, token, step, round).
+        pub round: u32,
+        /// The group's `kept` as it stood when the position was last
+        /// brought to date, 512 bits, the least limb first. Its true units
+        /// now are `units * StepRow.kept / kept`, rounded up.
+        pub kept: [u64; 8],
+        /// Its counted collateral then, atoms of the other token: what of
+        /// its own margin row is the group's.
+        pub held: u64,
+        /// The group's `covers`, `bought` and `charged` as they stood then.
+        pub seen: u32,
+        pub bought: [u64; 8],
+        pub charged: [u64; 8],
+        /// The rounding allowance it was filed with: the units of that
+        /// many atoms of debt its collateral is counted for besides its
+        /// own, and the atoms of its collateral no test counted.
+        pub extra: u128,
+        pub allow: u64,
     }
     impl PositionRow {
         #[primary_key]
         fn pk(&self) -> (AccountNumber, u32) {
             (self.account, self.market)
+        }
+        /// THE SECOND KEY: the members of one group together, the one a
+        /// cover has left furthest behind first (`seen`). Read by the
+        /// collection alone, one row at a time; a cover writes no
+        /// position, so it writes no entry here. A position's write adds
+        /// one entry, and removes one where the entry's figures changed.
+        #[secondary_key(1)]
+        fn by_group(&self) -> (u32, u32, i32, u32, u32, AccountNumber) {
+            (
+                self.market,
+                self.token,
+                self.step,
+                self.round,
+                self.seen,
+                self.account,
+            )
         }
     }
 
@@ -1105,8 +1297,39 @@ pub mod tables {
         /// How many positions.
         pub members: u32,
         /// The step's own ratio over 2^112, in four 64-bit limbs, lowest
-        /// first; all 0 (always, in this part): the ladder's figure.
+        /// first; all 0: the ladder's figure. A cover in part writes one.
         pub ratio: [u64; 4],
+        /// WHICH GROUP this is, of those that stood on this step: one more
+        /// than the last `ClosedRow` of the step still kept, 0 where none.
+        pub round: u32,
+        /// THE RUNNING FIGURE: the part of each unit still owed since the
+        /// group began, over 2^256, 512 bits, the least limb first. 1 when
+        /// the step is made; every cover in part multiplies it down.
+        pub kept: [u64; 8],
+        /// The sum of its members' `PositionRow.held`. `held - locked` is
+        /// the collateral the group's members owe the pool's row and have
+        /// not handed over.
+        pub held: u64,
+        /// Units of `units` that are nobody's exact share, kept so that
+        /// each member's units can be rounded up when he is brought to
+        /// date; and the atoms of `locked` kept for the same roundings.
+        pub spare: u128,
+        pub slack: u64,
+        /// How many members a cover has touched and nobody has brought to
+        /// date.
+        pub behind: u32,
+        /// How many covers the group has had; the tape's number and the
+        /// time of the last one.
+        pub covers: u32,
+        pub seq: u64,
+        pub time: u32,
+        /// What the covers bought and what they charged, for each unit of
+        /// the group at `kept` 1; 512 bits each.
+        pub bought: [u64; 8],
+        pub charged: [u64; 8],
+        /// The sums of its members' `PositionRow.extra` and `allow`.
+        pub extra: u128,
+        pub allow: u64,
     }
     impl StepRow {
         #[primary_key]
@@ -1156,6 +1379,124 @@ pub mod tables {
             (self.market, self.token)
         }
     }
+
+    /// MARGIN, PART 3. A GROUP COVERED WHOLE: ONE row for each whole cover
+    /// of a step, never one a member; it goes when its last member has
+    /// handed over. The step's place is free at once: the next filing
+    /// there makes a step of the next round.
+    #[table(name = "ClosedTable", index = 16)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct ClosedRow {
+        pub market: u32,
+        /// The token owed.
+        pub token: u32,
+        pub rung: u32,
+        pub round: u32,
+        /// The group's units as the cover found them, and what of them no
+        /// member has yet answered for.
+        pub all: u128,
+        pub units: u128,
+        /// The group's `kept` as the cover found it.
+        pub kept: [u64; 8],
+        /// What the cover left of the group's collateral, and what of it
+        /// no member has kept yet.
+        pub surplus: u64,
+        pub left: u64,
+        /// How many members have not handed over.
+        pub members: u32,
+        /// The group's `covers`, `bought` and `charged` with this cover in
+        /// them; the tape's number and the time of this cover.
+        pub covers: u32,
+        pub seq: u64,
+        pub time: u32,
+        pub bought: [u64; 8],
+        pub charged: [u64; 8],
+    }
+    impl ClosedRow {
+        #[primary_key]
+        fn pk(&self) -> (u32, u32, u32, u32) {
+            (self.market, self.token, self.rung, self.round)
+        }
+    }
+
+    /// NO CHASE: written by a cover that bought from the pool and moved
+    /// its price. `token`: the token the cover BOUGHT from the pool, which
+    /// a trade back hands the pool. A row older than `chaseWindow` says
+    /// nothing and may stand.
+    #[table(name = "ChaseTable", index = 17)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct ChaseRow {
+        pub market: u32,
+        pub token: u32,
+        /// The pool's price before the cover (log2 of quote a base, Q32),
+        /// or the price still standing from an earlier cover where that is
+        /// further from the pool's; and the pool's price after the cover.
+        pub top: i64,
+        pub low: i64,
+        /// The block time of the action that made the cover.
+        pub since: u32,
+    }
+    impl ChaseRow {
+        #[primary_key]
+        fn pk(&self) -> (u32, u32) {
+            (self.market, self.token)
+        }
+    }
+
+    /// WHAT THE COVERED HAVE NOT HANDED OVER, one row a token of a market.
+    /// `owed`: the collateral of that token the pool's row is owed by
+    /// covered members who have not handed over (it can stand a few atoms
+    /// under 0 between a group's hand-overs: the members' roundings).
+    /// `paid_due`: what the pool's row owes the market's PAID row, for
+    /// orders a cover bought from while the pool's row was short; paid
+    /// first out of every hand-over.
+    #[table(name = "OwedTable", index = 18)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct OwedRow {
+        pub market: u32,
+        pub token: u32,
+        pub owed: i128,
+        pub paid_due: u64,
+    }
+    impl OwedRow {
+        #[primary_key]
+        fn pk(&self) -> (u32, u32) {
+            (self.market, self.token)
+        }
+    }
 }
 
 #[psibase::service(name = "ex", tables = "tables")]
@@ -1163,6 +1504,7 @@ pub mod service {
     use crate::chain::OnChain;
     use crate::math;
     use crate::rules::{self, OrderIn, R};
+    use crate::trial::Trial;
     use crate::{
         CancelAllResult, EnterResult, MarginParams, OrderInput, Pair, PlaceResult, Price, Ratio,
         TakeResult,
@@ -1174,6 +1516,51 @@ pub mod service {
             Ok(v) => v,
             Err(why) => abort_message(why),
         }
+    }
+
+    /// AN ACTION THAT NAMES A MARKET runs on a trial copy over the chain
+    /// (`trial`): its rows, transfers and events are written out once,
+    /// when its rules are done. Refused: nothing was written.
+    fn tried<T>(rules: impl FnOnce(&mut Trial<OnChain>) -> R<T>) -> T {
+        let chain = core::cell::RefCell::new(OnChain::new());
+        let mut copy = Trial::new(&chain);
+        let out = done(rules(&mut copy));
+        done(copy.commit());
+        out
+    }
+
+    /// AN ACTION THAT NAMES A MARKET, WITH ITS COVERS (`cover::covered`):
+    /// the market's clock step with the covers time has made due, then the
+    /// covers the action's own effect would make due, made before that
+    /// effect. Answers what the rules answer, and how many covers the
+    /// action made.
+    fn covered<T>(market: u32, rules: impl Fn(&mut Trial<OnChain>) -> R<T>) -> (T, u32) {
+        tried(|w| {
+            let out = crate::cover::covered(w, market, crate::cover::Kind::Action, &rules)?;
+            Ok((out, w.notes().covers))
+        })
+    }
+
+    /// A TRADER'S OWN ACTION (`take`, `placeLimit`, a move, a cancel, a
+    /// claim) is run by `cover`'s function of it, which the read
+    /// `coverLineAfter` runs too: one code path. Answers what it answers,
+    /// and how many covers the action made.
+    fn own<T>(rules: impl FnOnce(&mut Trial<OnChain>) -> R<T>) -> (T, u32) {
+        tried(|w| {
+            let out = rules(w)?;
+            Ok((out, w.notes().covers))
+        })
+    }
+
+    /// A move into or out of the sender's margin row of a market.
+    fn moved(which: crate::margin::Move, market: u32, token: u32, amount: u64) {
+        own(|w| crate::cover::moved(w, which, market, token, amount)).0
+    }
+
+    /// The cancel or the claim of an order, in the order's market
+    /// (`cover::settled`).
+    fn settled(order: u64, claim: bool) {
+        own(|w| crate::cover::settled(w, order, claim)).0
     }
 
     fn pair(p: (u64, u64)) -> Pair {
@@ -1243,13 +1630,12 @@ pub mod service {
     /// Rule 4. Enters the pool with one token or both, in any proportion.
     #[action]
     fn enterPool(market: u32, base: u64, quote: u64, atLeast: u64) -> EnterResult {
-        entered(done(rules::enter_pool(
-            &mut OnChain::new(),
-            market,
-            base,
-            quote,
-            atLeast,
-        )))
+        entered(
+            covered(market, |w| {
+                rules::enter_pool(w, market, base, quote, atLeast)
+            })
+            .0,
+        )
     }
 
     /// Rule 4b, A READ. What of the market's other token goes with
@@ -1280,24 +1666,16 @@ pub mod service {
     /// `returned` is `{0, 0}`: nothing beyond `paidIn` was taken.
     #[action]
     fn enterInProportion(market: u32, token: u32, amount: u64, atMost: u64) -> EnterResult {
-        entered(done(rules::enter_in_proportion(
-            &mut OnChain::new(),
-            market,
-            token,
-            amount,
-            atMost,
-        )))
+        let after =
+            |w: &mut Trial<OnChain>| rules::enter_in_proportion(w, market, token, amount, atMost);
+        entered(covered(market, after).0)
     }
 
     /// Rule 5. Sells `shares` of the pool, paid at once.
     #[action]
     fn exitPool(market: u32, shares: u64, atLeast: Pair) {
-        done(rules::exit_pool(
-            &mut OnChain::new(),
-            market,
-            shares,
-            (atLeast.base, atLeast.quote),
-        ));
+        let at_least = (atLeast.base, atLeast.quote);
+        covered(market, |w| rules::exit_pool(w, market, shares, at_least));
     }
 
     /// Rule 6. A limit order: it takes what its limit allows, and what is
@@ -1312,7 +1690,8 @@ pub mod service {
             limit: ratio(order.limit),
             kind: order.kind,
         };
-        let out = done(rules::place_limit(&mut OnChain::new(), &o));
+        let (mut out, covers) = own(|w| crate::cover::place_limit(w, &o));
+        out.covers = covers;
         PlaceResult {
             order: out.order,
             base: out.base,
@@ -1323,13 +1702,14 @@ pub mod service {
             returned: out.returned,
             borrowed: out.borrowed,
             repaid: out.repaid,
+            covers: out.covers,
         }
     }
 
     /// Rule 7. Owner only.
     #[action]
     fn cancel(order: u64) {
-        done(rules::cancel_or_claim(&mut OnChain::new(), order, false))
+        settled(order, false)
     }
 
     /// Rule 7b. The first 64 of the sender's orders of the market by id are
@@ -1340,7 +1720,7 @@ pub mod service {
     /// false too.
     #[action]
     fn cancelAll(market: u32) -> CancelAllResult {
-        let out = done(rules::cancel_all(&mut OnChain::new(), market));
+        let out = covered(market, |w| rules::cancel_all(w, market)).0;
         CancelAllResult {
             cancelled: out.cancelled,
             more: out.more,
@@ -1350,7 +1730,7 @@ pub mod service {
     /// Rule 8. Owner only.
     #[action]
     fn claim(order: u64) {
-        done(rules::cancel_or_claim(&mut OnChain::new(), order, true))
+        settled(order, true)
     }
 
     /// Rule 9. Trades `amount` of base now (side 0: buys it, 1: sells
@@ -1364,15 +1744,10 @@ pub mod service {
         worstPrice: Ratio,
         atLeast: u64,
     ) -> TakeResult {
-        let o = done(rules::take(
-            &mut OnChain::new(),
-            market,
-            mode,
-            side,
-            amount,
-            ratio(worstPrice),
-            atLeast,
-        ));
+        let worst = ratio(worstPrice);
+        let (mut o, covers) =
+            own(|w| crate::cover::take(w, market, mode, side, amount, worst, atLeast));
+        o.covers = covers;
         TakeResult {
             base: o.base,
             quote: o.quote,
@@ -1382,6 +1757,7 @@ pub mod service {
             surcharge: o.surcharge,
             borrowed: o.borrowed,
             repaid: o.repaid,
+            covers: o.covers,
         }
     }
 
@@ -1400,7 +1776,7 @@ pub mod service {
     /// Rule 19. Anybody: the market's clock step and nothing else.
     #[action]
     fn poke(market: u32) {
-        done(crate::two::poke(&mut OnChain::new(), market))
+        covered(market, |w| crate::two::poke(w, market)).0
     }
 
     /// Rule 20. Only `ex` itself. `bits`: the parts that are open from now
@@ -1416,7 +1792,7 @@ pub mod service {
     /// with the old ones; market 0: the defaults a new market takes.
     #[action]
     fn setParams(market: u32, params: MarginParams) {
-        done(crate::two::set_params(&mut OnChain::new(), market, params))
+        covered(market, |w| crate::two::set_params(w, market, params)).0
     }
 
     /// Rule 12, margin part 2: `amount` of one of the market's two tokens
@@ -1424,37 +1800,19 @@ pub mod service {
     /// the token is the one it owes, it pays back.
     #[action]
     fn toMargin(market: u32, token: u32, amount: u64) {
-        done(crate::margin::moved(
-            &mut OnChain::new(),
-            crate::margin::Move::ToMargin,
-            market,
-            token,
-            amount,
-        ))
+        moved(crate::margin::Move::ToMargin, market, token, amount)
     }
 
     /// From the sender's margin row of the market to its spot row; refused
     /// `collateral in use` where what is left would not back what it owes.
     #[action]
     fn toSpot(market: u32, token: u32, amount: u64) {
-        done(crate::margin::moved(
-            &mut OnChain::new(),
-            crate::margin::Move::ToSpot,
-            market,
-            token,
-            amount,
-        ))
+        moved(crate::margin::Move::ToSpot, market, token, amount)
     }
 
     /// From the sender's margin row of the market to its own balance.
     #[action]
     fn withdrawMargin(market: u32, token: u32, amount: u64) {
-        done(crate::margin::moved(
-            &mut OnChain::new(),
-            crate::margin::Move::Withdraw,
-            market,
-            token,
-            amount,
-        ))
+        moved(crate::margin::Move::Withdraw, market, token, amount)
     }
 }

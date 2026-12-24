@@ -67,7 +67,11 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 1,
+                "roundingAtoms": 3,
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             ]
           },
@@ -165,13 +169,13 @@
         }
       },
       {
-        "query": "me(user: \"carol\") { orders { edges { node { id market side kind mode price { m x } generation shares acc0 remaining claimable open } } } }",
+        "query": "me(user: \"carol\") { orders { edges { node { id market side kind mode price { m x } generation shares acc0 remaining claimable unpaid open } } } }",
         "answer": {
           "me": {
             "orders": {
               "edges": [
                 {
-                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "mode": "SPOT", "price": { "m": 844, "x": -3 }, "generation": 0, "shares": "1000000", "acc0": "0", "remaining": "1000000", "claimable": "0", "open": true }
+                  "node": { "id": "1", "market": 1, "side": "SELL", "kind": "POST_ONLY", "mode": "SPOT", "price": { "m": 844, "x": -3 }, "generation": 0, "shares": "1000000", "acc0": "0", "remaining": "1000000", "claimable": "0", "unpaid": "0", "open": true }
                 }
               ]
             }

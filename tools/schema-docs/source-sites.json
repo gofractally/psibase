@@ -296,7 +296,7 @@
   "service": "ex",
   "what": "the emit site",
   "path": "packages/user/Ex/service/src/chain.rs",
-  "line": 94,
+  "line": 106,
   "symbol": "fn stream(audience: &Audience, index: u8, data: &[u8])",
   "calls": "\\bstream\\("
  },
@@ -304,7 +304,7 @@
   "service": "ex",
   "what": "where an event of the rules is given its audience and its bytes: ten to everybody, an order's to its owner alone and a margin position's to its account alone",
   "path": "packages/user/Ex/service/src/chain.rs",
-  "line": 375,
+  "line": 446,
   "symbol": "fn emit(&mut self, e: Event)",
   "max": 175
  },
@@ -312,14 +312,14 @@
   "service": "ex",
   "what": "the events of the rules",
   "path": "packages/user/Ex/service/src/rules.rs",
-  "line": 135,
+  "line": 136,
   "symbol": "pub enum Event {"
  },
  {
   "service": "ex",
   "what": "the number of each event, and the record that is its data (pssz, the fields in this order)",
   "path": "packages/user/Ex/service/src/lib.rs",
-  "line": 313,
+  "line": 331,
   "symbol": "pub mod ui {",
   "max": 320
  }

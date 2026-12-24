@@ -102,18 +102,6 @@ pub fn not_played(v: &Value) -> Option<String> {
                 "the action `{action}` is of a part this build does not have"
             ));
         }
-        // Margin, part 3: a forced cover is made in the vector.
-        let cover = step["expect"]["events"].as_array().and_then(|events| {
-            events
-                .iter()
-                .filter_map(|e| e["name"].as_str())
-                .find(|name| ["coverMade", "covered", "chaseChanged"].contains(name))
-        });
-        if let Some(name) = cover {
-            return Some(format!(
-                "it states the event `{name}`: forced covers (margin part 3) are not built"
-            ));
-        }
     }
     None
 }
@@ -156,22 +144,30 @@ fn config_params(p: &Value) -> R<crate::MarginParams> {
         rateCatchupMax: field("rateCatchupMax"),
         coverMin: field("coverMin"),
         chaseWindow: field("chaseWindow"),
+        sweep: field("sweep"),
+        roundingAtoms: field("roundingAtoms"),
+        roundingDebt: field("roundingDebt"),
+        collectMost: field("collectMost"),
     })
 }
 
-/// A `seq` (block << 32 | the trade's number in it) of the chain's block
-/// `chain_block` as the vector writes it: with the block's place.
-fn seq_as_written(seq: u64, chain_block: u32, place: u32) -> Value {
-    if seq >> 32 == chain_block as u64 {
-        json!(((place as u64) << 32 | (seq & 0xffff_ffff)).to_string())
-    } else {
-        json!(seq.to_string())
+/// The chain's blocks the vector's steps were played in, each with its
+/// place among them (the vector's own number of the block).
+pub(super) type Places = std::collections::BTreeMap<u32, u32>;
+
+/// A `seq` (block << 32 | the trade's number in it) as the vector writes
+/// it: with the place of its block among the vector's blocks. (A covered
+/// account's event says the number of a cover made in an earlier block.)
+pub(super) fn seq_as_written(seq: u64, places: &Places) -> Value {
+    match places.get(&((seq >> 32) as u32)) {
+        Some(place) => json!(((*place as u64) << 32 | (seq & 0xffff_ffff)).to_string()),
+        None => json!(seq.to_string()),
     }
 }
 
 /// An event of the chain as the vector writes it: its times the vector's,
 /// its tokens by the vector's numbers, its `seq` by the block's place.
-fn as_written(run: &Run, e: &Value, day: u32, chain_block: u32, place: u32) -> Value {
+fn as_written(run: &Run, e: &Value, day: u32, places: &Places) -> Value {
     let mut e = e.clone();
     let back = |t: &mut Value| {
         let at = num(t);
@@ -189,8 +185,20 @@ fn as_written(run: &Run, e: &Value, day: u32, chain_block: u32, place: u32) -> V
         "traded" => {
             back(&mut e["fields"][8]);
             let seq = num(&e["fields"][9]);
-            e["fields"][9] = seq_as_written(seq, chain_block, place);
+            e["fields"][9] = seq_as_written(seq, places);
         }
+        // A cover's own time and its number on the tape.
+        "coverMade" => {
+            back(&mut e["fields"][3]);
+            let seq = num(&e["fields"][12]);
+            e["fields"][12] = seq_as_written(seq, places);
+        }
+        "covered" => {
+            back(&mut e["fields"][7]);
+            let seq = num(&e["fields"][8]);
+            e["fields"][8] = seq_as_written(seq, places);
+        }
+        "chaseChanged" => back(&mut e["fields"][4]),
         "poolChanged" => back(&mut e["fields"][6]),
         "clockChanged" => back(&mut e["fields"][2]),
         // The debt row's two times: `rateTime`, `time`.
@@ -230,11 +238,101 @@ fn quote_of_take(chain: &Chain, args: &Value) -> R<[u64; 4]> {
     Ok(["base", "quote", "fee", "surcharge"].map(|f| num(&q[f]) as u64))
 }
 
-/// Plays one stage 2 vector on a fresh chain: the first difference, in words.
-pub fn run(chain: Chain, vector: &Value) -> R<()> {
-    if let Some(why) = not_played(vector) {
-        return Err(format!("not a vector this build plays: {why}"));
+/// THE MODEL'S PEOPLE UNDER CHAIN NAMES IN THE MODEL'S ORDER. Where two
+/// people are equal in everything else the model takes them by NAME (the
+/// collection hands over for "lender" before "taker"); a chain's table
+/// lists accounts by their NUMBER, which is not the alphabet. So the
+/// vector's people play under chain names whose account numbers stand in
+/// the order of the vector's names: computed here from the numbers
+/// themselves, never assumed. A vector whose own names are in that order
+/// already is played as it is written. Answered: the vector with every
+/// name of a person rewritten (the accounts, the funds, a step's sender,
+/// an event's field, an address of a transfer or a row, a name a query
+/// asks by), and who plays as whom.
+fn in_model_order(vector: &Value) -> R<(Value, Vec<(String, String)>)> {
+    let mut people: Vec<String> = vector["accounts"]
+        .as_array()
+        .map_or(&[][..], |a| a.as_slice())
+        .iter()
+        .filter_map(|a| a.as_str().map(str::to_string))
+        .collect();
+    people.sort();
+    let number = |name: &str| acct(name).value;
+    if people.windows(2).all(|w| number(&w[0]) < number(&w[1])) {
+        return Ok((vector.clone(), vec![]));
     }
+    // A chain name of a person: his own with one or two letters before it.
+    // Of all of them the one with the least number above the last person's.
+    let letters: Vec<String> = (b'a'..=b'z').map(|c| (c as char).to_string()).collect();
+    let mut before = letters.clone();
+    for a in &letters {
+        before.extend(letters.iter().map(|b| format!("{a}{b}")));
+    }
+    let (mut last, mut names) = (0u64, Vec::new());
+    for name in &people {
+        let next = before
+            .iter()
+            .map(|p| format!("{p}{name}"))
+            // (A name the chain cannot write is not one; nor is another person's.)
+            .filter(|c| acct(c).to_string() == *c)
+            .filter(|c| !people.contains(c))
+            .map(|c| (number(&c), c))
+            .filter(|(n, _)| *n > last)
+            .min();
+        let (n, chain) = next.ok_or(format!(
+            "no chain name for `{name}` with an account number above the last person's"
+        ))?;
+        last = n;
+        names.push((name.clone(), chain));
+    }
+    fn renamed(v: &mut Value, names: &[(String, String)]) {
+        let of = |name: &str| names.iter().find(|n| n.0 == name).map(|n| n.1.clone());
+        match v {
+            Value::String(s) => {
+                if let Some(chain) = of(s) {
+                    *s = chain;
+                    return;
+                }
+                // An address: trustee.beneficiary.kind.tag.
+                let parts: Vec<&str> = s.split('.').collect();
+                let figure = |p: &&str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+                if parts.len() == 4 && parts[2..].iter().all(figure) {
+                    let parts: Vec<String> = parts
+                        .iter()
+                        .map(|p| of(p).unwrap_or(p.to_string()))
+                        .collect();
+                    *s = parts.join(".");
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(|x| renamed(x, names)),
+            Value::Object(o) => o.values_mut().for_each(|x| renamed(x, names)),
+            _ => {}
+        }
+    }
+    let mut vector = vector.clone();
+    for part in ["accounts", "funds", "steps", "final"] {
+        if let Some(v) = vector.get_mut(part) {
+            renamed(v, &names);
+        }
+    }
+    // A name a final query asks by: in quotes in the query's text.
+    let queries = vector.pointer_mut("/final/queries");
+    for q in queries.and_then(|q| q.as_array_mut()).into_iter().flatten() {
+        if let Some(text) = q["query"].as_str() {
+            let mut text = text.to_string();
+            for (name, chain) in &names {
+                text = text.replace(&format!("\"{name}\""), &format!("\"{chain}\""));
+            }
+            q["query"] = json!(text);
+        }
+    }
+    Ok((vector, names))
+}
+
+/// A chain set up for a vector, before its first step: its accounts and
+/// funds, `config.params`, the parts it opens as this build plays it
+/// ([`open_here`]). Answers the run and the day its times are counted from.
+fn begun(chain: Chain, vector: &Value) -> R<(Run, u32)> {
     let mut run = driver::setup(chain, vector)?;
     if let Some(p) = vector["config"].get("params") {
         let params = config_params(p)?;
@@ -242,11 +340,7 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
             return Err(format!("setup: `config.params` is refused `{why}`"));
         }
     }
-    let stated = vector["config"].get("open").map_or(0, num) as u32;
     let open = open_here(vector);
-    if open != stated {
-        println!("stage 2 vector: HELD TO THIS BUILD: `config.open` is {stated}, played with {open} (the exit queue is not built; no step of the vector leaves a pool)");
-    }
     if let Some(why) = run.b.set_open(EX, open).refused {
         return Err(format!("setup: setOpen({open}) is refused `{why}`"));
     }
@@ -254,8 +348,39 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
     events::taken(&run.b.chain);
     let day = (run.b.now() / DAY + 1) * DAY;
     run.b.held = true;
+    Ok((run, day))
+}
+
+/// Plays one stage 2 vector on a fresh chain: the first difference, in words.
+pub fn run(chain: Chain, vector: &Value) -> R<()> {
+    if let Some(why) = not_played(vector) {
+        return Err(format!("not a vector this build plays: {why}"));
+    }
+    let written = vector;
+    let (vector, names) = in_model_order(vector)?;
+    let vector = &vector;
+    if !names.is_empty() {
+        println!("stage 2 vector: the model takes equals by name, a chain by account number: its people play under chain names in the model's order: {names:?}");
+    }
+    let stated = vector["config"].get("open").map_or(0, num) as u32;
+    let open = open_here(vector);
+    if open != stated {
+        println!("stage 2 vector: HELD TO THIS BUILD: `config.open` is {stated}, played with {open} (the exit queue is not built; no step of the vector leaves a pool)");
+    }
+    let (mut run, day) = begun(chain, vector)?;
     let all = steps(vector);
+    // THE MODEL, PLAYED BESIDE THE CHAIN (a margin vector): what the query
+    // service reads back of positions, their forced-cover lines and what
+    // the pool can pay is held to the model's own reads where each block
+    // begins and when the play is over (`reads`).
+    let mut beside = match stated & two::part::MARGIN != 0 {
+        true => Some(super::reads::Replay::new(written, &names)?),
+        false => None,
+    };
+    // The dearest transaction of the play, by the tester's trace: (ns, step).
+    let mut dearest = (0i64, 0usize);
     let (mut i, mut place) = (0, 0u32);
+    let mut places = Places::new();
     while i < all.len() {
         // The block: every step of this time.
         let time = num(&all[i]["time"]) as u32;
@@ -271,8 +396,15 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
             .chain
             .start_block_at(BlockTime::from_ticks(day + time));
         let chain_block = run.b.block();
+        places.insert(chain_block, place);
+        if let Some(beside) = &mut beside {
+            beside
+                .check(&run, day, time, &places, false)
+                .map_err(|e| format!("before step {i} (the block of time {time}): {e}"))?;
+        }
         let mut expected: Vec<Value> = Vec::new();
         let first = i;
+        let mut asked: Option<super::reads::Asked> = None;
         for (i, step) in all.iter().enumerate().skip(i).take(count) {
             let action = step["action"].as_str().unwrap();
             let sender = acct(step["sender"].as_str().unwrap());
@@ -291,12 +423,32 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
             // just before it: what it would trade, its fee and the surcharge in it are the vector's own
             // figures of the take. (Of the FIRST step of a block only: a query here answers from what the
             // last block left, at the open block's time; it does not see the block's earlier steps.)
+            // A TAKE THAT MAKES A FORCED COVER FIRST AMONG THEM: its quote makes the covers first, on a
+            // copy, and is what the take then trades.
             let quoted = (action == "take"
                 && i == first
                 && num(&step["args"]["mode"]) == 0
                 && expect["result"].is_object())
             .then(|| quote_of_take(&run.b.chain, &step["args"]));
+            // THE LINE AFTER AN ACTION OF THE SENDER'S OWN, asked before the first step of a block
+            // (`reads`): the refusal the step then gets, or the line the model's own read says.
+            if let (Some(beside), true) = (&mut beside, i == first) {
+                asked = beside
+                    .line_after(&run, day, time, &steps(written)[i], sender)
+                    .map_err(|e| at(&e))?;
+            }
             let done = run.play(sender, action, &step["args"]);
+            if run.b.last_ns > dearest.0 {
+                dearest = (run.b.last_ns, i);
+            }
+            if let Some(beside) = &mut beside {
+                beside.step(&steps(written)[i]).map_err(|e| at(&e))?;
+            }
+            if done.refused.is_some() || count != 1 {
+                if let (Some(beside), Some(asked)) = (&beside, asked.take()) {
+                    beside.unread(asked).map_err(|e| at(&e))?;
+                }
+            }
             if let (Some(quoted), None) = (quoted, &done.refused) {
                 let r = &expect["result"];
                 let stated = ["base", "quote", "fee", "surcharge"].map(|f| num(&r[f]) as u64);
@@ -361,6 +513,14 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
                     }
                 }
             }
+            // A vector states `covers` only where the action made some.
+            if want.is_object() && want.get("covers").is_none() {
+                if let Some(o) = done.result.as_object_mut() {
+                    if o.remove("covers").is_some_and(|s| num(&s) != 0) {
+                        return Err(at("`covers`, and the vector states none"));
+                    }
+                }
+            }
             if !same(want, &done.result) {
                 return Err(at(&format!("result {}, expected {want}", done.result)));
             }
@@ -373,7 +533,7 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
                 .map(|s| {
                     let mut data = s.data.clone();
                     if let Some(t) = data.get("t").map(num) {
-                        data["t"] = seq_as_written(t, chain_block, place);
+                        data["t"] = seq_as_written(t, &places);
                     }
                     json!({ "token": run.named(s.token), "from": address_text(&s.from), "to": address_text(&s.to), "amount": s.amount, "data": data, "memo": s.memo })
                 })
@@ -421,7 +581,7 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
         run.b.chain.finish_block();
         let said: Vec<Value> = events::taken(&run.b.chain)
             .iter()
-            .map(|e| as_written(&run, e, day, chain_block, place))
+            .map(|e| as_written(&run, e, day, &places))
             .collect();
         let last = i + count - 1;
         if said.len() != expected.len() {
@@ -439,9 +599,25 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
                 ));
             }
         }
+        // The one action of the block is really done and its block is
+        // over: the line said before it is the line of the state it left,
+        // and the sender's line read now, a second on, is that state's.
+        if let (Some(beside), Some(asked)) = (&mut beside, &asked) {
+            beside
+                .line_then(&run, day, time, asked)
+                .map_err(|e| format!("step {i} (the block of time {time}): {e}"))?;
+        }
         i += count;
     }
     run.b.chain.start_block();
+    if let Some(beside) = &mut beside {
+        let time = run.b.now().saturating_sub(day);
+        beside
+            .check(&run, day, time, &places, true)
+            .map_err(|e| format!("final: {e}"))?;
+        beside.shown().map_err(|e| format!("final: {e}"))?;
+        println!("stage 2 vector: {}", beside.said());
+    }
     for row in vector["final"]["rows"]
         .as_array()
         .map_or(&[][..], |a| a.as_slice())
@@ -489,12 +665,19 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
                 *said = json!(open);
             }
         }
-        // The clock's time is the chain's.
-        if let Some(t) = got.pointer_mut("/public/market/clock/time") {
+        // The clock's time is the chain's; so is the time of a no-chase row.
+        let back = |t: &mut Value| {
             let at = num(t);
             if at >= day as u64 {
                 *t = json!(at - day as u64);
             }
+        };
+        if let Some(t) = got.pointer_mut("/public/market/clock/time") {
+            back(t);
+        }
+        let rows = got.pointer_mut("/public/market/chase");
+        for row in rows.and_then(|c| c.as_array_mut()).into_iter().flatten() {
+            back(&mut row["since"]);
         }
         if !same(&want, &got) {
             return Err(format!(
@@ -505,6 +688,15 @@ pub fn run(chain: Chain, vector: &Value) -> R<()> {
     // Margin: what is read back, held to the file's own events and steps.
     if stated & two::part::MARGIN != 0 {
         super::margin_reads::check(&run, vector, day)?;
+    }
+    if let Some(step) = all.get(dearest.1) {
+        println!(
+            "stage 2 vector: MEASURE: the dearest transaction of {} is step {} ({}): {} ns by the trace",
+            all.len(),
+            dearest.1,
+            step["action"].as_str().unwrap_or(""),
+            dearest.0
+        );
     }
     Ok(())
 }
@@ -517,7 +709,7 @@ fn file(name: &str) -> Value {
 
 /// THE VECTORS THIS BUILD PLAYS, by name: a file that is missing fails,
 /// and a file nobody listed must be one [`not_played`] refuses.
-const PLAYED: [&str; 38] = [
+const PLAYED: [&str; 75] = [
     "margin-buy-borrows",
     "margin-lent-out",
     "margin-order-fetches",
@@ -529,6 +721,10 @@ const PLAYED: [&str; 38] = [
     "margin-order",
     "margin-rate",
     "margin-sell-borrows",
+    "rate-at-the-debt-limit-over-the-ceiling",
+    "rate-over-a-lowered-ceiling",
+    "rate-step-in-the-action-that-moves-the-bound",
+    "rate-under-a-raised-floor",
     "band-beyond-toward",
     "band-edge",
     "band-enter-and-order",
@@ -549,6 +745,7 @@ const PLAYED: [&str; 38] = [
     "stopped-level-limit-enough",
     "surcharge-buy",
     "surcharge-cap",
+    "surcharge-cap-under-fee",
     "surcharge-enter-conversion",
     "surcharge-enter-hand-over",
     "surcharge-fee-over-cap",
@@ -556,6 +753,38 @@ const PLAYED: [&str; 38] = [
     "surcharge-hand-over-bid",
     "surcharge-pot-shares",
     "surcharge-sell",
+    "cover-stream-crossing",
+    "cover-stream-groups",
+    "cover-stream-whole-ask",
+    "chase-again",
+    "chase-back-after",
+    "chase-back-far",
+    "chase-back-inside",
+    "cover-collect-for-payment",
+    "cover-deposit-after-covers",
+    "cover-filing-written-ratio",
+    "cover-payment-after-covers",
+    "cover-stream-bid",
+    "cover-withdrawal-after-covers",
+    "cover-stream-falling",
+    "cover-stream-interest",
+    "cover-stream-loan",
+    "cover-stream-orders",
+    "cover-stream-quiet",
+    "cover-stream-rising",
+    "play-fast",
+    "play-interest",
+    "play-long",
+    "play-sale-10",
+    "play-sale-10-hourly",
+    "play-sale-1p5",
+    "play-sale-1p5-hourly",
+    "play-sale-3p6",
+    "play-sale-3p6-hourly",
+    "play-sale-limit",
+    "play-sale-limit-hourly",
+    "play-short",
+    "play-three",
 ];
 
 /// One file of the folder (the build lists them: `service/build.rs`).
@@ -570,6 +799,132 @@ fn play(name: &str) {
     if let Err(why) = run(driver::fresh_chain(), &vector) {
         panic!("stage 2 vector {name}: {why}");
     }
+}
+
+/// THE PACKAGE'S OWN STAGE 2 VECTORS (`tests/vectors-2`, one test each:
+/// `own2_<name>`), for what no shared vector reaches. Their INPUTS are the
+/// service's builder's; every `expect` and `final` in them is written by
+/// the model's own writer (`ex-vec write`), never by hand: the model is
+/// the reference of these as of the shared ones. Each is played whole: one
+/// this build cannot play fails.
+fn play_own(name: &str) {
+    let path = format!("{}/{name}.vec.json", driver::folder("tests/vectors-2"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let vector: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{name}: {e}"));
+    if let Err(why) = run(driver::fresh_chain(), &vector) {
+        panic!("own stage 2 vector {name}: {why}");
+    }
+}
+
+/// A PAYMENT THAT SETTLES ITS SENDER FOR A COVER SAYS THE INTEREST OF THE
+/// PAYMENT ALONE. A history line's `interest` is what was paid back less
+/// what the principal fell by. A cover since the payer's last act has
+/// taken his principal down already; that fall is the cover's, not the
+/// payment's. The file does not state his principal between the two, so
+/// the reads' test cannot hold that line's `interest` to the file. Here
+/// it is held another way, on two chains that play
+/// `cover-payment-after-covers` up to its first payment by one who was
+/// covered and not yet settled. Two are behind there, and an action
+/// settles one of them before anything of its own (`sweep` 1), the first
+/// in the collection's order. The payer here is the OTHER one: no
+/// collection of his payment's reaches him, his own act settles him. On
+/// one chain others' pokes settle both first, and his payment is then an
+/// ordinary one. On the other his payment settles him itself. The same
+/// payment: the same line.
+#[test]
+fn a_payment_that_settles_its_sender_says_its_own_interest() {
+    let (vector, _) = in_model_order(&file("cover-payment-after-covers")).unwrap();
+    let all = steps(&vector);
+    let states = |step: &Value, list: &str, f: &dyn Fn(&Value) -> bool| {
+        let rows = step["expect"][list].as_array();
+        rows.is_some_and(|l| l.iter().any(f))
+    };
+    // The file's first step that settles its sender for a cover and pays back.
+    let at = all
+        .iter()
+        .position(|s| {
+            states(s, "events", &|e| {
+                e["name"] == "covered" && e["fields"][0] == s["sender"]
+            }) && states(s, "transfers", &|t| t["data"]["w"] == "repay")
+        })
+        .expect("the file has a payment that settles its sender");
+    // The one that step's own collection settles, and the next one behind.
+    let first = all[at]["sender"].as_str().unwrap();
+    let next = all[at..].iter().find_map(|s| {
+        let said = s["expect"]["events"].as_array()?;
+        let behind = |e: &&Value| e["name"] == "covered" && e["fields"][0] != first;
+        said.iter().find(behind)?["fields"][0].as_str()
+    });
+    let first = acct(first);
+    let payer = acct(next.expect("the file settles a second one after that step"));
+    let other = acct(all[0]["sender"].as_str().unwrap());
+    assert!(payer != other && first != other && payer != first);
+    let (market, token) = (&all[at]["args"]["market"], &all[at]["args"]["token"]);
+    let payment = json!({ "market": market, "token": token, "amount": "10000" });
+    // How many times an action settled an account: the transfers a cover
+    // is owed out of its own margin row.
+    let covers_of = |done: &Done, who: AccountNumber| {
+        let row = format!("ex.{who}.17.{}", num(market));
+        let settles = |t: &&Sent| t.data["w"] == "cover" && address_text(&t.from) == row;
+        done.sent.iter().filter(settles).count()
+    };
+    let covers = |done: &Done| covers_of(done, payer);
+    // The payer's line of the payment; whether the payment settled him, and
+    // whether its collection settled the first.
+    let line = |settled_first: bool| -> (Value, usize, usize) {
+        let (mut run, day) = begun(driver::fresh_chain(), &vector).unwrap();
+        let mut block = None;
+        for step in &all[..=at] {
+            let time = num(&step["time"]) as u32;
+            if block != Some(time) {
+                if block.is_some() {
+                    run.b.chain.finish_block();
+                }
+                run.b
+                    .chain
+                    .start_block_at(BlockTime::from_ticks(day + time));
+                block = Some(time);
+            }
+            if std::ptr::eq(step, &all[at]) {
+                break;
+            }
+            let sender = acct(step["sender"].as_str().unwrap());
+            let done = run.play(sender, step["action"].as_str().unwrap(), &step["args"]);
+            let refused = step["expect"]["refused"].is_string();
+            assert_eq!(done.refused.is_some(), refused, "{}", step["action"]);
+        }
+        if settled_first {
+            // Pokes settle those behind, a few an action: until it is him.
+            let mut settled = 0;
+            for _ in 0..4 {
+                if settled == 0 {
+                    let poke = run.play(other, "poke", &json!({ "market": market }));
+                    assert_eq!(poke.refused, None);
+                    settled += covers(&poke);
+                }
+            }
+            assert_eq!(settled, 1, "another's poke settles the payer");
+        }
+        let paid = run.play(payer, "toMargin", &payment);
+        assert_eq!(paid.refused, None);
+        let settled = (covers(&paid), covers_of(&paid, first));
+        run.b.chain.finish_block();
+        run.b.chain.start_block();
+        let query = format!(
+            "{{ me(user: \"{payer}\") {{ history(last: 1) {{ {} }} }} }}",
+            super::margin_reads::LINE
+        );
+        let said = super::queries::ask(&run.b.chain, Some(payer), &query).unwrap();
+        (said["me"]["history"][0].clone(), settled.0, settled.1)
+    };
+    let (before, by_poke, _) = line(true);
+    let (itself, by_payment, collected) = line(false);
+    // The twin is the one meant: the pokes settled him, or his payment did;
+    // and his payment's collection settled the first, not him.
+    assert_eq!((by_poke, by_payment, collected), (0, 1, 1));
+    assert_eq!(num(&before["repaid"]), 10_000, "{before}");
+    assert!(num(&before["interest"]) > 0, "{before}");
+    assert_eq!(itself, before);
 }
 
 /// The listed files are there, and this build plays each.
@@ -785,5 +1140,6 @@ fn the_dearest_take_is_measured() {
     }
 }
 
-// One test per file of `vectors/stage2`: `stage2_<name>`.
+// One test per file of `vectors/stage2`: `stage2_<name>`; and one per file
+// of the package's own `tests/vectors-2`: `own2_<name>`.
 include!(concat!(env!("OUT_DIR"), "/stage2_tests.rs"));
