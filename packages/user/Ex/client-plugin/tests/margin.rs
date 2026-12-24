@@ -19,8 +19,8 @@ use ex_model::stage2::{Action2, Event2};
 use ex_model::{Event, Outcome};
 use serde_json::{json, Value};
 
-/// Every part open: margin, the protections, the queue.
-const ALL: u32 = 35;
+/// Every part the exchange has, open: margin and the protections.
+const ALL: u32 = 3;
 
 const LIST: &str = "{ markets { id } }";
 const POSITION: &str = "{ positions(market: 1) { market held { base quote } inOrders { base quote } claimable { base quote } owes { token amount collateralToken collateral ratePpm interestDay at { base quote } inADay { base quote } dueAt holds level borrowed cost entry { quote base } asOf details { step units counted } } } }";

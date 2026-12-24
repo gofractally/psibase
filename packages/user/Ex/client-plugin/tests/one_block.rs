@@ -16,8 +16,8 @@ use ex_model::margin;
 use ex_model::stage2::Action2;
 use serde_json::Value;
 
-/// Every part open: margin, the protections, the queue.
-const ALL: u32 = 35;
+/// Every part the exchange has, open: margin and the protections.
+const ALL: u32 = 3;
 
 /// A name whose number does not give it back (it is hashed: `names.rs` holds it to that).
 const LONG: &str = "tkbznonku";

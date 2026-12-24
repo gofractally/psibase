@@ -1044,10 +1044,17 @@ fn typed(field: &Field) -> Result<(), String> {
     Ok(())
 }
 
+/// THE PARTS THE EXCHANGE AS BUILT HAS (rule 20's `built`): the clock's protections and margin. The
+/// model has the gradual pool exit too; the exchange has not (it sends neither of its events, 12 and
+/// 14, and refuses to open it: `not built`), and what is played here is the exchange.
+pub const BUILT: u32 = bit::BAND | bit::MARGIN;
+
 impl MockEx {
     pub fn new(ledger: Ledger) -> MockEx {
+        let mut model = Model::new(ledger);
+        model.s2.built = BUILT;
         MockEx {
-            model: Model::new(ledger),
+            model,
             tokens: MockTokens::new(),
             block: 0,
             time: 0,
