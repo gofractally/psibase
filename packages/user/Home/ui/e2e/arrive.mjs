@@ -62,15 +62,21 @@
 // found when it ends. Both are chain-tool.mjs's, beside this file (home.mjs prepares its chain with the same).
 // Without PSIBASE and CHAIN_DIR the list must have been set by whoever runs the walk.
 //
-// Environment as for front.mjs: PSIBASE_HOST, PSIBASE_SCHEME, PLAYWRIGHT_CORE, CHROME, SHOTS. The chain must have
+// Environment as for front.mjs: PSIBASE_HOST, PSIBASE_SCHEME, PLAYWRIGHT_CORE, CHROME, SHOTS. FOR A CHAIN WHOSE
+// CERTIFICATE AUTHORITY IS IN NO KEYCHAIN, the two that home.mjs takes: PSIBASE_CA, the DIRECTORY of that CA (the one
+// that holds ca.pem), from which the browser is told the node's key (`pinned`, below: lib.mjs has the same for the
+// walks that launch their browser there); and NODE_EXTRA_CA_CERTS=<that ca.pem>, for the one https request the walk
+// makes itself and not through the browser (the sign-up service's /status). The chain must have
 // sign-up open (the development provider) and the App Store with the apps listed and NOT pre-added. Headless
 // Chromium only. It changes nothing of the chain but the two accounts it makes and the apps they add and remove
 // (and, given the command line, the store's fuel).
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import tls from "node:tls";
 
 import { chainTool } from "./chain-tool.mjs";
 import { readableName } from "../../../Tokens/ui/e2e/names.mjs";
@@ -108,7 +114,30 @@ const hold = (ok, what, seen = "") => {
     console.log(`${ok ? "ok  " : "FAIL"} ${what}${ok || seen === "" ? "" : `  [${typeof seen === "string" ? seen : JSON.stringify(seen)}]`}`);
 };
 
-const browser = await chromium.launch({ executablePath: exe, headless: true });
+/**
+ * A NODE WHOSE CERTIFICATE IS OF A CA THAT IS IN NO KEYCHAIN (PSIBASE_CA: that CA's DIRECTORY, which holds its
+ * certificate as ca.pem; lib.mjs `pinned` is the same for the walks that launch their browser there). The node's own
+ * certificate is asked of the node and CHECKED AGAINST THAT CA here (node's TLS; a certificate the CA did not sign
+ * ends the run); this headless browser alone is then told that certificate's public key, and that every name under
+ * the network's is this machine and no other name is anywhere. Without PSIBASE_CA the browser is told nothing: the
+ * chain's CA is then one the machine trusts.
+ */
+const pinned = async () => {
+    const dir = process.env.PSIBASE_CA;
+    if (!dir || SCHEME !== "https") return [];
+    const ca = path.join(dir, "ca.pem");
+    if (!fs.existsSync(ca) || !fs.statSync(ca).isFile()) throw new Error(`PSIBASE_CA is ${dir}, and there is no certificate at ${ca}: PSIBASE_CA names the DIRECTORY of the certificate authority (the one that holds ca.pem), not a file`);
+    const der = await new Promise((resolve, reject) => {
+        const socket = tls.connect({ host: "127.0.0.1", port: Number(port), servername: `home.${HOST}`, ca: fs.readFileSync(ca) }, () => {
+            const key = socket.getPeerX509Certificate().publicKey.export({ type: "spki", format: "der" });
+            socket.end();
+            resolve(key);
+        });
+        socket.on("error", (e) => reject(new Error(`the node's certificate is not of the CA ${ca} for home.${HOST}: ${e.message}`)));
+    });
+    return [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, `--host-resolver-rules=MAP ${HOST} 127.0.0.1, MAP *.${HOST} 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`];
+};
+const browser = await chromium.launch({ executablePath: exe, headless: true, args: await pinned() });
 const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
 // (The tab the person is on. A sign-up moves them to the vault's window, which is their tab from then on.)
 let page = await context.newPage();
