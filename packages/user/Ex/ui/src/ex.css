@@ -5,7 +5,7 @@
   --up:#008f7a; --down:#d9412e; --up-ink:#00735f; --down-ink:#bf3220;
   --up-soft:rgba(0,143,122,.13); --down-soft:rgba(217,65,46,.12); --pool:#7a4fd0; --pool-soft:rgba(122,79,208,.16);
   --accent:#2f5fd0; --accent-ink:#ffffff; --field:#ffffff; --chip:#eef0f3;
-  --warn:#9a5b00; --warn-soft:#fff3d6; --shadow:0 8px 30px rgba(20,24,31,.16);
+  --warn:#9a5b00; --warn-soft:#fff3d6; --shadow:0 8px 30px rgba(20,24,31,.16); --shade:rgb(20 24 31/.24);
   color-scheme:light;
 }
 @media (prefers-color-scheme:dark){
@@ -15,7 +15,7 @@
     --up:#1fa6a6; --down:#e8554e; --up-ink:#4fcfc8; --down-ink:#ff8177;
     --up-soft:rgba(31,166,166,.18); --down-soft:rgba(232,85,78,.17); --pool:#9478f0; --pool-soft:rgba(148,120,240,.22);
     --accent:#7aa2ff; --accent-ink:#0e1116; --field:#0e1116; --chip:#222834;
-    --warn:#ffcf70; --warn-soft:#3a2f14; --shadow:0 8px 30px rgba(0,0,0,.5);
+    --warn:#ffcf70; --warn-soft:#3a2f14; --shadow:0 8px 30px rgba(0,0,0,.5); --shade:rgb(0 0 0/.6);
     color-scheme:dark;
   }
 }
@@ -25,7 +25,7 @@
   --up:#1fa6a6; --down:#e8554e; --up-ink:#4fcfc8; --down-ink:#ff8177;
   --up-soft:rgba(31,166,166,.18); --down-soft:rgba(232,85,78,.17); --pool:#9478f0; --pool-soft:rgba(148,120,240,.22);
   --accent:#7aa2ff; --accent-ink:#0e1116; --field:#0e1116; --chip:#222834;
-  --warn:#ffcf70; --warn-soft:#3a2f14; --shadow:0 8px 30px rgba(0,0,0,.5);
+  --warn:#ffcf70; --warn-soft:#3a2f14; --shadow:0 8px 30px rgba(0,0,0,.5); --shade:rgb(0 0 0/.6);
   color-scheme:dark;
 }
 *{box-sizing:border-box}
@@ -523,6 +523,22 @@ dialog h3 .tok,dialog h3 .pair{font-weight:600}
 /* THE NEW MARKET'S SHEET: a row a token (what it is, what it is called for short in the market, how much of it), then
    what funds the market, as figures */
 dialog.wide{width:min(480px,calc(100vw - 24px))}
+/* ITS FOOT STAYS IN VIEW, AND ITS TITLE: the line that says why and the two buttons stand at the sheet's foot whatever
+   the sheet holds. Where the window leaves it less than its rows take, the rows scroll between the title and the
+   foot, and the sheet itself does not; the line gives up none of its own height to them. WHILE ROWS ARE UNDER THE
+   FOOT, 2 px of the shade's tone stand over it from edge to edge (the sign the order form's held lines have); the
+   end of the rows lies over them, so a sheet that shows all its rows is drawn as it was. (The end of the rows is
+   drawn by the box that scrolls and the sign by the line, and a browser may set the one a point off the other: the
+   end is 4 px, a point more than the sign each way. With the 4 px over it, it is the 8 px that stood between the
+   last row and the line: a token's press box that reaches under the last row is inside them, and holds no scroll
+   open; and what is brought into view, a field by its focus or a list of tokens as it opens, stops those 8 px over
+   the foot.) */
+dialog.wide[open]{display:flex;flex-direction:column}
+dialog.wide>form{display:flex;flex-direction:column;min-height:0}
+dialog.wide .body{overflow-y:auto;scroll-padding-bottom:8px}
+dialog.wide .body::after{content:"";display:block;position:relative;z-index:3;height:4px;margin:4px -4px 0;background:var(--panel)}
+dialog.wide #dmsg{flex:none;position:relative;z-index:2;margin-top:0}
+dialog.wide #dmsg::before{content:"";position:absolute;inset:-3px -12px auto;height:2px;background:var(--shade)}
 .mkrow{display:grid;grid-template-columns:minmax(0,1fr);gap:4px 10px;margin:12px 12px 0;align-items:stretch}
 .mkrow.named{grid-template-columns:minmax(0,1fr) 7.5em}
 .mkrow .lbl{font-size:12px;color:var(--ink2)}
