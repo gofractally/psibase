@@ -405,10 +405,10 @@ fn an_unknown_type_and_a_bare_sealed_are_refused() {
     );
     // A type of a LATER version that this build does not know: refused; one it knows, from a later version: read.
     assert_eq!(
-        schema::open(Carrier::Mailbox, &envelope("letter", true, 3)),
+        schema::open(Carrier::Mailbox, &envelope("letter", true, 4)),
         Err(Refused::Message(MessageError::UnknownType("letter".into())))
     );
-    assert!(schema::open(Carrier::Mailbox, &envelope("mail", true, 3)).is_ok());
+    assert!(schema::open(Carrier::Mailbox, &envelope("mail", true, 4)).is_ok());
     // An inner type's name is no type of the wire.
     assert_eq!(
         schema::open(Carrier::Mailbox, &envelope("message", false, 1)),
