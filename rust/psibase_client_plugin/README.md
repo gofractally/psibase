@@ -95,6 +95,10 @@ A table has ONE bucket. Every call a kept table makes names its bucket to the
 host (`table_get`, `table_range`, `table_apply`), and the host holds the table
 to the bucket it was first named with: the same table named with the other
 word is refused (`... a table has one bucket`), never served from two places.
+A host remembers that for as long as the build of the plugin that said it
+runs: a newer build that a host starts in its place (the browser's host, and
+the terminal's) names its tables anew, so a build may say another word for a
+table than the one before it.
 One `Batch` may write tables of both buckets: it is one write on the device,
 all of it or none. A plugin built before tables said a bucket names none, and
 is refused in words that say what to do (`this plugin was built before tables

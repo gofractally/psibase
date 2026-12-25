@@ -1228,6 +1228,12 @@ export class ClientHost {
         if (outcome.error != null) throw new Error(outcome.error);
         const before = this.files.get(app);
         if (before?.runs) this.instanceOver(app);
+        // THE BUCKETS OF ITS KEPT TABLES ARE NAMED ANEW by a plugin that runs in the place of another (tables.ts
+        // `forget`: a new build may say another word for a table), as the terminal host does (rust/clpsi
+        // `module_changed`). Only this app's, and no row is moved. NOT AT A START THAT FAILED: that threw above, the
+        // plugin that ran still runs, and it is held to its words. (An app that had no plugin before: nothing of a
+        // plugin's is remembered for it.)
+        if (before) this.deps.tables?.forget?.(app);
         this.schemas.set(app, schema);
         this.files.set(app, { runs: true, tag, asOf });
         if (before) {

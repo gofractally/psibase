@@ -15,10 +15,14 @@
 // its writes name. The store holds each call to it (`bucketNamed`):
 //   - a call that names no bucket is refused, in words that say what to do
 //     (`BUILT_BEFORE_BUCKETS`: the plugin was built before the buckets);
-//   - A TABLE HAS ONE BUCKET: the store remembers, for as long as it lives
-//     (which is as long as the plugins of its host run), the bucket each
-//     table of an app was named with, and refuses a call that names the
-//     other. One table is never served from two places.
+//   - A TABLE HAS ONE BUCKET: the store remembers the bucket each table of
+//     an app was named with, and refuses a call that names the other. One
+//     table is never served from two places. It remembers for as long as
+//     the plugin that named them runs in its host: when the host starts
+//     another build of an app's plugin in the place of the one that ran,
+//     that app's words are forgotten (`forget`) and the new build names its
+//     tables anew, as the terminal host does (rust/clpsi `module_changed`).
+//     No row is moved or removed by that.
 // IN THIS PIECE BOTH BUCKETS ARE THE SAME PLACE: the same database, the
 // same object store and the same key for a row whichever word its table
 // says, exactly where the rows were before tables said one. Nothing moves,
@@ -119,6 +123,12 @@ export interface TableStore {
      * store's own writes. Returns what stops it. (A store that has no way to hear of another has no `watch`.)
      */
     watch?(app: string, changed: (table: string, keys: string[]) => void): () => void;
+    /**
+     * THE BUCKETS `app`'S TABLES WERE NAMED WITH ARE FORGOTTEN: another build of its plugin runs in the place of the
+     * one that named them, and names them anew (a new build may say another word for a table). Only what is
+     * remembered of THAT app: no other app's tables are touched, and no row is moved or removed.
+     */
+    forget?(app: string): void;
 }
 
 /** A channel between the stores of one storage partition, by name: what a `BroadcastChannel` is. */
@@ -215,7 +225,7 @@ export const createTableStore = (
     const bound = new Map<string, TableBackend>();
     const of = (app: string, table: string, bucket: Bucket) => bound.get(`${app}/${table}`) ?? backend(app, table, bucket);
 
-    // THE BUCKET EACH TABLE WAS NAMED WITH, by app and table, for as long as this store lives.
+    // THE BUCKET EACH TABLE WAS NAMED WITH, by app and table, until the app's are forgotten (`forget`).
     const named = new Map<string, Bucket>();
     /** The bucket the call names for `app`'s `table`, held to the one it was named with before; not remembered here. */
     const held = (app: string, table: string, word: unknown): Bucket => {
@@ -282,7 +292,7 @@ export const createTableStore = (
         }
     };
 
-    const store: TableStore & { watch: NonNullable<TableStore["watch"]>; bind(app: string, table: string, adapter: TableBackend): void } = {
+    const store: TableStore & { watch: NonNullable<TableStore["watch"]>; forget: NonNullable<TableStore["forget"]>; bind(app: string, table: string, adapter: TableBackend): void } = {
         /** `app`'s `table` is kept by `adapter` from now on. */
         bind: (app, table, adapter) => void bound.set(`${app}/${table}`, adapter),
         get: async (app, table, key, bucket) => of(app, table, read(app, table, bucket)).get(key),
@@ -314,6 +324,10 @@ export const createTableStore = (
             set.add(changed);
             channelOf(app);
             return () => void set.delete(changed);
+        },
+        // (An account's name has no "/": the tables of `app` are the names that begin with it and one.)
+        forget: (app) => {
+            for (const name of [...named.keys()]) if (name.startsWith(`${app}/`)) named.delete(name);
         },
     };
     return store;

@@ -86,6 +86,7 @@ const made = (kept: ReturnType<typeof memoryBackend>, air: (name: string) => Tab
             const stop = real.watch(app, changed);
             return () => (stopped++, stop());
         },
+        forget: (app) => real.forget(app),
     };
     const host = new ClientHost({
         user,
@@ -287,10 +288,12 @@ describe("two hosts that run one plugin over the same rows", () => {
 // A HOST STARTS AN APP'S NEWER PLUGIN FILE IN THE PLACE OF THE ONE THAT RUNS when a page of the app connects and the
 // node gives another file, and stops giving an app's module anything when the node says the app has none any more
 // (gofractally/psibase#2705: host.ts `fresh`, `run`, `gone`; host-plugin-updated.test.ts). The host listens for an
-// APP, whichever instance of its plugin runs.
+// APP, whichever instance of its plugin runs; and a plugin that runs in the place of another names the buckets of its
+// tables anew, as in the terminal host (rust/clpsi `module_changed`).
 describe("a plugin that the host started in the place of another, over the same rows", () => {
     const CONTACT = [{ table: "Contact", bucket: "shared" }];
     const stale = (got: Payload[]) => got.some((payload) => payload.kind === "state" && payload.state.status === "stale");
+    const oneBucket = (table: string, kept: string, named: string) => ["error", `host: the table ${table} is kept in the ${kept} bucket and was named as ${named}: a table has one bucket`];
 
     it("is told once of a write another host kept, not once for each start there was", async () => {
         const kept = memoryBackend();
@@ -310,7 +313,7 @@ describe("a plugin that the host started in the place of another, over the same 
         expect(two.changed).toEqual([["contacts", "Contact", ["B0B0"]]]);
     });
 
-    it("an app that has no client plugin on the network any more is told nothing more, and is told again once it has one again", async () => {
+    it("an app that has no client plugin on the network any more is told nothing more; once it has one again, that one names its tables anew and is told", async () => {
         const kept = memoryBackend();
         const air = hub();
         const one = made(kept, air);
@@ -326,11 +329,42 @@ describe("a plugin that the host started in the place of another, over the same 
         await until(() => stale(before.got), "the page that was open is told the app has no plugin any more");
         await one.call("contacts", "table_apply", { writes: [write("Contact", "B0B0", "11")], buckets: CONTACT });
         expect([two.stops(), two.changed]).toEqual([1, []]);
-        // The app has a client plugin again; a third page connects, and the host starts it.
+        // The app has a client plugin again; a third page connects, and the host starts it. Its build says the other
+        // word for the table: it is taken, and the row is the one that was kept.
         node.serves.set("contacts", 3);
         await two.page("contacts");
         await until(() => two.started.length === 2, "the app's plugin is started again");
+        expect(await two.call("contacts", "table_get", { table: "Contact", key: "B0B0", bucket: "local" })).toEqual(["ok", "11"]);
         await one.call("contacts", "table_apply", { writes: [write("Contact", "CA01", "22")], buckets: CONTACT });
         expect(two.changed).toEqual([["contacts", "Contact", ["CA01"]]]);
+    });
+
+    it("names the buckets of its tables anew: a table its new build moved to the other bucket is taken, with the rows it had; another app's tables stay held to their words", async () => {
+        const node = { serves: new Map([["contacts", 1], ["chat", 1]]) as Served };
+        const h = made(memoryBackend(), hub(), "alice", node);
+        await h.page("contacts");
+        await h.page("chat");
+        await until(() => h.started.length === 2, "both apps' plugins are started");
+        await h.call("contacts", "table_apply", { writes: [write("Asked", "07", "22")], buckets: [{ table: "Asked", bucket: "local" }] });
+        await h.call("chat", "table_get", { table: "Device", key: "07", bucket: "local" });
+        // Contacts was upgraded on the network; a second page of it connects.
+        node.serves.set("contacts", 2);
+        await h.page("contacts");
+        await until(() => h.started.length === 3, "contacts' new plugin is started in the place of the one that ran");
+        expect(await h.call("contacts", "table_get", { table: "Asked", key: "07", bucket: "shared" })).toEqual(["ok", "22"]);
+        expect(await h.call("chat", "table_get", { table: "Device", key: "07", bucket: "shared" })).toEqual(oneBucket("Device", "local", "shared"));
+    });
+
+    it("a newer file that does not start changes nothing: the plugin that ran still runs, held to the buckets it named", async () => {
+        const node = { serves: new Map([["contacts", 1]]) as Served };
+        const h = made(memoryBackend(), hub(), "alice", node);
+        await h.page("contacts");
+        await until(() => h.started.length === 1, "the app's plugin is started");
+        await h.call("contacts", "table_get", { table: "Asked", key: "07", bucket: "local" });
+        // What the app's site serves now is no client plugin; a second page connects and is told so.
+        node.serves.set("contacts", "broken");
+        const after = await h.page("contacts");
+        await until(() => stale(after.got), "the page that connected is told the new file does not start");
+        expect(await h.call("contacts", "table_get", { table: "Asked", key: "07", bucket: "shared" })).toEqual(oneBucket("Asked", "local", "shared"));
     });
 });
