@@ -227,8 +227,8 @@ export const failedAnswer = (status: number, body: string | Uint8Array): FailedA
  * what a plugin or a page hands on. AFTER ANY OF THEM NOTHING IS SIGNED AGAIN BY ITSELF: none says that this
  * transaction's sequence was used (tapos.ts `isSequenceRefusal`), the one refusal a signer answers by signing
  * once more.
- * - "names-no-block": the header's index names no block the chain holds: the node's own words, or Transact's.
- *   It does not say that another block than the signed one is there.
+ * - "names-no-block": the header's index names no block the chain holds. ONE wording, the nodes' and the
+ *   Transact services' alike. It does not say that another block than the signed one is there.
  * - "limit-covers-no-signature": the chain's limit for proofs does not cover the checks of the transaction's
  *   signatures. A signer says so itself where the budget cannot be stated (tapos.ts `budgetFor`): it never
  *   signs with a budget of 0 in its place.
@@ -241,7 +241,7 @@ export const limitDoesNotCover = (signatures: number): string =>
     `the chain's limit for proofs does not cover ${signatures === 1 ? "one signature" : `${signatures} signatures`}`;
 
 export const signersRefusal = (words: string): SignersRefusal | undefined => {
-    if (words.includes("the transaction names a block this chain does not hold") || words.includes("transaction references non-existing block")) return "names-no-block";
+    if (words.includes("the transaction names a block this chain does not hold")) return "names-no-block";
     if (words.includes("the chain's limit for proofs does not cover ")) return "limit-covers-no-signature";
     if (words.includes("Login transaction must name no block")) return "sign-in-names-a-block";
     return undefined;

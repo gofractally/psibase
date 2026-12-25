@@ -2001,17 +2001,14 @@ describe("Supervisor.hostSubmit: the head a transaction is signed for", () => {
         expect(await ended(headSigner({}, () => answer))).toEqual([says, 0, 0, 1]);
     });
 
-    it.each(["the transaction names a block this chain does not hold", "transaction references non-existing block"])(
-        "AFTER A REFUSAL THAT NAMES A BLOCK NOTHING SIGNS AGAIN BY ITSELF (%s): one head, one question to the key store, one push, and the person reads the refusal",
-        async (words) => {
-            const made = headSigner({
-                then: () => {
-                    throw refusedBy(words);
-                },
-            });
-            expect(await ended(made)).toEqual([`chain: ${words}`, 1, 1, 1]);
-        },
-    );
+    it("AFTER THE REFUSAL THAT NAMES A BLOCK NOTHING SIGNS AGAIN BY ITSELF: one head, one question to the key store, one push, and the person reads the refusal", async () => {
+        const made = headSigner({
+            then: () => {
+                throw refusedBy("the transaction names a block this chain does not hold");
+            },
+        });
+        expect(await ended(made)).toEqual(["chain: the transaction names a block this chain does not hold", 1, 1, 1]);
+    });
 
     it("SIGNED ELSEWHERE IS A NEW SIGNING: after its own check the head is read once more for it", async () => {
         let finishes = 0;
@@ -2082,7 +2079,7 @@ describe("Supervisor.hostSubmit: the head a transaction is signed for", () => {
             () =>
                 headSigner({
                     then: () => {
-                        throw refusedBy("transaction references non-existing block");
+                        throw refusedBy("the transaction names a block this chain does not hold");
                     },
                 }),
         ],

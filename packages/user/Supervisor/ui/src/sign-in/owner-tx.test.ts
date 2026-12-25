@@ -112,11 +112,8 @@ describe("a transaction signed with an account's own key, from a sign-in page", 
         ]);
     });
 
-    it.each(["the transaction names a block this chain does not hold", "transaction references non-existing block"])(
-        "AFTER A REFUSAL THAT NAMES A BLOCK NOTHING SIGNS AGAIN BY ITSELF (%s): one head, one signature, one push, and the person reads the node's words",
-        async (words) => {
-            const w = world({ pushes: [refused(words)] });
-            expect([await w.push("erin"), w.events.filter((e) => e.endsWith("/head") || e.startsWith("sign") || e.endsWith("/push_transaction")).length]).toEqual([words, 3]);
-        },
-    );
+    it("AFTER THE REFUSAL THAT NAMES A BLOCK NOTHING SIGNS AGAIN BY ITSELF: one head, one signature, one push, and the person reads the node's words", async () => {
+        const w = world({ pushes: [refused("the transaction names a block this chain does not hold")] });
+        expect([await w.push("erin"), w.events.filter((e) => e.endsWith("/head") || e.startsWith("sign") || e.endsWith("/push_transaction")).length]).toEqual(["the transaction names a block this chain does not hold", 3]);
+    });
 });

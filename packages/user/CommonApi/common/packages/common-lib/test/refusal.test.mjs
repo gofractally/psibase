@@ -341,11 +341,12 @@ test("a refused push says the node's words too, where the node gave any", async 
 
 const { signersRefusal } = await import("../src/refusal.ts");
 
-test("a header whose index names no block of this chain: the node's words and Transact's are one case", () => {
-    assert.deepEqual(
-        ["the transaction names a block this chain does not hold", "transaction references non-existing block"].map(signersRefusal),
-        ["names-no-block", "names-no-block"],
-    );
+test("a header whose index names no block of this chain: the one wording of the nodes and of Transact", () => {
+    assert.equal(signersRefusal("the transaction names a block this chain does not hold"), "names-no-block");
+});
+
+test("the wording Transact had before the one wording is an ordinary refusal: it is none of a signer's cases", () => {
+    assert.equal(signersRefusal("transaction references non-existing block"), undefined);
 });
 
 test("a limit for proofs that does not cover the signatures, for one and for several", () => {
