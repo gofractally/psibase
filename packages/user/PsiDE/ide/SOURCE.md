@@ -24,6 +24,29 @@ node --test test/project.test.mjs test/chain.test.mjs test/example-sources.test.
 
 The default check covers 420 files. There are 416 SDK inputs, two PsiDE command and client modules, and two native Tickets reference modules used by tests. The script checks each file's length and SHA-256, then recomputes the Web, Rust, C++ and Cargo profile locks including Git-tracked build drivers. The check works offline.
 
+### Install one language
+
+Use `--sdk cpp` or `--sdk rust` with either `--from` or `--site`. Both include Web tools. The sizes below include the two Tickets reference modules and exclude the optional native `clpsi`.
+
+| Selection | Installed size | Builds |
+| --- | ---: | --- |
+| `--sdk cpp` | 104 MiB | Freestanding C++ projects with Clang and wasm-ld |
+| `--sdk rust` | 642 MiB | Rust projects, Cargo, Rust Tickets and the funding template |
+| `--sdk both` (default) | 709 MiB | Both languages and C++ Tickets, which uses Rust adapters and plugins |
+
+Neither selection installs a general C++ service sysroot. See [C++ service support](README.md#c-service-support) for the Psibase libraries needed to build a standalone C++ service.
+
+Repeat the command with the other language to add it to the same checkout. For example, start with C++, check it offline, then add Rust and check the complete installation.
+
+```sh
+node source-setup.mjs --from /path/to/prepared/PsiDE --sdk cpp
+node source-setup.mjs --check --sdk cpp
+node source-setup.mjs --from /path/to/prepared/PsiDE --sdk rust
+node source-setup.mjs --check
+```
+
+The selected check verifies each required file and any already installed files from the other language. It recomputes all four locks using the reviewed manifest for omitted files. Only the complete check requires both compilers. Use the same `--runtime-only` flag for setup and checking when you omit native test fixtures.
+
 An assembled Files release has `site/sdk`, `client` and `cli`. The installer recognizes this layout too. Use a release assembled with `--with-tools` and supply the separate native Tickets references.
 
 ```sh

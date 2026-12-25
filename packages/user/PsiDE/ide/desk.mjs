@@ -209,8 +209,8 @@ $("starter-type").onchange = () => {
     type === "react"
       ? "React with TypeScript and CSS."
       : type === "rust"
-        ? "React with a standalone Rust Wasm module. The first build loads about 218 MB."
-        : "React with a standalone C++20 Wasm module. The first build loads about 67 MB.";
+        ? "React with a standalone Rust Wasm module. Uses the Rust SDK."
+        : "React with a freestanding C++20 Wasm module. The C++ SDK excludes system headers and Boost.";
 };
 $("new-project").onclick = () => {
   $("starter-type").onchange();
@@ -895,6 +895,15 @@ function fileRow({ path, name, role, generated, target }, depth = 1) {
 }
 function tree(reveal = false) {
   const info = projectInfo(files);
+  // The hosted offline panel can recommend a kit without reading project files.
+  try {
+    const kind = profile(files);
+    document.body.dataset.projectSdk = kind === "cargo"
+      ? (info.service?.language === "cpp" ? "both" : "rust")
+      : kind;
+  } catch {
+    delete document.body.dataset.projectSdk;
+  }
   $("service-picker").hidden = !info.switchable;
   if (info.switchable) $("implementation").value = info.service.language;
   $("app-view").setAttribute("aria-pressed", String(view === "app"));

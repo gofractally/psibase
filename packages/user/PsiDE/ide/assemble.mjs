@@ -1,7 +1,7 @@
 // Create a plain Files app folder. Run only with a new output directory.
 import { mkdir, cp, readFile, writeFile } from "node:fs/promises";
 import { prepareOffline } from "./offline-prepare.mjs";
-import { resolve, join } from "node:path";
+import { resolve, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 const src = fileURLToPath(new URL(".", import.meta.url));
 if (!process.argv[2] || process.argv[2].startsWith("-"))
@@ -106,9 +106,13 @@ for (const file of [
 }
 await cp(join(src, "sdk"), join(out, "site/sdk"), {
   recursive: true,
-  filter: (p) =>
-    (rust || (p !== join(src, "sdk/rust") && p !== join(src, "sdk/cargo"))) &&
-    (cpp || p !== join(src, "sdk/cpp")),
+  filter: (p) => {
+    if (!rust && (p === join(src, "sdk/rust") || p === join(src, "sdk/cargo"))) return false;
+    if (cpp) return true;
+    // Rust's Cargo bridge statically imports the two shared WASI adapters.
+    const path = relative(join(src, "sdk/cpp"), p);
+    return path.startsWith("..") || (rust && ["", "fs.mjs", "wasi.mjs"].includes(path));
+  },
 });
 await copy("cli/cli.wasm", "cli/cli.wasm");
 const examples = JSON.parse(

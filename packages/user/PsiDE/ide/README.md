@@ -77,7 +77,24 @@ Every starter includes a README, tests, project settings, SDK lock, frontend, si
 
 ## Use PsiDE offline in Home
 
-Install Home as a PWA and open the installed PsiDE app once while online. Wait for **Offline ready** in the footer. This saves the editor, examples, local Git and Web build tools. Click it to download C++, Rust, or **Full SDK with Cargo and Tickets** before disconnecting. Check that the tools you need say **Ready**. Launch Home offline and select **Open PsiDE**, or launch the saved `/@pside/` route directly. Local edits and branches share the same browser storage as your online workspace. Keep the same browser profile.
+Install Home as a PWA and open PsiDE once while online. Wait for **Offline ready** in the footer. This saves the editor, examples, local Git and web tools. Online builds load language tools on demand. Open **Offline ready** to install either SDK or both for disconnected builds. The dialog shows the additional storage needed and the requirements of the selected project.
+
+| Project | Offline tools |
+| --- | --- |
+| React, TypeScript and web builds | Included with the editor |
+| Freestanding C++ starter | C++ SDK with Clang and wasm-ld |
+| Rust starter, Rust Tickets, funding | Rust SDK with Cargo and the pinned Psibase libraries |
+| C++ Tickets | Both SDKs for the C++ implementation and Rust adapters, plugins and services |
+
+Check that the tools you need say **Ready**. Launch Home offline and select **Open PsiDE**, or launch the saved `/@pside/` route directly. Local edits and branches share the same browser storage as your online workspace. Keep the same browser profile. Check readiness again after an SDK update.
+
+The current Cargo lock covers both Tickets implementations. For Rust builds the verifier includes the SDK's pinned Clang digest in the same file list without fetching the unused compiler. C++ builds always hash the actual Clang bytes. All four SDK locks remain unchanged.
+
+### C++ service support
+
+The C++ download currently provides **freestanding C++20** for standalone Wasm modules and the Tickets ledger object. It has no system include directory. The Rust adapters in Tickets provide the Psibase service interface. Selecting both downloads still leaves general C++ services that include `<psibase/dispatch.hpp>` or Boost unsupported.
+
+For general C++ services the network must also publish its matching **PSIDK**. The reference is the `Psibase::service` target in `libraries/psibase/sdk/psibase-config.cmake`. Its C++23 configuration includes Psibase, PSIO, service interfaces, Boost and the target's standard headers. The linker needs the matching Psibase core, service base, abort handling, WASI polyfill, C++ runtime, ABI replacements, allocator, compiler builtins and supporting libraries such as libcrypto. PSIO is header-only for guest builds. A service kit must pin the target, compiler flags, exported entry points and link order together with these files. Mixing headers and libraries from another network release can change the host calls a service expects.
 
 The disconnected editor has no Home session, signing authority, Vault or network access. Review and commit locally. Return to Home when connected for GitHub, the App Store and network AI. Anyone with access to that browser profile can see local projects. Browser storage can be cleared or evicted. Keep a separate backup.
 

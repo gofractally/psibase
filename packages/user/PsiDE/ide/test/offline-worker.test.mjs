@@ -121,3 +121,46 @@ test("a failed update cannot replace an older complete offline installation", as
   assert.equal(old.data.size, 1);
   assert.equal(await (await next.read(base + "desk.mjs")).text(), "new");
 });
+
+test("both SDKs install independently and resume without refetching shared bytes", async () => {
+  const language = [
+    ["sdk/cpp/clang.wasm", "clang", "cpp"],
+    ["sdk/cpp/wasm-ld.wasm", "ld", "cpp"],
+    ["sdk/rust/rustc.wasm", "rustc", "rust"],
+    ["sdk/cargo/tools.wasm", "tools", "cargo"],
+    ["sdk/cargo/files/abc", "crate", "cargo"],
+    ["sdk/rust/fs.mjs", "adapter", "rust"],
+  ];
+  const inputs = [["desk.mjs", "editor"], ["sdk/cpp/fs.mjs", "adapter"], ...language];
+  for (const first of ["cpp", "rust", "both"]) {
+    const worker = setup(
+      inputs.map((data) => row(...data)),
+      new Map(),
+      new Map(inputs.map(([path, body]) => ["/" + path, body])),
+    );
+    await worker.dispatch("install");
+    assert.deepEqual(worker.fetched, ["/desk.mjs", "/sdk/cpp/fs.mjs"]);
+    const { needed } = await worker.ask("status");
+    assert.deepEqual({ ...needed }, { web: 0, cpp: 7, rust: 15, both: 22 });
+    assert.ok((await worker.ask("save", "cargo")).error);
+    const result = await worker.ask("save", first);
+    assert.equal(result.needed[first], 0);
+    assert.equal(result.needed.both, 22 - needed[first]);
+    for (const [path, , group] of language.slice(0, -1)) {
+      const expected = first === "both" || first === (group === "cpp" ? "cpp" : "rust");
+      assert.equal((await worker.read(base + path)).status, expected ? 200 : 503);
+    }
+    await worker.ask("save", "both");
+    assert.equal(worker.fetched.length, 7);
+    assert.equal(new Set(worker.fetched).size, 7);
+    assert.equal(await (await worker.read(base + "sdk/rust/fs.mjs")).text(), "adapter");
+  }
+});
+
+test("a one-language site never advertises the missing SDK", async () => {
+  const worker = setup();
+  await worker.dispatch("install");
+  assert.deepEqual({ ...(await worker.ask("status")).needed }, { web: 0, cpp: 5 });
+  assert.ok((await worker.ask("save", "both")).error);
+  assert.ok((await worker.ask("save", "rust")).error);
+});

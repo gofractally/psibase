@@ -1,10 +1,13 @@
 // SDK-maintainer command. Fingerprint each executable input of the web build
 // independently of the editor UI and the example sources.
 import { readTree, home } from "./host.mjs";
-import { fingerprint } from "./files.mjs";
+import { digest, fingerprint } from "./files.mjs";
+import { clangDigest } from "./provenance.mjs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 const read = async (name) => new Uint8Array(await readFile(join(home, name)));
+if (await digest(await read("sdk/cpp/clang.wasm")) !== clangDigest)
+  throw Error("Review the new Clang binary and update clangDigest in provenance.mjs before locking.");
 const content = new Map();
 for (const path of [
   "engine.mjs",

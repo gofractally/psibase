@@ -26,11 +26,12 @@ const fixture = "test/native-ticket-reference/release/";
 const native = "bin/clpsi";
 const profiles = ["web", "rust", "cpp", "cargo"];
 const help = `From a Git checkout of PsiDE with Node 22.13+:
-  node source-setup.mjs --from PREPARED_PSIDE_DIRECTORY [--with-clpsi]
-  node source-setup.mjs --site https://pside.NETWORK --tickets-site https://tickets.NETWORK
-  node source-setup.mjs --check
+  node source-setup.mjs --from PREPARED_PSIDE_DIRECTORY [--sdk rust|cpp|both] [--with-clpsi]
+  node source-setup.mjs --site https://pside.NETWORK --tickets-site https://tickets.NETWORK [--sdk rust|cpp|both]
+  node source-setup.mjs --check [--sdk rust|cpp|both]
   node source-setup.mjs --print-manifest   # maintainers only, stdout
 
+The default is both SDKs. Rust includes Cargo. C++ Tickets requires both.
 Use --tickets-from RELEASE_DIRECTORY for the two native Tickets test fixtures
 or --runtime-only to omit those fixtures. Use --with-clpsi only with --from
 or --check for the optional local macOS arm64 executable. See SOURCE.md.`;
@@ -38,6 +39,7 @@ const { values: args } = parseArgs({
   options: {
     from: { type: "string" },
     site: { type: "string" },
+    sdk: { type: "string" },
     "tickets-site": { type: "string" },
     "tickets-from": { type: "string" },
     "runtime-only": { type: "boolean" },
@@ -49,6 +51,16 @@ const { values: args } = parseArgs({
 });
 function assert(value, message) {
   if (!value) throw Error(message);
+}
+// Keep the shared Web tools and lock descriptors for every installation.
+// The Cargo driver imports the C++ bridge's two small WASI modules even
+// when the selected service implementation uses Rust.
+function required(path, sdk) {
+  if (sdk === "cpp")
+    return !path.startsWith("sdk/rust/") && !path.startsWith("sdk/cargo/");
+  if (sdk === "rust" && path.startsWith("sdk/cpp/"))
+    return path === "sdk/cpp/fs.mjs" || path === "sdk/cpp/wasi.mjs";
+  return true;
 }
 function isFileName(path) {
   return (
@@ -294,6 +306,8 @@ async function setup() {
     assert(Object.keys(args).length === 1, help);
     return printManifest();
   }
+  const sdk = args.sdk ?? "both";
+  assert(["rust", "cpp", "both"].includes(sdk), "Use --sdk rust, cpp or both.");
   const runtime = args["runtime-only"],
     cli = args["with-clpsi"];
   const tests = args["tickets-site"] || args["tickets-from"];
@@ -314,9 +328,14 @@ async function setup() {
   }
   const missing = [];
   let bytes = 0;
+  let count = 0;
   for (const [path, expected] of files) {
-    bytes += expected.bytes;
     const file = await local(root, path);
+    // Never request the other compiler. If previously installed, still
+    // authenticate it before extending the kit with the selected SDK.
+    if (!file && !required(path, sdk)) continue;
+    bytes += expected.bytes;
+    count++;
     if (!file) missing.push(path);
     else same(path, expected, await digest(file));
   }
@@ -382,13 +401,17 @@ async function setup() {
   }
   console.log(
     "Verified " +
-      files.size +
+      count +
       " files (" +
       bytes +
-      " bytes) and all four SDK profiles. Installed " +
+      " bytes) and all four SDK locks. Installed " +
       staged.size +
       " files.",
   );
+  if (sdk !== "both")
+    console.log(
+      "Checked Web and " + (sdk === "rust" ? "Rust with Cargo." : "C++."),
+    );
   if (runtime)
     console.log(
       "Runtime only. The two native Tickets test fixtures were excluded.",

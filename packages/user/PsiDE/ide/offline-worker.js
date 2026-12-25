@@ -29,8 +29,13 @@ async function inventory(cache){
   return new Set((await cache.keys()).map(request=>new URL(request.url).pathname));
 }
 const groups = {
-  web:["web"], cpp:["cpp"], rust:["rust"], cargo:["cpp","rust","cargo"],
+  web:["web"], cpp:["cpp"], rust:["rust","cargo"], both:["cpp","rust","cargo"],
 };
+function available(group) {
+  const includes = name => BUILD.files.some(row => row[3] === name);
+  if(group==="both") return includes("cpp") && includes("rust");
+  return Object.hasOwn(groups,group) && includes(group);
+}
 function missing(parts,have){
   const want = new Map();
   for(const row of BUILD.files)
@@ -75,7 +80,7 @@ self.addEventListener("message",event=>{
     try {
       if (version && version!==BUILD.version) throw Error("An update is waiting. Close other offline PsiDE windows, then reopen.");
       if(op==="save"){
-        if (!Object.hasOwn(groups,group) || downloading || new URL(event.source.url).pathname.startsWith(base))
+        if (!available(group) || downloading || new URL(event.source.url).pathname.startsWith(base))
           throw Error("The download is unavailable right now.");
         downloading = true;
         try { await keep(groups[group], p=>port.postMessage({progress:p})); }
@@ -84,7 +89,7 @@ self.addEventListener("message",event=>{
       const have = await inventory(await caches.open(storage));
       const needed = {};
       for(const [name,parts] of Object.entries(groups)){
-        if(name!=="web" && !BUILD.files.some(row=>row[3]===name)) continue;
+        if(!available(name)) continue;
         needed[name] = sizeOf(missing(parts,have));
       }
       port.postMessage({needed});

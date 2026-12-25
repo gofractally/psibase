@@ -30,16 +30,19 @@ export function byteCount(files) {
 }
 // SHA-256 of a canonical list of paths and per-file digests. This is a local
 // review fingerprint. Files computes the chain folder CID independently.
-export async function fingerprint(files) {
-  const digest = async (bytes) =>
-    Array.from(
-      new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
-      (b) => b.toString(16).padStart(2, "0"),
-    ).join("");
+export const digest = async (bytes) =>
+  Array.from(
+    new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+    (b) => b.toString(16).padStart(2, "0"),
+  ).join("");
+export async function fingerprintInputs(names, digestFor) {
   const list = await Promise.all(
-    [...files.keys()]
+    [...new Set(names)]
       .sort()
-      .map(async (key) => [safePath(key), await digest(files.get(key))]),
+      .map(async (key) => [safePath(key), await digestFor(key)]),
   );
   return digest(new TextEncoder().encode(JSON.stringify(list)));
+}
+export function fingerprint(files) {
+  return fingerprintInputs(files.keys(), (path) => digest(files.get(path)));
 }

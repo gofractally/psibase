@@ -8,11 +8,24 @@ const valid = (value) =>
 const utf8 = new TextEncoder();
 export async function localInput(name) {
   const url = new URL("./" + safePath(name), import.meta.url);
+  const language = /^sdk\/(cpp|rust|cargo)\//.exec(name)?.[1];
+  const kit = language === "cpp" ? "C++" : "Rust";
   if (url.protocol === "file:") {
     const { readFile } = await import("node:fs/promises");
-    return new Uint8Array(await readFile(url));
+    try {
+      return new Uint8Array(await readFile(url));
+    } catch (error) {
+      if (error.code !== "ENOENT" || !language) throw error;
+      const flag = language === "cpp" ? "cpp" : "rust";
+      throw Error("Missing " + kit + " SDK input " + name +
+        ". Run source-setup.mjs with --sdk " + flag + " and the same --from or --site.");
+    }
   }
   const r = await fetch(url);
+  if (language && r.status === 503 && url.pathname.startsWith("/__pside_offline__/"))
+    throw Error("Missing " + kit + " SDK. Reopen PsiDE online in Home and install it from Offline ready.");
+  if (language && r.status === 404)
+    throw Error("Missing " + kit + " SDK input " + name + " on this site.");
   if (!r.ok) throw Error("Missing SDK input " + name);
   return new Uint8Array(await r.arrayBuffer());
 }

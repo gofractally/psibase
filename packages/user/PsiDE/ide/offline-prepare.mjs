@@ -27,7 +27,10 @@ export async function prepareOffline(site) {
     if (!info.isFile() || path.includes("\\") || path.split("/").some(part => part.startsWith(".")))
       throw Error("Unsafe asset in assembled PsiDE site.");
     const bytes = await readFile(join(site,path));
-    const group = path.match(/^sdk\/(rust|cargo|cpp)\//)?.[1] ?? "web";
+    // The Cargo bridge imports these two small adapters even for pure Rust.
+    // Keep the adapters common. Only the C++ SDK needs Clang and wasm-ld.
+    const group = /^sdk\/cpp\/(fs|wasi)\.mjs$/.test(path) ? "web"
+      : path.match(/^sdk\/(rust|cargo|cpp)\//)?.[1] ?? "web";
     files.push([path.split("/").map(encodeURIComponent).join("/"),digest(bytes),bytes.length,group]);
   }
   const worker = await text("./offline-worker.js");
