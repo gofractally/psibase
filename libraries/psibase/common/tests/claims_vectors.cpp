@@ -313,6 +313,44 @@ TEST_CASE("claims: a sign-in's own data packs to the bytes of the vectors, each 
    CHECK(found);
 }
 
+// A transaction with its proofs, as it is sent: no subjectiveData
+TEST_CASE("claims: a signed transaction packs to the bytes of the vectors, each way")
+{
+   const auto  file = load("signed-transaction.json");
+   const auto& list = cases(file, "signedTransaction");
+   REQUIRE(list.Size() >= 5);
+   std::set<std::size_t> counts;
+   bool                  emptyProof = false;
+   for (const auto& c : list.GetArray())
+   {
+      INFO(nameOf(c));
+      const auto transaction = unhex(member(c, "transaction"));
+      REQUIRE(psio::validate_pssz<Transaction>(transaction).ok());
+      SignedTransaction trx;
+      trx.transaction = psio::shared_pssz<Transaction>{psio::from_pssz<Transaction>(transaction)};
+      REQUIRE(std::vector<char>(trx.transaction.data(),
+                                trx.transaction.data() + trx.transaction.size()) == transaction);
+      REQUIRE(member(c, "proofs").IsArray());
+      for (const auto& proof : member(c, "proofs").GetArray())
+      {
+         trx.proofs.push_back(unhex(proof));
+         emptyProof = emptyProof || trx.proofs.back().empty();
+      }
+      const auto packed = unhex(member(c, "packed"));
+      CHECK(psio::to_pssz(trx) == packed);
+      REQUIRE(psio::validate_pssz<SignedTransaction>(packed).ok());
+      const auto read = psio::from_pssz<SignedTransaction>(packed);
+      CHECK(std::vector<char>(read.transaction.data(),
+                              read.transaction.data() + read.transaction.size()) == transaction);
+      CHECK(read.proofs == trx.proofs);
+      CHECK(!read.subjectiveData.has_value());
+      counts.insert(trx.proofs.size());
+   }
+   // none, one and two proofs, and an empty one among them
+   CHECK(counts == std::set<std::size_t>{0, 1, 2});
+   CHECK(emptyProof);
+}
+
 // The block a node names for a signer (doc/consensus/claims.md, section
 // 8): the newest final block while the record still holds it (the head is
 // less than 128 blocks past it), otherwise the head, not final.
@@ -344,46 +382,39 @@ TEST_CASE("claims: a node names the newest final block while its record holds it
                             return idOf(*named);
                          });
    };
-   struct Expected
+   // The cases are the vectors' (one list for both languages)
+   const auto  file = load("signed-transaction.json");
+   const auto& list = cases(file, "headNamed");
+   REQUIRE(list.Size() >= 14);
+   std::set<bool> finals;
+   for (const auto& c : list.GetArray())
    {
-      std::uint32_t head, final, from;
-      std::uint8_t  index;
-      std::uint32_t names;
-      bool          isFinal;
-   };
-   const Expected expected[] = {
-       // (3 blocks past the final block: it is named, by 387 mod 128)
-       {390, 387, 2, 3, 387, true},
-       // (127 past: the last head whose record holds it)
-       {514, 387, 2, 3, 387, true},
-       // (128 past: its slot holds the head; the head is named, 515 mod 128)
-       {515, 387, 2, 3, 515, false},
-       {390, 200, 2, 6, 390, false},
-       // (the head is final: it names itself, and is final)
-       {390, 390, 2, 6, 390, true},
-       // (the record does not hold the final block: the head)
-       {390, 387, 388, 6, 390, false},
-       // (no block is final yet: commitNum under the first block)
-       {5, 1, 2, 5, 5, false},
-       {5, 0, 2, 5, 5, false},
-       {5, 2, 2, 2, 2, true},
-   };
-   for (const auto& e : expected)
-   {
-      INFO("head " << e.head << ", final " << e.final << ", held from " << e.from);
-      const auto got = headFor(e.head, e.final, e.from);
-      CHECK(got == SigningHead{.headNum       = e.head,
+      INFO(nameOf(c));
+      const auto head  = n32(member(c, "headNum"));
+      const auto final = n32(member(c, "finalNum"));
+      const auto from  = n32(member(c, "heldFrom"));
+      const auto index = n32(member(c, "refBlockIndex"));
+      const auto names = n32(member(c, "refBlockNum"));
+      REQUIRE(index <= 0xff);
+      REQUIRE(member(c, "isFinal").IsBool());
+      const auto got = headFor(head, final, from);
+      CHECK(got == SigningHead{.headNum       = head,
                                .headTime      = time,
-                               .refBlockIndex = e.index,
-                               .refBlockNum   = e.names,
-                               .refBlockId    = idOf(e.names),
-                               .isFinal       = e.isFinal,
+                               .refBlockIndex = static_cast<std::uint8_t>(index),
+                               .refBlockNum   = names,
+                               .refBlockId    = idOf(names),
+                               .isFinal       = member(c, "isFinal").GetBool(),
                                .claimGasLimit = 77,
                                .claimGasSetup = 5});
       CHECK(got.pair() == pair);
+      // The record is asked for one slot at most: the final block's
+      if (asked)
+         CHECK(*asked == (final & 0x7f));
       // What it names is what its index names on that chain
-      CHECK(namedBlock(e.head, got.refBlockIndex) == std::optional{got.refBlockNum});
+      CHECK(namedBlock(head, got.refBlockIndex) == std::optional{got.refBlockNum});
+      finals.insert(got.isFinal);
    }
+   CHECK(finals.size() == 2);
    // What a key signs for it is the hash with the named block's id
    const auto  head = headFor(390, 387);
    Checksum256 id;
