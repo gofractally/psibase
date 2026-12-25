@@ -5,11 +5,13 @@ rust-version.workspace = true
 repository.workspace = true
 homepage.workspace = true
 edition.workspace = true
-description = "The C interface of psibase_code: the one decoder of stored code, for the C++ node"
+description = "The C interface of psibase_code: the one decoder of stored code, for the native node program written in C++"
 license.workspace = true
 
-# A static library the C++ node and the C++ tools link (include/psibase_code.h),
-# and a Rust library so that this crate's own tests call the same functions.
+# A static library the NATIVE node program written in C++, and native C++ tools,
+# link (include/psibase_code.h), and a Rust library so that this crate's own tests
+# call the same functions. NO WASM LINKS IT: a service, a plugin or a test that
+# runs as a wasm is of one language, and none of them holds a decoder.
 [lib]
 crate-type = ["staticlib", "rlib"]
 

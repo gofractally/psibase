@@ -435,7 +435,8 @@ pub mod service {
     // has used yet. In memory only: a service's instance lives for one
     // transaction, and a transaction in which any call fails is undone
     // whole. A consent is for exactly the code that will run: the account,
-    // the hash of the module, and the VM type and version as recorded.
+    // the hash of the code (the compressed bytes, as `setCode` is given
+    // them), and the VM type and version as recorded.
     static mut AUTHORIZED_CODE: Vec<(AccountNumber, Checksum256, u8, u8)> = Vec::new();
 
     #[allow(static_mut_refs)]
@@ -655,6 +656,10 @@ pub mod service {
             && vm_version == account.vmVersion
             && codeHash == account.codeHash
         {
+            // The account runs this code already: the staged row's hold on
+            // it goes with the staged row. The account's own hold remains,
+            // so nothing is erased here (gofractally/psibase#3296).
+            decrement_ref_count(&refs, &native, codeHash, vmType, vm_version);
             return;
         }
 

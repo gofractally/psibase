@@ -486,7 +486,27 @@ fn a_code_row_is_held_to_the_size_stated_for_it() {
             other => panic!("{name}: outcome {other}"),
         }
     }
-    assert!(taken >= 4 && refused >= 16, "{taken} accepted, {refused} refused");
+    assert!(taken >= 4 && refused >= 18, "{taken} accepted, {refused} refused");
+
+    // A row's own checks come first, in their order: its form, its hash,
+    // its key, the limit; then its code. Every refused row of the file is
+    // wrong in one of them and holds code that is no stream.
+    let mut texts = std::collections::BTreeSet::new();
+    for case in file["rows"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let key = unhex(case["key"].as_str().unwrap());
+        let value = unhex(case["value"].as_str().unwrap());
+        let error = chain.run(native_put(&key, &value)).error_text();
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => assert_eq!(error, None, "{name}"),
+            "refused" => {
+                assert_eq!(error.as_deref(), case["why"].as_str(), "{name}");
+                texts.insert(error.unwrap());
+            }
+            other => panic!("{name}: outcome {other}"),
+        }
+    }
+    assert_eq!(texts.len(), 5, "form, hash, key, limit, stream: {texts:?}");
 
     // The file's streams, good and damaged, as such rows: a stream that is
     // code is taken at its size, and one that is not is taken at no size
@@ -515,7 +535,7 @@ fn a_code_row_is_held_to_the_size_stated_for_it() {
             other => panic!("{name}: outcome {other}"),
         }
     }
-    assert!(taken >= 9 && refused >= 12, "{taken} accepted, {refused} refused");
+    assert!(taken >= 13 && refused >= 13, "{taken} accepted, {refused} refused");
 
     // The limit itself may be stated (the stream is then held to it), and
     // one byte above it is refused before anything is inflated.
@@ -651,7 +671,7 @@ fn a_code_row_is_counted_as_four_times_what_it_inflates_to() {
     ))
     .unwrap();
     let cases = file["counted"].as_array().unwrap();
-    assert!(cases.len() >= 11);
+    assert!(cases.len() >= 13);
     let (mut by_value, mut by_size) = (0, 0);
     for case in cases {
         let name = case["name"].as_str().unwrap();
@@ -699,19 +719,53 @@ fn a_code_row_is_counted_as_four_times_what_it_inflates_to() {
         let (trace, usage) = chain.run_usage(native_put(&key, &value));
         assert_eq!(trace.error_text(), None, "{size}");
         assert_eq!(usage, none, "{size}: written again");
+        // REMOVED: NOTHING IS COUNTED. Code is shared between the accounts
+        // that run it, and the one that lets go of it last is not counted
+        // the removal of what another's upload was counted for (the file's
+        // `removed`, which is 0 for every row of code).
+        let removed = case["removed"].as_u64().unwrap();
+        assert_eq!(removed, 0, "{size}");
         let (trace, usage) = chain.run_usage(native_remove(&key));
         assert_eq!(trace.error_text(), None, "{size}");
         assert_eq!(
             usage,
             psibase::StorageUsage {
-                objectiveRemoved: counted,
+                objectiveRemoved: removed,
                 ..none.clone()
             },
             "{size}: removed"
         );
+        // (and it is gone: written again, it is counted again)
+        let (trace, usage) = chain.run_usage(native_put(&key, &value));
+        assert_eq!(trace.error_text(), None, "{size}");
+        assert_eq!(usage.objectiveAdded, counted, "{size}: written after it was removed");
+        assert_eq!(chain.run(native_remove(&key)).error_text(), None, "{size}");
     }
     // Both sides of the rule were among the cases.
-    assert!(by_value >= 4 && by_size >= 6, "{by_value} by value, {by_size} by size");
+    assert!(by_value >= 6 && by_size >= 6, "{by_value} by value, {by_size} by size");
+    // A row that is not code is counted when it is removed, as ever: the
+    // account's code row (table 2) beside it.
+    let account = psibase::CodeRow {
+        codeNum: psibase::AccountNumber::new(0x7777),
+        flags: 0,
+        codeHash: Default::default(),
+        vmType: 0,
+        vmVersion: 0,
+    };
+    let (key, value) = (psio::to_key(&account.key()), psio::to_pssz(&account));
+    let cost = psibase::storage_cost(key.len() as u64, value.len() as u64);
+    let (trace, usage) = chain.run_usage(native_put(&key, &value));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(usage.objectiveAdded, cost);
+    let (trace, usage) = chain.run_usage(native_remove(&key));
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(
+        usage,
+        psibase::StorageUsage {
+            objectiveRemoved: cost,
+            ..none.clone()
+        }
+    );
 }
 
 /// What the C++ answers do not cover, because a chain service cannot reach

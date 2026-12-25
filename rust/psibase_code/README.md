@@ -6,3 +6,10 @@ it, so they agree on what is code. The rule is `doc/consensus/claims.md`, sectio
 vectors are `doc/consensus/vectors/stored-code.json`.
 
 The decoder's version is pinned exactly: it is part of the chain's rules.
+
+Who runs it: the two native node programs (the one written in C++ through
+`rust/psibase_code_c`) and native tools. No service holds a decoder: a service states a
+size and the node checks it. A Rust wasm that has to form code inside a transaction uses
+`code_not_compressed` here, which is a few lines and no compressor; C++ that runs as a wasm
+writes the same few lines in C++ and is held to the same vectors (`notCompressed`). No
+wasm links code of the other language.

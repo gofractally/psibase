@@ -115,9 +115,10 @@ pub struct GenesisService {
 }
 
 impl GenesisService {
-    /// A service of the first block whose code is a module already
-    /// compressed that inflates to `inflated_size` bytes (what a package
-    /// holds).
+    /// A service of the first block whose code is given as it is stored:
+    /// one Brotli stream that inflates to `inflated_size` bytes. (A
+    /// package holds plain modules: [`GenesisService::of_module`] is for
+    /// those.)
     pub fn of_code(
         service: AccountNumber,
         flags: u64,

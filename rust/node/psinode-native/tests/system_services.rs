@@ -2099,6 +2099,63 @@ fn producer(name: &str) -> Producer {
     }
 }
 
+/// gofractally/psibase#3296: code staged for an account that ALREADY RUNS
+/// exactly that code. `setCodeStaged` takes the staged row away and
+/// changes nothing else; the staged row's hold on the code must go with
+/// it, or the code is held once too often for good and its bytes are never
+/// removed.
+#[test]
+fn setcode_gives_back_the_hold_of_staged_code_the_account_already_runs() {
+    let mut chain = Chain::new("setcode-staged-same");
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    assert_eq!(sc(&mut chain, "alice", "init", Vec::new()), nothing);
+    let module_x = module(1);
+    let size = module_x.len() as u32;
+    let x = psibase::compress_code(&module_x);
+    let hash = psibase::sha256(&x);
+    let set = |service: &str, size: u32, code: &[u8]| {
+        psio::to_pssz(&(account(service), 0u8, 0u8, size, code.to_vec()))
+    };
+    // 1. alice runs X: one holder.
+    assert_eq!(sc(&mut chain, "alice", "setCode", set("alice", size, &x)), nothing);
+    assert_eq!(counted(&chain, &hash), Some((size, 1)));
+    // 2. bob stages X for alice: two.
+    assert_eq!(
+        sc(
+            &mut chain,
+            "bob",
+            "stageCode",
+            psio::to_pssz(&(account("alice"), 5u64, 0u8, 0u8, size, x.clone()))
+        ),
+        nothing
+    );
+    assert_eq!(counted(&chain, &hash), Some((size, 2)));
+    // 3. alice takes the staged code, which is the code she runs: the
+    // staged row is gone, and so is its hold.
+    assert_eq!(
+        sc(
+            &mut chain,
+            "alice",
+            "setCodeStaged",
+            psio::to_pssz(&(account("bob"), 5u64, 0u8, 0u8, hash))
+        ),
+        nothing
+    );
+    assert!(setcode_row(
+        &chain,
+        1,
+        &psio::to_key(&(account("bob"), 5u64, account("alice")))
+    )
+    .is_none());
+    assert_eq!(code_of(&chain, "alice").map(|row| row.codeHash), Some(hash));
+    assert_eq!(counted(&chain, &hash), Some((size, 1)), "one holder: alice");
+    assert!(code_by_hash(&chain, &hash).is_some());
+    // 4. alice removes her code: nobody holds X, and its bytes are gone.
+    assert_eq!(sc(&mut chain, "alice", "setCode", set("alice", 0, &[])), nothing);
+    assert_eq!(counted(&chain, &hash), None, "no count row is left for it");
+    assert!(code_by_hash(&chain, &hash).is_none(), "the code's row is removed");
+}
+
 #[test]
 fn producers_its_rows_checks_and_texts() {
     let mut chain = Chain::new("producers");

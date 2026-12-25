@@ -607,7 +607,7 @@ fn code_is_one_brotli_stream_as_the_vectors_say() {
         }
     }
     assert!(wrongly_taken.is_empty(), "taken, and the file says refused: {wrongly_taken:#?}");
-    assert!(taken >= 9 && refused >= 12, "{taken} accepted, {refused} refused");
+    assert!(taken >= 13 && refused >= 13, "{taken} accepted, {refused} refused");
     // Which of the two refusals: bytes after the end are told from damage
     let stored = hex(&cases(&file, "streams")[0]["code"]);
     let mut longer = stored.clone();
@@ -642,7 +642,7 @@ fn stored_code_inflates_to_the_size_stated_for_it_or_is_refused() {
             other => panic!("{name}: outcome {other}"),
         }
     }
-    assert!(taken >= 4 && refused >= 16, "{taken} accepted, {refused} refused");
+    assert!(taken >= 4 && refused >= 18, "{taken} accepted, {refused} refused");
 
     // Which refusal: another size is told from bytes that are no code
     let why = |name: &str| {
@@ -759,7 +759,7 @@ fn a_code_row_and_what_it_is_counted_as_are_as_the_vectors_say() {
 
     assert_eq!(n32(&file["limit"]), MAX_INFLATED_CODE);
     let counted = cases(&file, "counted");
-    assert!(counted.len() >= 11);
+    assert!(counted.len() >= 13);
     let (mut by_value, mut by_size) = (0, 0);
     for case in counted {
         let size = case["inflatedSize"].as_u64().unwrap();
@@ -767,7 +767,7 @@ fn a_code_row_and_what_it_is_counted_as_are_as_the_vectors_say() {
         assert_eq!(case["keyLen"].as_u64(), Some(key.len() as u64), "{case}");
         let value_len = match case.get("code") {
             // the stream is the file's: it is code, of the size stated, and
-            // the row's value is 42 bytes and the stream
+            // the row's value is 46 bytes and the stream
             Some(code) => {
                 let row = psibase::CodeByHashRow::of_code(hex(code), size as u32, 1, 1);
                 assert_eq!(row.module().map(|module| module.len() as u64), Ok(size), "{case}");
@@ -791,9 +791,44 @@ fn a_code_row_and_what_it_is_counted_as_are_as_the_vectors_say() {
     }
     // Both sides of the rule are among the cases, a stream with bytes that
     // give no output among them, and both arms of the cost, and the limit.
-    assert!(by_value >= 4 && by_size >= 6, "{by_value} by value, {by_size} by size");
+    assert!(by_value >= 6 && by_size >= 6, "{by_value} by value, {by_size} by size");
+    // Nothing is counted when a row of code is removed.
+    assert!(counted.iter().all(|case| case["removed"].as_u64() == Some(0)));
     let sizes: Vec<u64> = counted.iter().map(|c| c["inflatedSize"].as_u64().unwrap()).collect();
     assert!(sizes.contains(&35) && sizes.contains(&36) && sizes.contains(&(MAX_INFLATED_CODE as u64)));
+}
+
+/// A module put in a stream without compressing it has the bytes the
+/// vector file says: a service that does so in a transaction, and C++
+/// code that does so in a wasm, give the same code and the same hash.
+#[test]
+fn a_module_that_is_not_compressed_is_the_bytes_the_vectors_say() {
+    let file = vectors("stored-code.json");
+    let plain = cases(&file["notCompressed"], "cases");
+    assert!(plain.len() >= 8);
+    let (mut one_piece, mut more) = (0, 0);
+    for case in plain {
+        let length = n32(&case["length"]) as usize;
+        let module = vec![7u8; length];
+        let code = psibase::code_not_compressed(&module);
+        assert_eq!(code.len(), n32(&case["codeLength"]) as usize, "{length}");
+        assert_eq!(psibase::sha256(&code), hash(&case["codeHash"]), "{length}");
+        if let Some(whole) = case.get("code") {
+            assert_eq!(code, hex(whole), "{length}");
+        }
+        // It is code: it inflates to the module, of the size stated.
+        assert_eq!(
+            psibase::stored_module(&code, length as u32).as_deref(),
+            Ok(&module[..]),
+            "{length}"
+        );
+        if length <= 65536 {
+            one_piece += 1;
+        } else {
+            more += 1;
+        }
+    }
+    assert!(one_piece >= 5 && more >= 3, "{one_piece} of one piece, {more} of more");
 }
 
 /// What the library compresses, a node takes: the stream inflates back to

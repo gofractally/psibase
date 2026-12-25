@@ -2,8 +2,14 @@
  *
  * Code is stored as one complete Brotli stream (RFC 7932) whose uploader states what it
  * inflates to. These functions are the Rust crate psibase_code, which the Rust node runs:
- * the C++ node links them (libpsibase_code_c.a) so that both nodes give one answer for
- * every stream. No function here keeps state, and each may be called from any thread.
+ * the native node program written in C++ links them (libpsibase_code_c.a) so that both
+ * nodes give one answer for every stream. No function here keeps state, and each may be
+ * called from any thread.
+ *
+ * FOR NATIVE PROGRAMS ONLY. No wasm links this library: a service, a plugin or a test
+ * that runs as a wasm is of one language and holds no decoder. C++ that runs as a wasm
+ * and has to form code puts the module in a stream without compressing it, in its own
+ * few lines (the vector file's `notCompressed`).
  */
 #ifndef PSIBASE_CODE_H
 #define PSIBASE_CODE_H

@@ -14,7 +14,7 @@ anew). A text a node refuses with is the same text in both nodes.
 |---|---|---|
 | 1 | The rules as functions, held to the vector files (`rust/psibase/src/claims.rs`) | Rust: done |
 | 2 | The header's 13 bytes; what a key signs; the record of recent blocks | in work |
-| 3 | Code stored compressed: its row, the stated size, the limit, the count. Then: a claim names code by its id; the binding | stored code: Rust built, C++ to come; the rest to come |
+| 3 | Code stored compressed: its row, the stated size, the limit, the count. Then: a claim names code by its id; the binding | stored code: Rust built (node, service, callers), C++ to come; the rest to come |
 | 4 | Verify runs metered; the budget enforced and billed | to come |
 | 5 | The producers' list by id; refusals a signer reads; both nodes in one network | to come |
 
@@ -143,8 +143,10 @@ every standard checker, 50,000,000.
   strict profile, and accepts only on the returned `true`. `call` in verify mode takes a code
   id. One new call lets a service run a checker by id. The auth services store the id beside
   each key. Code is one Brotli stream whose uploader states what it inflates to; the node
-  holds the row to it when the row is written, and counts it (`claims.md`, section 5, which
-  says what of this is built).
+  holds the row to it when the row is written (in a transaction, in a state delta, in the
+  first block), and counts it once, never at its removal (`claims.md`, section 5, which
+  says what of this is built). The decoder is one Rust crate, run by both native node
+  programs; no wasm holds it.
 - **Step 4.** Verify runs on the metered engine; the charge table of verify mode; native table
   32, the pair with its change record, written by a privileged service and checked by the
   node; the budget's rules; Transact hands the stated gas to billing in the call it already
