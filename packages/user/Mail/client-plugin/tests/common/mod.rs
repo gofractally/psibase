@@ -157,10 +157,11 @@ impl World {
             .unwrap_or_else(|| text.to_string())
     }
 
-    fn key_of(&self, account: &str) -> KeyOf {
-        let account = &self.who(account);
+    fn key_of(&self, asked: &str) -> KeyOf {
+        let account = &self.who(asked);
+        // (The directory names the account by the text it was asked under.)
         let none = |state: u8| KeyOf {
-            account: account.to_string(),
+            account: asked.to_string(),
             app: APP.to_string(),
             state,
             ..KeyOf::default()
@@ -254,8 +255,9 @@ impl World {
                         let (account, app): (String, String) =
                             psio::from_pssz(&envelope.body).unwrap();
                         assert_eq!(app, APP, "a key in another app was asked for");
-                        // (As the key directory itself: it takes an account's NAME and no other text.)
-                        if roots::number_of(&account).is_none() {
+                        // (As the key directory itself: it takes an account's name or the text of its number, and
+                        // nothing else.)
+                        if roots::account_of(&account).is_none() {
                             broker::reply(
                                 plugin,
                                 id,

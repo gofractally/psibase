@@ -117,6 +117,27 @@ pub fn number_of(name: &str) -> Option<u64> {
     psibase_names::is_account_name(name).then(|| psibase_names::account_number_from_str(name))
 }
 
+/// THE NUMBER OF AN ACCOUNT FROM EITHER OF ITS TEXTS: its name, or the
+/// text of its number (for a hashed account `#` and 13 characters, which
+/// is not a name). `None` for what is neither, and for a numbered account
+/// (`name+3`). Two texts are of one account where this is equal: a hashed
+/// account's name and the text of its number are different texts.
+///
+/// (A number has ONE text: the text of a number that has a name is refused
+/// where it is read, so no account is named here by a third text.)
+pub fn account_of(text: &str) -> Option<u64> {
+    let number = psibase_names::account_number_from_str(text);
+    (number != 0 && number & 0xff == 0).then_some(number)
+}
+
+/// The text of an account's number: the name where the number gives it
+/// back, `#` and 13 characters where it does not. THE ONE TEXT OF AN
+/// ACCOUNT that is the same whichever text it was named by: what the rows
+/// on the device are kept by.
+pub fn account_text(number: u64) -> String {
+    psibase_names::account_number_to_string(number)
+}
+
 impl Entry {
     /// THE ACCOUNT'S KEYS IN `app` on the network `chain` (its id, 32
     /// bytes). `Err(NoKeys::NoRoots)` for an account that has published
@@ -133,7 +154,7 @@ impl Entry {
         }
         let enc = keys::Xpub::decode(&self.enc_root).map_err(|_| NoKeys::BadRoots)?;
         let sig = keys::Xpub::decode(&self.sig_root).map_err(|_| NoKeys::BadRoots)?;
-        let (Some(account), Some(app)) = (number_of(&self.account), number_of(app)) else {
+        let (Some(account), Some(app)) = (account_of(&self.account), number_of(app)) else {
             return Err(NoKeys::Invalid);
         };
         Ok(AppKeys {
@@ -837,7 +858,7 @@ impl KeyOf {
             return Err(NoKeys::Invalid);
         }
         let key: [u8; 33] = self.key[..].try_into().map_err(|_| NoKeys::BadRoots)?;
-        let (Some(account), Some(app)) = (number_of(&self.account), number_of(&self.app)) else {
+        let (Some(account), Some(app)) = (account_of(&self.account), number_of(&self.app)) else {
             return Err(NoKeys::Invalid);
         };
         keys::seal_to(
@@ -870,7 +891,7 @@ impl KeyOf {
         }
         let parent = keys::Xpub::decode(&self.key).map_err(|_| NoKeys::BadRoots)?;
         let key = keys::child_public(&parent, selector).map_err(|_| NoKeys::Invalid)?;
-        let (Some(account), Some(app)) = (number_of(&self.account), number_of(&self.app)) else {
+        let (Some(account), Some(app)) = (account_of(&self.account), number_of(&self.app)) else {
             return Err(NoKeys::Invalid);
         };
         keys::seal_to(
@@ -926,6 +947,14 @@ interface! {
         /// used (the account's, the app's); one that differs is answered
         /// [`key_state::CHANGED`] with no key. For ANY app's plugin, as
         /// the signed-in account; asks nobody anything.
+        ///
+        /// `account` IS THE ACCOUNT'S NAME, OR THE TEXT OF ITS NUMBER
+        /// ([`account_of`]): one account under either, and what the device
+        /// remembers of it is found under either. The directory's service
+        /// is asked by the registered name, which for the text of a hashed
+        /// number the host says; a number the host has no name for is
+        /// [`key_state::NO_ACCOUNT`]. The answer's `account` is the text
+        /// that was asked under.
         fn key_of(account: String, app: String) -> KeyOf;
 
         /// THE ASK'S TWO VALUES, HANDED OVER BY THE APP THAT CARRIES THEM

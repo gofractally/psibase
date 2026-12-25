@@ -49,12 +49,10 @@ not read.
 Wherever Mail takes an account (who a letter is for, the notice, what a box
 is bound to, who wrote a letter that was found) it takes the account's name
 or the text of its number, and compares by number. A letter says its writer
-as the writer's host wrote it. One thing waits outside Mail: the key
-directory (KeyRoots) is asked for the receiver's key with the text that was
-typed and takes a name only, so a letter to an account typed as `#` and 13
-characters is refused there (`"#..." is not an account name`); the test
-`a_letter_to_an_account_typed_as_its_number_is_sent_and_found` is ignored
-until it does.
+as the writer's host wrote it. The key directory (KeyRoots) is asked for the
+receiver's key with the text that was typed, and takes either text too: a
+letter to an account typed as `#` and 13 characters is sealed to that
+account's key.
 
 A box is `eph[33] || AES-256-GCM(pssz(Letter))` as `psibase_app_keys::seal_to`
 makes it, bound to the network, the account it is for, the app `mail` and a
