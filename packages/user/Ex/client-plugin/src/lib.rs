@@ -2623,96 +2623,124 @@ fn spot_address(user: &str) -> wallet::Address {
     }
 }
 
-/// A step of a transaction made with the wallet: an action of the
-/// plugin's own, or the person's own transfer, which the wallet's plugin
-/// adds (the person approves it in the wallet's view, where no permission
-/// of theirs covers it).
-enum Step {
-    Act(Act),
-    Pay {
-        token: u32,
-        amount: u64,
-        from: wallet::Address,
-        to: wallet::Address,
-        memo: &'static str,
-        standing: bool,
-    },
+/// A transfer of the person's own that the wallet's plugin adds to a
+/// transaction this plugin opened (the person approves it in the wallet's
+/// view, where no permission of theirs covers it).
+struct Pay {
+    token: u32,
+    amount: u64,
+    from: wallet::Address,
+    to: wallet::Address,
+    memo: &'static str,
 }
 
-/// A deposit into the person's exchange balance: `ex.open(token)`, then
+/// WHAT ONE TRANSACTION ASKS OF THE WALLET: ONE QUESTION, WHATEVER IT PAYS.
+enum Asks {
+    /// One transfer (`request_payment`), and whether a standing permission
+    /// is asked beside it.
+    One { pay: Pay, standing: bool },
+    /// The several transfers of one action, in the order they are made
+    /// (`request_payments`): the person is asked once, for all of them or
+    /// none. A set is asked every time: the wallet takes no standing
+    /// permission with one, and there is no place for one here.
+    Together(Vec<Pay>),
+}
+
+/// A deposit into the person's exchange balance: `ex.open(token)`, and
 /// their own transfer from their balance (a suggestion; the wallet's page
 /// has the person choose).
-fn pays_in(token: u32, amount: u64, user: &str, standing: bool) -> [Step; 2] {
-    [
-        Step::Act(("open", psio::to_pssz(&(token,)))),
-        Step::Pay {
+fn pays_in(token: u32, amount: u64, user: &str) -> (Act, Pay) {
+    (
+        ("open", psio::to_pssz(&(token,))),
+        Pay {
             token,
             amount,
             from: wallet::Address::default(),
             to: spot_address(user),
             memo: "deposit",
-            standing,
         },
-    ]
+    )
 }
 
-/// ONE transaction this plugin opened, its steps in their order: the
-/// plugin's own actions, and the person's own transfers, each asked of the
-/// wallet's plugin into it (a deposit, a withdrawal, the first liquidity of
-/// a market). A transfer the person declines, or the wallet refuses, ends
-/// it: nothing was sent, and nothing of it is.
-async fn through_wallet(steps: Vec<Step>) -> Result<Receipt> {
+/// ONE transaction this plugin opened, made with the wallet (a deposit, a
+/// withdrawal, the first liquidity of a market), in this order: the
+/// plugin's own actions `before` (the row a transfer pays into is opened
+/// first), the person's own transfers, which the wallet's plugin adds, and
+/// the plugin's own actions `after` them (the market's making).
+///
+/// THE WALLET IS ASKED ONCE. One transfer is asked with `request_payment`.
+/// Several are asked together with `request_payments`, in their order: one
+/// question to the person, one answer, and the wallet adds every transfer
+/// or none. A set is never asked a transfer at a time.
+///
+/// What the person declines, or the wallet refuses, ends it: nothing was
+/// sent, and nothing of it is.
+async fn through_wallet(before: Vec<Act>, asks: Asks, after: Vec<Act>) -> Result<Receipt> {
     // (How each token writes an amount is asked before anything is opened.)
     let mut places = BTreeMap::new();
-    for step in &steps {
-        if let Step::Pay { token, .. } = step {
-            places.insert(*token, token_meta(*token).await?.precision);
-        }
+    let pays: Vec<&Pay> = match &asks {
+        Asks::One { pay, .. } => vec![pay],
+        Asks::Together(pays) => pays.iter().collect(),
+    };
+    for pay in pays {
+        places.insert(pay.token, token_meta(pay.token).await?.precision);
     }
     let w = world();
     let tx = host::open_transaction().await?;
-    for step in steps {
-        match step {
-            Step::Act((method, data)) => tx.add(method, data).await?,
-            Step::Pay {
-                token,
-                amount,
-                from,
-                to,
-                memo,
-                standing,
-            } => {
-                let amount = decimal(amount, places[&token]);
-                let limits = standing.then(|| wallet::Limits {
-                    each: amount.clone(),
-                    total: amount.clone(),
-                    days: 1,
-                });
-                match tokens_plugin()
-                    .request_payment(
-                        tx.handle(),
-                        token,
-                        amount,
-                        from,
-                        to,
-                        memo.to_string(),
-                        limits,
-                        "/".to_string(),
-                    )
-                    .await
-                {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        tx.drop().await?;
-                        return Ok(Receipt::refused("declined"));
-                    }
-                    Err(error) => {
-                        tx.drop().await?;
-                        return wallet_said(error);
-                    }
-                }
-            }
+    for (method, data) in before {
+        tx.add(method, data).await?;
+    }
+    let back = "/".to_string();
+    let allowed = match asks {
+        Asks::One { pay, standing } => {
+            let amount = decimal(pay.amount, places[&pay.token]);
+            let limits = standing.then(|| wallet::Limits {
+                each: amount.clone(),
+                total: amount.clone(),
+                days: 1,
+            });
+            tokens_plugin()
+                .request_payment(
+                    tx.handle(),
+                    pay.token,
+                    amount,
+                    pay.from,
+                    pay.to,
+                    pay.memo.to_string(),
+                    limits,
+                    back,
+                )
+                .await
         }
+        Asks::Together(pays) => {
+            let lines = pays
+                .into_iter()
+                .map(|pay| wallet::Payment {
+                    token: pay.token,
+                    amount: decimal(pay.amount, places[&pay.token]),
+                    from: pay.from,
+                    to: pay.to,
+                    memo: pay.memo.to_string(),
+                })
+                .collect();
+            tokens_plugin()
+                .request_payments(tx.handle(), lines, back)
+                .await
+        }
+    };
+    match allowed {
+        Ok(true) => {}
+        Ok(false) => {
+            tx.drop().await?;
+            return Ok(Receipt::refused("declined"));
+        }
+        Err(error) => {
+            tx.drop().await?;
+            return wallet_said(error);
+        }
+    }
+    for (method, data) in after {
+        tx.add(method, data).await?;
     }
     w.borrow_mut().pending += 1;
     announce();
@@ -2823,18 +2851,17 @@ impl ApiHandler for Ex {
     ) -> Result<Receipt> {
         own_view_only()?;
         let user = signed_in()?;
-        let mut steps: Vec<Step> = pays_in(token, amount, &user, standing).into();
-        match (target.as_str(), market) {
-            ("SPOT", _) => {}
+        let after = match (target.as_str(), market) {
+            ("SPOT", _) => vec![],
             // Into the margin account of a market: the same transaction moves it on.
-            ("MARGIN", Some(market)) => steps.push(Step::Act((
-                "toMargin",
-                psio::to_pssz(&(market, token, amount)),
-            ))),
+            ("MARGIN", Some(market)) => {
+                vec![("toMargin", psio::to_pssz(&(market, token, amount)))]
+            }
             ("MARGIN", None) => return Ok(Receipt::refused("no market")),
             _ => return Ok(Receipt::refused("bad target")),
-        }
-        through_wallet(steps).await
+        };
+        let (open, pay) = pays_in(token, amount, &user);
+        through_wallet(vec![open], Asks::One { pay, standing }, after).await
     }
 
     async fn withdraw(&self, token: u32, amount: u64) -> Result<Receipt> {
@@ -2845,15 +2872,18 @@ impl ApiHandler for Ex {
             beneficiary: user.clone(),
             ..wallet::Address::default()
         };
-        through_wallet(vec![Step::Pay {
+        let pay = Pay {
             token,
             amount,
             from: spot_address(&user),
             to: own,
             memo: "withdraw",
+        };
+        let asks = Asks::One {
+            pay,
             standing: false,
-        }])
-        .await
+        };
+        through_wallet(vec![], asks, vec![]).await
     }
 
     async fn create_market(
@@ -2901,7 +2931,10 @@ impl ApiHandler for Ex {
         // words of what failed the read, before a transaction is opened and before the wallet is asked for a
         // token's places or a payment. A balance that was read and is nought is nought: the whole amount is
         // paid in. (Two tokens the same: the service's refusal, and nobody is asked to pay for it first.)
-        let mut steps = Vec::new();
+        // WHERE BOTH LACK, THE WALLET IS ASKED ONCE FOR THE TWO, the base's transfer first. What is asked is
+        // these arguments and what the exchange balance holds, and nothing else: the same press again asks
+        // for the same two transfers in the same order, which is how the wallet knows its answer.
+        let (mut opens, mut pays) = (Vec::new(), Vec::new());
         if base != quote {
             for token in [base, quote] {
                 if !world().borrow().held.answered.contains(&token) {
@@ -2921,15 +2954,22 @@ impl ApiHandler for Ex {
             {
                 let lacks = amount.saturating_sub(held);
                 if lacks > 0 {
-                    steps.extend(pays_in(token, lacks, &user, false));
+                    let (open, pay) = pays_in(token, lacks, &user);
+                    opens.push(open);
+                    pays.push(pay);
                 }
             }
         }
-        if steps.is_empty() {
-            return Ok(submit(vec![make], None).await);
-        }
-        steps.push(Step::Act(make));
-        through_wallet(steps).await
+        let mut pays = pays.into_iter();
+        let asks = match (pays.next(), pays.next()) {
+            (None, _) => return Ok(submit(vec![make], None).await),
+            (Some(pay), None) => Asks::One {
+                pay,
+                standing: false,
+            },
+            (Some(base), Some(quote)) => Asks::Together(vec![base, quote]),
+        };
+        through_wallet(opens, asks, vec![make]).await
     }
 
     async fn place_limit(&self, order: OrderInput) -> Result<Receipt> {
@@ -3282,18 +3322,19 @@ impl ApiHandler for Ex {
             beneficiary: user.clone(),
             ..wallet::Address::default()
         };
-        through_wallet(vec![
-            Step::Act(("toSpot", psio::to_pssz(&(market, token, amount)))),
-            Step::Pay {
-                token,
-                amount,
-                from: spot_address(&user),
-                to: own,
-                memo: "withdraw",
-                standing: false,
-            },
-        ])
-        .await
+        let pay = Pay {
+            token,
+            amount,
+            from: spot_address(&user),
+            to: own,
+            memo: "withdraw",
+        };
+        let asks = Asks::One {
+            pay,
+            standing: false,
+        };
+        let to_spot = ("toSpot", psio::to_pssz(&(market, token, amount)));
+        through_wallet(vec![to_spot], asks, vec![]).await
     }
 }
 

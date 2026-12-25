@@ -1389,6 +1389,17 @@ type Requested {
   returns by itself.
   """
   back: String
+  """
+  (THE LAST MEMBER, and a member added after it goes after it: a
+  compiled query names a member by its place.)
+
+  For `what::PAYMENTS`: the transfers the asker asked for under this
+  ONE question, in the order they are added to its transaction. The
+  user approves all of them or none. Empty for every other kind
+  (one payment is `token`, `amount`, `from`, `to` and `memo` above,
+  which are empty for a set).
+  """
+  payments: [RequestedPayment!]!
 }
 
 "The limits of a standing permission, as asked for or as given."
@@ -1408,6 +1419,23 @@ type Limits {
   366.
   """
   days: Int!
+}
+
+"""
+One transfer of a set asked for under one question
+([`Requested::payments`]), as the wallet's own view shows it.
+"""
+type RequestedPayment {
+  token: Int!
+  "What is to move, as decimal text with the token's places."
+  amount: String!
+  "The same in the token's smallest unit, as digits."
+  units: String!
+  "The address the tokens leave: the user's."
+  from: Address!
+  "The address they go to."
+  to: Address!
+  memo: String!
 }
 
 """

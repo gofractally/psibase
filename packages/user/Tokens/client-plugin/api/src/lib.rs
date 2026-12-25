@@ -902,6 +902,68 @@ pub struct Requested {
     /// ASKER's own origin (it begins with `/`), or empty where the host
     /// returns by itself.
     pub back: Option<String>,
+    /// (THE LAST MEMBER, and a member added after it goes after it: a
+    /// compiled query names a member by its place.)
+    ///
+    /// For `what::PAYMENTS`: the transfers the asker asked for under this
+    /// ONE question, in the order they are added to its transaction. The
+    /// user approves all of them or none. Empty for every other kind
+    /// (one payment is `token`, `amount`, `from`, `to` and `memo` above,
+    /// which are empty for a set).
+    pub payments: Vec<RequestedPayment>,
+}
+
+/// One transfer of a set asked for under one question
+/// ([`Requested::payments`]), as the wallet's own view shows it.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct RequestedPayment {
+    pub token: u32,
+    /// What is to move, as decimal text with the token's places.
+    pub amount: String,
+    /// The same in the token's smallest unit, as digits.
+    pub units: String,
+    /// The address the tokens leave: the user's.
+    pub from: Address,
+    /// The address they go to.
+    pub to: Address,
+    pub memo: String,
+}
+
+/// One transfer of a set an app asks for under one question
+/// (`request_payments`): the arguments of `request_payment` for it,
+/// without a standing permission.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct Payment {
+    pub token: u32,
+    /// Decimal text with at most the token's places.
+    pub amount: String,
+    /// The user's: an address whose beneficiary is the user; all empty:
+    /// the user's own balance.
+    pub from: Address,
+    pub to: Address,
+    pub memo: String,
 }
 
 /// Where a request another app made stands, as `request(id)` says it
@@ -968,6 +1030,18 @@ pub const PAYMENT_WITHIN: u64 = 900;
 pub const MAX_WAITING: usize = 8;
 /// The longest return path a request records, in bytes.
 pub const MAX_BACK: usize = 512;
+/// The most transfers one question carries (`request_payments`); the
+/// fewest is 2 (one transfer is `request_payment`).
+pub const MAX_TOGETHER: usize = 4;
+
+/// Several things named in one sentence: "a", "a and b", "a, b and c". The
+/// amounts of a set of transfers are said so, by the plugin and by a view.
+pub fn listed(items: &[String]) -> String {
+    match items.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => items.concat(),
+    }
+}
 
 /// What a token's issuer has recorded for an account, in advance of its
 /// accepting the token.
@@ -1425,6 +1499,9 @@ pub mod what {
     /// The user's acceptance of a token they do not hold yet, into a
     /// transaction the asking app is building (`accept_into`).
     pub const ACCEPT: &str = "accept";
+    /// The several movements of ONE action of the asking app, under one
+    /// question: all of them or none (`request_payments`).
+    pub const PAYMENTS: &str = "payments";
 }
 
 /// What `accept_into` answers.
@@ -3902,6 +3979,32 @@ interface! {
         /// knows which; a plugin passes it on. Another app's plugin,
         /// signed in.
         fn request_payment(tx: u64, token: u32, amount: String, from: Address, to: Address, memo: String, standing: Option<Limits>, back: String) -> bool;
+        /// THE SEVERAL TRANSFERS OF ONE ACTION, UNDER ONE QUESTION
+        /// (gofractally/psibase#3230): the calling app asks the wallet to
+        /// make every transfer of `payments` (2 to [`MAX_TOGETHER`]) as
+        /// part of the transaction `tx` the caller opened. The user is
+        /// asked ONCE, in the wallet's own view, which lists each
+        /// transfer; the answer is for all of them or for none.
+        ///
+        /// Each transfer is held to the rules of `request_payment` (the
+        /// user's own tokens; out of what an app holds for the user only
+        /// that app, into the user's own balance), and who asks is the
+        /// broker's word. True: the user approved EXACTLY THIS SET (the
+        /// same transfers in the same order), once; the wallet has added
+        /// its own `transfer` actions to `tx` in that order, and the
+        /// approval is used up. False: the user declined, for this request
+        /// only. Otherwise ONE request is recorded, the wallet's own view
+        /// is asked for, and the answer is the failure `needs-user` with
+        /// the request's id: ask again, the same, when the user is back.
+        /// The bounds of `request_payment` hold ([`PAYMENT_WITHIN`],
+        /// [`MAX_WAITING`]: a set waits as one request).
+        ///
+        /// A set is approved as asked, once: no standing permission is
+        /// asked for with it, and none answers for it (a standing
+        /// permission is for one token and one destination:
+        /// `request_payment`). `back`: as there. Another app's plugin,
+        /// signed in.
+        fn request_payments(tx: u64, payments: Vec<Payment>, back: String) -> bool;
         /// `amount` (decimal text; zero is an amount here) of `token` in
         /// the token's smallest unit. Anyone may call.
         fn to_units(token: u32, amount: String) -> u64;
@@ -4127,6 +4230,15 @@ pub mod events {
 #[cfg(test)]
 mod tag_tests {
     use super::*;
+
+    #[test]
+    fn several_things_are_named_with_commas_and_one_and() {
+        let of = |items: &[&str]| listed(&items.iter().map(|i| i.to_string()).collect::<Vec<_>>());
+        assert_eq!(of(&[]), "");
+        assert_eq!(of(&["a"]), "a");
+        assert_eq!(of(&["a", "b"]), "a and b");
+        assert_eq!(of(&["a", "b", "c", "d"]), "a, b, c and d");
+    }
 
     #[test]
     fn a_name_that_is_a_tag_is_the_names_64_bit_code_and_reads_back() {

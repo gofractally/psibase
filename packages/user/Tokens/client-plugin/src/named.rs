@@ -252,8 +252,13 @@ named! {
     }
     Requested {
         accounts: [asker, sender, user],
-        inside: [from, to, standing],
+        inside: [from, to, standing, payments],
         text: [id, what, amount, units, memo, state, back],
+    }
+    RequestedPayment {
+        accounts: [],
+        inside: [from, to],
+        text: [amount, units, memo],
     }
     Limits {
         accounts: [],

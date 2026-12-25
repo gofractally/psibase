@@ -200,6 +200,82 @@ fn the_pages_token_list_query_and_its_answers() {
     kept("ownNames.answer", &answered.answer);
 }
 
+/// THE APPROVAL PAGE'S OWN QUERY, as the page ships it, of the several
+/// transfers of one action asked under one question
+/// (gofractally/psibase#3230): every transfer is in the answer, as it was
+/// recorded and in its order, and the members of ONE payment say nothing.
+///
+/// The faults this catches: the page's query not selecting the transfers
+/// of a set, or `request` leaving them out of its answer (the page then
+/// has a question with nothing in it, which it refuses to show); a set
+/// answered with one of its transfers in the members of one payment.
+#[test]
+fn the_approval_pages_query_says_every_transfer_of_a_set() {
+    use tokens_client_plugin::api::{Address, Payment};
+    let subscription = start();
+    answer(subscription, 40);
+    let pays = |amount: &str, to: &str, memo: &str| Payment {
+        token: 1,
+        amount: amount.into(),
+        from: Address::default(),
+        to: Address::own(to),
+        memo: memo.into(),
+    };
+    let set = vec![pays("2.5", "shop", "tea"), pays("3", "bank", "")];
+    let asked = call_as(
+        801,
+        "shop",
+        "shop",
+        "request_payments",
+        psio::to_pssz(&(9u64, set, String::new())),
+    )
+    .expect_err("the user has to decide");
+    let id = asked.split(':').nth(1).unwrap().trim();
+    let id = id.strip_prefix("tokens ").unwrap();
+
+    let request = Prepared::new(include_str!("../../ui/src/queries/approveRequest.graphql"));
+    let page = open(7, request.request(&format!(r#"{{"id":"{id}"}}"#)));
+    let said = request.read(&item(page).answer);
+    assert_eq!(said["errors"], serde_json::Value::Null, "{said}");
+    let own = |account: &str| {
+        serde_json::json!({
+            "trustee": account, "beneficiary": account, "kind": 0, "tag": 0, "name": ""
+        })
+    };
+    let mut shown = said["data"]["request"].clone();
+    assert_eq!(
+        shown["payments"].take(),
+        serde_json::json!([
+            { "token": 1, "amount": "2.5000", "units": "25000",
+              "from": own("alice"), "to": own("shop"), "memo": "tea" },
+            { "token": 1, "amount": "3.0000", "units": "30000",
+              "from": own("alice"), "to": own("bank"), "memo": "" },
+        ]),
+        "{said}"
+    );
+    assert_eq!(
+        (
+            &shown["id"],
+            &shown["what"],
+            &shown["state"],
+            &shown["token"],
+            &shown["amount"],
+            &shown["units"],
+            &shown["memo"],
+        ),
+        (
+            &serde_json::json!(id),
+            &serde_json::json!("payments"),
+            &serde_json::json!("pending"),
+            &serde_json::json!(0),
+            &serde_json::json!(""),
+            &serde_json::json!(""),
+            &serde_json::json!(""),
+        ),
+        "{said}"
+    );
+}
+
 fn file(name: &str) -> String {
     format!(
         "{}/../ui/src/fixtures/{name}.bin",

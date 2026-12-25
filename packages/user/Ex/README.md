@@ -161,10 +161,12 @@ both along a seeded stream, with no exception listed (`EXPECTED` in
   them (`walletTokens`: the wallet's own list, one call, under the read
   grant), what there is of a token is both together, and what the
   exchange balance lacks is paid in from the wallet in the SAME
-  transaction as the market (`create_market`: `ex.open` and the wallet's
-  transfer for each token that lacks, then `createMarket`). The wallet
-  approves one payment a call, so a market that needs both tokens from
-  the wallet is two of its pages (CONTRACT-NOTES 10).
+  transaction as the market (`create_market`: `ex.open` for each token
+  that lacks, the wallet's transfers, then `createMarket`). Where both
+  tokens lack the wallet is asked ONCE for the two transfers, the base's
+  first (`request_payments`): one page of the wallet's that lists both,
+  and one answer for both. One token that lacks is asked alone, as a
+  deposit is (CONTRACT-NOTES 10).
 - PLACES. An amount is written with its own token's places, to the last;
   a price with as many as leave four digits that say something (a market
   of a token with 4 places priced in one with 8 that is worth 100,000 of

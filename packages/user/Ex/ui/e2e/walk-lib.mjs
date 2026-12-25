@@ -27,7 +27,7 @@ import { CA, HOST, ONLY_THIS_MACHINE, OUT, PORT, PROXY, PROXY_PORT, ROOT, handOf
 import { T, check, counts, keysInto, press, restInHome, type, until, words } from "./press.mjs";
 import { engineOf, stopOf, stopsOf } from "./walk-rules.mjs";
 
-export { PATIENCE, T, check, choose, counts, homeDrawn, inView, keysInto, note, notes, press, red, reds, scrolled, type, until, words } from "./press.mjs";
+export { PATIENCE, T, check, choose, counts, homeDrawn, inView, inWindow, keysInto, note, notes, press, red, reds, scrolled, type, until, words } from "./press.mjs";
 
 // A RUN NAMES ITS ENGINE, and where it is to stop if anywhere, AND BOTH ARE HELD TO THEIR NAMES BEFORE ANYTHING IS
 // ASKED OF A CHAIN (walk-rules.mjs): a name that is neither engine is not walked as Chromium, and a name that is no

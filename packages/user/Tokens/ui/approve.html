@@ -155,6 +155,14 @@
                 font-size: 1.15rem;
                 margin: 1.1rem 0 0.2rem;
             }
+            /* The transfers of a set: one line each, under the line that counts them. */
+            #parts {
+                margin: 0.4rem 0 0.2rem;
+                padding-left: 1.2rem;
+            }
+            #parts li {
+                margin: 0.35rem 0 0;
+            }
             #meaning,
             #memo,
             #left,
@@ -186,6 +194,28 @@
                 flex-direction: column;
                 gap: 0.6rem;
                 margin-top: 1.3rem;
+            }
+            /* THE ANSWERS STAY IN SIGHT, ALL OF THEM. Where a question is taller than its window (several
+               transfers on a phone, in the dock's sheet) its words scroll and this foot stands at the window's
+               lower edge: declining never takes a scroll that approving did not, and what a press says back is
+               seen. Where everything fits, the foot is where it always was, to the pixel (the 1.3rem above the
+               buttons and under the last line are divided between it and the section). Home's own question
+               does the same (Home's background.css). The unit tests lay nothing out and cannot tell this rule
+               from its absence: e2e/approve-foot.mjs does, in a browser, with no chain. */
+            #decide {
+                padding-bottom: 0.8rem;
+            }
+            #decide .foot {
+                position: sticky;
+                bottom: 0;
+                margin-top: 0.6rem;
+                padding: 0.7rem 0 0.5rem;
+                background: var(--panel);
+                /* The words that pass under it fade out, not cut: a little of the panel's colour above it. */
+                box-shadow: 0 -0.4rem 0.4rem var(--panel);
+            }
+            #decide .foot .actions {
+                margin-top: 0;
             }
             button,
             a.button {
@@ -250,6 +280,7 @@
                 <p id="asker" data-testid="approve-asker"></p>
                 <p id="through" hidden></p>
                 <p id="asks" data-testid="approve-asks"></p>
+                <ul id="parts" data-testid="approve-parts" hidden></ul>
                 <p id="meaning"></p>
                 <p id="memo" hidden></p>
                 <p id="left" data-testid="approve-left" hidden></p>
@@ -261,23 +292,25 @@
                     data-testid="approve-caution"
                     hidden
                 ></p>
-                <div class="actions">
-                    <button
-                        class="primary"
-                        id="approve"
-                        data-testid="approve-yes"
-                    ></button>
-                    <button
-                        id="approve-also"
-                        data-testid="approve-also"
-                        hidden
-                    ></button>
-                    <button id="decline" data-testid="approve-no">
-                        Decline
-                    </button>
+                <div class="foot" data-testid="approve-foot">
+                    <div class="actions">
+                        <button
+                            class="primary"
+                            id="approve"
+                            data-testid="approve-yes"
+                        ></button>
+                        <button
+                            id="approve-also"
+                            data-testid="approve-also"
+                            hidden
+                        ></button>
+                        <button id="decline" data-testid="approve-no">
+                            Decline
+                        </button>
+                    </div>
+                    <p id="time"></p>
+                    <p id="status" role="status" aria-live="polite"></p>
                 </div>
-                <p id="time"></p>
-                <p id="status" role="status" aria-live="polite"></p>
             </section>
 
             <!-- Everything else: one title, a few words, at most two ways on. -->
