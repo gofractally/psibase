@@ -80,7 +80,8 @@ this tip; what those four merges add has not been built there yet (see "What was
 | + step 2, Rust half | Rust library, Rust node, macOS | see below |
 | + step 2, C++ half | whole, Linux, warnings denied | see below |
 | + step 2, terminal and pages | their crates and pages, macOS | their own unit tests (see below) |
-| + the browser core, the library's reader, the upload rule | not yet as a whole | see below |
+| + the browser core, the library's reader, the upload rule | whole, Linux, warnings denied (`1097d357ed`) | see below |
+| + one wording, `no-store` on the head, the follow-ups, two doc pages | not yet as a whole | see below |
 
 Step 2, Rust half, on macOS at the tip that was merged: library `claims_vectors` 14,
 `sign_for_block` 5, unit tests 223; node `system_services` 17, `state_deltas` 14,
@@ -105,8 +106,32 @@ passed and 1 more with a vault peer; common-lib 395 of 401 (6 to do); the Superv
 passed, 16 skipped; Vault's pages 421; Invite's pages 100; the admin page 293 and its wasm
 crate 8; Transact's plugins 32 and 9, the plugins' GET 6. No node and no browser was run.
 
-This tip on macOS: the library's `claims_vectors` 18 and `psio_twins` 4 passed. Nothing else
-of it was built here.
+The whole branch at `1097d357ed` on the Linux build machine, 25 December: built in one pass
+(both nodes, every package, warnings denied, no failed step). One chain was booted on each
+kind of node from the built packages; each accepted a transaction signed with a key (an
+account made with the terminal tool) and refused the same one unsigned. The head a signer
+reads answered 67 bytes, `application/octet-stream`, on both. Entries run again because
+their inputs had changed: the Db test (the mended headers are right), the common tests, the
+psio tests and the storage layout test passed; Rust `claims_vectors` 18, `psio_twins` 4,
+`sign_for_block` 5, the library's header tests 7. One entry is red in about one run of four:
+the C++ Transact test stops with a length error. The cause is the test runner, which throws
+while it prints a passing check of two byte lists (#3301); no code of a node, a service or a
+library is in it, and the same stop is in that machine's logs from before this work. It does
+not hold this branch. The stale frame is as before.
+
+This tip (the round after `1097d357ed`) adds: one wording for a transaction that names a
+block the chain does not hold, in both Transacts; `Cache-Control: no-store` on both answers
+of the head a signer reads; the shortest transaction a block can hold counted as 61 bytes;
+the browser side's follow-ups (a test script reads the packed head, the browser library no
+longer writes keys to the console, one admin-page test); the documentation pages of the
+head and of the named block. Its C++ part was built on the Linux build machine on its own
+line: the C++ Transact test passed with the new assertion on the head's header, which was
+shown red first, and the test of the proof's memory passed. Its Rust part passed the node's
+`system_services` 17 on macOS at its own tip. The merged tip had not been built as a whole
+when this was written.
+
+NO browser has run against a chain of this branch at the time of writing. The first browser
+run is made on macOS from that build's packages; this file says what it showed when it has run.
 
 Each member was built and tested at its own tip before it was merged here; the merged state is
 built on the Linux build machine and this table says what that showed.
