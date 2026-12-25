@@ -172,11 +172,13 @@ def main():
         'invalid': invalid,
     }, indent=1, ensure_ascii=True) + '\n'
     path = pathlib.Path(__file__).with_name('wif-vectors.json')
+    # Bytes, read and written: the same on every machine, whatever it makes
+    # of a line's end or takes for its text encoding.
     if '--check' in sys.argv[1:]:
-        if path.read_text() != text:
+        if path.read_bytes() != text.encode('ascii'):
             sys.exit('wif-vectors.json is not what wif-vectors.py writes')
     else:
-        path.write_text(text)
+        path.write_bytes(text.encode('ascii'))
 
 
 if __name__ == '__main__':
