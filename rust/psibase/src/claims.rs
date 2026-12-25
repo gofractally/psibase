@@ -97,6 +97,12 @@ pub fn code_id(code_hash: &Checksum256) -> CodeId {
     id
 }
 
+/// The id a claim names: the 8 bytes that held an account's number, least
+/// significant first.
+pub fn claimed_code_id(claim: &crate::Claim) -> CodeId {
+    claim.service.value.to_le_bytes()
+}
+
 /// Why code may not be stored under its id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodeIdRefusal {

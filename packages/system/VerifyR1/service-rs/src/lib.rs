@@ -42,7 +42,7 @@ pub mod service {
     }
 
     #[action]
-    fn verifySys(transactionHash: Checksum256, claim: Claim, proof: Vec<u8>) {
+    fn verifySys(transactionHash: Checksum256, claim: Claim, proof: Vec<u8>) -> bool {
         check(proof.len() == 64, "signature invalid");
         let Some(point) = ec_point(&claim.rawData, KeyType::Secp256r1) else {
             abort_message("unsupported public key")
@@ -69,5 +69,8 @@ pub mod service {
             key.verify_prehash(&transactionHash[..], &signature).is_ok(),
             "signature invalid",
         );
+        // The node takes a claim only where its code returned `true`; a
+        // refusal is an abort, above (doc/consensus/claims-build.md, 3.3).
+        true
     }
 }

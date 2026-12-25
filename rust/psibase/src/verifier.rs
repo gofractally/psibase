@@ -6,12 +6,21 @@
 //! claim asks here instead of naming a service. This mirrors
 //! `psibase/verifier.hpp`; the two must agree.
 //!
+//! A claim does not name a verifier's account. It names CODE, by its id
+//! (`psibase::CodeId`: the first 8 bytes of the hash of the stored code;
+//! doc/consensus/claims-build.md, 3.2 and 3.3), and the node has that code
+//! check the proof whichever account holds it. The table here says which
+//! ACCOUNTS hold the standard verifiers; the functions at the end of this
+//! file read which code they hold now.
+//!
 //! - A claim on its own (a credential, a guest key) is acceptable if it
-//!   names any verifier allowed for its key: `is_allowed_verifier`.
-//! - A claim for an account must name the verifier the account stored with
-//!   its key (auth-sig). The default is `verifier_for`.
+//!   names the code that a verifier allowed for its key holds now:
+//!   `is_current_checker`.
+//! - A claim for an account must name the id the account's auth service
+//!   stored with its key (auth-sig): the id of the code the key's verifier
+//!   held when the key was stored. The default verifier is `verifier_for`.
 
-use crate::{account_raw, AccountNumber};
+use crate::{account_raw, AccountNumber, CodeId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyType {
@@ -160,6 +169,36 @@ pub fn verified_key_type(service: AccountNumber) -> Option<KeyType> {
 /// is one that can be verified.
 pub fn is_allowed_verifier(service: AccountNumber, spki: &[u8]) -> bool {
     allowed_verifiers(spki).contains(&service)
+}
+
+/// The id of the code `account` holds, if it holds code the chain runs: its
+/// code row is there, names code and has `vmType` 0. This is what a claim
+/// names to be checked by that code. For a service: it reads the chain's
+/// state (`native`, which every service may read).
+pub fn checker_id(account: AccountNumber) -> Option<CodeId> {
+    let native = crate::KvHandle::new(crate::DbId::Native, &[], crate::KvMode::Read);
+    let code = crate::kv_get::<crate::CodeRow, _>(&native, &crate::code_key(account)).unwrap()?;
+    (code.codeHash != crate::Checksum256::default() && code.vmType == 0)
+        .then(|| crate::code_id(&code.codeHash))
+}
+
+/// The ids of the code that the verifiers allowed for the key whose DER
+/// SubjectPublicKeyInfo is `spki` hold now, the default verifier's first.
+/// A verifier the chain does not have gives none. For a service.
+pub fn current_checker_ids(spki: &[u8]) -> Vec<CodeId> {
+    allowed_verifiers(spki)
+        .iter()
+        .filter_map(|verifier| checker_id(*verifier))
+        .collect()
+}
+
+/// Whether `id` is the id of the code that one of the verifiers allowed
+/// for the key holds now: whether a claim of this id and this key, standing
+/// on its own, is one to take. For a service.
+pub fn is_current_checker(id: CodeId, spki: &[u8]) -> bool {
+    allowed_verifiers(spki)
+        .iter()
+        .any(|verifier| checker_id(*verifier) == Some(id))
 }
 
 #[cfg(test)]

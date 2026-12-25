@@ -245,10 +245,16 @@ pub mod service {
     }
 
     // A key is stored only with a verifier that accepts it, and only if
-    // that verifier is a verify service of this chain; otherwise nothing
-    // could ever authorize with it. The table of verifiers
-    // (psibase::verifier) says which services may verify a type of key;
-    // which of them a chain has is the chain's choice of packages.
+    // that verifier holds code this chain runs; otherwise nothing could
+    // ever authorize with it. The table of verifiers (psibase::verifier)
+    // says which services may verify a type of key; which of them a chain
+    // has is the chain's choice of packages.
+    //
+    // WHAT IS STORED WITH THE KEY IS THE ID OF THAT CODE, not the
+    // verifier's account (doc/consensus/claims-build.md, 3.3, checks K1 to
+    // K3): the key goes on being checked by the code it was stored with,
+    // whatever its verifier's account is given later. Storing the key
+    // again takes the id of the code the account holds then.
     fn resolve(spec: KeySpec) -> AuthKey {
         let Some(default_verifier) = verifier_for(&spec.key.0) else {
             abort_message("unsupported public key")
@@ -258,21 +264,14 @@ pub mod service {
             is_allowed_verifier(verifier, &spec.key.0),
             "verifier is not allowed for this type of key",
         );
-        let code = kv_get::<CodeRow, _>(
-            &KvHandle::new(DbId::Native, &[], KvMode::Read),
-            &code_key(verifier),
-        )
-        .unwrap();
-        if !code.is_some_and(|code| {
-            code.codeHash != Checksum256::default() && code.flags & CodeRow::IS_VERIFY != 0
-        }) {
+        let Some(id) = checker_id(verifier) else {
             abort_message(&format!(
                 "this chain has no {verifier} service: {} keys cannot be used here",
                 key_type_name(verified_key_type(verifier).unwrap())
             ))
-        }
+        };
         AuthKey {
-            verifier,
+            verifier: id,
             key: spec.key,
             seq: spec.seq,
         }
@@ -345,15 +344,15 @@ pub mod service {
         Owner,
     }
 
-    fn claimed(verifier: AccountNumber, key: &SubjectPublicKeyInfo, claims: &[Claim]) -> bool {
+    fn claimed(verifier: CodeId, key: &SubjectPublicKeyInfo, claims: &[Claim]) -> bool {
         claims
             .iter()
-            .any(|claim| claim.service == verifier && claim.rawData[..] == key.0[..])
+            .any(|claim| claimed_code_id(claim) == verifier && claim.rawData[..] == key.0[..])
     }
 
     // The strongest key of the account that the claims count for. A claim
     // counts for a key only if it carries exactly that key and names the
-    // verifier stored with it.
+    // code stored with it, by its id.
     fn authority(r: &AuthRecord, claims: &[Claim]) -> Role {
         if claimed(r.owner.verifier, &r.owner.key, claims) {
             return Role::Owner;

@@ -349,19 +349,20 @@ state too; the row's version deciding the profile; the stored row not looked for
    the mode's name).
 
 Not made yet: the entry's bytes as a vector both languages read (`code-id.json`, a new
-member `entry`). Red until the services (3.3) have moved, because they sign with a key
-whose claim names an account and whose checker returns nothing: the node's
-`a_proof_is_checked_against_the_block_the_transaction_names`,
-`auth_sig_keys_and_the_states_of_an_account` (`system_services`) and
-`a_transaction_is_taken_only_on_the_fork_that_has_the_block_it_was_signed_for`
-(`consensus_sim`).
+member `entry`). The three tests that sign with a key (two of `system_services`, one of
+`consensus_sim`) were red with this part alone, because their claims named an account and
+their checker returned nothing; they pass since the services' part (3.3).
 
 ### 3.3 The services
 
-WRITTEN OUT, NOT BUILT. Nothing here is the node's: a service is replaced by a transaction.
-It is written as exactly as the node's parts because both languages must build the same
-services. Until the services a chain is started with have moved, no chain of this branch
-takes a signed transaction.
+BUILT IN RUST FOR THE SERVICES THE RUST NODE'S TESTS RUN: the library (`rust/psibase`), the
+checkers `verify-k1`, `verify-r1`, `verify-bls` and `auth-sig` (each the Rust build of a
+system service, `packages/system/<Name>/service-rs`). Not built yet: the checkers that have
+one build only (`verify-br1` in C++; `verify-384`, the Falcon and ML-DSA checkers and the
+relay's in Rust), `credentials` and `auth-recover`, and every service in C++. Nothing here
+is the node's: a service is replaced by a transaction. It is written as exactly as the
+node's parts because both languages must build the same services. Until the services a
+chain is started with have moved, no chain of this branch takes a signed transaction.
 
 **A checker returns `true`.** `verifySys(signedHash, claim, proof) -> bool`. Every verify
 service returns `true` where it returned, and every refusal stays an abort with its text:
@@ -415,19 +416,46 @@ signature themselves by calling a checker's account (`RTransact`'s sign-in, `XSi
 `XKeys`), which need a checker run by id from a service: written out as its own part
 before it is built.
 
-Tests (Rust; the node's `system_services` and `consensus_sim`, which run the built twins):
+Tests (Rust; the node's `system_services` and `consensus_sim`, which run the built
+services). All of them failed on the services as they were, each for its reason (a checker
+that returned nothing: `the claim's code did not accept the proof`; a key stored with an
+account's number where an id was expected).
 
 1. The checkers, run as the node runs a claim's code: named by the id of their stored
    code, with no account's flag, each case of the existing vectors accepted or refused as
-   before, and an accepted one only because `true` came back.
-2. `auth-sig`: a key is stored with the id of its checker's code; a transaction signed with
-   it is taken where its claim names that id, and refused where it names the checker's
-   account or the id of other code; the three refusals K1 to K3.
-3. After the checker's account is given other code, the stored pair is as it was and the
-   old key still signs (the old bytes are still stored under another holder); a key stored
-   again takes the new id.
+   before, and an accepted one only because `true` came back
+   (`the_verify_services_accept_and_refuse_as_the_cpp_services_do`,
+   `verify_bls_accepts_and_refuses`).
+2. `auth_sig_stores_a_key_with_the_id_of_its_checkers_code`. A key is stored with the id
+   of the code its checker's account holds; a transaction signed with it is taken where
+   its claim names that id. A claim that names the checker's ACCOUNT: the node refuses the
+   proof and the service does not count the claim. A checker's account with no flag
+   `isVerify`: its keys are stored. K3 for an allowed checker the chain does not have. A
+   checker named for a key gives the same id as the default.
+3. The same test, on. The checker's account is given other code (another stream of the
+   same module): the stored pairs are as they were, and the key still signs by the first
+   id, whose bytes another account holds. A claim that names the code the account holds
+   now passes the node's check and is not counted for a key stored with the other id. A
+   key stored again takes the new id; the key not stored again keeps its own. When no
+   account holds the first code any more, the key stored with it cannot sign: not when
+   the same module is stored compressed another way (other bytes, another id), and again
+   as soon as the same bytes are stored by any account.
 4. A transaction is taken only on the fork that has the block it was signed for
-   (`named_block`), its claim naming the checker's id.
+   (`named_block`), its claim naming the checker's id; and
+   `a_proof_is_checked_against_the_block_the_transaction_names`,
+   `auth_sig_keys_and_the_states_of_an_account`, signed the same way.
+
+The test of 2 and 3 fails with each of two faults put into `auth-sig`: a claim counted by
+its key alone (it then takes the claim that names the checker's account), and the flag
+`isVerify` asked of the checker's account (the key of the account with no flag is then
+refused). The K1 and K2 refusals are in `auth_sig_keys_and_the_states_of_an_account`, as
+they were.
+
+The stored modules of the five services were rebuilt in the same commit (each
+`service-rs/build.sh`): `verify-k1` 108,902 bytes (was 108,042), `verify-r1` 97,955
+(97,102), `verify-bls` 137,427 (137,041), `auth-sig` 228,425 (228,039), `producers`
+207,160 (207,002; its source is unchanged, the declaration of the checker it calls is
+not). None holds a folder path of the machine that built it.
 
 ### 3.4 The signers (the browser's and the terminal's hosts; the owner's answer is asked)
 

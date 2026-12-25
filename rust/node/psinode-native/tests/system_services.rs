@@ -3425,17 +3425,26 @@ fn the_verify_services_accept_and_refuse_as_the_cpp_services_do() {
     );
     for curve in [k1(), r1()] {
         let name = curve.service;
+        // As the node runs the code a transaction's claim names: by the
+        // id of the stored code, with no account and no account's flag
+        // (doc/consensus/claims-build.md, 3.2 and 3.3). What is accepted
+        // is accepted because the code returned `true`.
+        let named = checker(if name == "verify-k1" {
+            VERIFY_K1_WASM
+        } else {
+            VERIFY_R1_WASM
+        });
         let mut verify = |hash: &[u8; 32], key: Vec<u8>, proof: &[u8]| {
             chain.act(
-                DbMode::verify_listed(),
+                DbMode::verify(),
                 Action {
                     sender: AccountNumber::default(),
-                    service: account(name),
+                    service: named,
                     method: MethodNumber::from("verifySys"),
                     rawData: psio::to_pssz(&(
                         *hash,
                         Claim {
-                            service: account(name),
+                            service: named,
                             rawData: key.into(),
                         },
                         proof.to_vec(),
@@ -3453,12 +3462,12 @@ fn the_verify_services_accept_and_refuse_as_the_cpp_services_do() {
         // Both encodings of the point
         assert_eq!(
             verify(&HASH, uncompressed.clone(), &curve.signature),
-            Ok(Vec::new()),
+            Ok(vec![1]),
             "{name}"
         );
         assert_eq!(
             verify(&HASH, compressed.clone(), &curve.signature),
-            Ok(Vec::new()),
+            Ok(vec![1]),
             "{name}"
         );
         // Another hash, a changed signature
@@ -3611,10 +3620,38 @@ impl Key {
     }
 }
 
+/// What a claim names to be checked by the code of this id: the number
+/// its 8 bytes are, least significant first.
+fn id_number(id: psibase::CodeId) -> AccountNumber {
+    AccountNumber::new(u64::from_le_bytes(id))
+}
+
+/// The id of the code the first block stored for this module
+fn genesis_id(module: &[u8]) -> psibase::CodeId {
+    psibase::code_id(&genesis_hash(module))
+}
+
+/// [`id_number`] of the code the first block stored for this module
+fn checker(module: &[u8]) -> AccountNumber {
+    id_number(genesis_id(module))
+}
+
 /// A transaction with a claim and a proof for each key, signed for the
 /// block of this id (`psibase::signed_hash`): the block its header names,
-/// if the node is to accept it.
+/// if the node is to accept it. Each claim names the code the chain's
+/// first block stored for `verify-k1`, by its id.
 fn signed_by(
+    block_id: &psibase::Checksum256,
+    tapos: Tapos,
+    actions: Vec<Action>,
+    keys: &[&Key],
+) -> SignedTransaction {
+    signed_naming(checker(VERIFY_K1_WASM), block_id, tapos, actions, keys)
+}
+
+/// [`signed_by`] with claims that name `named`
+fn signed_naming(
+    named: AccountNumber,
     block_id: &psibase::Checksum256,
     tapos: Tapos,
     actions: Vec<Action>,
@@ -3624,7 +3661,7 @@ fn signed_by(
     let claims = keys
         .iter()
         .map(|key| Claim {
-            service: account("verify-k1"),
+            service: named,
             rawData: key.spki.clone().into(),
         })
         .collect();
@@ -3653,6 +3690,277 @@ fn signed_by(
         proofs,
         subjectiveData: None,
     }
+}
+
+/// One transaction of one action in a block of its own at `now + 1`, its
+/// claims naming `named`: what the node said of the proofs (its check of
+/// each claim, by the code the claim names; the first refusal), and what
+/// the action returned or the refusal. The transaction is put to the
+/// chain whatever the node said of its proofs, so that what the auth
+/// service decides shows by itself.
+fn run_naming(
+    chain: &mut Chain,
+    now: &mut i64,
+    nonce: &mut u32,
+    named: AccountNumber,
+    act: Action,
+    keys: &[&Key],
+) -> (Result<(), String>, Result<Vec<u8>, String>) {
+    *now += 1;
+    *nonce += 1;
+    let bc = chain.block_at(*now);
+    bc.call_start_block().unwrap();
+    let head = status(chain).head.unwrap();
+    let tapos = Tapos {
+        expiration: TimePointSec::from_ticks(*now + 1 + (*nonce % 8) as i64),
+        flags: 0,
+        refBlockIndex: psibase::recent_block_slots(head.header.blockNum).0,
+        claimBudget: 0,
+    };
+    let trx = Rc::new(signed_naming(named, &head.blockId, tapos, vec![act], keys));
+    let mut proofs = Ok(());
+    for i in 0..keys.len() {
+        let (_, verified) = bc.verify_proof(&trx, i, None, &[0; 32]);
+        if proofs.is_ok() {
+            proofs = verified.map_err(|e| e.what());
+        }
+    }
+    let (trace, result, _) = bc.push_shared(trx, true, true);
+    let answer = result.map_err(|e| e.what()).map(|_| {
+        let answer: Vec<u8> = trace.action_traces[0].raw_retval.clone().into();
+        let results: Vec<Vec<u8>> = if answer.is_empty() {
+            Vec::new()
+        } else {
+            psio::from_pssz(&answer).unwrap()
+        };
+        results.into_iter().next().unwrap_or_default()
+    });
+    chain.finish(bc);
+    (proofs, answer)
+}
+
+// A KEY IS STORED WITH THE ID OF ITS CHECKER'S CODE, and a claim counts for
+// it where it names that id (doc/consensus/claims-build.md, 3.3;
+// gofractally/psibase#3275). FAULT (before this change): a key was stored
+// with its checker's ACCOUNT, so whoever could replace that account's code
+// replaced the check of every key stored with it.
+#[test]
+fn auth_sig_stores_a_key_with_the_id_of_its_checkers_code() {
+    let (owner, active, active2) = (k1_key(11), k1_key(12), k1_key(13));
+    const USER: &str = "keyholder";
+    let mut chain = Chain::with_services(
+        "auth-sig-ids",
+        TRANSACT_WASM.to_vec(),
+        true,
+        vec![
+            // An allowed checker's account that has no flag: none is asked
+            ("verify-r1", 0, VERIFY_R1_WASM.to_vec()),
+            // Another holder of the code `verify-k1` starts with
+            ("k1-keeper", 0, VERIFY_K1_WASM.to_vec()),
+        ],
+        |bc| {
+            let boot = Tapos {
+                expiration: TimePointSec::from_ticks(3),
+                ..Default::default()
+            };
+            let new = |name: &str| {
+                action(
+                    "accounts",
+                    "accounts",
+                    "newAccount",
+                    psio::to_pssz(&(account(name), account("auth-any"), NewAccountMode::RequireNew)),
+                )
+            };
+            push(
+                bc,
+                boot,
+                vec![
+                    action("accounts", "accounts", "init", Vec::new()),
+                    new("alice"),
+                    action(
+                        "alice",
+                        "auth-sig",
+                        "newAccount",
+                        psio::to_pssz(&(account(USER), owner.spec(), active.spec(), Some(account("alice")))),
+                    ),
+                    action("transact", "transact", "finishBoot", Vec::new()),
+                ],
+            )
+            .unwrap();
+        },
+    );
+    let mut now = seconds(status(&chain).head.unwrap().header.time);
+    let mut nonce = 0u32;
+    let ordinary = || action(USER, "accounts", "getAuthOf", psio::to_pssz(&(account(USER),)));
+    let taken: Result<Vec<u8>, String> = Ok(psio::to_pssz(&account("auth-sig")));
+    let unauthorized = |method: &str, service: &str| {
+        Err::<Vec<u8>, String>(format!(
+            "Authorization for {USER} -> {service}::{} failed",
+            MethodNumber::from(method)
+        ))
+    };
+    let not_held = Err::<(), String>("the claim names code this chain does not hold".to_string());
+    let record = |chain: &mut Chain, now: &mut i64, nonce: &mut u32| -> AuthRecord {
+        let get = action("alice", "auth-sig", "getRecord", psio::to_pssz(&(account(USER),)));
+        let (_, answer) = run_naming(chain, now, nonce, AccountNumber::default(), get, &[]);
+        psio::from_pssz::<Option<AuthRecord>>(&answer.unwrap()).unwrap().unwrap()
+    };
+    // One action of a service, by itself, in a block of its own
+    let direct = |chain: &mut Chain, now: &mut i64, sender: &str, service: &str, method: &str, args: Vec<u8>| {
+        let answer = chain.call_started(sender, service, method, args);
+        *now = seconds(status(chain).head.unwrap().header.time);
+        answer
+    };
+
+    // The two streams of the one module: what the first block stored, and
+    // the module not compressed. Different bytes, so different ids; the
+    // same check.
+    let first = genesis_id(VERIFY_K1_WASM);
+    let plain = psibase::code_not_compressed(VERIFY_K1_WASM);
+    let second = psibase::code_id(&psibase::sha256(&plain));
+    assert_ne!(first, second);
+    let (by_first, by_second) = (id_number(first), id_number(second));
+
+    // Both keys were stored with the id of the code their checker's
+    // account holds
+    let r = record(&mut chain, &mut now, &mut nonce);
+    assert_eq!((r.owner.verifier, r.active.verifier), (first, first));
+
+    // A claim that names that id: checked by that code, and taken
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, ordinary(), &[&active]),
+        (Ok(()), taken.clone())
+    );
+    // A claim that names the checker's ACCOUNT names no code: the node
+    // refuses the proof, and the auth service does not count the claim
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, account("verify-k1"), ordinary(), &[&active]),
+        (not_held.clone(), unauthorized("getAuthOf", "accounts"))
+    );
+
+    // The checker named for a key, and a checker's account with no flag.
+    // FAULT (of a check left in): a key refused because its checker's
+    // account has no isVerify flag, which a claim's code is not asked for.
+    let r1_point = {
+        let mut point = vec![0x02];
+        point.extend_from_slice(&[0x11; 32]);
+        point
+    };
+    const R1_ALGORITHM: &[u8] = &[
+        0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86,
+        0x48, 0xce, 0x3d, 0x03, 0x01, 0x07,
+    ];
+    let r1_key = KeySpec::of(SubjectPublicKeyInfo(spki(R1_ALGORITHM, &r1_point)));
+    let set_active = |spec: &KeySpec| action(USER, "auth-sig", "setActive", psio::to_pssz(&(spec.clone(),)));
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, set_active(&r1_key), &[&owner]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    let r = record(&mut chain, &mut now, &mut nonce);
+    assert_eq!(
+        (r.owner.verifier, r.active.verifier),
+        (first, genesis_id(VERIFY_R1_WASM))
+    );
+    // (an allowed checker the chain does not have)
+    let mut other_checker = r1_key.clone();
+    other_checker.verifier = Some(account("verify-br1"));
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, set_active(&other_checker), &[&owner]),
+        (
+            Ok(()),
+            Err("this chain has no verify-br1 service: P-256 keys cannot be used here".to_string())
+        )
+    );
+    let mut named_checker = active.spec();
+    named_checker.verifier = Some(account("verify-k1"));
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, set_active(&named_checker), &[&owner]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    let r = record(&mut chain, &mut now, &mut nonce);
+    assert_eq!((r.owner.verifier, r.active.verifier), (first, first));
+
+    // THE CHECKER'S ACCOUNT IS GIVEN OTHER CODE. The stored pairs are as
+    // they were, and the keys are checked by the code they were stored
+    // with, which another account still holds.
+    assert_eq!(direct(&mut chain, &mut now, "alice", "setcode", "init", Vec::new()), Ok(Vec::new()));
+    let set_code = |holder: &str, code: &[u8]| {
+        psio::to_pssz(&(account(holder), 0u8, 1u8, VERIFY_K1_WASM.len() as u32, code.to_vec()))
+    };
+    assert_eq!(
+        direct(&mut chain, &mut now, "verify-k1", "setcode", "setCode", set_code("verify-k1", &plain)),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        code_of(&chain, "verify-k1").map(|row| psibase::code_id(&row.codeHash)),
+        Some(second)
+    );
+    let r = record(&mut chain, &mut now, &mut nonce);
+    assert_eq!((r.owner.verifier, r.active.verifier), (first, first));
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, ordinary(), &[&active]),
+        (Ok(()), taken.clone())
+    );
+    // A claim that names the code the account holds now: that code takes
+    // the proof, and the claim does not count for a key stored with the
+    // other id. FAULT: a claim counted by its key alone.
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_second, ordinary(), &[&active]),
+        (Ok(()), unauthorized("getAuthOf", "accounts"))
+    );
+    // A key stored again takes the id of the code the account holds now;
+    // the key not stored again keeps its own
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, set_active(&active2.spec()), &[&owner]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    let r = record(&mut chain, &mut now, &mut nonce);
+    assert_eq!((r.owner.verifier, r.active.verifier), (first, second));
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_second, ordinary(), &[&active2]),
+        (Ok(()), taken.clone())
+    );
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, ordinary(), &[&active2]),
+        (Ok(()), unauthorized("getAuthOf", "accounts"))
+    );
+
+    // NO ACCOUNT HOLDS THE FIRST CODE ANY MORE: its bytes are gone, and the
+    // key stored with its id cannot sign until the same bytes are stored
+    // again, by anyone.
+    assert_eq!(
+        direct(&mut chain, &mut now, "k1-keeper", "setcode", "setCode", set_code("k1-keeper", &plain)),
+        Ok(Vec::new())
+    );
+    assert!(code_by_hash(&chain, &genesis_hash(VERIFY_K1_WASM)).is_none());
+    let (proofs, _) =
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, set_active(&active.spec()), &[&owner]);
+    assert_eq!(proofs, not_held);
+    // The same MODULE compressed another way is other bytes: other code,
+    // with another id. It does not bring the key back.
+    let other_stream = psibase::compress_code(VERIFY_K1_WASM);
+    let same_bytes = psibase::compress_code_quick(VERIFY_K1_WASM);
+    assert_eq!(psibase::code_id(&psibase::sha256(&same_bytes)), first);
+    assert_ne!(psibase::code_id(&psibase::sha256(&other_stream)), first);
+    assert_eq!(
+        direct(&mut chain, &mut now, "alice", "setcode", "setCode", set_code("alice", &other_stream)),
+        Ok(Vec::new())
+    );
+    let (proofs, _) =
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, set_active(&active.spec()), &[&owner]);
+    assert_eq!(proofs, not_held);
+    // The same bytes, stored by an account that has nothing to do with
+    // the key or its checker
+    assert_eq!(
+        direct(&mut chain, &mut now, "alice", "setcode", "setCode", set_code("alice", &same_bytes)),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        run_naming(&mut chain, &mut now, &mut nonce, by_first, set_active(&active.spec()), &[&owner]),
+        (Ok(()), Ok(Vec::new()))
+    );
+    let r = record(&mut chain, &mut now, &mut nonce);
+    assert_eq!((r.owner.verifier, r.active.verifier), (first, second));
 }
 
 #[test]
@@ -3715,34 +4023,9 @@ fn auth_sig_keys_and_the_states_of_an_account() {
     // what the action returned, or the refusal
     let mut run =
         |chain: &mut Chain, now: &mut i64, act: Action, keys: &[&Key]| -> Result<Vec<u8>, String> {
-            *now += 1;
-            nonce += 1;
-            let bc = chain.block_at(*now);
-            bc.call_start_block().unwrap();
-            let head = status(chain).head.unwrap();
-            let tapos = Tapos {
-                expiration: TimePointSec::from_ticks(*now + 1 + (nonce % 8) as i64),
-                flags: 0,
-                refBlockIndex: psibase::recent_block_slots(head.header.blockNum).0,
-                claimBudget: 0,
-            };
-            let trx = Rc::new(signed_by(&head.blockId, tapos, vec![act], keys));
-            // The node's check of each proof: the claim's verify service
-            for i in 0..keys.len() {
-                let (_, verified) = bc.verify_proof(&trx, i, None, &[0; 32]);
-                verified.map_err(|e| e.what()).expect("proof");
-            }
-            let (trace, result, _) = bc.push_shared(trx, true, true);
-            let answer = result.map_err(|e| e.what()).map(|_| {
-                let answer: Vec<u8> = trace.action_traces[0].raw_retval.clone().into();
-                let results: Vec<Vec<u8>> = if answer.is_empty() {
-                    Vec::new()
-                } else {
-                    psio::from_pssz(&answer).unwrap()
-                };
-                results.into_iter().next().unwrap_or_default()
-            });
-            chain.finish(bc);
+            let named = checker(VERIFY_K1_WASM);
+            let (proofs, answer) = run_naming(chain, now, &mut nonce, named, act, keys);
+            proofs.expect("proof");
             answer
         };
     let sig = |method: &str, args: Vec<u8>| action(USER, "auth-sig", method, args);
@@ -3879,7 +4162,7 @@ fn auth_sig_keys_and_the_states_of_an_account() {
         (
             owner.spki.clone(),
             active2.spki.clone(),
-            account("verify-k1")
+            genesis_id(VERIFY_K1_WASM)
         )
     );
     // A key no verifier takes
@@ -4297,12 +4580,20 @@ fn verify_bls_accepts_and_refuses() {
         true,
         |_| {},
     );
+    // verifySys as the node runs the code a claim names, by the id of the
+    // stored code; the other two as a service is called, by its account
+    let named = checker(VERIFY_BLS_WASM);
     let mut call = |method: &str, args: Vec<u8>| {
+        let (mode, service) = if method == "verifySys" {
+            (DbMode::verify(), named)
+        } else {
+            (DbMode::verify_listed(), account("verify-bls"))
+        };
         chain.act(
-            DbMode::verify_listed(),
+            mode,
             Action {
                 sender: AccountNumber::default(),
-                service: account("verify-bls"),
+                service,
                 method: MethodNumber::from(method),
                 rawData: args.into(),
             },
@@ -4338,7 +4629,7 @@ fn verify_bls_accepts_and_refuses() {
             "verifySys",
             psio::to_pssz(&(HASH, claim(&keys[0]), proof.clone()))
         ),
-        ok
+        Ok(vec![1])
     );
     refused_by(
         "verify-bls",

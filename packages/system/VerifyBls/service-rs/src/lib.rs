@@ -81,10 +81,14 @@ pub mod service {
     }
 
     #[action]
-    fn verifySys(transactionHash: Checksum256, claim: Claim, proof: Vec<u8>) {
+    fn verifySys(transactionHash: Checksum256, claim: Claim, proof: Vec<u8>) -> bool {
         let k = key(&claim.rawData);
         let sig = signature(&proof);
         verify(&k, &sig, &transactionHash[..], SIGNATURE_TAG);
+        // The node takes a claim only where its code returned `true`; a
+        // refusal is an abort, in `verify` (doc/consensus/claims-build.md,
+        // 3.3).
+        true
     }
 
     /// One signature of `hash` by the sum of `keys`

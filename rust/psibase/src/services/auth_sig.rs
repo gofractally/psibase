@@ -208,7 +208,8 @@ pub struct KeySpec {
     pub seq: u64,
     /// The service that verifies signatures made with the key: one of the
     /// verifiers allowed for the key's type (`psibase::allowed_verifiers`).
-    /// The default for the type if absent.
+    /// The default for the type if absent. What is stored with the key is
+    /// the id of the code this account holds then (`AuthKey::verifier`).
     pub verifier: Option<crate::AccountNumber>,
 }
 
@@ -238,9 +239,11 @@ impl KeySpec {
     psio::Serde,
 )]
 pub struct AuthKey {
-    /// The service that verifies signatures made with the key. A claim
-    /// counts for this key only if it names this service.
-    pub verifier: crate::AccountNumber,
+    /// The code that verifies signatures made with the key, by its id: the
+    /// id of the code the key's verifier (`KeySpec::verifier`) held when
+    /// the key was stored. A claim counts for this key only if it names
+    /// this id (doc/consensus/claims-build.md, 3.3).
+    pub verifier: crate::CodeId,
     pub key: SubjectPublicKeyInfo,
     /// See `KeySpec::seq`
     pub seq: u64,
@@ -261,7 +264,8 @@ pub struct AuthKey {
     psio::Serde,
 )]
 pub struct PriorOwnerKey {
-    pub verifier: crate::AccountNumber,
+    /// As `AuthKey::verifier`
+    pub verifier: crate::CodeId,
     pub key: SubjectPublicKeyInfo,
     pub seq: u64,
     /// The end of the key's freeze window

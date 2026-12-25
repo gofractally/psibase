@@ -530,7 +530,8 @@ admission. Verify code reading its transaction is therefore not part of this set
 | `setcode`: the two actions, the holders' sizes, `init`, the staged hold given back | built | not yet |
 | the binding of code ids: native table 31 (`claims-build.md`, 3.1) | built | not yet |
 | a transaction's claim checked by the code its id names: the node (`claims-build.md`, 3.2) | built | not yet |
-| the same in the services and the signers (`claims-build.md`, 3.3 and 3.4) | not yet | not yet |
+| the same in the services (`claims-build.md`, 3.3): the library, `verify-k1`, `verify-r1`, `verify-bls`, `auth-sig` | built | not yet |
+| the same in the checkers that have one build only, in `credentials` and `auth-recover`, and in the signers (`claims-build.md`, 3.3 and 3.4) | not yet | not yet |
 | library and tester: `setCode` formed from a module; boot and install compress | built | not yet |
 | Rust callers of the two actions: the file store's deploy and PowerPlay (not compressed, above); the Accounts client plugin (passes on what it is given); the SetCode, Packages and Workshop plugins; their tests; the node's Python tests | built; the services' own tests and the Python tests are not yet run | |
 | the C++ service, library, tester and tests (`SetCode.cpp`, `package.cpp`, `DefaultTestChain.cpp`, the node's own install in `XAdmin.cpp`) | | not yet: they call the old form |
@@ -697,9 +698,10 @@ It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` on
 
 **Written down, not built yet** (section 5 says which):
 
-- a claim naming code by its id, in the services and the signers (the binding of an id to
-  its hash, the node's table 31, and the node's check of a claim by the code its id names
-  are built in the Rust node: `claims-build.md`, 3.1 and 3.2);
+- a claim naming code by its id, in the signers and in the services not named in the table
+  above (the binding of an id to its hash, the node's check of a claim by the code its id
+  names, and the Rust builds of the three standard checkers and of `auth-sig` are built:
+  `claims-build.md`, 3.1 to 3.3);
 - stored code in the C++ node and the C++ services; the callers of `setCode` listed at the
   end of section 5.
 
