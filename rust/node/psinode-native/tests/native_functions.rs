@@ -478,20 +478,15 @@ fn a_code_row_is_held_to_the_size_stated_for_it() {
                 taken += 1;
             }
             "refused" => {
-                let why = if stated > psibase::MAX_INFLATED_CODE {
-                    ABOVE.to_string()
-                } else {
-                    psibase::stored_module(&code, stated)
-                        .expect_err(name)
-                        .to_string()
-                };
-                assert_eq!(error.as_deref(), Some(why.as_str()), "{name}");
+                // The text is the file's: the same in both nodes.
+                assert_eq!(error.as_deref(), case["why"].as_str(), "{name}");
+                assert!(case["why"].is_string(), "{name}");
                 refused += 1;
             }
             other => panic!("{name}: outcome {other}"),
         }
     }
-    assert!(taken >= 4 && refused >= 11, "{taken} accepted, {refused} refused");
+    assert!(taken >= 4 && refused >= 16, "{taken} accepted, {refused} refused");
 
     // The file's streams, good and damaged, as such rows: a stream that is
     // code is taken at its size, and one that is not is taken at no size

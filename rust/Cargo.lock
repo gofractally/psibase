@@ -3755,6 +3755,7 @@ dependencies = [
  "percent-encoding",
  "pkcs8",
  "psibase-rust-workspace-hack",
+ "psibase_code",
  "psibase_macros",
  "psibase_names",
  "psibase_signer",
@@ -3955,6 +3956,22 @@ dependencies = [
  "paste",
  "psio",
  "ratatui",
+]
+
+[[package]]
+name = "psibase_code"
+version = "0.29.0"
+dependencies = [
+ "brotli",
+ "brotli-decompressor",
+]
+
+[[package]]
+name = "psibase_code_c"
+version = "0.29.0"
+dependencies = [
+ "psibase_code",
+ "serde_json",
 ]
 
 [[package]]

@@ -411,21 +411,15 @@ fn stored_row_cost(db: DbId, full_key: &[u8], value: &[u8]) -> u64 {
     psibase::storage_cost(full_key.len() as u64, value_len)
 }
 
-/// The refusal of code whose stated size is above the limit
-/// (`psibase::MAX_INFLATED_CODE`).
-pub(crate) const CODE_ABOVE_THE_LIMIT: &str = "the code states a size above the limit for a module";
-
 /// THE NODE'S CHECK OF STORED CODE (doc/consensus/claims.md, section 5):
-/// the module `code` holds, where `code` is one Brotli stream that
-/// inflates to exactly `inflated_size` bytes and that size is within the
-/// limit. Never more than the stated size is inflated. A refusal fails
-/// the write, and with it the transaction (C++ `storedCodeModule`).
+/// the module `code` holds, where the stated size is within the limit
+/// and `code` is one Brotli stream that inflates to exactly
+/// `inflated_size` bytes. The rule is the library's
+/// (`psibase::stored_module`, the crate `psibase_code`), which the C++
+/// node calls too (C++ `storedCodeModule`, over `psibase_code_c`): a
+/// refusal has the library's text, fails the write, and with it the
+/// transaction.
 pub(crate) fn stored_code_module(code: &[u8], inflated_size: u32) -> Result<Vec<u8>> {
-    check_as(
-        inflated_size <= psibase::MAX_INFLATED_CODE,
-        Cause::Code,
-        CODE_ABOVE_THE_LIMIT,
-    )?;
     psibase::stored_module(code, inflated_size)
         .map_err(|why| Error::caused(Cause::Code, why.to_string()))
 }

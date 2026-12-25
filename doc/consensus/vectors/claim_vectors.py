@@ -765,32 +765,55 @@ def stored_code_file():
         refused("no bytes at all", b""),
     ]
 
-    def stated(name, code, size, outcome):
-        return {"name": name, "code": hx(code), "inflatedSize": size, "outcome": outcome}
+    # The texts a node refuses a code row with (the same in both nodes).
+    not_a_stream = "the code is not one complete Brotli stream"
+    after_the_end = "bytes follow the end of the code's Brotli stream"
+    other_size = "the code does not inflate to the size stated for it"
+    above_the_limit = "the code states a size above the limit for a module"
+
+    def stated(name, code, size, why=None):
+        """`why`: the text it is refused with; none where it is accepted."""
+        case = {"name": name, "code": hx(code), "inflatedSize": size,
+                "outcome": "refused" if why else "accepted"}
+        if why:
+            case["why"] = why
+        return case
 
     n1, n2 = len(SERVICE_MODULE), len(MODULE_2)
     sizes = [
-        stated("the size the module has", stored, n1, "accepted"),
-        stated("the size the compressed module has", MODULE_2_BROTLI, n2, "accepted"),
-        stated("nothing, stated for the empty stream", bytes.fromhex("06"), 0, "accepted"),
-        stated("one byte less than the module has", stored, n1 - 1, "refused"),
-        stated("one byte more than the module has", stored, n1 + 1, "refused"),
+        stated("the size the module has", stored, n1),
+        stated("the size the compressed module has", MODULE_2_BROTLI, n2),
+        stated("nothing, stated for the empty stream", bytes.fromhex("06"), 0),
+        stated("one byte less than the module has", stored, n1 - 1, other_size),
+        stated("one byte more than the module has", stored, n1 + 1, other_size),
         stated("one byte less than the compressed module has", MODULE_2_BROTLI, n2 - 1,
-               "refused"),
+               other_size),
         stated("one byte more than the compressed module has", MODULE_2_BROTLI, n2 + 1,
-               "refused"),
-        stated("nothing, stated for a module", stored, 0, "refused"),
-        stated("the largest number, stated for a module", stored, 0xFFFFFFFF, "refused"),
+               other_size),
+        stated("nothing, stated for a module", stored, 0, other_size),
+        stated("the largest number, stated for a module", stored, 0xFFFFFFFF, above_the_limit),
         stated("one byte above the limit, stated for a module", stored, MAX_MODULE + 1,
-               "refused"),
-        stated("the size the module has, with metadata before it", padded, len(MODULE_1),
-               "accepted"),
-        stated("one byte, stated for the empty stream", bytes.fromhex("06"), 1, "refused"),
+               above_the_limit),
+        stated("the size the module has, with metadata before it", padded, len(MODULE_1)),
+        stated("one byte, stated for the empty stream", bytes.fromhex("06"), 1, other_size),
         stated("the right size for a stream with a byte after its end", stored + b"\x00", n1,
-               "refused"),
-        stated("the right size for a stream cut short", stored[:-1], n1, "refused"),
+               after_the_end),
+        stated("the right size for a stream cut short", stored[:-1], n1, not_a_stream),
         stated("the size of a module that was not compressed", EMPTY_MODULE, len(EMPTY_MODULE),
-               "refused"),
+               not_a_stream),
+        # Wrong in two ways: which text. The stated size is held to the limit before anything
+        # is inflated; then the stream is read from its start, and the first fault met is the
+        # answer, more coming out than was stated among them.
+        stated("above the limit, stated for bytes that are no stream", EMPTY_MODULE,
+               MAX_MODULE + 1, above_the_limit),
+        stated("one byte less than the module has, for a stream with a byte after its end",
+               stored + b"\x00", n1 - 1, other_size),
+        stated("one byte more than the module has, for a stream with a byte after its end",
+               stored + b"\x00", n1 + 1, after_the_end),
+        stated("one byte less than the module has, for a stream cut short after the module",
+               stored[:-1], n1 - 1, other_size),
+        stated("one byte more than the module has, for a stream cut short after the module",
+               stored[:-1], n1 + 1, not_a_stream),
     ]
     def count_of(name, code, size):
         """A row whose stream is given: its value is 46 bytes and the stream."""

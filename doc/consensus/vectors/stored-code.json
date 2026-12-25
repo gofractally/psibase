@@ -265,43 +265,50 @@
    "name": "one byte less than the module has",
    "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b03",
    "inflatedSize": 40,
-   "outcome": "refused"
+   "outcome": "refused",
+   "why": "the code does not inflate to the size stated for it"
   },
   {
    "name": "one byte more than the module has",
    "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b03",
    "inflatedSize": 42,
-   "outcome": "refused"
+   "outcome": "refused",
+   "why": "the code does not inflate to the size stated for it"
   },
   {
    "name": "one byte less than the compressed module has",
    "code": "a17015c0219f8e99d28524764310bedb7d8fe9309103f6164a7a627f231831a39180cd42603f535bf45479117e1ff2d2ef3e2a02",
    "inflatedSize": 686,
-   "outcome": "refused"
+   "outcome": "refused",
+   "why": "the code does not inflate to the size stated for it"
   },
   {
    "name": "one byte more than the compressed module has",
    "code": "a17015c0219f8e99d28524764310bedb7d8fe9309103f6164a7a627f231831a39180cd42603f535bf45479117e1ff2d2ef3e2a02",
    "inflatedSize": 688,
-   "outcome": "refused"
+   "outcome": "refused",
+   "why": "the code does not inflate to the size stated for it"
   },
   {
    "name": "nothing, stated for a module",
    "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b03",
    "inflatedSize": 0,
-   "outcome": "refused"
+   "outcome": "refused",
+   "why": "the code does not inflate to the size stated for it"
   },
   {
    "name": "the largest number, stated for a module",
    "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b03",
    "inflatedSize": 4294967295,
-   "outcome": "refused"
+   "outcome": "refused",
+   "why": "the code states a size above the limit for a module"
   },
   {
    "name": "one byte above the limit, stated for a module",
    "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b03",
    "inflatedSize": 15728641,
-   "outcome": "refused"
+   "outcome": "refused",
+   "why": "the code states a size above the limit for a module"
   },
   {
    "name": "the size the module has, with metadata before it",
@@ -313,25 +320,64 @@
    "name": "one byte, stated for the empty stream",
    "code": "06",
    "inflatedSize": 1,
-   "outcome": "refused"
+   "outcome": "refused",
+   "why": "the code does not inflate to the size stated for it"
   },
   {
    "name": "the right size for a stream with a byte after its end",
    "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b0300",
    "inflatedSize": 41,
-   "outcome": "refused"
+   "outcome": "refused",
+   "why": "bytes follow the end of the code's Brotli stream"
   },
   {
    "name": "the right size for a stream cut short",
    "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b",
    "inflatedSize": 41,
-   "outcome": "refused"
+   "outcome": "refused",
+   "why": "the code is not one complete Brotli stream"
   },
   {
    "name": "the size of a module that was not compressed",
    "code": "0061736d01000000",
    "inflatedSize": 8,
-   "outcome": "refused"
+   "outcome": "refused",
+   "why": "the code is not one complete Brotli stream"
+  },
+  {
+   "name": "above the limit, stated for bytes that are no stream",
+   "code": "0061736d01000000",
+   "inflatedSize": 15728641,
+   "outcome": "refused",
+   "why": "the code states a size above the limit for a module"
+  },
+  {
+   "name": "one byte less than the module has, for a stream with a byte after its end",
+   "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b0300",
+   "inflatedSize": 40,
+   "outcome": "refused",
+   "why": "the code does not inflate to the size stated for it"
+  },
+  {
+   "name": "one byte more than the module has, for a stream with a byte after its end",
+   "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b0300",
+   "inflatedSize": 42,
+   "outcome": "refused",
+   "why": "bytes follow the end of the code's Brotli stream"
+  },
+  {
+   "name": "one byte less than the module has, for a stream cut short after the module",
+   "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b",
+   "inflatedSize": 40,
+   "outcome": "refused",
+   "why": "the code does not inflate to the size stated for it"
+  },
+  {
+   "name": "one byte more than the module has, for a stream cut short after the module",
+   "code": "8002100061736d0100000001090160057e7e7e7f7f0003020100070a010663616c6c656400000a040102000b",
+   "inflatedSize": 42,
+   "outcome": "refused",
+   "why": "the code is not one complete Brotli stream"
   }
  ]
 }

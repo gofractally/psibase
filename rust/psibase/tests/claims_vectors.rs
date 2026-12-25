@@ -633,13 +633,16 @@ fn stored_code_inflates_to_the_size_stated_for_it_or_is_refused() {
                 taken += 1;
             }
             "refused" => {
-                assert!(got.is_err(), "{name}");
+                // The text is the file's: the same in both nodes.
+                let why = got.expect_err(name);
+                assert_eq!(Some(why.text()), case["why"].as_str(), "{name}");
+                assert_eq!(why.to_string(), why.text(), "{name}");
                 refused += 1;
             }
             other => panic!("{name}: outcome {other}"),
         }
     }
-    assert!(taken >= 3 && refused >= 10, "{taken} accepted, {refused} refused");
+    assert!(taken >= 4 && refused >= 16, "{taken} accepted, {refused} refused");
 
     // Which refusal: another size is told from bytes that are no code
     let why = |name: &str| {
@@ -648,7 +651,7 @@ fn stored_code_inflates_to_the_size_stated_for_it_or_is_refused() {
     };
     assert_eq!(why("one byte less than the module has"), NotCode::OtherSize);
     assert_eq!(why("one byte more than the module has"), NotCode::OtherSize);
-    assert_eq!(why("the largest number, stated for a module"), NotCode::OtherSize);
+    assert_eq!(why("the largest number, stated for a module"), NotCode::AboveTheLimit);
     assert_eq!(why("nothing, stated for a module"), NotCode::OtherSize);
     assert_eq!(
         why("the right size for a stream with a byte after its end"),

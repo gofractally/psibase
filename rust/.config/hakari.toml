@@ -32,8 +32,18 @@ platforms = [
 # psibase_broker --target wasm32-unknown-unknown`). They do not take the workspace-hack: it
 # would bring the host tools' dependencies (getrandom 0.3 through rand, which refuses that
 # target) into the broker's build.
+#
+# psibase_code and psibase_code_c: the C++ node links them as a static library, which must hold
+# the decoder of stored code and nothing else.
 [final-excludes]
-workspace-members = ["psibase_broker", "psibase_vault", "psibase_app_keys", "psibase_client_plugin"]
+workspace-members = [
+    "psibase_broker",
+    "psibase_vault",
+    "psibase_app_keys",
+    "psibase_client_plugin",
+    "psibase_code",
+    "psibase_code_c",
+]
 
 # Crates of the host tools that do not build for wasm32-wasip1. hakari works out each platform as
 # if every member were built for it, the host tools included, so without this it lists them for

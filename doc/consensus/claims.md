@@ -158,11 +158,14 @@ its row is written, to check it, and again when it compiles it.
   stream, a stream that ends early, a stream that needs a custom or shared dictionary, the
   "large window" extension.
 - **One decoder says what a stream is.** It is the Rust crate `brotli-decompressor`, version
-  4.0.3, with the large-window extension turned off, in both nodes. (The Rust node runs it
-  today. The C++ node is to call the same code through a small C interface, which is not
-  built yet; until it is, the C++ node has no rule for stored code.) Its answer for every
-  corner found so far is in `vectors/stored-code.json`, in streams the vector script makes
-  bit by bit:
+  4.0.3, with the large-window extension turned off, in both nodes. The whole rule of this
+  section's checks 5 and 6 is one small crate, `rust/psibase_code`, which pins that version
+  exactly. The Rust node runs it. The C++ node is to link the same code through
+  `rust/psibase_code_c` (a static library; its header is `include/psibase_code.h`): the
+  interface is built and held to the vector file from Rust; the C++ node's use of it is not
+  built yet, and until it is the C++ node has no rule for stored code. The decoder's answer
+  for every corner found so far is in `vectors/stored-code.json`, in streams the vector
+  script makes bit by bit:
   - taken: several meta-blocks; a metadata meta-block (bytes that give no output), empty or
     full, before the module; the empty stream, which inflates to nothing;
   - refused, as RFC 7932 has it: a metadata meta-block whose reserved bit is set; a metadata
@@ -246,6 +249,9 @@ start and stops at the first of these:
   `bytes follow the end of the code's Brotli stream` (also where less came out than stated);
 - the stream is complete, nothing follows it, and less came out than was stated:
   `the code does not inflate to the size stated for it`.
+
+(`stated` of the vector file has the text of each of its refusals, and streams that are
+wrong in two ways.)
 
 Rows of another `vmType` are held to checks 1 to 6 and counted; the chain does not run them
 and no admission rule is applied.
