@@ -1,0 +1,329 @@
+// THE SECRET KEY'S 32 BYTES STAND WHERE THE PASSKEY'S PRF ANSWER STANDS
+// (gofractally/psibase#3019; rust/node/psinode/VAULT.md, section 2).
+//
+// What the node's vault is shown is the unlock secret, in a box to a
+// challenge of its own. This holds the page to one thing: the SAME 32
+// bytes, given by a passkey (its PRF answer) or typed as a secret key, put
+// the SAME unlock secret in that box, by the same code, so that the vault
+// cannot tell the two apart. And to what the route's own rules add: a key
+// is asked for again at each change, is wiped when it was used, and is in
+// no request and no error.
+//
+// The node here is a small stand-in made in this file (NOT the node's
+// code): it opens the box as the vault does (`open_box`) and takes a
+// change only if what was in it is the admin's unlock secret.
+//
+// yarn test (from packages/local/XAdmin/ui)
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import test from "node:test";
+
+import * as login from "../src/lib/admin-login.ts";
+import { readKey, writeKey } from "../src/lib/admin-key.ts";
+import { PRF_INPUT } from "../src/lib/vault-box.ts";
+import { vaultAdmin } from "../src/lib/vault-admin.ts";
+
+const { fromBase64Url, toBase64Url } = login;
+
+const hex = (bytes) => Buffer.from(bytes).toString("hex");
+
+/** The 32 bytes of the vault crate's own vector (psinode-vault tests.rs, `the_pages_vectors`): `unlock_secret(&[0x66; 32])`. */
+const BYTES = new Uint8Array(32).fill(0x66);
+const VECTOR_U = "32f8c80765f8ad5cf66a3324b1f95747ec963a95e85f4e0367e1433a0c0cb97e";
+/** Those 32 bytes as the text a person keeps. */
+const KEY_TEXT = "KzemDKfhswSFieJS1XgU29YjknoABw1wW8BjeXVA3eAnkWMXJ7Di";
+
+const UNLOCK_BOX = Buffer.from("psibase node vault unlock box v1");
+/** The vault's `open_box`: what was sealed to `key` with `context`, or nothing. */
+const openBox = (key, context, boxed) => {
+    try {
+        const sender = boxed.subarray(0, 65);
+        const aes = crypto.hkdfSync("sha256", key.computeSecret(sender), context, Buffer.concat([UNLOCK_BOX, sender, key.getPublicKey()]), 32);
+        const cipher = crypto.createDecipheriv("aes-256-gcm", Buffer.from(aes), boxed.subarray(65, 77));
+        cipher.setAAD(context);
+        cipher.setAuthTag(boxed.subarray(boxed.length - 16));
+        return Buffer.concat([cipher.update(boxed.subarray(77, boxed.length - 16)), cipher.final()]);
+    } catch {
+        return undefined;
+    }
+};
+
+const CREDENTIAL = crypto.randomBytes(16);
+
+/** A passkey device whose PRF answer for the vault's input is exactly `answer`. */
+const device = (answer) => {
+    const asked = [];
+    return {
+        asked,
+        create: async () => {
+            throw new Error("a touch makes no passkey");
+        },
+        get: async ({ publicKey }) => {
+            asked.push(publicKey);
+            assert.deepEqual(new Uint8Array(publicKey.extensions.prf.eval.first), new Uint8Array(PRF_INPUT));
+            return { rawId: CREDENTIAL.buffer, response: {}, getClientExtensionResults: () => ({ prf: { results: { first: Uint8Array.from(answer).buffer } } }) };
+        },
+    };
+};
+
+/** x-admin's vault routes, as far as a touch needs them. `admin`: the unlock secret (hex) the vault's admin has. */
+const node = (admin = VECTOR_U) => {
+    const n = { requests: [], secrets: new Map(), challenges: [], opened: [] };
+    const view = () => ({ state: "unlocked", development: false, admins: [], keys: [], secrets: [...n.secrets.keys()] });
+    const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+    n.fetch = async (address, init = {}) => {
+        const text = typeof init.body === "string" ? init.body : "";
+        const body = text ? JSON.parse(text) : undefined;
+        n.requests.push({ method: init.method ?? "GET", address, body, text });
+        if (address === "/vault") return json(200, view());
+        if (address === "/vault/challenge") {
+            if (n.silent) return json(503, { error: "the node's vault gave no challenge" });
+            const key = crypto.createECDH("prime256v1");
+            key.generateKeys();
+            const nonce = crypto.randomBytes(32);
+            n.challenges.push({ key, nonce });
+            return json(200, { publicKey: toBase64Url(key.getPublicKey()), nonce: toBase64Url(nonce), rpId: "x-admin.psibase.localhost", credentialId: toBase64Url(CREDENTIAL) });
+        }
+        // The vault's own check: a challenge of its own, good once, and the box opens to the admin's unlock secret.
+        const index = n.challenges.findIndex((c) => body.touch && toBase64Url(c.nonce) === body.touch.nonce);
+        if (index < 0) return json(403, { error: "this passkey cannot unlock the node's vault" });
+        const [challenge] = n.challenges.splice(index, 1);
+        const opened = openBox(challenge.key, challenge.nonce, Buffer.from(fromBase64Url(body.touch.box)));
+        n.opened.push(opened ? hex(opened) : undefined);
+        if (!opened || hex(opened) !== admin) return json(403, { error: "this passkey cannot unlock the node's vault" });
+        const method = address.replace("/vault/", "");
+        if (method === "set-secret") n.secrets.set(body.label, body.value);
+        if (method === "remove-secret") n.secrets.delete(body.label);
+        return json(200, view());
+    };
+    return n;
+};
+
+/** Someone who gives the key when asked: `text` each time, read as the page reads it. `given`: the arrays that were handed over. */
+const person = (text = KEY_TEXT) => {
+    const given = [];
+    const ask = async () => {
+        const key = await readKey(text);
+        given.push(key);
+        return key;
+    };
+    return { ask, given };
+};
+
+/** Whether anything that was sent holds these bytes, in any form a page would write them. */
+const sentAnywhere = (requests, bytes) => {
+    const all = requests.map((r) => `${r.address} ${r.text}`).join("\n");
+    return [hex(bytes), Buffer.from(bytes).toString("base64url"), Buffer.from(bytes).toString("base64")].some((form) => all.includes(form));
+};
+
+test("the text of the vector's 32 bytes is the key this test types", async () => {
+    assert.equal(await writeKey(Uint8Array.from(BYTES)), KEY_TEXT);
+    assert.equal(hex(await readKey(KEY_TEXT)), hex(BYTES));
+});
+
+test("the same 32 bytes from a passkey and from a secret key put the same unlock secret before the vault", async () => {
+    const n = node();
+    const vault = vaultAdmin(n.fetch);
+    const keys = device(BYTES);
+    const typed = person();
+
+    // The passkey's way, as it is today: one touch.
+    const byPasskey = await vault.touch(keys);
+    // The key's way: the key is asked for, and its 32 bytes go where the passkey's answer went.
+    const byKey = await vault.touchByKey(typed.ask);
+
+    // What each sent is the same message: the nonce of a challenge of the node's and a box, base64url, and no more.
+    for (const touch of [byPasskey, byKey]) {
+        assert.deepEqual(Object.keys(touch).sort(), ["box", "nonce"]);
+        assert.equal(fromBase64Url(touch.box).length, 125);
+        assert.equal(fromBase64Url(touch.nonce).length, 32);
+    }
+    // And the node finds the same thing in both boxes, byte for byte: the unlock secret the vault's own crate
+    // gives for these 32 bytes. (The faults: the key hashed or stretched first; the key itself sealed; another
+    // label in the derivation; a box for another purpose or bound to another nonce, which would not open.)
+    const opened = [];
+    for (const [touch, challenge] of [
+        [byPasskey, n.challenges[0]],
+        [byKey, n.challenges[1]],
+    ]) {
+        assert.equal(touch.nonce, toBase64Url(challenge.nonce), "the box is not for the challenge the node gave");
+        opened.push(hex(openBox(challenge.key, challenge.nonce, Buffer.from(fromBase64Url(touch.box))) ?? []));
+    }
+    assert.equal(opened[0], VECTOR_U);
+    assert.equal(opened[1], VECTOR_U);
+    assert.equal(opened[1], opened[0]);
+    // (A box is new each time: its sender's key and nonce are. Only what is in it is the same.)
+    assert.notEqual(byKey.box, byPasskey.box);
+    // The passkey was asked once; the person was asked for the key once.
+    assert.equal(keys.asked.length, 1);
+    assert.equal(typed.given.length, 1);
+});
+
+test("a change to the vault by secret key is taken by the node exactly as the passkey's is", async () => {
+    // One node, whose vault's admin is the unlock secret of these 32 bytes: it cannot tell who touched.
+    const n = node();
+    const vault = vaultAdmin(n.fetch);
+    const typed = person();
+    let view = await vault.change("set-secret", "x-signup.github", { passkeys: device(BYTES), development: false, value: "set-by-passkey" });
+    assert.deepEqual(view.secrets, ["x-signup.github"]);
+    view = await vault.change("set-secret", "x-signup.google", { key: typed.ask, development: false, value: "set-by-key" });
+    assert.deepEqual(view.secrets, ["x-signup.github", "x-signup.google"]);
+    assert.equal(n.secrets.get("x-signup.google"), "set-by-key");
+    assert.deepEqual(n.opened, [VECTOR_U, VECTOR_U]);
+    // The two requests have the same members: the label, the value and the touch.
+    const [first, second] = n.requests.filter((r) => r.address === "/vault/set-secret");
+    assert.deepEqual(Object.keys(second.body).sort(), Object.keys(first.body).sort());
+    assert.deepEqual(Object.keys(second.body.touch).sort(), ["box", "nonce"]);
+    // A touch is good once: the key's, sent again, is refused as the passkey's is.
+    const again = await n.fetch("/vault/remove-secret", { method: "POST", body: JSON.stringify({ label: "x-signup.google", touch: second.body.touch }) });
+    assert.equal(again.status, 403);
+    assert.ok(n.secrets.has("x-signup.google"));
+});
+
+test("each change asks for the key again, and the bytes are wiped when they were used", async () => {
+    const n = node();
+    const vault = vaultAdmin(n.fetch);
+    const typed = person();
+    await vault.change("set-secret", "x-signup.github", { key: typed.ask, development: false, value: "v" });
+    await vault.change("remove-secret", "x-signup.github", { key: typed.ask, development: false });
+    await vault.change("prepare", "node.block-signing", { key: typed.ask, development: false });
+    // (The fault: the key, or the box made from it, kept for the next change.)
+    assert.equal(typed.given.length, 3, "the key was not asked for at each change");
+    assert.equal(n.requests.filter((r) => r.address === "/vault/challenge").length, 3);
+    assert.equal(new Set(n.requests.filter((r) => r.body?.touch).map((r) => r.body.touch.box)).size, 3);
+    for (const key of typed.given) assert.equal(hex(key), "00".repeat(32), "a key was not wiped after its touch");
+});
+
+test("the key and the unlock secret are in no request", async () => {
+    const n = node();
+    const vault = vaultAdmin(n.fetch);
+    await vault.change("set-secret", "x-signup.github", { key: person().ask, development: false, value: "v" });
+    await vault.touchByKey(person().ask);
+    assert.ok(n.requests.length >= 4);
+    assert.equal(sentAnywhere(n.requests, BYTES), false, "the key was sent");
+    assert.equal(sentAnywhere(n.requests, Buffer.from(VECTOR_U, "hex")), false, "the unlock secret was sent in the clear");
+    assert.equal(n.requests.some((r) => `${r.address} ${r.text}`.includes(KEY_TEXT)), false, "the key's text was sent");
+    // (Every request is a path on the page's own host, and none carries anything in its address.)
+    for (const r of n.requests) assert.match(r.address, /^\/vault(\/[a-z-]+)?$/);
+});
+
+test("a key that is not the admin's changes nothing: said of a key, nothing of the key in the words, and the bytes wiped", async () => {
+    const n = node();
+    const vault = vaultAdmin(n.fetch);
+    const other = person("KwdMAjGmerYanjeui5SHS7JkmpZvVipYvB2LJGU1ZxJwYvP98617");
+    // The vault's sentence names a passkey (it cannot tell which it was shown): the page, which sent a key, says it of the key.
+    await assert.rejects(
+        vault.change("set-secret", "x-signup.github", { key: other.ask, development: false, value: "do-not-say-this" }),
+        (e) => e instanceof login.AdminLoginError && e.status === 403 && e.message === login.KEY_WRONG && !e.message.includes("do-not-say-this") && !e.message.includes("KwdMAj"),
+    );
+    // (The passkey's way says the vault's sentence as it is, as before.)
+    await assert.rejects(
+        vault.change("set-secret", "x-signup.github", { passkeys: device(new Uint8Array(32).fill(7)), development: false, value: "v" }),
+        (e) => e.status === 403 && e.message === "this passkey cannot unlock the node's vault",
+    );
+    assert.equal(n.secrets.size, 0);
+    assert.equal(hex(other.given[0]), "00".repeat(32));
+    // The node gave no challenge: said in its words, nothing sent after, and the key wiped all the same.
+    n.silent = true;
+    const typed = person();
+    const before = n.requests.length;
+    await assert.rejects(vault.change("set-secret", "x-signup.github", { key: typed.ask, development: false, value: "v" }), (e) => e.status === 503 && e.message === "the node's vault gave no challenge");
+    assert.deepEqual(n.requests.slice(before).map((r) => r.address), ["/vault/challenge"]);
+    assert.equal(hex(typed.given[0]), "00".repeat(32));
+});
+
+test("the person closes the box, or what they type is no key: nothing is sent", async () => {
+    const n = node();
+    const vault = vaultAdmin(n.fetch);
+    // Closed: the same kind of error as a passkey prompt that was closed, so that a page says "nothing was changed".
+    const closed = Object.assign(new Error("The secret key was not given."), { name: "AbortError" });
+    await assert.rejects(vault.change("set-secret", "x-signup.github", { key: () => Promise.reject(closed), development: false, value: "v" }), (e) => e === closed && login.wasCancelled(e));
+    // Not 32 bytes: never sealed, never sent.
+    for (const not of [undefined, new Uint8Array(31), new Uint8Array(33), "KwdMAjGmerYanjeui5SHS7JkmpZvVipYvB2LJGU1ZxJwYvP98617"])
+        await assert.rejects(vault.touchByKey(async () => not), (e) => /secret key/.test(e.message), String(not));
+    assert.equal(n.requests.length, 0, "the node was asked before the key was had");
+    assert.equal(n.secrets.size, 0);
+    // A name that is not one is refused before the key is asked for.
+    const typed = person();
+    await assert.rejects(vault.change("set-secret", "github", { key: typed.ask, development: false, value: "v" }), /name in the vault/);
+    assert.equal(typed.given.length, 0);
+});
+
+test("on a test node no key is asked for, as no passkey is", async () => {
+    const n = node();
+    const real = n.fetch;
+    // (A test node's vault asks for no touch: the stand-in takes the change as it comes.)
+    n.fetch = async (address, init = {}) => {
+        if (address !== "/vault/set-secret") return real(address, init);
+        n.requests.push({ address, body: JSON.parse(init.body) });
+        return new Response(JSON.stringify({ state: "unlocked", development: true, keys: [], secrets: ["x-signup.github"] }), { status: 200 });
+    };
+    const typed = person();
+    const view = await vaultAdmin(n.fetch).change("set-secret", "x-signup.github", { key: typed.ask, development: true, value: "v" });
+    assert.deepEqual(view.secrets, ["x-signup.github"]);
+    assert.equal(typed.given.length, 0);
+    assert.deepEqual(Object.keys(n.requests.at(-1).body).sort(), ["label", "value"]);
+});
+
+// ------------------------------------------------ what the page shows for a node whose admin is a key
+
+test("the node says whether its admin is a passkey or a secret key, and the sign-in screen's one sentence follows", () => {
+    const state = (o) => login.parseState({ enrolled: true, armed: false, signedIn: false, authorized: false, rpId: "x-admin.node.example", rootHost: "node.example", ...o });
+    // Said by the node; a node that does not say it has a passkey (or none), as every node before this had.
+    assert.equal(state({ keyAdmin: true }).keyAdmin, true);
+    assert.equal(state({}).keyAdmin, false);
+    for (const not of ["true", 1, null, {}]) assert.equal(state({ keyAdmin: not }).keyAdmin, false);
+    // Which screen is shown does not turn on it: a node with an admin shows the way in, and nothing else.
+    assert.equal(login.screenFor(state({ keyAdmin: true })), "sign-in");
+    assert.equal(login.screenFor(state({ keyAdmin: true, signedIn: true, authorized: true })), "admin");
+    assert.equal(login.gateScreen(state({ keyAdmin: true, signedIn: true, authorized: true }), { state: "locked", development: false }), "sign-in");
+
+    // Signed in and the vault is locked: the sentence names what unlocks it.
+    assert.equal(login.LOCKED_KEY, "This node is locked. Sign in with the secret key to unlock it.");
+    assert.equal(login.lockedWords(state({ keyAdmin: true, signedIn: true }), undefined), login.LOCKED_KEY);
+    assert.equal(login.lockedWords(state({ signedIn: true }), undefined), login.LOCKED);
+    assert.equal(login.lockedWords(state({ keyAdmin: true }), undefined), undefined);
+});
+
+test("what the vault says of a key is said of a key: its sentence about a passkey is not shown to someone who has none", () => {
+    // The vault cannot tell the two routes apart, so its refusal names a passkey. The page knows which it sent.
+    assert.equal(login.KEY_WRONG, "This is not the secret key of this node's admin.");
+    for (const said of ["this passkey cannot unlock the node's vault", "This passkey cannot unlock the node's vault."]) assert.equal(login.keyWords(said), login.KEY_WRONG);
+    for (const said of ["this passkey was removed from the node's vault", "This passkey was removed from the node's vault."]) assert.equal(login.keyWords(said), login.KEY_REMOVED);
+    assert.equal(login.KEY_REMOVED, "This secret key was removed from this node's admins.");
+    assert.equal(login.keyWords(login.WAITING), login.KEY_WAITING);
+    assert.equal(login.KEY_WAITING, "This secret key is waiting for another admin to approve it before it can unlock this node.");
+    // Anything else is the node's own sentence, as it said it.
+    for (const own of ["Too many wrong tries; wait 4 seconds.", "Wrong password", "The node refused the request (502)."]) assert.equal(login.keyWords(own), own);
+    // An outcome of a sign-in, in the key's words; one that needs none has none.
+    assert.deepEqual(login.keyOutcome({ answer: "refused", words: "This passkey cannot unlock the node's vault." }), { answer: "refused", words: login.KEY_WRONG });
+    assert.deepEqual(login.keyOutcome({ answer: "waiting", words: login.WAITING }), { answer: "waiting", words: login.KEY_WAITING });
+    // (No box reached the node: of a key that is the page's failure to seal it, not a passkey that gives no secret.)
+    assert.deepEqual(login.keyOutcome({ answer: "no-prf", words: login.NO_PRF }), { answer: "refused", words: login.KEY_NOT_SEALED });
+    assert.equal(login.KEY_NOT_SEALED, "This page could not seal the secret key for the node, so nothing was sent. Try again.");
+    assert.deepEqual(login.keyOutcome({ answer: "unlocked" }), { answer: "unlocked" });
+    assert.deepEqual(login.keyOutcome({ answer: "made" }), { answer: "made" });
+    assert.equal(login.keyOutcome(undefined), undefined);
+});
+
+// ------------------------------------------------ the node's side of the key's way in is not built yet
+
+test("until the node takes a secret key, the page says so, sends nothing, and wipes the key", async () => {
+    // (PHASE 1 of gofractally/psibase#3019. The three requests of the key's way in are defined, `KeyRoute` in
+    // src/lib/admin-login.ts, and their network side waits for the service's design: this case is replaced by the
+    // messages' own when it is built.)
+    const sent = [];
+    const client = login.adminLogin(async (address, init) => {
+        sent.push([address, init]);
+        return new Response("{}", { status: 200 });
+    });
+    const waits = (e) => e instanceof login.AdminLoginError && e.message === login.KEY_ROUTE_WAITING;
+    assert.match(login.KEY_ROUTE_WAITING, /^[A-Z].*secret key.*\.$/);
+    await assert.rejects(client.keyPassword("the one-time password"), waits);
+    const enrolling = await readKey(KEY_TEXT);
+    await assert.rejects(client.enrollKey("the one-time password", enrolling), waits);
+    const signing = await readKey(KEY_TEXT);
+    await assert.rejects(client.signInKey(signing), waits);
+    assert.equal(sent.length, 0, "something was sent to a node that has no route for it");
+    for (const key of [enrolling, signing]) assert.equal(hex(key), "00".repeat(32));
+});

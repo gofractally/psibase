@@ -249,7 +249,7 @@ test("armed, enrolled, signed in, out, and in again", async () => {
     const client = adminLogin(b.ask);
 
     let state = await client.state();
-    assert.deepEqual(state, { enrolled: false, armed: true, devPassword: false, signedIn: false, authorized: false, rpId: "x-admin.node.example", rootHost: "node.example" });
+    assert.deepEqual(state, { enrolled: false, armed: true, devPassword: false, keyAdmin: false, signedIn: false, authorized: false, rpId: "x-admin.node.example", rootHost: "node.example" });
     assert.equal(screenFor(state), "enroll");
     // Asked of this page's own host, with its cookies, and never from a cache.
     assert.equal(b.sent[0].path, "/admin-login/state");
