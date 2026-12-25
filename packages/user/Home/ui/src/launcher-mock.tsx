@@ -51,6 +51,8 @@
 //   #settings/apps/activity-other    Settings: the OTHER switch of an app that has both cannot be kept
 //   #settings/apps/activity-absent   Settings under a supervisor that has no leave to give (its frame names no such
 //                          call): no switch "Can see your activity", and no group of them
+//   #account-menu, #account-menu-long: what the bar's account button opens on Home's page, up: a picture that
+//                          scrolls and takes one press (account-menu-mock.ts)
 //   #signed-ask            an app's page reads the record of what this browser sent: Home asks
 //   #signed-ask-long       an app with the longest account there is, and a long name, does
 //   #signed-ask-after      an app asks to act in the background, then another's page reads the record: one sheet
@@ -80,6 +82,7 @@ import { dummy } from "./hooks-dummy";
 import * as L from "./launcher-layout";
 import "./launcher-mock.css";
 import { type LauncherApp, mountLauncher } from "./launcher-mount";
+import { accountMenuState } from "./account-menu-mock";
 import { NET_CLOSE, netPanel } from "./net-panel";
 import { type Books, openApps } from "./open-apps";
 import { pressHold } from "./press-hold";
@@ -703,6 +706,8 @@ window.addEventListener("resize", () => {
 
 /** The state the address's fragment names (the list at the top of this file); none of them: the page as it is. */
 const toState = () => {
+    // (The account's menu, as a picture: account-menu-mock.ts says the states.)
+    accountMenuState(location.hash, el, mark);
     // (The dock's own approvals, as pictures: approvals-mock.ts says the states.)
     approvalsState(location.hash, el, mark);
     const [, word, rest] = /^#(ask|settings|acts|signed-ask|signed-elsewhere|signed-missed)(.*)$/.exec(location.hash) ?? [];

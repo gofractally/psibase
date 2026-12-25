@@ -2086,9 +2086,30 @@ await step(p, `back to ${A}, who comes by the accounts page and NOT from an invi
     await noTrace(C, "back as the first account");
     const user = await walletUser(A);
     check(user === A, `the wallet's plugin acts as ${user}`);
-    // Signing out, from the account's panel of the bar.
+    // Signing out, from the account's panel of the bar. (THE MENU IS SCROLLED AS A PERSON SCROLLS IT, the wheel with the
+    // pointer over it, until "Sign out" is whole inside the menu's own box and the window: the browser is not left to
+    // bring the row into view for the press. gofractally/psibase#2873; the same on sample rows: account-menu-mock.mjs.)
     await page.click("#me");
     await page.waitForSelector("#panel-me.open", { timeout: T });
+    const lastRow = () =>
+        page.evaluate(() => {
+            const menu = document.getElementById("panel-me");
+            const [m, r] = [menu, menu.querySelector('[data-do="sign-out"]')].map((node) => node.getBoundingClientRect());
+            const foot = Math.min(m.bottom, innerHeight);
+            return { x: m.left + m.width / 2, y: (m.top + foot) / 2, at: menu.scrollTop, whole: r.top >= m.top - 0.5 && r.bottom <= foot + 0.5, row: [Math.round(r.top), Math.round(r.bottom)], menu: [Math.round(m.top), Math.round(m.bottom)], window: innerHeight };
+        });
+    let last = await lastRow();
+    for (let n = 0; n < 12 && !last.whole; n++) {
+        await page.mouse.move(last.x, last.y);
+        await page.mouse.wheel(0, 400);
+        const moved = await page.waitForFunction((from) => document.getElementById("panel-me").scrollTop !== from, last.at, { timeout: 1500 }).then(
+            () => true,
+            () => false,
+        );
+        if (!moved) break;
+        last = await lastRow();
+    }
+    check(last.whole, `"Sign out" is not whole in the account's menu and the window, however far the menu is scrolled: ${JSON.stringify(last)}`);
     await page.locator('#panel-me.open [data-do="sign-out"]:visible').first().click({ timeout: T });
     const out = async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home && window.__home.account === null).catch(() => false));
     await carryOn(p, "", out, 60000).catch(async () => check(await out(), `signing out did not end at the dock as nobody: ${page.url()}`));
