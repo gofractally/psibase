@@ -527,6 +527,19 @@ void psibase::TestChain::setSignature(BlockNum blockNum, std::vector<char> sig)
    tester::raw::commitState(id);
 }
 
+namespace
+{
+   // The head a signer reads, refused unless it holds together (a chain
+   // with no block yet has none, and names nothing)
+   psibase::SigningHead checkedHead()
+   {
+      const auto head = SystemService::signingHead();
+      psibase::check(head.headNum < psibase::firstBlock || head.namesItsBlock(),
+                     "the head a signer reads does not name its block");
+      return head;
+   }
+}  // namespace
+
 void psibase::TestChain::fillTapos(Transaction& t, uint32_t expire_sec) const
 {
    ScopedSelectChain s{id};
@@ -534,7 +547,7 @@ void psibase::TestChain::fillTapos(Transaction& t, uint32_t expire_sec) const
        (status ? std::chrono::time_point_cast<Seconds>(status->current.time) : TimePointSec{}) +
        Seconds(expire_sec);
    // The block to name, as a signer reads it from a node (SigningHead)
-   t.tapos.refBlockIndex = SystemService::signingHead().refBlockIndex;
+   t.tapos.refBlockIndex = checkedHead().refBlockIndex;
 }
 
 void psibase::TestChain::fillTaposSequenced(Transaction& t, uint32_t sequence) const
@@ -542,7 +555,7 @@ void psibase::TestChain::fillTaposSequenced(Transaction& t, uint32_t sequence) c
    ScopedSelectChain s{id};
    t.tapos.expiration    = TimePointSec{Seconds{sequence}};
    t.tapos.flags        |= Tapos::sequenced_flag;
-   t.tapos.refBlockIndex = SystemService::signingHead().refBlockIndex;
+   t.tapos.refBlockIndex = checkedHead().refBlockIndex;
 }
 
 uint32_t psibase::TestChain::nextSequence(AccountNumber account)

@@ -415,6 +415,20 @@ namespace psibase
 
       claim_gas::Pair pair() const { return {.limit = claimGasLimit, .setup = claimGasSetup}; }
 
+      /// Whether the answer holds together, which a signer asks before it
+      /// signs for it: the index names the given number on a chain with
+      /// this head, and the id begins with that number.
+      bool namesItsBlock() const
+      {
+         if (namedBlock(headNum, refBlockIndex) != std::optional{refBlockNum})
+            return false;
+         for (int i = 0; i < 4; ++i)
+            if (static_cast<std::uint8_t>(refBlockId[i]) !=
+                static_cast<std::uint8_t>(refBlockNum >> (24 - 8 * i)))
+               return false;
+         return true;
+      }
+
       /// What a key signs for the transaction of `transactionId` that
       /// names this head's block.
       Checksum256 signedHash(const Checksum256& transactionId) const

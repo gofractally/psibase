@@ -266,6 +266,27 @@ TEST_CASE("claims: the head a signer reads packs to the 67 bytes of the vectors,
       CHECK(namedBlock(head.headNum, head.refBlockIndex) == std::optional{head.refBlockNum});
       for (int i = 0; i < 4; ++i)
          CHECK(head.refBlockId[i] == static_cast<std::uint8_t>(head.refBlockNum >> (24 - 8 * i)));
+      // It holds together, and with its index, its number or one of the
+      // id's first four bytes changed it does not
+      CHECK(head.namesItsBlock());
+      {
+         auto other = head;
+         other.refBlockIndex ^= 1;
+         CHECK(!other.namesItsBlock());
+         other = head;
+         other.refBlockNum ^= 1;
+         CHECK(!other.namesItsBlock());
+         for (int i = 0; i < 4; ++i)
+         {
+            other = head;
+            other.refBlockId[i] ^= 1;
+            CHECK(!other.namesItsBlock());
+         }
+         // (the rest of the id is not the signer's to judge)
+         other = head;
+         other.refBlockId[4] ^= 1;
+         CHECK(other.namesItsBlock());
+      }
       finals.insert(head.isFinal);
    }
    // one head names a final block, one does not
