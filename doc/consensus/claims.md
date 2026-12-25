@@ -186,8 +186,17 @@ inflatedSize  u32: the number of bytes it inflates to
   own data, an action inside a proposal that runs days later, or a file the file store kept
   (an app deployed from its folder: the file IS the compressed code, and `authCode` names the
   hash of those compressed bytes).
+- A stated size that is wrong fails the transaction as any failed action does: nothing is
+  stored and nothing of the 4 times charge is kept; what the attempt itself used is spent.
+- Removing an account's code is `setCode` with `code` of no bytes and `inflatedSize` 0 (any
+  other number is refused). No row is written, so nothing is inflated or checked. (No bytes
+  are not a stream: as CODE they are refused, which is the case "no bytes at all" of the
+  vector file.)
 - An action that names code already stored by its hash (`setCodeStaged`) is given no bytes
-  and states no size. Removing an account's code states none.
+  and states no size.
+- A package holds each service's code compressed, with its size, from the moment it is
+  built. Whoever boots a chain or installs a package hands on what the package holds and
+  compresses nothing; only a module that was just built is compressed, once, by its builder.
 - The code a chain begins with is given to the first block compressed, each with its size,
   and is held to the same three checks.
 
