@@ -366,8 +366,8 @@ fn over_both(rig: &mut Rig, page: &[(&str, &str, String)]) -> Vec<Value> {
                 && chain.get("errors").is_none_or(Value::is_null),
             "{name}: the plugin does not answer over the chain: {chain}"
         );
-        // (Her history: a line that is a transfer is numbered by the token service, and the mock's counts
-        // its own log. Its time is what both say of that number: `by_time`.)
+        // (Her history: a line that is a transfer, a deposit or a withdrawal, is numbered by the token service,
+        // and the mock's counts its own log. Its time is what both say of that number: `by_time`.)
         match *text == HISTORY {
             true => parted(name, &by_time(chain), &by_time(mock), &mut differences),
             false => parted(name, chain, mock, &mut differences),

@@ -642,8 +642,10 @@ const PAGE: [(&str, &str, &str, &str); 28] = [
 /// low half is the service's own count of all it recorded (the mock's token service counts its own log,
 /// which has not the chain's other records). What both say of such a number is its high half, the time;
 /// the lines' ORDER is held as they come. An answer of the page's `history` with those numbers cut to it.
+/// OF THIS HISTORY'S LINES ONLY A DEPOSIT AND A WITHDRAWAL ARE A TRANSFER: every other line is the exchange's
+/// own or the plugin's (a forced cover), numbered alike over the chain and over the mock, and is held whole.
 pub(super) fn by_time(answer: &Value) -> Value {
-    const OF_A_TRANSFER: [&str; 6] = ["DEPOSIT", "WITHDRAW", "PAYOUT", "MOVE", "ENTER", "EXIT"];
+    const OF_A_TRANSFER: [&str; 2] = ["DEPOSIT", "WITHDRAW"];
     let mut answer = answer.clone();
     if let Some(lines) = answer["data"]["history"].as_array_mut() {
         for line in lines {
