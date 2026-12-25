@@ -98,8 +98,10 @@ import { ENTER_ACCOUNT, enterAsked, enterHeard, listedRow, makeLoadNotes, startC
 import { type OutsideLine, allowStep, domainOf, hasLine, hostOf, linesOf, ownHosts, pressedNow, questionStep, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
+import { markOfflineIDE } from "./offline-ide";
 import { pwa } from "./pwa";
 import { cameraQuestion, passOwner, passRequest } from "./passes";
+import { checkDisplay, displayGone, displayRemoved, displayRows, refuseDisplay, requestDisplay } from "./capture";
 // (The app store: what the dock makes of its answers. Who asks is below, "the store".)
 import { type DockApp, type StoreCard, DOCK_KEY, STORE_APP, categoryLabel, dockOf, keepDock, keptDock, namedOf, searchOf, storePage } from "./store";
 
@@ -264,6 +266,7 @@ const pageOfFrame = (frame: HTMLIFrameElement) => [...pages].find(([, shown]) =>
 const front = makeFront<PageId>();
 const shownNow = (page: Shown) => isShown(page, { active, visible: document.visibilityState === "visible" });
 const tellShown = () => {
+    checkDisplay();
     for (const [id, shown] of front.changes([...pages].map(([id, page]) => [id, shownNow(page)] as const))) {
         const page = pages.get(id);
         page?.frame.contentWindow?.postMessage({ dock: 1, type: "shown", shown }, originOf(page.app, here));
@@ -273,6 +276,7 @@ document.addEventListener("visibilitychange", tellShown);
 const forget = (frame: HTMLIFrameElement | undefined) => {
     const id = frame && pageOfFrame(frame);
     if (id === undefined) return;
+    displayGone(id);
     carry?.gone(id);
     peer.gone(id);
     loadNotes.gone(id);
@@ -528,6 +532,7 @@ const frameFor = (app: string, path: string, camera = false): HTMLIFrameElement 
         // again) nothing is posted: the word is dead and the slot covered at once.
         if (frames.get(app) !== frame) return;
         const slot = slotLoaded(slots.get(app) ?? made);
+        if (slot.loads > 1) displayGone(id);
         slotIs(app, frame, slot);
         const word = posts(slot);
         if (word === undefined) return;
@@ -1102,6 +1107,7 @@ const settingsRows = (section: SectionId | "role"): (Node | string)[] => {
         const rows = [
             ...reachRows(),
             ...mediaRows(),
+            ...displayRows(who, () => drawPanels()),
             ...askRows(),
             ...hostRows(),
             ...(switches ? backgroundRows(el, switches.rows(), switches.said(), named, lines ? signedBeside(el, lines.lines(), lines.said(), named) : undefined) : []),
@@ -1503,7 +1509,10 @@ const whenDockRead = (then: () => void) => {
 /** What the store said of the account's apps is taken: the dock's list is that. */
 const dockSaid = (cards: StoreCard[]) => {
     noteCards(cards);
+    const previousApps = apps;
     apps = dockOf(cards, CANDIDATES, who ?? "");
+    if (who && !inDock("pside")) markOfflineIDE(false);
+    if (who) for (const prior of previousApps) if (!inDock(prior.app)) displayRemoved(who, prior.app);
     dockRead = true;
     dropGone();
     // (The account's apps are known: the dock is present for those that may reach it while closed.)
@@ -3699,6 +3708,7 @@ document.addEventListener("click", (event) => {
             // (The role the person was in is left with them: the next log-in in this tab starts as the person.)
             forgetKeptRole();
             passOwner(null);
+            markOfflineIDE(false);
             return void account.signOut();
         case "again":
             // ("Try again", in the place of a value that could not be read: its watch is opened again. The panel stays.)
@@ -3740,6 +3750,24 @@ window.addEventListener("message", (event: MessageEvent) => {
     // Known by the window this page made, and by the origin the browser reports: the app's own.
     if (!page || event.origin !== originOf(page.app, here)) return;
     const app = page.app;
+    if (event.data?.type === "pside-offline-ready") {
+        if (app === "pside" && who && !page.asked && frames.get(app) === page.frame && inDock(app) && slots.get(app)?.greeted) markOfflineIDE(true);
+        return;
+    }
+    // An installed app may ask through its own foreground document only.
+    // Never delegate display capture to an iframe. Only Home sees the stream.
+    if (event.data?.type === "psibase-display") {
+        const port = event.ports[0];
+        if (!port || event.ports.length !== 1) return;
+        const owner = who;
+        const current = () =>
+            !!owner && owner === who && apart === undefined && !roleLeft && !rolePath.length &&
+            !page.asked && active === app && frames.get(app) === page.frame && inDock(app) &&
+            !!slots.get(app)?.greeted && !page.frame.dataset.waiting && !left.has(app) &&
+            !page.frame.inert && !underAsk && !underBackground && !panel;
+        if (!owner || !current() || !shownNow(page)) return refuseDisplay(port, "Open this app as yourself first.");
+        return requestDisplay({ owner, app, origin: event.origin, page: page.id, current }, event.data, port);
+    }
     // Home's local pass and camera requests come from an ordinary, greeted
     // app slot. A caller cannot supply the account, role, app or reply origin.
     if (event.data?.type === "psibase-pass") {
@@ -5049,6 +5077,7 @@ let begun = false;
 const start = (account_: string | null) => {
     if (begun && account_ === who) return;
     begun = true;
+    if (!account_ || (who && who !== account_)) markOfflineIDE(false);
     passOwner(account_);
     // Another account (or nobody): nothing of the last one stays loaded, and nothing of its figures stays in the bar.
     unloadAll();

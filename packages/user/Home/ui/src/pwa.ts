@@ -31,6 +31,7 @@ import { deviceNow, howTo, installing, shellKept, standalone } from "./how";
 import { type Level, IMPROVE, LAST_KEY, PWA_NOTE, SESSION_KEY, WAYS_BUILD, canInstall, fitBar, improveAt, installTitle, installedGains, keepsOf, lastOf, levelOf, onComputer, resumeAt, sheetStays, takesOverNow } from "./pwa-core";
 import "./pwa.css";
 import { offerPasses } from "./passes";
+import { editorOnline, offerOfflineIDE } from "./offline-ide";
 import { APP, MODES, NOT_BUILT, hereOf, networkOf, say } from "./ways-core";
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...kids: (Node | string)[]) => {
@@ -348,6 +349,7 @@ const again = () => {
 const back = async () => {
     if (offline === "no") return;
     if (!(await reachable())) return again();
+    if (editorOnline()) return;
     offline = "no";
     // (The dock never started: it starts now, from the network.)
     location.reload();
@@ -361,11 +363,13 @@ const drawOffline = () => {
             "section",
             { id: "pwa-offline", "data-when": "boot", role: "alert" },
             el("h1", {}, "You are offline"),
-            el("p", {}, `${at.network} cannot be reached from this device right now. Your apps open again when the connection is back.`),
+            el("p", {}, `${at.network} cannot be reached from this device right now. Network features will return when you reconnect.`),
             el("button", { class: "press", type: "button", "data-pwa": "retry" }, "Try again"),
         ),
     );
-    offerPasses(document.getElementById("pwa-offline")!);
+    const stage = document.getElementById("pwa-offline")!;
+    offerPasses(stage);
+    offerOfflineIDE(stage, () => void back());
 };
 window.addEventListener("online", () => void back());
 document.addEventListener("visibilitychange", () => {

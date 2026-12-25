@@ -1,0 +1,137 @@
+.display-ask {
+    color-scheme: light;
+    color: #11275a;
+    background: #fff;
+    border: 0;
+    border-radius: 22px;
+    margin: auto;
+    width: min(450px, calc(100vw - 24px));
+    padding: 22px;
+    max-height: calc(100dvh - 30px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    box-shadow: 0 14px 80px #06174755;
+    font:
+        16px/1.4 system-ui,
+        sans-serif;
+    text-align: left;
+}
+.display-ask::backdrop {
+    background: #091e50c9;
+}
+.display-ask h1 {
+    margin: 0 0 8px;
+    font-size: 25px;
+    letter-spacing: -0.035em;
+}
+.display-ask .display-identity {
+    overflow-wrap: anywhere;
+}
+.display-ask .display-reason {
+    margin: 5px 0 8px;
+    padding: 10px 12px;
+    background: #eef2fc;
+    border-radius: 8px;
+    overflow-wrap: anywhere;
+    unicode-bidi: isolate;
+}
+.display-ask .display-note {
+    font-size: 15px;
+    margin: 10px 0 14px;
+}
+.display-ask .display-choice {
+    display: grid;
+    gap: 5px;
+    font-size: 14px;
+    font-weight: 600;
+}
+.display-ask .display-lifetime {
+    width: 100%;
+    border: 1px solid #9aaac7;
+    border-radius: 8px;
+    min-height: 42px;
+    font: inherit;
+    color: inherit;
+    background: #fff;
+    padding: 6px;
+}
+.display-ask .display-sample {
+    width: 100%;
+    height: min(26vh, 240px);
+    margin-top: 12px;
+    background: #12203a;
+    object-fit: contain;
+    border-radius: 10px;
+}
+.display-ask button,
+.display-stop {
+    border: none;
+    min-height: 44px;
+    font:
+        600 16px/1.35 system-ui,
+        sans-serif;
+    border-radius: 12px;
+    padding: 10px 16px;
+}
+.display-ask button {
+    width: 100%;
+}
+.display-ask button:disabled {
+    opacity: 0.5;
+}
+.display-ask button:focus-visible,
+.display-stop:focus-visible {
+    outline: 3px solid #ed922e;
+}
+.display-ask .display-primary {
+    background: #193ecb;
+    color: white;
+}
+.display-ask .display-secondary {
+    color: #193ecb;
+    background: transparent;
+}
+body > .display-active {
+    position: fixed;
+    z-index: 2147483647;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    right: 12px;
+    max-width: calc(100vw - 24px);
+    overflow-wrap: anywhere;
+    color: white;
+    background: #aa2222;
+    box-shadow: 0 5px 18px #15214340;
+}
+
+body > .display-active {
+    display: flex;
+    align-items: center;
+    border-radius: 12px;
+    padding: 4px;
+}
+.display-active .display-sample {
+    width: 54px;
+    height: 40px;
+    background: #110b0a;
+    object-fit: contain;
+    border-radius: 8px;
+}
+.display-active .display-stop {
+    background: transparent;
+    color: white;
+}
+
+.display-ask .display-option {
+    display: flex;
+    gap: 7px;
+    align-items: flex-start;
+    padding: 6px 0;
+    line-height: 1.35;
+}
+.display-ask .display-option input[type="radio"] {
+    width: 18px;
+    height: 18px;
+    flex: none;
+    margin: 2px 0 0;
+    accent-color: #193ecb;
+}
