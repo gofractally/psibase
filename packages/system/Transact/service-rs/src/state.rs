@@ -118,27 +118,13 @@ pub fn block_summary() -> &'static BlockSummary {
         if let Some(summary) = &SUMMARY {
             return summary;
         }
-        let mut summary =
-            BlockSummaryTable::read()
-                .get_index_pk()
-                .get(&())
-                .unwrap_or(BlockSummary {
-                    blockSuffixes: [0; 256],
-                    blockNum: 0,
-                });
+        let mut summary = BlockSummaryTable::read()
+            .get_index_pk()
+            .get(&())
+            .unwrap_or(BlockSummary { blockNum: 0 });
         // In startBlock and in a query this update has not been done yet;
         // elsewhere it is safe to repeat.
-        let stat = optional_status();
-        if let Some(head) = stat.as_ref().and_then(|stat| stat.head.as_ref()) {
-            let id = &head.blockId;
-            let suffix = u32::from_le_bytes([id[28], id[29], id[30], id[31]]);
-            let block_num = head.header.blockNum;
-            summary.blockSuffixes[(block_num & 0x7f) as usize] = suffix;
-            if block_num & 0x1fff == 0 {
-                summary.blockSuffixes[(((block_num >> 13) | 0x80) & 0xff) as usize] = suffix;
-            }
-        }
-        if let Some(stat) = stat {
+        if let Some(stat) = optional_status() {
             summary.blockNum = stat.current.blockNum;
         }
         SUMMARY = Some(summary);
@@ -146,19 +132,27 @@ pub fn block_summary() -> &'static BlockSummary {
     }
 }
 
-/// Tapos information for the head block
-pub fn head_tapos() -> (u8, u32) {
-    match optional_status()
-        .as_ref()
-        .and_then(|stat| stat.head.as_ref())
-    {
-        Some(head) => {
-            let index = (head.header.blockNum & 0x7f) as u8;
-            (index, block_summary().blockSuffixes[index as usize])
-        }
-        // Usable for transactions in the genesis block
-        None => (0, 0),
-    }
+/// What a signer reads before it signs (`psibase::SigningHead`), from the
+/// status row and the node's record of recent blocks. Before there is a
+/// head: the record of no block, usable for the transactions of the
+/// genesis block (index 0, nothing named). Until the chain keeps a pair of
+/// its own the pair is the default one.
+pub fn signing_head() -> SigningHead {
+    let Some(head) = optional_status().as_ref().and_then(|stat| stat.head.as_ref()) else {
+        return SigningHead::default();
+    };
+    SigningHead::of_chain(
+        head.header.blockNum,
+        &head.blockId,
+        seconds_of(head.header.time),
+        head.header.commitNum,
+        claim_gas::DEFAULT_PAIR,
+        |slot| {
+            kv_get::<RecentBlockRow, _>(&native(KvMode::Read), &recent_block_key(slot))
+                .unwrap()
+                .map(|row| row.blockId)
+        },
+    )
 }
 
 // ---------------------------------------------------------------------
@@ -496,7 +490,7 @@ pub fn check_tapos(id: &Checksum256, tapos: &Tapos, speculative: bool, start_blo
             );
         }
         check(
-            tapos.refBlockIndex == 0 && tapos.refBlockSuffix == 0,
+            tapos.refBlockIndex == 0,
             "tapos must be zero for startBlock",
         );
         return false;
@@ -520,12 +514,6 @@ pub fn check_tapos(id: &Checksum256, tapos: &Tapos, speculative: bool, start_blo
         check(
             !boot,
             "a sequenced transaction must name a reference block: there is none during boot",
-        );
-        // The long form names one block in 8,192 and would give a lifetime
-        // of days: not for a sequenced transaction.
-        check(
-            tapos.refBlockIndex & 0x80 == 0,
-            "a sequenced transaction must name one of the last 128 blocks",
         );
         check(expiration > 0, "transaction sequence must be above 0");
         if expiration
@@ -551,10 +539,7 @@ pub fn check_tapos(id: &Checksum256, tapos: &Tapos, speculative: bool, start_blo
             !boot_transactions.is_empty(),
             "fatal error: All boot transactions have been pushed, but finishBoot was not run.",
         );
-        check(
-            tapos.refBlockIndex == 0 && tapos.refBlockSuffix == 0,
-            NO_BLOCK,
-        );
+        check(tapos.refBlockIndex == 0, NO_BLOCK);
         if !speculative {
             if *id != boot_transactions[0] {
                 abort_message(&format!(
@@ -568,30 +553,25 @@ pub fn check_tapos(id: &Checksum256, tapos: &Tapos, speculative: bool, start_blo
         } else if !boot_transactions.contains(id) {
             abort_message(&format!("Wrong transaction during boot {}", id_text(id)));
         }
-    } else if let Some(summary) = &summary {
+    } else if summary.is_some() {
         let Some(head) = &stat.head else {
             abort_message(NO_BLOCK)
         };
         let head_num = head.header.blockNum;
-        // The index names a block that exists: the first block is number
-        // 2, so index i is in use once block 2 + ((i - 2) mod 128) is the
-        // head or below it. (The subtractions wrap, as they always have.)
-        let index = (tapos.refBlockIndex as u32).wrapping_sub(2) & 0x7f;
-        if tapos.refBlockIndex & 0x80 != 0 {
-            check(index <= (head_num >> 13).wrapping_sub(2), NO_BLOCK);
-        } else {
-            check(index <= head_num.wrapping_sub(2), NO_BLOCK);
-        }
-        check(
-            tapos.refBlockSuffix == summary.blockSuffixes[tapos.refBlockIndex as usize],
-            NO_BLOCK,
-        );
+        // The index names a block of this chain (`psibase::named_block`,
+        // doc/consensus/claims.md section 4): a slot never written names
+        // nothing. WHICH block it is, by its whole id, is in what the keys
+        // signed: the node checks that, not this service.
+        let Some(named) = psibase::named_block(head_num, tapos.refBlockIndex) else {
+            abort_message(NO_BLOCK)
+        };
 
-        // A sequenced transaction lives as long as its reference block is
-        // recent.
+        // A sequenced transaction that names one of the last 128 blocks
+        // lives as long as that block is recent. One that names a multiple
+        // of 8,192 lives while its index names that block.
         if sequenced
-            && (head_num.wrapping_sub(tapos.refBlockIndex as u32) & 0x7f)
-                > SEQUENCED_LIFETIME_BLOCKS
+            && tapos.refBlockIndex & 0x80 == 0
+            && head_num - named > SEQUENCED_LIFETIME_BLOCKS
         {
             abort_message(&format!(
                 "transaction's reference block is more than {} blocks old",
@@ -599,10 +579,7 @@ pub fn check_tapos(id: &Checksum256, tapos: &Tapos, speculative: bool, start_blo
             ));
         }
     } else {
-        check(
-            tapos.refBlockIndex == 0 && tapos.refBlockSuffix == 0,
-            NO_BLOCK,
-        );
+        check(tapos.refBlockIndex == 0, NO_BLOCK);
     }
     // (No status row: no check of authority.)
     transact_status.is_some_and(|status| status.enforceAuth)
