@@ -4019,3 +4019,27 @@ fn a_pool_entry_entered_before_its_reading_waits_for_it_under_a_name_that_is_spe
 fn a_pool_entry_entered_before_its_reading_waits_for_it_under_a_name_that_is_hashed() {
     a_pool_entry_entered_before_its_reading_waits_for_it(HASHED);
 }
+
+/// WHERE A MOVE WENT is the margin account or the exchange balance. A line
+/// that names the wallet, as lines once could, is worded as a line that
+/// names a place nobody knows: by its kind alone.
+#[test]
+fn a_line_given_the_name_wallet_has_no_destination() {
+    let moved = |to: Option<&str>| {
+        model::line_word(&model::HistoryRow {
+            what: "MOVE".into(),
+            to: to.map(String::from),
+            ..Default::default()
+        })
+    };
+    assert_eq!(
+        [
+            moved(Some("MARGIN")),
+            moved(Some("SPOT")),
+            moved(Some("WALLET")),
+            moved(Some("ELSEWHERE")),
+            moved(None)
+        ],
+        ["Moved to margin", "Moved to spot", "MOVE", "MOVE", "MOVE"]
+    );
+}

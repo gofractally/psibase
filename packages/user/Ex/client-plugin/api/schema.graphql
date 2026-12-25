@@ -603,7 +603,7 @@ the person's own transfer into and out of their exchange balance
 (`token`, `amount`, `memo`). BORROW: a margin order borrowed at its
 posting and did not trade (`side`, `order`; `token`, `amount`: what
 was borrowed). MOVE: funds moved into or out of a margin account
-(`token`, `amount`; `to`: MARGIN, SPOT or WALLET; `incoming`: into
+(`token`, `amount`; `to`: MARGIN or SPOT; `incoming`: into
 the margin account). FORCED_COVER (margin; the exchange's doing,
 in an action of anybody's): the exchange sold some of the margin
 account's collateral and paid the loan down with it. ONE LINE FOR

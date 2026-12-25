@@ -105,7 +105,8 @@ pub const REPAID_FROM_ALL: &str = "Repaid from cancelled orders";
 /// paid back and the charge, in the token it was taken in.
 pub const FORCED_COVER: &str = "Forced cover";
 pub const CHARGE: &str = "Charge";
-/// Funds moved into a market's margin account, back to the exchange balance, or out to the person's own.
+/// Funds moved into a market's margin account, or back to the exchange balance. (Out to the person's own is
+/// that move and then a withdrawal: two lines.)
 pub const MOVED_TO_MARGIN: &str = "Moved to margin";
 /// A market's margin account, in the page's words (components/margin.tsx): what is borrowed and what it costs
 /// a day, the collateral, the margin level; and, where the level is under what a loan must have, that it is.
@@ -122,7 +123,6 @@ pub const LIQ_PRICE: &str = "Liq. price";
 pub const ABOUT: &str = "≈";
 pub const IN_A_DAY: &str = "in a day";
 pub const MOVED_TO_SPOT: &str = "Moved to spot";
-pub const MOVED_TO_WALLET: &str = "Moved to wallet";
 /// One "cancel all" cancels 32 orders at the most: what is said when it is applied, with none of the person's
 /// left open in that market and with some; and the note that stands while one of those is open.
 pub const CANCELLED_ALL: &str = "Orders cancelled";
@@ -138,7 +138,7 @@ fn repaid_alone(e: &HistoryRow) -> Option<(u64, u32)> {
 }
 
 /// A line of the history, as the page says it.
-fn line_word(e: &HistoryRow) -> String {
+pub fn line_word(e: &HistoryRow) -> String {
     match (e.what.as_str(), e.side.as_deref(), e.order) {
         ("FILL", Some("SELL"), _) => SOLD.into(),
         ("FILL", _, _) => BOUGHT.into(),
@@ -154,7 +154,7 @@ fn line_word(e: &HistoryRow) -> String {
         ("MOVE", _, _) => match e.to.as_deref() {
             Some("MARGIN") => MOVED_TO_MARGIN.into(),
             Some("SPOT") => MOVED_TO_SPOT.into(),
-            Some("WALLET") => MOVED_TO_WALLET.into(),
+            // (A place nobody knows, the wallet that lines once named among them: the kind alone.)
             _ => what_word(&e.what).into(),
         },
         _ => what_word(&e.what).into(),
@@ -434,7 +434,7 @@ pub struct HistoryRow {
     pub repaid: Option<u64>,
     pub interest: Option<u64>,
     pub loan_token: Option<u32>,
-    /// Funds moved: MARGIN, SPOT or WALLET.
+    /// Funds moved: MARGIN or SPOT.
     pub to: Option<String>,
     /// A forced cover: its charge, in atoms of `fee_token` (the token the exchange sold).
     pub fee: Option<u64>,

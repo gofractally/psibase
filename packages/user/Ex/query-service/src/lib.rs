@@ -550,10 +550,10 @@ mod service {
 
     /// Which way a move goes. `TO_MARGIN`: from the person's spot row into
     /// their margin row of the market. `FROM_MARGIN`: out of the margin
-    /// row, to the spot row or to the wallet. THE LINE DOES NOT DEPEND ON
-    /// WHERE THE FUNDS GO, and the two are refused for the same reasons, so
-    /// the read does not ask which: a page names `FROM_MARGIN` for a move
-    /// back to spot and for a withdrawal alike.
+    /// row to the spot row (`toSpot`). A withdrawal is that move and then
+    /// the person's own transfer out of the spot row, which no line
+    /// depends on: a page names `FROM_MARGIN` for a move back to spot and
+    /// for a withdrawal alike.
     #[derive(Enum, Copy, Clone, Eq, PartialEq)]
     enum MoveKind {
         ToMargin,
@@ -743,7 +743,6 @@ mod service {
     enum Destination {
         Margin,
         Spot,
-        Wallet,
     }
     /// One line of the person's own history: `ex+2`'s row of the account
     /// (`ex_index::person`). `n`: the line's number, from 0, over every
@@ -1854,12 +1853,11 @@ mod service {
                         repaid: part.map_or(0, |p| p.repaid),
                         interest: part.map_or(0, |p| p.interest),
                         loan_token: part.map(|p| p.token).filter(|t| *t != 0),
-                        to: match part.map_or(0, |p| p.to) {
-                            ex::index::TO_MARGIN => Some(Destination::Margin),
-                            ex::index::TO_SPOT => Some(Destination::Spot),
-                            ex::index::TO_WALLET => Some(Destination::Wallet),
-                            _ => None,
-                        },
+                        // (A number that names no destination is no move's: `ex::index::to`.)
+                        to: ex::index::to(part.map_or(0, |p| p.to)).map(|to| match to {
+                            ex::index::To::Margin => Destination::Margin,
+                            ex::index::To::Spot => Destination::Spot,
+                        }),
                     });
                 }
             }

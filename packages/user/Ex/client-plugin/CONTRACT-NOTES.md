@@ -1898,8 +1898,12 @@ each figure is said so the service can get it the same way:
   and only paid a loan back.
 - MOVED (new): `toMargin`, `toSpot`. `base` or
   `quote`: the atoms moved, under the token moved, the other 0; `to`:
-  MARGIN, SPOT or WALLET; `mode` MARGIN. A move in of the token owed
-  pays the loan: its `repaid` and `interest` say so.
+  MARGIN or SPOT; `mode` MARGIN. A move in of the token owed
+  pays the loan: its `repaid` and `interest` say so. (25 Dec: NO LINE
+  SAYS "TO THE WALLET". The index's number 3 said it while one action
+  moved funds there; nothing writes it, the readers know two
+  destinations, and a line given that number or that name is read as
+  one that names a place nobody knows.)
 - ENTERED, EXITED: as today; `mode` SPOT, the figures 0.
 - COVERED (new, part 3; section 22.4): ONE LINE FOR EACH EVENT 15, OF
   THE ACCOUNT THE EVENT IS SENT TO, which is the covered one and not
@@ -1960,7 +1964,7 @@ must compare at the same time, or allow that atom.
   `order`; `token` and `amount`: what was borrowed, `token` being the
   line's `loanToken` (nothing is worked out from the side here);
   `incoming` true (the loan came into the margin account).
-- MOVE: `token`, `amount`; `to` MARGIN, SPOT or WALLET; `incoming` only
+- MOVE: `token`, `amount`; `to` MARGIN or SPOT; `incoming` only
   to MARGIN.
 - A payment's interest is said where it was paid, on the line of the
   action that paid (a FILL, a PAYOUT, a MOVE), by the service's figure.
@@ -1971,8 +1975,9 @@ must compare at the same time, or allow that atom.
   are the terminal's own choice, kept near the words the page has on
   its margin panel ("Borrowed", "Borrowed for this order", "Repaid"),
   and the page's builder may take them or the coordinator change them:
-  - `Moved to margin`, `Moved to spot`, `Moved to wallet`: a MOVE, by
-    its `to`; the amount with `+` into the margin account and `−` out.
+  - `Moved to margin`, `Moved to spot`: a MOVE, by its `to`; the amount
+    with `+` into the margin account and `−` out. (Out to the wallet is
+    two lines: `Moved to spot`, then `Withdraw`.)
   - `Borrowed for order #7`: a BORROW; its amount is what was borrowed.
   - Under a margin line that borrowed or paid back, each on a line of
     its own with its amount in the loan's token: `Borrowed` (not under

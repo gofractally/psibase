@@ -41,10 +41,10 @@ pub const LINE_BORROWED: u8 = 5;
 pub const LINE_MOVED: u8 = 6;
 // (MARGIN, PART 3: a forced cover leaves NO line in anybody's history. The index keeps its row of the tape
 // and counts its record; nothing else.)
-/// Where a move's funds went (`LineRow::to`).
+/// Where a move's funds went (`LineRow::to`). (No number 3: nothing moves funds to the person's own balance in
+/// one step, and the number is not given to another destination.)
 pub const TO_MARGIN: u8 = 1;
 pub const TO_SPOT: u8 = 2;
-pub const TO_WALLET: u8 = 3;
 pub const INTERVALS: [(&str, u32); 6] = [
     ("M1", 60),
     ("M5", 300),
@@ -1017,6 +1017,17 @@ fn side_word(side: u8) -> &'static str {
     }
 }
 
+/// WHERE A MOVE WENT, as `me.history` words a line's number
+/// (`LineRow::to`). Null: 0, the line is no move; and a number that names
+/// no destination.
+pub fn to_word(to: u8) -> Value {
+    match to {
+        TO_MARGIN => json!("MARGIN"),
+        TO_SPOT => json!("SPOT"),
+        _ => Value::Null,
+    }
+}
+
 /// An account as the query service writes one: the text of its NUMBER (the
 /// name where the number gives it back, `#...` where the name is hashed).
 fn written(name: &str) -> String {
@@ -1599,7 +1610,7 @@ impl MockEx {
                     "fee": l.fee, "px": px(l.px), "order": (l.order != 0).then_some(l.order), "seq": l.seq,
                     "mode": mode_word(l.mode), "borrowed": l.borrowed, "repaid": l.repaid, "interest": l.interest,
                     "loanToken": (l.loan_token != 0).then_some(l.loan_token),
-                    "to": match l.to { TO_MARGIN => json!("MARGIN"), TO_SPOT => json!("SPOT"), TO_WALLET => json!("WALLET"), _ => Value::Null },
+                    "to": to_word(l.to),
                 })
             })
             .collect();

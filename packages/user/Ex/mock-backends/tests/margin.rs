@@ -646,3 +646,21 @@ fn a_cancel_that_pays_a_loan_back_leaves_its_line_and_a_spot_trade_says_spot() {
             "to": null })
     );
 }
+
+/// WHERE A MOVE WENT is the margin account or the exchange balance, under
+/// the numbers they always had; the 3 that once said "to the wallet" has no
+/// destination, as any number nobody knows.
+#[test]
+fn a_line_given_the_number_3_has_no_destination() {
+    use ex_mock_backends::ex::to_word;
+    assert_eq!(
+        [to_word(0), to_word(1), to_word(2), to_word(3), to_word(9)],
+        [
+            Value::Null,
+            json!("MARGIN"),
+            json!("SPOT"),
+            Value::Null,
+            Value::Null
+        ]
+    );
+}

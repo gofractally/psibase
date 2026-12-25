@@ -1571,3 +1571,15 @@ fn filing_writes_what_the_group_counts_with_the_atoms_set_aside(chain: Chain) ->
     );
     Ok(())
 }
+
+/// WHERE A MOVE WENT is the margin account or the exchange balance, under
+/// the numbers they always had. No other number names a destination: the 3
+/// that once said "to the wallet" is read as any number nobody knows.
+#[test]
+fn a_lines_destination_is_margin_or_spot_and_no_other_number() {
+    use crate::index::{to, To};
+    assert_eq!(
+        [to(0), to(1), to(2), to(3), to(9)],
+        [None, Some(To::Margin), Some(To::Spot), None, None]
+    );
+}

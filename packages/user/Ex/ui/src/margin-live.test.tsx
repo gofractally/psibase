@@ -1698,8 +1698,9 @@ describe("the history's lines of a margin account, in the terminal's words", () 
             ["MOVE", "MARGIN", { word: "Moved to margin", order: false }, []],
         ]);
         expect([lines[3].amount, lines[3].repaid! > 0n, lines[3].interest! > 0n, lines[6].borrowed! > 0n, lines[4].borrowed! > 0n]).toEqual([0n, true, true, true, true]);
-        // (a move the exchange itself paid into the wallet, which the page does not send: the service's own line of it)
-        expect(marginLine({ ...lines[0], to: "WALLET" })).toEqual({ word: "Moved to wallet", order: false });
+        // (NO LINE SAYS "TO THE WALLET": a line given that name, as lines once could carry it, is no line of the margin
+        // account, as one that names a place nobody knows and one that names none)
+        expect([marginLine({ ...lines[0], to: "WALLET" as never }), marginLine({ ...lines[0], to: "ELSEWHERE" as never }), marginLine({ ...lines[0], to: null })]).toEqual([null, null, null]);
         // (what the play has no line of: several orders' cancel that paid the loan alone; a loan that names no order; a
         // payment that also paid her something keeps the payout's words and says what was paid back under it)
         const payout = lines[3], loan = lines[4]; // prettier-ignore

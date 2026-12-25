@@ -285,14 +285,14 @@ export function refusalSays(refused: string | null, refusal: Refusal | null, coi
  */
 export const repaidAlone = (e: Pick<Entry, "what" | "amount" | "repaid" | "loan_token">): boolean => e.what === "PAYOUT" && e.amount === 0n && e.repaid !== null && e.loan_token !== null;
 /**
- * The word of a line that only a margin account has: a move into it, back to the exchange balance or out to the
- * wallet; a loan made when an order was posted; a payment of the loan alone. `order`: the line names its order after
- * the word. Null: the line is not one of these.
+ * The word of a line that only a margin account has: a move into it or back to the exchange balance; a loan made
+ * when an order was posted; a payment of the loan alone. `order`: the line names its order after the word. Null: the
+ * line is not one of these (a move that names no place the page knows among them).
  */
 export function marginLine(e: Pick<Entry, "what" | "amount" | "repaid" | "loan_token" | "order" | "to">): { word: string; order: boolean } | null {
     if (repaidAlone(e)) return e.order !== null ? { word: "Repaid from order", order: true } : { word: "Repaid from cancelled orders", order: false };
     if (e.what === "BORROW") return e.order !== null ? { word: "Borrowed for order", order: true } : { word: "Borrowed", order: false };
-    const moved = e.what === "MOVE" ? (e.to === "MARGIN" ? "Moved to margin" : e.to === "SPOT" ? "Moved to spot" : e.to === "WALLET" ? "Moved to wallet" : null) : null;
+    const moved = e.what === "MOVE" ? (e.to === "MARGIN" ? "Moved to margin" : e.to === "SPOT" ? "Moved to spot" : null) : null;
     return moved ? { word: moved, order: false } : null;
 }
 /**

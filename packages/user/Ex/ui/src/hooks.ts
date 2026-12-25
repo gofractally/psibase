@@ -61,8 +61,10 @@ export type Target = "SPOT" | "MARGIN";
  * summed). DEPOSIT, WITHDRAW: between their wallet and the exchange. ENTER, EXIT: a pool.
  */
 export type What = "DEPOSIT" | "WITHDRAW" | "FILL" | "PAYOUT" | "ENTER" | "EXIT" | "BORROW" | "MOVE" | "FORCED_COVER";
-/** Where a move of funds goes: into the margin account of a market, out of it to the exchange balance, or out of it to the person's own balance. */
+/** A place funds are moved between (the Transfer sheet's From and To): the margin account of a market, the exchange balance, the person's own balance. */
 export type MoveTo = "MARGIN" | "SPOT" | "WALLET";
+/** Where a MOVE line's funds went: into the margin account of a market, or out of it to the exchange balance. (Out to the person's own balance is that move and then a withdrawal: two lines.) */
+export type MovedTo = "MARGIN" | "SPOT";
 export type ReceiptState = "APPLIED" | "REFUSED";
 /** NONE: no expiration. ARMED: permission held, the plugin will send the cancel. ASK: no permission, the view asks at the time. DUE: the time has passed and the cancel is not yet in a block. */
 export type AutoState = "NONE" | "ARMED" | "ASK" | "DUE";
@@ -259,7 +261,7 @@ export type Entry = {
     interest: Quantity | null;
     loan_token: TokenId | null;
     /** A MOVE: where to. */
-    to: MoveTo | null;
+    to: MovedTo | null;
 };
 
 /** What an order would do now. For a market order: kind STANDARD and `at_least`; `rests*` are then null / 0. */
