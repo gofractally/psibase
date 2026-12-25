@@ -387,6 +387,27 @@ fn admit_stored_code(tc: &TransactionContext, key: &[u8], value: &[u8], local: b
     tc.admit_code(&code.codeHash, &module, code.vmVersion, local)
 }
 
+/// What a row of a database that is billed is counted as
+/// (doc/consensus/storage-billing.md): the fixed function of the lengths
+/// of its key and its value. A ROW OF STORED CODE is counted, in place of
+/// its value's length, as 4 times the size its code inflates to: the
+/// compiled form a node keeps is about 4 times the module, whatever the
+/// compressed bytes come to (doc/consensus/claims.md, section 5). The
+/// same count is taken off when the row is removed. `value` is a row the
+/// write check has passed, or one that is stored (C++ `storedRowCost`).
+fn stored_row_cost(db: DbId, full_key: &[u8], value: &[u8]) -> u64 {
+    let mut value_len = value.len() as u64;
+    if db == DbId::Native
+        && full_key.len() >= 2
+        && native_table_of(full_key) == nt::CODE_BY_HASH_TABLE
+    {
+        if let Ok(code) = psio::pssz::try_from_pssz_trusted::<CodeByHashRow>(value) {
+            value_len = 4 * u64::from(code.inflatedSize);
+        }
+    }
+    psibase::storage_cost(full_key.len() as u64, value_len)
+}
+
 /// The refusal of code whose stated size is above the limit (the
 /// library's provisional limit, until the chain sets another).
 pub(crate) const CODE_ABOVE_THE_LIMIT: &str = "the code states a size above the limit for a module";
@@ -1466,33 +1487,33 @@ fn kv_put_impl(
             // Storage billing (doc/consensus/storage-billing.md): the two
             // counters of the database only grow, by what the row costs:
             // a fixed function of the two lengths, the same on every chain.
-            let cost = psibase::storage_cost(full_key.len() as u64, value.len() as u64);
             if w.refundable {
                 let existing = database.kv_get_raw(bucket_db, &full_key)?;
-                {
-                    let mut usage = tc.storage_usage.get();
-                    match &existing {
-                        None => usage.objectiveAdded += cost,
-                        Some(existing) => {
-                            let old =
-                                psibase::storage_cost(full_key.len() as u64, existing.len() as u64);
-                            if cost > old {
-                                usage.objectiveAdded += cost - old;
-                            } else {
-                                usage.objectiveRemoved += old - cost;
-                            }
-                        }
-                    }
-                    tc.storage_usage.set(usage);
-                }
-                // nativeConstrained is both refundable and chargeable
+                // nativeConstrained is both refundable and chargeable: its
+                // rows are held to their rules before they are counted
+                // (a row of stored code is counted by what it states).
                 if bucket_db == DbId::Native {
                     verify_write_constrained(tc, &full_key, value, existing.as_deref())?;
                     admit_stored_code(tc, &full_key, value, false)?;
                 }
+                let cost = stored_row_cost(bucket_db, &full_key, value);
+                let mut usage = tc.storage_usage.get();
+                match &existing {
+                    None => usage.objectiveAdded += cost,
+                    Some(existing) => {
+                        let old = stored_row_cost(bucket_db, &full_key, existing);
+                        if cost > old {
+                            usage.objectiveAdded += cost - old;
+                        } else {
+                            usage.objectiveRemoved += old - cost;
+                        }
+                    }
+                }
+                tc.storage_usage.set(usage);
             } else {
                 // The write-only database: a row there is never read back
                 // by the node, so every put is billed as a new row.
+                let cost = psibase::storage_cost(full_key.len() as u64, value.len() as u64);
                 let mut usage = tc.storage_usage.get();
                 usage.writeOnlyAdded += cost;
                 tc.storage_usage.set(usage);
@@ -1572,8 +1593,7 @@ fn kv_remove_key(
                     verify_remove_constrained(tc, full_key, &existing)?;
                 }
                 let mut usage = tc.storage_usage.get();
-                usage.objectiveRemoved +=
-                    psibase::storage_cost(full_key.len() as u64, existing.len() as u64);
+                usage.objectiveRemoved += stored_row_cost(bucket_db, full_key, &existing);
                 tc.storage_usage.set(usage);
             }
         }

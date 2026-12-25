@@ -546,6 +546,77 @@ fn a_code_row_is_held_to_the_size_stated_for_it() {
     );
 }
 
+/// The data of a run of the conformance service that opens the native
+/// database to read and write and removes one row.
+fn native_remove(key: &[u8]) -> Vec<u8> {
+    let word = |data: &mut Vec<u8>, n: u32| data.extend_from_slice(&n.to_le_bytes());
+    let bytes = |data: &mut Vec<u8>, b: &[u8]| {
+        data.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        data.extend_from_slice(b);
+    };
+    let mut data = MAGIC.to_vec();
+    word(&mut data, 11);
+    word(&mut data, 2);
+    bytes(&mut data, &[]);
+    word(&mut data, 3);
+    word(&mut data, 17);
+    word(&mut data, 0);
+    bytes(&mut data, key);
+    data
+}
+
+/// Storage billing of stored code (doc/consensus/claims.md, section 5;
+/// storage-billing.md): a code row is counted as its key and 4 times the
+/// size its code inflates to, whatever the compressed bytes come to, when
+/// it is written, and the same is taken off when it is removed.
+#[test]
+fn a_code_row_is_counted_as_four_times_what_it_inflates_to() {
+    let mut chain = Chain::new("stored-code-counted");
+    chain.set_privileged(true);
+    let none = psibase::StorageUsage {
+        objectiveAdded: 0,
+        objectiveRemoved: 0,
+        writeOnlyAdded: 0,
+        writeOnlyRemoved: 0,
+    };
+    for size in [0usize, 1, 1_000, 100_000] {
+        // (a kind of code the chain does not run: no admission rule)
+        let stored = psibase::CodeByHashRow::of_module(&vec![7u8; size], 1, 1);
+        let key = psio::to_key(&stored.key());
+        let value = psio::to_pssz(&stored);
+        let counted = psibase::storage_cost(key.len() as u64, 4 * size as u64);
+        assert_ne!(
+            counted,
+            psibase::storage_cost(key.len() as u64, value.len() as u64),
+            "{size}: the row's own length would count the same"
+        );
+        let (trace, usage) = chain.run_usage(native_put(&key, &value));
+        assert_eq!(trace.error_text(), None, "{size}");
+        assert_eq!(
+            usage,
+            psibase::StorageUsage {
+                objectiveAdded: counted,
+                ..none.clone()
+            },
+            "{size}: written"
+        );
+        // the same row again: nothing is added
+        let (trace, usage) = chain.run_usage(native_put(&key, &value));
+        assert_eq!(trace.error_text(), None, "{size}");
+        assert_eq!(usage, none, "{size}: written again");
+        let (trace, usage) = chain.run_usage(native_remove(&key));
+        assert_eq!(trace.error_text(), None, "{size}");
+        assert_eq!(
+            usage,
+            psibase::StorageUsage {
+                objectiveRemoved: counted,
+                ..none.clone()
+            },
+            "{size}: removed"
+        );
+    }
+}
+
 /// What the C++ answers do not cover, because a chain service cannot reach
 /// it: the checks behind `isLocal`, and the modes other than `transaction`.
 #[test]
