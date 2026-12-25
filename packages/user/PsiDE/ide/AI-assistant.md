@@ -140,3 +140,9 @@ clpsi pside agent --project ./hall --tool git-diff --from main --to feature/rece
 ```
 
 A model session with `--output` can write a separate checkout into a new directory. Git reads support ordinary SHA-1 repositories with loose or packed objects, within the local snapshot limits of 30,000 objects, 128 MiB and 256 branches. Git worktrees linked by a `.git` file, alternate object directories and partial clones are outside this reader’s scope. Diffs compare working files with HEAD or a selected revision. The original index stays untouched, and staging state is not copied.
+
+## Apple Intelligence through Home
+
+On an eligible Mac, open **AI → Add model → Apple Intelligence** and follow the direct download instructions for Psibase AI when a verified build is available. In Safari or the Dock web app enable its Web Extension for your trusted Home network. Choose **Check availability** in AI, add the model and share it with PsiDE. Choose **AI → Refresh models** in PsiDE and select **Apple Intelligence** through @ai. The native application window and AI settings may close.
+
+Apple handles short text reviews and draft edits on this Mac. Long files can exceed the device context. The plugin sends no tools, images or API keys. Check the proposed edit before applying it. A missing extension or unsupported request fails locally. Model selection never switches to a remote provider on failure.

@@ -1,5 +1,6 @@
-import test from "node:test";
 import assert from "node:assert/strict";
+import test from "node:test";
+
 import { aiReply, aiRequest, discoverAI } from "../ai-client.mjs";
 
 const prompt =
@@ -31,12 +32,18 @@ test("Shared providers preserve the debugger, preview and chain tool schemas", (
       choices: [
         {
           finish_reason: "tool_calls",
-          message: { content: null, tool_calls: [{ function: command }] },
+          message: {
+            content: null,
+            tool_calls: [{ function: command }],
+          },
         },
       ],
     };
     const reply = aiReply(format === "chat" ? chat : output, format, prompt);
-    assert.deepEqual(JSON.parse(reply), { tool: "debug", action: "stepInto" });
+    assert.deepEqual(JSON.parse(reply), {
+      tool: "debug",
+      action: "stepInto",
+    });
   }
   assert.throws(() => aiReply(output, "responses", "No debug capability."));
   assert.throws(() =>
@@ -60,7 +67,10 @@ function station(handler) {
       calls.push(method);
       switch (method) {
         case "ai_status":
-          return JSON.stringify({ ...provider, connection: "single" });
+          return JSON.stringify({
+            ...provider,
+            connection: "single",
+          });
         case "ai_submit": {
           const req = JSON.parse(args.request);
           assert.equal(req.input.input, prompt);
@@ -181,7 +191,10 @@ test("Opening is silent and only an explicit refresh can ask to share models", a
         submitted.push(JSON.parse(args.request));
         return "job";
       case "ai_poll":
-        return JSON.stringify({ state: "done", reply: JSON.stringify(output) });
+        return JSON.stringify({
+          state: "done",
+          reply: JSON.stringify(output),
+        });
       default:
         throw Error("Unexpected plugin call");
     }
@@ -218,8 +231,16 @@ test("Discovery rejects stale account results and ignores unpinned, duplicate or
       model,
       model,
       { ...model, connection: "other", provider: "unknown" },
-      { ...model, connection: "embedding", capabilities: { chat: false } },
-      { ...model, connection: "no-tools", capabilities: { tools: false } },
+      {
+        ...model,
+        connection: "embedding",
+        capabilities: { chat: false },
+      },
+      {
+        ...model,
+        connection: "no-tools",
+        capabilities: { tools: false },
+      },
     ],
   });
   plugin.call = async () => response;
@@ -235,4 +256,40 @@ test("Discovery rejects stale account results and ignores unpinned, duplicate or
     discoverAI(plugin, { interactive: true }),
     /Home account changed/,
   );
+});
+
+test("Apple Intelligence uses bounded draft messages through Home without function tools", async () => {
+  const apple = {
+    ...local,
+    provider: "apple",
+    model: "apple-on-device",
+    connection: "connected",
+    capabilities: { tools: false, chat: true, vision: false },
+  };
+  const model = await discoverAI({
+    state: () => ({ user: "test", session: 1 }),
+    call: async () => JSON.stringify({ models: [apple] }),
+  });
+  assert.equal(model.length, 1);
+  const request = aiRequest(apple, "Describe this file.");
+  assert.equal(request.connection, apple.connection);
+  assert.equal(request.input.tools, undefined);
+  assert.equal(request.input.response_format.type, "json_object");
+  assert.match(request.input.messages[0].content, /PsiDE/);
+  assert.throws(() => aiRequest(apple, "a".repeat(10801)));
+  assert.throws(() =>
+    aiRequest(apple, "preview", "data:image/jpeg;base64,AAAA"),
+  );
+});
+
+test("On-device prompts preserve literal source, the latest task and credential checks", async () => {
+  const { makePrompt } = await import("../ai-core.mjs");
+  const path = "src/main.tsx",
+    content = 'const title = "Hello";\nrender(title)';
+  const files = new Map([[path, new TextEncoder().encode(content)]]);
+  const build = (text) => makePrompt(files, new Set([path]), text, [], true);
+  const value = build("Rename the title");
+  assert(value.includes(content));
+  assert(value.endsWith("Rename the title"));
+  assert.throws(() => build('password="ABCDEFGHIJKL"'));
 });

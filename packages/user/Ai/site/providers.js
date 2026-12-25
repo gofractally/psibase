@@ -17,7 +17,7 @@ export const cloud = {
   grok: { name: "Grok · xAI", origin: "https://api.x.ai" },
 };
 export const providerName = (provider) =>
-  cloud[provider]?.name || "Local model";
+  provider === "apple" ? "Apple Intelligence" : cloud[provider]?.name || "Local model";
 
 export function modelOptions(list, models, app) {
   list.replaceChildren();

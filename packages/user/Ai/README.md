@@ -1,6 +1,12 @@
 # AI in Home
 
-`@ai` is an installable account with a settings screen, a permission prompt and a Rust client plugin. After setup, **close AI**. An installed game can ask for a move and an editor can request function calls through the same connection. The requesting app, Home, Supervisor and Vault handle the request in the browser. No companion process is required.
+`@ai` is an installable account with a settings screen, a permission prompt and a Rust client plugin. After setup, **close AI**. An installed game can ask for a move and an editor can request function calls through the same connection. The requesting app, Home, Supervisor and Vault handle the request in the browser. Cloud providers and local servers use the browser directly. Apple Intelligence uses a sandboxed Safari Web Extension.
+
+## Use the on-device Mac model
+
+Select **Apple Intelligence** and follow the [Mac setup guide](apple/README.md). The network can supply a directly downloadable companion when a verified Developer ID release is available. This works with Safari Web Extensions in Mac Dock web apps. No App Store account or API key is required for inference.
+
+The `apple` provider serves `apple-on-device` as a chat model. Its short text requests support focused PsiDE reviews and draft edits, legal move choices and ordinary text. The provider rejects image input and tool calls. Each request starts a new native session. There is no cloud fallback. Approve a call count and duration. Exact token usage is unavailable. If you will be offline, open the application and prepare Home permissions before disconnecting. The model can work without network access in that session. A new sign-in, loading an approval page or opening uncached applications can still require connectivity.
 
 ## Add models and choose what to share
 
@@ -189,3 +195,15 @@ Use `--provider claude`, `--provider gemini`, `--provider grok` or `--provider o
 Run with `--loopback` to exercise the model list and inference on an actual HTTP fixture. Run with `--fallback` to check manual selection when the directory is unavailable.
 
 Use `--lmstudio` or `--ollama` separately to exercise the optional discovery routes and strict filters. Run `--duel` with the multi-player solo preview of Cryptopoly installed to verify independent approvals, two provider connections and legal turns in a single round.
+
+## Test on-device inference
+
+Use the [native and WebKit tests](apple/README.md#build-and-test) on an eligible Mac with Apple Intelligence ready. The installed Home test uses the same disposable network variables and profile copy as [the provider tests](test/home.mjs). Set `APPLE_NATIVE_HARNESS` to the absolute path of the sandboxed NativeHarness executable. From the repo root run each command separately.
+
+```sh
+node packages/user/Ai/test/apple-home.mjs
+node packages/user/Ai/test/apple-home.mjs --game
+node packages/user/Ai/test/apple-home.mjs --absent
+```
+
+The Home checks run in Chromium. A test adapter links the production extension scripts to the native message handler. Inference runs locally after the browser disconnects. The separate WebKit check loads the actual extension in a disposable web view. Verify signed installation in Safari and the Dock web app on a clean machine before general distribution.

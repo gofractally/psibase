@@ -4,6 +4,7 @@
 //! approvals and request validation. Supervisor and Vault hold credentials.
 //! The settings page has no part in executing any inference request.
 mod anthropic;
+mod apple;
 mod catalog;
 mod discovery;
 use catalog::{current, edit, Catalog, Sharing};
@@ -313,6 +314,7 @@ struct Board {
     asks: BTreeMap<String, Pending>,
     jobs: BTreeMap<String, Job>,
     setup: Option<Setup>,
+    apple_setup: Option<String>,
 }
 enum Accepted {
     Job(String),
@@ -323,6 +325,13 @@ impl Board {
     fn sync(&mut self, catalog: Catalog) -> Vec<(String, String)> {
         if self.catalog == catalog {
             return Vec::new();
+        }
+        if catalog
+            .models
+            .iter()
+            .any(|m| m.station.provider == apple::PROVIDER)
+        {
+            self.apple_setup = None;
         }
         let previous = std::mem::replace(&mut self.catalog, catalog);
         let active = self.invalidate(|s, catalog| {
@@ -485,6 +494,16 @@ impl Board {
             return Err(reject());
         }
         let expires = now + u64::from(seconds) * 1000;
+        if limit != 0
+            && self
+                .asks
+                .get(key)
+                .is_some_and(|p| p.scope.provider == apple::PROVIDER)
+        {
+            return Err(denied(
+                "Use call and time limits for Apple Intelligence. Token usage is unavailable.",
+            ));
+        }
         let ask = self.asks.remove(key).ok_or_else(reject)?;
         if ask.expires <= now || !self.catalog.permits(&ask.scope) {
             return Err(reject());
@@ -565,6 +584,11 @@ async fn credential(provider: &str, mut request: Value) -> Result<Value> {
     serde_json::from_str(&reply).map_err(|_| denied("Invalid Supervisor response."))
 }
 async fn abort(provider: &str, id: &str) {
+    // Native messaging cannot interrupt the system model. The removed
+    // job cannot deliver its result when the outstanding call returns.
+    if provider == apple::PROVIDER {
+        return;
+    }
     let _ = credential(provider, json!({"action":"cancel","job":id})).await;
 }
 async fn install(mut next: Station, status: &Value, upgrade_from: Option<&str>) -> Result<()> {
@@ -590,39 +614,44 @@ async fn execute(app: &str, key: &str) -> Result<Value> {
     let Some(task) = board(|b, now| b.take(app, key, now))? else {
         return Ok(json!({"state":"running"}));
     };
-    let reply = credential(&station.provider, json!({
-        "action":"request","version":station.version,"method":"POST",
-        "path":task.path,"body":task.body,"headers":{"Content-Type":"application/json"},"job":key
-    })).await;
+    let mut counts = None;
+    let answer = if station.provider == apple::PROVIDER {
+        apple::infer(&task.body).await
+    } else {
+        let request = json!({
+            "action":"request","version":station.version,"method":"POST",
+            "path":task.path,"body":task.body,"headers":{"Content-Type":"application/json"},"job":key
+        });
+        let reply = credential(&station.provider, request).await;
+        // Provider error bodies may include submitted content or parts of a
+        // bearer token. Never send those diagnostics to another application.
+        reply
+            .map_err(|_| denied("AI request unavailable. Check the active connection and Vault."))
+            .and_then(|mut value| {
+                let status = value["status"]
+                    .as_u64()
+                    .filter(|n| *n <= 599)
+                    .ok_or_else(reject)? as u32;
+                let Value::String(body) = value["body"].take() else {
+                    return Err(reject());
+                };
+                let valid = provider::answer(status, body)?;
+                let response: Value = serde_json::from_str(&valid).map_err(|_| reject())?;
+                counts = Counts::read(&station.provider, &response);
+                if station.provider == "claude" {
+                    let normalized = anthropic::answer(response)?.to_string();
+                    if normalized.len() > LIMIT {
+                        return Err(denied("Model response exceeded 1 MiB."));
+                    }
+                    Ok(normalized)
+                } else {
+                    Ok(valid)
+                }
+            })
+    };
     if current().await?.get(&station.id) != Some(&station) {
         return Err(reject());
     }
-    let mut counts = None;
-    // Provider error bodies may include submitted content or parts of a
-    // bearer token. Never send those diagnostics to another application.
-    let answer = reply
-        .map_err(|_| denied("AI request unavailable. Check the active connection and Vault."))
-        .and_then(|mut value| {
-            let status = value["status"]
-                .as_u64()
-                .filter(|n| *n <= 599)
-                .ok_or_else(reject)? as u32;
-            let Value::String(body) = value["body"].take() else {
-                return Err(reject());
-            };
-            let valid = provider::answer(status, body)?;
-            let response: Value = serde_json::from_str(&valid).map_err(|_| reject())?;
-            counts = Counts::read(&station.provider, &response);
-            if station.provider == "claude" {
-                let normalized = anthropic::answer(response)?.to_string();
-                if normalized.len() > LIMIT {
-                    return Err(denied("Model response exceeded 1 MiB."));
-                }
-                Ok(normalized)
-            } else {
-                Ok(valid)
-            }
-        });
     board(|b, _| b.finish(app, key, counts))?;
     Ok(match answer {
         Ok(reply) => json!({"state":"done","reply":reply}),
@@ -704,6 +733,9 @@ impl ApiHandler for Ai {
     async fn connect(&self, config: String) -> Result<String> {
         owner()?;
         let v = parse(&config)?;
+        if v["provider"] == apple::PROVIDER {
+            return apple::connect(&v).await;
+        }
         let next = if v.get("model").is_some() {
             Station::from_config(&v)?
         } else {
@@ -789,6 +821,12 @@ impl ApiHandler for Ai {
             }
             states.insert(provider, state);
         }
+        if let Some(version) = apple::version(&all)? {
+            saved.push(apple::PROVIDER);
+            origins[apple::PROVIDER] = json!(apple::ORIGIN);
+            discovery[apple::PROVIDER] = json!({"origin":apple::ORIGIN,"version":version});
+            states.insert(apple::PROVIDER, Value::Null);
+        }
         let facts = metadata::read().await?;
         let models: Vec<_> = all
             .models
@@ -845,7 +883,14 @@ impl ApiHandler for Ai {
     }
     async fn forget_provider(&self, provider: String) -> Result<()> {
         owner()?;
-        credential(&provider, json!({"action":"forget"})).await?;
+        if provider != apple::PROVIDER {
+            credential(&provider, json!({"action":"forget"})).await?;
+        } else {
+            board(|b, _| {
+                b.apple_setup = None;
+                Ok(())
+            })?;
+        }
         board(|b, _| {
             b.observations.remove(&provider);
             Ok(())

@@ -417,7 +417,10 @@ mod tests {
         let mut ids = std::collections::BTreeSet::new();
         CATALOG.with(|all| {
             for r in all.as_array().unwrap() {
-                assert!(CLOUD.contains(&r["provider"].as_str().unwrap()));
+                assert!(
+                    r["provider"] == apple::PROVIDER
+                        || CLOUD.contains(&r["provider"].as_str().unwrap())
+                );
                 assert!(r["sources"]
                     .as_array()
                     .unwrap()

@@ -181,7 +181,13 @@ pub(super) async fn edit(update: impl FnOnce(&mut Catalog) -> Result<()>) -> Res
 
 pub(super) fn describe(station: &Station, state: &Value, private: bool) -> Value {
     let mut row = station.config();
-    let saved = station.matches(state) && state["version"] == station.version;
+    let saved = if station.provider == apple::PROVIDER {
+        station.model == apple::MODEL
+            && station.origin == apple::ORIGIN
+            && !station.version.is_empty()
+    } else {
+        station.matches(state) && state["version"] == station.version
+    };
     row["ready"] = json!(saved && station.connected);
     if let Some(left) = state["remaining"].as_u64() {
         row["remaining"] = json!(left.min(72));
@@ -214,7 +220,11 @@ pub(super) async fn available(app: &str, ask: bool) -> Result<String> {
     let mut rows = Vec::new();
     let mut states = BTreeMap::new();
     for s in targets {
-        if !states.contains_key(&s.provider) {
+        if s.provider == apple::PROVIDER {
+            // Keep the shared list offline and silent. Only an explicit
+            // AI setup action or approved inference contacts the extension.
+            states.insert(s.provider.clone(), Value::Null);
+        } else if !states.contains_key(&s.provider) {
             let state = credential(&s.provider, json!({"action":"status"}))
                 .await
                 .unwrap_or_default();

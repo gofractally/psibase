@@ -2,6 +2,10 @@
 
 Connect OpenAI, Claude, Gemini, Grok and a local OpenAI-compatible server. Keep several models ready at once, including multiple models on the same provider key. Enter each API key directly in Vault.
 
+## Use Apple Intelligence on a Mac
+
+Choose **Apple Intelligence** to see setup instructions and check availability. A supported Mac with macOS 26 or later, a downloaded Apple Intelligence model and the Psibase AI Safari Web Extension can process short text requests offline in Safari and a Mac Dock web app. The Mac companion is distributed separately. No API key or local server is required. Approve each app by call count and duration.
+
 ## Find models
 
 AI asks the provider or local server for its model list. Search by name or filter by capabilities, context window and estimated input or output price. Select one or several models and choose **Add selected**. If a provider does not offer a list, you can still enter a model ID manually. A model with an unknown value will stay out of results when you filter on that value. Expand the price line for limits and sources. Your provider determines the actual charges.

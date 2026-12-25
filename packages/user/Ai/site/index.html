@@ -32,6 +32,30 @@
           </div>
           <label for="cloud-provider">Provider</label>
           <select id="cloud-provider"></select>
+          <div id="apple-settings" hidden>
+            <div class="device-intro">
+              <img src="./icon.svg" alt="" width="44" height="44" />
+              <div>
+                <h3>Psibase AI for Mac</h3>
+                <p>Use Apple Intelligence offline. No API key or per-token fee.</p>
+              </div>
+            </div>
+            <p class="hint">Requires an Apple Intelligence–capable Mac with macOS 26 or later, the downloaded model and Safari or a Safari Dock web app.</p>
+            <div class="row">
+              <a id="apple-download" hidden download="Psibase-AI-macOS.zip">Download for Mac</a>
+              <span id="apple-release">A signed Mac download is not available on this network yet.</span>
+            </div>
+            <details id="apple-instructions">
+              <summary>Set up Safari or a Dock web app</summary>
+              <ol>
+                <li>Open the downloaded ZIP. Move Psibase AI to Applications and open it once.</li>
+                <li>Open Settings → Extensions in Safari or in the Home web app. Turn on Psibase AI and allow access for this trusted Home network.</li>
+                <li>Reload Home, return here and check availability. Add the model and choose which apps may use it.</li>
+              </ol>
+              <p class="hint">The extension connects Supervisor to the model on this Mac. It needs no local server or open companion window.</p>
+            </details>
+            <p id="apple-status" role="status"></p>
+          </div>
           <div id="local-settings" hidden>
             <div class="server-fields">
               <label
@@ -180,9 +204,9 @@
               </div>
             </details>
             <p class="hint" id="discovery-error" role="alert"></p>
-            <p class="hint">
+            <p class="hint" id="discovery-hint">
               Models stay private until you share them. Some may lack chat or
-              tool support. Loading the list uses your Vault request allowance.
+              tool support. Provider directory requests count toward any Vault request limit.
             </p>
           </div>
           <p class="hint" id="setup-note"></p>

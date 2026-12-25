@@ -147,6 +147,9 @@ pub(super) fn payload(input: &Value, s: &Station, scope: &Scope) -> Result<Strin
         obj.insert(dest.into(), value);
     }
     let mut payload = Value::Object(obj);
+    if s.provider == super::apple::PROVIDER {
+        super::apple::validate(&payload)?;
+    }
     if s.provider == "claude" {
         payload = super::anthropic::payload(payload)?;
     }

@@ -54,7 +54,19 @@ plugin.onState(async (state) => {
       return;
     }
     const provider = cloud[connection.provider];
+    const apple =
+      connection.provider === "apple" &&
+      connection.origin === "on-device" &&
+      connection.model === "apple-on-device";
+    if (apple) {
+      $("tokens").hidden = true;
+      $("tokens").disabled = true;
+      document.querySelector('label[for="tokens"]').hidden = true;
+      $("token-note").textContent =
+        "Apple Intelligence runs on this Mac. Limit calls and time. Token counts are unavailable.";
+    }
     if (
+      !apple &&
       connection.provider !== "local" &&
       (!provider || provider.origin !== connection.origin)
     )
@@ -65,9 +77,11 @@ plugin.onState(async (state) => {
       $("model-info").replaceChildren(specs(connection), rates(connection));
     }
     $("purpose").textContent = scope.purpose;
-    $("details").textContent = provider
-      ? `Data goes to ${provider.name} (${provider.origin}). Each call may cost money. Token limits do not cap spending.`
-      : `Data goes to your local server at ${connection.origin}.`;
+    $("details").textContent = apple
+      ? "Text goes to the on-device model through the Psibase AI Safari extension. No cloud provider or API key is used."
+      : provider
+        ? `Data goes to ${provider.name} (${provider.origin}). Each call may cost money. Token limits do not cap spending.`
+        : `Data goes to your local server at ${connection.origin}.`;
     $("scope").textContent =
       "The app controls the data sent. Requests may include " +
       [

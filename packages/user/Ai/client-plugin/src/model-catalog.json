@@ -1,5 +1,15 @@
 [
   {
+    "provider": "apple",
+    "ids": ["apple-on-device"],
+    "contextWindow": 4096,
+    "maxInputTokens": null,
+    "maxOutputTokens": 1024,
+    "capabilities": {"chat":true,"tools":false,"vision":false,"structuredOutput":false,"reasoning":false},
+    "pricing": {"input":0,"output":0,"source":"Apple Foundation Models","asOf":"2026-12-25","note":"On this Mac. No per-token fee. The companion limits replies to 1,024 tokens and requests to 11,200 bytes of text."},
+    "sources": ["https://developer.apple.com/videos/play/meet-with-apple/205/","https://developer.apple.com/documentation/updates/foundationmodels"]
+  },
+  {
     "provider": "claude",
     "ids": ["claude-sonnet-5-6"],
     "contextWindow": 1000000,

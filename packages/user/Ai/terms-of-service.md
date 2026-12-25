@@ -11,3 +11,8 @@ The selected provider receives submitted data and may process or retain it under
 Estimates use standard text rates per million tokens. Rates, limits and capabilities can vary by account or change over time. Cloud requests may incur charges, including for work you cancel. Review billing settings with your provider and restrict your key to a dedicated project. A call or token limit cannot guarantee a spending cap.
 
 AI displays session usage from provider reports. Token limits count reported input and output together. Usage is reported after each call, so the last call can exceed the limit. Missing reports are excluded from the totals and stop further calls under a token-limited permission. Check the provider’s records for billed usage.
+
+
+## Apple Intelligence
+
+When you choose Apple Intelligence, Supervisor sends the approved text to the Psibase AI Safari Web Extension in this network’s Supervisor frame. Its native handler uses the model installed on your Mac. The result goes back to the calling app, which can use or share it according to that app’s terms. Only grant extension access on trusted networks. This integration does not send a cloud fallback request. If the model is unavailable, the call fails. Limits on calls and time apply. Exact token counts are unavailable.

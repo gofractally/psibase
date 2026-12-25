@@ -594,3 +594,21 @@ button:focus-visible {
     padding: 9px;
   }
 }
+
+#apple-settings {
+  margin: 18px 0;
+  padding: 18px;
+  border-radius: 14px;
+  background: #f0f6ed;
+  border: 1px solid var(--edge);
+}
+.device-intro { display: flex; align-items: center; gap: 14px; }
+.device-intro img { border-radius: 11px; }
+.device-intro h3 { margin: 0; font-size: 18px; letter-spacing: -0.02em; }
+.device-intro p, #apple-settings .row, #apple-instructions { font-size: 14px; }
+#apple-settings .row { margin: 14px 0; }
+#apple-release { overflow-wrap: anywhere; color: var(--green); }
+#apple-instructions summary { cursor: pointer; font-weight: 650; }
+#apple-instructions li + li { margin-top: 8px; }
+#apple-status:not(:empty) { margin-top: 12px; font-weight: 600; }
+#apple-download { background: var(--green); color: white; font-weight: 600; padding: 10px 14px; text-decoration: none; border-radius: 10px; }

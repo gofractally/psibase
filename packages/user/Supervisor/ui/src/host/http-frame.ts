@@ -1,3 +1,4 @@
+import { onDevice } from "./on-device";
 import type { OutsideFor } from "./outside-client";
 import type { VaultAnswer } from "../vault-client";
 import { checkedInput, checkedPolicy, HTTP_TIMEOUT, record, validId, validName, type HttpInput, type HttpPolicy, type HttpResult } from "./http-policy";
@@ -8,6 +9,7 @@ type Trust = {
     vault: (op: object) => Promise<VaultAnswer>;
     show: (who: OutsideFor, ticket: string) => Promise<void>;
     send: Transport;
+    device?: typeof onDevice;
 };
 const denied = (): never => {
     throw Error("This HTTP connection is unavailable or outside its approved scope.");
@@ -16,7 +18,7 @@ const states = new Set(["ready", "missing", "pending", "declined", "expired", "e
 
 // Only the plugin's broker-stamped service and the initiating page can
 // select a connection. Never forward an arbitrary Vault operation or reply.
-export function makeCredentialDoor({ vault, show, send }: Trust): CredentialDoor {
+export function makeCredentialDoor({ vault, show, send, device = onDevice }: Trust): CredentialDoor {
     const inFlight = new Map<string, Map<string, AbortController>>();
     return async (text, who, signal) => {
         let req: unknown;
@@ -25,7 +27,19 @@ export function makeCredentialDoor({ vault, show, send }: Trust): CredentialDoor
         } catch {
             return denied();
         }
-        if (!record(req) || !who.chain || !who.user || !who.via || !who.app || !validName(req.name)) return denied();
+        if (!record(req) || !who.chain || !who.user || !who.via || !who.app) return denied();
+        // An independent, keyless transport. No HTTP destination or Vault key
+        // is involved. Only the installed AI plugin may make this call.
+        if (req.action === "onDevice") {
+            if (who.via !== "ai" || !record(req.request) || text.length > 65536) return denied();
+            const { action, input } = req.request;
+            if (action === "status" && who.app === "ai") return device({ action }, signal);
+            if (action === "infer" && who.app !== "ai" && record(input) && input.model === "apple-on-device" &&
+                Array.isArray(input.messages) && !("tools" in input))
+                return device({ action, input }, signal);
+            return denied();
+        }
+        if (!validName(req.name)) return denied();
         const { name, action, ticket, job, version } = req;
         const owner = who.via === who.app;
         const scope = JSON.stringify([who.chain, who.user, who.via, name]);

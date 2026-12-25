@@ -1292,7 +1292,7 @@
     },
     "sdk/client-api.json": {
       "bytes": 460367,
-      "sha256": "6fa9790f1b9d25b30ac4b767c7a961e2f37e13960775279f5da237d11a617e52"
+      "sha256": "85bcd41a0f423640622c3a13447d150f56f8264986f8674d0f9c90009ecb5b52"
     },
     "sdk/cpp-inputs.json": {
       "bytes": 1671,

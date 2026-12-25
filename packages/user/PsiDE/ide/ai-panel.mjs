@@ -1,19 +1,19 @@
-import { discoverAI, providers } from "./ai-client.mjs";
 import { createAgentChain } from "./ai-chain.mjs";
-import { createDebugger } from "./debug.mjs";
-import { createPreview } from "./ai-preview.mjs";
-import { pickCheckout } from "./ai-checkout.mjs";
-import {
-  workspaceIndex,
-  agentContext,
-  draftGit,
-  toolPrompt,
-  runAgent,
-  changed,
-} from "./ai-workspace.mjs";
-import { source, makePrompt, propose, demo } from "./ai-core.mjs";
-import { practiceReply } from "./ai-practice.mjs";
 import { checkDraft } from "./ai-check.mjs";
+import { pickCheckout } from "./ai-checkout.mjs";
+import { discoverAI, providers } from "./ai-client.mjs";
+import { demo, makePrompt, propose, source } from "./ai-core.mjs";
+import { practiceReply } from "./ai-practice.mjs";
+import { createPreview } from "./ai-preview.mjs";
+import {
+  agentContext,
+  changed,
+  draftGit,
+  runAgent,
+  toolPrompt,
+  workspaceIndex,
+} from "./ai-workspace.mjs";
+import { createDebugger } from "./debug.mjs";
 
 // The hosted dev chain pairs only with its own local companion. Never
 // derive a model endpoint from a URL parameter, app manifest or project.
@@ -91,7 +91,12 @@ export function attachAssistant({ snapshot, openCopy }) {
   // removal cannot redirect an existing chat to a different model.
   const sharedModels = new Map();
   const selectedModel = () => sharedModels.get(mode.value);
-  const modeType = () => (selectedModel() ? "shared" : mode.value);
+  const modeType = () =>
+    selectedModel()?.provider === "apple"
+      ? "onDevice"
+      : selectedModel()
+        ? "shared"
+        : mode.value;
   const sharedKey = (m) => "shared:" + m.connection;
   const labels = {
     apple: "Apple Intelligence",
@@ -380,6 +385,8 @@ export function attachAssistant({ snapshot, openCopy }) {
             manual: "Fallback for a separate chat. No automatic transfer.",
             practice:
               "Offline simulator with three commands. No model or API key.",
+            onDevice:
+              "Apple Intelligence via Home · Short questions and draft edits on this Mac. No cloud requests or tools.",
             apple:
               "On this Mac · Best for short requests and small files. No API key.",
             studio:
@@ -646,7 +653,13 @@ export function attachAssistant({ snapshot, openCopy }) {
     focusedFiles();
     try {
       if (!valid()) throw Error("The workspace changed. Reset the chat.");
-      const prompt = makePrompt(draft, selected, task.value, history);
+      const prompt = makePrompt(
+        draft,
+        selected,
+        task.value,
+        history,
+        modeType() === "onDevice",
+      );
       request = { prompt, question: task.value.trim() };
       $("raw").value = prompt;
       $("reply").value = "";
@@ -895,7 +908,10 @@ export function attachAssistant({ snapshot, openCopy }) {
           approved = true;
           checked = result.report.built;
           log("Local check passed", result.report.message, "a-ok");
-          history.push({ role: "diagnostic", text: result.report.message });
+          history.push({
+            role: "diagnostic",
+            text: result.report.message,
+          });
           say("Ready to open as a new project. Your original is unchanged.");
         } else say("No files changed.");
         return;
@@ -908,6 +924,14 @@ export function attachAssistant({ snapshot, openCopy }) {
       } else if (mode.value === "practice") {
         reply = practiceReply(prompt);
         from = "Practice · simulated reply";
+      } else if (modeType() === "onDevice") {
+        const model = selectedModel();
+        from = "Apple Intelligence · @ai";
+        request = null;
+        $("raw").value = "";
+        controls();
+        say("Waiting for Apple Intelligence on this Mac…");
+        reply = await model.ask(prompt, signal);
       } else if (["studio", "apple"].includes(mode.value)) {
         const which = mode.value;
         from = labels[which];
@@ -1116,7 +1140,9 @@ export function attachAssistant({ snapshot, openCopy }) {
     for (const [key, shared] of sharedModels)
       options.push([
         key,
-        shared.model + " · @ai · " + providers[shared.provider],
+        shared.provider === "apple"
+          ? "Apple Intelligence · @ai"
+          : shared.model + " · @ai · " + providers[shared.provider],
       ]);
     if (relay) options.push(["relay", "OpenAI · " + relay.model]);
     for (const m of companion?.models || [])

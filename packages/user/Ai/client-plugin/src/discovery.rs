@@ -34,6 +34,9 @@ impl Station {
 }
 
 async fn connection(provider: &str) -> Result<(Station, &'static str)> {
+    if provider == apple::PROVIDER {
+        return Ok((apple::connection().await?, "apple"));
+    }
     let state = credential(provider, json!({"action":"status"})).await?;
     let s = Station::saved_connection(provider, &state)?;
     if !s.listing_allowed(&state) {
@@ -159,6 +162,9 @@ impl Listing {
 
 pub(super) async fn list(provider: &str) -> Result<String> {
     let (station, api) = connection(provider).await?;
+    if provider == apple::PROVIDER {
+        return apple::list(&station).await;
+    }
     let mut listing = Listing::default();
     let mut next = Some(station.list_path().to_owned());
     while let Some(path) = next {
@@ -218,6 +224,11 @@ fn select(config: &Value, s: &Station) -> Result<Vec<Station>> {
             .as_str()
             .filter(|m| clean_id(m))
             .ok_or_else(|| denied("Choose a valid model ID."))?;
+        if s.provider == apple::PROVIDER && value != apple::MODEL {
+            return Err(denied(
+                "Only the on-device Apple Intelligence model is available.",
+            ));
+        }
         if seen.insert(value) {
             chosen.push(Station {
                 id: id()?,
@@ -236,6 +247,11 @@ pub(super) async fn add(config: &Value) -> Result<()> {
     // A manual ID follows exactly the same validation. Some providers only
     // list public names, and some local servers have no listing endpoint.
     edit(|catalog| {
+        if provider == apple::PROVIDER
+            && apple::version(catalog)?.as_ref() != Some(&station.version)
+        {
+            return Err(reject());
+        }
         for s in models {
             if !catalog.models.iter().any(|m| {
                 m.station.connected
@@ -366,6 +382,29 @@ mod tests {
         }
         config["models"] = json!(["good", ""]);
         assert!(select(&config, &station).is_err());
+    }
+
+    #[test]
+    fn apple_picker_accepts_only_the_enabled_device_and_model() {
+        let s = Station {
+            id: id().unwrap(),
+            version: "current".into(),
+            connected: true,
+            provider: apple::PROVIDER.into(),
+            model: apple::MODEL.into(),
+            origin: apple::ORIGIN.into(),
+        };
+        let approved = json!({"provider":s.provider, "origin":s.origin,"version":s.version,"models":[s.model]});
+        assert_eq!(select(&approved, &s).unwrap().len(), 1);
+        for (field, value) in [
+            ("version", json!("forgotten")),
+            ("origin", json!("https://elsewhere.invalid")),
+            ("models", json!([apple::MODEL, "unexpected-model"])),
+        ] {
+            let mut invalid = approved.clone();
+            invalid[field] = value;
+            assert!(select(&invalid, &s).is_err());
+        }
     }
 
     #[test]

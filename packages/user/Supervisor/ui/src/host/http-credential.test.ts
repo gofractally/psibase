@@ -352,3 +352,25 @@ describe("HTTP credential transport", () => {
         await expect(credentialFetch(policy, request, secret, signal, send)).rejects.toThrow(/unreadable/);
     });
 });
+
+describe("Apple Intelligence", () => {
+    it("uses the stamped AI service and never a credential or fetch", async () => {
+        const never = vi.fn(async (): Promise<never> => { throw Error("unexpected"); });
+        const device = vi.fn(async () => "{}");
+        const door = makeCredentialDoor({ vault: never, show: never, send: never, device });
+        const status = { action: "status" };
+        const infer = { action: "infer", input: { model: "apple-on-device", messages: [] } };
+        const signal = new AbortController().signal;
+        const send = (request: object, who = delegated) => door(JSON.stringify({ action: "onDevice", request }), who, signal);
+        await send(status, owner);
+        await send(infer);
+        expect(device.mock.calls).toEqual([[status, signal], [infer, signal]]);
+        await expect(send(status)).rejects.toThrow();
+        await expect(send(infer, owner)).rejects.toThrow();
+        await expect(send(infer, { ...delegated, via: "malicious" })).rejects.toThrow();
+        await expect(send({ ...infer, input: { ...infer.input, tools: [] } })).rejects.toThrow();
+        await expect(send({ ...infer, input: { ...infer.input, model: "other" } })).rejects.toThrow();
+        expect(device).toHaveBeenCalledTimes(2);
+        expect(never).not.toHaveBeenCalled();
+    });
+});

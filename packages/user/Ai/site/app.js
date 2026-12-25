@@ -1,3 +1,4 @@
+import { appleRelease } from "./apple-release.js";
 import { specs, rates } from "./model-info.js";
 import { modelBrowser } from "./discovery.js";
 import { clientPlugin } from "/common/common-lib.js";
@@ -36,7 +37,15 @@ const button = (text, action, secondary = true) => {
   if (secondary) item.className = "secondary";
   return item;
 };
-const providers = [...Object.keys(cloud), "local"];
+const providers = [...Object.keys(cloud), "apple", "local"];
+if (appleRelease) {
+  const link = $("apple-download");
+  link.href = "./Psibase-AI-macOS.zip";
+  link.hidden = false;
+  $("apple-release").textContent =
+    "Developer ID · Apple notarized · " + appleRelease.size + " MB";
+  $("apple-release").title = "SHA-256 " + appleRelease.sha256;
+}
 const browse = modelBrowser(call, perform, () => {
   editing = false;
   $("active").scrollIntoView({ block: "start" });
@@ -53,7 +62,7 @@ for (const provider of providers) {
   const add = button("", () => configure(provider), false);
   add.id = "connect-" + provider;
   $("cloud-actions").prepend(add);
-  if (provider !== "local") {
+  if (cloud[provider]) {
     const replace = button("Replace key", () => configure(provider, true));
     replace.id = "replace-" + provider;
     $("replace-actions").append(replace);
@@ -62,7 +71,15 @@ for (const provider of providers) {
 function choose() {
   const provider = picker.value;
   const local = provider === "local";
-  const origin = local ? address() : cloud[provider].origin;
+  const origin = local
+    ? address()
+    : provider === "apple"
+      ? "on-device"
+      : cloud[provider].origin;
+  const apple = provider === "apple";
+  $("apple-settings").hidden = !apple;
+  $("manual").hidden = apple;
+  $("discovery-hint").hidden = apple;
   const record = state?.discovery?.[provider];
   const sameType =
     !local || (record?.localApi ?? "compatible") === localApi.value;
@@ -73,34 +90,32 @@ function choose() {
   const legacy = existing && !record && sameType;
   for (const key of providers) {
     $("connect-" + key).hidden = provider !== key || !!discovery;
-    if (key !== "local")
-      $("replace-" + key).hidden = provider !== key || !existing;
+    if (cloud[key]) $("replace-" + key).hidden = provider !== key || !existing;
   }
-  $("connect-" + provider).textContent = legacy
-    ? "Allow model discovery"
-    : local
-      ? "Connect local server"
-      : "Connect " + cloud[provider].name.split(" · ")[0];
+  $("connect-" + provider).textContent = apple
+    ? "Check availability"
+    : legacy
+      ? "Allow model discovery"
+      : local
+        ? "Connect local server"
+        : "Connect " + cloud[provider].name.split(" · ")[0];
   $("local-settings").hidden = !local;
-  $("use-local").hidden = local || !!discovery || legacy;
+  $("use-local").hidden = apple || local || !!discovery || legacy;
   $("cloud-actions").hidden = !!discovery;
-  $("key-state").textContent = local
-    ? "ON THIS DEVICE"
-    : existing
-      ? "KEY SAVED"
-      : "VIA VAULT";
-  $("destination").hidden = local;
+  $("key-state").textContent =
+    local || apple ? "ON THIS DEVICE" : existing ? "KEY SAVED" : "VIA VAULT";
+  $("destination").hidden = local || apple;
   $("destination").textContent = local ? "" : origin;
-  $("switch-note").hidden = local || !existing;
+  $("switch-note").hidden = apple || local || !existing;
   const note = $("connection-note");
-  note.hidden = !!discovery;
+  note.hidden = apple || !!discovery;
   note.textContent = legacy
     ? "Review a one-time request in Vault to let AI read the list of models on this connection."
     : local
       ? "Connect to see the models your server offers."
       : "Enter your API key in Vault. AI will fetch the models available to your key so you can choose which to add.";
   const hint = $("setup-note");
-  hint.hidden = local && (!saved("local") || (existing && sameType));
+  hint.hidden = apple || (local && (!saved("local") || (existing && sameType)));
   hint.textContent = local
     ? existing
       ? "Changing the server type requires approval in Vault and clears sharing and permissions for local models."
@@ -108,6 +123,12 @@ function choose() {
     : "Cloud calls can incur charges. Check your provider’s spending limits and browser access.";
   // Polling settings must never refetch an unchanged provider list.
   browse(provider, $("setup").hidden ? undefined : discovery, state?.models);
+  if (apple && discovery)
+    $("apple-status").textContent = state.models.some(
+      (m) => m.provider === "apple",
+    )
+      ? "Apple Intelligence is in Your models."
+      : "Select the on-device model below.";
 }
 picker.onchange = localApi.onchange = choose;
 $("origin").oninput = choose;
@@ -242,7 +263,9 @@ function keysList() {
     forget.id = provider === state.provider ? "forget" : "forget-" + provider;
     forget.setAttribute(
       "aria-label",
-      "Forget " + providerName(provider) + " connection in Vault",
+      "Forget " +
+        providerName(provider) +
+        (provider === "apple" ? " on this device" : " connection in Vault"),
     );
     row.append(name, forget);
     list.append(row);
@@ -283,6 +306,7 @@ function setState(current) {
   const initial = !state;
   state = current;
   $("retry").hidden = true;
+  if (!current.discovery?.apple) $("apple-status").textContent = "";
   if (initial || current.setupProvider) {
     picker.value =
       current.setupProvider ||
@@ -462,9 +486,27 @@ async function perform(action, done, failed) {
 }
 function configure(provider, replace = false) {
   const local = provider === "local";
-  const origin = local ? address() : cloud[provider].origin;
+  const origin = local
+    ? address()
+    : provider === "apple"
+      ? "on-device"
+      : cloud[provider].origin;
   if (local && !/^http:\/\/(localhost|127\.0\.0\.1):[1-9]\d{0,4}$/.test(origin))
     return say("Enter your local server’s HTTP address and port.");
+  if (provider === "apple") {
+    const status = $("apple-status");
+    status.textContent = "Checking this Mac…";
+    return perform(
+      () => call("connect", { config: JSON.stringify({ provider, origin }) }),
+      () => {
+        status.textContent = "Apple Intelligence is ready on this Mac.";
+      },
+      (e) => {
+        status.textContent = e.message;
+        $("apple-instructions").open = true;
+      },
+    );
+  }
   const upgrade =
     !replace &&
     saved(provider) &&
