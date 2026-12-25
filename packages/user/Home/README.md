@@ -373,7 +373,11 @@ Each with the alternative that was not taken.
       under way, so it does not keep Settings from being shown
       (`desk.ts welcomeUnderWay`, `main.ts settingsWanted`). A welcome
       UNDER WAY is as before: Settings pressed ends it, and a reload goes
-      on at its step.
+      on at its step. The same holds for a welcome that is only now borne
+      out by the invite's record (`desk.ts borneOutWelcomeDoes`): where
+      the person opened Settings while the record was read, it is kept
+      waiting and offered at the first page; at the first page it starts;
+      with an app in front nothing is kept, as before.
     - *A welcome page is never in the dock's address.* The address during a
       step is the app's alone (`/@profiles/`), and the dock, having an
       itinerary that stands at that app, shows the step there. (When this

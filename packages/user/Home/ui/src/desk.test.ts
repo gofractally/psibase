@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain, welcomeLater, welcomeUnderWay, waitingWelcomeFires } from "./desk";
+import { HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain, welcomeLater, welcomeUnderWay, waitingWelcomeFires, borneOutWelcomeDoes } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -542,6 +542,29 @@ describe("a welcome that waits, and Settings (waitingWelcomeFires, welcomeUnderW
     });
     it("no welcome is none under way", () => {
         expect(welcomeUnderWay(undefined)).toBe(false);
+    });
+});
+
+describe("an arrival's welcome, once the invite's record has borne it out, at the place the person is by then (borneOutWelcomeDoes)", () => {
+    // (The dock's own first page, nothing kept, on the way nowhere, no app in front: each test changes one thing.)
+    const first = { kept: false, next: false, active: false, pathname: "/", settings: false };
+    it("STARTS at the dock's first page", () => {
+        expect(borneOutWelcomeDoes(first)).toBe("start");
+    });
+    it("WAITS where the account was on its way somewhere: it is taken there", () => {
+        expect(borneOutWelcomeDoes({ ...first, next: true })).toBe("wait");
+    });
+    it("WAITS AT SETTINGS: a person who opened Settings meanwhile is not shown the welcome over it (gofractally/psibase#3293)", () => {
+        expect(borneOutWelcomeDoes({ ...first, settings: true })).toBe("wait");
+    });
+    it("does nothing where the person went to an app meanwhile", () => {
+        expect(borneOutWelcomeDoes({ ...first, active: true })).toBe("nothing");
+    });
+    it("does nothing at an address that is not the dock's own", () => {
+        expect(borneOutWelcomeDoes({ ...first, pathname: "/@forum/c/dev" })).toBe("nothing");
+    });
+    it("does not take the place of a welcome that is kept already", () => {
+        expect(borneOutWelcomeDoes({ ...first, kept: true })).toBe("nothing");
     });
 });
 

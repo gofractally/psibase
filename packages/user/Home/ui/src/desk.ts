@@ -160,6 +160,23 @@ export const welcomeUnderWay = (welcome: Welcome | undefined): boolean => welcom
  */
 export const waitingWelcomeFires = (welcome: Welcome | undefined, place: { settings: boolean }): boolean => welcome?.later === true && !place.settings;
 
+/**
+ * WHAT AN ARRIVAL'S WELCOME DOES ONCE THE INVITE'S RECORD HAS BORNE IT OUT, at the place the person is BY THEN: the
+ * record is read after the page is up, and they may have gone somewhere meanwhile.
+ * - "wait": the account was on its way somewhere (`next`) and was taken there. Or the person is AT SETTINGS
+ *   (`settings`: the dock's own address with a fragment, no app in front): they asked for Settings, and are not
+ *   shown a welcome over it (gofractally/psibase#3293). Kept (`welcomeLater`), and offered at the first page.
+ * - "start": at the dock's own first page, with no app in front: its first step is shown now.
+ * - "nothing": a welcome is kept already (`kept`); or an app is in front (`active`: they went there themselves), or
+ *   the address is not the dock's own. None is kept then, as it never was.
+ */
+export const borneOutWelcomeDoes = (at: { kept: boolean; next: boolean; active: boolean; pathname: string; settings: boolean }): "start" | "wait" | "nothing" => {
+    if (at.kept) return "nothing";
+    if (at.next) return "wait";
+    if (at.active || at.pathname !== "/") return "nothing";
+    return at.settings ? "wait" : "start";
+};
+
 /** The app `home` names in a destination: the dock itself, whose own address says which app and where. */
 const DOCK = "home";
 /** The most of a destination that is read (the sign-up service keeps no more). */
