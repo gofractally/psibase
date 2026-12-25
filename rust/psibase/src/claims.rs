@@ -142,6 +142,8 @@ pub enum NotCode {
     BytesAfterTheEnd,
     /// It inflates to more than the limit it was read with.
     TooLarge,
+    /// It inflates to another size than was stated for it.
+    OtherSize,
 }
 
 impl core::fmt::Display for NotCode {
@@ -150,6 +152,7 @@ impl core::fmt::Display for NotCode {
             NotCode::NotAStream => "the code is not one complete Brotli stream",
             NotCode::BytesAfterTheEnd => "bytes follow the end of the code's Brotli stream",
             NotCode::TooLarge => "the code inflates to more than the limit",
+            NotCode::OtherSize => "the code does not inflate to the size stated for it",
         })
     }
 }
@@ -159,9 +162,8 @@ impl std::error::Error for NotCode {}
 /// Inflates `code`, handing what comes out to `take` piece by piece, and
 /// gives the number of bytes that came out. No more than `limit` bytes are
 /// ever made: a stream that holds more is refused as soon as it is known
-/// to. The one inflater of code in Rust: a node's compiler, the checker of
-/// a code claim and a tool all read code with it, so that they agree on
-/// what is code.
+/// to. The one inflater of code in Rust: a node and a tool both read code
+/// with it, so that they agree on what is code.
 fn inflate_code_with(
     code: &[u8],
     limit: u64,
@@ -218,145 +220,44 @@ pub fn inflated_size(code: &[u8], limit: u64) -> Result<u64, NotCode> {
     inflate_code_with(code, limit, |_| {})
 }
 
+/// A module as code: one Brotli stream that [`stored_module`] takes back,
+/// made at the encoder's highest quality with a window of at most 16 MiB
+/// and never the large-window extension. What is stated with it is the
+/// module's own length.
+///
+/// Every Rust tool and plugin compresses with this, so the same module
+/// gives the same code from each of them. Another encoder, or another
+/// version of this one, may give other bytes for the same module, and so
+/// another hash and another id: to compare deployed code with a build,
+/// inflate and compare the modules, never the ids.
+pub fn compress_code(module: &[u8]) -> Vec<u8> {
+    let params = brotli::enc::BrotliEncoderParams {
+        quality: 11,
+        lgwin: 24,
+        large_window: false,
+        size_hint: module.len(),
+        ..Default::default()
+    };
+    let mut code = Vec::new();
+    brotli::BrotliCompress(&mut &module[..], &mut code, &params)
+        .expect("compressing from memory into memory does not fail");
+    code
+}
+
 /// PROVISIONAL: the most a module may inflate to unless the chain has set
 /// another limit.
 pub const MAX_INFLATED_CODE: u32 = 16 * 1024 * 1024;
 
-/// The data of the claim that states what code inflates to (section 5 of
-/// `doc/consensus/claims.md`; gofractally/psibase#2480). Its proof is
-/// empty; its checker is the standard checker `verify-brotli`.
-///
-/// It says: in this transaction there is an action whose data holds, from
-/// `offset` on, `size` bytes whose SHA-256 is `codeHash`, and those bytes
-/// are one Brotli stream that inflates to exactly `inflatedSize` bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(non_snake_case)]
-pub struct CodeSize {
-    /// SHA-256 of the compressed bytes: the hash the code is known by.
-    pub codeHash: Checksum256,
-    pub inflatedSize: u32,
-    /// Where the bytes begin in the data of the action that holds them.
-    pub offset: u32,
-    /// How many bytes: the compressed code, whole.
-    pub size: u32,
-}
-
-/// Why a claim of [`CodeSize`] does not hold.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CodeSizeRefusal {
-    /// The claim's data is not the 44 bytes.
-    NotTheClaim,
-    /// The proof is not empty.
-    ProofNotEmpty,
-    /// The claim is of no transaction, or its bytes are not one.
-    NoTransaction,
-    /// No action's data holds bytes with that hash at that place.
-    NotInTheTransaction,
-    /// The bytes are there and are not code.
-    NotCode(NotCode),
-    /// They inflate to another size than stated.
-    OtherSize,
-}
-
-impl core::fmt::Display for CodeSizeRefusal {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            CodeSizeRefusal::NotTheClaim => f.write_str("the claim's data is not 44 bytes"),
-            CodeSizeRefusal::ProofNotEmpty => f.write_str("a claim about code has no proof"),
-            CodeSizeRefusal::NoTransaction => f.write_str("the claim is of no transaction"),
-            CodeSizeRefusal::NotInTheTransaction => {
-                f.write_str("no action holds bytes with the claim's hash at its place")
-            }
-            CodeSizeRefusal::NotCode(why) => why.fmt(f),
-            CodeSizeRefusal::OtherSize => {
-                f.write_str("the code does not inflate to the size the claim states")
-            }
-        }
-    }
-}
-
-impl std::error::Error for CodeSizeRefusal {}
-
-impl CodeSize {
-    /// The size of the claim's data.
-    pub const BYTES: usize = 44;
-
-    /// Where the code begins in the data of a `setCode` it is given to
-    /// directly: after the size of the fixed part (4), the account (8),
-    /// `vmType`, `vmVersion` and the code's offset (4).
-    pub const OFFSET_IN_SET_CODE: u32 = 18;
-
-    /// The claim's data: the hash, then the three numbers, least
-    /// significant byte first.
-    pub fn to_bytes(&self) -> [u8; Self::BYTES] {
-        let mut bytes = [0u8; Self::BYTES];
-        bytes[..32].copy_from_slice(&self.codeHash);
-        bytes[32..36].copy_from_slice(&self.inflatedSize.to_le_bytes());
-        bytes[36..40].copy_from_slice(&self.offset.to_le_bytes());
-        bytes[40..].copy_from_slice(&self.size.to_le_bytes());
-        bytes
-    }
-
-    /// The claim that data is, where it is the 44 bytes.
-    pub fn from_bytes(data: &[u8]) -> Option<CodeSize> {
-        let n = |at: usize| Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
-        (data.len() == Self::BYTES).then_some(())?;
-        Some(CodeSize {
-            codeHash: data[..32].try_into().ok()?,
-            inflatedSize: n(32)?,
-            offset: n(36)?,
-            size: n(40)?,
-        })
-    }
-
-    /// The claim for `code` where it sits in `action_data` (the first
-    /// place it is found), stating that it inflates to `inflated_size`.
-    /// `None` where the data does not hold the code. For a signer, which
-    /// has the module and so knows the size without inflating.
-    pub fn of(action_data: &[u8], code: &[u8], inflated_size: u32) -> Option<CodeSize> {
-        let offset = match code.len() {
-            0 => 0,
-            n => action_data.windows(n).position(|window| window == code)?,
-        };
-        Some(CodeSize {
-            codeHash: sha256(code),
-            inflatedSize: inflated_size,
-            offset: offset.try_into().ok()?,
-            size: code.len().try_into().ok()?,
-        })
-    }
-
-    /// THE CHECKER'S WHOLE RULE: does the claim with the data `claim` and
-    /// the proof `proof` hold for the packed `transaction` it is a claim
-    /// of (`None`: it is of none, as a claim of a block's header is)?
-    ///
-    /// The actions are tried in order; the first whose data holds bytes
-    /// with the hash at the place decides, since bytes with one hash are
-    /// the same bytes wherever they are.
-    pub fn holds(
-        claim: &[u8],
-        proof: &[u8],
-        transaction: Option<&[u8]>,
-    ) -> Result<(), CodeSizeRefusal> {
-        let stated = CodeSize::from_bytes(claim).ok_or(CodeSizeRefusal::NotTheClaim)?;
-        if !proof.is_empty() {
-            return Err(CodeSizeRefusal::ProofNotEmpty);
-        }
-        let transaction = transaction
-            .and_then(|packed| psio::from_pssz::<crate::Transaction>(packed).ok())
-            .ok_or(CodeSizeRefusal::NoTransaction)?;
-        let (from, to) = (stated.offset as usize, stated.offset as u64 + stated.size as u64);
-        let code = transaction
-            .actions
-            .iter()
-            .filter_map(|action| action.rawData.get(from..usize::try_from(to).ok()?))
-            .find(|bytes| sha256(bytes) == stated.codeHash)
-            .ok_or(CodeSizeRefusal::NotInTheTransaction)?;
-        match inflated_size(code, stated.inflatedSize as u64) {
-            Ok(size) if size == stated.inflatedSize as u64 => Ok(()),
-            Ok(_) | Err(NotCode::TooLarge) => Err(CodeSizeRefusal::OtherSize),
-            Err(why) => Err(CodeSizeRefusal::NotCode(why)),
-        }
+/// THE RULE A NODE HOLDS STORED CODE TO (section 5): the module that
+/// `code` holds, where `code` is one Brotli stream that inflates to
+/// exactly `inflated_size` bytes, the size its uploader stated and was
+/// charged for. Never more than that is inflated, whatever the stream
+/// holds. Whether the module is then admitted is the engine's rule.
+pub fn stored_module(code: &[u8], inflated_size: u32) -> Result<Vec<u8>, NotCode> {
+    match inflate_code(code, inflated_size as u64) {
+        Ok(module) if module.len() == inflated_size as usize => Ok(module),
+        Ok(_) | Err(NotCode::TooLarge) => Err(NotCode::OtherSize),
+        Err(why) => Err(why),
     }
 }
 

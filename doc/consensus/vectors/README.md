@@ -32,7 +32,7 @@ suites read, so neither implementation can change a format alone.
 | `signed-transaction.json` | not yet (`../claims.md`, sections 2 to 4; gofractally/psibase#3275) | `rust/psibase/tests/claims_vectors.rs` (the id, what a key signs, the block an index names; the `header` cases not yet); written by `claim_vectors.py` in this directory, which packs by itself |
 | `claim-gas.json` | not yet (`../claims.md`, section 7) | `rust/psibase/tests/claims_vectors.rs` (every member); written by `claim_vectors.py` |
 | `code-id.json` | not yet (`../claims.md`, section 5) | `rust/psibase/tests/claims_vectors.rs` (every member); written by `claim_vectors.py` |
-| `code-size.json` | not yet (`../claims.md`, section 5) | `rust/psibase/tests/claims_vectors.rs` (every member); written by `claim_vectors.py` |
+| `stored-code.json` | not yet (`../claims.md`, section 5) | `rust/psibase/tests/claims_vectors.rs` (`streams`, `stated`; the bytes of `setCode` from step 3); written by `claim_vectors.py` |
 
 ## The rule
 

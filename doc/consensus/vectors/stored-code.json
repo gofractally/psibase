@@ -1,0 +1,171 @@
+{
+ "about": "gofractally/psibase#3275 and #2480: code is stored as one Brotli stream, and its uploader states what it inflates to. Bytes are lower-case hex.",
+ "rule": [
+  "code is exactly one complete Brotli stream as RFC 7932 defines it: no byte after its end, not cut short, no dictionary given to the decoder, not the large-window extension",
+  "whoever stores code states the size it inflates to; a node that is given the code to store inflates it, never past the stated size, and refuses it unless it is one stream that inflates to exactly that size",
+  "the hash a code is known by, and its id, are of the compressed bytes"
+ ],
+ "setCode": {
+  "note": "setCode(service, vmType, vmVersion, inflatedSize, code): the data of the action for the first stream of `streams`",
+  "service": "00000000881d5824",
+  "method": "00000000008ad36d",
+  "account": "00000000008f1709",
+  "vmType": 0,
+  "vmVersion": 0,
+  "inflatedSize": 16,
+  "code": "f000100061736d010000000005046e616d650103",
+  "codeHash": "423346ca77884d35350f95e4b05ea23a4743edc3dee2dc4cd55f528adb182df6",
+  "data": "1200000000000000008f170900001000000012000000f000100061736d010000000005046e616d650103"
+ },
+ "streams": [
+  {
+   "name": "a module kept as it is, in one meta-block that is not compressed",
+   "code": "f000100061736d010000000005046e616d650103",
+   "outcome": "accepted",
+   "inflatedSize": 16,
+   "inflatedHash": "a5b5c3a157c26bf90cc45aae02e8913192b845b7b920590f7bee16e4143d9a1e"
+  },
+  {
+   "name": "a module as the reference encoder compresses it at its highest quality",
+   "code": "a17015c0219f8e99d28524764310bedb7d8fe9309103f6164a7a627f231831a39180cd42603f535bf45479117e1ff2d2ef3e2a02",
+   "outcome": "accepted",
+   "inflatedSize": 687,
+   "inflatedHash": "681783a2a61becfea4b32a5aa5a8d8343a495a142ada7527da1df4daf51bf8b2"
+  },
+  {
+   "name": "the empty stream: nothing comes out of it",
+   "code": "06",
+   "outcome": "accepted",
+   "inflatedSize": 0,
+   "inflatedHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+   "name": "the empty stream as the reference encoder writes it",
+   "code": "3f",
+   "outcome": "accepted",
+   "inflatedSize": 0,
+   "inflatedHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+   "name": "a byte after the end of the stream",
+   "code": "f000100061736d010000000005046e616d65010300",
+   "outcome": "refused"
+  },
+  {
+   "name": "the stream without its last byte",
+   "code": "f000100061736d010000000005046e616d6501",
+   "outcome": "refused"
+  },
+  {
+   "name": "the stream cut in the middle of the module",
+   "code": "f000100061736d010000",
+   "outcome": "refused"
+  },
+  {
+   "name": "the compressed stream without its last byte",
+   "code": "a17015c0219f8e99d28524764310bedb7d8fe9309103f6164a7a627f231831a39180cd42603f535bf45479117e1ff2d2ef3e2a",
+   "outcome": "refused"
+  },
+  {
+   "name": "the compressed stream twice",
+   "code": "a17015c0219f8e99d28524764310bedb7d8fe9309103f6164a7a627f231831a39180cd42603f535bf45479117e1ff2d2ef3e2a02a17015c0219f8e99d28524764310bedb7d8fe9309103f6164a7a627f231831a39180cd42603f535bf45479117e1ff2d2ef3e2a02",
+   "outcome": "refused"
+  },
+  {
+   "name": "the large-window extension (an empty stream that asks for a window of 2^25)",
+   "code": "11d9",
+   "outcome": "refused",
+   "note": "not RFC 7932. Some decoders take it unless told not to: the reference command-line tool does, and so does the Rust decoder by default"
+  },
+  {
+   "name": "a module that was not compressed",
+   "code": "0061736d01000000",
+   "outcome": "refused"
+  },
+  {
+   "name": "no bytes at all",
+   "code": "",
+   "outcome": "refused"
+  }
+ ],
+ "stated": [
+  {
+   "name": "the size the module has",
+   "code": "f000100061736d010000000005046e616d650103",
+   "inflatedSize": 16,
+   "outcome": "accepted"
+  },
+  {
+   "name": "the size the compressed module has",
+   "code": "a17015c0219f8e99d28524764310bedb7d8fe9309103f6164a7a627f231831a39180cd42603f535bf45479117e1ff2d2ef3e2a02",
+   "inflatedSize": 687,
+   "outcome": "accepted"
+  },
+  {
+   "name": "nothing, stated for the empty stream",
+   "code": "06",
+   "inflatedSize": 0,
+   "outcome": "accepted"
+  },
+  {
+   "name": "one byte less than the module has",
+   "code": "f000100061736d010000000005046e616d650103",
+   "inflatedSize": 15,
+   "outcome": "refused"
+  },
+  {
+   "name": "one byte more than the module has",
+   "code": "f000100061736d010000000005046e616d650103",
+   "inflatedSize": 17,
+   "outcome": "refused"
+  },
+  {
+   "name": "one byte less than the compressed module has",
+   "code": "a17015c0219f8e99d28524764310bedb7d8fe9309103f6164a7a627f231831a39180cd42603f535bf45479117e1ff2d2ef3e2a02",
+   "inflatedSize": 686,
+   "outcome": "refused"
+  },
+  {
+   "name": "one byte more than the compressed module has",
+   "code": "a17015c0219f8e99d28524764310bedb7d8fe9309103f6164a7a627f231831a39180cd42603f535bf45479117e1ff2d2ef3e2a02",
+   "inflatedSize": 688,
+   "outcome": "refused"
+  },
+  {
+   "name": "nothing, stated for a module",
+   "code": "f000100061736d010000000005046e616d650103",
+   "inflatedSize": 0,
+   "outcome": "refused"
+  },
+  {
+   "name": "the largest number, stated for a module",
+   "code": "f000100061736d010000000005046e616d650103",
+   "inflatedSize": 4294967295,
+   "outcome": "refused"
+  },
+  {
+   "name": "one byte, stated for the empty stream",
+   "code": "06",
+   "inflatedSize": 1,
+   "outcome": "refused"
+  },
+  {
+   "name": "the right size for a stream with a byte after its end",
+   "code": "f000100061736d010000000005046e616d65010300",
+   "inflatedSize": 16,
+   "outcome": "refused"
+  },
+  {
+   "name": "the right size for a stream cut short",
+   "code": "f000100061736d010000000005046e616d6501",
+   "inflatedSize": 16,
+   "outcome": "refused"
+  },
+  {
+   "name": "the size of a module that was not compressed",
+   "code": "0061736d01000000",
+   "inflatedSize": 8,
+   "outcome": "refused"
+  }
+ ]
+}
