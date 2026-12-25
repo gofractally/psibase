@@ -5370,3 +5370,175 @@ TEST_CASE("x-admin vault: on a node that is not a test node a secret key's sessi
       CHECK(names() == std::vector<std::string>{"x-signup.github"});
    }
 }
+
+// ---------------------------------------------------------------------------
+// A SECRET KEY'S CHALLENGES ARE GOOD FOR WHAT THEY WERE GIVEN FOR, ONCE, AND
+// FOR THEIR LIFETIME; and the route of the test node's password is gone.
+
+TEST_CASE("x-admin key: a challenge of a set-up is not one of a sign-in, nor the other way round")
+{
+   // With the key itself, and its true proof for the route it is sent to:
+   // what is refused is the challenge, for what it was given for. (The
+   // fault: one kind of challenge taken for the other, so that a proof
+   // made for a set-up signs somebody in, or a sign-in's sets an admin up.)
+   Fixture f{Fixture::production};
+   f.start(password);
+   const auto key = AdminKey::of(0x75);
+
+   // A SET-UP'S CHALLENGE, AT THE SIGN-IN'S FINISH. It is given while the
+   // node has no admin; the node's admin then becomes this key (the row is
+   // put here, so that the one-time password stays unspent for below).
+   {
+      auto setUp = as<KeyChallenge>(f.keyEnrollBegin());
+      REQUIRE(setUp.vault.has_value());
+      {
+         auto row = XAdmin{}.open<AdminChallengeTable>().get(setUp.challenge);
+         REQUIRE(row.has_value());
+         CHECK(row->purpose == AdminChallengeRow::keyEnroll);
+      }
+      f.enrolledKey(key);
+      REQUIRE(f.state().keyAdmin);
+      auto box = boxBytes(*setUp.vault, key.unlock);
+      for (std::string purpose : {"sign-in", "enroll"})
+      {
+         INFO(purpose);
+         auto reply = f.keyFinish(setUp.challenge,
+                                  key.proof(purpose, adminHost, setUp.challenge, box), box);
+         INFO(text(reply));
+         CHECK(reply.status == HttpStatus::forbidden);
+         CHECK(said(reply) == "The challenge was not given for a sign-in with a secret key, was "
+                              "used, or has expired");
+         CHECK(cookieOf(reply).empty());
+      }
+   }
+
+   // A SIGN-IN'S CHALLENGE, AT THE SET-UP'S FINISH. It is given while the
+   // admin is a key; the node then has no admin again (which no route
+   // does: the row is taken out here) and is armed as before.
+   {
+      auto signIn = f.keyBegin();
+      REQUIRE(signIn.vault.has_value());
+      {
+         auto row = XAdmin{}.open<AdminChallengeTable>().get(signIn.challenge);
+         REQUIRE(row.has_value());
+         CHECK(row->purpose == AdminChallengeRow::keySignIn);
+      }
+      {
+         auto table = XAdmin{}.open<AdminPasskeyTable>();
+         auto row   = table.get({});
+         REQUIRE(row.has_value());
+         table.remove(*row);
+      }
+      REQUIRE(!f.state().enrolled);
+      REQUIRE(f.state().armed);
+      auto box = boxBytes(*signIn.vault, key.unlock);
+      for (std::string purpose : {"enroll", "sign-in"})
+      {
+         INFO(purpose);
+         auto reply = f.keyEnrollFinish(signIn.challenge, key.publicKey,
+                                        key.proof(purpose, adminHost, signIn.challenge, box), box);
+         INFO(text(reply));
+         CHECK(reply.status == HttpStatus::badRequest);
+         CHECK(said(reply) == "The challenge was not given for setting up a secret key, was used, "
+                              "or has expired");
+         CHECK(cookieOf(reply).empty());
+         CHECK(!f.state().enrolled);
+      }
+   }
+
+   // (Each with a challenge of its own kind is taken: what was refused
+   // above was the challenge, and nothing about the key or its proofs.)
+   REQUIRE(as<VaultSignedIn>(f.keyEnroll(key)).vault == "made");
+   CHECK(f.keySignIn(key).status == HttpStatus::ok);
+}
+
+TEST_CASE("x-admin key: a challenge past its lifetime is refused, at a set-up and at a sign-in")
+{
+   Fixture f{Fixture::production};
+   f.start(password);
+   const auto key = AdminKey::of(0x76);
+   auto now = []
+   {
+      return std::chrono::duration_cast<std::chrono::microseconds>(
+                 std::chrono::system_clock::now().time_since_epoch())
+          .count();
+   };
+   // The challenge's record: of this kind, good for this long from now (give
+   // or take the test's own time), and then as it is one microsecond after
+   auto runOut = [&](const std::string& challenge, std::uint8_t purpose, std::int64_t seconds)
+   {
+      auto table = XAdmin{}.open<AdminChallengeTable>();
+      auto row   = table.get(challenge);
+      REQUIRE(row.has_value());
+      CHECK(row->purpose == purpose);
+      CHECK(row->expires > now() + (seconds - 60) * 1'000'000);
+      CHECK(row->expires <= now() + seconds * 1'000'000);
+      row->expires = now() - 1;
+      table.put(*row);
+   };
+
+   // A SET-UP: the key, its true proof and its box, and a challenge that
+   // has run out (five minutes)
+   {
+      auto begun = as<KeyChallenge>(f.keyEnrollBegin());
+      REQUIRE(begun.vault.has_value());
+      runOut(begun.challenge, AdminChallengeRow::keyEnroll, 300);
+      auto box   = boxBytes(*begun.vault, key.unlock);
+      auto reply = f.keyEnrollFinish(begun.challenge, key.publicKey,
+                                     key.proof("enroll", adminHost, begun.challenge, box), box);
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::badRequest);
+      CHECK(said(reply) == "The challenge was not given for setting up a secret key, was used, or "
+                           "has expired");
+      CHECK(cookieOf(reply).empty());
+      CHECK(!f.state().enrolled);
+      CHECK(f.state().armed);
+   }
+   // (The same with a challenge that has not: the admin is set up.)
+   REQUIRE(as<VaultSignedIn>(f.keyEnroll(key)).vault == "made");
+
+   // A SIGN-IN (two minutes)
+   {
+      auto begun = f.keyBegin();
+      REQUIRE(begun.vault.has_value());
+      runOut(begun.challenge, AdminChallengeRow::keySignIn, 120);
+      auto box   = boxBytes(*begun.vault, key.unlock);
+      auto reply = f.keyFinish(begun.challenge,
+                               key.proof("sign-in", adminHost, begun.challenge, box), box);
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::forbidden);
+      CHECK(said(reply) == "The challenge was not given for a sign-in with a secret key, was used, "
+                           "or has expired");
+      CHECK(cookieOf(reply).empty());
+   }
+   CHECK(f.keySignIn(key).status == HttpStatus::ok);
+}
+
+TEST_CASE("x-admin login: the test node's development password has no route")
+{
+   // (gofractally/psibase#3019: a test node is signed in to as any other
+   // node is. The fault: the route answering again, on a test node or on
+   // any other.)
+   for (auto kind : {Fixture::testNode, Fixture::production})
+   {
+      Fixture f{kind};
+      f.start(password);
+      for (const std::string body :
+           {std::format(R"({{"password":"{}"}})", password), std::string{"{}"}})
+      {
+         auto reply = f.post("/admin-login/dev-password", body, {remote});
+         INFO(text(reply));
+         CHECK(reply.status == HttpStatus::notFound);
+         CHECK(said(reply) == "No such route");
+         CHECK(cookieOf(reply).empty());
+      }
+      CHECK(f.send("GET", "/admin-login/dev-password", "", {remote}).status ==
+            HttpStatus::notFound);
+      // Nobody was signed in and nothing was armed or spent by asking
+      auto state = f.state({remote});
+      CHECK(!state.signedIn);
+      CHECK(!state.authorized);
+      CHECK(!state.enrolled);
+      CHECK(state.armed);
+   }
+}
