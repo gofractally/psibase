@@ -63,9 +63,10 @@ fn everything_is_there_after_a_restart_with_the_seed_and_the_rows_are_ciphertext
     let status: Status = other.call("unlock", (vec![3u8; 32],));
     assert!(status.mismatch);
     assert!(other.convs().is_empty());
-    assert!(other
-        .try_call::<_, ConvInfo>("conversation", (conv.clone(),))
-        .is_err());
+    assert_eq!(
+        other.answer(&format!("{{ conversation(conv: \"{conv}\") {{ conv }} }}")),
+        serde_json::json!({"data": {"conversation": null}})
+    );
     drop(other);
 
     // With the seed: as it was.

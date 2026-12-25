@@ -1,7 +1,8 @@
 // Chat's client plugin, as this page calls it, and NOTHING ELSE this page
-// talks to. The page is a view of it: every read and every command is one
-// of these methods, and what is shown is read again when one of these
-// events says it changed.
+// talks to. The page is a view of it: every command is one of these
+// methods. What the page SHOWS (the lists, one conversation and its
+// thread, the account's standing, who knocked) is a live query
+// (./reads.ts): none of it is read by a method here.
 //
 // THIS IS THE ONE FILE that knows the plugin's signatures: they are those
 // of the plugin's own `../../client-plugin/api/src/lib.rs` (and of
@@ -72,6 +73,16 @@ export type Status = {
     pending: number;
 };
 
+/**
+ * A HUDDLE THAT IS ON IN A CONVERSATION, whether or not the person is in it: which call it is (what `call_accept`
+ * is given to join it), who is in it now (the person's own account among them while they are), and whether nobody
+ * more is taken (../../DESIGN.md, "Calls": at most 4).
+ * THE PLUGIN DOES NOT SAY THIS TODAY (its declared `call` event tells a device of the calls it is rung for or
+ * in, and an event is not told again to a page that came later): the page's lists and a conversation's facts take
+ * it where it is said, and draw no huddle where it is not.
+ */
+export type HuddleOn = { call: Hex; people: string[]; full: boolean };
+
 export type ConvLine = {
     conv: Hex;
     group: boolean;
@@ -90,6 +101,8 @@ export type ConvLine = {
     waiting: boolean;
     /** A group's picture, where it has one and its bytes are on this device: their SHA-256 (64 hex digits; `group_picture` gives the bytes). null: the generated one is drawn. Always null for a request. */
     picture: string | null;
+    /** A huddle is on here (`HuddleOn`: not said by the plugin today). */
+    huddle?: HuddleOn | null;
 };
 
 export type Member = {
@@ -118,6 +131,8 @@ export type ConvInfo = {
     picture: string | null;
     /** EVERY other member has a verified direct channel to this device now: what is written goes over it, with no transaction. */
     direct: boolean;
+    /** A huddle is on here (`HuddleOn`: not said by the plugin today). */
+    huddle?: HuddleOn | null;
 };
 
 /** A connection to another device, for a view that tells of them. */
@@ -216,7 +231,6 @@ type In<A extends object, R> = { args: A; result: R };
 type OnConv = { conv: Hex };
 
 export type Methods = {
-    status: In<Record<string, never>, Status>;
     /** Whether the account has NO chat keys on the chain: a view that finds no seed file then makes a seed. (A key row and no seed file: the seed is on another device, or lost.) */
     make_seed_needed: In<Record<string, never>, boolean>;
     /** The account's 32-byte chat seed, which the view opened with the vault. Kept by the plugin in memory only. */
@@ -237,9 +251,23 @@ export type Methods = {
      */
     sync: In<Record<string, never>, number>;
 
+    /** Newest first. (Only ./rtc asks it, for whom to ask the dock about: the page's lists are live queries, ./reads.ts.) */
     conversations: In<{ page: Page }, Connection<ConvLine>>;
-    conversation: In<OnConv, ConvInfo>;
-    messages: In<OnConv & { page: Page }, Connection<MessageLine>>;
+    /**
+     * THE VIEW OPENED A CONVERSATION (a query starts nothing, so the view says it): what is held in it for the other
+     * account's first chat key is looked at again, a direct channel to the people in it is wanted, and names that
+     * are not fresh are asked for. No transaction. What it brings is said by the open queries. While the node sends
+     * the plugin no events it then also does what `refresh` does, and is answered when that is done.
+     */
+    opened: In<OnConv, null>;
+    /**
+     * THE PERSON OPENED CHAT, OR CAME BACK TO THE LIST. While the node sends the plugin its service's events this
+     * does nothing: they say all that changes. While it sends none, this is when the plugin reads, once, what the
+     * chain holds for the account that it has not heard of; what that brings is said by the open queries. Fails
+     * where no seed is open, and with the reason where the node did not answer the read: nothing tries again until
+     * the person acts again.
+     */
+    refresh: In<Record<string, never>, null>;
     attachment: In<OnConv & { id: Hex; index: number }, Hex>;
     /** The message's id. It is stored at once ("sending"); the call returns when its transaction was applied or refused (the line's `state` says which). */
     send_text: In<OnConv & { text: string; reply_to: Hex | null; attachments: OutAttachment[] }, Hex>;
@@ -291,8 +319,6 @@ export type Methods = {
      * `instance` of `from` (the dock's words). An envelope of Chat's message schema, or it is dropped.
      */
     peer_in: In<{ from: string; instance: string; bytes: Hex }, null>;
-    /** The accounts that knocked: "X wants to write to you", and nothing else (a knock has no content). */
-    knocks: In<Record<string, never>, string[]>;
     /** The knocks to send now: one for each account a message waits for because it has no chat key, once. */
     knocks_out: In<Record<string, never>, PeerOut[]>;
     /** The node took the knock for `to`: it is not sent again. */
@@ -304,18 +330,14 @@ export type Methods = {
 export type PeerOut = { to: string; instance: string; bytes: Hex };
 
 export type Events = {
-    /** Read that conversation's line and its thread again. An empty `conv`: the list of conversations. */
-    changed: { conv: Hex | "" };
     /** Work waits for a transaction: call `sync()`. */
     sync_wanted: Record<string, never>;
     typing: { conv: Hex; account: string; on: boolean };
-    /** What `status()` answers changed: ask again. */
+    /** How the account stands changed (what the query `status` says). */
     status: Record<string, never>;
     call: CallLine;
     /** Send this through `dock.peer`. */
     peer_send: PeerOut;
-    /** What `knocks()` answers changed. */
-    knock: { from: string };
     /** What `knocks_out()` answers changed. */
     knock_wanted: Record<string, never>;
 } & RtcEvents;

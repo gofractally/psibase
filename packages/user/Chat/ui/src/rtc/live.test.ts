@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FakePlugin, hex16 } from "@/test/fake-plugin";
+import { unanswered } from "@/test/unanswered";
 
 import { GATHER_MS, HIGH_WATER, LABEL, MAX_FRAME, MAX_SDP, OPEN_MS, PRESENCE_MS, configOf, fingerprintOf, fitted, gathered, liveRtc, routeOf } from "./live";
 import type { IceServers } from "./types";
@@ -116,7 +117,11 @@ const settle = async () => {
     for (let i = 0; i < 30; ++i) await Promise.resolve();
 };
 
-const made = (more: { inDock?: boolean; noIntroducer?: boolean; ice?: IceServers; present?: Record<string, boolean | "fail"> } = {}) => {
+/** What the plugin refused and nobody heard, since the test began. */
+const left = unanswered();
+
+/** `noPc`: the browser makes no connection (the constructor throws). */
+const made = (more: { inDock?: boolean; noIntroducer?: boolean; ice?: IceServers; present?: Record<string, boolean | "fail">; noPc?: boolean } = {}) => {
     const plugin = new FakePlugin("alice").dm(1, "bob").dm(2, "carol").group(3, "Trip", ["alice", "bob", "dave"]);
     const pcs: Pc[] = [];
     const asked: string[] = [];
@@ -139,6 +144,7 @@ const made = (more: { inDock?: boolean; noIntroducer?: boolean; ice?: IceServers
             iceServers: async () => more.ice ?? { stun: [], turn: [] },
         },
         make: (config) => {
+            if (more.noPc) throw new Error("this browser makes no connection");
             const pc = new Pc(config);
             pcs.push(pc);
             return pc as unknown as RTCPeerConnection;
@@ -560,5 +566,69 @@ describe("the rtc module that makes data channels", () => {
         t.rtc.start(t.plugin, "alice");
         await t.rtc.startCall(hex16(1), true);
         expect(t.plugin.made("call_start")).toEqual([{ conv: hex16(1), video: true }]);
+    });
+});
+
+// THE SEED THAT IS OPEN IS ANOTHER ACCOUNT'S (or the plugin holds none): the plugin answers `locked` to what this
+// module tells it on its own. Nobody pressed anything, so nothing is said to anybody: each refusal is heard here.
+describe("what the module tells the plugin without a press, where the plugin answers `locked`", () => {
+    it("that the introducer is up, and who is here: heard, and asked again at the next turn", async () => {
+        const t = made({ present: { bob: true } });
+        t.plugin.refuses.set("intro_state", "locked").set("presence", "locked");
+        t.rtc.start(t.plugin, "alice");
+        await settle();
+        expect(await left()).toEqual([]);
+        expect(t.plugin.made("intro_state")).toEqual([{ up: true }]);
+        expect(t.plugin.made("presence")).toHaveLength(1);
+        expect(t.period()).toBe(PRESENCE_MS);
+        await t.turn();
+        expect(await left()).toEqual([]);
+        expect(t.plugin.made("presence")).toHaveLength(2);
+    });
+
+    it("whom to ask the dock about: heard, and nobody is asked about", async () => {
+        const t = made({ present: { bob: true } });
+        t.plugin.refuses.set("conversations", "locked");
+        t.rtc.start(t.plugin, "alice");
+        await settle();
+        expect(await left()).toEqual([]);
+        expect(t.plugin.made("conversations")).toHaveLength(1);
+        expect(t.asked).toEqual([]);
+        expect(t.plugin.made("presence")).toEqual([]);
+    });
+
+    it("a connection's description, that its channel is open, and a frame of it: each heard, and the connection is left as it is", async () => {
+        const t = made();
+        t.plugin.refuses.set("rtc_local", "locked").set("rtc_open", "locked").set("rtc_frame", "locked");
+        t.rtc.start(t.plugin, "alice");
+        await settle();
+        const pc = await opened(t);
+        pc.channel!.hears(new Uint8Array([1, 2, 3]).buffer);
+        await settle();
+        expect(await left()).toEqual([]);
+        expect(t.plugin.calls.map((c) => c.method).filter((m) => m.startsWith("rtc_"))).toEqual(["rtc_local", "rtc_open", "rtc_frame"]);
+        expect(pc.closed).toBe(0);
+    });
+
+    it("that a connection could not be made, and that one ended: each heard", async () => {
+        const none = made({ noPc: true });
+        none.plugin.refuses.set("rtc_failed", "locked");
+        none.rtc.start(none.plugin, "alice");
+        await settle();
+        none.plugin.emit("rtc_offer", { cid: "c9", account: "bob", device: "00".repeat(16) });
+        await settle();
+        expect(await left()).toEqual([]);
+        expect(none.plugin.made("rtc_failed")).toEqual([{ cid: "c9" }]);
+
+        const t = made();
+        t.plugin.refuses.set("rtc_closed", "locked");
+        t.rtc.start(t.plugin, "alice");
+        await settle();
+        const pc = await opened(t);
+        pc.channel!.fire("close");
+        await settle();
+        expect(await left()).toEqual([]);
+        expect(t.plugin.made("rtc_closed")).toEqual([{ cid: "c1" }]);
+        expect(pc.closed).toBe(1);
     });
 });

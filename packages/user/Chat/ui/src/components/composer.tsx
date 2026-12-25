@@ -1,5 +1,6 @@
 // WHERE A MESSAGE IS WRITTEN. The draft is the plugin's (`set_draft`, a
-// moment after the last key; every device of the account has it), the
+// moment after the last key; every device of the account has it, and what
+// another of them wrote comes with the conversation's live query), the
 // reply is a bar above the text, and what is attached is checked against
 // the caps before anything is read (lib/attachments.ts). On a wide frame
 // Enter sends and Shift+Enter makes a line; on a phone Enter makes a line
@@ -8,7 +9,7 @@ import { CornerUpLeft, Paperclip, SendHorizontal, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { MessageField } from "@/components/fields";
-import { useChat, useEvent } from "@/hooks/use-chat";
+import { useChat } from "@/hooks/use-chat";
 import { CAP_WORDS, OFFLINE_CAP, type Picked, TEXT_CAP, refusal } from "@/lib/attachments";
 import { sizeOf } from "@/lib/format";
 import { growToFit } from "@/lib/grow";
@@ -27,7 +28,7 @@ export const Composer = ({
     onSent,
 }: {
     conv: Hex;
-    /** The draft the plugin had when the conversation was opened. */
+    /** The conversation's draft as the plugin says it now (its live query: also what another device of the account wrote). */
     draft: string;
     reply: MessageLine | null;
     onCancelReply: () => void;
@@ -49,16 +50,10 @@ export const Composer = ({
 
     // THE DRAFT: given to the plugin once after a burst of keys, and at once when the conversation is left.
     const unsaved = useRef<{ text: string; timer: ReturnType<typeof setTimeout> } | null>(null);
-    /** The draft as the plugin has it, as far as this composer knows: what it last gave, or was last given. */
-    const had = useRef(draft);
-    /** Counts every key and every draft given: an answer to a question asked before one of them is out of date. */
-    const edits = useRef(0);
     const saveDraft = useCallback(
         (now: string) => {
             if (unsaved.current) clearTimeout(unsaved.current.timer);
             unsaved.current = null;
-            edits.current++;
-            had.current = now;
             void plugin.call("set_draft", { conv, text: now }).catch(() => undefined);
         },
         [plugin, conv],
@@ -79,26 +74,19 @@ export const Composer = ({
         [saveDraft, stopTyping],
     );
 
-    // THE DRAFT ANOTHER DEVICE OF THE ACCOUNT WROTE: when the plugin says the conversation changed, its draft is
-    // read, and taken where it is another one than this composer last gave or was given, UNLESS something was
-    // typed here meanwhile (a key since the question was asked, or text the plugin has not got): what is being
-    // written is never replaced.
-    useEvent(plugin, "changed", (said) => {
-        if (said.conv !== conv || unsaved.current) return;
-        const asked = edits.current;
-        void plugin
-            .call("conversation", { conv })
-            .then((info) => {
-                if (edits.current !== asked || unsaved.current || info.draft === had.current) return;
-                const mine = had.current;
-                had.current = info.draft;
-                setText((now) => (now === mine ? info.draft : now));
-            })
-            .catch(() => undefined);
-    });
+    // THE DRAFT ANOTHER DEVICE OF THE ACCOUNT WROTE: `draft` is the plugin's word at every answer of the
+    // conversation's query. A new one is taken where the composer still shows what the plugin said BEFORE it and
+    // nothing typed here waits to be given: what is being written is never replaced. (What this composer gave
+    // comes back the same way and changes nothing, however late: by then it is not what the plugin said before.)
+    const said = useRef(draft);
+    useEffect(() => {
+        const before = said.current;
+        said.current = draft;
+        if (unsaved.current) return;
+        setText((now) => (now === before ? draft : now));
+    }, [draft]);
 
     const typed = (now: string) => {
-        edits.current++;
         setText(now);
         if (unsaved.current) clearTimeout(unsaved.current.timer);
         unsaved.current = { text: now, timer: setTimeout(() => saveDraft(now), DRAFT_MS) };

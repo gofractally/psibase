@@ -119,8 +119,6 @@ locked! {
     refresh: |_s| ();
     opened: |s| (s.conv.clone(),);
     conversations: |_s| (Page::first(5),);
-    conversation: |s| (s.conv.clone(),);
-    messages: |s| (s.conv.clone(), Page::last(5));
     attachment: |s| (s.conv.clone(), s.line.clone(), 0u32);
     send_text: |s| (s.conv.clone(), "Hi".to_string(), None::<String>, Vec::<OutAttachment>::new());
     react: |s| (s.conv.clone(), s.line.clone(), "+".to_string(), true);
@@ -222,6 +220,7 @@ fn a_knock_at_the_account_signed_in_is_noted_and_not_answered_with_the_keys_that
         let query = field.request("{}");
         let request = me.on(move |host| host.open("chat", VIEW, query));
         me.done("peer_in", knock);
+        // It is said to her, by the open query, AND IT IS NOT ANSWERED.
         let welcomes = me.on(|host| {
             host.events
                 .iter()
@@ -230,16 +229,8 @@ fn a_knock_at_the_account_signed_in_is_noted_and_not_answered_with_the_keys_that
         });
         let said: Vec<Live> = me.on(move |host| host.items(request));
         assert_eq!(
-            (
-                me.call::<_, Vec<String>>("knocks", ()),
-                said.last().map(|item| field.read(&item.answer)),
-                welcomes
-            ),
-            (
-                vec![worded(CAROL)],
-                Some(json!({"data": {"knocks": [worded(CAROL)]}})),
-                0
-            )
+            (said.last().map(|item| field.read(&item.answer)), welcomes),
+            (Some(json!({"data": {"knocks": [worded(CAROL)]}})), 0)
         );
 
         // The first account signs in again: nobody knocked at it, and the open query says so.
@@ -247,11 +238,8 @@ fn a_knock_at_the_account_signed_in_is_noted_and_not_answered_with_the_keys_that
         me.on(move |host| host.sign_in(&owner));
         let said: Vec<Live> = me.on(move |host| host.items(request));
         assert_eq!(
-            (
-                me.call::<_, Vec<String>>("knocks", ()),
-                said.last().map(|item| field.read(&item.answer))
-            ),
-            (Vec::new(), Some(json!({"data": {"knocks": []}})))
+            said.last().map(|item| field.read(&item.answer)),
+            Some(json!({"data": {"knocks": []}}))
         );
     });
 }
@@ -266,14 +254,13 @@ fn a_knock_is_said_to_the_account_it_came_for_and_is_kept_when_the_seed_is_dropp
         world.account(DANA);
         me.done("peer_in", knock_for(&carol, user));
         // Dana signs in: nobody knocked at her. The first account signs in again: its knock is still said.
+        // (As the query `knocks` says it to the account signed in.)
+        let knocks = |me: &Peer| me.answer("{ knocks }")["data"]["knocks"].clone();
         me.on(|host| host.sign_in(DANA));
-        let danas: Vec<String> = me.call("knocks", ());
+        let danas = knocks(&me);
         let owner = user.to_string();
         me.on(move |host| host.sign_in(&owner));
-        assert_eq!(
-            (danas, me.call::<_, Vec<String>>("knocks", ())),
-            (Vec::new(), vec![worded(CAROL)])
-        );
+        assert_eq!((danas, knocks(&me)), (json!([]), json!([worded(CAROL)])));
     });
 }
 

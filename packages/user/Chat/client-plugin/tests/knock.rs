@@ -10,14 +10,21 @@ use chat_core::schema::{self, Carrier, ChatWire};
 use chat_core::wire::{Knock, KnockSigned};
 use common::*;
 use psibase_client_plugin::message::{open_envelope, MessageEnvelope};
+use serde_json::json;
 
 const INSTANCE: &str = "00000000000000a1";
 
 fn knocks_out(peer: &Peer) -> Vec<PeerOut> {
     peer.call("knocks_out", ())
 }
+/// Who knocked at the account, as the query `knocks` says it now.
 fn knocks(peer: &Peer) -> Vec<String> {
-    peer.call("knocks", ())
+    peer.answer("{ knocks }")["data"]["knocks"]
+        .as_array()
+        .expect("the knocks")
+        .iter()
+        .map(|from| from.as_str().expect("an account").to_string())
+        .collect()
 }
 fn peer_in(peer: &Peer, from: &str, bytes: &[u8]) {
     peer.done(
@@ -111,15 +118,14 @@ fn a_knock_tells_an_account_with_no_key_who_wants_to_write_and_a_welcome_release
         "dave",
         psibase_client_plugin::store::Store::default(),
     );
+    // (His view has the query open, and it says that nobody knocked.)
+    let told = dave.ask("{ knocks }");
+    assert_eq!(dave.said(&told), [json!({"data": {"knocks": []}})]);
     peer_in(&dave, "alice", &knock);
-    assert_eq!(knocks(&dave), ["alice"]);
-    assert_eq!(dave.heard("knock"), 1);
+    assert_eq!(dave.said(&told), [json!({"data": {"knocks": ["alice"]}})]);
     // (Again: still one.)
     peer_in(&dave, "alice", &knock);
-    assert_eq!(
-        (knocks(&dave), dave.heard("knock")),
-        (vec!["alice".to_string()], 1)
-    );
+    assert_eq!(knocks(&dave), ["alice"]);
     // He has no key: he answers nothing.
     assert_eq!(peer_sends(&dave), []);
 

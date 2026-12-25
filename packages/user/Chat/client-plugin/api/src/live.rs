@@ -47,13 +47,13 @@
 //! bytes is no `Place`: a query that gives such an `after` is refused
 //! where it is prepared, and the plugin is not asked.
 //!
-//! ONE CONVERSATION, `conversation(conv)`, is what the call of that name
-//! answers, from what the plugin holds and from nothing else: a member's
-//! name and picture are what Profiles last said of the account, however
-//! long ago. The work the call starts (what is held for the other
-//! account's first chat key looked at again, a direct channel wanted,
-//! Profiles asked) is the view's to ask for, with the intent
-//! `opened(conv)`; what that brings is said by the open queries.
+//! ONE CONVERSATION, `conversation(conv)`, is answered from what the
+//! plugin holds and from nothing else: a member's name and picture are
+//! what Profiles last said of the account, however long ago. The work
+//! that opening one starts (what is held for the other account's first
+//! chat key looked at again, a direct channel wanted, Profiles asked) is
+//! the view's to ask for, with the intent `opened(conv)`; what that
+//! brings is said by the open queries.
 //!
 //! ITS LINES, `messages(conv, last, before)`: the `last` lines (at most
 //! [`MAX_PAGE`]; [`DEFAULT_PAGE`] where it is not given) before the line

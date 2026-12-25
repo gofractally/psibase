@@ -1,0 +1,6 @@
+query($conv: String!, $last: Int!, $before: Int) {
+  messages(conv: $conv, last: $last, before: $before) {
+    edges { cursor node { id from mine sentMs kind text replyTo replyPreview reactions { emoji by } attachments { index name mime size } state note } }
+    pageInfo { hasPreviousPage startCursor }
+  }
+}

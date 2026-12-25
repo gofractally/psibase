@@ -90,11 +90,35 @@ body {
 .grow {
     flex: 1;
 }
-.behind {
-    padding: 6px 14px;
-    font-size: 13px;
-    color: var(--warn);
+/* THE "NOT LIVE" MARK: a dot and two words. (It takes no room for a moment after it is drawn: at the page's start
+   the plugin is not yet sent the node's events, and says so once.) */
+.not-live {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    padding: 4px 14px;
+    font-size: 12px;
+    color: var(--muted-foreground);
     border-bottom: 1px solid var(--border);
+    overflow: hidden;
+    animation: not-live-held 0s 1.5s backwards;
+}
+.not-live .dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--warn);
+}
+@keyframes not-live-held {
+    from {
+        max-height: 0;
+        padding-top: 0;
+        padding-bottom: 0;
+        border-bottom-width: 0;
+        opacity: 0;
+    }
 }
 .tabs {
     flex: none;
@@ -200,7 +224,7 @@ body {
 }
 .btn.ok {
     background: var(--ok);
-    color: #fff;
+    color: var(--background);
     border-color: transparent;
 }
 .btn.danger {
@@ -338,6 +362,11 @@ body {
     gap: 11px;
     padding: 9px 12px;
     min-height: 64px;
+}
+/* A row that cannot be drawn: its words, where the row would be. */
+.unshown {
+    padding: 9px 12px;
+    font-size: 13px;
 }
 .row:hover,
 .row[aria-current="page"] {
@@ -1237,40 +1266,348 @@ button.person:disabled,
     padding: 8px 12px;
 }
 
-/* ------------------------------------------------------------ a call */
+/* ------------------------------------------------------------ a huddle (components/huddle.tsx, call-bar.tsx)
+   In its conversation, under the head: who is in it, the pictures where anybody sends one, the controls.
+   Everywhere else: the small bar at the top of the frame. Both palettes come from the theme; a tile is dark in
+   either, as a picture's frame is. */
 .calls {
     flex: none;
+}
+.huddle {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 12px;
     border-bottom: 1px solid var(--border);
     background: var(--card);
 }
-.call {
-    padding: 8px 12px;
-}
-.call-line {
+.huddle-line,
+.huddle-row,
+.huddle-on,
+.huddle-mini {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
+    min-width: 0;
 }
-.call-who {
+.huddle-row {
+    justify-content: space-between;
+    gap: 8px 16px;
+}
+.huddle-head,
+.huddle-said,
+.huddle-answer,
+.seat-lost,
+.row-huddle {
     display: inline-flex;
-    flex-wrap: wrap;
-    align-items: baseline;
+    align-items: center;
     gap: 6px;
+    min-width: 0;
 }
-.call-stage:empty {
-    display: none;
+.huddle-head svg,
+.huddle-said svg,
+.huddle-on > svg,
+.huddle-back > svg,
+.seat-lost svg,
+.row-huddle > svg,
+.tile figcaption svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
 }
-.call-stage {
+.huddle-head svg,
+.huddle-on > svg,
+.huddle-back > svg,
+.row-huddle {
+    color: var(--ok);
+}
+.badge.warn {
+    color: var(--warn);
+}
+/* The people of a huddle with no picture: a face, the name, and the marks. Who speaks has a ring. */
+.huddle-people {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
-    margin-top: 8px;
+    align-items: center;
+    gap: 8px 14px;
+    min-width: 0;
 }
-.call-stage video {
-    max-height: 40dvh;
+.huddle-person {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+}
+.huddle-person .face-box {
+    border-radius: 24%;
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+}
+.huddle-person[data-speaking="1"] .face-box {
+    outline-color: var(--ok);
+}
+.huddle-person:not([data-state="on"]) .face-box {
+    opacity: 0.45;
+}
+.huddle-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.seat-mark {
+    width: 15px;
+    height: 15px;
+    flex: none;
+    color: var(--muted-foreground);
+}
+.seat-mark.warn-mark,
+.tile .warn-mark {
+    color: var(--warn);
+}
+.seat-lost {
+    font-size: 12px;
+    color: var(--warn);
+    white-space: nowrap;
+}
+/* Faces in a row, where there is no room for names. */
+.huddle-faces {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+}
+.huddle-face {
+    display: inline-flex;
+    border-radius: 24%;
+    box-shadow: 0 0 0 2px var(--card);
+}
+.huddle-face + .huddle-face {
+    margin-left: -5px;
+}
+/* The controls: a word beside each mark where there is room (a phone has the marks alone). */
+.huddle-controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+}
+/* (A control that is on is drawn pressed in, as the page draws what is pressed: it is a state, not the thing to do.) */
+.btn.ctl[aria-pressed="true"] {
+    background: var(--muted);
+    border-color: currentColor;
+}
+.btn.ctl:disabled {
+    opacity: 0.45;
+}
+.huddle-why {
+    flex-basis: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 13px;
+    color: var(--warn);
+}
+.huddle-why li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 8px;
+}
+/* (Under the controls, in a line of its own; on a phone beside them while it is closed.) */
+.huddle-details {
+    flex-basis: 100%;
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+.huddle-details summary {
+    cursor: pointer;
+    width: fit-content;
+    min-height: 20px;
+}
+.huddle-details li {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    padding: 2px 0;
+}
+/* THE PICTURES. A grid of everybody's tile, two to a row, never taller than under half the frame; where a screen
+   is shared, the screen large and the people small in one row under it. */
+.huddle-stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+.huddle-tiles {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    width: 100%;
+    /* (Two rows of 4:3 tiles are three quarters as tall as the grid is wide.) */
+    max-width: calc(42dvh * 4 / 3);
+}
+.huddle-tiles[data-count="1"] {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: calc(36dvh * 4 / 3);
+}
+.huddle-tiles[data-count="2"] {
+    max-width: calc(36dvh * 8 / 3);
+}
+.huddle-tiles[data-count="3"] .tile:last-child {
+    grid-column: 1 / -1;
+    width: calc(50% - 3px);
+    justify-self: center;
+}
+.tile {
+    position: relative;
+    margin: 0;
+    min-width: 0;
+    aspect-ratio: 4 / 3;
     border-radius: 10px;
-    background: #000;
+    overflow: hidden;
+    display: grid;
+    place-items: center;
+    background: #18181b;
+    color: #fafafa;
+    outline: 2px solid transparent;
+    outline-offset: -2px;
+}
+.tile[data-speaking="1"] {
+    outline-color: var(--ok);
+}
+.tile:not([data-state="on"]) > .face-box,
+.tile:not([data-state="on"]) > .tile-media {
+    opacity: 0.45;
+}
+.tile-media {
+    position: absolute;
+    inset: 0;
+}
+.tile-media > * {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+.tile figcaption {
+    position: absolute;
+    left: 6px;
+    bottom: 6px;
+    max-width: calc(100% - 12px);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 99px;
+    background: rgb(0 0 0 / 0.6);
+    color: #fafafa;
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+}
+.tile figcaption .account {
+    color: inherit;
+}
+.tile figcaption .title-words,
+.tile-who {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.huddle-stage[data-layout="screen"] > .tile {
+    aspect-ratio: 16 / 10;
+    width: 100%;
+    max-width: calc(34dvh * 16 / 10);
+    background: #09090b;
+}
+.huddle-stage[data-layout="screen"] > .tile .tile-media > * {
+    object-fit: contain;
+}
+.huddle-stage[data-layout="screen"] .huddle-tiles {
+    display: flex;
+    justify-content: center;
+    max-width: 100%;
+}
+.huddle-stage[data-layout="screen"] .huddle-tiles .tile,
+.huddle-stage[data-layout="screen"] .huddle-tiles .tile:last-child {
+    flex: 0 1 100px;
+    width: auto;
+}
+.huddle-stage[data-layout="screen"] .huddle-tiles figcaption {
+    left: 3px;
+    bottom: 3px;
+    max-width: calc(100% - 6px);
+    padding: 1px 5px;
+    font-size: 11px;
+}
+/* A huddle is on here and the person is not in it: the second line of the conversation's head. */
+.huddle-on {
+    flex: none;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in srgb, var(--ok) 10%, var(--card));
+    font-size: 13px;
+}
+/* The same in a row of the list. */
+.row-huddle {
+    flex: none;
+    gap: 4px;
+    font-size: 12px;
+    font-weight: 650;
+    align-self: center;
+}
+.row-huddle > svg {
+    width: 14px;
+    height: 14px;
+}
+/* The small bar: the huddle goes on while another screen is shown, and a press on it leads back. */
+.huddle-mini {
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in srgb, var(--ok) 10%, var(--card));
+}
+.huddle-back {
+    flex: 1;
+    min-width: 0;
+    min-height: 34px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: inherit;
+}
+.huddle-mini-words {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+}
+.huddle-mini-words b {
+    white-space: nowrap;
+}
+/* (A ring keeps its words whole: where the frame is narrow, Join and Decline go under them.) */
+.huddle-mini[data-state="ringing-in"] .huddle-back {
+    flex-basis: 220px;
+    min-width: min(100%, 220px);
+}
+.huddle-mini-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.huddle-mini-said {
+    font-size: 13px;
+}
+.huddle-mini .error {
+    flex-basis: 100%;
+}
+/* (On the bar's tint the red of "Leave" is drawn nearer the page's own ink, to be read.) */
+.huddle-mini .btn.danger {
+    color: color-mix(in srgb, var(--destructive) 78%, var(--foreground));
 }
 
 /* ------------------------------------------------------------ a phone (the dock's "narrow")
@@ -1338,6 +1675,44 @@ button.person:disabled,
     }
     .more {
         opacity: 1;
+    }
+    /* A huddle's controls are their marks alone (each still says its word to a screen reader), but Leave. */
+    .btn.ctl:not(.danger) {
+        width: 44px;
+        padding: 0;
+    }
+    .btn.ctl:not(.danger) .ctl-word {
+        display: none;
+    }
+    .huddle-details summary,
+    .huddle-back {
+        min-height: 44px;
+    }
+    .huddle-details summary {
+        line-height: 44px;
+    }
+    .huddle-details:not([open]) {
+        flex-basis: auto;
+    }
+    .huddle-row {
+        column-gap: 8px;
+    }
+    /* (A short frame keeps room for the thread under the pictures.) */
+    .huddle-tiles {
+        max-width: calc(28dvh * 4 / 3);
+    }
+    .huddle-tiles[data-count="1"] {
+        max-width: calc(28dvh * 4 / 3);
+    }
+    .huddle-tiles[data-count="2"] {
+        max-width: calc(28dvh * 8 / 3);
+    }
+    .huddle-stage[data-layout="screen"] > .tile {
+        max-width: calc(26dvh * 16 / 10);
+    }
+    .huddle-stage[data-layout="screen"] .huddle-tiles .tile,
+    .huddle-stage[data-layout="screen"] .huddle-tiles .tile:last-child {
+        flex-basis: 72px;
     }
 }
 

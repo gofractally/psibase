@@ -54,7 +54,7 @@ export const Gate = ({
             return (
                 <Screen id="setup" icon={<MessageCircle />} title="Set up Chat">
                     <p>
-                        Private messages and calls with the people you know. Only you and the people you write to can read what you send.
+                        Private messages and huddles with the people you know. Only you and the people you write to can read what you send.
                     </p>
                     <button type="button" className="btn primary" disabled={busy} onClick={onSetup}>
                         Set up Chat

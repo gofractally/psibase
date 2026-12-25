@@ -33,10 +33,16 @@ describe("the rtc module with no carrier", () => {
         expect(plugin.calls.slice(-3).map((c) => [c.method, c.args])).toEqual([["call_accept", { call }], ["call_decline", { call }], ["call_hangup", { call }]]);
         let told = 0;
         rtc.subscribe(() => told++);
-        expect(rtc.media(call)).toEqual({ muted: false, camera: false, route: null });
+        const nothing = { screen: false, speaking: false, offline: false, people: {} };
+        expect(rtc.media(call)).toEqual({ muted: false, camera: false, route: null, ...nothing });
         rtc.setMuted(call, true);
         rtc.setCamera(call, true);
-        expect(rtc.media(call)).toEqual({ muted: true, camera: true, route: null });
+        expect(rtc.media(call)).toEqual({ muted: true, camera: true, route: null, ...nothing });
         expect(told).toBe(2);
+        rtc.setScreen(call, true);
+        expect(rtc.media(call).screen).toBe(true);
+        expect(told).toBe(3);
+        // (No media is built: nothing is known against any device, so no control is held back for one.)
+        expect(rtc.access()).toEqual({ microphone: "ok", camera: "ok", screen: "ok" });
     });
 });

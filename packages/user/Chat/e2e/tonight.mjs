@@ -19,8 +19,8 @@
 // vault for each sign-up; whatever else was asked is printed, and a refused one is a FAIL.
 //
 // NEEDS: the chain's HTTPS port; PSIBASE_HOST (the network's host name) and PSIBASE_CA (the directory of the CA
-// that signed the node's certificate: Chromium pins `<host>.pem` of it); the Chat package INSTALLED (`psibase
-// install Chat`: it is in no default set) and so listed in the App Store; the host's sign-up open with TWO
+// that signed the node's certificate: Chromium pins `<host>.pem` of it); the Chat package INSTALLED (the
+// Production and Development sets carry it) and so listed in the App Store; the host's sign-up open with TWO
 // invitations for each size walked (four for a run of both sizes); names are new each run (a letter, five letters,
 // two digits: a free name has a digit).
 //

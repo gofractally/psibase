@@ -1,15 +1,21 @@
 // The plugin, as the page's components reach it: who is signed in, the
 // carriers' module, whether the frame is a phone's width, the people the
 // account knows (for a face in the list), the calls the plugin told of,
-// and the reads every screen makes: the list of conversations, one
+// and what every screen shows of it: the lists of conversations, one
 // conversation's facts, one thread.
 //
-// NOTHING IS KEPT HERE THAT THE PLUGIN DOES NOT SAY: every list is read
-// again when the plugin's `changed` says so, a page at a time, with the
-// plugin's own cursors.
-import { type ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+// NOTHING IS KEPT HERE THAT THE PLUGIN DOES NOT SAY. The lists, a
+// conversation's facts and its thread are LIVE QUERIES (../reads.ts): open
+// for as long as they are shown, answered by the plugin whenever its answer
+// is another, the lists and the thread a page at a time with the plugin's
+// own cursors (../lib/chain.ts). Nothing is read a second time, after a
+// command or otherwise.
+import { type ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
-import { type CallLine, type ChatPlugin, type Connection, type ConvInfo, type ConvLine, type Edge, type EventName, type Events, type Hex, type MessageLine, type Page, type Person, first, last, why } from "@/plugin";
+import { sameAccount } from "@/lib/account";
+import { type Asked, Chain, type OpenPage, type Shown, WAITING } from "@/lib/chain";
+import type { CallLine, ChatPlugin, ConvInfo, ConvLine, EventName, Events, Hex, MessageLine, Person } from "@/plugin";
+import type { ChatReads, ListName, Live, Numbered, Place } from "@/reads";
 import type { Rtc } from "@/rtc/types";
 
 /** The dock calls a frame this wide or narrower "narrow": a phone. One pane at a time, the navigation at the bottom. */
@@ -40,17 +46,30 @@ export type Lookup = { kind: "unknown" | "allowed" | "ask" | "declined" } | { ki
 
 type Chat = {
     plugin: ChatPlugin;
-    /** The account signed in (this is only drawn for one). */
+    /** The page's live queries (../reads.ts). */
+    reads: ChatReads;
+    /** The account signed in (this is only drawn for one): its name as it was typed. */
     user: string;
+    /** Whether an account the plugin names is the one signed in: by its number (the plugin words a hashed name otherwise than it was typed). */
+    me: (account: string | null) => boolean;
     rtc: Rtc;
     narrow: boolean;
-    /** A sentence when what the plugin answers may be behind; "": it is current. */
+    /** Why what the plugin answers may be behind; "": it is current. */
     behind: string;
     /** What Contacts and Profiles say of an account the user knows; undefined: not one of them (or not read yet). */
     person: (account: string) => Person | undefined;
     /** The calls the plugin told of that are not over and dismissed, the newest last. */
     calls: CallLine[];
     dismissCall: (call: Hex) => void;
+    /** The call the person is in, or rings somebody for: there is at most one, and no other is begun or joined meanwhile. */
+    inCall: CallLine | undefined;
+    /**
+     * THE PERSON LEAVES A CALL, OR DECLINES ONE THAT RINGS HERE: the module is told, and when the plugin then says
+     * that the call ended nothing is drawn of it (they know: it was their own press).
+     */
+    endCall: (call: Hex, how: "leave" | "decline") => Promise<void>;
+    /** The way to Home's setting "May use the camera and microphone"; undefined: this page has none to offer. */
+    mediaSettings: (() => void) | undefined;
     lookup: Lookup;
     setLookup: (lookup: Lookup) => void;
     /** The one button of a request another app must decide, on a page of its own (common-lib `proceed`). */
@@ -77,17 +96,24 @@ const ENDED_SHOWN_MS = 6000;
 
 export const ChatProvider = ({
     plugin,
+    reads,
     user,
     rtc,
     behind,
+    owed,
     proceed,
+    mediaSettings,
     children,
 }: {
     plugin: ChatPlugin;
+    reads: ChatReads;
     user: string;
     rtc: Rtc;
     behind: string;
+    /** The work that waits for a transaction (the standing's `pending`): what it is when this is first drawn is done at once. */
+    owed: number;
     proceed: (hop: string) => void;
+    mediaSettings?: () => void;
     children: ReactNode;
 }) => {
     const narrow = useNarrow();
@@ -107,10 +133,28 @@ export const ChatProvider = ({
     }, [plugin]);
 
     const dismissCall = useCallback((call: Hex) => setCalls((had) => had.filter((c) => c.call !== call)), []);
+    /** The calls the person ended here by a press of their own. */
+    const endedHere = useRef(new Set<Hex>());
     useEvent(plugin, "call", (line) => {
+        // AN END WITH NOTHING TO SAY IS NOT DRAWN: one the person pressed themselves, and one the plugin gives no
+        // reason for (nobody answered: the thread's own line says that).
+        if (line.state === "ended" && (endedHere.current.delete(line.call) || !line.reason)) return dismissCall(line.call);
         setCalls((had) => (had.some((c) => c.call === line.call) ? had.map((c) => (c.call === line.call ? line : c)) : [...had, line]));
         if (line.state === "ended") setTimeout(() => dismissCall(line.call), ENDED_SHOWN_MS);
     });
+    const endCall = useCallback(
+        async (call: Hex, how: "leave" | "decline") => {
+            endedHere.current.add(call);
+            try {
+                await (how === "leave" ? rtc.hangup(call) : rtc.decline(call));
+            } catch (e) {
+                endedHere.current.delete(call);
+                throw e;
+            }
+        },
+        [rtc],
+    );
+    const inCall = calls.find((c) => c.state === "ringing-out" || c.state === "connecting" || c.state === "active");
 
     // WHAT THE PLUGIN OWES THE CHAIN after it received something (the acknowledgement that deletes a mail, receipts)
     // waits for a call of a page: only that can be at the root of a transaction. Asked for when the plugin says so,
@@ -133,132 +177,144 @@ export const ChatProvider = ({
             });
     };
     useEvent(plugin, "sync_wanted", () => sync.current());
+    const owedAtStart = useRef(owed);
     useEffect(() => {
-        void plugin.call("status", {}).then(
-            (status) => status.pending > 0 && sync.current(),
-            () => undefined,
-        );
+        if (owedAtStart.current > 0) sync.current();
     }, [plugin]);
 
     // The carriers, for as long as the page is shown as this account.
     useEffect(() => rtc.start(plugin, user), [rtc, plugin, user]);
 
     const chat = useMemo<Chat>(
-        () => ({ plugin, user, rtc, narrow, behind, person: (account) => people.get(account), calls, dismissCall, lookup, setLookup, proceed }),
-        [plugin, user, rtc, narrow, behind, people, calls, dismissCall, lookup, proceed],
+        () => ({ plugin, reads, user, me: (account) => account !== null && sameAccount(account, user), rtc, narrow, behind, person: (account) => people.get(account), calls, dismissCall, inCall, endCall, mediaSettings, lookup, setLookup, proceed }),
+        [plugin, reads, user, rtc, narrow, behind, people, calls, dismissCall, inCall, endCall, mediaSettings, lookup, proceed],
     );
     return <Context.Provider value={chat}>{children}</Context.Provider>;
 };
 
+/**
+ * The carriers' module, for a component that draws what it says of a call's media (`media`, `route`, `access`):
+ * the component is drawn again whenever any of that changed. (A number that moves is all the store is asked for.)
+ */
+export const useRtc = (): Rtc => {
+    const { rtc } = useChat();
+    const stamp = useRef(0);
+    useSyncExternalStore(
+        useCallback(
+            (changed: () => void) =>
+                rtc.subscribe(() => {
+                    stamp.current++;
+                    changed();
+                }),
+            [rtc],
+        ),
+        () => stamp.current,
+    );
+    return rtc;
+};
+
 // ------------------------------------------------------------------ reads
 
-/** The most rows asked for in one page. */
-const MAX_PAGE = 100;
+/** How many lines of each list the page opens with, and how many more a press of "Earlier conversations" asks for. */
+export const LIST_PAGE = 50;
 
-/** The first `want` rows of a connection, a page at a time. */
-const readFirst = async <T,>(read: (page: Page) => Promise<Connection<T>>, want: number) => {
-    let edges: Edge<T>[] = [];
-    let after: string | null = null;
-    let more = false;
-    for (;;) {
-        const page: Connection<T> = await read(first(Math.min(MAX_PAGE, want - edges.length), after));
-        edges = [...edges, ...page.edges];
-        more = page.pageInfo.hasNextPage;
-        after = page.pageInfo.endCursor || page.edges.at(-1)?.cursor || null;
-        if (!more || !page.edges.length || !after || edges.length >= want) break;
-    }
-    return { edges, more };
+/**
+ * `want` rows of a list the plugin gives by pages, from `start` on (null: from where it begins), each page a live
+ * query (../lib/chain.ts), for as long as the component is shown. Another `turn` opens it anew; what was shown stays
+ * until the new answer is here. `of`: the window that what is shown answers.
+ */
+const useChain = <R, C>(open: OpenPage<R, C>, want: number, turn: number, start: C | null = null, backwards = false): Shown<R> & { of: Asked<C> } => {
+    const [said, setSaid] = useState<{ shown: Shown<R>; of: Asked<C> }>({ shown: WAITING, of: { want: 0, start: null } });
+    const chain = useRef<Chain<R, C> | null>(null);
+    const wanted = useRef({ want, start });
+    wanted.current = { want, start };
+    useEffect(() => {
+        const made = new Chain<R, C>(open, (shown, of) => setSaid({ shown, of }), backwards);
+        chain.current = made;
+        made.ask(wanted.current.want, wanted.current.start);
+        return () => {
+            chain.current = null;
+            made.close();
+        };
+    }, [open, turn, backwards]);
+    useEffect(() => chain.current?.ask(want, start), [want, start]);
+    return { ...said.shown, of: said.of };
 };
-
-/** The last `want` rows of a connection before `before` (null: its end), a page at a time. */
-const readLast = async <T,>(read: (page: Page) => Promise<Connection<T>>, want: number, before: string | null) => {
-    let edges: Edge<T>[] = [];
-    let earlier = false;
-    for (;;) {
-        const page: Connection<T> = await read(last(Math.min(MAX_PAGE, want - edges.length), before));
-        edges = [...page.edges, ...edges];
-        earlier = page.pageInfo.hasPreviousPage;
-        before = page.pageInfo.startCursor || page.edges[0]?.cursor || null;
-        if (!earlier || !page.edges.length || !before || edges.length >= want) break;
-    }
-    return { edges, earlier };
-};
-
-const LIST_PAGE = 50;
 
 export type Conversations = {
+    /** The conversations the person accepted or began, the newest first. */
     lines: ConvLine[];
+    /** Those from somebody they have not accepted, the newest first. */
+    requests: ConvLine[];
     loading: boolean;
     error: string | null;
     hasMore: boolean;
     more: () => void;
+    /** Opens the lists anew: what "Try again" presses. Nothing else calls it. */
+    again: () => void;
+    /** The plugin answered, and says the node sends it no events now: what others send does not arrive by itself. */
+    unfollowed: boolean;
 };
 
-/** The conversations, in the plugin's order (newest first): read again at every `changed`. */
+/**
+ * THE TWO LISTS, in the plugin's order (the newest first): `conversations` and `requests`, each a window of live
+ * pages. An answer comes when a line of it changed, whoever changed it; nothing is read again here.
+ */
 export const useConversations = (): Conversations => {
-    const { plugin } = useChat();
-    const [lines, setLines] = useState<ConvLine[] | null>(null);
-    const [hasMore, setHasMore] = useState(false);
-    const [error, setError] = useState<string | null>(null);
-    const [version, setVersion] = useState(0);
-    const want = useRef(LIST_PAGE);
-    const reading = useRef(0);
-    useEvent(plugin, "changed", () => setVersion((n) => n + 1));
-    useEffect(() => {
-        const mine = ++reading.current;
-        readFirst((page) => plugin.call("conversations", { page }), want.current).then(
-            ({ edges, more }) => {
-                if (mine !== reading.current) return;
-                setLines(edges.map((edge) => edge.node));
-                setHasMore(more);
-                setError(null);
-            },
-            (failure) => mine === reading.current && setError(why(failure)),
-        );
-    }, [plugin, version]);
-    const more = useCallback(() => {
-        want.current += LIST_PAGE;
-        setVersion((n) => n + 1);
-    }, []);
-    return { lines: lines ?? [], loading: lines === null && !error, error, hasMore, more };
+    const { reads } = useChat();
+    const [want, setWant] = useState<Record<ListName, number>>({ conversations: LIST_PAGE, requests: LIST_PAGE });
+    const [turn, setTurn] = useState(0);
+    const openConversations = useCallback<OpenPage<ConvLine, Place>>((size, after, tell) => reads.list("conversations", size, after, tell), [reads]);
+    const openRequests = useCallback<OpenPage<ConvLine, Place>>((size, after, tell) => reads.list("requests", size, after, tell), [reads]);
+    const conversations = useChain(openConversations, want.conversations, turn);
+    const requests = useChain(openRequests, want.requests, turn);
+    const goesOn = useRef({ conversations: false, requests: false });
+    goesOn.current = { conversations: conversations.more, requests: requests.more };
+    // (Each list that goes on is asked for one more page's worth: the window grows, it does not move.)
+    const more = useCallback(
+        () =>
+            setWant((had) => ({
+                conversations: had.conversations + (goesOn.current.conversations ? LIST_PAGE : 0),
+                requests: had.requests + (goesOn.current.requests ? LIST_PAGE : 0),
+            })),
+        [],
+    );
+    const again = useCallback(() => setTurn((n) => n + 1), []);
+    const error = conversations.error ?? requests.error ?? null;
+    const answered = conversations.rows !== null && requests.rows !== null;
+    return {
+        lines: conversations.rows ?? [],
+        requests: requests.rows ?? [],
+        loading: !answered && !error,
+        error,
+        hasMore: conversations.more || requests.more,
+        more,
+        again,
+        unfollowed: answered && !(conversations.followed && requests.followed),
+    };
 };
 
-/** One conversation's facts (`conversation(conv)`), read again when it changed. `reload` for after a command. */
-export const useInfo = (conv: Hex): { info: ConvInfo | null; error: string | null; reload: () => void } => {
-    const { plugin } = useChat();
-    const [got, setGot] = useState<{ conv: Hex; info: ConvInfo } | null>(null);
-    const [error, setError] = useState<string | null>(null);
-    const [version, setVersion] = useState(0);
-    const reload = useCallback(() => setVersion((n) => n + 1), []);
-    useEvent(plugin, "changed", (said) => said.conv === conv && reload());
-    useEffect(() => {
-        let shown = true;
-        plugin.call("conversation", { conv }).then(
-            (info) => {
-                if (!shown) return;
-                setGot({ conv, info });
-                setError(null);
-            },
-            (failure) => shown && setError(why(failure)),
-        );
-        return () => {
-            shown = false;
-        };
-    }, [plugin, conv, version]);
-    return { info: got?.conv === conv ? got.info : null, error, reload };
+export type Info = {
+    /** null: not answered yet, or the plugin has no such conversation (`missing`), or it did not say (`error`). */
+    info: ConvInfo | null;
+    missing: boolean;
+    error: string | null;
 };
 
-/** How many messages a thread reads at a time, and the most it keeps drawn. */
+/**
+ * One conversation's facts: the live query `conversation(conv)`, for as long as the component is shown. (A component
+ * shows ONE conversation for as long as it is there: the screens that use this are made anew for another.)
+ */
+export const useInfo = (conv: Hex): Info => {
+    const { reads } = useChat();
+    const [now, setNow] = useState<Live<ConvInfo | null> | null>(null);
+    useEffect(() => reads.conversation(conv, setNow), [reads, conv]);
+    return { info: now?.data ?? null, missing: now?.data === null, error: now?.error ?? null };
+};
+
+/** How many messages a thread opens with and takes more at a time, and the most it keeps drawn. */
 export const THREAD_PAGE = 40;
 export const THREAD_MAX = 200;
-
-type Window = {
-    conv: Hex;
-    edges: Edge<MessageLine>[];
-    hasEarlier: boolean;
-    /** The cursor of the first message dropped below the window; null: the window reaches the newest. */
-    below: string | null;
-};
 
 export type Thread = {
     messages: MessageLine[];
@@ -267,82 +323,50 @@ export type Thread = {
     hasEarlier: boolean;
     /** Newer messages are not drawn (the window was moved up to stay bounded): `latest` goes back to the end. */
     hasLater: boolean;
+    /** What was asked for last (the first lines, `earlier`, `latest`) is not answered yet. */
     busy: boolean;
-    earlier: () => Promise<void>;
+    /** A page's worth more, above what is drawn. Asked for where `hasEarlier` and not `busy`. */
+    earlier: () => void;
     latest: () => void;
-    reload: () => void;
 };
 
 /**
- * A WINDOW ON ONE THREAD. `messages` is a connection in the order sent, oldest first: the page opens at its end
- * (`last: n`), reads earlier pages as the person scrolls up (`last: n, before: <the window's first cursor>`), and
- * never draws more than `THREAD_MAX`: what is read above that is paid for by dropping the newest from the window,
- * which `latest` brings back. At every `changed` of the conversation the window is read again where it is.
+ * A WINDOW ON ONE THREAD: its last `want` lines below the line numbered `below` (null: up to its newest), each page
+ * of them a live query (../lib/chain.ts, backwards). It opens at the thread's end with a page's worth, grows by a
+ * page's worth as the person scrolls up, and never holds more than `THREAD_MAX`: from there the window MOVES up by a
+ * page's worth instead (its newest lines are no longer drawn), and `latest` brings it back to the end.
+ *
+ * A line that comes, a state that changes, a line that is deleted: the plugin answers the open pages, and what is
+ * drawn follows. At the end the window stays at the end; moved up, it shows the same lines.
  */
 export const useThread = (conv: Hex): Thread => {
-    const { plugin } = useChat();
-    const [shown, setShown] = useState<Window | null>(null);
-    const [error, setError] = useState<string | null>(null);
-    const [busy, setBusy] = useState(false);
-    const [version, setVersion] = useState(0);
-    const reading = useRef(0);
-    /** A reading again that a press of "earlier" overtook is made once more after it. */
-    const overtaken = useRef(false);
-    const latestShown = useRef(shown);
-    latestShown.current = shown;
-    const read = useCallback((page: Page) => plugin.call("messages", { conv, page }), [plugin, conv]);
-    const reload = useCallback(() => setVersion((n) => n + 1), []);
-    useEvent(plugin, "changed", (said) => said.conv === conv && reload());
+    const { reads } = useChat();
+    const [window, setWindow] = useState<{ want: number; below: number | null }>({ want: THREAD_PAGE, below: null });
+    const open = useCallback<OpenPage<Numbered, number>>((size, before, tell) => reads.messages(conv, size, before, tell), [reads, conv]);
+    const shown = useChain(open, window.want, 0, window.below, true);
+    /** What is drawn answers the window that is asked for. */
+    const settled = shown.of.want === window.want && shown.of.start === window.below;
+    const held = useRef({ window, rows: shown.rows });
+    held.current = { window, rows: shown.rows };
 
-    useEffect(() => {
-        const mine = ++reading.current;
-        const had = latestShown.current?.conv === conv ? latestShown.current : null;
-        // (As many rows as are drawn: at the end the window moves down with what was added; moved up, the same rows.)
-        const want = had ? Math.max(THREAD_PAGE, had.edges.length) : THREAD_PAGE;
-        readLast(read, want, had?.below ?? null).then(
-            ({ edges, earlier }) => {
-                if (mine !== reading.current) return void (overtaken.current = true);
-                setShown({ conv, edges, hasEarlier: earlier, below: had?.below ?? null });
-                setError(null);
-            },
-            (failure) => mine === reading.current && setError(why(failure)),
-        );
-    }, [read, conv, version]);
+    const earlier = useCallback(() => {
+        const { window, rows } = held.current;
+        if (window.want < THREAD_MAX) return setWindow({ want: Math.min(THREAD_MAX, window.want + THREAD_PAGE), below: window.below });
+        // THE BOUND: the window ends before what was the first of its last page's worth of lines.
+        const first = rows?.[rows.length - THREAD_PAGE];
+        if (first) setWindow({ want: THREAD_MAX, below: first.n });
+    }, []);
+    const latest = useCallback(() => setWindow({ want: THREAD_PAGE, below: null }), []);
 
-    const earlier = useCallback(async () => {
-        const had = latestShown.current?.conv === conv ? latestShown.current : null;
-        const cursor = had?.edges[0]?.cursor;
-        if (!had || !had.hasEarlier || !cursor) return;
-        const mine = ++reading.current;
-        setBusy(true);
-        try {
-            const got = await readLast(read, THREAD_PAGE, cursor);
-            if (mine !== reading.current) return;
-            let edges = [...got.edges, ...had.edges];
-            let below = had.below;
-            if (edges.length > THREAD_MAX) {
-                below = edges[THREAD_MAX].cursor;
-                edges = edges.slice(0, THREAD_MAX);
-            }
-            setShown({ conv, edges, hasEarlier: got.earlier, below });
-            setError(null);
-        } catch (failure) {
-            if (mine === reading.current) setError(why(failure));
-        } finally {
-            setBusy(false);
-            if (overtaken.current) {
-                overtaken.current = false;
-                reload();
-            }
-        }
-    }, [read, conv, reload]);
-
-    const latest = useCallback(() => {
-        setShown(null);
-        reload();
-    }, [reload]);
-
-    const window = shown?.conv === conv ? shown : null;
-    const messages = useMemo(() => (window ? window.edges.map((edge) => edge.node) : []), [window]);
-    return { messages, loading: !window && !error, error, hasEarlier: !!window?.hasEarlier, hasLater: !!window && window.below !== null, busy, earlier, latest, reload };
+    const messages = useMemo(() => (shown.rows ?? []).map((row) => row.line), [shown.rows]);
+    return {
+        messages,
+        loading: shown.rows === null && shown.error === undefined,
+        error: shown.error ?? null,
+        hasEarlier: shown.more,
+        hasLater: shown.of.start !== null,
+        busy: !settled,
+        earlier,
+        latest,
+    };
 };

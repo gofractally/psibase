@@ -1,27 +1,36 @@
 // THE LIST: the conversations in the plugin's order (the newest first),
 // and above them the REQUESTS: first messages from accounts that are
 // neither contacts nor accepted. Of a request only the sender and the text
-// are shown, never an attachment, until it is accepted.
+// are shown, never an attachment, until it is accepted. Each is a list of
+// the plugin's own (`conversations`, `requests`: hooks/use-chat.tsx).
 import { Clock, ShieldAlert } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { Account } from "@/components/account";
+import { Drawn, NoRow } from "@/components/drawn";
 import { Face, GroupFace } from "@/components/face";
+import { HuddleMark } from "@/components/huddle";
 import { type Conversations, useChat } from "@/hooks/use-chat";
+import { sameAccount } from "@/lib/account";
 import { listTime } from "@/lib/format";
 import { type ConvLine, ms, why } from "@/plugin";
 
-/** Who a line is with: its title as ordinary words, and the account's own name in the account's style. A title that IS the account's name is drawn once, as the account. */
+/**
+ * Who a line is with: its title as ordinary words, and the account's own name in the account's style. A title that
+ * IS the account is drawn once, as the account, by the name the line has for it. (Whether it is: by the account's
+ * NUMBER. A title may be the `#` text of the number where `peer` is the account's spelling, and that is no name
+ * somebody gave.)
+ */
 export const Title = ({ line }: { line: Pick<ConvLine, "group" | "peer" | "title"> }) =>
-    !line.group && line.peer && (line.title === line.peer || !line.title) ? (
+    !line.group && line.peer && (!line.title || sameAccount(line.title, line.peer)) ? (
         <Account name={line.peer} />
     ) : (
         <span className="title-words">{line.title}</span>
     );
 
 const Row = ({ line, open }: { line: ConvLine; open: boolean }) => {
-    const { user, person } = useChat();
+    const { me, person } = useChat();
     return (
         <li>
             <Link to={`/c/${line.conv}`} className="row" data-testid="conv-row" data-conv={line.conv} aria-current={open ? "page" : undefined}>
@@ -35,7 +44,7 @@ const Row = ({ line, open }: { line: ConvLine; open: boolean }) => {
                     </span>
                     <span className="row-bottom">
                         <span className="row-last">
-                            {line.last_from === user ? "You: " : line.group && line.last_from ? (
+                            {me(line.last_from) ? "You: " : line.group && line.last_from ? (
                                 <>
                                     <Account name={line.last_from} />
                                     {": "}
@@ -43,6 +52,7 @@ const Row = ({ line, open }: { line: ConvLine; open: boolean }) => {
                             ) : null}
                             {line.last_text}
                         </span>
+                        {line.huddle && <HuddleMark huddle={line.huddle} />}
                         {line.safety_changed && <ShieldAlert className="warn-mark" role="img" aria-label="Safety info changed" />}
                         {line.waiting && (
                             <span className="hint" data-testid="waiting" title="Something you sent waits on this device: until they open Chat for the first time, or until they are online">
@@ -78,7 +88,7 @@ const Request = ({ line }: { line: ConvLine }) => {
             <Link to={`/c/${line.conv}`} className="request-text">
                 <span className="row-title">
                     <Title line={line} />
-                    {!line.group && line.peer && line.title && line.title !== line.peer && <Account name={line.peer} />}
+                    {!line.group && line.peer && line.title && !sameAccount(line.title, line.peer) && <Account name={line.peer} />}
                 </span>
                 {/* (The text only. What is attached is neither shown nor asked for before the request is accepted.) */}
                 <span className="row-last">{line.last_text}</span>
@@ -102,13 +112,15 @@ const Request = ({ line }: { line: ConvLine }) => {
 
 export const ConversationList = ({ list }: { list: Conversations }) => {
     const { conv } = useParams();
-    const requests = list.lines.filter((line) => line.request);
-    const lines = list.lines.filter((line) => !line.request);
+    const { requests, lines } = list;
     return (
         <div className="list" data-testid="list">
             {list.error && (
                 <p role="alert" className="error pad">
-                    {list.error}
+                    {list.error}{" "}
+                    <button type="button" className="btn" onClick={list.again}>
+                        Try again
+                    </button>
                 </p>
             )}
             {requests.length > 0 && (
@@ -119,17 +131,21 @@ export const ConversationList = ({ list }: { list: Conversations }) => {
                     <p className="muted pad small">From people who are not in your contacts. They are not told whether you read this.</p>
                     <ul>
                         {requests.map((line) => (
-                            <Request key={line.conv} line={line} />
+                            <Drawn key={line.conv} of={line} instead={<NoRow words="This request cannot be shown." />}>
+                                <Request line={line} />
+                            </Drawn>
                         ))}
                     </ul>
                 </section>
             )}
             <ul data-testid="conversations">
                 {lines.map((line) => (
-                    <Row key={line.conv} line={line} open={line.conv === conv} />
+                    <Drawn key={line.conv} of={line} instead={<NoRow words="This conversation cannot be shown." />}>
+                        <Row line={line} open={line.conv === conv} />
+                    </Drawn>
                 ))}
             </ul>
-            {!list.loading && !list.error && list.lines.length === 0 && (
+            {!list.loading && !list.error && lines.length + requests.length === 0 && (
                 <p className="muted pad" data-testid="list-empty">
                     No conversations yet. Start one with New message.
                 </p>

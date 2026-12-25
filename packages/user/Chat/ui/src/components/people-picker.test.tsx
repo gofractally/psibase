@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App, routes } from "@/app";
 import { type Vault, vaultSeedStore } from "@/identity";
+import { NO_MEDIA } from "@/rtc/none";
 import type { Rtc } from "@/rtc/types";
 import { FakePlugin } from "@/test/fake-plugin";
 
@@ -24,7 +25,9 @@ const rtc: Rtc = {
     hangup: async () => undefined,
     setMuted: () => undefined,
     setCamera: () => undefined,
-    media: () => ({ muted: false, camera: false, route: null }),
+    setScreen: () => undefined,
+    access: () => ({ microphone: "ok", camera: "ok", screen: "ok" }),
+    media: () => NO_MEDIA,
     route: () => null,
     subscribe: () => () => undefined,
     attach: () => () => undefined,
@@ -42,7 +45,7 @@ const show = async (plugin: FakePlugin) => {
     const router = createMemoryRouter(routes, { initialEntries: ["/new"] });
     const stores = new Map<string, ReturnType<typeof vaultSeedStore>>();
     const seeds = (user: string) => stores.get(user) ?? stores.set(user, vaultSeedStore(plugin, vault, user)).get(user)!;
-    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} seeds={seeds} onProceed={proceed} />));
+    await act(async () => root.render(<App plugin={plugin} reads={plugin} rtc={rtc} router={router} seeds={seeds} onProceed={proceed} />));
     await settle();
     return router;
 };

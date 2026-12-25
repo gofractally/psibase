@@ -441,6 +441,15 @@ psibase_page_queries(Psi_js
     QUERIES ${PSI_DIR}/ui/src/queries
     OUT ${PSI_DIR}/ui/src/generated
 )
+# Chat's page: its live queries (packages/user/Chat/ui/src/queries), prepared
+# the same way against the schema chat's client plugin publishes.
+set(CHAT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Chat)
+psibase_page_queries(Chat_js
+    SCHEMA ${CHAT_DIR}/client-plugin/api/schema.bin
+    SDL ${CHAT_DIR}/client-plugin/api/schema.graphql
+    QUERIES ${CHAT_DIR}/ui/src/queries
+    OUT ${CHAT_DIR}/ui/src/generated
+)
 
 # The example and test of the step above (tools/page-queries-example): a
 # page built as every yarn page is, with one prepared query. It is in no

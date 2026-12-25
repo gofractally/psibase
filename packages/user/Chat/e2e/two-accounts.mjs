@@ -10,6 +10,18 @@
 //   2. A does the same ON THE DEVICE: a first use (the one screen "Set up Chat", Files' question, an empty list).
 //   3. A starts a conversation with B by B's account name and sends a line; B accepts the request (it is A's, by the
 //      account's NUMBER) and answers once; A sees the answer, and types a draft that is not sent.
+//      BEFORE THE DRAFT, WHAT "LIVE" MEANS (Chat's page reads by live queries on its plugin, and reads nothing again
+//      on a clock):
+//      3a. A sends a second line. B, WHO HAS THE CONVERSATION OPEN, is shown it with nothing pressed, within 30 s of
+//          A's bubble saying it was sent. HELD: the line came to B's page in an item of a live query the page had
+//          open BEFORE the line was written (B's profile has the walk's ears too, for this), and B's page is at the
+//          address it was at. What B's page asked its plugin meanwhile is SAID.
+//      3b. B goes elsewhere in Chat ("New message"; on a phone, back to the list). A sends a third line. HELD: B's
+//          row for A bears the mark of ONE line not read within 30 s, with nothing pressed; B opens the conversation
+//          and the mark goes.
+//      3c. B answers again: A, who has the conversation open, is shown it as B was in 3a, and the same is held.
+//      3d. A, then B, reloads the tab (the browser's own reload). HELD: Chat shows the conversation's five lines
+//          again, each as its writer's. What the reload asked (the passkey, a question, a transaction) is SAID.
 //   4. A SIGNS OUT WITH CHAT IN FRONT: the account's button in Home's bar, "Sign out", from Chat's page. Where the tab
 //      rests then is SAID: in Home as nobody (as it was when this was first walked: Home's own first page, and no
 //      page of Chat's left in the tab), or at the sign-in page if the dock takes the tab there.
@@ -52,12 +64,12 @@
 // HOW "AT ANY MOMENT" AND "IS SENT" ARE HELD (`ears`, put into every document of the device's profile before any
 // script of the page runs): in Chat's frame an observer looks at the whole document (its markup, the values of its
 // fields, its own address) at every change of it, and a listener hears every message the frame is sent (the answers
-// to its calls, the events, the states, what the dock tells it). What Chat's page ASKS its plugin is heard where it
-// is sent (AppStore ui/e2e/live.mjs hears a page's requests the same way; no other walk hears the answers). Each
-// note carries the page's own clock: what is another account's is judged by WHEN it was there (the tab's arrivals
-// at the sign-in page are the borders between A, C and A again), never by what the page says of itself. On a find,
-// the step fails with where it was, the screen's words then, and the calls the page had made, and THE WALK GOES ON,
-// so that one run says everything that was shown.
+// to its calls, the items of its live queries, the events, the states, what the dock tells it). What Chat's page
+// ASKS its plugin is heard where it is sent (AppStore ui/e2e/live.mjs hears a page's requests the same way; no other
+// walk hears the answers). Each note carries the page's own clock: what is another account's is judged by WHEN it
+// was there (the tab's arrivals at the sign-in page are the borders between A, C and A again), never by what the
+// page says of itself. On a find, the step fails with where it was, the screen's words then, and the calls the page
+// had made, and THE WALK GOES ON, so that one run says everything that was shown.
 //
 // PRESSES are made on what is drawn: a control that is not in the window without scrolling is a RED (a row of a list
 // is scrolled to, as a person scrolls a list). Presses, passkey prompts, questions answered and transactions pushed
@@ -132,6 +144,12 @@ const LINE_A = `first line ${letters(5)}${letters(5)}`;
 const ANSWER_B = `an answer ${letters(5)}${letters(5)}`;
 const DRAFT_A = `not sent ${letters(5)}${letters(5)}`;
 const LINE_C = `another line ${letters(5)}${letters(5)}`;
+// (The live steps' lines: all in A's conversation with B, so A's.)
+const LINE_A2 = `second line ${letters(5)}${letters(5)}`;
+const LINE_A3 = `third line ${letters(5)}${letters(5)}`;
+const ANSWER_B2 = `once more ${letters(5)}${letters(5)}`;
+/** How long a line may take, from its writer's bubble saying it was sent, to the other's screen with nothing pressed there. */
+const LIVE_MS = 30000;
 /**
  * WHAT IS WHOSE, for the device's ears: `of` is the account a thing belongs to. B's answer is in A's conversation, so
  * it is A's. (The ids of the two conversations are added when they are made: `alsoTheirs`.)
@@ -141,6 +159,9 @@ const MARKS = [
     { id: "A's line", text: LINE_A, of: "A" },
     { id: "B's answer to A", text: ANSWER_B, of: "A" },
     { id: "A's draft", text: DRAFT_A, of: "A" },
+    { id: "A's second line", text: LINE_A2, of: "A" },
+    { id: "A's third line", text: LINE_A3, of: "A" },
+    { id: "B's second answer to A", text: ANSWER_B2, of: "A" },
     { id: "B's name", text: NAMES.B, of: "B" },
     ...textsOf(NAMES.C).map((text, i) => ({ id: i ? "the text of C's number" : "C's name", text, of: "C" })),
     { id: "C's line", text: LINE_C, of: "C" },
@@ -505,12 +526,14 @@ const since = (from, to = Infinity) => dev.notes.filter((n) => n.at >= from && n
 const heardWords = (notes) => {
     const sent = notes.filter((n) => n.way === "sent");
     const count = (kind) => sent.filter((n) => n.kind === kind).length;
-    return `${notes.filter((n) => n.way === "asked" && n.action === "call").length} calls asked, ${count("reply")} answers, ${count("event")} events, ${count("state")} states and ${sent.filter((n) => n.kind.startsWith("the dock's")).length} of the dock's messages heard, ${notes.filter((n) => n.way === "screen").length} screens looked at`;
+    return `${notes.filter((n) => n.way === "asked" && n.action === "call").length} calls asked, ${count("reply")} answers, ${count("live")} items of live queries, ${count("event")} events, ${count("state")} states and ${sent.filter((n) => n.kind.startsWith("the dock's")).length} of the dock's messages heard, ${notes.filter((n) => n.way === "screen").length} screens looked at`;
 };
 /** The screens of Chat's own that stood before the list, in order (its "Opening Chat…" is none). */
 const gatesOf = (notes) => notes.filter((n) => n.way === "screen" && n.gate && n.gate !== "gate-starting").map((n) => n.gate).filter((g, i, all) => g !== all[i - 1]);
 const toldOf = (notes) => [...new Set(notes.filter((n) => n.way === "sent" && (n.kind === "state" || n.kind === "session") && n.user).map((n) => n.user))];
 const callsOf = (notes) => notes.filter((n) => n.way === "asked" && n.action === "call").map((n) => n.method);
+/** What the plugin told the page of what it holds: an answer to a call, or an item of a live query (what this page reads by). */
+const fromPlugin = (n) => n.way === "sent" && (n.kind === "reply" || n.kind === "live");
 
 // ------------------------------------------------------------------ a step, and the end
 const summary = () => {
@@ -975,6 +998,94 @@ const ownChat = async (p, { who, conv, mine, theirs, how, others }) => {
     const draft = await at(p, "composer-text").inputValue().catch(() => "(the field could not be read)");
     return { withB, wasOpen, draft, missing };
 };
+// ------------------------------------------------------------------ LIVE: what comes with nothing pressed; a reload
+/** Every note of a profile's pages that was made before now has arrived. */
+const heardIn = async (f) => {
+    for (const page of f.context.pages()) for (const frame of page.frames()) await Promise.race([frame.evaluate(() => 0).catch(() => 0), new Promise((r) => setTimeout(r, 1000))]);
+};
+/** The conversation `conv` open in the person's Chat: from the list (a phone: one press back to it first) by its row. Whether it was pressed for. */
+const inConversation = async (p, conv, whose) => {
+    const open = shows(p, `[data-testid="conversation"][data-conv="${conv}"]`);
+    if (await open()) return false;
+    if (!(await shows(p, '[data-testid="list"]')())) await press(p, at(p, "back"), "Chat: back to the list");
+    await press(p, chat(p).locator(`[data-testid="conv-row"][data-conv="${conv}"]`), `Chat: the conversation with ${whose}`, { list: true });
+    await until(`the conversation with ${whose} did not open`, open, T);
+    return true;
+};
+/** Away from the open conversation, still in Chat: "New message" (the list stays beside it); on a phone, back to the list. Which. */
+const elsewhere = async (p) => {
+    const phone = await shows(p, '[data-testid="back"]')();
+    if (phone) await press(p, at(p, "back"), "Chat: back to the list");
+    else await press(p, at(p, "nav-new"), "Chat: New message");
+    await until(`${p.name}'s conversation did not close`, async () => !(await shows(p, '[data-testid="conversation"]')()), T);
+    return phone ? "at the list" : 'at "New message", the list beside it';
+};
+/**
+ * A LINE COMES LIVE: `write()` (the other person writes `text` and sends it; the state of their bubble) while `to`
+ * has the conversation open and presses nothing. HELD: the line is on `to`'s screen within LIVE_MS of the writer's
+ * bubble saying it was sent; it came to the page in an item of a live query the page had asked for BEFORE the line
+ * was written (so: the same document, and no query opened for it: a reload or a read on a clock brings it otherwise);
+ * and the page is at the address it was at. What the page asked its plugin meanwhile is said.
+ */
+const comesLive = async (to, { conv, text, mark, write }) => {
+    check((await shows(to, `[data-testid="conversation"][data-conv="${conv}"]`)()) === true, `${to.label}'s conversation is not open`);
+    const address = await chat(to).evaluate(() => location.href);
+    const began = Date.now();
+    const state = await write();
+    const sent = Date.now();
+    await until(`"${text}" DID NOT COME TO ${to.label}'S OPEN CONVERSATION with nothing pressed there`, async () => (await bubble(to, text).isVisible().catch(() => false)) || undefined, LIVE_MS);
+    const took = Date.now() - sent;
+    await heardIn(to.f);
+    const notes = to.f.notes.filter((n) => n.at >= began);
+    /** When the page asked for the live query an item is of: the last asking of that number before the item. */
+    const askedAt = (n) => to.f.notes.findLast((q) => q.way === "asked" && q.action === "live" && q.channel === n.channel && q.id === n.id && q.at <= n.at)?.at;
+    const brought = notes.filter((n) => n.way === "sent" && n.has.includes(mark));
+    const standing = brought.filter((n) => n.kind === "live" && askedAt(n) < began);
+    check(
+        standing.length > 0,
+        `"${text}" CAME TO ${to.label}'S PAGE IN NO ITEM OF A LIVE QUERY THE PAGE HAD OPEN BEFORE THE LINE WAS WRITTEN: what brought it: ${brought.map((n) => `${n.kind}${n.kind === "live" ? ` of query ${n.id}, asked for ${askedAt(n) === undefined ? "at a time not heard" : `${askedAt(n) < began ? "before" : "AFTER"} the line was written`}` : ""}`).join("; ") || "nothing the ears heard"}`,
+    );
+    const now = await chat(to).evaluate(() => location.href);
+    check(now === address, `${to.label}'S PAGE WENT TO ANOTHER ADDRESS while the line came: it was at ${address} and is at ${now}`);
+    const asked = notes.filter((n) => n.way === "asked").map((n) => (n.action === "call" ? n.method : n.action));
+    return `the writer's bubble says "${state}"; on ${to.label}'s screen ${took} ms after that, nothing pressed; it came in ${standing.length} item(s) of live quer${new Set(standing.map((n) => n.id)).size === 1 ? "y" : "ies"} ${[...new Set(standing.map((n) => n.id))].join(", ")}, asked for ${Math.round((began - Math.max(...standing.map(askedAt))) / 1000)} s or more before the line was written; the page stayed at its address; meanwhile it asked its plugin: ${asked.join(", ") || "nothing"}`;
+};
+/**
+ * THE BROWSER'S OWN RELOAD of the person's tab, and Chat's own screens in front again (opened by its icon where Home
+ * does not bring it back). What was asked meanwhile, in words.
+ */
+const reloaded = async (p) => {
+    const before = { prompts: promptsOf(p).length, questions: p.questions.length, pushed: p.f.pushed.length };
+    await p.f.page.reload({ waitUntil: "domcontentloaded", timeout: T });
+    await throughVault(p, async () => (is(await homeAccount(p.f.page), p.name) ? true : undefined), `Home did not come back as ${p.name} after the reload`, 120000);
+    const where = await landed(p);
+    if (!where.inChat) await openByIcon(p);
+    await through(p, `${p.name}'s Chat did not come to its own screens after the reload`, shows(p, '[data-testid="shell"]'), 120000);
+    return `Home ${where.inChat ? "brought Chat back by itself" : "came back without Chat in front: opened by its icon"}; passkey prompts: ${promptsOf(p).slice(before.prompts).join(", ") || "none"}; questions: ${p.questions.slice(before.questions).map((q) => `${q.app} [${q.pressed}]`).join(", ") || "none"}; transactions: ${p.f.pushed.length - before.pushed}`;
+};
+/** HELD: the conversation shows the lines `mine` as the person's own and `theirs` as the other's, within a minute. Whether its row was pressed for. */
+const history = async (p, { conv, whose, mine, theirs, how }) => {
+    const pressed = await inConversation(p, conv, whose);
+    let wrong = [];
+    await until(
+        "the lines",
+        async () => {
+            wrong = [];
+            for (const [lines, own] of [
+                [mine, true],
+                [theirs, false],
+            ])
+                for (const line of lines) {
+                    const drawn = bubble(p, line);
+                    if (!(await drawn.isVisible().catch(() => false))) wrong.push(`"${line}" is not there`);
+                    else if (/\bmine\b/.test((await drawn.getAttribute("class").catch(() => "")) ?? "") !== own) wrong.push(`"${line}" is drawn as ${own ? "the other's" : `${p.label}'s own`}`);
+                }
+            return !wrong.length || undefined;
+        },
+        T,
+    ).catch(async () => check(false, `${p.label}'S CONVERSATION DOES NOT SHOW ITS HISTORY ${how}: ${wrong.join("; ")}; it reads "${words(await chat(p).locator("body").innerText().catch(() => "")).slice(0, 300)}"`));
+    return pressed;
+};
 const shot = async (p, name) => {
     if (shots) await p.f.page.screenshot({ path: `${shots}/${ENGINE}-${VIEW}-${p.label.replace(/\s+/g, "-")}-${name}.png` }).catch(() => {});
 };
@@ -985,7 +1096,9 @@ let convAB, convBA, convCB;
 /** The device's clock when A's "Sign out" was pressed, and when C's was. */
 let outA, outC;
 try {
-    const other = await profile("b");
+    // (B's profile hears as well, for the live steps: which message brought a line to B's page. What is another
+    // account's is judged on the device only.)
+    const other = await profile("b", true);
     dev = await profile("device", true);
     B = seat("B", NAMES.B, other);
     A = seat("A", NAMES.A, dev);
@@ -1031,6 +1144,60 @@ await step(`B sees a request that is A's (by number), accepts it, reads "${LINE_
     convBA = await chat(B).locator('[data-testid="conversation"]').first().getAttribute("data-conv");
     return `the request names ${fromA}; B's bubble says "${await send(B, ANSWER_B)}"`;
 });
+// ------------------------------------------------------------------ 3a to 3d: LIVE
+await step(
+    `LIVE: A sends "${LINE_A2}"; B, who has the conversation open, is shown it with nothing pressed, by a live query that was open already, at the same address`,
+    async () => comesLive(B, { conv: convBA, text: LINE_A2, mark: "A's second line", write: () => send(A, LINE_A2) }),
+    { fatal: false },
+);
+await step(
+    `LIVE: B is elsewhere in Chat; A sends "${LINE_A3}"; B's row for A is marked with ONE line not read, nothing pressed; the mark goes when B opens the conversation`,
+    async () => {
+        const where = await elsewhere(B);
+        const row = chat(B).locator(`[data-testid="conv-row"][data-conv="${convBA}"]`).first();
+        await row.waitFor({ state: "visible", timeout: T });
+        const unread = row.locator('[data-testid="unread"]');
+        const state = await send(A, LINE_A3);
+        const sent = Date.now();
+        let reads = "";
+        await until("the mark", async () => ((reads = (await unread.isVisible().catch(() => false)) ? words(await unread.innerText().catch(() => "")) : "") === "1" ? true : undefined), LIVE_MS).catch(async () =>
+            check(false, `B'S ROW FOR A WAS NOT MARKED WITH ONE LINE NOT READ in ${LIVE_MS / 1000} s after A's bubble said "${state}", B being ${where}: it bears ${reads ? `the mark "${reads}"` : "no mark"}; the row reads "${words(await row.innerText().catch(() => ""))}"`),
+        );
+        const took = Date.now() - sent;
+        const marked = words(await row.innerText());
+        await press(B, row, "Chat: the conversation with A", { list: true });
+        await until("B's conversation with A did not open", shows(B, `[data-testid="conversation"][data-conv="${convBA}"]`), T);
+        await until(`"${LINE_A3}" is not in the conversation B opened`, async () => (await bubble(B, LINE_A3).isVisible().catch(() => false)) || undefined, T);
+        // (A phone shows the conversation alone: the row is looked at from the list again.)
+        if (!(await row.isVisible().catch(() => false))) await press(B, at(B, "back"), "Chat: back to the list");
+        await until("the mark", async () => ((await row.isVisible().catch(() => false)) && !(await unread.count()) ? true : undefined), LIVE_MS).catch(async () =>
+            check(false, `B'S ROW FOR A KEPT ITS MARK for ${LIVE_MS / 1000} s after B opened the conversation and the line was on the screen: the row reads "${words(await row.innerText().catch(() => ""))}"`),
+        );
+        return `B was ${where}; the mark "1" came ${took} ms after A's bubble said "${state}" (the row read "${marked.slice(0, 120)}"); after B opened the conversation the row reads "${words(await row.innerText()).slice(0, 120)}"`;
+    },
+    { fatal: false },
+);
+await step(
+    `LIVE: B answers "${ANSWER_B2}"; A, who has the conversation open, is shown it with nothing pressed, by a live query that was open already, at the same address`,
+    async () => {
+        await inConversation(B, convBA, "A");
+        return comesLive(A, { conv: convAB, text: ANSWER_B2, mark: "B's second answer to A", write: () => send(B, ANSWER_B2) });
+    },
+    { fatal: false },
+);
+for (const p of [A, B])
+    await step(
+        `${p.label} reloads the tab: Chat shows the conversation's five lines again, each as its writer's; what the reload asked is said`,
+        async () => {
+            const asked = await reloaded(p);
+            const own = [LINE_A, LINE_A2, LINE_A3];
+            const others = [ANSWER_B, ANSWER_B2];
+            const pressed = await history(p, { conv: p === A ? convAB : convBA, whose: p === A ? "B" : "A", mine: p === A ? own : others, theirs: p === A ? others : own, how: "AFTER A RELOAD" });
+            return `${asked}; the conversation ${pressed ? "was opened from the list" : "was open already"} and shows the five lines`;
+        },
+        { fatal: false },
+    );
+
 await step(`A sees the answer, and types a draft that is not sent ("${DRAFT_A}")`, async () => {
     await through(A, `B's answer did not come to A's screen`, async () => (await bubble(A, ANSWER_B).isVisible().catch(() => false)) || undefined, 90000);
     await type(A, at(A, "composer-text"), DRAFT_A, "the message field (a draft)");
@@ -1041,9 +1208,10 @@ await step(`A sees the answer, and types a draft that is not sent ("${DRAFT_A}")
     const mine = since(0);
     // (What the rest of the walk leans on: the ears heard A's own things where they are A's to see.)
     check(mine.some((n) => n.way === "screen" && n.has.includes("A's line") && n.has.includes("B's answer to A")), "the walk's ears did not see A's own conversation on A's screen: they are not on");
-    check(mine.some((n) => n.way === "sent" && n.kind === "reply" && n.has.includes("A's line")), "the walk's ears did not hear an answer with A's own line in it: they are not on");
+    const carried = mine.filter((n) => fromPlugin(n) && n.has.includes("A's line"));
+    check(carried.length > 0, `the walk's ears did not hear A's own line in anything the plugin told the page (an answer to a call, or an item of a live query): they are not on (${heardWords(mine)})`);
     await shot(A, "draft");
-    return `the draft is the plugin's; the device heard, in A's time: ${heardWords(mine)}; the page was told it runs as ${toldOf(mine).join(", ") || "nobody"}`;
+    return `the draft is the plugin's; the device heard, in A's time: ${heardWords(mine)}; A's line came to the page in ${carried.filter((n) => n.kind === "live").length} item(s) of live queries and ${carried.filter((n) => n.kind === "reply").length} answer(s) to calls; the page was told it runs as ${toldOf(mine).join(", ") || "nobody"}`;
 });
 
 await step(`A signs out ${FROM_HOME ? "from Home's home screen" : "WITH CHAT IN FRONT (the account's button in the bar, \"Sign out\", from Chat's page)"}: where the tab rests is said`, async () => {
@@ -1099,7 +1267,7 @@ await step(`C ${landedInChat ? "is in Chat" : "adds Chat and opens it by its ico
         screens.some((n) => n.rows + n.requests > 0) ? `C's Chat drew ${Math.max(...screens.map((n) => n.rows))} conversation(s) and ${Math.max(...screens.map((n) => n.requests))} request(s) before C had any: "${screens.find((n) => n.rows + n.requests > 0).text}"` : "",
         screens.some((n) => n.knocks) ? `a knock was drawn on C's page: ${[...new Set(screens.map((n) => n.knocks).filter(Boolean))].join(" | ")}` : "",
         told.some((user) => !is(user, C.name)) ? `Chat's page was told it runs as ${told.join(", ")}: looked for ${textsOf(C.name).join(" or ")} only` : "",
-        screens.length < 3 || !mine.some((n) => n.way === "sent" && n.kind === "reply") ? `the walk's ears heard too little of C's Chat to say anything (${heardWords(mine)})` : "",
+        screens.length < 3 || !mine.some(fromPlugin) ? `the walk's ears heard too little of C's Chat to say anything (${heardWords(mine)})` : "",
     ].filter(Boolean);
     check(lacks.length === 0, lacks.join("; AND "));
     return `${row ? `the store's row: "${row.slice(0, 100)}"; ` : ""}${first}; the screens of Chat's that stood before the list: ${gates.join(", ")}; the page was told it runs as ${told.join(", ")}; the device heard, in C's time: ${heardWords(mine)}; its calls: ${[...new Set(callsOf(mine))].join(", ")}`;
@@ -1161,7 +1329,7 @@ await step(`A opens Chat: what A is asked is said; A's conversation with ${B.nam
     const now = since(border.afterC);
     const told = toldOf(now);
     check(told.every((user) => is(user, A.name)), `Chat's page was told it runs as ${told.join(", ")}: looked for ${textsOf(A.name).join(" or ")} only`);
-    check(now.some((n) => n.way === "sent" && n.kind === "reply"), `the walk's ears heard nothing of A's Chat after A came back (${heardWords(now)})`);
+    check(now.some(fromPlugin), `the walk's ears heard nothing of A's Chat after A came back (${heardWords(now)})`);
     const gates = gatesOf(now);
     return `WHAT A WAS ASKED: ${there ? "Chat was in front already, " : ""}screens of Chat's before the list: ${gates.join(", ") || "none (the seed was opened from A's files with nothing pressed)"}; questions: ${A2.questions.map((q) => `${q.app}: "${q.words.slice(0, 120)}" [${q.pressed}]`).join(" | ") || "none"}; passkey prompts after the log-in's own: ${promptsOf(A2).slice(before.prompts).join(", ") || "none"}; transactions: ${A2.f.pushed.length - before.pushed}. THE CONVERSATION with ${withB} (${convAB}) is in the list${wasOpen ? " and was open already" : ""}, with "${LINE_A}" (${await stateOf(A2, LINE_A)}) and "${ANSWER_B}"; the draft ${draft === DRAFT_A ? "is in the field again" : `is NOT in the field (it holds "${draft}")`}; the device heard, after A came back: ${heardWords(now)}`;
 }, { fatal: false });
@@ -1268,7 +1436,7 @@ await step(`A, WITH CHAT IN FRONT, logs in to C's account as well, with NO SIGN-
     const mine = ofTurn(turn);
     const told = toldOf(mine);
     check(told.length > 0 && told.every((user) => is(user, C.name)), `Chat's page for C was told it runs as ${told.join(", ") || "nobody"}: looked for ${textsOf(C.name).join(" or ")} only`);
-    check(mine.some((n) => n.way === "sent" && n.kind === "reply"), `the walk's ears heard nothing of C's Chat after the log-in (${heardWords(mine)})`);
+    check(mine.some(fromPlugin), `the walk's ears heard nothing of C's Chat after the log-in (${heardWords(mine)})`);
     return `${asked}; THE TAB IS C'S, ${now.inChat ? `with Chat in front (Home's address ${now.path})` : `NOT in Chat (Home's address ${now.path}, in front ${now.active ?? "Home's own page"}): Chat was opened by its icon`}; ${howChanged(turn, home)}; ${own.missing ? `Chat said "${own.missing}" of the address it was opened at; ` : ""}C's conversation with ${own.withB} (${convCB}) is in the list${own.wasOpen ? " and was open already" : ""}, with "${LINE_C}"; the message field holds "${own.draft}"; the device heard, as C: ${heardWords(mine)}`;
 }, { fatal: false });
 leaves(beside);
@@ -1326,7 +1494,7 @@ const bySwitch = async (p, to, own) => {
     const mine = ofTurn(turn);
     const told = toldOf(mine);
     check(told.length > 0 && told.every((user) => is(user, name)), `Chat's page for ${to} was told it runs as ${told.join(", ") || "nobody"}: looked for ${textsOf(name).join(" or ")} only`);
-    check(mine.some((n) => n.way === "sent" && n.kind === "reply"), `the walk's ears heard nothing of ${to}'s Chat after the switch (${heardWords(mine)})`);
+    check(mine.some(fromPlugin), `the walk's ears heard nothing of ${to}'s Chat after the switch (${heardWords(mine)})`);
     return {
         ...got,
         said: `the menu offered ${JSON.stringify(ways)}; THE SWITCHING PAGE ${asked.length ? `ASKED ${asked[0].where}: "${asked[0].question.slice(0, 200)}" ["${asked[0].pressed}"${asked.length > 1 ? `, PRESSED ${asked.length} TIMES: it did not take ${asked.length - 1}` : ""}]` : "asked nothing"}; passkey prompts: ${promptsOf(p).slice(before.prompts).join(", ") || "none"}; questions of apps: ${p.questions.length - before.questions}; transactions: ${p.f.pushed.length - before.pushed}; ${home !== page ? "Home came in ANOTHER tab; " : ""}${now.inChat ? `Chat is in front (Home's address ${now.path})` : `NOT in Chat (Home's address ${now.path}, in front ${now.active ?? "Home's own page"}): Chat was opened by its icon`}; ${howChanged(turn, page)}; ${got.missing ? `Chat said "${got.missing}" of the address it was opened at; ` : ""}the device heard, as ${to}: ${heardWords(mine)}`,

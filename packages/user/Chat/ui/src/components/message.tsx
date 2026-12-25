@@ -52,10 +52,11 @@ const FileChip = ({ conv, id, at }: { conv: Hex; id: Hex; at: AttachmentLine }) 
             setError(why(e));
         }
     };
+    const size = sizeOf(at.size);
     return (
         <span className="file" data-testid="attachment-file">
             <span className="file-name">{at.name}</span>
-            <small className="muted">{sizeOf(at.size)}</small>
+            {size && <small className="muted">{size}</small>}
             <button type="button" className="icon-btn" aria-label={`Save ${at.name}`} onClick={() => void save()}>
                 <Download aria-hidden />
             </button>
@@ -85,7 +86,8 @@ const SystemLine = ({ line }: { line: MessageLine }) => {
     if (line.kind === "missed")
         said = (
             <>
-                <PhoneMissed aria-hidden /> {line.mine ? `No answer to your ${line.note === "video" ? "video call" : "call"}` : <>Missed {line.note === "video" ? "video call" : "call"} from {who}</>}
+                {/* (ONE WORD FOR THE THING, wherever a person reads of it: a huddle. One that began with the camera on is no other kind.) */}
+                <PhoneMissed aria-hidden /> {line.mine ? "No answer to your huddle" : <>Missed huddle from {who}</>}
             </>
         );
     else if (line.kind === "safety")
@@ -101,10 +103,12 @@ const SystemLine = ({ line }: { line: MessageLine }) => {
     else if (line.note === "left") said = <>{who} left the group</>;
     else if (line.note === "picture") said = line.text ? <>{who} changed the group’s picture</> : <>{who} removed the group’s picture</>;
     else said = line.text;
+    // (A time that is no date is no time: nothing is drawn for it.)
+    const at = clock(ms(line.sent_ms));
     return (
         <li className="system" data-testid="system-line" data-mid={line.id} data-kind={line.kind}>
             <span>
-                {said} <time className="muted">{clock(ms(line.sent_ms))}</time>
+                {said} {at && <time className="muted">{at}</time>}
             </span>
         </li>
     );
@@ -123,7 +127,7 @@ export type MessageProps = {
 };
 
 export const Message = memo(({ conv, line, group, request, onReply, onJump, onError }: MessageProps) => {
-    const { plugin, user } = useChat();
+    const { plugin, me } = useChat();
     const [open, setOpen] = useState(false);
     const [who, setWho] = useState(false);
     const [sure, setSure] = useState(false);
@@ -133,6 +137,8 @@ export const Message = memo(({ conv, line, group, request, onReply, onJump, onEr
         setOpen(false);
         act(plugin.call("react", { conv, target: line.id, emoji, on }));
     };
+    // (A time that is no date is no time: nothing is drawn for it.)
+    const at = clock(ms(line.sent_ms));
     return (
         <li className={line.mine ? "msg mine" : "msg"} data-testid="message" data-mid={line.id} data-state={line.mine ? line.state : undefined}>
             <div className="bubble">
@@ -153,7 +159,7 @@ export const Message = memo(({ conv, line, group, request, onReply, onJump, onEr
                     </div>
                 )}
                 <span className="meta">
-                    <time>{clock(ms(line.sent_ms))}</time>
+                    {at && <time>{at}</time>}
                     {line.mine && (
                         <span className="state" data-testid="state" title={line.note || undefined}>
                             {STATE_WORDS[line.state] ?? line.state}
@@ -175,7 +181,7 @@ export const Message = memo(({ conv, line, group, request, onReply, onJump, onEr
             {line.reactions.length > 0 && (
                 <div className="reactions" data-testid="reactions">
                     {line.reactions.map((r) => {
-                        const mine = r.by.includes(user);
+                        const mine = r.by.some(me);
                         return (
                             <button key={r.emoji} type="button" className="reaction" data-testid="reaction" aria-pressed={mine} aria-label={`${r.emoji} ${r.by.length}${mine ? ", yours: remove" : ": add yours"}`} disabled={request} onClick={() => react(r.emoji, !mine)}>
                                 <span>{r.emoji}</span> {r.by.length}
@@ -201,7 +207,7 @@ export const Message = memo(({ conv, line, group, request, onReply, onJump, onEr
                     <span className="pick">
                         <SmilePlus aria-hidden />
                         {REACTIONS.map((emoji) => {
-                            const mine = line.reactions.some((r) => r.emoji === emoji && r.by.includes(user));
+                            const mine = line.reactions.some((r) => r.emoji === emoji && r.by.some(me));
                             return (
                                 <button key={emoji} type="button" className="emoji" aria-pressed={mine} aria-label={`React ${emoji}`} onClick={() => react(emoji, !mine)}>
                                     {emoji}
