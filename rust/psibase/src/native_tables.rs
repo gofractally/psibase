@@ -633,9 +633,12 @@ impl CodeByHashRow {
     }
 
     /// The row of a module that is compressed here, quickly
-    /// ([`crate::compress_code_quick`]): for a test's service or a service
-    /// of the node's own. Published code is compressed once, by its
-    /// builder, and comes here through [`CodeByHashRow::of_code`].
+    /// ([`crate::compress_code_quick`]): for NATIVE code, a test's service
+    /// or a service of the node's own. Published code is compressed once,
+    /// by its builder, and comes here through [`CodeByHashRow::of_code`].
+    /// A SERVICE does not call this (it would carry the whole compressor,
+    /// about 900 KB of a module): it puts a module in a stream with
+    /// [`crate::code_not_compressed`] and calls `of_code`.
     pub fn of_module(module: &[u8], vm_type: u8, vm_version: u8) -> Self {
         let size = u32::try_from(module.len()).expect("a module is under 4 GiB");
         Self::of_code(crate::compress_code_quick(module), size, vm_type, vm_version)

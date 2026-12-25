@@ -328,6 +328,14 @@ count costs the account that pays is the billing service's rule, and not part of
 | verify code a block header carries | see "Headers" below | no |
 | code a node is about to compile | checks 5 and 6 again, then admission again (below) | |
 
+**The node's admin service** (`x-admin`, node-local; in the C++ half, not built yet).
+`PUT /services/<name>` takes a module as it was built (`application/wasm`): the service puts
+it in a stream without compressing it (below) and states the body's length as its size; the
+row is held to the fourth line of the table. `GET /services/<name>` answers the stored
+stream as it is, with `Content-Type: application/wasm` and `Content-Encoding: br`: the reply
+is the module, Brotli-coded, and whoever fetches it inflates it. The service holds no
+decoder and can give nothing else.
+
 **The first block.** Its transaction has exactly one action (`genesis transaction must
 have exactly 1 action`), whose data must be the action's form before anything else is done
 (`invalid genesis action data`). A node that already holds a debug setting from an earlier

@@ -59,7 +59,12 @@ fn set_consensus(data: ConsensusData) {
 
 fn set_verify(service: AccountNumber, code: Vec<u8>) {
     let native = native();
-    let by_hash = CodeByHashRow::of_module(&code, 0, 0);
+    // A service puts a module in a stream WITHOUT compressing it
+    // (doc/consensus/claims.md, section 5): no compressor is part of a
+    // service, and the bytes, and so the hash, are the ones the C++ mock
+    // gives for the same module.
+    let size = u32::try_from(code.len()).expect("a module is under 4 GiB");
+    let by_hash = CodeByHashRow::of_code(psibase::code_not_compressed(&code), size, 0, 0);
     let codeHash = by_hash.codeHash.clone();
     kv_put(&native, &by_hash.key(), &by_hash);
     let row = CodeRow {
