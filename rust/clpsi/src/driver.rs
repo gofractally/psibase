@@ -798,10 +798,37 @@ fn sequence_refusal_of(pushed: &Result<crate::node::PushAnswer>) -> Option<u32> 
     Some(named.unwrap_or(0))
 }
 
+/// WHOSE ANSWERS THE SUBMITTING PLUGIN IS HANDED when its transaction is
+/// applied (gofractally/psibase#3303; `Applied::answers` is the rule): how
+/// many actions the transaction was pushed with, and the positions among
+/// them of the actions that plugin itself added, in the order it added
+/// them. The positions are THE BROKER'S WORD (`Submit::own`), by its
+/// record of which module sent each action, and the only thing this host
+/// goes by: not an action's service, not how many lead for fuel. This host
+/// adds no action of its own to a transaction (the key's claim is not
+/// one); what leads for fuel is the broker's, and is in none of the
+/// positions.
+///
+/// `own` none: the broker did not say, and the plugin is handed no answers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct OwnActions {
+    pub actions: usize,
+    pub own: Option<Vec<u32>>,
+}
+
+impl OwnActions {
+    /// What those actions answered, by the node's reply to the push
+    /// ([`crate::node::PushReply::answers`]): all of them or none.
+    fn answers(&self, reply: &crate::node::PushReply) -> Option<Vec<Vec<u8>>> {
+        reply.answers(self.actions, self.own.as_deref()?)
+    }
+}
+
 fn outcome_of(
     pushed: Result<crate::node::PushAnswer>,
     txid: String,
     refused_key: &str,
+    whose: &OwnActions,
 ) -> (Result<Vec<u8>>, Option<LastApplied>) {
     use crate::node::PushAnswer;
     // THE ACCOUNT'S SEQUENCE WAS USED: a transaction of the account signed
@@ -870,8 +897,10 @@ fn outcome_of(
             )),
             None,
         ),
-        Ok(PushAnswer::Answered(reply)) => match (reply.outcome.as_str(), reply.block) {
-            // In a published block, which the reply names with its id.
+        Ok(PushAnswer::Answered(reply)) => match (reply.outcome.as_str(), reply.block.clone()) {
+            // In a published block, which the reply names with its id. With
+            // it, what the submitting plugin's own actions answered where
+            // the reply has that of the block's execution ([`OwnActions`]).
             ("ok", Some(block)) if block.number > 0 => {
                 let block = psibase_client_plugin::stamp::Stamp {
                     number: block.number,
@@ -881,7 +910,7 @@ fn outcome_of(
                     Ok(psio::to_pssz(&host::Applied {
                         id: txid,
                         block: Some(block.clone()),
-                        answers: None,
+                        answers: whose.answers(&reply),
                     })),
                     Some(LastApplied { block }),
                 )
@@ -1406,7 +1435,11 @@ pub struct Driver {
     /// is one SENT IN THE BACKGROUND, for which nobody is asked anything,
     /// its key's passphrase included, and holds THE APP'S WORDS for it (what
     /// its plugin gave `submit_under`), which the person is told when it has
-    /// been sent ([`Driver::acted`]).
+    /// been sent ([`Driver::acted`]). After it: WHICH OF THE ACTIONS THE
+    /// SUBMITTING PLUGIN ITSELF ADDED, by their positions (the broker's
+    /// word, `Submit::own`; none: it did not say), which is what the
+    /// plugin is handed answers by when the node has applied it
+    /// ([`OwnActions`]).
     waiting: HashMap<
         u64,
         (
@@ -1415,6 +1448,7 @@ pub struct Driver {
             Vec<psibase::Action>,
             Vec<Evidence>,
             Option<String>,
+            Option<Vec<u32>>,
         ),
     >,
     /// TRANSACTIONS SENT IN THE BACKGROUND WHOSE ANSWER IS NOT KNOWN YET:
@@ -3406,6 +3440,7 @@ impl Driver {
                     a.actions,
                     a.evidence.unwrap_or_default(),
                     a.evidence_by.unwrap_or_default(),
+                    a.own,
                 )?;
             }
             // From the broker: which verify services may this app's plugin
@@ -4358,12 +4393,15 @@ impl Driver {
     // `transact` client plugin and of `auth-sig`'s, which are not moved yet.
 
     /// `by`: for each piece of evidence, the app whose plugin attached it (the broker's word: `Submit::evidence_by`).
+    /// `own`: the positions in `actions` of those the submitting plugin itself added (the broker's word:
+    /// `Submit::own`), kept with the transaction and not read here.
     fn submit(
         &mut self,
         call: HostCall,
         actions: Vec<TxAction>,
         evidence: Vec<Evidence>,
         by: Vec<String>,
+        own: Option<Vec<u32>>,
     ) -> Result<()> {
         // WHICH VIEW ASKED, before anything else: a transaction that no
         // view's open request accounts for (one a plugin starts from an
@@ -4503,7 +4541,14 @@ impl Driver {
         let seat = Some(seat);
         self.waiting.insert(
             id,
-            (seat, call.app.clone(), packed.clone(), evidence, background),
+            (
+                seat,
+                call.app.clone(),
+                packed.clone(),
+                evidence,
+                background,
+                own,
+            ),
         );
         // The signed-in user's own view asked its own app's plugin to act
         // on its own service: nothing is asked (the vault is unlocked once
@@ -4547,7 +4592,7 @@ impl Driver {
     /// The user said yes: the key (and its passphrase, where it is asked
     /// for), THEN the head, asked of the node, then the push.
     fn approved(&mut self, id: u64) {
-        let Some((seat, app, _, _, background)) = self.waiting.get(&id) else {
+        let Some((seat, app, _, _, background, _)) = self.waiting.get(&id) else {
             return;
         };
         let (seat, app, background) = (*seat, app.clone(), background.is_some());
@@ -4655,8 +4700,14 @@ impl Driver {
     /// sender (`psibase::next_sequence`); it is good for 120 blocks after
     /// the block it names. This computer's clock is not read.
     fn push(&mut self, id: u64, head: psibase::SigningHead) {
-        let Some((seat, app, actions, evidence, background)) = self.waiting.remove(&id) else {
+        let Some((seat, app, actions, evidence, background, own)) = self.waiting.remove(&id) else {
             return;
+        };
+        // Whose answers the plugin is handed when the node has applied it:
+        // of the actions it added itself, among those pushed here.
+        let whose = OwnActions {
+            actions: actions.len(),
+            own,
         };
         // THE HOME'S SESSION IS LOOKED AT HERE, where the key is reached,
         // before anything is prepared or signed: another process may have
@@ -4775,7 +4826,7 @@ impl Driver {
             if let (Some(first), Some(last)) = (first, sequence_refusal_of(&pushed)) {
                 psibase::next_sequence(first, TimePointSec::from_ticks(last as i64));
             }
-            let (result, applied) = outcome_of(pushed, txid, &refused_key);
+            let (result, applied) = outcome_of(pushed, txid, &refused_key, &whose);
             if let Some(applied) = applied {
                 let _ = tx.send(Msg::AppliedAt(applied));
             }
@@ -6451,6 +6502,140 @@ pub(crate) mod tests {
         }
     }
 
+    /// THE OPENER OF A SHARED TRANSACTION IS HANDED THE ANSWERS OF ITS OWN
+    /// ACTIONS, AS THE BROKER SAID WHICH THEY ARE (gofractally/psibase#3303).
+    /// Shop's plugin opens a transaction and adds an action, mall's plugin
+    /// adds one while it serves shop's request, shop adds another and
+    /// submits. The node applies it and its reply has what each of the
+    /// three answered: shop's plugin is handed the first and the third, in
+    /// that order, and not mall's between them.
+    ///
+    /// Through this host whole: the broker's own word on whose the actions
+    /// are, kept with the transaction while the person is asked and the
+    /// head is fetched, and read against the node's packed reply. (The
+    /// reply is made by hand: `crate::node::tests::a_root`.)
+    #[tokio::test]
+    async fn the_opener_of_a_shared_transaction_is_handed_the_answers_of_its_own_actions_alone() {
+        use crate::node::tests::{
+            a_root, a_signing_head, applied_with, head_answer, node_playing, HEAD_LINE,
+        };
+        let (mut driver, shop, _one, two, home) = two_terminals("answers");
+        let mall = a_mall(&mut driver);
+        alice_can_sign(&mut driver, &home);
+        let applied = psio::to_pssz(&applied_with(a_root(&[b"zero", b"one", b"two"])));
+        let (node, _, _) = node_playing(move |line, _| {
+            if line == HEAD_LINE {
+                head_answer(&a_signing_head())
+            } else if line.starts_with("POST /push_transaction") {
+                (
+                    "200 OK",
+                    "Content-Type: application/octet-stream\r\n".to_string(),
+                    applied.clone(),
+                )
+            } else {
+                ("404 Not Found", String::new(), Vec::new())
+            }
+        })
+        .await;
+        driver.node = node;
+        let action = |method: &str| {
+            vec![host::Action {
+                method: method.to_string(),
+                data: vec![1, 2],
+            }]
+        };
+
+        // Terminal 2's view of shop asks shop's plugin, which opens a
+        // transaction and adds its first action.
+        let serving = the_view_asks(&mut driver, &shop, &two, 2);
+        shop.will_say(Envelope {
+            instance: shop.instance(),
+            request: 61,
+            to: HOST.to_string(),
+            method: "tx_open".to_string(),
+            on_behalf_of: Some(serving),
+            ..Envelope::default()
+        });
+        driver.broker.notify("shop", "poke", vec![]);
+        driver.settle();
+        let handle: u64 = answer_of(&shop, 61);
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            Some(serving),
+            62,
+            "tx_add",
+            &(handle, action("credit")),
+        );
+        // It asks mall's plugin, which adds an action of its own while it
+        // serves that request.
+        shop.will_say(Envelope {
+            instance: shop.instance(),
+            request: 63,
+            to: "mall".to_string(),
+            method: "ship".to_string(),
+            on_behalf_of: Some(serving),
+            ..Envelope::default()
+        });
+        driver.broker.notify("shop", "poke", vec![]);
+        driver.settle();
+        let at_mall = mall.got().last().unwrap().request;
+        asks_host(
+            &mut driver,
+            &mall,
+            "mall",
+            Some(at_mall),
+            71,
+            "tx_add",
+            &(handle, action("ship")),
+        );
+        // Shop adds another, and submits: it crosses apps, so the person
+        // at terminal 2 is asked, and says yes.
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            Some(serving),
+            64,
+            "tx_add",
+            &(handle, action("receipt")),
+        );
+        asks_host(
+            &mut driver,
+            &shop,
+            "shop",
+            Some(serving),
+            65,
+            "tx_submit",
+            &(handle,),
+        );
+        let end = Instant::now() + Duration::from_secs(60);
+        while driver.question(2).is_none() && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        driver.answer(2, Answer::Choice(0));
+        // The head comes, the transaction is signed and pushed, and the
+        // node's reply comes back.
+        while shop.replies(65).is_empty() && Instant::now() < end {
+            driver.step(Duration::from_millis(50)).await;
+        }
+        let (how, body) = shop
+            .replies(65)
+            .pop()
+            .expect("shop's plugin is answered");
+        let receipt: host::Applied = psio::from_pssz(&body).unwrap_or_else(|_| {
+            panic!(
+                "not applied, {how}: {}",
+                psio::from_pssz::<String>(&body).unwrap_or_default()
+            )
+        });
+        assert_eq!(
+            receipt.answers,
+            Some(vec![b"zero".to_vec(), b"two".to_vec()])
+        );
+    }
+
     fn pay() -> Vec<host::Action> {
         vec![host::Action {
             method: "pay".to_string(),
@@ -6841,7 +7026,7 @@ pub(crate) mod tests {
 
     /// What `submit` makes of `call` with one action of each of `services`: "taken", or its refusal.
     fn tried(driver: &mut Driver, call: HostCall, services: &[&str]) -> String {
-        match driver.submit(call, actions_of(services), Vec::new(), Vec::new()) {
+        match driver.submit(call, actions_of(services), Vec::new(), Vec::new(), None) {
             Ok(()) => "taken".to_string(),
             Err(error) => format!("{error:#}"),
         }
@@ -7374,7 +7559,8 @@ pub(crate) mod tests {
                     sent_under(EX),
                     actions_of(&[EX]),
                     proof,
-                    vec![EX.to_string()]
+                    vec![EX.to_string()],
+                    None
                 )
                 .map_err(|error| format!("{error:#}")),
             Err(not_sent(
@@ -8939,6 +9125,12 @@ pub(crate) mod tests {
     fn a_refusal_is_a_refusal_and_not_tried_is_said_as_that() {
         use crate::node::PushAnswer;
         let key = "Authorization for alice -> ";
+        // (Each of a transaction the broker said nothing of whose its
+        // actions are: what its plugin is handed of answers is the tests'
+        // below.)
+        let outcome_of = |pushed, txid: String, key: &str| {
+            super::outcome_of(pushed, txid, key, &OwnActions::default())
+        };
         let stamp = psibase_client_plugin::stamp::Stamp {
             number: 70,
             id: "7a".repeat(32),
@@ -9112,6 +9304,52 @@ pub(crate) mod tests {
         assert_eq!(kind_and_text(result).0, kind::UNKNOWN_OUTCOME);
         let (result, _) = outcome_of(Err(anyhow!("connection reset")), "ab".into(), key);
         assert_eq!(kind_and_text(result).0, kind::UNKNOWN_OUTCOME);
+    }
+
+    // -----------------------------------------------------------------
+    // What a plugin's own actions answered ([`OwnActions`];
+    // gofractally/psibase#3303). The node's replies are made by hand
+    // (`crate::node::tests::a_root`): no reply of a node is kept here.
+
+    /// APPLIED: the plugin that submitted is handed what the actions IT
+    /// added answered, by the positions the broker said, and the answer of
+    /// no other action of the transaction (the second of the three here
+    /// is not among the broker's positions: another plugin's).
+    #[test]
+    fn the_plugin_is_handed_the_answers_of_the_actions_it_added_and_of_no_other() {
+        use crate::node::tests::{a_root, applied_with};
+        let whose = OwnActions {
+            actions: 3,
+            own: Some(vec![0, 2]),
+        };
+        let (result, _) = outcome_of(
+            Ok(crate::node::PushAnswer::Answered(applied_with(a_root(&[
+                b"zero", b"one", b"two",
+            ])))),
+            "ab".into(),
+            "Authorization for alice -> ",
+            &whose,
+        );
+        let receipt: host::Applied = psio::from_pssz(&result.unwrap()).unwrap();
+        assert_eq!(
+            receipt.answers,
+            Some(vec![b"zero".to_vec(), b"two".to_vec()])
+        );
+    }
+
+    /// A broker that did not say which actions are the plugin's own: no
+    /// answers are handed on, though the node's reply has every action's.
+    #[test]
+    fn with_no_word_of_the_broker_on_whose_the_actions_are_no_answers_are_handed_on() {
+        use crate::node::tests::{a_root, applied_with};
+        let whose = OwnActions {
+            actions: 3,
+            own: None,
+        };
+        assert_eq!(
+            whose.answers(&applied_with(a_root(&[b"zero", b"one", b"two"]))),
+            None
+        );
     }
 
     // -----------------------------------------------------------------
