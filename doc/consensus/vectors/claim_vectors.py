@@ -87,6 +87,17 @@ def transaction(tapos_bytes, actions, claims):
     return u32(fixed) + tapos_bytes + u32(fixed) + u32(fixed + len(a)) + a + c
 
 
+def signed_transaction(packed_transaction, proofs):
+    """The record that is pushed (`SignedTransaction`): the packed transaction as a byte list,
+    the proofs, and no subjectiveData. That last member is absent and takes no bytes: the
+    fixed part is the two offsets before it. So: 8 as a u32, the offset of the transaction
+    from the start of the fixed part (8), the offset of the proofs, the transaction's bytes
+    with no length before them, then the proofs: one 4-byte offset for each, counted from the
+    start of the list, then their bytes."""
+    return (u32(8) + u32(8) + u32(8 + len(packed_transaction)) + packed_transaction
+            + packed_list(proofs))
+
+
 TAG = b"psibase:transaction:v1"
 NO_BLOCK = bytes(32)
 
@@ -135,6 +146,15 @@ def named_block(head, index):
     if q >= 1:
         return q << 13
     return FIRST_BLOCK if q == 0 and head >= FIRST_BLOCK else None
+
+
+def head_named(head, final, held_from):
+    """What a node answers a signer: (index, number, is final). The newest final block while
+    the record still holds it, the head being less than 128 blocks past it; otherwise the head,
+    final only if it is the final block. `held_from`: the record holds no block before it."""
+    if FIRST_BLOCK <= final < head and head - final < 128 and final >= held_from:
+        return final & 0x7F, final, True
+    return head & 0x7F, head, final == head
 
 
 def check_named_block():
@@ -297,6 +317,29 @@ def signed_transaction_file():
             "isFinal": final, "claimGasLimit": "4294967296", "claimGasSetup": "100000",
             "packed": hx(signing_head(head_num, 1_800_000_000, ref_num & 0x7F, ref_num, b387,
                                       final, 4_294_967_296, 100_000))})
+    # Which block a node names for a signer, from its head, its newest final block and what
+    # its record holds (the reader makes the ids: any id that begins with the number).
+    head_named_cases = []
+    for name, head_num, final_num, held_from in (
+            ("3 blocks past the final block: it is named", 390, 387, 2),
+            ("1 block past", 388, 387, 2),
+            ("127 past: the last head whose record holds it", 514, 387, 2),
+            ("128 past: its slot holds the head, which is named", 515, 387, 2),
+            ("190 past", 390, 200, 2),
+            ("the head is final: it names itself, and is final", 390, 390, 2),
+            ("the record does not hold the final block: the head", 390, 387, 388),
+            ("no block is final yet (1)", 5, 1, 2),
+            ("no block is final yet (0)", 5, 0, 2),
+            ("the first block is final", 5, 2, 2),
+            ("the first block is the head and final", 2, 2, 2),
+            ("the first block is the head, nothing final", 2, 0, 2),
+            ("past a multiple of 8,192: the short slot is the one read", 8195, 8192, 2),
+            ("a final number above the head is no final block", 390, 391, 2)):
+        index, number, is_final = head_named(head_num, final_num, held_from)
+        assert named_block(head_num, index) == number
+        head_named_cases.append({"name": name, "headNum": head_num, "finalNum": final_num,
+                                 "heldFrom": held_from, "refBlockIndex": index,
+                                 "refBlockNum": number, "isFinal": is_final})
     b387_other = block_id(387, "signed-transaction.json: block 387 on another fork")
     b8192 = block_id(8192, "signed-transaction.json: block 8192")
     tx = [
@@ -319,6 +362,29 @@ def signed_transaction_file():
                 "32 zero bytes stand where a block's id would; it carries flag 1 (do not "
                 "broadcast) and is never in a block"),
     ]
+    # The record as it is pushed. The proofs here are not signatures: any bytes, to pin the
+    # packing (a proof of 64 bytes is the size of a secp256k1 signature; a proof may be empty).
+    def some_bytes(text, size):
+        return (sha256(text.encode()) + sha256((text + ", more").encode()))[:size]
+
+    def pushed_case(name, packed, proofs):
+        return {"name": name, "transaction": hx(packed), "proofs": [hx(p) for p in proofs],
+                "packed": hx(signed_transaction(packed, proofs))}
+
+    with_no_claim = transaction(tapos(1_800_000_008, 0, 387 & 0x7F, 0), [credit], [])
+    with_one = transaction(tapos(1_800_000_008, 0, 387 & 0x7F, 0x2000), [credit], one_claim)
+    with_two = transaction(tapos(1_800_000_008, 0, 387 & 0x7F, 0x4000),
+                           [credit, action(ALICE, TOKENS, CREDIT, b"")],
+                           [claim(verifier, KEY), claim(code_id(b"another verifier"), b"\x01\x02")])
+    pushed = [
+        pushed_case("no claim, no proof", with_no_claim, []),
+        pushed_case("one proof of 64 bytes", with_one, [some_bytes("proof 1", 64)]),
+        pushed_case("two proofs, 64 and 3 bytes", with_two,
+                    [some_bytes("proof 1", 64), b"\x01\x02\x03"]),
+        pushed_case("one empty proof", with_one, [b""]),
+        pushed_case("an empty proof before one of 64 bytes", with_two,
+                    [b"", some_bytes("proof 2", 64)]),
+    ]
     named = []
     for head in (2, 3, 128, 129, 130, 386, 387, 8191, 8192, 8193, 16384, 1048575, 1048576, 1056768):
         for index in (0, 1, 2, 3, 127, 128, 129, 130, 255):
@@ -337,11 +403,13 @@ def signed_transaction_file():
                  "0 until block 1,048,576 takes that slot; a slot never written names nothing"],
         "header": header_cases,
         "signingHead": heads,
+        "headNamed": head_named_cases,
         "loginData": [{"rootHost": host, "nonce": nonce, "method": hx(LOGIN_SYS),
                        "packed": hx(login_data(host, nonce))}
                       for host, nonce in (("psibase.io", 0x01020304), ("psibase.io", 0),
                                           ("", 7), ("m\u00fcnchen.example", 0xFFFFFFFF))],
         "transactions": tx,
+        "signedTransaction": pushed,
         "namedBlock": named,
     }
 
