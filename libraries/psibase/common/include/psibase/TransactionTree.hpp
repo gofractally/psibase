@@ -113,8 +113,8 @@ namespace psibase
       TransactionTreeLevels(const Checksum256& previous, std::vector<Checksum256> leaves);
       std::uint32_t size() const { return count; }
       TreeHash      root() const;
-      // As transactionTreePath. Empty where there is no such leaf.
-      std::vector<TreeHash> path(std::uint32_t index) const;
+      // As transactionTreePath: nothing where there is no such place.
+      std::optional<std::vector<TreeHash>> path(std::uint32_t index) const;
 
      private:
       TreeHash over(std::uint32_t a, std::uint32_t b) const;

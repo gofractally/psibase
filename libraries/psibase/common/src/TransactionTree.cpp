@@ -233,11 +233,11 @@ namespace psibase
       return count == 0 ? TreeHash{} : over(0, count);
    }
 
-   std::vector<TreeHash> TransactionTreeLevels::path(std::uint32_t index) const
+   std::optional<std::vector<TreeHash>> TransactionTreeLevels::path(std::uint32_t index) const
    {
       std::vector<TreeHash> path;
       if (index >= count)
-         return path;
+         return std::nullopt;
       std::uint32_t a = 0, b = count;
       while (b - a > 1)
       {
@@ -253,7 +253,7 @@ namespace psibase
             a += k;
          }
       }
-      return {path.rbegin(), path.rend()};
+      return std::vector<TreeHash>{path.rbegin(), path.rend()};
    }
 
    Checksum256 trxHashOf(const TreeHash& executionRoot, const Checksum256& proofHash)

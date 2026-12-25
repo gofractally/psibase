@@ -435,7 +435,7 @@ TEST_CASE("The tree made once from all its leaves has the growing tree's root an
 {
    const auto previous = previousOf(0x33);
    CHECK(TransactionTreeLevels(previous, {}).root().size == 0);
-   CHECK(TransactionTreeLevels(previous, {}).path(0).empty());
+   CHECK(!TransactionTreeLevels(previous, {}).path(0).has_value());
    for (std::uint32_t count = 1; count <= 70; ++count)
    {
       const auto                  leaves = leavesOf(count);
@@ -446,13 +446,21 @@ TEST_CASE("The tree made once from all its leaves has the growing tree's root an
       for (std::uint32_t i = 0; i < count; ++i)
       {
          INFO("leaf " << i << " of " << count);
-         const auto path = levels.path(i);
-         const auto top  = foldTransactionTreePath(previous, leaves[i], i, count, path);
+         const auto made = levels.path(i);
+         REQUIRE(made.has_value());
+         const auto& path = *made;
+         const auto  top  = foldTransactionTreePath(previous, leaves[i], i, count, path);
          REQUIRE(top.has_value());
          CHECK(bytesOf(*top) == plainRoot(previous, leaves));
-         CHECK(path == transactionTreePath(previous, leaves, i));
+         CHECK(made == transactionTreePath(previous, leaves, i));
       }
-      CHECK(levels.path(count).empty());
+      // No such place: not the empty path, which is the path of the
+      // only leaf of a tree of one
+      CHECK(!levels.path(count).has_value());
+      CHECK(!levels.path(count + 1).has_value());
+      CHECK(!levels.path(0xffffffffu).has_value());
+      if (count == 1)
+         CHECK(levels.path(0)->empty());
    }
 }
 
@@ -475,7 +483,9 @@ TEST_CASE("A path's hashes lie one after the other and are cut by the lengths it
       for (std::uint32_t i = 0; i < count; ++i)
       {
          INFO("leaf " << i << " of " << count);
-         const auto        path = transactionTreePath(previous, leaves, i);
+         const auto made = transactionTreePath(previous, leaves, i);
+         REQUIRE(made.has_value());
+         const auto&       path = *made;
          std::vector<char> bytes;
          for (const auto& hash : path)
             bytes.insert(bytes.end(), hash.bytes.begin(), hash.bytes.begin() + hash.size);

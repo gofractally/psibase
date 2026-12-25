@@ -536,6 +536,11 @@ TEST_CASE("A proof made from a block's tree is the record built by hand, and pro
       const TransactionTreeLevels tree(c.header.previous, c.leaves);
       const auto proof = makeInclusionProof(tree, c.place, c.subjective, c.proofHash, c.headerBytes);
       CHECK(proof == c.expected);
+      // A place the tree does not have: no proof is made for it
+      const auto count = static_cast<std::uint32_t>(c.leaves.size());
+      CHECK_THROWS(makeInclusionProof(tree, count, c.subjective, c.proofHash, c.headerBytes));
+      CHECK_THROWS(
+          makeInclusionProof(tree, 0xffffffffu, c.subjective, c.proofHash, c.headerBytes));
       // The bytes of the header are the bytes the block's id is the hash
       // of: no code of auth services, and a header a reader can unpack
       CHECK(headerWithoutAuthCode(c.headerBytes) == c.headerBytes);

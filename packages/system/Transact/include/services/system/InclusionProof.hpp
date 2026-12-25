@@ -2,6 +2,7 @@
 
 #include <psibase/TransactionTree.hpp>
 #include <psibase/block.hpp>
+#include <psibase/check.hpp>
 #include <psibase/exactPssz.hpp>
 #include <psio/psio.hpp>
 
@@ -166,6 +167,8 @@ namespace SystemService
 
    /// The proof of the leaf at `place` of a block whose tree is `tree`.
    /// `header` is the block's header as it is hashed to the block's id.
+   /// `place` is a place of the tree; one that is not stops the caller
+   /// (a proof with no path would read as the proof of a block of one).
    inline InclusionProof makeInclusionProof(const psibase::TransactionTreeLevels&  tree,
                                             std::uint32_t                         place,
                                             std::vector<std::vector<char>>        subjective,
@@ -177,7 +180,9 @@ namespace SystemService
                            .subjective = std::move(subjective),
                            .proofHash  = proofHash,
                            .header     = std::move(header)};
-      for (const auto& hash : tree.path(place))
+      const auto path = tree.path(place);
+      psibase::check(path.has_value(), "no such place in the block's tree");
+      for (const auto& hash : *path)
          proof.siblings.insert(proof.siblings.end(), hash.bytes.begin(),
                                hash.bytes.begin() + hash.size);
       return proof;
