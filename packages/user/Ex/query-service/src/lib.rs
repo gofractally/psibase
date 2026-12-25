@@ -13,6 +13,20 @@
 //! world that reads the chain and writes to memory: there is one
 //! arithmetic, the action's.
 //!
+//! MARGIN'S FORCED COVERS, WHAT IS READ BACK (the model's four reads; the
+//! arithmetic is `ex::cover`'s, which is the action's):
+//! - `me.margin`: a position BROUGHT TO DATE against its group's record,
+//!   true whatever covers its group has had since its row was written;
+//! - `me.coverLine(market)`: the forced-cover price and time;
+//! - `public.payable(market, token)`: what the pool's row can pay out;
+//! - `public.quote`: the order's own action run on a copy that is never
+//!   written out, the covers it makes first among it;
+//! - `me.coverLineAfter(market, action)`: the forced-cover line the
+//!   person would have after an action of their own, or its refusal: the
+//!   action run AS THE SERVICE'S ACTION RUNS IT (`ex::cover::take`,
+//!   `place_limit`, `moved`, `settled`), as that account, on a copy that
+//!   is never written out.
+//!
 //! `trades`, `candles`, `poolPoints` and a market's `last`, `prevClose`,
 //! `day` are read from the index service `ex+2`.
 //!
@@ -98,9 +112,11 @@ mod service {
     use async_graphql::connection::{Connection, Edge};
     use async_graphql::*;
     use async_graphql::{Error, Result};
+    use core::cell::RefCell;
     use ex::math::{self, ASK, BID};
     use ex::rules::{self, paid_row, Act, OrderIn, World};
     use ex::tables::*;
+    use ex::trial::Trial;
     use psibase::services::http_server;
     use psibase::services::tokens::{Address, Seq, Wrapper as Tokens};
     use psibase::*;
@@ -158,12 +174,12 @@ mod service {
         Trade {
             seq: t.seq,
             market,
-            side: side_of(t.side),
+            side: side_of(t.side.side()),
             base: t.base,
             quote: t.quote,
             px: px(t.px.into()),
             time: t.time,
-            cover: false,
+            cover: t.side.cover(),
         }
     }
 
@@ -335,6 +351,10 @@ mod service {
         rate_catchup_max: u32,
         cover_min: u32,
         chase_window: u32,
+        sweep: u32,
+        rounding_atoms: u32,
+        rounding_debt: u32,
+        collect_most: u32,
     }
 
     fn params_of(p: &ex::MarginParams) -> Params {
@@ -364,6 +384,10 @@ mod service {
             rate_catchup_max: p.rateCatchupMax,
             cover_min: p.coverMin,
             chase_window: p.chaseWindow,
+            sweep: p.sweep,
+            rounding_atoms: p.roundingAtoms,
+            rounding_debt: p.roundingDebt,
+            collect_most: p.collectMost,
         }
     }
 
@@ -422,8 +446,12 @@ mod service {
         steps: u32,
     }
 
-    /// What the person owes in one market (`ex`'s `PositionRow`, as event
-    /// 10 says it). `units`: decimal digits.
+    /// What the person owes in one market: `ex`'s `PositionRow` BROUGHT TO
+    /// DATE against its group's record (the model's read `position`), so
+    /// that it is true whatever forced covers its group has had since the
+    /// row was written. `units`, `answers`: decimal digits. `units` "0":
+    /// its group was covered whole and nothing is owed; the row stays
+    /// until its margin row has handed over what `owes` says.
     #[derive(SimpleObject)]
     struct Position {
         market: u32,
@@ -434,9 +462,150 @@ mod service {
         cost: u64,
         /// The collateral a unit that a forced cover in part wrote on the
         /// group the loan is filed with, decimal digits of 256 bits; "0":
-        /// none wrote one (the figure is the ladder's own of `step`).
-        /// PART 3: until it is built no cover is made, and this is "0".
+        /// none wrote one (the figure is the ladder's own of `step`), or
+        /// the group was covered whole.
         ratio: String,
+        /// What of the person's margin row of the market stays the
+        /// position's: its counted collateral; after a whole cover, its
+        /// part of what the cover left, which is then free.
+        keeps: u64,
+        /// What that margin row has yet to hand the pool's row for the
+        /// covers of its group: handed over at the person's next act in
+        /// the market, or by anybody's action that collects.
+        owes: u64,
+        /// The units of its group it answers for: `units`; after a whole
+        /// cover, what it stood at when the cover was made.
+        answers: String,
+        /// The forced covers of its group since its row was last written
+        /// (0: none, and the four figures after it are 0); the tape's
+        /// number and the time of the last of them; and the person's part
+        /// of what they bought back (`repaid`) and of their charge, atoms
+        /// of the token owed and of the collateral.
+        covers: u32,
+        seq: u64,
+        time: u32,
+        repaid: u64,
+        charge: u64,
+    }
+
+    /// What the pool's row of one token can pay out (the model's read
+    /// `payable`), atoms.
+    #[derive(SimpleObject)]
+    struct Payable {
+        /// What the row holds.
+        holds: u64,
+        /// The most one action can have it pay right now: what it holds
+        /// after the hand-overs one action may make. An action that needs
+        /// more of the row is refused.
+        now: u64,
+        /// What it holds once every covered borrower has handed over and
+        /// the orders are paid. A payment over this the pool cannot make
+        /// whoever hands over: the rest is lent.
+        once_all: u64,
+    }
+
+    /// The forced-cover price and time of a position (the model's read
+    /// `coverLine`). The prices are of the SLOW AVERAGE (event 8), never
+    /// of the pool's own price: a cover is due when the average passes
+    /// `at`, falling for one who owes quote, rising for one who owes base.
+    #[derive(SimpleObject)]
+    struct CoverLine {
+        /// The token owed.
+        token: u32,
+        /// The price at which some collateral is sold, as the two reserves
+        /// of a pool of the market's kept product standing at it:
+        /// `quote / base`.
+        at: Pair,
+        /// The same a day on, the rate standing and nothing else moving.
+        in_a_day: Pair,
+        /// When interest alone makes the cover due, the average, the pool
+        /// and the rate standing: chain time. 0: not within a year.
+        due_at: u32,
+    }
+
+    /// `coverLineAfter`'s action, a market order: `take`'s own arguments
+    /// (the market is the read's).
+    #[derive(InputObject)]
+    struct TakeAction {
+        #[graphql(default_with = "Mode::Spot")]
+        mode: Mode,
+        side: Side,
+        amount: u64,
+        worst_price: RatioInput,
+        at_least: u64,
+    }
+
+    /// `coverLineAfter`'s action, a limit order: `placeLimit`'s own order
+    /// (the market is the read's).
+    #[derive(InputObject)]
+    struct PlaceAction {
+        #[graphql(default_with = "Mode::Spot")]
+        mode: Mode,
+        side: Side,
+        amount: u64,
+        limit: RatioInput,
+        #[graphql(default_with = "OrderKind::Standard")]
+        kind: OrderKind,
+    }
+
+    /// Which way a move goes. `TO_MARGIN`: from the person's spot row into
+    /// their margin row of the market. `FROM_MARGIN`: out of the margin
+    /// row, to the spot row or to the wallet. THE LINE DOES NOT DEPEND ON
+    /// WHERE THE FUNDS GO, and the two are refused for the same reasons, so
+    /// the read does not ask which: a page names `FROM_MARGIN` for a move
+    /// back to spot and for a withdrawal alike.
+    #[derive(Enum, Copy, Clone, Eq, PartialEq)]
+    enum MoveKind {
+        ToMargin,
+        FromMargin,
+    }
+
+    /// `coverLineAfter`'s action, a move of `amount` of `token` into or
+    /// out of the person's margin row of the market.
+    #[derive(InputObject)]
+    struct MoveAction {
+        kind: MoveKind,
+        token: u32,
+        amount: u64,
+    }
+
+    /// `coverLineAfter`'s action, the cancel of an order.
+    #[derive(InputObject)]
+    struct CancelAction {
+        order: u64,
+    }
+
+    /// The action `coverLineAfter` tries: EXACTLY ONE of the four.
+    #[derive(OneofObject)]
+    enum OwnAction {
+        Take(TakeAction),
+        Place(PlaceAction),
+        Move(MoveAction),
+        Cancel(CancelAction),
+    }
+
+    /// What `coverLineAfter` answers: the action's refusal, in the
+    /// action's own words, and then no line; or the line the person would
+    /// have after it (none: nothing would be owed).
+    #[derive(SimpleObject)]
+    struct LineAfter {
+        refused: Option<String>,
+        line: Option<CoverLine>,
+    }
+
+    fn line_of(l: ex::cover::CoverLine) -> CoverLine {
+        CoverLine {
+            token: l.token,
+            at: Pair {
+                base: l.at.base,
+                quote: l.at.quote,
+            },
+            in_a_day: Pair {
+                base: l.in_a_day.base,
+                quote: l.in_a_day.quote,
+            },
+            due_at: l.due_at,
+        }
     }
 
     /// A no-chase row of a market (part 3). `top`, `low`: decimal digits
@@ -484,10 +653,22 @@ mod service {
 
     #[ComplexObject]
     impl Market {
-        /// The market's no-chase rows. PART 3: a forced cover writes one;
-        /// until it is built there is none, and nothing is read.
+        /// The market's no-chase rows, the base token's first: two rows
+        /// of `ex` read by their keys (market, token), and only where this
+        /// field is asked. A row whose window has ended is answered like
+        /// any other (the reader tests `since + chaseWindow`).
         async fn chase(&self) -> Vec<Chase> {
-            Vec::new()
+            let rows = ChaseTable::with_service(EX);
+            [self.base, self.quote]
+                .iter()
+                .filter_map(|token| rows.get_index_pk().get(&(self.id, *token)))
+                .map(|c| Chase {
+                    token: c.token,
+                    top: c.top.to_string(),
+                    low: c.low.to_string(),
+                    since: c.since,
+                })
+                .collect()
         }
 
         /// The market's debt rows, the base token's first: one for each
@@ -535,8 +716,10 @@ mod service {
         quote: u64,
         px: Px,
         time: u32,
-        /// The row is a forced cover's. PART 3: until it is built no
-        /// cover is made, and every row says false.
+        /// The row is a forced cover's (event 13): `side` BUY, one who
+        /// owed the base was made to buy it; SELL, one who owed the quote
+        /// had base sold; `px` is the cover's own average price, its fee
+        /// in it. False: a trade (event 3).
         cover: bool,
     }
     /// What a line of the person's own history is.
@@ -638,6 +821,9 @@ mod service {
         acc0: String,
         remaining: u64,
         claimable: u64,
+        /// What a claim left unpaid on the order (covered borrowers being
+        /// behind): the next claim pays it first.
+        unpaid: u64,
         open: bool,
     }
 
@@ -924,6 +1110,7 @@ mod service {
             acc0: o.acc0.to_string(),
             remaining,
             claimable,
+            unpaid: o.unpaid,
             open: g.open,
         })
     }
@@ -1213,12 +1400,37 @@ mod service {
                 .collect()
         }
 
-        /// What an order would do now: the action's own rules, funds
-        /// apart (nobody's funds are read here). With `atLeast`: a market
-        /// order (`take`); without: `placeLimit`. A margin-mode order is
-        /// quoted as the trade itself, for somebody who has the funds: no
-        /// loan is said (nobody's is known here), and it is refused
-        /// `margin not open` only where margin is not open.
+        /// How much of `token` the pool's row of `market` can pay out
+        /// (`ex::cover::payable`): `holds`, what one action can have it
+        /// pay right now, and what it holds once every covered borrower
+        /// has handed over. None: no such market. Every row is read by
+        /// its key: at most `collectMost` positions, each with its group's
+        /// record and its margin row, on a copy that is dropped.
+        async fn payable(&self, market: u32, token: u32) -> Option<Payable> {
+            let world = RefCell::new(Reader::new().with_funds());
+            let mut trial = Trial::new(&world);
+            trial.market(market)?;
+            let p = ex::cover::payable(&mut trial, market, token);
+            Some(Payable {
+                holds: p.holds,
+                now: p.now,
+                once_all: p.once_all,
+            })
+        }
+
+        /// What an order would do now: the action's own rules, the
+        /// sender's funds apart (nobody's are read here). With `atLeast`:
+        /// a market order (`take`); without: `placeLimit`. A margin-mode
+        /// order is quoted as the trade itself, for somebody who has the
+        /// funds: no loan is said (nobody's is known here), and it is
+        /// refused `margin not open` only where margin is not open.
+        ///
+        /// THE FORCED COVERS THE ACTION MAKES FIRST ARE IN IT: the run is
+        /// the action's own (`ex::cover::covered`: the market's clock step
+        /// with the covers time has made due, then the covers the trade
+        /// itself would make due, then the trade), on a copy that is never
+        /// written out. So it costs what the action costs, less its
+        /// transfers: the token service is not asked for anything.
         async fn quote(&self, order: OrderInput, at_least: Option<u64>) -> Quote {
             let o = OrderIn {
                 market: order.market,
@@ -1236,29 +1448,23 @@ mod service {
                 refused: Some(text.to_string()),
                 ..Default::default()
             };
-            // AT THE TIME OF THE BLOCK THE QUERY ANSWERS AT: the clock step
-            // the order's own action would make first, in memory.
-            let mut world = Reader::at(now());
-            let mut act = match Act::new(&mut world, o.market) {
-                Ok(act) => act,
-                Err(e) => return refused(e),
+            // AT THE TIME OF THE BLOCK THE QUERY ANSWERS AT. NO ROW'S FUNDS
+            // ARE READ: nothing a quote says depends on them. The trade is
+            // quoted for somebody who has the funds and makes no transfer
+            // here; a cover's prices and amounts come from the pool's and
+            // the book's own figures; and what the run's hand-overs move
+            // between rows is on the copy alone.
+            let world = RefCell::new(Reader::at(now()));
+            let mut trial = Trial::new(&world);
+            let (Some(m), Some(_)) = (trial.market(o.market), trial.pool(o.market)) else {
+                return refused(rules::NO_MARKET);
             };
-            act.dry = true;
-            if let Err(e) = act.clock_step() {
-                return refused(e);
-            }
-            // (The actions' own order: the clock step, then margin's refusal, then the argument checks.)
-            let margin = if o.mode != 0 {
-                act.margin_checks(o.mode)
-            } else {
-                Ok(())
-            };
-            let bp = act.m.bp;
+            let bp = m.bp;
             let back = math::back(buy, o.limit);
             let mut out = Quote {
                 reach: reach_of(o.market, o.side),
                 minimum: back.map_or(0, |g| math::minb(bp, g)),
-                least_take: math::least_take(config().min_take, if buy { act.m.qp } else { bp }),
+                least_take: math::least_take(config().min_take, if buy { m.qp } else { bp }),
                 ..Default::default()
             };
             // What the order takes from the spot row: the trade and what rests.
@@ -1274,43 +1480,58 @@ mod service {
                         base.saturating_add(fee).saturating_add(rests)
                     }
                 };
-            if let Some(at_least) = at_least {
-                let done = margin
-                    .and_then(|_| rules::take_checks(0, o.side, o.amount, o.limit))
-                    .and_then(|_| act.take(o.side, o.amount, o.limit, at_least));
-                match done {
-                    Ok(t) => {
-                        out.base = t.base;
-                        out.quote = t.quote;
-                        out.fee = t.fee;
-                        out.surcharge = t.surcharge;
-                        out.levels = t.levels as i32;
-                        out.returned = o.amount - t.base;
-                        out.at_most = paid(t.base, t.quote, t.fee, 0, None);
-                    }
-                    Err(e) => out.refused = Some(e.to_string()),
+            enum Done {
+                Took(rules::TakeOut),
+                Placed(rules::PlaceOut),
+            }
+            // The order's own effect, without the sender's payment. (The
+            // actions' own order: the clock step, then margin's refusal,
+            // then the argument checks.)
+            let dry = |w: &mut Trial<Reader>| -> rules::R<Done> {
+                let mut act = Act::new(w, o.market)?;
+                act.dry = true;
+                act.clock_step()?;
+                if o.mode != 0 {
+                    act.margin_checks(o.mode)?;
                 }
-            } else {
-                let done = margin
-                    .and_then(|_| rules::place_checks(&OrderIn { mode: 0, ..o }))
-                    .and_then(|_| act.place(&o));
-                match done {
-                    Ok(p) => {
-                        out.base = p.base;
-                        out.quote = p.quote;
-                        out.fee = p.fee;
-                        out.surcharge = p.surcharge;
-                        out.levels = p.levels as i32;
-                        out.rests_at = p.rests_at.map(price);
-                        out.rests = p.rested;
-                        out.returned = p.returned;
-                        out.at_most = paid(p.base, p.quote, p.fee, p.rested, p.rests_at);
-                        if let Some(g) = p.rests_at {
-                            out.minimum = math::minb(bp, g);
-                        }
+                let done = match at_least {
+                    Some(at_least) => {
+                        rules::take_checks(0, o.side, o.amount, o.limit)?;
+                        Done::Took(act.take(o.side, o.amount, o.limit, at_least)?)
                     }
-                    Err(e) => out.refused = Some(e.to_string()),
+                    None => {
+                        rules::place_checks(&OrderIn { mode: 0, ..o })?;
+                        Done::Placed(act.place(&o)?)
+                    }
+                };
+                act.done()?;
+                Ok(done)
+            };
+            match ex::cover::covered(&mut trial, o.market, ex::cover::Kind::Action, &dry) {
+                Ok(Done::Took(t)) => {
+                    out.base = t.base;
+                    out.quote = t.quote;
+                    out.fee = t.fee;
+                    out.surcharge = t.surcharge;
+                    out.levels = t.levels as i32;
+                    out.returned = o.amount - t.base;
+                    out.at_most = paid(t.base, t.quote, t.fee, 0, None);
                 }
+                Ok(Done::Placed(p)) => {
+                    out.base = p.base;
+                    out.quote = p.quote;
+                    out.fee = p.fee;
+                    out.surcharge = p.surcharge;
+                    out.levels = p.levels as i32;
+                    out.rests_at = p.rests_at.map(price);
+                    out.rests = p.rested;
+                    out.returned = p.returned;
+                    out.at_most = paid(p.base, p.quote, p.fee, p.rested, p.rests_at);
+                    if let Some(g) = p.rests_at {
+                        out.minimum = math::minb(bp, g);
+                    }
+                }
+                Err(e) => out.refused = Some(e.to_string()),
             }
             out
         }
@@ -1651,6 +1872,12 @@ mod service {
         /// (account, market), the account that asks: no index is added
         /// and no row is read that is not answered. A cursor is the
         /// market's id.
+        ///
+        /// EACH ROW IS BROUGHT TO DATE (`ex::cover::now_of`, the
+        /// hand-over's own arithmetic; nothing is written): with it one
+        /// row more is read by its key, the record of the group the loan
+        /// is filed with (its step's row; after a whole cover, the record
+        /// that cover left: two reads then).
         async fn margin(
             &self,
             first: Option<i32>,
@@ -1669,21 +1896,117 @@ mod service {
             let more = rows.len() > size;
             rows.truncate(size);
             let mut connection = Connection::new(after.is_some(), more);
-            connection.edges.extend(rows.iter().map(|p| {
-                Edge::new(
+            let mut world = Reader::new();
+            for p in &rows {
+                let group = ex::cover::group_of(&mut world, p).map_err(Error::new)?;
+                let now = ex::cover::now_of(p, &group).map_err(Error::new)?;
+                // The figure a cover in part wrote on the group.
+                let ratio = match &group {
+                    ex::cover::Group::Live(step) => step.ratio,
+                    ex::cover::Group::Closed(_) => [0; 4],
+                };
+                connection.edges.push(Edge::new(
                     p.market.to_string(),
                     Position {
                         market: p.market,
-                        token: p.token,
-                        units: p.units.to_string(),
-                        step: p.step,
-                        principal: p.principal,
-                        cost: p.cost,
-                        ratio: "0".to_string(),
+                        token: now.token,
+                        units: now.units.to_string(),
+                        step: now.step,
+                        principal: now.principal,
+                        cost: now.cost,
+                        ratio: ex::margin::ratio_text(&ratio),
+                        keeps: now.keeps,
+                        owes: now.owes,
+                        answers: now.answers.to_string(),
+                        covers: now.covers,
+                        seq: now.seq,
+                        time: now.time,
+                        repaid: now.repaid,
+                        charge: now.charge,
                     },
-                )
-            }));
+                ));
+            }
             Ok(connection)
+        }
+
+        /// The forced-cover price and time of the person's position in
+        /// `market` (`ex::cover::cover_line`), at the time of the block the
+        /// query answers at. None: nothing is owed there (no position, or
+        /// its group was covered whole). Seven rows, each read by its key:
+        /// the position, its group's record, the token's debt row, the
+        /// market, its pool, its clock and its parameters.
+        async fn cover_line(&self, market: u32) -> Result<Option<CoverLine>> {
+            let mut world = Reader::new();
+            let line =
+                ex::cover::cover_line(&mut world, self.user, market, now()).map_err(Error::new)?;
+            Ok(line.map(line_of))
+        }
+
+        /// THE FORCED-COVER LINE THE PERSON WOULD HAVE AFTER AN ACTION OF
+        /// THEIR OWN in `market`, sent now; or that action's refusal
+        /// (`ex::cover::cover_line_after`). The action is run by the very
+        /// function the service's action runs, as this account, at the
+        /// time of the block the query answers at, on a copy that is never
+        /// written out: its funds are read, its covers are made, nothing
+        /// is sent. It costs what the action costs.
+        ///
+        /// WHAT A PAGE MUST KNOW: the line is of the action done at the
+        /// second the query answers at. The action a person then sends
+        /// lands in a later block, and `coverLine` read after it is later
+        /// still (a read is answered one second after the newest block):
+        /// interest runs in the seconds between, so the line shown after
+        /// the action can differ from this one by that interest (at 5% a
+        /// year, about one part in a thousand million of its figures a
+        /// second). With no interest between, the two are the same
+        /// figures.
+        async fn cover_line_after(&self, market: u32, action: OwnAction) -> LineAfter {
+            use ex::cover::Tried;
+            let ratio = |r: &RatioInput| math::Ratio {
+                quote: r.quote,
+                base: r.base,
+            };
+            let tried = match &action {
+                OwnAction::Take(t) => Tried::Take {
+                    mode: t.mode as u8,
+                    side: t.side as u8,
+                    amount: t.amount,
+                    worst: ratio(&t.worst_price),
+                    at_least: t.at_least,
+                },
+                OwnAction::Place(p) => Tried::Place(OrderIn {
+                    market,
+                    mode: p.mode as u8,
+                    side: p.side as u8,
+                    amount: p.amount,
+                    limit: ratio(&p.limit),
+                    kind: p.kind as u8,
+                }),
+                OwnAction::Move(m) => Tried::Move {
+                    which: match m.kind {
+                        MoveKind::ToMargin => ex::margin::Move::ToMargin,
+                        // (Tried as the move back to the spot row. A
+                        // withdrawal to the wallet takes the same funds
+                        // out of the margin row and is refused for the
+                        // same reasons: the answer is the same.)
+                        MoveKind::FromMargin => ex::margin::Move::ToSpot,
+                    },
+                    token: m.token,
+                    amount: m.amount,
+                },
+                OwnAction::Cancel(c) => Tried::Cancel { order: c.order },
+            };
+            let world = RefCell::new(Reader::at(now()).with_funds().sent_by(self.user));
+            let mut trial = Trial::new(&world);
+            match ex::cover::cover_line_after(&mut trial, market, &tried) {
+                Ok(line) => LineAfter {
+                    refused: None,
+                    line: line.map(line_of),
+                },
+                Err(why) => LineAfter {
+                    refused: Some(why.to_string()),
+                    line: None,
+                },
+            }
         }
     }
 

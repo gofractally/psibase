@@ -25,6 +25,8 @@
 //! borrowing, covers, repayments, the leaver's-wait trial) left with it;
 //! they are readable at 46ddd102b8. Flavour 4 is the tested shape's (part 2).
 
+#[path = "common/per_borrower.rs"]
+mod per_borrower;
 #[path = "common/picture.rs"]
 mod picture;
 #[path = "common/picture2.rs"]
@@ -591,6 +593,11 @@ struct Seen {
     covers: [u32; 2],
     causes: [u32; 3],
     covered: u32,
+    /// Hand-overs: events 15.
+    handed: u32,
+    /// What the member-by-member reference saw (`common/per_borrower.rs`): every
+    /// hand-over of a margin stream is held to it.
+    kept: per_borrower::Seen,
 }
 
 /// What a stream knows of one EXIT row, from the outcomes alone.
@@ -865,6 +872,8 @@ fn stream(
     let mut seen = Seen::default();
     let mut shadow = Shadow::default();
     let mut pictures = vec![(Picture::read(&m), Picture2::read(&m))];
+    // The member-by-member way beside the model, market by market (margin alone).
+    let mut refs: Vec<per_borrower::Reference> = vec![];
     let mut now = 1000u32;
     for i in 0..steps {
         if i == steps / 2 {
@@ -888,6 +897,16 @@ fn stream(
             Ok((next, out)) => {
                 if !shadow_only {
                     check_invariants(&m, who, &act, &next, &out).map_err(&said)?;
+                    if flavour >= 4 {
+                        for mk in m.s2.markets.keys() {
+                            if !refs.iter().any(|r| r.market == *mk) {
+                                refs.push(per_borrower::Reference::read(&m, *mk));
+                            }
+                        }
+                        for r in refs.iter_mut() {
+                            r.follow(&m, &next, who, &out).map_err(&said)?;
+                        }
+                    }
                 }
                 shadow
                     .promises(&m, who, &act, &next, &out, &mut seen)
@@ -909,12 +928,18 @@ fn stream(
                 for e in &out.more.events {
                     match e {
                         Event2::Cover(CoverEvent::CoverMade {
-                            cause, part_ppm, ..
+                            cause,
+                            part_ppm,
+                            accounts,
+                            ..
                         }) => {
                             seen.covers[(*part_ppm == 0) as usize] += 1;
                             seen.causes[*cause as usize] += 1;
+                            // The positions the cover took of: nothing is written or
+                            // sent for them until each is handed over.
+                            seen.covered += accounts;
                         }
-                        Event2::Cover(CoverEvent::Covered { .. }) => seen.covered += 1,
+                        Event2::Cover(CoverEvent::Covered { .. }) => seen.handed += 1,
                         _ => {}
                     }
                 }
@@ -985,6 +1010,25 @@ fn stream(
         }
     }
     seen.derived = pictures[0].1.derived;
+    // EVERYBODY IS HANDED OVER FOR AT THE END (margin): pokes collect until nobody is
+    // behind, each held to the reference and to every invariant.
+    for r in refs.iter_mut() {
+        let act = Action::Two(Action2::Poke { market: r.market });
+        let said = |t: String| format!("{t} (seed {seed}, flavour {flavour}, at the end)");
+        for _ in 0..1_000 {
+            if m.s2.margin.late(r.market, Faults::NONE).is_none() {
+                break;
+            }
+            let (next, out) = m.step(now, PEOPLE[0], &act).map_err(&said)?;
+            check_invariants(&m, PEOPLE[0], &act, &next, &out).map_err(&said)?;
+            r.follow(&m, &next, PEOPLE[0], &out).map_err(&said)?;
+            m = next;
+        }
+        if !r.settled() {
+            return Err(said("the pokes ended and somebody is behind".into()));
+        }
+        seen.kept.add(&r.seen);
+    }
     Ok(seen)
 }
 
@@ -1057,6 +1101,46 @@ fn the_streams_keep_every_invariant() {
     }
 }
 
+/// MEASUREMENTS of the margin streams, in words: what the member-by-member reference saw
+/// at the hand-overs, and the open point (how often the pool's row could not pay the
+/// orders a cover bought from at once, and the refusals at the most one action may
+/// collect for its payment).
+fn kept_said(all: &Seen) -> String {
+    let k = &all.kept;
+    format!(
+        "covers of a group in part {}, whole {}; hand-overs {}, the most covers one answered \
+         for {}, the most members of a covered group {}; against the member-by-member way: \
+         units fewer in {} hand-overs, at most {}; collateral atoms fewer in {}, at most {}; \
+         that way would have handed back {} times, at most {} atoms; principal or cost lower \
+         by at most {}. THE OPEN POINT: the pool's row could not pay the orders at once in {} \
+         of {} actions with a cover, {} atoms in all, at most {} in one; actions refused at \
+         the most one action may collect: {}",
+        k.parts,
+        k.wholes,
+        k.hand_overs,
+        k.covers_most,
+        k.members_most,
+        k.units_times,
+        k.units_most,
+        k.atoms_times,
+        k.atoms_most,
+        k.back_times,
+        k.back_most,
+        k.cost_most,
+        k.short_times,
+        k.covering,
+        k.short_atoms,
+        k.short_most,
+        [
+            ex_model::cover::text::TOO_LARGE,
+            ex_model::cover::text::COLLECTING
+        ]
+        .iter()
+        .map(|t| all.refused.get(*t).copied().unwrap_or(0))
+        .sum::<u32>()
+    )
+}
+
 const MARGIN_SEEDS: [u64; 6] = [21, 22, 23, 24, 25, 26];
 /// One more seed for the cover streams (flavour 5): its stream meets a cover that interest
 /// made due INSIDE a gap where an invariant sees the gap ignored (rule 4c). One of the six
@@ -1085,6 +1169,7 @@ fn the_margin_streams_keep_every_invariant_through_forced_covers() {
             all.causes[i] += seen.causes[i];
         }
         all.covered += seen.covered;
+        all.kept.add(&seen.kept);
         for (k, n) in seen.accepted {
             *all.accepted.entry(k).or_default() += n;
         }
@@ -1103,6 +1188,7 @@ fn the_margin_streams_keep_every_invariant_through_forced_covers() {
     }
     println!("flavour 4: accepted {:?}", all.accepted);
     println!("flavour 4: refused {:?}", all.refused);
+    println!("flavour 4: {}", kept_said(&all));
     println!(
         "flavour 4: takes that borrowed {}, orders that borrowed {}, actions that paid back {}, margin orders resting {}, actions that found interest charged {}, most positions at once {}, same block {}; forced covers in part {}, whole {}; by interest inside a gap {}, at the clock step {}, before the sender's action {}; positions covered {}",
         all.borrowed[0], all.borrowed[1], all.repaid, all.rested, all.interest, all.positions_most, all.same_block,
@@ -1139,17 +1225,24 @@ fn the_cover_streams_keep_every_invariant() {
             all.causes[i] += seen.causes[i];
         }
         all.covered += seen.covered;
+        all.handed += seen.handed;
+        all.kept.add(&seen.kept);
         for (k, n) in seen.refused {
             *all.refused.entry(k).or_default() += n;
         }
     }
     println!("flavour 5: refused {:?}", all.refused);
+    println!("flavour 5: {}", kept_said(&all));
     println!(
-        "flavour 5: forced covers in part {}, whole {}; inside a gap {}, at the clock step {}, before the sender's action {}; positions covered {}",
-        all.covers[0], all.covers[1], all.causes[0], all.causes[1], all.causes[2], all.covered
+        "flavour 5: forced covers in part {}, whole {}; inside a gap {}, at the clock step {}, before the sender's action {}; positions covered {}; hand-overs {}",
+        all.covers[0], all.covers[1], all.causes[0], all.causes[1], all.causes[2], all.covered, all.handed
     );
     assert!(
-        all.covers[0] >= 20 && all.causes[0] >= 10 && all.causes[2] >= 1 && all.covered >= 20,
+        all.covers[0] >= 20
+            && all.causes[0] >= 10
+            && all.causes[2] >= 1
+            && all.covered >= 20
+            && all.handed >= 5,
         "the streams made no covers to speak of"
     );
 }
@@ -1205,6 +1298,21 @@ fn the_cover_streams_find_each_planted_fault() {
         (Fault::CvAfterAction, "I14"),
         // (Rule 4c's check plays the entry again by the plain rules.)
         (Fault::CvGapIgnored, "4c"),
+        // Covers by the group's record: the hand-over against the member-by-member
+        // reference, and the group's record against its members.
+        (
+            Fault::CaUnitsRoundDown,
+            "[his units are the member-by-member way's, rounded once]",
+        ),
+        // (The member has handed over too much: his group is left with less than its
+        // written ratio says, and a cover of it would fall short.)
+        (Fault::CaCountedAtLadder, "no default"),
+        (
+            Fault::CaPartsNotKept,
+            "[his part of what the covers bought and charged]",
+        ),
+        // (The model's own alarm: a member's units no longer fit in his group's.)
+        (Fault::CaKeptNotCut, "fault: margin books"),
     ];
     for (fault, expected) in cases {
         let found = MARGIN_SEEDS

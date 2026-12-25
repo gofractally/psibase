@@ -300,7 +300,8 @@ pub mod service {
     use crate::tables::*;
     use crate::{higher, person, tape, DAY, INTERVALS, KEPT};
     use ex::index::{
-        Record, LINE_BORROWED, LINE_ENTERED, LINE_EXITED, LINE_MOVED, LINE_NONE, PAID, TRADED,
+        Record, COVER, LINE_BORROWED, LINE_ENTERED, LINE_EXITED, LINE_MOVED, LINE_NONE, PAID,
+        TRADED,
     };
     use psibase::*;
 
@@ -330,14 +331,24 @@ pub mod service {
         let pool_line = r.line == LINE_ENTERED || r.line == LINE_EXITED;
         // (A line that only borrowed, and a move, come with their margin part.)
         let loan_line = r.line == LINE_BORROWED || r.line == LINE_MOVED;
-        if r.kind > PAID
+        if r.kind > COVER
             || r.line > LINE_MOVED
             || r.pooled.is_some() != pool_line
             || (loan_line && r.loan.is_none())
             || (r.line == LINE_NONE && r.loan.is_some())
+            // (A cover's row is nobody's line.)
+            || (r.kind == COVER && r.line != LINE_NONE)
         {
             abort_message("not a record");
         }
+        // What a row of the tape is of: a trade's side, or a cover's.
+        let taped = match r.kind {
+            TRADED | COVER => match tape::TapeSide::of(r.side, r.kind == COVER) {
+                Some(side) => Some(side),
+                None => abort_message("not a record"),
+            },
+            _ => None,
+        };
         // The time `ex` put in its events (list 11), not this thread's own.
         let now = r.time;
         let markets = MarketTable::new();
@@ -348,10 +359,12 @@ pub mod service {
             ..Default::default()
         });
 
-        if r.kind == TRADED {
+        if let Some(side) = taped {
             // The tape: the market's one row, read as bytes, the next slot
             // of its ring written in place, and put back (`tape::write`).
             // A market's row is made by its first trade, with every slot.
+            // A FORCED COVER'S ROW is written as a trade's is, and nothing
+            // else is fed by a cover.
             let rows = TapeTable::new();
             let key = rows.serialize_key(0, &r.market).data;
             let mut row = kv_get_bytes(rows.handle(), &key)
@@ -361,13 +374,15 @@ pub mod service {
                 &tape::TapeTrade {
                     seq: r.seq,
                     time: now,
-                    side: r.side,
+                    side,
                     base: r.traded_base,
                     quote: r.traded_quote,
                     px: r.px.into(),
                 },
             );
             kv_put_bytes(rows.handle(), &key, &row);
+        }
+        if r.kind == TRADED {
             // The candles.
             let px = r.px;
             let candles = CandleTable::new();
@@ -426,7 +441,7 @@ pub mod service {
         // of a trade in the token it was taken in (quote for a buy). (A
         // record handed for the sender's line alone changed no pool.)
         let points = PointTable::new();
-        let intervals = if r.kind == PAID {
+        let intervals = if r.kind == PAID || r.kind == COVER {
             &[][..]
         } else {
             &INTERVALS[..]

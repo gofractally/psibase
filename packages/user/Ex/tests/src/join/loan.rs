@@ -17,10 +17,13 @@
 //!   and over the mock, for the same state.
 //! - The quote of a margin order against what the chain's rows are after
 //!   the order is pressed.
-//!
-//! NOT HELD TO THE SERVICE, here or anywhere: see [`COVERS_OWN`].
+//! - A FORCED COVER (the last part of this file): the price is moved past
+//!   alice's line and her loan is covered, in part and then whole. What a
+//!   view is told, with nothing opened anew, against the service's own
+//!   reads asked at that moment (`me.margin`, `me.coverLine`,
+//!   `public.trades`) and its events to her.
 
-use super::fold::fresh;
+use super::fold::{by_time, fresh};
 use super::played::{self, Prepared, Query};
 use super::rig::{parted, real, Rig};
 use super::*;
@@ -40,10 +43,12 @@ const ORDER_MOST: &str = include_str!("../../../ui/src/queries/order-most.graphq
 
 /// THE PRICES AT WHICH A POSITION WOULD BE COVERED (`at`, `inADay` of a
 /// position; `atAfter`, `inADayAfter` of a quote). The plugin works them
-/// out by the model's forced cover. The service has no cover yet, so
-/// NOTHING OF THE SERVICE STANDS AGAINST THEM: here they are required to be
-/// said, equal over the chain and over the mock, and held to nothing else.
-/// The day the service covers, they are to be held to it.
+/// out by the model's forced cover. In the tests of a loan that stands they
+/// are required to be said, and equal over the chain and over the mock. A
+/// POSITION'S ARE HELD TO THE SERVICE'S OWN READ (`me.coverLine`) in the
+/// play of a forced cover below ([`told_as_read`]). A quote's (`atAfter`,
+/// `inADayAfter`) are held to nothing of the service here: its read
+/// `me.coverLineAfter` is not asked by this file.
 const COVERS_OWN: [&str; 2] = ["at", "inADay"];
 const COVERS_OWN_AFTER: [&str; 2] = ["atAfter", "inADayAfter"];
 
@@ -317,25 +322,10 @@ const LOAN_PAGE: [(&str, &str, &str); 11] = [
     ),
 ];
 
-#[psibase::test_case(packages("Tokens", "Ex"))]
-fn the_pages_margin_queries_over_a_loan_are_answered_over_the_chain_as_over_the_mock(
-    chain: Chain,
-) -> Result<(), Error> {
-    let mut w = with_a_short(chain);
-    let (base, quote) = (w.base, w.quote);
-    w.rig.sign_in(ALICE);
-    her_long(&mut w, |_, _| {});
-    an_hour(&mut w);
-    let rig = &mut w.rig;
-    let page: Vec<(&str, &str, String)> = LOAN_PAGE
-        .iter()
-        .map(|(name, text, variables)| {
-            let variables = variables
-                .replace("\"token\":B", &format!("\"token\":{base}"))
-                .replace("\"token\":Q", &format!("\"token\":{quote}"));
-            (*name, *text, variables)
-        })
-        .collect();
+/// The queries of `page` (name, text, variables) AS THE PLUGIN ANSWERS THEM
+/// OVER THE CHAIN AND OVER THE MOCK, for the same state: every place the
+/// two part fails. What it answers over the chain.
+fn over_both(rig: &mut Rig, page: &[(&str, &str, String)]) -> Vec<Value> {
     // The same state for both: the mock as it is now, before the chain goes on.
     let state = rig.mock.clone();
 
@@ -370,18 +360,46 @@ fn the_pages_margin_queries_over_a_loan_are_answered_over_the_chain_as_over_the_
         .collect();
 
     let mut differences = Vec::new();
-    for (((name, _, _), chain), mock) in page.iter().zip(&over_chain).zip(&over_mock) {
+    for (((name, text, _), chain), mock) in page.iter().zip(&over_chain).zip(&over_mock) {
         assert!(
             chain.get("data").is_some_and(|d| !d.is_null())
                 && chain.get("errors").is_none_or(Value::is_null),
             "{name}: the plugin does not answer over the chain: {chain}"
         );
-        parted(name, chain, mock, &mut differences);
+        // (Her history: a line that is a transfer, a deposit or a withdrawal, is numbered by the token service,
+        // and the mock's counts its own log. Its time is what both say of that number: `by_time`.)
+        match *text == HISTORY {
+            true => parted(name, &by_time(chain), &by_time(mock), &mut differences),
+            false => parted(name, chain, mock, &mut differences),
+        }
     }
     assert!(
         differences.is_empty(),
         "over the chain and over the mock: {differences:#?}"
     );
+    over_chain
+}
+
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_pages_margin_queries_over_a_loan_are_answered_over_the_chain_as_over_the_mock(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut w = with_a_short(chain);
+    let (base, quote) = (w.base, w.quote);
+    w.rig.sign_in(ALICE);
+    her_long(&mut w, |_, _| {});
+    an_hour(&mut w);
+    let rig = &mut w.rig;
+    let page: Vec<(&str, &str, String)> = LOAN_PAGE
+        .iter()
+        .map(|(name, text, variables)| {
+            let variables = variables
+                .replace("\"token\":B", &format!("\"token\":{base}"))
+                .replace("\"token\":Q", &format!("\"token\":{quote}"));
+            (*name, *text, variables)
+        })
+        .collect();
+    let over_chain = over_both(rig, &page);
 
     // THE STATE IS THE ONE MEANT: what was compared says a loan.
     let data = |i: usize| &over_chain[i]["data"];
@@ -710,6 +728,849 @@ fn what_the_wallet_could_not_say_fails_in_its_words_and_is_the_services_rows_onc
         number(&m["borrows"]),
         her_rows(rig).0.principal - position.principal,
         "what the quote says is borrowed is not what the position's row grew by: {said}"
+    );
+    Ok(())
+}
+
+// ============================================================ a forced cover
+
+const TRADES: &str = include_str!("../../../ui/src/queries/trades.graphql");
+const HISTORY: &str = include_str!("../../../ui/src/queries/history.graphql");
+const MARKET: &str = include_str!("../../../ui/src/queries/market.graphql");
+const CANDLES: &str = include_str!("../../../ui/src/queries/candles.graphql");
+
+/// The most of a market purchase on loan, as the form asks it.
+const MOST_BUY: &str =
+    r#"{"market":1,"side":"BUY","limitQuote":"1000","limitBase":"1","taking":true}"#;
+
+/// What a play found unequal, each with where the play stood: all of them
+/// are said together when the play has ended, not the first alone.
+#[derive(Default)]
+struct Found {
+    lines: Vec<String>,
+    /// THE PREVIEW'S CLOCK (issue 3008), not a fault of the play: where the
+    /// forced-cover price a view is told and the service's read of it part
+    /// by the time each is of alone ([`told_as_read`]).
+    clock: Vec<String>,
+    /// Where a view is told a time at which interest alone brings the
+    /// cover and the service's read says none, the time being over a year
+    /// on: the two say that figure to different reaches.
+    beyond: Vec<String>,
+}
+
+impl Found {
+    fn same<T: PartialEq + std::fmt::Debug>(&mut self, at: &str, what: &str, page: T, service: T) {
+        if page != service {
+            self.said(format!(
+                "{at}: {what}: the page says {page:?}, the service {service:?}"
+            ));
+        }
+    }
+
+    /// (Said as it is found too: a play that stops early has said what it found so far.)
+    fn said(&mut self, line: String) {
+        println!("MEASURE found: {line}");
+        self.lines.push(line);
+    }
+
+    /// What the plugin holds by the chain's events is what a fresh read of
+    /// the real query service gives ([`agrees`], which stops at the first).
+    fn agrees(&mut self, rig: &mut Rig, at: &str) {
+        let mut held = ex_client_plugin::held();
+        held.roll(rig.mock.time);
+        if let Err(why) = played::agrees(&held, &fresh(rig)) {
+            self.said(format!(
+                "{at}: what the plugin holds by the chain's events is not what a fresh read gives: {why}"
+            ));
+        }
+    }
+}
+
+/// A figure where one is said (a u64 is a number or its digits).
+fn figure(v: &Value) -> Option<u64> {
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+}
+
+fn figures(v: &Value) -> Option<(u64, u64)> {
+    Some((figure(&v["base"])?, figure(&v["quote"])?))
+}
+
+/// The market's keeper sets how many covered accounts an action hands over
+/// for besides its sender's own (`sweep`; 1 as a market is made). 0: a
+/// cover waits for an action of the covered account's own.
+fn collects(rig: &mut Rig, sweep: u32) {
+    let mut params = rig.mock.model.s2.markets[&1].params;
+    params.cover.sweep = sweep;
+    rig.act(
+        "ex",
+        &model::Action::Two(Action2::SetParams { market: 1, params }),
+    )
+    .unwrap();
+}
+
+/// The covers made in the blocks that ended, from block `since` on (events
+/// 13: the token owed, time, bought, sold, the part in ppm, the number on
+/// the tape), and their hand-overs for alice (events 15: sold, repaid,
+/// charge, how many covers, the time of the newest). They are the mock's;
+/// the rig held the chain's events of each block to them byte for byte.
+/// (An intent's block ends as it is applied and another after it: more than
+/// one block can have ended since a play last looked.)
+type Made = (u32, u32, u64, u64, u32, u64);
+type Handed = (u64, u64, u64, u32, u32);
+
+fn blocks_said(rig: &Rig, since: u32) -> (Vec<Made>, Vec<Handed>) {
+    use ex_mock_backends::ex::Sent;
+    use model::cover::CoverEvent;
+    use model::stage2::Event2;
+    let open = rig.mock.block;
+    assert!(
+        rig.mock.blocks.first().is_some_and(|b| b.number <= since),
+        "the mock no longer keeps block {since}"
+    );
+    let ended = rig
+        .mock
+        .blocks
+        .iter()
+        .filter(|b| b.number >= since && b.number < open);
+    let (mut made, mut handed) = (Vec::new(), Vec::new());
+    for sent in ended.flat_map(|b| &b.sent) {
+        match sent {
+            Sent::Two(Event2::Cover(CoverEvent::CoverMade {
+                token,
+                time,
+                bought,
+                sold,
+                part_ppm,
+                seq,
+                ..
+            })) => made.push((*token, *time, *bought, *sold, *part_ppm, *seq)),
+            Sent::Two(Event2::Cover(CoverEvent::Covered {
+                account,
+                sold,
+                repaid,
+                charge,
+                covers,
+                time,
+                ..
+            })) if account == ALICE => handed.push((*sold, *repaid, *charge, *covers, *time)),
+            _ => {}
+        }
+    }
+    (made, handed)
+}
+
+/// THE SERVICE'S OWN READ OF ALICE'S LOAN in market 1, asked now with her
+/// session: her row of `me.margin` (the loan as it truly is, forced covers
+/// in it; none: no row) and `me.coverLine` (null: nothing is owed).
+fn her_read(rig: &mut Rig) -> (Option<Value>, Value) {
+    let text = format!(
+        "query {{ me(user: \"{ALICE}\") {{ margin(first: 100) {{ edges {{ node {{ market token units principal cost keeps owes covers seq time repaid charge }} }} }} coverLine(market: 1) {{ token at {{ base quote }} inADay {{ base quote }} dueAt }} }} }}"
+    );
+    let said: Value = serde_json::from_str(&rig.ask(Some(ALICE), &text)).unwrap();
+    assert!(said.get("errors").is_none_or(Value::is_null), "{said}");
+    let me = &said["data"]["me"];
+    let row = me["margin"]["edges"]
+        .as_array()
+        .unwrap_or_else(|| panic!("her rows: {said}"))
+        .iter()
+        .map(|edge| edge["node"].clone())
+        .find(|node| figure(&node["market"]) == Some(1));
+    (row, me["coverLine"].clone())
+}
+
+fn units(row: &Value) -> u128 {
+    row["units"]
+        .as_str()
+        .and_then(|digits| digits.parse().ok())
+        .unwrap_or_else(|| panic!("units: {row}"))
+}
+
+/// The views of the page that say a loan and a market's trades and prices,
+/// open from the start of a play to its end: nothing is opened anew.
+struct Views {
+    positions: Query,
+    trades: Query,
+    history: Query,
+    market: Query,
+    candles: Query,
+}
+
+fn views(rig: &mut Rig) -> Views {
+    Views {
+        positions: rig.open(POSITIONS, r#"{"market":1}"#),
+        trades: rig.open(TRADES, r#"{"market":1,"last":100}"#),
+        history: rig.open(HISTORY, r#"{"market":1,"what":["FORCED_COVER"],"last":20}"#),
+        market: rig.open(MARKET, r#"{"id":1}"#),
+        candles: rig.open(CANDLES, r#"{"market":1,"interval":3600,"last":30}"#),
+    }
+}
+
+/// WHAT A VIEW IS TOLD OF HER LOAN IS THE SERVICE'S OWN READ, asked at this
+/// moment: what she owes (the read's units of the debt's row, by the
+/// model's `owed`), what she borrowed and what it cost, her margin account
+/// LESS WHAT THE COVERS SOLD OF IT (the token service's rows less the
+/// read's `owes`, which leaves the account at the hand-over), and the
+/// forced-cover price (`me.coverLine`: now, in a day, and when interest
+/// alone brings it). Where the read says nothing is owed the view says no
+/// loan. The read's row (none: no row), and the token service's rows of
+/// her margin account (asked once a block: the tester takes one question
+/// of a kind in a block).
+fn told_as_read(
+    rig: &mut Rig,
+    v: &Views,
+    tokens: (u32, u32),
+    at: &str,
+    found: &mut Found,
+) -> (Option<Value>, (u64, u64)) {
+    let (base, quote) = tokens;
+    let said = rig.newest(&v.positions);
+    assert!(
+        said.get("errors").is_none_or(Value::is_null),
+        "{at}: {said}"
+    );
+    let rows = said["data"]["positions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{at}: her positions: {said}"));
+    let (read, line) = her_read(rig);
+    let account = her_account(rig, base, quote);
+    let owed_token = read.as_ref().and_then(|r| figure(&r["token"]));
+    let waits = read.as_ref().and_then(|r| figure(&r["owes"])).unwrap_or(0);
+    let kept = match owed_token {
+        Some(token) if token == quote as u64 => (account.0 - waits, account.1),
+        Some(_) => (account.0, account.1 - waits),
+        None => account,
+    };
+    found.same(
+        at,
+        "her margin account, less what the covers sold of it",
+        rows.first().map_or(Some((0, 0)), |p| figures(&p["held"])),
+        Some(kept),
+    );
+    let owes = rows.first().map_or(&Value::Null, |p| &p["owes"]);
+    found.same(
+        at,
+        "whether she has a loan",
+        owes.is_object(),
+        !line.is_null(),
+    );
+    if let Some(r) = read.as_ref().filter(|r| units(r) != 0) {
+        let token = owed_token.expect("a token") as u32;
+        let debt = rig.b.debt(1, token).expect("the debt's row");
+        found.same(
+            at,
+            "what she owes",
+            (figure(&owes["token"]), figure(&owes["amount"])),
+            (
+                Some(token as u64),
+                Some(model::margin::owed(units(r), debt.sd, debt.shares)),
+            ),
+        );
+        found.same(
+            at,
+            "what she borrowed and what it cost",
+            (figure(&owes["borrowed"]), figure(&owes["cost"])),
+            (figure(&r["principal"]), figure(&r["cost"])),
+        );
+        found.same(
+            at,
+            "the collateral",
+            figure(&owes["collateral"]),
+            Some(if token == quote { kept.0 } else { kept.1 }),
+        );
+        // THE FORCED-COVER PRICE, the same in a day, and when interest alone brings it. Three things stand
+        // between what a view is told and the service's read (`me.coverLine`), and the model says each:
+        // - THE TIME EACH IS OF. The read answers as of the block that is open; the plugin says the line as
+        //   of the time its picture of the market is of, the last block that said something of the market:
+        //   at least a second earlier (THE PREVIEW'S CLOCK, issue 3008).
+        // - THE DUE TIME'S REACH. The read says none (0) where interest alone does not bring the cover
+        //   within a year; the plugin says the time however far (none: not in any time a clock holds).
+        // So the view's line must be the model's own figures (`forced_cover`, on the rows `line_of`
+        // gathers) at the picture's time, to the atom, the due time as far as it reaches; the service's is
+        // the model's read at its own time (or this play has lost its footing). Where the two then part,
+        // it is by those two things alone, and each such place is kept (`clock`, `beyond`).
+        const YEAR: u32 = 31_536_000;
+        let said = (
+            figures(&owes["at"]),
+            figures(&owes["inADay"]),
+            figure(&owes["dueAt"]),
+        );
+        let service = (
+            figures(&line["at"]),
+            figures(&line["inADay"]),
+            figure(&line["dueAt"]).unwrap_or(0),
+        );
+        let pictured = ex_client_plugin::held()
+            .open
+            .get(&1)
+            .map(ex_client_plugin::preview::as_of)
+            .expect("the picture has the market");
+        let now = rig.mock.time;
+        let model = &rig.mock.model;
+        assert_eq!(
+            Some(service),
+            model.cover_line(ALICE, 1, now).map(|l| (
+                Some((l.at.base, l.at.quote)),
+                Some((l.in_a_day.base, l.in_a_day.quote)),
+                l.due_at as u64,
+            )),
+            "{at}: the service's read of the forced-cover price is not the model's at the open block's time"
+        );
+        let models = model
+            .line_of(ALICE, 1)
+            .and_then(|(_, of)| model::cover::forced_cover(&of, pictured, model::Faults::NONE))
+            .map(|l| {
+                (
+                    Some((l.at.base, l.at.quote)),
+                    Some((l.in_a_day.base, l.in_a_day.quote)),
+                    l.due_at.map(u64::from),
+                )
+            });
+        found.same(
+            at,
+            "the forced-cover price, the same in a day, and when interest alone brings it, as of the time the picture is of",
+            Some(said),
+            models,
+        );
+        let within = said.2.filter(|due| *due <= now as u64 + YEAR as u64);
+        if (said.0, said.1, within.unwrap_or(0)) != service {
+            found.clock.push(format!(
+                "{at}: the view says {said:?} as of {pictured}, the service's read {service:?} as of {now}"
+            ));
+        }
+        if let Some(due) = said.2.filter(|_| within.is_none()) {
+            found.beyond.push(format!(
+                "{at}: the view says interest alone brings the cover at {due} ({} days on), the service's read says none within a year",
+                (due - now as u64) / 86_400
+            ));
+        }
+    }
+    (read, account)
+}
+
+/// A row of the list of trades: its number, side, base, quote, time, and
+/// whether it is a forced cover's.
+type TapeRow = (u64, String, u64, u64, u64, bool);
+
+fn tape_rows(rows: &Value) -> Vec<TapeRow> {
+    rows.as_array()
+        .unwrap_or_else(|| panic!("rows: {rows}"))
+        .iter()
+        .map(|t| {
+            (
+                figure(&t["seq"]).expect("a number"),
+                t["side"].as_str().unwrap_or_default().to_string(),
+                figure(&t["base"]).expect("base"),
+                figure(&t["quote"]).expect("quote"),
+                figure(&t["time"]).expect("a time"),
+                t["cover"] == true,
+            )
+        })
+        .collect()
+}
+
+/// THE LIST OF TRADES A VIEW IS TOLD IS THE SERVICE'S (`public.trades`),
+/// row for row, AND EVERY COVER OF THE PLAY HAS ITS OWN ROW IN IT, marked
+/// as a cover's: the side (SELL: one who owed the quote had base sold),
+/// what was sold and bought, the cover's own time, under the cover's own
+/// number (`made`, the exchange's events 13, oldest first).
+fn tape_as_read(
+    rig: &mut Rig,
+    v: &Views,
+    tokens: (u32, u32),
+    made: &[Made],
+    at: &str,
+    found: &mut Found,
+) {
+    let said = rig.newest(&v.trades);
+    let page = tape_rows(&said["data"]["trades"]);
+    let service: Value = serde_json::from_str(&rig.ask(
+        None,
+        "query { public { trades(market: 1, last: 100) { seq side base quote time cover } } }",
+    ))
+    .unwrap();
+    found.same(
+        at,
+        "the list of trades",
+        page.clone(),
+        tape_rows(&service["data"]["public"]["trades"]),
+    );
+    let covers: Vec<TapeRow> = made
+        .iter()
+        .rev()
+        .map(|&(token, time, bought, sold, _, seq)| {
+            if token == tokens.1 {
+                (seq, "SELL".to_string(), sold, bought, time as u64, true)
+            } else {
+                (seq, "BUY".to_string(), bought, sold, time as u64, true)
+            }
+        })
+        .collect();
+    found.same(
+        at,
+        "the rows of the list of trades that are a forced cover's",
+        page.into_iter().filter(|row| row.5).collect::<Vec<_>>(),
+        covers,
+    );
+}
+
+/// A line of her history that says a forced cover, as far as it says
+/// figures: the side, the token owed, what was paid back of it, base,
+/// quote, the charge and the token it is in, and the time.
+type CoverLine = (String, u64, u64, u64, u64, u64, u64, u64);
+
+fn lines_said(rig: &mut Rig, v: &Views) -> Vec<CoverLine> {
+    let said = rig.newest(&v.history);
+    assert!(said.get("errors").is_none_or(Value::is_null), "{said}");
+    said["data"]["history"]
+        .as_array()
+        .unwrap_or_else(|| panic!("her history: {said}"))
+        .iter()
+        .map(|l| {
+            assert_eq!(
+                (l["what"].as_str(), figure(&l["market"])),
+                (Some("FORCED_COVER"), Some(1)),
+                "{l}"
+            );
+            let n = |name: &str| figure(&l[name]).unwrap_or_else(|| panic!("`{name}`: {l}"));
+            (
+                l["side"].as_str().unwrap_or_default().to_string(),
+                n("token"),
+                n("amount"),
+                n("base"),
+                n("quote"),
+                n("fee"),
+                n("feeToken"),
+                n("time"),
+            )
+        })
+        .collect()
+}
+
+/// The line the exchange's figures of the covers of a loan make: `sold` of
+/// the collateral paid `repaid` of what was owed back, `charge` in it, the
+/// newest of them at `time`. (She owes the quote: base was SOLD. One who
+/// owes the base: base was BOUGHT.)
+fn line_of(
+    tokens: (u32, u32),
+    owed: u32,
+    sold: u64,
+    repaid: u64,
+    charge: u64,
+    time: u32,
+) -> CoverLine {
+    let (base, quote) = (tokens.0 as u64, tokens.1 as u64);
+    if owed as u64 == quote {
+        (
+            "SELL".into(),
+            quote,
+            repaid,
+            sold,
+            repaid,
+            charge,
+            base,
+            time as u64,
+        )
+    } else {
+        (
+            "BUY".into(),
+            base,
+            repaid,
+            repaid,
+            sold,
+            charge,
+            quote,
+            time as u64,
+        )
+    }
+}
+
+/// The line of the covers her margin account has yet to hand over for, as
+/// the service's read of her loan says them (none: it is to date).
+fn line_that_waits(tokens: (u32, u32), read: &Option<Value>) -> Option<CoverLine> {
+    let r = read.as_ref()?;
+    let n = |name: &str| figure(&r[name]).unwrap_or_else(|| panic!("`{name}`: {r}"));
+    (n("covers") > 0).then(|| {
+        line_of(
+            tokens,
+            n("token") as u32,
+            n("owes"),
+            n("repaid"),
+            n("charge"),
+            n("time") as u32,
+        )
+    })
+}
+
+/// The last price, the day's figures and the hours' candles, as the views
+/// of the market were last told them.
+fn prices(rig: &mut Rig, v: &Views) -> ([Value; 3], Value) {
+    let (market, candles) = (rig.newest(&v.market), rig.newest(&v.candles));
+    let m = &market["data"]["market"];
+    assert!(
+        m.is_object() && candles["data"]["candles"].is_array(),
+        "{market} {candles}"
+    );
+    (
+        [m["last"].clone(), m["prevClose"].clone(), m["day"].clone()],
+        candles["data"]["candles"].clone(),
+    )
+}
+
+/// alice, signed in, her views open: 200,000 quote into her margin account
+/// and a purchase on loan of 98 hundredths of the most the form offers her
+/// (a long near the limit). Then HOUR AFTER HOUR carol steps the market's
+/// clock and sells 300,000 base, so the price falls and its slow average
+/// after it, until `until` says so (asked after each block with what that
+/// block's covers and hand-overs were). Every cover of the play is kept in
+/// `made`. What is checked after EVERY block of the play: the picture kept
+/// by the events against a fresh read, her loan against the service's read,
+/// the list of trades against the service's, her history's lines of covers
+/// against `lines` (the hand-overs' events so far, newest first) with the
+/// line of what waits before them. And ACROSS A BLOCK THAT HELD A COVER AND
+/// NO TRADE (carol's step of the clock): the last price, the day's figures
+/// and the candles are what they were.
+struct Play {
+    tokens: (u32, u32),
+    v: Views,
+    /// Every cover of the play, oldest first.
+    made: Vec<Made>,
+    /// Her history's lines of the hand-overs so far, newest first.
+    lines: Vec<CoverLine>,
+    found: Found,
+    hours: u32,
+    /// The token service's rows of her margin account (base, quote) after the last block.
+    account: (u64, u64),
+    /// The block that was open when the play last looked.
+    looked: u32,
+}
+
+impl Play {
+    fn start(w: &mut World) -> Play {
+        let tokens = (w.base, w.quote);
+        let rig = &mut w.rig;
+        rig.sign_in(ALICE);
+        let v = views(rig);
+        applied(
+            rig,
+            "to_margin",
+            psio::to_pssz(&(1u32, tokens.1, 200_000u64)),
+        );
+        let most = rig.now(ORDER_MOST, MOST_BUY);
+        let most = figure(&most["data"]["orderMost"]["most"])
+            .unwrap_or_else(|| panic!("the most of a purchase on loan: {most}"));
+        applied(rig, "take", margin_take("BUY", most / 100 * 98));
+        let mut play = Play {
+            tokens,
+            v,
+            made: Vec::new(),
+            lines: Vec::new(),
+            found: Found::default(),
+            hours: 0,
+            account: (0, 0),
+            looked: rig.mock.block,
+        };
+        play.block(rig, "her loan is made");
+        play
+    }
+
+    /// The block that just ended: its covers and its hand-overs for her are
+    /// taken up, and everything a view is told is held to the service.
+    fn block(&mut self, rig: &mut Rig, at: &str) -> (Vec<Made>, Vec<Handed>, Option<Value>) {
+        let (made, handed) = blocks_said(rig, self.looked);
+        self.looked = rig.mock.block;
+        self.made.extend(made.iter().copied());
+        let (read, account) = told_as_read(rig, &self.v, self.tokens, at, &mut self.found);
+        self.account = account;
+        let owed = self.tokens.1;
+        for &(sold, repaid, charge, _, time) in &handed {
+            self.lines
+                .insert(0, line_of(self.tokens, owed, sold, repaid, charge, time));
+        }
+        let mut lines: Vec<CoverLine> = line_that_waits(self.tokens, &read).into_iter().collect();
+        lines.extend(self.lines.iter().cloned());
+        let said = lines_said(rig, &self.v);
+        self.found.same(
+            at,
+            "her history's lines of forced covers (what waits, then the hand-overs)",
+            said,
+            lines,
+        );
+        tape_as_read(rig, &self.v, self.tokens, &self.made, at, &mut self.found);
+        self.found.agrees(rig, at);
+        (made, handed, read)
+    }
+
+    /// An hour passes; carol steps the clock (a block with no trade), then
+    /// sells. Each block's covers, hand-overs for her and the read after it.
+    fn hour(&mut self, rig: &mut Rig) -> [(Vec<Made>, Vec<Handed>, Option<Value>); 2] {
+        self.hours += 1;
+        let hour = self.hours;
+        assert!(hour < 60, "the play does not end: {:#?}", self.found.lines);
+        rig.roll_after(3_600);
+        let before = prices(rig, &self.v);
+        rig.act(CAROL, &model::Action::Two(Action2::Poke { market: 1 }))
+            .unwrap();
+        let stepped = self.block(rig, &format!("hour {hour}, the clock is stepped"));
+        if !stepped.0.is_empty() {
+            self.found.same(
+                &format!("hour {hour}, the clock is stepped"),
+                "the last price, the day's figures and the hours' candles, across a block that held a cover and no trade",
+                prices(rig, &self.v),
+                before,
+            );
+        }
+        // (Where the band lets nothing more be sold the hour passes all the same.)
+        let _ = rig.act(CAROL, &played::take(1, 1, 300_000, 1, 1_000));
+        let sold = self.block(rig, &format!("hour {hour}, carol has sold"));
+        for (name, said) in [
+            ("the clock is stepped", &stepped),
+            ("carol has sold", &sold),
+        ] {
+            println!(
+                "MEASURE cover play, hour {hour}, {name}: covers made {:?}, handed over for her {:?}, her read {}",
+                said.0,
+                said.1,
+                said.2.as_ref().map_or("none".to_string(), Value::to_string)
+            );
+        }
+        [stepped, sold]
+    }
+
+    /// Her own action, which hands over for every cover that waits: a
+    /// deposit of one atom of the collateral.
+    fn hands_over(&mut self, rig: &mut Rig, at: &str) -> (Vec<Made>, Vec<Handed>, Option<Value>) {
+        applied(
+            rig,
+            "to_margin",
+            psio::to_pssz(&(1u32, self.tokens.0, 1u64)),
+        );
+        let said = self.block(rig, at);
+        println!(
+            "MEASURE cover play, {at}: covers made {:?}, handed over for her {:?}, her read {}",
+            said.0,
+            said.1,
+            said.2.as_ref().map_or("none".to_string(), Value::to_string)
+        );
+        said
+    }
+}
+
+fn waiting(read: &Option<Value>) -> u64 {
+    read.as_ref()
+        .and_then(|r| figure(&r["covers"]))
+        .unwrap_or(0)
+}
+
+/// A FORCED COVER, AS A PERSON'S VIEWS ARE TOLD IT, AGAINST THE SERVICE'S
+/// OWN READS. alice is long near the limit and never opens anything anew.
+///
+/// 1. NOBODY COLLECTS FOR ANOTHER (`sweep` 0): the price falls until her
+///    loan is covered in part, twice. Nothing of hers is written and no
+///    event names her; her views say the loan as the service's read says
+///    it, her account less what was sold, the forced-cover price of the
+///    loan as it is, ONE line in her history for both, and each cover's own
+///    row in the list of trades; the last price and the candles do not
+///    move by a cover.
+/// 2. AN ACTION OF HER OWN hands over: the line is the event's to her.
+/// 3. ANOTHER'S ACTION COLLECTS (`sweep` 1): the next cover is handed over
+///    in the action that made it.
+/// 4. Nobody collects again, and the price falls until SHE IS COVERED
+///    WHOLE: her views say no loan and what is left of the account; her own
+///    action hands over, and the account is the token service's rows.
+///
+/// NO LOSS: after every block the model's own check of its state holds
+/// (no step is left past its line, and were every loan covered whole now
+/// nothing would be left owed); the rig held the chain to that model action
+/// by action and event by event.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn a_forced_cover_is_told_as_the_services_own_reads_say_it(chain: Chain) -> Result<(), Error> {
+    let mut w = with_a_short(chain);
+    collects(&mut w.rig, 0);
+    let mut play = Play::start(&mut w);
+    let rig = &mut w.rig;
+    let sound = |rig: &Rig, at: &str| {
+        if let Err(why) = model::cover::check_state(&rig.mock.model) {
+            panic!("{at}: {why}");
+        }
+    };
+
+    // 1. TWO COVERS WAIT.
+    let mut seen = 0;
+    while seen < 2 {
+        for (made, handed, read) in play.hour(rig) {
+            assert!(handed.is_empty(), "nobody collects for another: {handed:?}");
+            if !made.is_empty() {
+                assert!(
+                    read.as_ref().is_some_and(|r| units(r) != 0),
+                    "hour {}: a cover in part: {read:?}",
+                    play.hours
+                );
+                assert_eq!(waiting(&read), seen + made.len() as u64, "{read:?}");
+                seen = waiting(&read);
+            }
+        }
+        sound(rig, "a cover waits");
+    }
+    let before = play.account;
+
+    // 2. HER OWN ACTION HANDS OVER.
+    let (_, handed, read) = play.hands_over(rig, "her own action has handed over");
+    assert!(
+        handed.len() == 1 && handed[0].3 as u64 >= seen && waiting(&read) == 0,
+        "one hand-over, for every cover that waited ({seen}): {handed:?}, {read:?}"
+    );
+    assert_eq!(
+        before.0 + 1 - play.account.0,
+        handed[0].0,
+        "what the hand-over says was sold left her margin account"
+    );
+    sound(rig, "her own action has handed over");
+
+    // 3. ANOTHER'S ACTION COLLECTS: the cover and its hand-over in one action.
+    collects(rig, 1);
+    let mut collected = false;
+    while !collected {
+        for (made, handed, read) in play.hour(rig) {
+            if !handed.is_empty() {
+                assert!(
+                    !made.is_empty() && waiting(&read) == 0,
+                    "the action that covered her handed over: {made:?}, {read:?}"
+                );
+                collected = true;
+            }
+        }
+        sound(rig, "another's action collected");
+    }
+    assert!(
+        her_read(rig).0.is_some_and(|r| units(&r) != 0),
+        "she still owes: the play goes on to the whole cover"
+    );
+
+    // 4. COVERED WHOLE, and it waits. (Nobody collects for another again; an action still hands over where
+    // its own payment needs what a covered account holds, so a hand-over in another's action is not excluded
+    // here.)
+    collects(rig, 0);
+    let mut whole = None;
+    while whole.is_none() {
+        for (_, _, read) in play.hour(rig) {
+            if read.as_ref().is_none_or(|r| units(r) == 0) {
+                whole = Some(read);
+                break;
+            }
+        }
+        sound(rig, "the price falls");
+    }
+    let whole = whole.flatten();
+    assert!(
+        whole
+            .as_ref()
+            .is_some_and(|r| waiting(&Some(r.clone())) > 0),
+        "the whole cover waits for an action of her own: {whole:?}"
+    );
+    let (_, handed, read) = play.hands_over(rig, "covered whole, her own action has handed over");
+    assert!(
+        handed.len() == 1 && read.is_none(),
+        "one hand-over, and no loan's row is left: {handed:?}, {read:?} (it waited as {whole:?})"
+    );
+    sound(rig, "covered whole");
+    assert!(
+        play.made.iter().any(|m| m.4 != 0) && play.made.iter().any(|m| m.4 == 0),
+        "the play had a cover in part and a whole one: {:?}",
+        play.made
+    );
+    for line in &play.found.clock {
+        println!("MEASURE cover play: the preview's clock (issue 3008): {line}");
+    }
+    println!(
+        "MEASURE cover play: a due time the view says and the service's read does not (over a year on): {} places, the first: {:?}",
+        play.found.beyond.len(),
+        play.found.beyond.first()
+    );
+    assert!(
+        play.found.lines.is_empty(),
+        "what a view was told is not what the service says: {:#?}",
+        play.found.lines
+    );
+    Ok(())
+}
+
+/// What the page asks beside the loan's own queries where a cover shows:
+/// the list of trades, her history (its lines of covers, and all of it),
+/// the market's figures and the hours' candles.
+const COVER_PAGE: [(&str, &str, &str); 5] = [
+    ("trades", TRADES, r#"{"market":1,"last":100}"#),
+    (
+        "history of forced covers",
+        HISTORY,
+        r#"{"market":1,"what":["FORCED_COVER"],"last":20}"#,
+    ),
+    ("history", HISTORY, r#"{"last":20}"#),
+    ("market", MARKET, r#"{"id":1}"#),
+    (
+        "candles of the hours",
+        CANDLES,
+        r#"{"market":1,"interval":3600,"last":30}"#,
+    ),
+];
+
+/// THE PAGE'S QUERIES AT A FORCED COVER, OVER THE CHAIN AS OVER THE MOCK.
+/// The same play to its first cover, which waits (nobody collects for
+/// another): a new session on an empty device asks the loan's queries and
+/// the ones a cover shows in, over the real services and over the played
+/// ones, for the same state; and again once her own action has handed
+/// over. What the played exchange says of a covered loan, of the cover's
+/// row and of her history is what the real one says.
+#[psibase::test_case(packages("Tokens", "Ex"))]
+fn the_pages_queries_at_a_forced_cover_are_answered_over_the_chain_as_over_the_mock(
+    chain: Chain,
+) -> Result<(), Error> {
+    let mut w = with_a_short(chain);
+    let (base, quote) = (w.base, w.quote);
+    collects(&mut w.rig, 0);
+    let mut play = Play::start(&mut w);
+    let rig = &mut w.rig;
+    let mut read = None;
+    while waiting(&read) == 0 {
+        for said in play.hour(rig) {
+            read = said.2;
+        }
+    }
+    let page: Vec<(&str, &str, String)> = LOAN_PAGE
+        .iter()
+        .chain(&COVER_PAGE)
+        .map(|(name, text, variables)| {
+            let variables = variables
+                .replace("\"token\":B", &format!("\"token\":{base}"))
+                .replace("\"token\":Q", &format!("\"token\":{quote}"));
+            (*name, *text, variables)
+        })
+        .collect();
+    let named = |name: &str| page.iter().position(|q| q.0 == name).expect("a query");
+
+    // A COVER WAITS.
+    let over_chain = over_both(rig, &page);
+    let lines = &over_chain[named("history of forced covers")]["data"]["history"];
+    let tape = tape_rows(&over_chain[named("trades")]["data"]["trades"]);
+    assert!(
+        lines.as_array().is_some_and(|l| l.len() == 1) && tape.iter().any(|row| row.5),
+        "the state is the one meant: one line of what waits, and a cover's row: {lines}, {tape:?}"
+    );
+
+    // HER OWN ACTION HAS HANDED OVER. (A new device: the line of that hand-over was said by its event, once,
+    // and the exchange keeps none.)
+    applied(rig, "to_margin", psio::to_pssz(&(1u32, base, 1u64)));
+    let over_chain = over_both(rig, &page);
+    let owes = &over_chain[named("positions")]["data"]["positions"][0]["owes"];
+    assert!(owes.is_object(), "she still owes: {owes}");
+    println!(
+        "MEASURE cover play, a new device after the hand-over: her history's lines of forced covers: {}",
+        over_chain[named("history of forced covers")]["data"]["history"]
+    );
+    assert!(
+        play.found.lines.is_empty(),
+        "what a view was told is not what the service says: {:#?}",
+        play.found.lines
     );
     Ok(())
 }

@@ -26,7 +26,13 @@ pub fn pool_more(m: &Model, market: u32) -> [i128; 2] {
     // Margin, part 2: less what the pool's row has lent (more, once interest is paid in).
     let mk = &m.markets[&market];
     let lent = [mk.base, mk.quote].map(|token| m.s2.margin.lent(market, token));
-    [0, 1].map(|t| m2.exit_due[t] as i128 - lent[t])
+    // Covers by the group's record: less what the covered have not handed over
+    // (`Book::owed`), and with what the row has yet to pass on to the PAID row
+    // (`Book::paid_due`).
+    let book = &m.s2.margin;
+    let waits = [mk.base, mk.quote]
+        .map(|token| book.paid_due(market, token) as i128 - book.owed(market, token));
+    [0, 1].map(|t| m2.exit_due[t] as i128 - lent[t] + waits[t])
 }
 
 /// I5': the shares slices retired and nobody has burnt yet.
@@ -308,6 +314,52 @@ pub fn check_step(
                 "rule 21: the parameters of market {id} changed in {action:?}"
             ));
         }
+    }
+    // THE RATE OF A DEBT ROW AND ITS BOUNDS ("Interest and the rate, at the
+    // market's clock step"). No state says where a rate must stand
+    // (`setParams` may move a bound past a standing rate); what an action
+    // may do to it is this, by the settings in force BEFORE the action: a
+    // rate moves in the action's clock step alone, and `setParams` makes
+    // that step first, with the old values (C1), so the bounds a step is
+    // held to are always the ones the action found:
+    // - it moves only in a clock step of its market in which a whole period
+    //   of it is counted (the row's `rate_time` moves on);
+    // - inside its bounds, it stays inside;
+    // - over the ceiling it does not rise, under the floor it does not fall.
+    for (key, a) in &after.s2.margin.debts {
+        let (Some(b), Some(b2), Some(a2)) = (
+            before.s2.margin.debts.get(key),
+            before.s2.markets.get(&key.0),
+            after.s2.markets.get(&key.0),
+        ) else {
+            continue;
+        };
+        if a.rate == b.rate {
+            continue;
+        }
+        let p = &b2.params.pos;
+        let (floor, ceiling) = (
+            crate::margin::per_year(p.rate_floor_ppm),
+            crate::margin::per_year(p.rate_ceiling_ppm),
+        );
+        let moved = format!(
+            "MG7: the rate of market {}'s debt in token {} went from {} to {} (its bounds: {floor} to {ceiling})",
+            key.0, key.1, b.rate, a.rate
+        );
+        let why = if a2.time == b2.time {
+            "the action made no clock step of the market"
+        } else if a.rate_time == b.rate_time {
+            "no period of it passed in the action"
+        } else if (floor..=ceiling).contains(&b.rate) && !(floor..=ceiling).contains(&a.rate) {
+            "it was inside its bounds and left them"
+        } else if b.rate > ceiling && a.rate > b.rate {
+            "it rose while over its ceiling"
+        } else if b.rate < floor && a.rate < b.rate {
+            "it fell while under its floor"
+        } else {
+            continue;
+        };
+        return fail(format!("{moved}: {why}, in {action:?}"));
     }
     // Rules 20, 21: only `ex`, only by these two actions; BAND and QUEUE are
     // never cleared.

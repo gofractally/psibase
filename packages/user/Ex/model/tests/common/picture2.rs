@@ -28,8 +28,44 @@ pub struct Gen {
 /// The low 256 bits of a figure the service states in 256 bits.
 /// The ratio written on the group a position stands in (0: none is).
 fn written(m: &Model, market: u32, p: Option<&Position>) -> ex_model::wide::W {
-    p.and_then(|p| m.s2.margin.steps.get(&(market, p.token, p.step)))
+    p.and_then(|p| m.s2.margin.group(market, p))
         .map_or(ex_model::wide::W::default(), |s| s.ratio)
+}
+
+/// A position as event 10 says it, and as the read `position` answers it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Pictured {
+    pub token: u32,
+    pub step: i32,
+    pub units: u128,
+    pub principal: u64,
+    pub cost: u64,
+}
+
+/// THE READ of one account's position as it truly is now (`Model::position`), with its
+/// margin rows and the ratio written on its group: what a page loads, and what it reads
+/// again when it hears event 13 for a market and token it owes in.
+fn read_position(
+    m: &Model,
+    account: &str,
+    market: u32,
+) -> (Option<Pictured>, [u64; 2], ex_model::wide::W) {
+    let row = m.s2.margin.positions.get(&(account.to_string(), market));
+    let now = m
+        .position(account, market)
+        .filter(|n| n.units != 0)
+        .map(|n| Pictured {
+            token: n.token,
+            step: n.step,
+            units: n.units,
+            principal: n.principal,
+            cost: n.cost,
+        });
+    let ratio = match now {
+        Some(_) => written(m, market, row),
+        None => ex_model::wide::W::default(),
+    };
+    (now, held(m, account, market), ratio)
 }
 
 pub fn limbs(v: ex_model::wide::W) -> [u64; 4] {
@@ -89,7 +125,12 @@ pub struct Picture2 {
     /// margin rows [base, quote], as event 10 said them. A person who owes
     /// nothing is pictured from their first event 10 after the read.
     /// (Part 3: and the ratio a cover wrote on the group it stands in; 0: none.)
-    pub positions: BTreeMap<(String, u32), (Option<Position>, [u64; 2], ex_model::wide::W)>,
+    /// (Covers by the group's record: a cover writes no position and sends its members
+    /// nothing; one who hears event 13 for a market and token it owes in reads its
+    /// position again, `reread`.)
+    pub positions: BTreeMap<(String, u32), (Option<Pictured>, [u64; 2], ex_model::wide::W)>,
+    /// The (market, token owed) of the events 13 heard since the last `agrees`.
+    pub reread: Vec<(u32, u32)>,
     /// By market: the tape, by `seq`: the rows the read answered, then one for each
     /// event 3 and each event 13 (a repeat changes nothing).
     pub tape: BTreeMap<u32, BTreeMap<u64, ex_model::tape::Row>>,
@@ -164,6 +205,7 @@ impl Picture2 {
                 })
                 .collect(),
             positions: BTreeMap::new(),
+            reread: vec![],
             // (The read `trades(market, last: 100)`: the newest rows of the ring.)
             tape: m
                 .markets
@@ -177,15 +219,9 @@ impl Picture2 {
             applied: BTreeMap::new(),
             derived: [0, 0],
         };
-        for (key, pos) in &s.margin.positions {
-            p.positions.insert(
-                key.clone(),
-                (
-                    Some(pos.clone()),
-                    held(m, &key.0, key.1),
-                    written(m, key.1, Some(pos)),
-                ),
-            );
+        for key in s.margin.positions.keys() {
+            p.positions
+                .insert(key.clone(), read_position(m, &key.0, key.1));
         }
         for (id, m2) in &s.markets {
             p.params.insert(*id, m2.params);
@@ -362,7 +398,7 @@ impl Picture2 {
                     cost,
                     ratio,
                 }) => {
-                    let position = (units != 0).then_some(Position {
+                    let position = (units != 0).then_some(Pictured {
                         token,
                         step,
                         units,
@@ -392,6 +428,7 @@ impl Picture2 {
                     seq,
                     ..
                 }) => {
+                    self.reread.push((market, token));
                     // (No row where either amount is 0.)
                     let row = ex_model::tape::Row::of_cover(
                         self.base_token[&market],
@@ -499,6 +536,14 @@ impl Picture2 {
                 self.debts, fresh.debts
             ));
         }
+        // Whoever owes a token a cover bought reads its position again.
+        for (market, token) in std::mem::take(&mut self.reread) {
+            for (key, pictured) in self.positions.iter_mut() {
+                if key.1 == market && pictured.0.as_ref().is_some_and(|p| p.token == token) {
+                    *pictured = read_position(m, &key.0, key.1);
+                }
+            }
+        }
         for (key, read) in &fresh.positions {
             if self.positions.get(key) != Some(read) {
                 return Err(format!(
@@ -508,12 +553,7 @@ impl Picture2 {
             }
         }
         for (key, pictured) in &self.positions {
-            let position = m.s2.margin.positions.get(key);
-            let read = (
-                position.cloned(),
-                held(m, &key.0, key.1),
-                written(m, key.1, position),
-            );
+            let read = read_position(m, &key.0, key.1);
             if *pictured != read {
                 return Err(format!(
                     "position (event 10) of {key:?}: pictured {pictured:?}, read {read:?}"

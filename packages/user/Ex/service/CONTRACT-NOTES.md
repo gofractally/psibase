@@ -1348,6 +1348,231 @@ and of the index, as built. Part 3's (`ratio`, `chase`, COVERED, the 25 figures)
   (`a_slot_used_again_does_not_show_the_old_lines_margin_part`). `me.margin(first, after)`
   begins after the cursor's market (`a_persons_positions_are_read_a_page_at_a_time`).
 
+## Margin's forced covers: what is read back (2026-12-23)
+
+The model's four reads, as built. The arithmetic of each is `ex::cover`'s, which is the
+action's; nothing is worked out in `ex+1`. `me` is the account the session acts as: nobody
+reads another's position.
+
+- `me.margin(first, after)`: THE POSITION BROUGHT TO DATE (the model's read `position`;
+  `ex::cover::now_of`, the hand-over's own arithmetic, nothing written). The row gains
+  `keeps owes answers covers seq time repaid charge` beside `market token units step principal
+  cost ratio`: `keeps`, what of the person's margin row of the market stays the position's;
+  `owes`, what that row has yet to hand the pool's row; `answers` (decimal text), the units of
+  its group it answers for; `covers`, the forced covers of its group since the row was last
+  written (0: none, and the four after it are 0), `seq` and `time` of the last of them,
+  `repaid` and `charge` the person's part of what they bought back and of their charge.
+  `units` "0": its group was covered whole and nothing is owed; the row stays until the margin
+  row has handed over what `owes` says. COST: the range of the positions' own key as before,
+  and for each row one read more by its key, the record of its group (two after a whole
+  cover).
+- `me.coverLine(market)`: `token at { base quote } inADay { base quote } dueAt`, or none where
+  nothing is owed (no position, or its group was covered whole). The model's read `coverLine`
+  by the model's own function (`ex_model::cover::forced_cover`), asked with the rows as they
+  are written, at the time of the block the query answers at: no clock step. `at` is a price
+  of the SLOW AVERAGE (event 8), as the two reserves of a pool of the market's kept product
+  standing at it; `inADay` the same a day on; `dueAt` the chain time at which interest alone
+  makes the cover due (0: not within a year). COST: seven rows, each by its key (the position,
+  its group's record, the token's debt row, the market, its pool, its clock, its parameters).
+- `public.payable(market, token)`: `holds now onceAll`, or none where the market is not there.
+  The model's read `payable` (`ex::cover::payable`): what the pool's row holds; the most one
+  action can have it pay right now (what it holds after the hand-overs one action may make);
+  and what it holds once every covered borrower has handed over and the orders are paid.
+  COST: `holds` one look at the row; `onceAll` that and one row by its key; `now` the
+  collection of one action on a copy that is dropped: at most `collectMost` positions, each
+  found as the collection finds it (a read at or after a key, and the walk over a token's
+  steps, at most `stepsMax` rows) with its group's record and its margin row. Nothing is
+  scanned.
+- `public.quote`: THE FORCED COVERS THE ORDER'S ACTION WOULD MAKE FIRST ARE IN IT. The run is
+  the action's own (`ex::cover::covered`: the market's clock step with the covers time has
+  made due, then the covers the trade itself would make due, then the trade) on a copy over
+  the chain that is never written out (`ex::trial::Trial` over the query's reader). The
+  sender's own payment is not made, as before: it is quoted for somebody who has the funds.
+  NO ROW'S FUNDS ARE READ for it: no price and no amount of a trade or of a forced cover
+  depends on what a row holds (a planted fault that took the funds away changed no quote of
+  any play, and the read of them was taken out). COST: what the action costs, its covers
+  among it, less its transfers.
+- `me.coverLineAfter(market, action)`: `refused line { token at { base quote } inADay { base
+  quote } dueAt }`. The model's read `coverLineAfter`: the line the person would have after an
+  action of their own in the market, sent now; or the action's refusal, in the action's own
+  words (and then no line). `action` is EXACTLY ONE of:
+  `take { mode side amount worstPrice { quote base } atLeast }`,
+  `place { mode side amount limit { quote base } kind }`,
+  `move { kind token amount }` with `kind` one of `TO_MARGIN`, `FROM_MARGIN`,
+  `cancel { order }`; `mode` (`SPOT`, `MARGIN`) and a limit order's `kind` (`STANDARD`,
+  `POST_ONLY`) may be left out, as in `quote`. A MOVE HAS TWO KINDS, NOT THE ACTIONS' THREE:
+  `TO_MARGIN` is `toMargin`; `FROM_MARGIN` is a move out of the margin row, to the spot row
+  (`toSpot`) or to the wallet (`withdrawMargin`). The line does not depend on where the
+  funds go, and the two are refused for the same reasons, so no answer of the read could
+  show which was meant, and the read does not ask (it tries the move back to the spot row);
+  a page names `FROM_MARGIN` for both. ONE CODE PATH: the action is run by the function
+  the service's own action runs (`ex::cover::take`, `place_limit`, `moved`, `settled`), as the
+  account that asks, at the time of the block the query answers at, on a copy that is never
+  written out; then `coverLine` is read off that copy. The person's funds are read (an action
+  they could not pay for is refused as it would be). COST: that action's own, its covers
+  among it. HELD BY: before the first step of a block that is such an action, the read is
+  asked of its sender and held to the model's `cover_line_after` (the same refusal, or the
+  same line); and where the step is the only one of its block and is done, the line that was
+  said is the line of the state the action left, at the action's own second, and `coverLine`
+  read when the block is over is that state's line one second on, both by the model's read of
+  the state the step left (`tests/src/reads.rs`). NOT DIRECTLY in those plays, figure against
+  figure: a node answers a read one second after its newest block, so no read of the chain can
+  be had at the action's own second once the action is in a block, and a second's interest
+  moves a line by some atoms. WHAT A PAGE MUST KNOW is the same thing: the line shown after
+  the action can differ from the one this read gave by the interest of the seconds between.
+  DIRECTLY in the play `line-after-each-action`, where the rate stands at one part in a
+  million a year and a second moves no line: for a take, a resting order, a move into the
+  margin row, a withdrawal to the wallet, a move back to the spot row and a cancel the
+  chain's two answers (this read before the action, `coverLine` after its block) are the
+  same figures, with no model between. The read is asked `FROM_MARGIN` before the withdrawal
+  and before the move back alike: the one kind is right for both.
+- PLANTED for `coverLineAfter` (in `service/src/cover.rs` and the query service), each run
+  alone and put back, each red unless said:
+  - the read says the line as it stands and does not run the action: one fault for a take,
+    one for a resting order, one for a move, one for a cancel. Each is red AT THE DIRECT LINE
+    of `line-after-each-action`: what the chain said before the action is not what it has
+    after it (for the take, "told null before the action and has" a line).
+  - a take is always tried as a spot trade; a take's side is turned; a resting order is
+    always tried as a spot one: red at the same direct line.
+  - a take is tried without the forced covers its action makes first
+    (`cover-filing-written-ratio`: another line than the model's).
+  - a refusal is not said (`margin-lent-out`: no refusal and no line where the model says
+    `pool is lent out`).
+  - the action is tried as nobody and not as the account that asks; the trial reads no
+    funds; the trial is made at time 0 (`gap-cancel-own-margin-order`, the cancel of the
+    lender's own margin order: `not owner`; `under the maintenance margin`; another line).
+  - the cancel of the sender's own margin order is tried as any other cancel (the same step:
+    `under the maintenance margin`).
+  - the plain read `coverLine` answers for another market (the same play: no line where the
+    model has one).
+  - a take's least amount is not passed on; a resting order is always tried as a standard
+    one. NO PLAY CAUGHT THESE TWO at first. `line-refused-as-the-action` (`tests/vectors-2`,
+    written by the model) does: a margin sale that names a least amount it cannot get is
+    refused `filled too little`, a margin ask under the market placed to rest only is
+    refused `would cross`, and the read must say the refusal where a read that dropped the
+    word says a line (the same sale and the same ask without the word are done a second
+    later).
+  - each of the four actions, which the service now runs by the function the read runs,
+    without its covers (`cover-collect-for-payment`, `cover-payment-after-covers`: events
+    of the covers missing).
+  - THE TWO KINDS OF MOVE (`FROM_MARGIN` asked for a move back to the spot row and for a
+    withdrawal to the wallet alike), three faults: the read tries a move out of the margin
+    row as a move into it: red at the direct line of `line-after-each-action`, and in
+    `margin-sell-borrows` (a line where the model says the refusal `collateral in use`). A
+    move back to the spot row leaves half the amount in the margin row (the action the read
+    tries; a withdrawal is as it was): red AT THE DIRECT LINE at the withdrawal, since what
+    the read said for `FROM_MARGIN` is not what the chain has after the real withdrawal. A
+    withdrawal leaves half the amount behind (the move back is as it was): red at the
+    withdrawal's own transfer.
+- NOT CHANGED: `public.entry` runs `enterPool`'s rules with no cover made first. No vector
+  has an entry that makes a cover first.
+
+HELD BY: every margin vector the chain test plays is played through the model in the test's
+own process beside the chain (`tests/src/reads.rs`), and the three reads are held to the
+model's own (`Model::position`, `Model::cover_line`, `Model::payable`) where a block begins
+and when the play is over. The quote of a spot take that makes a cover first is held to the
+take's own figures in the vector, as every other take's is (`tests/src/stage2.rs`).
+
+## The tape: a forced cover's row (2026-12-23)
+
+A forced cover that bought something has a row of its own on the tape, beside the trades'
+(the model's `tape::Row::of_cover`, by the model's own function).
+
+- WHAT THE ROW SAYS. One who owed the base was made to buy it: `side` BUY, `base` what was
+  bought, `quote` what it cost. One who owed the quote had base sold: `side` SELL, `base` what
+  was sold, `quote` what was bought with it. `px` is the cover's own average of those two
+  amounts (the fee is in it, the charge is not); `time` is the cover's own second, which lies
+  inside a quiet time where interest made the cover due; `seq` is event 13's. `cover` is true.
+  NO ROW where either amount is 0: the cover has its number, and the tape no row of it.
+- NOTHING ELSE IS FED BY A COVER: no candle, no last price, nobody's history. (A cover that
+  moved the pool hands the pool's record as before, which feeds the pool's points.)
+- HOW. `ex` hands the index service one record more for such a cover (kind `COVER`), counted
+  with the market's records (`indexed { handed done }`), with a limit of gas of its own
+  (`index::GAS_COVER`). Handing is queueing: the node runs the index service after the
+  transaction, so a cover's record adds to its action only the queueing of one small record.
+  The index service writes the ring's one slot in place and counts the record; it reads and
+  writes no candle, no point and no line for it.
+- THE RECORD'S SHAPE. What a row of the ring is of is its one member `side`, DECLARED with
+  four values (`TapeSide`: Buy, Sell, CoverBuy, CoverSell), which pssz writes as one byte and
+  reads back as one of the four. A record is 34 bytes as before, the ring 240 records, the row
+  8,174 bytes. The read `trades { side cover }` answers the two apart.
+- A CHAIN IS MADE ANEW FOR IT: a node refuses to install this over a chain whose ring was
+  declared with a plain number in that place (`Incompatible update for table TapeTable`).
+- HELD BY: every margin play of the chain test is played through the model beside the chain,
+  and the tape the query service answers (`public.trades`, the newest 100) is held row for row
+  to the model's own (`Model::trades`) wherever its newest row changed, and at the end; there
+  `indexed` must say every record handed was indexed (`tests/src/reads.rs`). That nothing
+  else is fed is asked at the end of each such play, of each market: the last price is the
+  newest TRADE's of the model's tape (none where nobody traded); where the model's ring still
+  has every row the market ever had, the candles of a minute are its trades put together by
+  the minute, a cover's rows left out; and every pool point of a minute stands at a minute in
+  which the play made a block (a cover's own second lies in the quiet time before). Two plays
+  of `tests/vectors-2`, written by the model: `tape-first-row-a-cover` (the cover's row is the
+  tape's first: no last price, no candle) and `tape-a-cover-after-a-trade` (the last price
+  and the one candle are the trade's alone).
+- THE LIMIT OF GAS of a cover's record is 300,000. Found by halving the limit under the two
+  plays: the worst is the record that MAKES the market's ring (the first row of a tape),
+  recorded at 210,937 and lost at 208,984; a record into a ring that is there is recorded at
+  125,000. The worst leaves 29.7% of the limit unused (the rule of `index::GAS`: a quarter).
+- PLANTED, 22 faults, each run alone and put back, each red:
+  - in `ex`: a cover of a part of a group hands no record; what it bought and what it sold
+    are handed in each other's place (`cover-stream-loan`: the tape is not the model's). A
+    group covered whole hands no record; what the two covers of one action paid each other
+    is left out of what was bought (`whole-cover-both-tokens-after`: bought 251 where the
+    model says 500,501, and the other cover's row gone; `gap-every-group-both-tokens` does
+    NOT see this one, no two covers pay each other there).
+  - in `ex`, the record itself (`tape-a-cover-after-a-trade`, the tape row for row): handed
+    as a trade's (`cover` false); the two amounts in each other's place; the other side; a
+    number that is not the cover's; a price that is not the row's own. Handed and not
+    counted: `indexed` says handed 5, done 6. The row's time is the block's, not the
+    cover's own second (`cover-stream-falling`).
+  - the limit of gas set to the figure at which the record was seen lost (208,984):
+    `tape-first-row-a-cover`, "the tape of market 1 is answered []".
+  - in the index service: a cover's record feeds the candles and the last price (the last
+    price is answered the cover's, the newest trade of the model's tape is another); it
+    feeds the pool's points (`cover-stream-interest`: a pool point in a minute in which the
+    play made no block); the row is written as a trade's; the record is counted and no row
+    written; the two cover sides are written as each other; they are read as each other; a
+    cover that bought the base is read as a trade (`tape-a-cover-after-a-trade`); a cover
+    that sold the base is read as a trade (`gap-every-group-both-tokens`).
+  - in the query: the read says no row is a cover's; the read says the other side.
+- NOT TESTED: that the index service turns away a cover's record that names a line of
+  somebody's history, or a kind it does not know (`ex` hands no such record and nothing else
+  may call it). The candles of a market whose ring is full (240 rows and more) are not put
+  together again from the tape: there only the last price and the pool points' minutes are
+  held. A pool point made by a cover's record in the very minute of a block would not be seen
+  by the check of the minutes (the cover plays have their covers' seconds in quiet times,
+  minutes from any block).
+
+## The rate and a bound moved past it: the model's four plays, replayed (2026-12-23)
+
+No rule changed here. The model's family `rate` (`vectors/stage2/rate-*`: `ex` lowers the
+ceiling under a standing rate, with little lent and with the debt at its limit; raises the floor
+over it; lowers the ceiling as the first action after a period's end) is replayed by the chain
+test (`stage2_rate_*`) and agrees to the atom: the service's rate is the model's `catch_up`
+itself, and the action `setParams` makes the market's clock step, with the old settings, before
+the new ones are written.
+
+- WHERE THAT STEP IS MADE. With margin open, the clock step of `setParams` is made by the
+  wrapper of every action that names a market (`cover::covered`, the model's `Run::act`), before
+  `two::set_params` runs; the step `two::set_params` itself makes first is the one that counts
+  only where margin is not open.
+- PLANTED in the service, each run alone under the replay named and put back, each red unless
+  said:
+  - the action `setParams` writes the new settings before the wrapper's clock step
+    (`rate-step-in-the-action-that-moves-the-bound`, step 7: the rate stands at 23821962742
+    where the file says it goes up to 25013060879);
+  - `two::set_params` writes the new settings before its own clock step: NOT red under
+    `rate-step-in-the-action-that-moves-the-bound` (the wrapper has made the step by then);
+    red under the model's `params-set`, where margin is not open (step 7, the clock's average);
+  - the rate's step is not told that the debt is at its limit
+    (`rate-at-the-debt-limit-over-the-ceiling`, step 7: the rate comes down where the file says
+    it stands);
+  - the rate's step is given twice the ceiling that is set (`rate-over-a-lowered-ceiling`,
+    step 21: the rate climbs past the ceiling);
+  - the rate's step is given half the floor that is set (`rate-under-a-raised-floor`, step 8:
+    the rate falls where the file says it is lifted to the floor).
+
 ## Building and testing
 
 - The tests are compiled into the service crate (`#[path]` module in `service/src/lib.rs`): the

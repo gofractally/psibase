@@ -272,10 +272,29 @@ pub fn event2(e: &Event2) -> Value {
             sold,
             repaid,
             charge,
+            covers,
+            time,
+            seq,
         }) => (
             "covered",
-            json!([account, market, token, s(sold), s(repaid), s(charge)]),
+            json!([
+                account,
+                market,
+                token,
+                s(sold),
+                s(repaid),
+                s(charge),
+                covers,
+                time,
+                s(seq)
+            ]),
         ),
+        Event2::Cover(CoverEvent::OrderUnpaid {
+            account,
+            order,
+            market,
+            unpaid,
+        }) => ("orderUnpaid", json!([account, s(order), market, s(unpaid)])),
         Event2::Margin(MarginEvent::DebtChanged {
             market,
             token,
@@ -467,10 +486,14 @@ pub const REFUSALS2: &[(&str, &str)] = &[
     ("take", "under the opening margin"),
     ("take", "over the debt limit"),
     ("take", "step full"),
-    ("take", "too many steps"),
+    // (A refusal with a figure: the text up to the colon.)
+    ("take", "needs more collateral:"),
     ("placeLimit", "owes the other token"),
     ("placeLimit", "collateral in use"),
     ("placeLimit", "under the maintenance margin"),
+    // Covers by the group's record: the refusals at the most one action may collect.
+    ("take", crate::cover::text::TOO_LARGE),
+    ("take", crate::cover::text::COLLECTING),
 ];
 
 fn name(v: &Value) -> String {
@@ -502,7 +525,12 @@ pub fn coverage(all: &[Value]) -> Vec<(String, Option<String>)> {
                         }
                         other => named == other,
                     };
-                    is && x["expect"]["refused"].as_str() == Some(text)
+                    let said = x["expect"]["refused"].as_str();
+                    is && if text.ends_with(':') {
+                        said.is_some_and(|t| t.starts_with(text))
+                    } else {
+                        said == Some(text)
+                    }
                 })
             })
         };

@@ -67,7 +67,11 @@
                 "rateInitialPpm": 50000,
                 "rateCatchupMax": 512,
                 "coverMin": 10000,
-                "chaseWindow": 600
+                "chaseWindow": 600,
+                "sweep": 1,
+                "roundingAtoms": 3,
+                "roundingDebt": 1,
+                "collectMost": 64
               }
             ]
           },
@@ -94,12 +98,12 @@
       "time": 1001,
       "sender": "bob",
       "action": "toMargin",
-      "args": { "market": 1, "token": 2, "amount": "884115748" },
+      "args": { "market": 1, "token": 2, "amount": "884115891" },
       "expect": {
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 2, "from": "ex.bob.16.0", "to": "ex.bob.17.1", "amount": "884115748", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
+          { "token": 2, "from": "ex.bob.16.0", "to": "ex.bob.17.1", "amount": "884115891", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
         ],
         "events": [
           {
@@ -111,7 +115,7 @@
             "fields": [
               "bob",
               1,
-              ["0", "884115748"],
+              ["0", "884115891"],
               0,
               "0",
               0,
@@ -147,7 +151,7 @@
             "fields": [
               "bob",
               1,
-              ["0", "884115749"],
+              ["0", "884115892"],
               0,
               "0",
               0,
@@ -205,7 +209,7 @@
             "fields": [
               "bob",
               1,
-              ["0", "2844900062"],
+              ["0", "2844900205"],
               1,
               "1340125741056",
               496,
@@ -221,12 +225,12 @@
       "time": 1002,
       "sender": "carol",
       "action": "toMargin",
-      "args": { "market": 1, "token": 1, "amount": "8311253" },
+      "args": { "market": 1, "token": 1, "amount": "8311256" },
       "expect": {
         "refused": null,
         "result": null,
         "transfers": [
-          { "token": 1, "from": "ex.carol.16.0", "to": "ex.carol.17.1", "amount": "8311253", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
+          { "token": 1, "from": "ex.carol.16.0", "to": "ex.carol.17.1", "amount": "8311256", "memo": "Margin transfer", "data": { "v": 1, "w": "move", "mk": 1 } }
         ],
         "events": [
           {
@@ -242,7 +246,7 @@
             "fields": [
               "carol",
               1,
-              ["8311253", "0"],
+              ["8311256", "0"],
               0,
               "0",
               0,
@@ -278,7 +282,7 @@
             "fields": [
               "carol",
               1,
-              ["8311254", "0"],
+              ["8311257", "0"],
               0,
               "0",
               0,
@@ -332,7 +336,7 @@
             "fields": [
               "carol",
               1,
-              ["28311254", "0"],
+              ["28311257", "0"],
               2,
               "128630591389696",
               -426,
@@ -351,12 +355,12 @@
       { "address": "ex.alice.16.0", "token": 2, "amount": "9900000000000", "terms": 35 },
       { "address": "ex.alice.16.0", "token": 3, "amount": "1000000000", "terms": 35 },
       { "address": "ex.bob.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
-      { "address": "ex.bob.16.0", "token": 2, "amount": "9999115884251", "terms": 35 },
+      { "address": "ex.bob.16.0", "token": 2, "amount": "9999115884108", "terms": 35 },
       { "address": "ex.bob.17.1", "token": 1, "amount": "0", "terms": 37 },
-      { "address": "ex.bob.17.1", "token": 2, "amount": "2844900062", "terms": 37 },
-      { "address": "ex.carol.16.0", "token": 1, "amount": "9999991688746", "terms": 35 },
+      { "address": "ex.bob.17.1", "token": 2, "amount": "2844900205", "terms": 37 },
+      { "address": "ex.carol.16.0", "token": 1, "amount": "9999991688743", "terms": 35 },
       { "address": "ex.carol.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },
-      { "address": "ex.carol.17.1", "token": 1, "amount": "28311254", "terms": 37 },
+      { "address": "ex.carol.17.1", "token": 1, "amount": "28311257", "terms": 37 },
       { "address": "ex.carol.17.1", "token": 2, "amount": "0", "terms": 37 },
       { "address": "ex.dave.16.0", "token": 1, "amount": "10000000000000", "terms": 35 },
       { "address": "ex.dave.16.0", "token": 2, "amount": "10000000000000", "terms": 35 },

@@ -104,6 +104,12 @@ pub struct Order {
     /// The level's `acc` when the order joined or was last paid.
     pub acc0: u128,
     pub kind: u8,
+    /// WHAT A CLAIM COULD NOT PAY of what the order had earned by its shares up to
+    /// `acc0`, atoms of the token it is paid in: the row the orders are paid from did
+    /// not hold it, covered borrowers being behind (covers by the group's record, 22
+    /// Dec). Its next claim, or its cancel, pays it first. 0 for every order but one
+    /// whose claim was paid in part.
+    pub unpaid: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -616,9 +622,13 @@ impl Model {
         // E4: the PAID check.
         for mk in &run.paid {
             let m = &run.m.markets[mk];
-            if run.m.ledger.balance(&Address::paid(*mk), m.base) != m.unclaimed[0]
-                || run.m.ledger.balance(&Address::paid(*mk), m.quote) != m.unclaimed[1]
-            {
+            // (Less what the pool's row still owes the PAID row for a cover's purchases.)
+            let book = &run.m.s2.margin;
+            let row = |token: u32| {
+                run.m.ledger.balance(&Address::paid(*mk), token) as u128
+                    + book.paid_due(*mk, token) as u128
+            };
+            if row(m.base) != m.unclaimed[0] as u128 || row(m.quote) != m.unclaimed[1] as u128 {
                 return no("fault: paid");
             }
         }
@@ -639,11 +649,34 @@ impl Model {
         Ok((run.m, out))
     }
 
-    /// `step`, kept: the state changes only when the action is accepted.
+    /// `step`, kept: the state changes only when the action is accepted. A REFUSED ACTION
+    /// LEAVES NOTHING, the hand-overs its collection made among it: the same action sent
+    /// again finds the state it found before.
     pub fn apply(&mut self, time: u32, sender: &str, action: &Action) -> Result<Outcome, String> {
-        let (next, out) = self.step(time, sender, action)?;
-        *self = next;
-        Ok(out)
+        match self.step(time, sender, action) {
+            Ok((next, out)) => {
+                *self = next;
+                Ok(out)
+            }
+            Err(text) => {
+                // PLANTED (CaRefusalCollects): an action refused at the most it may collect
+                // keeps the hand-overs it made.
+                let at_the_most = [
+                    crate::cover::text::TOO_LARGE,
+                    crate::cover::text::COLLECTING,
+                ];
+                if at_the_most.contains(&text.as_str()) && self.faults.has(Fault::CaRefusalCollects)
+                {
+                    let mut run = self.run(time, sender);
+                    if let Some(mk) = run.margin_named(action) {
+                        if run.collect_to_the_most(mk).is_ok() {
+                            *self = run.m;
+                        }
+                    }
+                }
+                Err(text)
+            }
+        }
     }
 
     /// The best level of a side that is offered to takers: an open
@@ -661,7 +694,8 @@ impl Model {
     }
 
     /// `(remaining, claimable)` of an order (TS 2, A5); `claimable` is
-    /// nothing when it does not fit.
+    /// nothing when it does not fit. (`claimable`: by its shares since it was last
+    /// paid, and what a claim paid in part left unpaid.)
     pub fn order_figures(&self, id: u64) -> Option<(u64, Option<u64>)> {
         let o = self.orders.get(&id)?;
         let g = &self.levels[&(o.market, o.side, o.price.rank())].gens[&o.g];
@@ -670,17 +704,21 @@ impl Model {
         } else {
             (g.final_r, g.final_s)
         };
-        Some((remaining(o.s, r, s), earned(o.s, g.acc, o.acc0)))
+        let by_shares = earned(o.s, g.acc, o.acc0).and_then(|e| e.checked_add(o.unpaid));
+        Some((remaining(o.s, r, s), by_shares))
     }
 
     /// What a claim or a cancel of the order PAYS now (point 6, 3): ALL
     /// its generation is due when it is alone in it, the figure by its
     /// shares ([`Self::order_figures`]) while it shares it. Nothing where
     /// the action would be refused (`overflow`, `fault: due`).
+    /// (Covers by the group's record: a CLAIM pays it as far as the row the orders are
+    /// paid from reaches once the claim's action has collected; the rest stays this
+    /// figure. A cancel pays all of it or is refused.)
     pub fn order_pays(&self, id: u64) -> Option<u64> {
         let o = self.orders.get(&id)?;
         let g = &self.levels[&(o.market, o.side, o.price.rank())].gens[&o.g];
-        let by_shares = earned(o.s, g.acc, o.acc0).filter(|e| *e <= g.due)?;
+        let by_shares = self.order_figures(id)?.1.filter(|e| *e <= g.due)?;
         Some(if g.n == 1 { g.due } else { by_shares })
     }
 
@@ -856,14 +894,15 @@ impl Run {
         {
             return no("fault: margin");
         }
-        // PLANTED (MgLentOutUnsaid): the transfer is tried, and the ledger refuses it.
-        if from.kind == kind::POOL
+        // Covers by the group's record: nor, at once, what the covered have not handed
+        // over yet, nor can the row the orders are paid from pay what the pool's row still
+        // owes it: the action collects for it first (`Run::short`, `Run::collected`).
+        if matches!(from.kind, kind::POOL | kind::PAID)
             && from.trustee == EX
+            && data.w != crate::cover::transfer::COVER.0
             && self.m.ledger.balance(&from, token) < amount
-            && self.m.s2.margin.lent(from.tag as u32, token) > 0
-            && !self.f().has(Fault::MgLentOutUnsaid)
         {
-            return no(crate::margin::text::LENT_OUT);
+            self.short(&from, token, amount)?;
         }
         self.m
             .ledger
@@ -900,11 +939,21 @@ impl Run {
         if matches!(action, Action::Cancel { .. }) {
             // T: a cancel makes no cover. Nothing but the sender's own position can be
             // past its line after one.
-            let answer = self.act_plain(action)?;
+            // (It collects as every action that names a market does, and for what it
+            // pays itself.)
+            let answer = self.collected(mk, &|run: &mut Run| run.act_plain(action))?;
             if !self.failing(mk).is_empty() {
                 return no(crate::margin::text::PAST_LINE);
             }
             return Ok(answer);
+        }
+        // PLANTED (MgRateParamsFirst): the new settings of `setParams` are in force in the
+        // action's own clock step. (`ParamsBeforeClock` does not reach this: its early
+        // write comes in `set_params`, after the step made here.)
+        if let Action::Two(crate::stage2::Action2::SetParams { market, params }) = action {
+            if *market == mk && self.f().has(Fault::MgRateParamsFirst) {
+                self.m.s2.markets.get_mut(&mk).expect("market").params = *params;
+            }
         }
         self.clock_step(mk)?;
         self.covers(mk, crate::cover::ACTION, &|run: &mut Run| {
@@ -1432,12 +1481,34 @@ impl Run {
                 s,
                 acc0,
                 kind,
+                unpaid: 0,
             },
         );
         Ok(id)
     }
 
     /// Rule 9's legs (TS 9 with A1, A8, G1, H2, N1, Q1, X2).
+    /// THE POOL'S BOOK, which every price is worked from: its two reserves and the kept
+    /// product. NEVER what its row holds. While covered borrowers have yet to hand over,
+    /// the row stands under its book (it has advanced what a cover's orders earned, or is
+    /// owed what a cover cost); the price the pool quotes, its leg of a trade, the bands
+    /// and the stop are the same to the atom for it (the owner, 22 Dec: the advance
+    /// "shouldn't impact the pools pricing algorithm").
+    pub(crate) fn book(&self, mk: u32) -> (u64, u64, u128) {
+        let m = &self.m.markets[&mk];
+        // PLANTED (CaPriceFromRow): the reserves less what the rows have yet to be handed.
+        if self.f().has(Fault::CaPriceFromRow) {
+            let book = &self.m.s2.margin;
+            let less = |reserve: u64, token: u32| {
+                let short = book.owed(mk, token) - book.paid_due(mk, token) as i128;
+                reserve - (short.max(0) as u64).min(reserve - 1)
+            };
+            let (x, y) = (less(m.x, m.base), less(m.y, m.quote));
+            return (x, y, x as u128 * y as u128);
+        }
+        (m.x, m.y, m.k)
+    }
+
     pub(crate) fn legs(&mut self, mk: u32, buy: bool, amount: u64, limit: Ratio) -> R<Legs> {
         let f = self.f();
         let (ppm, pays) = {
@@ -1497,10 +1568,7 @@ impl Run {
                 }
             }
             let level = found.filter(|(k, _)| within(side, Price::from_rank(k.2), limit, f));
-            let (x, y, k) = {
-                let m = &self.m.markets[&mk];
-                (m.x, m.y, m.k)
-            };
+            let (x, y, k) = self.book(mk);
             // 9b (stage 2): one more bound on the pool leg.
             let band = self.band2(mk, x, y);
             l.band_cut = false;
@@ -1884,7 +1952,7 @@ impl Run {
             return no("no market");
         }
         if mode != 0 {
-            self.margin_begin(mk, mode)?;
+            self.margin_begin(mk, mode, Fault::CaTakeUnhanded)?;
         }
         if side > 1 {
             return no("bad side");
@@ -1968,7 +2036,7 @@ impl Run {
             return no("no market");
         }
         if o.mode != 0 {
-            self.margin_begin(mk, o.mode)?;
+            self.margin_begin(mk, o.mode, Fault::CaPlaceUnhanded)?;
         }
         if o.side > 1 {
             return no("bad side");
@@ -2135,15 +2203,39 @@ impl Run {
         // PLANTED (LastClaimLeavesDue): by its shares, whatever it is.
         let alone = gen.n == 1 && !f.has(Fault::LastClaimLeavesDue);
         let claimable = if alone { gen.due } else { by_shares };
-        let goes = cancel || (!gen.open && !f.has(Fault::ClaimKeepsClosed));
-        if !goes && claimable == 0 {
-            return Ok(false);
-        }
         let m = self.m.markets[&o.market].clone();
         let (offered, proceeds, un) = if o.side == BID {
             (m.quote, m.base, 0)
         } else {
             (m.base, m.quote, 1)
+        };
+        // COVERS BY THE GROUP'S RECORD (the owner, 22 Dec): A CLAIM IS PAID AS FAR AS THE
+        // ROW THE ORDERS ARE PAID FROM REACHES once its action has collected what it may,
+        // and is never refused whole for that; what it is not paid of its own part by
+        // its shares stays on the order's row (`unpaid`), and of a generation it is
+        // alone in, in the generation's `due`. A cancel is paid in full or refused.
+        let claimable_all = claimable;
+        let claimable = match cancel {
+            true => claimable,
+            false => self.claim_pays(o.market, proceeds, claimable)?,
+        };
+        let in_part = claimable < claimable_all;
+        // (An order paid in part stays, whatever its generation: its next claim pays
+        // the rest and gives back what it did not sell.)
+        let goes = cancel || (!gen.open && !in_part && !f.has(Fault::ClaimKeepsClosed));
+        if !goes && claimable_all == 0 {
+            return Ok(false);
+        }
+        if in_part && claimable == 0 {
+            // Nothing is there to pay yet: the order's row stands as it was. (The
+            // action is accepted: what it collected stays.)
+            return Ok(true);
+        }
+        // What of its own part by its shares the claim does not pay.
+        // PLANTED (CaRemainderLost): it is written nowhere.
+        let unpaid = match f.has(Fault::CaRemainderLost) {
+            true => 0,
+            false => by_shares - claimable.min(by_shares),
         };
         // A margin order is paid into its owner's margin row of the market.
         // PLANTED (MgClaimToSpot): into the spot row.
@@ -2233,7 +2325,26 @@ impl Run {
                 self.sweep(key, o.g)?;
             }
         } else {
-            paid_up(self.m.orders.get_mut(&id).unwrap(), stands_at, f);
+            let row = self.m.orders.get_mut(&id).unwrap();
+            paid_up(row, stands_at, f);
+            // PLANTED (CaRemainderTwice): what a claim pays of an earlier remainder stays
+            // written on the row.
+            let unpaid = match f.has(Fault::CaRemainderTwice) {
+                true => unpaid.max(o.unpaid),
+                false => unpaid,
+            };
+            if row.unpaid != unpaid {
+                row.unpaid = unpaid;
+                // PLANTED (CaUnpaidUnsaid): event 18 is not sent.
+                if !f.has(Fault::CaUnpaidUnsaid) {
+                    self.x2.covers.push(crate::cover::CoverEvent::OrderUnpaid {
+                        account: o.owner.clone(),
+                        order: id,
+                        market: o.market,
+                        unpaid,
+                    });
+                }
+            }
         }
         Ok(true)
     }
@@ -2249,7 +2360,7 @@ impl Run {
     // Rule 7.
     fn cancel(&mut self, id: u64) -> R<()> {
         self.owned(id, self.f().has(Fault::CancelAnyOwner))?;
-        let margin = self.margin_order(id)?;
+        let margin = self.margin_order(id, Fault::CaCancelUnhanded)?;
         self.settle(id, true)?;
         self.margin_settled(margin)
     }
@@ -2290,7 +2401,7 @@ impl Run {
                 left = true;
                 break;
             }
-            margin = margin.or(self.margin_order(id)?);
+            margin = margin.or(self.margin_order(id, Fault::CaCancelAllUnhanded)?);
             self.settle(id, true)?;
             done += 1;
         }
@@ -2308,7 +2419,7 @@ impl Run {
     // Rule 8.
     fn claim(&mut self, id: u64) -> R<()> {
         self.owned(id, false)?;
-        let margin = self.margin_order(id)?;
+        let margin = self.margin_order(id, Fault::CaClaimUnhanded)?;
         if !self.settle(id, false)? {
             // TS A6: it would pay nothing and remove nothing.
             return no("nothing done");

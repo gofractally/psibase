@@ -257,6 +257,10 @@ impl Run {
                     rateCatchupMax: field("rateCatchupMax"),
                     coverMin: field("coverMin"),
                     chaseWindow: field("chaseWindow"),
+                    sweep: field("sweep"),
+                    roundingAtoms: field("roundingAtoms"),
+                    roundingDebt: field("roundingDebt"),
+                    collectMost: field("collectMost"),
                 };
                 b.set_params(sender, arg(args, "market") as u32, params)
             }
@@ -547,6 +551,14 @@ pub fn run(chain: Chain, vector: &Value) -> Result<(), String> {
                         if o.remove(name).is_some_and(|s| num(&s) != 0) {
                             return Err(at(&format!("`{name}`, and the vector states none")));
                         }
+                    }
+                }
+            }
+            // A vector states `covers` only where the action made some.
+            if want.is_object() && want.get("covers").is_none() {
+                if let Some(o) = done.result.as_object_mut() {
+                    if o.remove("covers").is_some_and(|s| num(&s) != 0) {
+                        return Err(at("`covers`, and the vector states none"));
                     }
                 }
             }

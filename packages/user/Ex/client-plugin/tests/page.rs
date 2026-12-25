@@ -130,7 +130,7 @@ fn margin_take(side: &str, amount: u64) -> Vec<u8> {
 /// A chain on which every part is open, with one market (1: BASE/QUOTE, 0.1%) made by carol.
 fn margin_world() -> Host {
     let mut host = Host::start();
-    host.act("ex", Action::Two(Action2::SetOpen { bits: 35 }))
+    host.act("ex", Action::Two(Action2::SetOpen { bits: 3 }))
         .unwrap();
     host.act(
         "carol",
@@ -182,7 +182,7 @@ fn cover_world() -> Host {
         }
     }
     let mut host = Host::on(ledger);
-    host.act("ex", Action::Two(Action2::SetOpen { bits: 35 }))
+    host.act("ex", Action::Two(Action2::SetOpen { bits: 3 }))
         .unwrap();
     host.act(
         "carol",

@@ -34,8 +34,10 @@ fn tests(folder: &str, prefix: &str, names: &str) -> String {
 }
 
 /// One test per stage 2 vector (`vectors/stage2/*.vec.json`), played or
-/// said not to be by `tests/src/stage2.rs`.
-fn stage2(names: &str) -> String {
+/// said not to be by `tests/src/stage2.rs` (`stage2_<name>`, by `play`);
+/// and one per stage 2 vector of the package's own (`tests/vectors-2`),
+/// each played whole (`own2_<name>`, by `play_own`).
+fn stage2(names: &str, prefix: &str, play: &str) -> String {
     names
         .split(',')
         .filter(|n| !n.is_empty())
@@ -45,7 +47,7 @@ fn stage2(names: &str) -> String {
                 .chars()
                 .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
                 .collect();
-            format!("#[test]\nfn stage2_{id}() {{\n    play(\"{name}\");\n}}\n")
+            format!("#[test]\nfn {prefix}{id}() {{\n    {play}(\"{name}\");\n}}\n")
         })
         .collect()
 }
@@ -105,9 +107,11 @@ fn main() {
         ),
     )
     .unwrap();
-    std::fs::write(
-        dir.join("stage2_tests.rs"),
-        stage2(&names("../vectors/stage2", ".vec.json")),
-    )
-    .unwrap();
+    let shared = stage2(&names("../vectors/stage2", ".vec.json"), "stage2_", "play");
+    let own = stage2(
+        &names("../tests/vectors-2", ".vec.json"),
+        "own2_",
+        "play_own",
+    );
+    std::fs::write(dir.join("stage2_tests.rs"), shared + &own).unwrap();
 }

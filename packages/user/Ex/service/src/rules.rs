@@ -125,6 +125,7 @@ impl Leg {
             "move" => "Margin transfer",
             "borrow" => "Margin borrow",
             "repay" => "Margin repayment",
+            "cover" => "Forced cover",
             _ => "",
         }
     }
@@ -153,6 +154,13 @@ pub enum Event {
     },
     /// `open`: false when the order is gone.
     OrderChanged(OrderRow, bool),
+    /// 18: what a claim left unpaid on an order, the absolute value.
+    OrderUnpaid {
+        account: AccountNumber,
+        order: u64,
+        market: u32,
+        unpaid: u64,
+    },
     /// The whole configuration: the level limit and the least take.
     ConfigChanged(u32, u64),
     /// 8: a market's clock as a clock step left it.
@@ -163,13 +171,45 @@ pub enum Event {
     ParamsChanged(u32, crate::MarginParams),
     /// 17: the parts open, and the parts this build has.
     OpenChanged(u32, u32),
-    /// 10, to the account: its margin rows of a market (base, quote) and
-    /// its position (none: nothing is owed) after its action.
+    /// 10, to the account: its margin rows of a market (base, quote), its
+    /// position (none: nothing is owed) and the figure a cover wrote on
+    /// its group (0: none) after an action that changed any of them.
     PositionChanged {
         account: AccountNumber,
         market: u32,
         held: [u64; 2],
         pos: Option<PositionRow>,
+        ratio: [u64; 4],
+    },
+    /// 7: the no-chase row a cover wrote, whole.
+    ChaseChanged(ChaseRow),
+    /// 13: one purchase a cover made.
+    CoverMade {
+        market: u32,
+        token: u32,
+        cause: u8,
+        time: u32,
+        bought: u64,
+        sold: u64,
+        fee: u64,
+        charge: u64,
+        from_pool: u64,
+        crossed: u64,
+        part_ppm: u32,
+        accounts: u32,
+        seq: u64,
+    },
+    /// 15, to the account: what it handed over for its group's covers.
+    Covered {
+        account: AccountNumber,
+        market: u32,
+        token: u32,
+        sold: u64,
+        repaid: u64,
+        charge: u64,
+        covers: u32,
+        time: u32,
+        seq: u64,
     },
     /// 11: a token's debt in a market, the row whole.
     DebtChanged(DebtRow),
@@ -192,8 +232,16 @@ pub trait World {
     fn set_accepted(&mut self, token: u32, share_of: u32);
     /// The market a token is the share token of; 0: none.
     fn share_of(&mut self, token: u32) -> u32;
-    /// The next trade's `seq`: block number << 32 | its number in the block.
-    fn next_seq(&mut self) -> u64;
+    /// The next trade's `seq` (block number << 32 | its number in the
+    /// block), not yet taken; and the one after the last taken, written.
+    fn seq(&mut self) -> u64;
+    fn put_seq(&mut self, next: u64);
+    /// The next trade's `seq`, taken.
+    fn next_seq(&mut self) -> u64 {
+        let seq = self.seq();
+        self.put_seq(seq + 1);
+        seq
+    }
 
     // The protections' rows (`two`).
     /// The parts open and the defaults; the build's own where no row is.
@@ -214,9 +262,52 @@ pub trait World {
     fn step(&mut self, market: u32, token: u32, step: i32) -> Option<StepRow>;
     fn put_step(&mut self, s: &StepRow);
     fn del_step(&mut self, s: &StepRow);
-    /// The lowest occupied step of a token owed in a market: the first
-    /// row of the table's own key from (market, token).
-    fn lowest_step(&mut self, market: u32, token: u32) -> Option<StepRow>;
+    /// The first occupied step of a token owed in a market at or above a
+    /// rung: the first row of the table's own key from (market, token, rung).
+    fn step_from(&mut self, market: u32, token: u32, rung: u32) -> Option<StepRow>;
+
+    // Margin, part 3 (`cover`).
+    /// A group covered whole, by its key (market, token owed, rung, round).
+    fn closed(&mut self, market: u32, token: u32, rung: u32, round: u32) -> Option<ClosedRow>;
+    fn put_closed(&mut self, c: &ClosedRow);
+    fn del_closed(&mut self, c: &ClosedRow);
+    /// The first group covered whole of a market at or after (token,
+    /// rung, round): the first row of the table's own key from there.
+    fn closed_from(&mut self, market: u32, token: u32, rung: u32, round: u32) -> Option<ClosedRow>;
+    /// The last group covered whole of one step at or under `round`.
+    fn closed_back(&mut self, market: u32, token: u32, rung: u32, round: u32) -> Option<ClosedRow>;
+    /// The no-chase row of the token a cover bought from the pool.
+    fn chase(&mut self, market: u32, token: u32) -> Option<ChaseRow>;
+    fn put_chase(&mut self, c: &ChaseRow);
+    /// What the covered have not handed over of a token, and what the
+    /// pool's row owes the row the orders are paid from.
+    fn owed(&mut self, market: u32, token: u32) -> Option<OwedRow>;
+    fn put_owed(&mut self, o: &OwedRow);
+    fn del_owed(&mut self, o: &OwedRow);
+    /// The first member of a group (market, token owed, step, round) at
+    /// or after (covers seen, account): the first row of the positions'
+    /// second key from there, within the group.
+    fn member_from(
+        &mut self,
+        group: (u32, u32, i32, u32),
+        seen: u32,
+        account: AccountNumber,
+    ) -> Option<PositionRow>;
+    /// The member of a group furthest behind.
+    fn member_first(
+        &mut self,
+        market: u32,
+        token: u32,
+        step: i32,
+        round: u32,
+    ) -> Option<PositionRow> {
+        self.member_from((market, token, step, round), 0, AccountNumber::new(0))
+    }
+    /// What the action notes of its covers: kept by the copy an action is
+    /// tried on; a world that is no such copy keeps none.
+    fn cover_notes(&mut self) -> Option<&mut crate::cover::Notes> {
+        None
+    }
     fn debt(&mut self, market: u32, token: u32) -> Option<DebtRow>;
     fn put_debt(&mut self, d: &DebtRow);
 
@@ -229,8 +320,15 @@ pub trait World {
     /// The book: the levels whose open generation has shares.
     fn book_add(&mut self, market: u32, side: u8, rank: u32);
     fn book_del(&mut self, market: u32, side: u8, rank: u32);
+    /// The best level of a side from a rank on: the highest bid at or
+    /// under `rank`, the lowest ask at or over it. One read of the book's
+    /// own key.
+    fn best_from(&mut self, market: u32, side: u8, rank: u32) -> Option<u32>;
     /// The best level of a side: the highest bid, the lowest ask.
-    fn best(&mut self, market: u32, side: u8) -> Option<u32>;
+    fn best(&mut self, market: u32, side: u8) -> Option<u32> {
+        let from = if side == BID { u32::MAX } else { 0 };
+        self.best_from(market, side, from)
+    }
 
     fn order(&mut self, id: u64) -> Option<OrderRow>;
     fn put_order(&mut self, o: &OrderRow);
@@ -242,6 +340,9 @@ pub trait World {
     fn token(&mut self, id: u32) -> Option<TokenInfo>;
     fn accept(&mut self, token: u32);
     fn look(&mut self, token: u32, at: &Address) -> Look;
+    /// On the chain the token service makes the transfer or stops the
+    /// whole action. A trial copy answers `insufficient funds` where the
+    /// row it has in memory is short, so that the copy can be dropped.
     fn transfer(
         &mut self,
         token: u32,
@@ -250,7 +351,7 @@ pub trait World {
         amount: u64,
         terms: u8,
         leg: &Leg,
-    );
+    ) -> R<()>;
     fn open_row(&mut self, token: u32, at: &Address, terms: u8);
     fn new_share_token(&mut self, precision: u8) -> u32;
     fn mint(&mut self, token: u32, amount: u64);
@@ -301,10 +402,11 @@ pub(crate) fn send<W: World>(
     amount: u64,
     terms: u8,
     leg: &Leg,
-) {
+) -> R<()> {
     if amount != 0 {
-        w.transfer(token, from, to, amount, terms, leg);
+        w.transfer(token, from, to, amount, terms, leg)?;
     }
+    Ok(())
 }
 
 /// RULE S1, THE ONE DEBIT OF A SPOT ROW. `ex` takes funds out of
@@ -323,8 +425,7 @@ pub(crate) fn debit_spot<W: World>(
         return Err("fault: spot");
     }
     let from = spot(w.ex(), owner);
-    send(w, token, &from, to, amount, terms, leg);
-    Ok(())
+    send(w, token, &from, to, amount, terms, leg)
 }
 
 /// E6: everything `ex` pays a person goes to that person's spot row.
@@ -335,9 +436,9 @@ fn pay_person<W: World>(
     person: AccountNumber,
     amount: u64,
     leg: &Leg,
-) {
+) -> R<()> {
     let to = spot(w.ex(), person);
-    send(w, token, from, &to, amount, TERMS_SPOT, leg);
+    send(w, token, from, &to, amount, TERMS_SPOT, leg)
 }
 
 /// E2: what the action takes from SPOT(sender) of a token must be there.
@@ -480,7 +581,7 @@ pub fn create_market<W: World>(
     accept_once(w, share_token, id);
     let shares = base_amount;
     w.mint(share_token, shares);
-    pay_person(w, share_token, &Address::own(ex), sender, shares, &leg);
+    pay_person(w, share_token, &Address::own(ex), sender, shares, &leg)?;
     let m = MarketRow {
         id,
         base,
@@ -579,6 +680,8 @@ pub struct TakeOut {
     /// Margin: what the take borrowed and what it paid back.
     pub borrowed: u64,
     pub repaid: u64,
+    /// Margin, part 3: the forced covers made before the take's own effect.
+    pub covers: u32,
 }
 
 /// PART 1'S PROTECTIONS as they stand for an action's pool legs: the slow
@@ -621,6 +724,8 @@ pub struct PlaceOut {
     /// Margin: what the order borrowed and what it paid back.
     pub borrowed: u64,
     pub repaid: u64,
+    /// Margin, part 3: the forced covers made before the order's own effect.
+    pub covers: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -665,8 +770,11 @@ pub fn order_figures(o: &OrderRow, g: &GenRow) -> R<(u64, u64)> {
     } else {
         math::remaining(o.s, g.r0, g.s).min(g.r)
     };
-    // What it earned since it joined or was last paid ([`paid_up`]).
-    let claimable = math::earned(o.s, g.acc, o.acc0).ok_or(OVERFLOW)?;
+    // What it earned since it joined or was last paid ([`paid_up`]), and
+    // what a claim paid in part left unpaid.
+    let claimable = math::earned(o.s, g.acc, o.acc0)
+        .and_then(|e| e.checked_add(o.unpaid))
+        .ok_or(OVERFLOW)?;
     if claimable > g.due {
         // A level never draws on another's proceeds (D 1.4).
         return Err("fault: due");
@@ -725,7 +833,7 @@ pub struct Act<'a, W: World> {
     max_levels: u32,
     /// The configuration's least take, atoms ([`math::least_take`]).
     min_take: u64,
-    paid_touched: bool,
+    pub(crate) paid_touched: bool,
     /// `levelChanged`: one per generation, its final figures.
     levels: Vec<GenRow>,
     /// `orderChanged` of the sender's own orders, and the action's one
@@ -802,14 +910,16 @@ impl<'a, W: World> Act<'a, W> {
     }
 
     /// C1: the market's clock step, from the pool as the action found it.
-    /// The first thing of an action that names the market.
-    pub fn clock_step(&mut self) -> R<()> {
-        if crate::two::clock_step(self.w, &self.p, self.now)? {
+    /// The first thing of an action that names the market. Answers whether
+    /// the clock moved (once a market and block time).
+    pub fn clock_step(&mut self) -> R<bool> {
+        let moved = crate::two::clock_step(self.w, &self.p, self.now)?;
+        if moved {
             // Margin, part 2: interest and the rate's periods, from the
             // pool as the step found it.
             self.margin_clock()?;
         }
-        Ok(())
+        Ok(moved)
     }
 
     /// The row the sender's action pays from: its margin row of the
@@ -820,15 +930,14 @@ impl<'a, W: World> Act<'a, W> {
                 return Err("fault: margin");
             }
             let from = self.margin_at();
-            send(self.w, token, &from, to, amount, terms, leg);
-            Ok(())
+            send(self.w, token, &from, to, amount, terms, leg)
         } else {
             debit_spot(self.w, self.sender, token, to, amount, terms, leg)
         }
     }
 
     /// The row the sender's action is paid into.
-    fn pay_me(&mut self, token: u32, from: &Address, amount: u64, leg: &Leg) {
+    fn pay_me(&mut self, token: u32, from: &Address, amount: u64, leg: &Leg) -> R<()> {
         if self.margin_mode() {
             let to = self.margin_at();
             send(
@@ -839,15 +948,22 @@ impl<'a, W: World> Act<'a, W> {
                 amount,
                 crate::margin::TERMS_MARGIN,
                 leg,
-            );
+            )
         } else {
-            pay_person(self.w, token, from, self.sender, amount, leg);
+            pay_person(self.w, token, from, self.sender, amount, leg)
         }
     }
 
     /// What an order is paid goes to its owner's spot row; a margin
     /// order's to its owner's margin row of the market.
-    fn pay_owner(&mut self, o: &OrderRow, token: u32, from: &Address, amount: u64, leg: &Leg) {
+    fn pay_owner(
+        &mut self,
+        o: &OrderRow,
+        token: u32,
+        from: &Address,
+        amount: u64,
+        leg: &Leg,
+    ) -> R<()> {
         if o.kind >= crate::margin::KIND_ORDER {
             let to = crate::margin::margin_row(self.ex, o.owner, self.m.id);
             send(
@@ -858,9 +974,9 @@ impl<'a, W: World> Act<'a, W> {
                 amount,
                 crate::margin::TERMS_MARGIN,
                 leg,
-            );
+            )
         } else {
-            pay_person(self.w, token, from, o.owner, amount, leg);
+            pay_person(self.w, token, from, o.owner, amount, leg)
         }
     }
 
@@ -895,15 +1011,39 @@ impl<'a, W: World> Act<'a, W> {
         }
     }
 
-    /// THE SURCHARGE'S BANDS over the pool's reserve of the token handed
-    /// in (`base_in`: a sell): the market's fee alone while closed.
-    fn schedule(&self, g: Option<Guard>, base_in: bool) -> Schedule {
-        match g {
+    /// THE BANDS OF THIS ACTION'S POOL LEGS over the pool's reserve of the
+    /// token handed in (`base_in`: a sell). The surcharge's: the market's
+    /// fee alone while closed. And, margin part 3, NO CHASE: while the
+    /// no-chase row of that token stands (a forced cover bought it from
+    /// the pool less than `chaseWindow` seconds ago), the greater of the
+    /// surcharge's band and the no-chase band at every reserve (the
+    /// model's `schedule2`). Laid out ONCE, from the pool's reserve as the
+    /// action's trade begins.
+    fn schedule(&mut self, g: Option<Guard>, base_in: bool) -> Schedule {
+        let bands = match g {
             Some(g) => {
                 clock::schedule(self.p.k, g.slow, g.one, (self.m.fee_ppm, g.cap, 0), base_in)
             }
             None => Schedule::flat(self.m.fee_ppm),
+        };
+        match self.chase_bands(base_in) {
+            Some(chase) => bands.max_with(&chase),
+            None => bands,
         }
+    }
+
+    /// The no-chase bands a trade that hands the pool base (`base_in`) or
+    /// quote pays: from the pool's reserve of that token to the reserve it
+    /// would hold at the price the row holds a trade back to now, each
+    /// band the fee and what brings the pool's price where the band
+    /// begins to that price, at most the tested 900,000 ppm (the model's
+    /// `chase2`). None: no row stands, or the pool is at that price
+    /// already. One row read by its key.
+    fn chase_bands(&mut self, base_in: bool) -> Option<Schedule> {
+        let standing = self.chase_now(if base_in { 0 } else { 1 })?;
+        let reserve = if base_in { self.p.x } else { self.p.y };
+        let rates = (self.m.fee_ppm, clock::CHASE_CAP_PPM);
+        clock::chase_schedule(self.p.k, standing, reserve, rates, base_in)
     }
 
     /// The token a side offers, and the token its proceeds are in.
@@ -924,13 +1064,13 @@ impl<'a, W: World> Act<'a, W> {
     fn fee(&self, a: u64) -> u64 {
         math::fee(a, self.m.fee_ppm)
     }
-    fn level(&self, side: u8, rank: u32) -> Address {
+    pub(crate) fn level(&self, side: u8, rank: u32) -> Address {
         level_row(self.ex, self.id(), side, rank)
     }
-    fn pool_at(&self) -> Address {
+    pub(crate) fn pool_at(&self) -> Address {
         pool_row(self.ex, self.id())
     }
-    fn paid_at(&self) -> Address {
+    pub(crate) fn paid_at(&self) -> Address {
         paid_row(self.ex, self.id())
     }
 
@@ -952,7 +1092,7 @@ impl<'a, W: World> Act<'a, W> {
             &mut self.p.unclaimed_quote
         }
     }
-    fn pot(&mut self, token: u32) -> &mut u64 {
+    pub(crate) fn pot(&mut self, token: u32) -> &mut u64 {
         if token == self.m.base {
             &mut self.p.fx
         } else {
@@ -979,7 +1119,7 @@ impl<'a, W: World> Act<'a, W> {
             let to = self.pool_at();
             let token = self.offered(g.side);
             let from = self.level(g.side, g.rank);
-            send(self.w, token, &from, &to, g.r, TERMS_POOL, &leg);
+            send(self.w, token, &from, &to, g.r, TERMS_POOL, &leg)?;
             let pot = self.pot(token);
             *pot = add(*pot, g.r)?;
         }
@@ -1215,17 +1355,23 @@ impl<'a, W: World> Act<'a, W> {
             self.position_done();
         }
         if self.paid_touched && !self.dry {
-            // E4: PAID holds exactly what is unclaimed, or the action is refused.
-            let at = self.paid_at();
-            if self.w.look(self.m.base, &at).amount != self.p.unclaimed_base
-                || self.w.look(self.m.quote, &at).amount != self.p.unclaimed_quote
+            // E4: PAID holds exactly what is unclaimed, or the action is
+            // refused. (Less what the pool's row still owes it for a
+            // cover's purchases: `OwedRow.paid_due`, 0 unless the pool's
+            // row was short of what the covered had not handed over.)
+            let (at, id, open) = (self.paid_at(), self.m.id, self.margin_open);
+            let row = |w: &mut W, token: u32| {
+                let due = match open {
+                    true => w.owed(id, token).map_or(0, |o| o.paid_due),
+                    false => 0,
+                };
+                w.look(token, &at).amount as u128 + due as u128
+            };
+            if row(self.w, self.m.base) != self.p.unclaimed_base as u128
+                || row(self.w, self.m.quote) != self.p.unclaimed_quote as u128
             {
                 return Err("fault: paid");
             }
-        }
-        // Margin, until part 3: a step past its line is a cover due.
-        if self.margin_open && !self.dry {
-            crate::margin::cover_check(self.w, self.m.id)?;
         }
         Ok(())
     }
@@ -1261,7 +1407,7 @@ impl<'a, W: World> Act<'a, W> {
     }
 
     /// The best level of a side, with its open generation.
-    fn best(&mut self, side: u8) -> R<Option<(Price, GenRow)>> {
+    pub(crate) fn best(&mut self, side: u8) -> R<Option<(Price, GenRow)>> {
         let Some(rank) = self.w.best(self.id(), side) else {
             return Ok(None);
         };
@@ -1295,7 +1441,7 @@ impl<'a, W: World> Act<'a, W> {
 
     /// A fill of a level: `out` of what it offers leaves it and it is
     /// paid `paid`. Closed when it can offer no more.
-    fn fill(&mut self, mut g: GenRow, p: Price, out: u64, paid: u64) -> R<()> {
+    pub(crate) fn fill(&mut self, mut g: GenRow, p: Price, out: u64, paid: u64) -> R<()> {
         g.r -= out;
         g.acc = g
             .acc
@@ -1564,7 +1710,7 @@ impl<'a, W: World> Act<'a, W> {
                     p: Some(Price::from_rank(*rank)),
                     ..leg
                 },
-            );
+            )?;
         }
         let pay = Leg { w: "pay", ..leg };
         let (paid, pool) = (self.paid_at(), self.pool_at());
@@ -1587,9 +1733,8 @@ impl<'a, W: World> Act<'a, W> {
                 ..pay
             },
         )?;
-        self.pool_pays(gets, from_pool)?;
-        self.pay_me(gets, &pool, from_pool, &Leg { w: "fill", ..leg });
-        Ok(())
+        self.row_pays(true, gets, from_pool)?;
+        self.pay_me(gets, &pool, from_pool, &Leg { w: "fill", ..leg })
     }
 
     fn traded(&mut self, side: u8, l: &Legs) {
@@ -1669,6 +1814,7 @@ impl<'a, W: World> Act<'a, W> {
             levels: l.levels,
             stopped: l.stopped,
             surcharge: l.surcharge,
+            covers: 0,
         })
     }
 
@@ -1768,6 +1914,7 @@ impl<'a, W: World> Act<'a, W> {
             g: g.g,
             s: r.shares,
             acc0: g.acc,
+            unpaid: 0,
         };
         g.r += r.offered;
         g.s += r.shares;
@@ -1931,10 +2078,13 @@ impl<'a, W: World> Act<'a, W> {
             ..Default::default()
         };
         let (from, token) = (self.level(o.side, o.rank), self.offered(o.side));
-        self.pay_owner(&o, token, &from, left, &leg);
+        self.pay_owner(&o, token, &from, left, &leg)?;
         if claimable != 0 {
             let (from, token) = (self.paid_at(), self.proceeds(o.side));
-            self.pay_owner(&o, token, &from, claimable, &leg);
+            // (A cancel is paid in full or refused: its action collects
+            // for it first.)
+            self.row_pays(false, token, claimable)?;
+            self.pay_owner(&o, token, &from, claimable, &leg)?;
             g.due -= claimable;
             *self.unclaimed(o.side) -= claimable;
             self.paid_touched = true;
@@ -1976,22 +2126,41 @@ impl<'a, W: World> Act<'a, W> {
         }
         // TS 8 with A5, A6.
         let mut g = self.gen_of(&o)?;
-        let (left, claimable) = order_pays(&o, &g)?;
-        if g.open && claimable == 0 {
+        let (left, by_shares) = order_figures(&o, &g)?;
+        // (An order alone in its generation: all the generation is due.)
+        let all = if g.n == 1 { g.due } else { by_shares };
+        if g.open && all == 0 {
             return Err(NOTHING);
         }
+        // A CLAIM IS PAID AS FAR AS THE ROW THE ORDERS ARE PAID FROM REACHES
+        // once its action has collected what it may, and is never refused
+        // whole for that ([`Act::claim_pays`]); what it is not paid of its
+        // own part by its shares stays on the order's row (`unpaid`), and
+        // of a generation it is alone in, in the generation's `due`.
+        let (from, token) = (self.paid_at(), self.proceeds(o.side));
+        let claimable = self.claim_pays(token, all)?;
+        let in_part = claimable < all;
+        if in_part && claimable == 0 {
+            // Nothing is there to pay yet: the order's row stands as it
+            // was. (The action is accepted: what it collected stays.)
+            return Ok(());
+        }
+        // (An order paid in part stays, whatever its generation: its next
+        // claim pays the rest and gives back what it did not sell.)
+        let goes = !g.open && !in_part;
+        // What of its own part by its shares the claim does not pay.
+        let unpaid = by_shares - claimable.min(by_shares);
         let leg = Leg {
             w: "claim",
             mk: self.id(),
             s: Some(o.side),
             p: Some(Price::from_rank(o.rank)),
             o: Some(o.id),
-            bq: Some(self.as_pair(o.side, if g.open { 0 } else { left }, claimable)),
+            bq: Some(self.as_pair(o.side, if goes { left } else { 0 }, claimable)),
             ..Default::default()
         };
         if claimable != 0 {
-            let (from, token) = (self.paid_at(), self.proceeds(o.side));
-            self.pay_owner(&o, token, &from, claimable, &leg);
+            self.pay_owner(&o, token, &from, claimable, &leg)?;
             g.due -= claimable;
             *self.unclaimed(o.side) -= claimable;
             self.paid_touched = true;
@@ -2001,24 +2170,38 @@ impl<'a, W: World> Act<'a, W> {
         // that stands at the level's `acc` already is paid what the
         // others' rounding left of `due`: nothing of the order changes,
         // so its row is not written and it has no event of its own.
-        let stood = o.acc0 == g.acc;
+        let stood = o.acc0 == g.acc && (goes || o.unpaid == unpaid);
         paid_up(&mut o, g.acc);
-        if g.open {
+        if !goes {
+            // (Event 18 where what is left unpaid on the order changed.)
+            let said = o.unpaid != unpaid;
+            o.unpaid = unpaid;
+            let (account, order, market) = (o.owner, o.id, o.market);
             if !stood {
                 self.w.put_order(&o);
                 self.orders.push((o, true));
             }
-            // SHOWN = PAID: what the generation is still due moved, and
-            // its `levelChanged` says so (an open generation is paid
-            // something or the claim was `nothing done`).
+            if said {
+                self.w.emit(Event::OrderUnpaid {
+                    account,
+                    order,
+                    market,
+                    unpaid,
+                });
+            }
+            // SHOWN = PAID: what the generation is still due moved. An
+            // open generation's `levelChanged` says so; a closed one says
+            // an order that LEFT, and this one stays.
             self.w.put_gen(&g);
-            self.note(&g);
+            if g.open {
+                self.note(&g);
+            }
             return Ok(());
         }
         // A closed generation: what is left of the order is paid too and
         // the order is gone.
         let (from, token) = (self.level(o.side, o.rank), self.offered(o.side));
-        self.pay_owner(&o, token, &from, left, &leg);
+        self.pay_owner(&o, token, &from, left, &leg)?;
         g.r -= left;
         g.n -= 1;
         self.w.del_order(&o);
@@ -2433,7 +2616,7 @@ impl<'a, W: World> Act<'a, W> {
         let mut delivered = 0u128;
         for (rank, v) in &deliveries {
             let from = self.level(book, *rank);
-            send(self.w, bought, &from, &pool, *v, TERMS_POOL, &leg);
+            send(self.w, bought, &from, &pool, *v, TERMS_POOL, &leg)?;
             delivered += *v as u128;
         }
         debit_spot(
@@ -2478,8 +2661,8 @@ impl<'a, W: World> Act<'a, W> {
                 )?;
             } else {
                 let out = amount(gets - gives)?;
-                self.pool_pays(token, out)?;
-                pay_person(self.w, token, &pool, self.sender, out, &leg);
+                self.row_pays(true, token, out)?;
+                pay_person(self.w, token, &pool, self.sender, out, &leg)?;
             }
         }
         self.w.mint(self.m.share_token, sh);
@@ -2490,7 +2673,7 @@ impl<'a, W: World> Act<'a, W> {
             self.sender,
             sh,
             &leg,
-        );
+        )?;
         Ok(out)
     }
 
@@ -2556,10 +2739,10 @@ impl<'a, W: World> Act<'a, W> {
         )?;
         self.w.burn(self.m.share_token, shares);
         let pool = self.pool_at();
-        self.pool_pays(self.m.base, gets.0)?;
-        self.pool_pays(self.m.quote, gets.1)?;
-        pay_person(self.w, self.m.base, &pool, self.sender, gets.0, &leg);
-        pay_person(self.w, self.m.quote, &pool, self.sender, gets.1, &leg);
+        self.row_pays(true, self.m.base, gets.0)?;
+        self.row_pays(true, self.m.quote, gets.1)?;
+        pay_person(self.w, self.m.base, &pool, self.sender, gets.0, &leg)?;
+        pay_person(self.w, self.m.quote, &pool, self.sender, gets.1, &leg)?;
         // The leaver's own line: what the shares were paid.
         (self.line, self.pooled) = (crate::index::LINE_EXITED, gets);
         Ok(gets)
@@ -2825,7 +3008,8 @@ mod tests {
         fn accepted(&mut self, _: u32) -> bool { unimplemented!() }
         fn set_accepted(&mut self, _: u32, _: u32) { unimplemented!() }
         fn share_of(&mut self, _: u32) -> u32 { unimplemented!() }
-        fn next_seq(&mut self) -> u64 { unimplemented!() }
+        fn seq(&mut self) -> u64 { unimplemented!() }
+        fn put_seq(&mut self, _: u64) { unimplemented!() }
         fn config2(&mut self) -> Config2Row { crate::two::config2_default() }
         fn put_config2(&mut self, _: &Config2Row) { unimplemented!() }
         fn params(&mut self, _: u32) -> Option<crate::MarginParams> { unimplemented!() }
@@ -2840,7 +3024,18 @@ mod tests {
         fn step(&mut self, _: u32, _: u32, _: i32) -> Option<StepRow> { unimplemented!() }
         fn put_step(&mut self, _: &StepRow) { unimplemented!() }
         fn del_step(&mut self, _: &StepRow) { unimplemented!() }
-        fn lowest_step(&mut self, _: u32, _: u32) -> Option<StepRow> { unimplemented!() }
+        fn step_from(&mut self, _: u32, _: u32, _: u32) -> Option<StepRow> { unimplemented!() }
+        fn closed(&mut self, _: u32, _: u32, _: u32, _: u32) -> Option<ClosedRow> { unimplemented!() }
+        fn put_closed(&mut self, _: &ClosedRow) { unimplemented!() }
+        fn del_closed(&mut self, _: &ClosedRow) { unimplemented!() }
+        fn closed_from(&mut self, _: u32, _: u32, _: u32, _: u32) -> Option<ClosedRow> { unimplemented!() }
+        fn closed_back(&mut self, _: u32, _: u32, _: u32, _: u32) -> Option<ClosedRow> { unimplemented!() }
+        fn chase(&mut self, _: u32, _: u32) -> Option<ChaseRow> { unimplemented!() }
+        fn put_chase(&mut self, _: &ChaseRow) { unimplemented!() }
+        fn owed(&mut self, _: u32, _: u32) -> Option<OwedRow> { unimplemented!() }
+        fn put_owed(&mut self, _: &OwedRow) { unimplemented!() }
+        fn del_owed(&mut self, _: &OwedRow) { unimplemented!() }
+        fn member_from(&mut self, _: (u32, u32, i32, u32), _: u32, _: AccountNumber) -> Option<PositionRow> { unimplemented!() }
         fn debt(&mut self, _: u32, _: u32) -> Option<DebtRow> { unimplemented!() }
         fn put_debt(&mut self, _: &DebtRow) { unimplemented!() }
         fn head(&mut self, _: u32, _: u8, _: u32) -> Option<LevelRow> { unimplemented!() }
@@ -2851,7 +3046,7 @@ mod tests {
         fn del_gen(&mut self, _: &GenRow) { unimplemented!() }
         fn book_add(&mut self, _: u32, _: u8, _: u32) { unimplemented!() }
         fn book_del(&mut self, _: u32, _: u8, _: u32) { unimplemented!() }
-        fn best(&mut self, _: u32, _: u8) -> Option<u32> { unimplemented!() }
+        fn best_from(&mut self, _: u32, _: u8, _: u32) -> Option<u32> { unimplemented!() }
         fn order(&mut self, _: u64) -> Option<OrderRow> { unimplemented!() }
         fn put_order(&mut self, _: &OrderRow) { unimplemented!() }
         fn del_order(&mut self, _: &OrderRow) { unimplemented!() }
@@ -2859,7 +3054,7 @@ mod tests {
         fn token(&mut self, _: u32) -> Option<TokenInfo> { unimplemented!() }
         fn accept(&mut self, _: u32) { unimplemented!() }
         fn look(&mut self, _: u32, _: &Address) -> Look { unimplemented!() }
-        fn transfer(&mut self, _: u32, from: &Address, to: &Address, amount: u64, _: u8, _: &Leg) { self.sent.push((*from, *to, amount)); }
+        fn transfer(&mut self, _: u32, from: &Address, to: &Address, amount: u64, _: u8, _: &Leg) -> R<()> { self.sent.push((*from, *to, amount)); Ok(()) }
         fn open_row(&mut self, _: u32, _: &Address, _: u8) { unimplemented!() }
         fn new_share_token(&mut self, _: u8) -> u32 { unimplemented!() }
         fn mint(&mut self, _: u32, _: u64) { unimplemented!() }

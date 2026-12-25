@@ -312,3 +312,23 @@ export const ex = (p, page, scope) => {
     };
     return x;
 };
+/**
+ * THE HISTORY'S LINES, ALL OF THEM, newest first: the History tab is pressed where another is shown, and "More" until
+ * the list is whole. Of each line: its number (the page's own: the lines drawn under it are found by it), its kind,
+ * and its cells as they are drawn: 0 the time, 1 the word (and the order's number), 2 the market, 3 the amount, 4 the
+ * price, 5 the fee. A cell the window's width hides reads empty (it has words in the page and none for a reader:
+ * walk-rules.mjs, `readHistory`). `x.history()` is the list as it stands with nothing pressed, for the rule that
+ * holds it against what the person did; this one is for a walk that looks for a line wherever it is in the list.
+ */
+export const historyLines = async (x) => {
+    await x.atab("history");
+    await until("the history's answer", async () => (await x.count("#acct #unread")) + (await x.count("#hlines tr[data-seq]")) + (await x.count("#acct .empty")) > 0);
+    for (let pages = 0; pages < 40 && (await x.count("#morehistory")) > 0; pages += 1) {
+        const before = await x.count("#hlines tr[data-seq]");
+        await x.send("#morehistory", "History: More");
+        await until("an older page of the history", async () => (await x.count("#hlines tr[data-seq]")) > before || (await x.count("#morehistory")) === 0);
+    }
+    return x.scope.locator("#hlines tr[data-seq]").evaluateAll((rows) =>
+        rows.map((row) => ({ seq: row.dataset.seq, what: row.dataset.what, cells: [...row.querySelectorAll("td")].map((cell) => (cell.getClientRects().length > 0 ? (cell.innerText ?? "").replace(/\s+/g, " ").trim() : "")) })),
+    );
+};

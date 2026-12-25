@@ -55,6 +55,10 @@ pub fn params_json(p: &crate::MarginParams) -> Value {
         "rateCatchupMax": p.rateCatchupMax,
         "coverMin": p.coverMin,
         "chaseWindow": p.chaseWindow,
+        "sweep": p.sweep,
+        "roundingAtoms": p.roundingAtoms,
+        "roundingDebt": p.roundingDebt,
+        "collectMost": p.collectMost,
     })
 }
 
@@ -203,12 +207,13 @@ pub fn taken(chain: &Chain) -> Vec<Value> {
                         s(e.principal),
                         s(e.cost),
                         {
-                            // The bytes are psio's `Uint256`; a figure of
-                            // more than 64 bits is not written here yet.
+                            // The bytes are psio's `Uint256`; the vector
+                            // writes the figure's decimal digits.
                             let wide = psio::pssz::Uint256 { limb: e.ratio };
                             assert_eq!(&data[data.len() - 32..], &psio::to_pssz(&wide)[..]);
-                            assert_eq!(e.ratio[1..], [0, 0, 0], "a wide ratio");
-                            s(e.ratio[0])
+                            let mut limbs = [0u64; 8];
+                            limbs[..4].copy_from_slice(&e.ratio);
+                            s(ex_model::wide::W(limbs))
                         },
                     ],
                 )
@@ -241,6 +246,69 @@ pub fn taken(chain: &Chain) -> Vec<Value> {
             ui::OPEN_CHANGED => {
                 let e: ui::OpenChanged = psio::from_pssz(data).unwrap();
                 ("openChanged", vec![json!(e.open), json!(e.built)])
+            }
+            ui::CHASE_CHANGED => {
+                let e: ui::ChaseChanged = psio::from_pssz(data).unwrap();
+                (
+                    "chaseChanged",
+                    vec![
+                        json!(e.market),
+                        json!(e.token),
+                        s(e.top),
+                        s(e.low),
+                        json!(e.since),
+                    ],
+                )
+            }
+            ui::COVER_MADE => {
+                let e: ui::CoverMade = psio::from_pssz(data).unwrap();
+                (
+                    "coverMade",
+                    vec![
+                        json!(e.market),
+                        json!(e.token),
+                        json!(e.cause),
+                        json!(e.time),
+                        s(e.bought),
+                        s(e.sold),
+                        s(e.fee),
+                        s(e.charge),
+                        s(e.fromPool),
+                        s(e.crossed),
+                        json!(e.partPpm),
+                        json!(e.accounts),
+                        s(e.seq),
+                    ],
+                )
+            }
+            ui::COVERED => {
+                let e: ui::Covered = psio::from_pssz(data).unwrap();
+                (
+                    "covered",
+                    vec![
+                        json!(e.account.to_string()),
+                        json!(e.market),
+                        json!(e.token),
+                        s(e.sold),
+                        s(e.repaid),
+                        s(e.charge),
+                        json!(e.covers),
+                        json!(e.time),
+                        s(e.seq),
+                    ],
+                )
+            }
+            ui::ORDER_UNPAID => {
+                let e: ui::OrderUnpaid = psio::from_pssz(data).unwrap();
+                (
+                    "orderUnpaid",
+                    vec![
+                        json!(e.account.to_string()),
+                        s(e.order),
+                        json!(e.market),
+                        s(e.unpaid),
+                    ],
+                )
             }
             _ => continue,
         };
