@@ -663,6 +663,7 @@ pub mod testing {
         LOG.with(|l| l.borrow_mut().clear());
         NOW.with(|n| n.set(1_000));
         crate::table::reset_transient();
+        crate::table::reset_told();
         crate::badge::forget();
     }
 
@@ -730,6 +731,21 @@ pub mod testing {
                 instance: instance(),
                 in_reply_to: Some(to_request),
                 from: crate::envelope::HOST.to_string(),
+                method: method.to_string(),
+                body,
+                ..Envelope::default()
+            },
+            dispatcher,
+        );
+    }
+
+    /// A notification from `from` (the host's word, an event): nobody is
+    /// answered.
+    pub fn notification(dispatcher: Dispatcher, from: &str, method: &str, body: Vec<u8>) {
+        deliver(
+            Envelope {
+                instance: instance(),
+                from: from.to_string(),
                 method: method.to_string(),
                 body,
                 ..Envelope::default()

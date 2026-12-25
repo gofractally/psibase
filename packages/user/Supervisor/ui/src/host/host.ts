@@ -15,7 +15,9 @@
 //                    that, THE CHECK (consent.ts) on its packed bytes.
 //   load_fuel        the broker asks for the fuel app's plugin (and the
 //                    wallet's, which it calls) before a transaction
-//   table_*          the plugin's persistent tables (tables.ts)
+//   table_*          the tables the plugin has the host keep, in the
+//                    bucket each call names: `local` (this device) or
+//                    `shared` (all devices of this user) (tables.ts)
 //   sleep, present, dismiss, ask
 //   background, background_ask, wake_at   sending with no press, for an
 //                    app the person switched on (../../../BACKGROUND-SEND.md)
@@ -50,7 +52,7 @@ import { DOCK_APP } from "./origin";
 import { SHELL_APP } from "./shell";
 import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
 import type { Page, TableStore, Write } from "./tables";
-import { AUTO_FILL_KEY, AUTO_FILL_TABLE } from "./transaction";
+import { AUTO_FILL_BUCKET, AUTO_FILL_KEY, AUTO_FILL_TABLE, KEY_ROOTS_APP } from "./transaction";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
 import { NEEDS_FUEL, REASON_MAX, TIMER_MAX_MS, WAKE_LATEST_S, WORDS_MAX, leftThisBrowser, notInBackground, notTold, switchOff, wordsFault } from "./background";
@@ -59,7 +61,7 @@ import { keysRefusal } from "./acting";
 import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest, ownKeysOf } from "./app-keys";
 import { isVaultKeyMethod, vaultKeyAnswer, vaultKeyRequest } from "./vault-keys";
 import { AskBounds, KEY_DIRECTORY, KEY_HELD, firstContactOf, keyAskAnswer, keyAskNames, keyAskRequest } from "./key-ask";
-import { type PublishKind, Publications, balanceQuery, billingOf, billingQuery, fuelOf } from "./publications";
+import { MARKS_TABLE, type PublishKind, Publications, balanceQuery, billingOf, billingQuery, fuelOf } from "./publications";
 import type { SubscribedStore } from "./subscribed";
 import { compilePlugin, startPlugin } from "./wasm-module";
 
@@ -572,6 +574,8 @@ export class ClientHost {
         }));
     }
     private plugins = new Map<string, Promise<boolean>>();
+    /** What stops the store telling this host of rows that changed under a plugin it runs (`tables.watch`), one a plugin. */
+    private watching: (() => void)[] = [];
     private channels = new Set<Channel>();
     /** A page's open calls, by the broker's request number. */
     private open = new Map<number, Open>();
@@ -1051,6 +1055,7 @@ export class ClientHost {
         this.callOver();
         for (const wake of this.wakes.values()) this.deps.clearTimeout(wake.timer);
         this.wakes.clear();
+        for (const stop of this.watching.splice(0)) stop();
         this.asks.clear();
         this.lives.clear();
         this.channels.clear();
@@ -1100,6 +1105,21 @@ export class ClientHost {
                 const running = await startPlugin(app, module, (line) => this.deps.log(`[${app}] ${line}`), this.deps.now);
                 this.schemas.set(app, running.schema());
                 this.process(this.broker!.addPlugin(app, running, this.deps.now()));
+                // A ROW OF ONE OF ITS KEPT TABLES CHANGED UNDER IT: another host of this user (another tab, where
+                // each page has its own host) runs the same plugin over the same rows and kept a write. The store
+                // says which table and which keys, never a row and never this host's own writes (tables.ts,
+                // `watch`); the plugin is told by the broker, as the host (`table_changed`), reads what it wants by
+                // the same `table_*` calls as ever, and answers its live queries again. Nothing is asked on a timer.
+                // (Until this host ends: `end` stops it. A host that was given no store has nothing to hear.)
+                // NOT THE HOST'S OWN TABLE under the app's name (publications.ts keeps its marks as `MARKS_TABLE` of
+                // `key-roots`): it is no table of the plugin's, and the plugin is told nothing of it.
+                const stop = this.deps.tables?.watch?.(app, (table, keys) => {
+                    if (app === KEY_ROOTS_APP && table === MARKS_TABLE) return;
+                    this.process(this.broker!.tableChanged(app, table, keys, this.deps.now()));
+                });
+                // (A host that ended while this plugin was starting has stopped listening already: no longer than this line.)
+                if (stop && this.ended) stop();
+                else if (stop) this.watching.push(stop);
                 // A plugin that subscribed last time and has not by now no longer does: forgotten.
                 void habit.then((subscribed) => {
                     if (subscribed)
@@ -1804,12 +1824,15 @@ export class ClientHost {
             }
             case "sleep":
                 return void this.deps.setTimeout(() => this.reply(id, "ok", null), Math.min(60_000, Number(args.ms) || 0));
+            // THE PLUGIN'S KEPT TABLES. Whose they are is the app the BROKER stamped (`call.app`); WHERE each is kept
+            // is the bucket the call names (`bucket`, and `buckets` for a group of writes), which the store holds
+            // every call to (tables.ts: no bucket named, or another than before, is refused in words).
             case "table_get":
-                return void settle(this.deps.tables.get(call.app, args.table, args.key));
+                return void settle(this.deps.tables.get(call.app, args.table, args.key, args.bucket));
             case "table_range":
-                return void settle(this.deps.tables.range(call.app, args.table, args.page as Page));
+                return void settle(this.deps.tables.range(call.app, args.table, args.page as Page, args.bucket));
             case "table_apply":
-                return void settle(this.kept(this.deps.tables.apply(call.app, args.writes as Write[])));
+                return void settle(this.kept(this.deps.tables.apply(call.app, args.writes as Write[], args.buckets)));
             case "present": {
                 // INSIDE A CALL THAT ONLY READS (`Open.reads`) NOBODY IS SHOWN ANYTHING AND NOBODY IS TOLD: no page
                 // is put on top, no page of the app is told to show its request or that one waits, and no way to
@@ -2577,7 +2600,7 @@ export class ClientHost {
                     user,
                     async (service, query) => new TextDecoder().decode(await deps.query(service, GRAPHQL, new TextEncoder().encode(query), this.anyFloor())),
                     // The resource app's own row in this host's tables: where its plugin reads it.
-                    () => deps.tables.get(FUEL_APP, AUTO_FILL_TABLE, AUTO_FILL_KEY),
+                    () => deps.tables.get(FUEL_APP, AUTO_FILL_TABLE, AUTO_FILL_KEY, AUTO_FILL_BUCKET),
                 ),
         };
     }

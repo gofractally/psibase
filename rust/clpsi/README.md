@@ -30,7 +30,7 @@ Options, before or after the command: `-a <node>`, `--proxy unix:<socket>`,
 `--ca <directory>` (the directory that holds the authority's `ca.pem`; or `PSIBASE_CA`), `--dev <service>=<dir>` (load `client/client-plugin.wasm` and
 `cli/cli.wasm` from a directory instead of the app's site), `--local`.
 State is under `~/.clpsi` (`$CLPSI_HOME`): `session.json`, `keys/` (each key
-encrypted under the passphrase, 0600), `cache/`, and a plugin's persistent
+encrypted under the passphrase, 0600), `cache/`, and a plugin's kept
 tables under `<chain id>/<user>/<service>/`. `$CLPSI_PASSPHRASE` answers the
 vault's question where nobody can be asked; `$CLPSI_LOG` names a file for
 what modules log. A key is P-256 (a PEM file) or secp256k1 (a PEM file, or a
@@ -124,7 +124,7 @@ another network; clpsi itself calls, there, only that network's own
 |---|---|
 | `../psibase_broker` | **its own crate, shared by every host**: the policy, with no I/O (`broker.rs`): one user per broker; `login` first; `from` stamped; a view talks only to its own app's plugin; instance and request ids; stale replies dropped; origin; timeouts; one transaction across plugins; when the user is asked. And the schema-driven JSON conversion (`reflect.rs`). clpsi links it; built for `wasm32-unknown-unknown` it is `supervisor.wasm` (`wasm.rs` there says the interface) |
 | `wasm.rs` | a module under wasmtime (no component model, no WASI): the `psi` imports, the three exports. A module importing anything else does not load, except the few imports of Rust's standard library a `wasm32-wasip1` build has, which get inert stand-ins |
-| `driver.rs` | the host's services behind the broker: GraphQL of the plugin's own service, subscriptions on the event socket, transactions, questions, persistent tables, the screen |
+| `driver.rs` | the host's services behind the broker: GraphQL of the plugin's own service, subscriptions on the event socket, transactions, questions, the plugins' kept tables, the screen |
 | `events.rs` | the one event socket (`x-events`): queries answered at a block and followed by events; reset, gap, 1013, 1008 and reconnecting; the chain's head for tapos |
 | `node.rs` | HTTP (sign-in, queries, push, an app's files) and the WebSocket, over TLS or a unix socket |
 | `vaultd.rs` | the vault as its own security domain: `clpsi vault serve`, a process that runs `vault.wasm` (`../psibase_vault`: no imports at all) and keeps the key files; and clpsi's side of the unix socket to it |
@@ -492,10 +492,22 @@ clpsi reads it.
 
 Two clpsi processes of one user on one machine are two brokers: two
 sockets, two instances of each plugin. What they share is the plugins'
-persistent tables: one file per chain, user and service, read again at
+kept tables: one file per chain, user and service, read again at
 each use and written whole, atomically, under a file lock, so a
 conditional write in one sees the other's. (The design's answer is one
 broker per user that other clpsi attach to; not built.)
+
+A plugin says, for each table it has the host keep, which of the host's
+two buckets it is in: `local` (this device) or `shared` (all devices of
+this user). Every table call names the bucket and is held to it: a call
+that names none is refused ("this plugin was built before tables said
+local or shared: build it again"), and so is one that names another
+bucket for a table than a call before it (a table has one bucket). Here
+both buckets are that one file, where the rows were before tables said a
+bucket: nothing is moved, sealed or sent anywhere yet. One clpsi process
+is not told of a write another process made to the file: a plugin sees it
+when it next reads (the browser's hosts do tell each other; here that
+waits for the one broker per user).
 
 A module is fetched when an app is first opened in a run; what arrived
 must be a wasm module (a site that is a single-page app answers a missing

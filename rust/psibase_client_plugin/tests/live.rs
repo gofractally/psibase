@@ -192,6 +192,49 @@ fn a_live_query_is_answered_now_and_again_after_every_change() {
     assert_eq!(host::tasks(), 1, "the query is still served");
 }
 
+/// (This module has no `table_changed` of its own: its queries read what
+/// they answer each time. `tests/table_changed.rs` has one that does.)
+#[test]
+fn the_hosts_word_that_a_kept_table_changed_evaluates_every_live_query_again() {
+    start();
+    EVALUATED.with(|e| e.set(0));
+    open(5);
+    open(6);
+    assert_eq!(host::sent().len(), 2);
+    assert_eq!(EVALUATED.with(|e| e.get()), 2);
+    // What the queries read changes with no announcement of the module's.
+    STATE.with(|s| *s.borrow_mut() = (2, "two".to_string()));
+    host::tick();
+    assert!(host::sent().is_empty(), "nobody said so: nothing is read");
+    // The host says a table changed under the module.
+    host::notification(
+        __dispatcher,
+        HOST,
+        pcp::table::CHANGED,
+        psio::to_pssz(&pcp::table::Changed {
+            table: "Any".to_string(),
+            keys: vec![],
+        }),
+    );
+    let sent = host::sent();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(
+        sent.iter()
+            .map(|e| (e.in_reply_to, e.method.as_str(), item(e).answer))
+            .collect::<Vec<_>>(),
+        [
+            (Some(5), NEXT, b"q:two".to_vec()),
+            (Some(6), NEXT, b"q:two".to_vec())
+        ]
+    );
+    assert_eq!(EVALUATED.with(|e| e.get()), 4);
+    // The module's own announcement still does, and each is taken once.
+    set(3, "three");
+    host::tick();
+    assert_eq!(host::sent().len(), 2);
+    assert_eq!(EVALUATED.with(|e| e.get()), 6);
+}
+
 #[test]
 fn an_item_is_sent_only_when_it_differs_from_the_one_sent_last() {
     start();

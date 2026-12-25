@@ -12,6 +12,7 @@ use psio::interface::{Caller, Method};
 use psio::pssz::PsszResult;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -261,7 +262,10 @@ pub struct Signal(Rc<SignalState>);
 #[derive(Default)]
 struct SignalState {
     generation: Cell<u64>,
-    wakers: RefCell<Vec<Waker>>,
+    /// Who waits, each under its own number: one that is let go of before
+    /// the signal comes takes its waker with it.
+    wakers: RefCell<BTreeMap<u64, Waker>>,
+    next: Cell<u64>,
 }
 
 impl Signal {
@@ -270,7 +274,8 @@ impl Signal {
     }
     pub fn notify_all(&self) {
         self.0.generation.set(self.0.generation.get() + 1);
-        for waker in self.0.wakers.borrow_mut().drain(..) {
+        let wakers = std::mem::take(&mut *self.0.wakers.borrow_mut());
+        for waker in wakers.into_values() {
             waker.wake();
         }
     }
@@ -278,23 +283,55 @@ impl Signal {
         Waiting {
             signal: self.clone(),
             since: self.0.generation.get(),
+            place: None,
         }
+    }
+    /// Nobody waits any more: a module as new (`rt::testing::reset`).
+    #[cfg(any(not(target_arch = "wasm32"), feature = "test-host"))]
+    pub(crate) fn forget(&self) {
+        self.0.wakers.borrow_mut().clear();
     }
 }
 
 pub struct Waiting {
     signal: Signal,
     since: u64,
+    /// Where its waker is kept while it waits.
+    place: Option<u64>,
 }
 
 impl Future for Waiting {
     type Output = ();
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         if self.signal.0.generation.get() != self.since {
-            Poll::Ready(())
-        } else {
-            self.signal.0.wakers.borrow_mut().push(cx.waker().clone());
-            Poll::Pending
+            return Poll::Ready(());
+        }
+        // (Polled again while it waits: the one waker is replaced, not added to.)
+        let place = match self.place {
+            Some(place) => place,
+            None => {
+                let place = self.signal.0.next.get();
+                self.signal.0.next.set(place + 1);
+                self.place = Some(place);
+                place
+            }
+        };
+        self.signal
+            .0
+            .wakers
+            .borrow_mut()
+            .insert(place, cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        if let Some(place) = self.place {
+            // (Not while the thread's state is being torn down.)
+            if let Ok(mut wakers) = self.signal.0.wakers.try_borrow_mut() {
+                wakers.remove(&place);
+            }
         }
     }
 }
@@ -344,5 +381,36 @@ impl Watcher {
                 return result;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_waiter_that_is_let_go_of_leaves_nothing_behind_and_one_polled_again_waits_once() {
+        let signal = Signal::new();
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        let mut first = signal.wait();
+        let mut second = signal.wait();
+        assert!(Pin::new(&mut first).poll(&mut cx).is_pending());
+        assert!(Pin::new(&mut first).poll(&mut cx).is_pending());
+        assert!(Pin::new(&mut second).poll(&mut cx).is_pending());
+        assert_eq!(signal.0.wakers.borrow().len(), 2, "one place a waiter");
+        drop(second);
+        assert_eq!(signal.0.wakers.borrow().len(), 1);
+        // The signal comes: who still waits is woken and finds it so.
+        signal.notify_all();
+        assert_eq!(signal.0.wakers.borrow().len(), 0);
+        assert!(Pin::new(&mut first).poll(&mut cx).is_ready());
+        // One that waits from now on waits for the next.
+        let mut later = signal.wait();
+        assert!(Pin::new(&mut later).poll(&mut cx).is_pending());
+        drop(first);
+        assert_eq!(signal.0.wakers.borrow().len(), 1);
+        drop(later);
+        assert_eq!(signal.0.wakers.borrow().len(), 0);
     }
 }

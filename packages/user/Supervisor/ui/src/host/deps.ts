@@ -11,7 +11,7 @@ import { AT_LEAST_BLOCK, WAITED, blockNumber } from "./floor";
 import type { HostDeps, SubmitRequest, Submitted } from "./host";
 import { OWN_NAMES, createPql } from "./pql";
 import { refusedQuery } from "./refused-query";
-import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
+import { createTableStore, indexedDbBackend, memoryBackend, webLocks } from "./tables";
 import { idbSubscribed, memorySubscribed } from "./subscribed";
 import { idbOutside, memoryOutside } from "./outside-store";
 import { idbBackground, memoryBackground } from "./background-store";
@@ -62,7 +62,8 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
     const { user, chain } = env;
     let tables;
     try {
-        tables = createTableStore(env.told ?? user, indexedDbBackend(chain, env.told ?? user));
+        // (`chain`: the stores of this chain and user tell each other, an app at a time, of the writes they kept.)
+        tables = createTableStore(env.told ?? user, indexedDbBackend(chain, env.told ?? user), webLocks, { chain });
     } catch {
         tables = createTableStore(env.told ?? user, memoryBackend());
     }

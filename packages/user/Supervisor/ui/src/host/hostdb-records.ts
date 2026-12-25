@@ -1,5 +1,5 @@
 // THE HOST'S OWN RECORDS AS ROWS OF A `RowStore` (./hostdb-rows.ts): the
-// client plugins' persistent tables (tables.ts), in the form they take when
+// client plugins' kept tables (tables.ts), in the form they take when
 // their home is the node's `hostdb` (gofractally/psibase#2376;
 // PLAN-HOSTDB-HOST-SIDE C). (A standing permission is a row of its plugin's
 // own table, like any other: the host keeps no record of one. consent.ts,
@@ -44,8 +44,20 @@
 //      the host's to add where a call is known; nothing here outlives a call.)
 import { failure } from "./failure";
 import { type BatchOp, MOST_KEYS, MOST_PLAIN_BYTES, type RowStore, toHex } from "./hostdb-rows";
-import { type Connection, type Page, type TableStore, type Write, pageOf } from "./tables";
+import { type Connection, type Page, type Write, pageOf } from "./tables";
 import { AES_INFO, HMAC_INFO, MODE_NON_TRANSACTIONAL, NONCE_BYTES, PLUGIN_SERVICE, TAG_BYTES } from "./token-reader";
+
+/**
+ * A user's tables as this store answers them. It is NOT TOLD A TABLE'S BUCKET
+ * (local or shared: tables.ts), which the store in IndexedDB takes at every
+ * call and holds a table to: this store is not the tables' home on this line,
+ * and it takes the bucket the same way before it becomes that.
+ */
+export type RecordTables = {
+    get(app: string, table: string, key: string): Promise<string | null>;
+    range(app: string, table: string, page: Page): Promise<Connection>;
+    apply(app: string, writes: Write[]): Promise<boolean>;
+};
 
 export const MOST_TABLES_PER_APP = 8;
 /** How often a write is decided again after another host wrote first. */
@@ -261,7 +273,7 @@ export const hostRecords = (rows: RowStore, sealer: Sealer) => {
         return decoded;
     };
 
-    const tables = (user: string): TableStore => {
+    const tables = (user: string): RecordTables => {
         const read = async (app: string, table: string) => tableOf((await readAll([tableSuffix(user, app, table)])).get(tableSuffix(user, app, table))!);
         return {
             get: async (app, table, key) => (await read(app, table)).find(([k]) => k === key)?.[1] ?? null,

@@ -116,6 +116,8 @@ type Exports = {
     presentation_undecided?(app: number, appLen: number, request: number, requestLen: number, now: bigint): bigint;
     host_reply(id: bigint, method: number, methodLen: number, json: number, jsonLen: number, now: bigint): bigint;
     tick(now: bigint, pausedMs: bigint): bigint;
+    /** The host's word to `app`'s plugin that rows of one of its kept tables changed under it. (A broker built before it has none.) */
+    table_changed?(app: number, appLen: number, json: number, jsonLen: number, now: bigint): bigint;
 };
 
 export class Broker {
@@ -266,6 +268,19 @@ export class Broker {
     pluginLoaded(app: string, added: boolean, now: number): Outcome {
         const [a, al] = this.put(app);
         return this.outcome(this.exports.plugin_loaded!(a, al, added ? 1 : 0, BigInt(Math.floor(now))));
+    }
+
+    /**
+     * ROWS OF A KEPT TABLE OF `app`'S PLUGIN CHANGED UNDER IT (another host's instance of the plugin wrote them:
+     * tables.ts, `watch`): the plugin is told which table and which keys (hex; none: any row may have changed), as
+     * the host's own word (`table_changed`), and no row. An app whose plugin is not started here is told nothing.
+     * A broker built before this tells nobody (`error` says so): the plugin shows the rows when it next reads.
+     */
+    tableChanged(app: string, table: string, keys: string[], now: number): Outcome {
+        if (!this.exports.table_changed) return { error: "this broker tells no plugin that a table changed", request: 0, hostCalls: [], outside: [], log: [], nextDeadline: 0 };
+        const [a, al] = this.put(app);
+        const [j, jl] = this.put(JSON.stringify({ table, keys }));
+        return this.outcome(this.exports.table_changed(a, al, j, jl, BigInt(Math.floor(now))));
     }
 
     /** A view of `app` calls its own app's plugin. `request` numbers its reply. */

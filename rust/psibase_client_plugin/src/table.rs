@@ -1,19 +1,66 @@
 //! Tables: a module's state, declared and used as a service's is.
 //!
-//! Two kinds, one API. A *transient* table is in the module's linear memory
-//! (a mirror of chain state, rebuilt from the node). A *persistent* table is
-//! kept by the host, for the device, and every operation on it is a message.
-//! Which kind a table is, is one word of its declaration ([`table!`]); every
-//! call is `async` for both (a transient table answers at once).
+//! One API, and one word of the declaration ([`table!`]) that says WHERE the
+//! table is kept:
+//!
+//! - `transient`: in the module's linear memory (a mirror of chain state,
+//!   rebuilt from the node). Gone when the module is started again.
+//! - `local`: kept by the host, in its bucket for THIS DEVICE. What is about
+//!   this device or this session: a device's own id, a read position, a
+//!   cache of what the network holds, a request that waits for an answer on
+//!   this screen, upload progress.
+//! - `shared`: kept by the host, in its bucket for ALL DEVICES OF THIS USER.
+//!   The person's own opinion, choice or list, which they expect on every
+//!   device: contacts and nicknames, remembered permissions and "always
+//!   trust" answers, dismissed answers, settings.
+//!
+//! There is no default: a kept table says `local` or `shared`
+//! ([`Bucket`]), and a declaration that says neither does not compile. The
+//! supervisor is where all state is stored on behalf of the plugins, in
+//! those two buckets; every operation on a kept table is a message to it
+//! that names the table's bucket, and a table has ONE bucket (a host refuses
+//! a call that names another for it). Every call is `async` for all three
+//! (a transient table answers at once).
 //!
 //! Between two awaits another task may run. A read, a wait, then a write of
 //! the same row can lose somebody else's update: use [`Table::put_if`] (a
 //! write conditional on what was read) or a [`Batch`] (writes applied
 //! together, or not at all).
+//!
+//! # A kept table can change under a module
+//!
+//! Another instance of the same plugin, for the same user (another tab,
+//! another frame), writes the same kept tables. The host that kept such a
+//! write tells every OTHER running instance which table changed and which
+//! keys ([`Changed`], the notification [`CHANGED`] from the host): never
+//! the rows, never another app's tables, never another user's, and never
+//! the instance that made the write. `export!` takes it from there:
+//!
+//! - every live query the module serves ([`crate::live::serve`]) is
+//!   evaluated again, and answered again if what it selects changed. A
+//!   module whose queries READ THE TABLE EACH TIME has nothing to write;
+//! - a module that keeps rows in memory (read once, answered from memory)
+//!   says how it takes the change in: `table_changed:` in its `export!`,
+//!   run BEFORE the live queries are evaluated again:
+//!
+//! ```ignore
+//! export! {
+//!     contract: 2,
+//!     interfaces: [api::Tag],
+//!     tables: [Contact],
+//!     table_changed: |change: pcp::table::Changed| async move { reload(&change.table).await },
+//!     dispatch: |m| async move { api_dispatch(&Plugin, &m.method, &m.body).await },
+//! }
+//! ```
+//!
+//! Transient tables are the instance's own memory and are never signalled.
 
+use crate::call::{Signal, Waiting};
+use crate::envelope::HOST;
 use crate::host;
 use crate::page::{Connection, Page};
-use crate::store::{Store, Write};
+use crate::rt::Incoming;
+use crate::store::{Store, TableBucket, Write};
 use crate::{Error, Result};
 use psio::key::KeyPack;
 use psio::pssz::{PsszPack, PsszUnpack};
@@ -21,22 +68,94 @@ use psio::Pssz;
 use std::cell::RefCell;
 use std::marker::PhantomData;
 
+pub use crate::store::{Bucket, Changed};
+
+/// The notification a host tells a module a [`Changed`] by.
+pub const CHANGED: &str = crate::store::TABLE_CHANGED;
+
 /// A row type and the table it lives in.
 pub trait Row: PsszPack<Pssz> + PsszUnpack<Pssz> + Sized {
     /// The table's name: unique within the module.
     const NAME: &'static str;
-    /// Kept by the host (true) or in linear memory (false).
-    const PERSISTENT: bool;
+    /// Where the table is kept. `None`: in the module's linear memory (a
+    /// `transient` table). Otherwise by the host, in the bucket named:
+    /// [`Bucket::Local`] (this device) or [`Bucket::Shared`] (all devices of
+    /// this user).
+    const BUCKET: Option<Bucket>;
     type Key: KeyPack;
     fn key(&self) -> Self::Key;
 }
 
 thread_local! {
     static TRANSIENT: RefCell<Store> = RefCell::new(Store::default());
+    /// Announced each time the host said that a kept table changed under
+    /// this module ([`answer_again`]).
+    static UNDER: Signal = Signal::new();
 }
 
 pub(crate) fn reset_transient() {
     TRANSIENT.with(|s| *s.borrow_mut() = Store::default());
+}
+
+/// A module as new (`rt::testing::reset`): no live query waits to be told.
+#[cfg(any(not(target_arch = "wasm32"), feature = "test-host"))]
+pub(crate) fn reset_told() {
+    UNDER.with(|s| s.forget());
+}
+
+/// What `export!` does with a message before the module's own dispatcher
+/// sees it: the host's word that a kept table changed under this module
+/// ([`CHANGED`]), if the message is that. Only the HOST's word is taken:
+/// a message of that name from a view or from another module is an
+/// ordinary call of a method the module does not have.
+#[inline]
+pub fn changed(message: &Incoming) -> Option<Changed> {
+    if message.from != HOST || message.method != CHANGED {
+        return None;
+    }
+    psio::from_pssz::<Changed>(&message.body).ok()
+}
+
+/// Every live query this module serves is evaluated again (`export!` calls
+/// this once the module took a [`Changed`] in).
+#[inline]
+pub fn answer_again() {
+    UNDER.with(|s| s.notify_all());
+}
+
+/// A module's `table_changed` as `export!` calls it: given the host's word,
+/// it answers when the module took the change in. (It only says the
+/// closure's type, so that an author need not.)
+#[doc(hidden)]
+#[inline]
+pub fn taking<F, Fut>(take: F) -> F
+where
+    F: FnOnce(Changed) -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    take
+}
+
+/// Waits for the next [`answer_again`].
+pub(crate) fn told() -> Waiting {
+    UNDER.with(|s| s.wait())
+}
+
+/// The bucket's word, as a table call carries it; none for a table that is
+/// not kept.
+fn word<R: Row>() -> Option<String> {
+    R::BUCKET.map(|bucket| bucket.word().to_string())
+}
+
+/// What a write of `R`'s table alone says of buckets.
+fn named<R: Row>() -> Vec<TableBucket> {
+    word::<R>()
+        .map(|bucket| TableBucket {
+            table: R::NAME.to_string(),
+            bucket,
+        })
+        .into_iter()
+        .collect()
 }
 
 /// Empties every transient table: before rebuilding from the node.
@@ -58,12 +177,15 @@ fn unpack<R: Row>(bytes: &[u8]) -> Result<R> {
     psio::from_pssz::<R>(bytes).map_err(Error::from)
 }
 
-/// `counts`: the writes are a change of the module's state (what a card
-/// may show), not only its bookkeeping.
-async fn apply(persistent: bool, writes: Vec<Write>, counts: bool) -> Result<bool> {
+/// `buckets`: the bucket of every kept table the writes name; none: the
+/// tables are transient. `counts`: the writes are a change of the module's
+/// state (what a card may show), not only its bookkeeping.
+async fn apply(writes: Vec<Write>, buckets: Vec<TableBucket>, counts: bool) -> Result<bool> {
     let any = !writes.is_empty();
-    let applied = if persistent {
-        host::proxy().table_apply(writes).await?
+    let applied = if !buckets.is_empty() {
+        // ONE message whichever buckets the tables are in: the host
+        // applies the group whole, or not at all.
+        host::proxy().table_apply(writes, Some(buckets)).await?
     } else {
         TRANSIENT.with(|s| s.borrow_mut().apply(&writes))
     };
@@ -80,8 +202,10 @@ impl<R: Row> Table<R> {
 
     pub async fn get(&self, key: &R::Key) -> Result<Option<R>> {
         let key = psio::to_key(key);
-        let row = if R::PERSISTENT {
-            host::proxy().table_get(R::NAME.to_string(), key).await?
+        let row = if let Some(bucket) = word::<R>() {
+            host::proxy()
+                .table_get(R::NAME.to_string(), key, Some(bucket))
+                .await?
         } else {
             TRANSIENT.with(|s| s.borrow().get(R::NAME, &key))
         };
@@ -90,13 +214,13 @@ impl<R: Row> Table<R> {
 
     /// Writes the row under its key, replacing what was there.
     pub async fn put(&self, row: &R) -> Result<()> {
-        apply(R::PERSISTENT, vec![self.write(row)], true)
+        apply(vec![self.write(row)], named::<R>(), true)
             .await
             .map(|_| ())
     }
 
     pub async fn erase(&self, key: &R::Key) -> Result<()> {
-        apply(R::PERSISTENT, vec![self.erasure(key)], true)
+        apply(vec![self.erasure(key)], named::<R>(), true)
             .await
             .map(|_| ())
     }
@@ -107,7 +231,7 @@ impl<R: Row> Table<R> {
         let mut write = self.write(row);
         write.check = true;
         write.expect = expected.map(|row| psio::to_pssz(row));
-        apply(R::PERSISTENT, vec![write], true).await
+        apply(vec![write], named::<R>(), true).await
     }
 
     /// Removes the row under `key` only if it is still `expected`.
@@ -116,23 +240,25 @@ impl<R: Row> Table<R> {
         let mut write = self.erasure(key);
         write.check = true;
         write.expect = Some(psio::to_pssz(expected));
-        apply(R::PERSISTENT, vec![write], true).await
+        apply(vec![write], named::<R>(), true).await
     }
 
     /// A page of the table in the order of its primary key.
     pub async fn range(&self, page: Page) -> Result<Connection<R>> {
-        let rows = if R::PERSISTENT {
-            host::proxy().table_range(R::NAME.to_string(), page).await?
+        let rows = if let Some(bucket) = word::<R>() {
+            host::proxy()
+                .table_range(R::NAME.to_string(), page, Some(bucket))
+                .await?
         } else {
             TRANSIENT.with(|s| s.borrow().range(R::NAME, &page))?
         };
         rows.try_map(|bytes| unpack::<R>(&bytes))
     }
 
-    /// How many rows a transient table holds. (A persistent table is not
+    /// How many rows a transient table holds. (A kept table is not
     /// counted: it need not fit in anything.)
     pub fn len(&self) -> usize {
-        if R::PERSISTENT {
+        if R::BUCKET.is_some() {
             0
         } else {
             TRANSIENT.with(|s| s.borrow().len(R::NAME))
@@ -162,15 +288,20 @@ impl<R: Row> Table<R> {
 }
 
 /// Writes applied together: all, or (if a condition fails) none. A batch is
-/// of transient tables or of persistent ones, not of both: the two are kept
-/// in different places.
+/// of transient tables or of kept ones, not of both: the module's memory and
+/// the host are different places. Kept tables of BOTH buckets may be in one
+/// batch: it is one message to the host and one write on the device, all of
+/// it or none, whichever buckets its tables are in.
 #[derive(Default)]
 pub struct Batch {
     /// How many of the writes are a change of state (not bookkeeping).
     counted: usize,
     writes: Vec<Write>,
-    persistent: Option<bool>,
+    /// Whether the tables are kept by the host; none: no write yet.
+    kept: Option<bool>,
     mixed: bool,
+    /// The bucket of each kept table the writes name.
+    buckets: Vec<TableBucket>,
 }
 
 impl Batch {
@@ -179,10 +310,16 @@ impl Batch {
     }
 
     fn kind<R: Row>(&mut self) {
-        match self.persistent {
-            None => self.persistent = Some(R::PERSISTENT),
-            Some(kind) if kind != R::PERSISTENT => self.mixed = true,
+        let kept = R::BUCKET.is_some();
+        match self.kept {
+            None => self.kept = Some(kept),
+            Some(kind) if kind != kept => self.mixed = true,
             _ => {}
+        }
+        for entry in named::<R>() {
+            if !self.buckets.contains(&entry) {
+                self.buckets.push(entry);
+            }
         }
     }
 
@@ -222,41 +359,72 @@ impl Batch {
     pub async fn commit(self) -> Result<bool> {
         if self.mixed {
             return Err(Error::new(
-                "a batch is of transient tables or of persistent ones, not both",
+                "a batch is of transient tables or of kept ones (local, shared), not both",
             ));
         }
         let counts = self.counted > 0;
-        apply(self.persistent.unwrap_or(false), self.writes, counts).await
+        apply(self.writes, self.buckets, counts).await
     }
 }
 
-/// Declares the table a row type lives in.
+/// Declares the table a row type lives in, and WHERE it is kept: the second
+/// word is `transient` (the module's memory), `local` (kept by the host for
+/// this device) or `shared` (kept by the host for all devices of this user).
+/// See the [module's text](crate::table) for which is which.
 ///
-/// ```ignore
-/// #[derive(Clone, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+/// ```
+/// use psibase_client_plugin::{table, Bucket, Row};
+/// use psio::{PsszPack, PsszUnpack};
+///
+/// #[derive(PsszPack, PsszUnpack)]
 /// pub struct Balance { pub token: u32, pub own: u64 }
 /// table!(Balance, transient, u32, |row| row.token);
-/// table!(Watched, persistent, u32, |row| row.token);
+///
+/// #[derive(PsszPack, PsszUnpack)]
+/// pub struct ReadMark { pub thread: u32, pub seen: u64 }
+/// table!(ReadMark, local, u32, |row| row.thread);
+///
+/// #[derive(PsszPack, PsszUnpack)]
+/// pub struct Watched { pub token: u32 }
+/// // (The table's name, where it is not the row type's.)
+/// table!(Watched as "WatchedTokens", shared, u32, |row| row.token);
+///
+/// assert_eq!(<Balance as Row>::BUCKET, None);
+/// assert_eq!(<ReadMark as Row>::BUCKET, Some(Bucket::Local));
+/// assert_eq!(<Watched as Row>::BUCKET, Some(Bucket::Shared));
 /// ```
 #[macro_export]
 macro_rules! table {
     ($row:ty, transient, $key:ty, |$r:ident| $expr:expr) => {
-        $crate::table!(@impl $row, stringify!($row), false, $key, $r, $expr);
+        $crate::table!(@impl $row, stringify!($row), ::core::option::Option::None, $key, $r, $expr);
     };
+    ($row:ty, local, $key:ty, |$r:ident| $expr:expr) => {
+        $crate::table!(@impl $row, stringify!($row), ::core::option::Option::Some($crate::table::Bucket::Local), $key, $r, $expr);
+    };
+    ($row:ty, shared, $key:ty, |$r:ident| $expr:expr) => {
+        $crate::table!(@impl $row, stringify!($row), ::core::option::Option::Some($crate::table::Bucket::Shared), $key, $r, $expr);
+    };
+    // (Until every declaration in the tree says its bucket: what it did.)
     ($row:ty, persistent, $key:ty, |$r:ident| $expr:expr) => {
-        $crate::table!(@impl $row, stringify!($row), true, $key, $r, $expr);
+        $crate::table!(@impl $row, stringify!($row), ::core::option::Option::Some($crate::table::Bucket::Local), $key, $r, $expr);
     };
     // The table's name, where it is not the row type's.
     ($row:ty as $name:literal, transient, $key:ty, |$r:ident| $expr:expr) => {
-        $crate::table!(@impl $row, $name, false, $key, $r, $expr);
+        $crate::table!(@impl $row, $name, ::core::option::Option::None, $key, $r, $expr);
+    };
+    ($row:ty as $name:literal, local, $key:ty, |$r:ident| $expr:expr) => {
+        $crate::table!(@impl $row, $name, ::core::option::Option::Some($crate::table::Bucket::Local), $key, $r, $expr);
+    };
+    ($row:ty as $name:literal, shared, $key:ty, |$r:ident| $expr:expr) => {
+        $crate::table!(@impl $row, $name, ::core::option::Option::Some($crate::table::Bucket::Shared), $key, $r, $expr);
     };
     ($row:ty as $name:literal, persistent, $key:ty, |$r:ident| $expr:expr) => {
-        $crate::table!(@impl $row, $name, true, $key, $r, $expr);
+        $crate::table!(@impl $row, $name, ::core::option::Option::Some($crate::table::Bucket::Local), $key, $r, $expr);
     };
-    (@impl $row:ty, $name:expr, $persistent:expr, $key:ty, $r:ident, $expr:expr) => {
+    (@impl $row:ty, $name:expr, $bucket:expr, $key:ty, $r:ident, $expr:expr) => {
         impl $crate::table::Row for $row {
             const NAME: &'static str = $name;
-            const PERSISTENT: bool = $persistent;
+            const BUCKET: ::core::option::Option<$crate::table::Bucket> = $bucket;
             type Key = $key;
             fn key(&self) -> $key {
                 let $r = self;

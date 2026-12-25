@@ -193,6 +193,8 @@ export const transferOf = (data: Uint8Array): Transfer | undefined => {
 const AutoFillRow = record("AutoFill", { id: u8, on: bool, threshold_percent: u8, top_up: u64, at: u64 });
 export const AUTO_FILL_TABLE = "AutoFill";
 export const AUTO_FILL_KEY = "00";
+/** The bucket the plugin declares that table in: the host names the same one when it reads the row itself (a table has one bucket: tables.ts). */
+export const AUTO_FILL_BUCKET = "local";
 /** What the device keeps: whether auto-fill is on, below what percent, and the top-up level in the smallest unit (0: the account's first fuel). */
 export type AutoFillKept = { on: boolean; thresholdPercent: number; topUp: bigint };
 /**

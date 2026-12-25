@@ -18,7 +18,7 @@ use psibase_broker::broker::{
 use psibase_client_plugin::envelope::{NEXT, OK};
 use psibase_client_plugin::host::{self, api::args, Evidence};
 use psibase_client_plugin::names;
-use psibase_client_plugin::store::Store;
+use psibase_client_plugin::store::{Buckets, Store};
 use psibase_client_plugin::term::{self, Frame};
 use psibase_client_plugin::{failure, kind};
 use std::collections::{HashMap, VecDeque};
@@ -1207,6 +1207,12 @@ struct Tables {
     path: PathBuf,
 }
 
+/// The host's own refusal of a table call ([`Buckets`]: no bucket named,
+/// or another than the table's), as the plugin is told it.
+fn table_refusal(refusal: psibase_client_plugin::Error) -> anyhow::Error {
+    anyhow!("{}", failure(kind::HOST, refusal))
+}
+
 /// How a session answers questions when nobody is there to ask.
 #[derive(Debug, Clone, Default)]
 pub struct Unattended {
@@ -1381,6 +1387,11 @@ pub struct Driver {
     pub connection: Connection,
     pub head: Option<Head>,
     tables: HashMap<String, Tables>,
+    /// THE BUCKET EACH KEPT TABLE OF A SERVICE'S PLUGIN WAS NAMED WITH, for
+    /// as long as that plugin instance runs: every table call names the
+    /// bucket of the tables it touches (`local`: this device; `shared`:
+    /// all devices of this user), and is held to it ([`Buckets`]).
+    buckets: HashMap<String, Buckets>,
     /// The files the user chose, by app: what a plugin may read or write
     /// ([`crate::files`]). The session's: gone with it.
     grants: crate::files::Grants,
@@ -2177,6 +2188,7 @@ impl Driver {
             connection: Connection::Quiet,
             head: None,
             tables: HashMap::new(),
+            buckets: HashMap::new(),
             grants: crate::files::Grants::default(),
             waiting: HashMap::new(),
             acting: HashMap::new(),
@@ -3630,13 +3642,30 @@ impl Driver {
                     });
                 });
             }
+            // THE PLUGIN'S KEPT TABLES. Whose they are is the app the
+            // broker stamped; WHERE each is kept is the bucket the call
+            // names, which the call is held to before anything is read or
+            // written (`buckets`: none named, or another than the table's,
+            // is refused in words). In this client both buckets are the
+            // one file of the user and service (`tables_of`): the rows are
+            // where they were before tables said a bucket.
             "table_get" => {
                 let a: args::table_get = psio::from_pssz(&call.body).map_err(bad)?;
+                self.buckets
+                    .entry(call.app.clone())
+                    .or_default()
+                    .read(&a.table, a.bucket.as_deref())
+                    .map_err(table_refusal)?;
                 let row = self.tables_of(&call.app).store.get(&a.table, &a.key);
                 self.broker.host_reply(id, OK, psio::to_pssz(&row));
             }
             "table_range" => {
                 let a: args::table_range = psio::from_pssz(&call.body).map_err(bad)?;
+                self.buckets
+                    .entry(call.app.clone())
+                    .or_default()
+                    .read(&a.table, a.bucket.as_deref())
+                    .map_err(table_refusal)?;
                 let page = self
                     .tables_of(&call.app)
                     .store
@@ -3646,9 +3675,16 @@ impl Driver {
             }
             "table_apply" => {
                 let a: args::table_apply = psio::from_pssz(&call.body).map_err(bad)?;
+                self.buckets
+                    .entry(call.app.clone())
+                    .or_default()
+                    .write(&a.writes, a.buckets.as_deref())
+                    .map_err(table_refusal)?;
                 // Another clpsi of the same user may write the same file:
                 // a group of writes is applied to what the file holds NOW,
                 // under a lock, so a conditional write sees the other's.
+                // (ONE write of the file whichever buckets its tables are
+                // in: all of the group, or none.)
                 let path = self.tables_of(&call.app).path.clone();
                 let lock = lock_file(&path)?;
                 let tables = self.tables_of(&call.app);
@@ -3915,7 +3951,7 @@ impl Driver {
     /// A running module is no longer what its app has. A client plugin is
     /// started again from the new bytes: a new instance, which gets its
     /// `login` and rebuilds what it holds from the node (linear memory is
-    /// a cache; its persistent tables are the host's and stay). What the
+    /// a cache; its kept tables are the host's and stay). What the
     /// old instance was asked fails with `instance-ended`; what it had
     /// asked for is forgotten, and its subscriptions are ended at the
     /// node. The terminal is told, and starts the app's view again so
@@ -3943,6 +3979,9 @@ impl Driver {
                     "{app}: its client plugin changed on the network: it is started again"
                 ));
                 self.broker.add_plugin(app, Box::new(module));
+                // The new instance names its kept tables' buckets anew (a
+                // new build may say another word for a table).
+                self.buckets.remove(app);
                 let ended: Vec<u32> = self
                     .subs
                     .iter()
@@ -4033,8 +4072,10 @@ impl Driver {
         self.socket.as_ref().unwrap()
     }
 
-    /// A plugin's persistent tables: a file per user and service on this
-    /// device. Read again at every use: it is small, and another clpsi of
+    /// A plugin's kept tables, of BOTH buckets (`local`: this device;
+    /// `shared`: all devices of this user): a file per user and service on
+    /// this device, the same file as before tables said a bucket. Read
+    /// again at every use: it is small, and another clpsi of
     /// the same user may have written it (the design's answer is one
     /// broker per user that others attach to; until then the file is the
     /// one copy, replaced whole and atomically, written under a lock).
@@ -10350,6 +10391,301 @@ pub(crate) mod tests {
         )));
         assert_eq!(asked_again(&mut driver), 1);
         assert_eq!(asked_again(&mut driver), 0);
+    }
+
+    // -----------------------------------------------------------------
+    // A plugin's kept tables: the bucket at every call
+
+    /// The plugin of `shop` calls the host as its request `number`; what
+    /// it is answered (the reply's method and body).
+    fn the_plugin_calls(
+        driver: &mut Driver,
+        plugin: &Fake,
+        number: u64,
+        method: &str,
+        body: Vec<u8>,
+    ) -> (String, Vec<u8>) {
+        plugin.will_send(HOST, number, method, &body);
+        driver.broker.notify("shop", "poke", vec![]);
+        driver.settle();
+        let replies = plugin.replies(number);
+        assert_eq!(replies.len(), 1, "{method}: answered once");
+        replies[0].clone()
+    }
+
+    /// The same for a call the host refuses: the words the plugin is told.
+    #[track_caller]
+    fn refused(reply: (String, Vec<u8>)) -> String {
+        assert_eq!(reply.0, ERROR, "refused");
+        psio::from_pssz::<String>(&reply.1).unwrap()
+    }
+
+    fn a_put(table: &str, key: &[u8], value: &[u8]) -> psibase_client_plugin::store::Write {
+        psibase_client_plugin::store::Write {
+            table: table.to_string(),
+            key: key.to_vec(),
+            value: Some(value.to_vec()),
+            check: false,
+            expect: None,
+        }
+    }
+
+    fn in_bucket(table: &str, bucket: &str) -> psibase_client_plugin::store::TableBucket {
+        psibase_client_plugin::store::TableBucket {
+            table: table.to_string(),
+            bucket: bucket.to_string(),
+        }
+    }
+
+    fn a_get(table: &str, key: &[u8], bucket: Option<&str>) -> Vec<u8> {
+        psio::to_pssz(&args::table_get {
+            table: table.to_string(),
+            key: key.to_vec(),
+            bucket: bucket.map(str::to_string),
+        })
+    }
+
+    fn a_range(table: &str, bucket: Option<&str>) -> Vec<u8> {
+        psio::to_pssz(&args::table_range {
+            table: table.to_string(),
+            page: psibase_client_plugin::Page {
+                first: Some(10),
+                ..Default::default()
+            },
+            bucket: bucket.map(str::to_string),
+        })
+    }
+
+    /// What the file of alice's tables of `shop` holds now.
+    fn the_file(home: &OwnHome) -> Store {
+        let path = Home(home.0.clone()).tables("c0ffee", "alice", "shop");
+        match std::fs::read(path) {
+            Ok(bytes) => psio::from_pssz::<Store>(&bytes).expect("the tables' file reads"),
+            Err(_) => Store::default(),
+        }
+    }
+
+    /// The nodes of a page the host answered.
+    fn rows_of(reply: (String, Vec<u8>)) -> Vec<Vec<u8>> {
+        assert_eq!(reply.0, OK);
+        psio::from_pssz::<psibase_client_plugin::Connection<Vec<u8>>>(&reply.1)
+            .unwrap()
+            .edges
+            .into_iter()
+            .map(|edge| edge.node)
+            .collect()
+    }
+
+    fn row_of(reply: (String, Vec<u8>)) -> Option<Vec<u8>> {
+        assert_eq!(reply.0, OK);
+        psio::from_pssz::<Option<Vec<u8>>>(&reply.1).unwrap()
+    }
+
+    #[test]
+    fn a_table_call_names_its_tables_bucket_and_the_terminal_host_holds_the_table_to_it() {
+        let (mut driver, plugin, home) = a_driver("table-buckets", false);
+        // One group of writes for a table of each bucket: one write of the
+        // file, and each row is read back under its table's own bucket.
+        let wrote = the_plugin_calls(
+            &mut driver,
+            &plugin,
+            1,
+            "table_apply",
+            psio::to_pssz(&args::table_apply {
+                writes: vec![
+                    a_put("Counter", &[7], b"four"),
+                    a_put("Choice", b"dark", &[1]),
+                ],
+                buckets: Some(vec![
+                    in_bucket("Counter", "local"),
+                    in_bucket("Choice", "shared"),
+                ]),
+            }),
+        );
+        assert_eq!(wrote, (OK.to_string(), psio::to_pssz(&true)));
+        assert_eq!(the_file(&home).get("Counter", &[7]), Some(b"four".to_vec()));
+        assert_eq!(the_file(&home).get("Choice", b"dark"), Some(vec![1]));
+        let got = the_plugin_calls(
+            &mut driver,
+            &plugin,
+            2,
+            "table_get",
+            a_get("Counter", &[7], Some("local")),
+        );
+        assert_eq!(row_of(got), Some(b"four".to_vec()));
+        let got = the_plugin_calls(
+            &mut driver,
+            &plugin,
+            3,
+            "table_range",
+            a_range("Choice", Some("shared")),
+        );
+        assert_eq!(rows_of(got), [vec![1]]);
+
+        // A TABLE HAS ONE BUCKET: named with the other, each call is
+        // refused in words that say which it is kept in, and gives nothing.
+        let other = the_plugin_calls(
+            &mut driver,
+            &plugin,
+            4,
+            "table_get",
+            a_get("Counter", &[7], Some("shared")),
+        );
+        let other = refused(other);
+        assert_eq!(psibase_client_plugin::failure_parts(&other).0, kind::HOST);
+        assert!(
+            other.contains("the table Counter is kept in the local bucket and was named as shared: a table has one bucket"),
+            "{other}"
+        );
+        let other = refused(the_plugin_calls(
+            &mut driver,
+            &plugin,
+            5,
+            "table_range",
+            a_range("Choice", Some("local")),
+        ));
+        assert!(
+            other.contains("the table Choice is kept in the shared bucket and was named as local: a table has one bucket"),
+            "{other}"
+        );
+        let before = psio::to_pssz(&the_file(&home));
+        let other = refused(the_plugin_calls(
+            &mut driver,
+            &plugin,
+            6,
+            "table_apply",
+            psio::to_pssz(&args::table_apply {
+                writes: vec![
+                    a_put("Fresh", &[1], b"new"),
+                    a_put("Counter", &[7], b"five"),
+                ],
+                buckets: Some(vec![
+                    in_bucket("Fresh", "local"),
+                    in_bucket("Counter", "shared"),
+                ]),
+            }),
+        ));
+        assert!(other.contains("a table has one bucket"), "{other}");
+        // Nothing of the refused group was written.
+        assert_eq!(psio::to_pssz(&the_file(&home)), before);
+    }
+
+    /// What a plugin built before tables said a bucket sends, and the file
+    /// a terminal host of that time left: made by that code (the runtime's
+    /// own tests read the same lines).
+    fn before_buckets(line: &str) -> Vec<Vec<u8>> {
+        include_str!("../../psibase_client_plugin/tests/data/tables-before-buckets.txt")
+            .lines()
+            .filter_map(|l| l.strip_prefix(line)?.strip_prefix(' '))
+            .map(|hex| psio::from_hex(hex).expect("hex"))
+            .collect()
+    }
+
+    #[test]
+    fn a_plugin_built_before_tables_said_a_bucket_is_told_to_be_built_again_and_nothing_is_read_or_written(
+    ) {
+        let (mut driver, plugin, home) = a_driver("table-no-bucket", false);
+        let path = Home(home.0.clone()).tables("c0ffee", "alice", "shop");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &before_buckets("store")[0]).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let mut number = 0;
+        for (method, bodies) in [
+            ("table_get", before_buckets("table_get")),
+            ("table_range", before_buckets("table_range")),
+            ("table_apply", before_buckets("table_apply")),
+        ] {
+            assert!(!bodies.is_empty(), "{method}: a body of that time");
+            for body in bodies {
+                number += 1;
+                let told = refused(the_plugin_calls(&mut driver, &plugin, number, method, body));
+                assert_eq!(psibase_client_plugin::failure_parts(&told).0, kind::HOST);
+                assert!(
+                    told.contains(
+                        "this plugin was built before tables said local or shared: build it again"
+                    ),
+                    "{method}: {told}"
+                );
+            }
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn rows_a_terminal_host_kept_before_tables_said_a_bucket_are_read_for_a_table_of_each_word_and_written_on_in_place(
+    ) {
+        let (mut driver, plugin, home) = a_driver("table-old-rows", false);
+        let path = Home(home.0.clone()).tables("c0ffee", "alice", "shop");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &before_buckets("store")[0]).unwrap();
+        let held = the_file(&home);
+        // The rows that code wrote, as it packed them: Counter { id: u32, count: u64 } under the key's
+        // big-endian id, Choice { name: String, on: bool } under its name.
+        let seven = held
+            .get("Counter", &7u32.to_be_bytes())
+            .expect("the row of 7");
+        let dark = held.get("Choice", b"dark\0\0").expect("the row of dark");
+        assert_eq!(seven, [12, 7, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0]);
+
+        // A table that now says `local`, and one that now says `shared`.
+        let got = the_plugin_calls(
+            &mut driver,
+            &plugin,
+            1,
+            "table_get",
+            a_get("Counter", &7u32.to_be_bytes(), Some("local")),
+        );
+        assert_eq!(row_of(got), Some(seven.clone()));
+        let all = rows_of(the_plugin_calls(
+            &mut driver,
+            &plugin,
+            2,
+            "table_range",
+            a_range("Counter", Some("local")),
+        ));
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0], seven);
+        let got = the_plugin_calls(
+            &mut driver,
+            &plugin,
+            3,
+            "table_get",
+            a_get("Choice", b"dark\0\0", Some("shared")),
+        );
+        assert_eq!(row_of(got), Some(dark.clone()));
+        let all = rows_of(the_plugin_calls(
+            &mut driver,
+            &plugin,
+            4,
+            "table_range",
+            a_range("Choice", Some("shared")),
+        ));
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0], dark);
+
+        // Written on where they are: a conditional write that expects the
+        // old row finds it, and the rows it did not name are as they were.
+        let mut write = a_put("Choice", b"dark\0\0", b"changed");
+        (write.check, write.expect) = (true, Some(dark));
+        let wrote = the_plugin_calls(
+            &mut driver,
+            &plugin,
+            5,
+            "table_apply",
+            psio::to_pssz(&args::table_apply {
+                writes: vec![write],
+                buckets: Some(vec![in_bucket("Choice", "shared")]),
+            }),
+        );
+        assert_eq!(wrote, (OK.to_string(), psio::to_pssz(&true)));
+        let now = the_file(&home);
+        assert_eq!(now.get("Choice", b"dark\0\0"), Some(b"changed".to_vec()));
+        assert_eq!(now.get("Counter", &7u32.to_be_bytes()), Some(seven));
+        assert_eq!(
+            now.get("Choice", b"sound\0\0"),
+            held.get("Choice", b"sound\0\0")
+        );
+        assert!(now.get("Choice", b"sound\0\0").is_some());
     }
 
     #[test]

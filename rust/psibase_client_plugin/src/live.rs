@@ -69,6 +69,12 @@ pub struct Live {
 /// last is compared with. A change that is announced while an item is being
 /// evaluated is answered by the item after it.
 ///
+/// `evaluate` is run again, too, when the HOST says that one of the
+/// module's kept tables changed under it (another instance of the plugin
+/// wrote it: see [`crate::table`]), after the module's own `table_changed`
+/// took the change in. A query that reads its tables each time needs
+/// nothing more to show another tab's write.
+///
 /// It returns only with the failure of `evaluate` or of sending (which ends
 /// the stream with that failure). Otherwise it ends when the asker lets go:
 /// the task is dropped where it waits.
@@ -80,13 +86,24 @@ where
 {
     let mut last: Option<Vec<u8>> = None;
     loop {
-        let changed = signal.wait();
+        let mut changed = signal.wait();
+        let mut under = crate::table::told();
         let item = psio::to_pssz(&evaluate().await?);
         if last.as_ref() != Some(&item) {
             rt::next(item.clone())?;
             last = Some(item);
         }
-        changed.await;
+        // The module's own announcement, or the host's word that a kept
+        // table changed under it: whichever comes first.
+        std::future::poll_fn(|cx| {
+            let own = Pin::new(&mut changed).poll(cx).is_ready();
+            let host = Pin::new(&mut under).poll(cx).is_ready();
+            match own || host {
+                true => Poll::Ready(()),
+                false => Poll::Pending,
+            }
+        })
+        .await;
     }
 }
 

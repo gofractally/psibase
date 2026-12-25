@@ -7,7 +7,7 @@
 // condition at `clearHostState`.)
 //
 // WHAT IS KEPT (on the supervisor's origin):
-//   - `HOST_TABLES_DB` (IndexedDB): the client plugins' persistent tables.
+//   - `HOST_TABLES_DB` (IndexedDB): the client plugins' kept tables, of both buckets (`local`, `shared`).
 //     A row's key is [chain id, user, app, table, key]. They hold what a
 //     plugin chose to keep on the device (which apps the user let read a
 //     profile, tokens the user watches, requests waiting for a decision,

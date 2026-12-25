@@ -5,7 +5,7 @@
 //! keys/<name>.key                       the vault's keys, each encrypted under the passphrase (0600)
 //! passphrases/<name>                    the passphrase clpsi made for a key, where no Keychain keeps it (0600 in 0700; `keep.rs`)
 //! cache/<sha256>.wasm                   modules fetched from apps' sites
-//! <chain id>/<user>/<service>/tables    a client plugin's persistent tables (0600)
+//! <chain id>/<user>/<service>/tables    a client plugin's kept tables, of both buckets (0600)
 //! ```
 
 use anyhow::{Context, Result};
@@ -38,7 +38,8 @@ impl Home {
         self.0.join(chain.to_ascii_lowercase()).join(user)
     }
 
-    /// Where a client plugin's persistent tables are kept.
+    /// Where a client plugin's kept tables are, of both buckets (`local`
+    /// and `shared`): one file, where they were before tables said one.
     pub fn tables(&self, chain: &str, user: &str, service: &str) -> PathBuf {
         let user = if user.is_empty() { "-" } else { user };
         self.0
