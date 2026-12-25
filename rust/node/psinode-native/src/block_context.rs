@@ -214,8 +214,9 @@ pub struct BlockContext {
     /// (header-v2.md, L5).
     pub services_change_due: Cell<bool>,
 
-    /// Initialized on first use
-    verify_context_id: Cell<Option<Checksum256>>,
+    /// The hash of the chain's limits for proofs in this context's state
+    /// (`claim_run_context`). Initialized on first use
+    proof_limits_id: Cell<Option<Checksum256>>,
 
     /// Set by a block producer around a transaction it took from its queue
     /// (`ForkDb::push_transaction`): such a transaction is put off to a
@@ -453,7 +454,7 @@ impl BlockContext {
             modified_auth_accounts: RefCell::new(BTreeSet::new()),
             removed_code: RefCell::new(BTreeSet::new()),
             services_change_due: Cell::new(false),
-            verify_context_id: Cell::new(None),
+            proof_limits_id: Cell::new(None),
             defer_uncompiled_code: Cell::new(false),
             deferral: RefCell::new(None),
             transaction_traces: RefCell::new(Vec::new()),
@@ -972,29 +973,51 @@ impl BlockContext {
         result
     }
 
-    /// The state a block's signatures are verified in, as a hash: the
-    /// services that verify them.
-    pub fn get_verify_context_id(&self) -> Result<Checksum256> {
+    /// WHAT A TOKEN OF A CLAIM'S RUN STANDS FOR besides the action that was
+    /// run (doc/consensus/claims-build.md, 3.2, "A node's own shortcut"):
+    /// everything of the chain's state that the outcome of the run hangs
+    /// on, as a hash. That is the code the claim's id names (the hash the
+    /// id is bound to, where the chain holds a row of it that it runs) and
+    /// the chain's limits for proofs, for a run that called no other code.
+    ///
+    /// A run that made a call hangs on the code it called too, which this
+    /// does not name. `called` gives such a run a value that no check of a
+    /// claim ever expects, so its claim is run again where it is checked.
+    ///
+    /// `None`: the chain does not hold the code (V1 to V3).
+    pub fn claim_run_context(
+        &self,
+        named: AccountNumber,
+        called: bool,
+    ) -> Result<Option<Checksum256>> {
         check(
             self.current.borrow().transactions.is_empty(),
             "Internal error: a block context used to verify signatures should not have any \
              transactions applied.",
         )?;
-        if let Some(id) = self.verify_context_id.get() {
-            return Ok(id);
-        }
-        let mut result = [0u8; 32];
-        if let Some(status) = self.status()? {
-            if status.head.is_some() {
-                let services = match &status.consensus.next {
-                    Some(next) => &next.consensus.services,
-                    None => &status.consensus.current.services,
-                };
-                result = psibase::sha256(&psio::to_pssz(services));
+        let id = crate::execution_context::code_id_of_number(named);
+        let Some((code_hash, _)) = crate::execution_context::code_of_id(&self.db, id)? else {
+            return Ok(None);
+        };
+        let limits = match self.proof_limits_id.get() {
+            Some(limits) => limits,
+            None => {
+                // The row as it is stored; none is the default limits.
+                let row = self
+                    .db
+                    .kv_get_raw(
+                        WasmConfigRow::DB,
+                        &psio::to_key(&WasmConfigRow::key(nt::PROOF_WASM_CONFIG_TABLE)),
+                    )?
+                    .map(|row| row.to_vec());
+                let limits = psibase::sha256(&psio::to_pssz(&row));
+                self.proof_limits_id.set(Some(limits));
+                limits
             }
-        }
-        self.verify_context_id.set(Some(result));
-        Ok(result)
+        };
+        Ok(Some(psibase::sha256(&psio::to_pssz(&(
+            code_hash, limits, called,
+        )))))
     }
 
     /// Asks the node-local `preverifyTransaction` callback for verify
@@ -1755,19 +1778,23 @@ impl BlockContext {
                 return Err(Error::msg("proofs and claims must have same size"));
             };
             if *token != [0u8; 32] {
-                let expected = psibase::sha256(&psio::to_pssz(&VerifyTokenData {
-                    success: true,
-                    mode: RunMode::VERIFY,
-                    action: act.clone(),
-                    context: self.get_verify_context_id()?,
-                }));
-                if expected == *token {
-                    // Skipped signature verification because a matching
-                    // token was provided. What the token does not stand
-                    // for is whether the chain holds the code the claim
-                    // names in THIS state: that is looked at every time
-                    // (claims-build.md, 3.2, V1 to V3).
-                    return crate::execution_context::check_claimed_code(&self.db, act.service);
+                // V1 to V3 are made whatever the token is: they read THIS
+                // state, and what the token must equal is made from what
+                // they find (claims-build.md, 3.2).
+                crate::execution_context::check_claimed_code(&self.db, act.service)?;
+                if let Some(context) = self.claim_run_context(act.service, false)? {
+                    let expected = psibase::sha256(&psio::to_pssz(&VerifyTokenData {
+                        success: true,
+                        mode: RunMode::VERIFY,
+                        action: act.clone(),
+                        context,
+                    }));
+                    if expected == *token {
+                        // The run is not made again: this node made it, with
+                        // these arguments, on this code under these limits,
+                        // and it called no other code.
+                        return Ok(());
+                    }
                 }
             }
             let t = TransactionContext::new(

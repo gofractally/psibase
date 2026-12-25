@@ -77,7 +77,10 @@ pub fn code_of_id(
     let mut versions = psio::to_key(&nt::code_by_hash_key(&bound.codeHash, 0, 0));
     versions.pop();
     let found = database.kv_greater_equal_key(DbId::Native, &versions, versions.len())?;
-    Ok(found.and_then(|key| Some((bound.codeHash, *key.last()?))))
+    // (a key of this table is the matched bytes and the version's one)
+    Ok(found
+        .filter(|key| key.len() == versions.len() + 1)
+        .map(|key| (bound.codeHash, key[versions.len()])))
 }
 
 /// V1 to V3 for the code a transaction's claim names, with the claim's

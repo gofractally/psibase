@@ -1370,6 +1370,11 @@ fn call_impl(
     if let Some(thread) = db_mode_of(tc).index {
         return standard_open(cx, tc, act, flags_raw, thread);
     }
+    if db_mode_of(tc).verify_by_id() {
+        // Said before anything can refuse the call: a token of this run
+        // stands for no claim (`BlockContext::claim_run_context`).
+        tc.verify_made_call.set(true);
+    }
     let remaining_stack = cx.stack_remaining();
     check_as(
         remaining_stack >= psibase::VMOptions::STACK_USAGE_FOR_CALL,
@@ -1856,6 +1861,22 @@ fn check_sockets(host: &NativeFunctions, db_mode: &DbMode, action: &str) -> Resu
     let refused = format!("Service is not allowed to {action}");
     check_as(host.is_privileged(), Cause::Refused, &refused)?;
     check_as(host.is_local(), Cause::Refused, &refused)
+}
+
+/// The text verify code is refused the three section calls with.
+pub const NO_SECTIONS_IN_VERIFY: &str = "subjective sections are disabled during proof verification";
+
+/// Verify code, of either kind, opens, commits and aborts no section of the
+/// node's own data: what it decides hangs on its arguments and on the code
+/// it calls (claims-build.md, 3.2). It could open no database of them in
+/// any case; the calls themselves touch the node's state, so they are
+/// refused outright.
+fn no_sections_in_verify(tc: &TransactionContext) -> Result<()> {
+    check_as(
+        !db_mode_of(tc).verify_only,
+        Cause::Refused,
+        NO_SECTIONS_IN_VERIFY,
+    )
 }
 
 /// `filesOf`: the files of a node-local service.
@@ -2436,6 +2457,7 @@ impl Host for NativeFunctions {
 
     fn checkout_subjective(cx: &mut HostContext<'_, Self>) -> HostResult<()> {
         let tc = tc_of(cx);
+        no_sections_in_verify(&tc)?;
         // Who opens it, for the count of sections by service.
         tc.block_context
             .system_context
@@ -2446,6 +2468,7 @@ impl Host for NativeFunctions {
 
     fn commit_subjective(cx: &mut HostContext<'_, Self>) -> HostResult<bool> {
         let tc = tc_of(cx);
+        no_sections_in_verify(&tc)?;
         Ok(match tc.block_context.system_context.sockets() {
             Some(sockets) => tc
                 .block_context
@@ -2456,7 +2479,9 @@ impl Host for NativeFunctions {
     }
 
     fn abort_subjective(cx: &mut HostContext<'_, Self>) -> HostResult<()> {
-        Ok(tc_of(cx).block_context.db.abort_subjective()?)
+        let tc = tc_of(cx);
+        no_sections_in_verify(&tc)?;
+        Ok(tc.block_context.db.abort_subjective()?)
     }
 
     fn socket_open(cx: &mut HostContext<'_, Self>, args: Span) -> HostResult<i32> {

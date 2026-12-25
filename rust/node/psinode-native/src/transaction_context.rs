@@ -117,6 +117,10 @@ pub struct TransactionContext {
     /// (`native_functions::SEQUENCE_SHARE`, gofractally/psibase#2655).
     pub sequence_taken: Cell<u32>,
     pub db_mode: Cell<DbMode>,
+    /// The code a claim names (verify mode by id) asked the node for a
+    /// call, whatever came of it: the outcome of the run then hangs on
+    /// more of the chain's state than its own code and the limits.
+    pub verify_made_call: Cell<bool>,
     pub subjective_data: RefCell<Vec<Vec<u8>>>,
     pub next_subjective_read: Cell<usize>,
 
@@ -235,6 +239,7 @@ impl TransactionContext {
             call_depth: Cell::new(0),
             sequence_taken: Cell::new(0),
             db_mode: Cell::new(db_mode),
+            verify_made_call: Cell::new(false),
             subjective_data: RefCell::new(Vec::new()),
             next_subjective_read: Cell::new(0),
             imported_handles: RefCell::new(Vec::new()),
@@ -654,12 +659,22 @@ impl TransactionContext {
     }
 
     /// A root action entered through `called`.
+    ///
+    /// In verify mode by id the root is the code a claim names, whichever
+    /// entry led here: V1 to V3 are made first, with the claim's texts,
+    /// before the code is counted or loaded (claims-build.md, 3.2). What
+    /// fails there has the action's trace as any root has.
     fn exec_root_called(&self, caller_flags: u64, action: Action) -> Result<()> {
         let db = &self.block_context.db;
         let service = action.service;
         let ac = ActionContext::new(db, action, self.tracing);
-        let (ac, result) = match self
-            .count_call(service)
+        let claimed = if self.db_mode.get().verify_by_id() {
+            crate::execution_context::check_claimed_code(db, service)
+        } else {
+            Ok(())
+        };
+        let (ac, result) = match claimed
+            .and_then(|()| self.count_call(service))
             .and_then(|()| self.get_execution_context(service))
         {
             Ok(ec) => {
@@ -699,16 +714,6 @@ impl TransactionContext {
             ServiceCount::Transaction
         };
         self.prepare(table, kind)?;
-        if mode.verify_by_id() {
-            // V1 to V3, with the claim's texts, before anything is loaded.
-            // What fails here has the action's trace as any root has.
-            if let Err(e) =
-                crate::execution_context::check_claimed_code(&self.block_context.db, action.service)
-            {
-                let ac = ActionContext::new(&self.block_context.db, action, self.tracing);
-                return self.finish_root(ac, Err(e));
-            }
-        }
         self.exec_root_called(caller_flags, action)
     }
 

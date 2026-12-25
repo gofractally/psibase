@@ -58,6 +58,19 @@ fn conf() -> AccountNumber {
     "conformcap".parse().unwrap()
 }
 
+/// What names the code of [`conf`] where code is named by its id (verify
+/// mode for a transaction's claim): the id of the stored code the account
+/// holds, as the number its 8 bytes are.
+fn conf_id(chain: &Chain) -> AccountNumber {
+    let code: CodeRow = chain
+        .block()
+        .db
+        .kv_get(CodeRow::DB, &psibase::code_key(conf()))
+        .unwrap()
+        .expect("the service's code row");
+    AccountNumber::new(u64::from_le_bytes(psibase::code_id(&code.codeHash)))
+}
+
 impl Chain {
     fn new(name: &str) -> Chain {
         Chain::with(name, None, CONFORMANCE_WASM).unwrap_or_else(|e| panic!("genesis: {e}"))
@@ -1126,20 +1139,20 @@ fn checker(body: &str) -> Vec<u8> {
 /// one byte 01.
 #[test]
 fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
-    use psibase::{CodeByHashRow, DbId, StatusRow, Tapos};
+    use psibase::{CodeByHashRow, StatusRow, Tapos};
     const NO_CODE: &str = "a transaction's claim names no code";
     const NOT_HELD: &str = "the claim names code this chain does not hold";
     const NOT_ACCEPTED: &str = "the claim's code did not accept the proof";
     const CALLS_NOT_HELD: &str = "verify code calls code this chain does not hold";
     const OTHER_SENDER: &str = "service is not authorized to call as another sender";
     const NO_DATABASE: &str = "service may not open databases";
+    const NOT_ADMITTED_FOR_PROOFS: &str = "native WASM exceeds max_pages: 2 is more than 1";
     let mut chain = Chain::new("claim-by-id");
     chain.set_privileged(true);
-    // The check of one claim against the chain's head, as a node checks a
-    // transaction's proof: the error, or None where the claim is taken.
-    // `with_token`: the node has the token of its local pre-check for this
-    // very claim (the hash a successful run of it leaves).
-    let check_token = |chain: &Chain, verifier: [u8; 8], with_token: bool| -> Option<String> {
+    // The transaction of one claim that names `verifier`, for the chain's
+    // head now. A check of it made later is a check of the same action, as
+    // long as the block it names is in the chain's record.
+    let claim_of = |chain: &Chain, verifier: [u8; 8], proof: &[u8]| -> Rc<SignedTransaction> {
         let bc = chain.block();
         let status: StatusRow = bc
             .db
@@ -1162,30 +1175,71 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
                 rawData: b"a key".to_vec(),
             }],
         };
-        let trx = Rc::new(SignedTransaction {
+        Rc::new(SignedTransaction {
             transaction: psio::pssz::Nested::new(&transaction).unwrap(),
-            proofs: vec![b"a proof".to_vec()],
+            proofs: vec![proof.to_vec()],
             subjectiveData: None,
-        });
-        let token = match with_token {
-            false => [0u8; 32],
-            true => {
-                let id = psibase::sha256(trx.transaction.bytes());
-                let signed = bc.signed_hash_of(trx.transaction.bytes(), &id).unwrap();
-                let action = psibase::make_verify_for(&trx, &signed, 0).unwrap();
-                let context = bc.get_verify_context_id().unwrap();
-                psibase::sha256(&psio::to_pssz(&(
-                    true,
-                    psibase::RunMode::VERIFY,
-                    action,
-                    context,
-                )))
-            }
-        };
-        let (_trace, result) = bc.verify_proof(&trx, 0, None, &token);
-        result.err().map(|e| e.what())
+        })
     };
-    let check = |chain: &Chain, verifier: [u8; 8]| check_token(chain, verifier, false);
+    // The check of that claim against the chain's head, as a node checks a
+    // transaction's proof, with the token the node has for it (zeros:
+    // none): the error or None where the claim is taken, and whether the
+    // node went to run the claim's code (the check then leaves the trace of
+    // the claim's action; a token that stood for the run leaves none).
+    let check_with = |chain: &Chain,
+                      trx: &Rc<SignedTransaction>,
+                      token: &[u8; 32]|
+     -> (Option<String>, bool) {
+        let bc = chain.block();
+        let (trace, result) = bc.verify_proof(trx, 0, None, token);
+        (
+            result.err().map(|e| e.what()),
+            !trace.action_traces.is_empty(),
+        )
+    };
+    let check = |chain: &Chain, verifier: [u8; 8]| {
+        check_with(chain, &claim_of(chain, verifier, b"a proof"), &[0u8; 32]).0
+    };
+    // A node's own pre-check of that claim: the claim's action run as a
+    // posted verify row on the chain's head. The token it leaves, and what
+    // the run ended with.
+    let pre_check = |chain: &Chain, trx: &Rc<SignedTransaction>| -> ([u8; 32], Option<String>) {
+        let bc = chain.block();
+        let id = psibase::sha256(trx.transaction.bytes());
+        let signed = bc.signed_hash_of(trx.transaction.bytes(), &id).unwrap();
+        let row = psibase::RunRow {
+            id: 1,
+            mode: psibase::RunMode::VERIFY,
+            maxTime: psibase::MicroSeconds::from_ticks(5_000_000),
+            action: psibase::make_verify_for(trx, &signed, 0).unwrap(),
+            continuation: psibase::ServiceMethod::new(conf(), MethodNumber::from("done")),
+        };
+        let done = psinode_native::run_queue::run_action(&bc, &row, None, None);
+        (
+            done.token.map_err(|e| e.what()).expect("a token"),
+            done.trace.error.map(|e| e.to_string()),
+        )
+    };
+    // The other entry to the check of a claim (`exec_verify_proof`)
+    let entry = |chain: &Chain, verifier: [u8; 8]| -> Option<String> {
+        let bc = chain.block();
+        let tc = TransactionContext::new(
+            &bc,
+            Rc::new(SignedTransaction::default()),
+            DbMode::verify(),
+        );
+        let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        tc.exec_verify_proof(
+            &[0u8; 32],
+            Claim {
+                service: AccountNumber::new(u64::from_le_bytes(verifier)),
+                rawData: b"a key".to_vec(),
+            },
+            b"a proof".to_vec(),
+        )
+        .err()
+        .map(|e| e.what())
+    };
     // Stores a module as code the chain runs, under a version; its row.
     let store = |chain: &mut Chain, module: &[u8], vm_version: u8| -> CodeByHashRow {
         let row = CodeByHashRow::of_module(module, 0, vm_version);
@@ -1267,19 +1321,65 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
         check(&chain, id_of(&as_another)).as_deref(),
         Some(OTHER_SENDER)
     );
-    // A NODE'S OWN SHORTCUT stands for the run and for nothing else. With
-    // the token of its local pre-check the claim is taken without a run
-    // (this code would refuse it); that the chain holds the code is looked
-    // at all the same: with the code removed, and for the zero id, the
-    // token does not help.
-    assert_eq!(check_token(&chain, id_of(&nothing), true), None);
-    let key = psio::to_key(&nothing.key());
+    // THE OTHER ENTRY makes the same checks with the same texts. FAULT
+    // (found by the second reading): it went to the code without them, and
+    // refused a claim that names no code with the text of a call.
+    assert_eq!(entry(&chain, [0u8; 8]).as_deref(), Some(NO_CODE));
+    assert_eq!(entry(&chain, [7u8; 8]).as_deref(), Some(NOT_HELD));
+    assert_eq!(entry(&chain, id_of(&again)), None);
+    assert_eq!(entry(&chain, id_of(&zero)).as_deref(), Some(NOT_ACCEPTED));
+
+    // A NODE'S OWN SHORTCUT. The token its pre-check of a claim leaves
+    // stands for that run where nothing its outcome hangs on has changed:
+    // the same action, the same code, the same limits for proofs, and
+    // only for a run that called no other code.
+    // FAULT (found by the second reading): the token stood for a run
+    // whatever it had called. A node that held it took a claim whose
+    // checker called code that was gone from the chain; a node without it
+    // refused: two honest nodes disagreeing about a block.
+    let direct = claim_of(&chain, id_of(&again), b"a proof");
+    let (token, ended) = pre_check(&chain, &direct);
+    assert_eq!(ended, None);
+    // Taken without a run. With no token, and with the token of another
+    // claim, it is run.
+    assert_eq!(check_with(&chain, &direct, &token), (None, false));
+    assert_eq!(check_with(&chain, &direct, &[0u8; 32]), (None, true));
+    let other_proof = claim_of(&chain, id_of(&again), b"another proof");
+    assert_eq!(check_with(&chain, &other_proof, &token), (None, true));
+    // A run that called other code is made again, token or not
+    let calling = claim_of(&chain, id_of(&through), b"a proof");
+    let (calling_token, ended) = pre_check(&chain, &calling);
+    assert_eq!(ended, None);
+    assert_eq!(check_with(&chain, &calling, &calling_token), (None, true));
+    // A token made under other limits for proofs stands for nothing here
+    let limits_key = psio::to_key(&psibase::WasmConfigRow::key(
+        psibase::PROOF_WASM_CONFIG_TABLE,
+    ));
+    let mut limits = psibase::WasmConfigRow::default();
+    limits.numExecutionMemories -= 1;
+    let put = native_put(&limits_key, &psio::to_pssz(&limits));
+    assert_eq!(chain.run(put).error_text(), None);
+    assert_eq!(check_with(&chain, &direct, &token), (None, true));
+    let (token, ended) = pre_check(&chain, &direct);
+    assert_eq!(ended, None);
+    assert_eq!(check_with(&chain, &direct, &token), (None, false));
+    // The code the checker calls is gone from the chain: refused, with the
+    // token as without it. And the claim that names the code which is
+    // gone: its own token does not help it, nor one the zero id.
+    let key = psio::to_key(&again.key());
     assert_eq!(chain.run(native_remove(&key)).error_text(), None);
     assert_eq!(
-        check_token(&chain, id_of(&nothing), true).as_deref(),
-        Some(NOT_HELD)
+        check_with(&chain, &calling, &calling_token),
+        (Some(CALLS_NOT_HELD.to_string()), true)
     );
-    assert_eq!(check_token(&chain, [0u8; 8], true).as_deref(), Some(NO_CODE));
+    assert_eq!(
+        check_with(&chain, &direct, &token),
+        (Some(NOT_HELD.to_string()), false)
+    );
+    assert_eq!(
+        check_with(&chain, &claim_of(&chain, [0u8; 8], b"a proof"), &token),
+        (Some(NO_CODE.to_string()), false)
+    );
     // NOTHING ELSE: no database.
     let opens = store(
         &mut chain,
@@ -1303,13 +1403,138 @@ fn a_transactions_claim_is_checked_by_the_code_its_id_names() {
     );
     let profiled = store(&mut chain, &strict_only, 1);
     assert_eq!(check(&chain, id_of(&profiled)), None);
-    // The rows are in `native` and the table of ids, nowhere else.
+
+    // THE COUNT of different codes one check may run is the number in the
+    // limits for proofs, the claim's own code included: with room for one,
+    // code that calls other code is refused; with room for two it is taken.
+    let through = store(&mut chain, &calls(id_of(&profiled), own), 0);
+    let put_limits = |chain: &mut Chain, limits: &psibase::WasmConfigRow| {
+        let put = native_put(&limits_key, &psio::to_pssz(limits));
+        assert_eq!(chain.run(put).error_text(), None);
+    };
+    limits.numExecutionMemories = 1;
+    put_limits(&mut chain, &limits);
+    assert_eq!(check(&chain, id_of(&profiled)), None);
+    assert_eq!(
+        check(&chain, id_of(&through)).as_deref(),
+        Some("exceeded maximum number of running services")
+    );
+    limits.numExecutionMemories = 2;
+    put_limits(&mut chain, &limits);
+    assert_eq!(check(&chain, id_of(&through)), None);
+
+    // V4. A MODULE THE LIMITS FOR PROOFS DO NOT ADMIT refuses every claim
+    // that names it, though the chain holds it: it was stored under the
+    // limits for transactions. Under limits that admit it, it is taken.
+    let two_pages = wat::parse_str(
+        r#"(module
+  (import "env" "setRetval" (func $setRetval (param i32 i32)))
+  (memory (export "memory") 2)
+  (data (i32.const 0) "\01")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (call $setRetval (i32.const 0) (i32.const 1))))"#,
+    )
+    .unwrap();
+    let large = store(&mut chain, &two_pages, 0);
+    assert_eq!(check(&chain, id_of(&large)), None);
+    limits.vmOptions.max_pages = 1;
+    put_limits(&mut chain, &limits);
+    assert_eq!(
+        check(&chain, id_of(&large)).as_deref(),
+        Some(NOT_ADMITTED_FOR_PROOFS)
+    );
+    assert_eq!(check(&chain, id_of(&profiled)), None);
+    limits.vmOptions.max_pages = psibase::WasmConfigRow::default().vmOptions.max_pages;
+    put_limits(&mut chain, &limits);
+    assert_eq!(check(&chain, id_of(&large)), None);
+
+    // TWO VERSIONS of one code are one code: the same bytes stored under
+    // version 0 and under version 1. The claim is taken while either row
+    // is there, and refused when both are gone.
+    let v0 = store(&mut chain, &checker(&returns(1)), 0);
+    let v1 = store(&mut chain, &checker(&returns(1)), 1);
+    assert_eq!(v0.codeHash, v1.codeHash);
+    assert_eq!(check(&chain, id_of(&v0)), None);
+    let key = psio::to_key(&v0.key());
+    assert_eq!(chain.run(native_remove(&key)).error_text(), None);
+    assert_eq!(check(&chain, id_of(&v0)), None);
+    let key = psio::to_key(&v1.key());
+    assert_eq!(chain.run(native_remove(&key)).error_text(), None);
+    assert_eq!(check(&chain, id_of(&v0)).as_deref(), Some(NOT_HELD));
+
+    // THE ENTRY, as the code is entered and as the trace has it: no
+    // sender, the service its own id as a number, the method `verifySys`,
+    // the arguments the packed `VerifyArgs`. The conformance module puts
+    // the three words it was entered with and the size of its arguments
+    // into what it returns (so its claim is refused: that is not `true`).
+    let entered = psibase::code_id(
+        &chain
+            .block()
+            .db
+            .kv_get::<CodeRow, _>(CodeRow::DB, &psibase::code_key(conf()))
+            .unwrap()
+            .expect("the service's code row")
+            .codeHash,
+    );
+    let mut proof = MAGIC.to_vec();
+    proof.extend_from_slice(&8u32.to_le_bytes());
+    let trx = claim_of(&chain, entered, &proof);
     let bc = chain.block();
-    assert!(bc
-        .db
-        .kv_get_raw(DbId::Native, &psio::to_key(&profiled.key()))
-        .unwrap()
-        .is_some());
+    let (trace, result) = bc.verify_proof(&trx, 0, None, &[0u8; 32]);
+    assert_eq!(result.err().map(|e| e.what()).as_deref(), Some(NOT_ACCEPTED));
+    let signed = bc
+        .signed_hash_of(
+            trx.transaction.bytes(),
+            &psibase::sha256(trx.transaction.bytes()),
+        )
+        .unwrap();
+    let arguments = psio::to_pssz(&psibase::VerifyArgs {
+        transactionHash: signed,
+        claim: Claim {
+            service: AccountNumber::new(u64::from_le_bytes(entered)),
+            rawData: b"a key".to_vec(),
+        },
+        proof: proof.clone(),
+    });
+    let verify_sys = MethodNumber::from("verifySys");
+    let root = &trace.action_traces[0];
+    assert_eq!(
+        (
+            root.action.sender.value,
+            root.action.service.value.to_le_bytes(),
+            root.action.method,
+            &root.action.rawData[..]
+        ),
+        (0, entered, verify_sys, &arguments[..])
+    );
+    let mut words = 0u64.to_le_bytes().to_vec();
+    words.extend_from_slice(&entered);
+    words.extend_from_slice(&verify_sys.value.to_le_bytes());
+    words.extend_from_slice(&(arguments.len() as u32).to_le_bytes());
+    assert_eq!(&root.raw_retval[..], &words[..]);
+    drop(bc);
+
+    // THE SAME LOOKUP ON A STATE THE NODE ONLY READS (no block is being
+    // written): an id bound to code that is held, its hash and the version
+    // of its row; bound to code that is gone; never bound; the zero id.
+    use psinode_native::execution_context::code_of_id;
+    let database = psinode_native::db::Database::new(
+        chain.system_context.shared_database.clone(),
+        chain.revision.clone(),
+    );
+    let _reading = database.start_read().unwrap();
+    assert_eq!(
+        code_of_id(&database, id_of(&profiled)).unwrap(),
+        Some((profiled.codeHash, 1))
+    );
+    assert_eq!(
+        code_of_id(&database, id_of(&large)).unwrap(),
+        Some((large.codeHash, 0))
+    );
+    assert_eq!(code_of_id(&database, id_of(&v0)).unwrap(), None);
+    assert_eq!(code_of_id(&database, [7u8; 8]).unwrap(), None);
+    assert_eq!(code_of_id(&database, [0u8; 8]).unwrap(), None);
 }
 
 /// What the C++ answers do not cover, because a chain service cannot reach
@@ -1339,15 +1564,24 @@ fn modes_and_local_checks() {
         Bytes(Vec<u8>),
     }
     use Arg::*;
+    // In verify mode by id the code is named by the id of its stored code
+    // (doc/consensus/claims-build.md, 3.2): the same module, with no
+    // account and no flag.
+    let by_id = conf_id(&chain);
     let run_in = |chain: &Chain, mode: DbMode, data: Vec<u8>| -> Option<String> {
         let bc = chain.block();
         let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), mode);
         let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        let (sender, service) = if mode.verify_by_id() {
+            (AccountNumber::default(), by_id)
+        } else {
+            (conf(), conf())
+        };
         tc.exec_non_trx_action(
             0,
             Action {
-                sender: conf(),
-                service: conf(),
+                sender,
+                service,
                 method: MethodNumber::from("run"),
                 rawData: data,
             },
@@ -1355,6 +1589,24 @@ fn modes_and_local_checks() {
         .err()
         .map(|e| e.what())
     };
+    // A 64-bit number of a script: its two halves, the low one first
+    let wide = |value: u64| [U32(value as u32), U32((value >> 32) as u32)];
+    // `call` (op 9) from the code named by id: as whom, to whom, with which
+    // flags; the callee's script is `inner`
+    let calls = |sender: u64, service: u64, flags: u64, inner: Vec<u8>| {
+        let mut args = Vec::new();
+        args.extend(wide(sender));
+        args.extend(wide(service));
+        args.extend(wide(MethodNumber::from("run").value));
+        args.push(Bytes(inner));
+        args.extend(wide(flags));
+        args.push(U32(16));
+        // (and it returns `true`, so what refuses is the call)
+        script(&[(9, args), (10, vec![Bytes(vec![1])])])
+    };
+    const NO_SECTIONS: &str = "subjective sections are disabled during proof verification";
+    const NOT_SUBJECTIVE: &str = "Sockets are only available during subjective execution";
+    const NO_HANDLE: &str = "Invalid bucket";
     let open = |db: u32, mode: u32| script(&[(11, vec![U32(db), Bytes(vec![]), U32(mode)])]);
     // (mode, script, the error or None), from plan 2.6 and
     // NativeFunctions.cpp:868-932.
@@ -1386,6 +1638,245 @@ fn modes_and_local_checks() {
             DbMode::verify_listed(),
             script(&[(29, vec![U32(0), Bytes(vec![1])])]),
             Some("events can only be emitted by a transaction"),
+        ),
+        // Verify code of either kind opens, commits and aborts no section
+        // of the node's own data. FAULT (found by the second reading): the
+        // three calls were answered in verify mode.
+        (
+            "verify: checkoutSubjective",
+            DbMode::verify_listed(),
+            script(&[(22, vec![])]),
+            Some(NO_SECTIONS),
+        ),
+        (
+            "verify: commitSubjective",
+            DbMode::verify_listed(),
+            script(&[(23, vec![])]),
+            Some(NO_SECTIONS),
+        ),
+        (
+            "verify: abortSubjective",
+            DbMode::verify_listed(),
+            script(&[(24, vec![])]),
+            Some(NO_SECTIONS),
+        ),
+        // THE CODE A CLAIM NAMES BY ITS ID: what it is refused, each with
+        // its text. It is accepted only where it returns `true`.
+        (
+            "by id: returns true",
+            DbMode::verify(),
+            script(&[(10, vec![Bytes(vec![1])])]),
+            None,
+        ),
+        (
+            "by id: returns nothing",
+            DbMode::verify(),
+            script(&[(10, vec![Bytes(vec![])])]),
+            Some("the claim's code did not accept the proof"),
+        ),
+        (
+            "by id: native",
+            DbMode::verify(),
+            open(2, 1),
+            Some("service may not open databases"),
+        ),
+        (
+            "by id: service",
+            DbMode::verify(),
+            open(0, 1),
+            Some("service may not open databases"),
+        ),
+        (
+            "by id: clockTimeGet",
+            DbMode::verify(),
+            script(&[(5, vec![U32(0)])]),
+            Some("clockGetTime cannot be called in a deterministic context"),
+        ),
+        (
+            "by id: getRandom",
+            DbMode::verify(),
+            script(&[(6, vec![U32(8)])]),
+            Some("getRandom cannot be called in a deterministic context"),
+        ),
+        (
+            "by id: setMaxCpuTime",
+            DbMode::verify(),
+            script(&[(7, wide(1).into())]),
+            Some("setMaxCpuTime requires privileges"),
+        ),
+        (
+            "by id: checkoutSubjective",
+            DbMode::verify(),
+            script(&[(22, vec![])]),
+            Some(NO_SECTIONS),
+        ),
+        (
+            "by id: commitSubjective",
+            DbMode::verify(),
+            script(&[(23, vec![])]),
+            Some(NO_SECTIONS),
+        ),
+        (
+            "by id: abortSubjective",
+            DbMode::verify(),
+            script(&[(24, vec![])]),
+            Some(NO_SECTIONS),
+        ),
+        (
+            "by id: socketOpen",
+            DbMode::verify(),
+            script(&[(25, vec![Bytes(vec![])])]),
+            Some(NOT_SUBJECTIVE),
+        ),
+        (
+            "by id: socketSend",
+            DbMode::verify(),
+            script(&[(26, vec![U32(0), Bytes(vec![]), U32(0)])]),
+            Some(NOT_SUBJECTIVE),
+        ),
+        (
+            "by id: socketSetFlags",
+            DbMode::verify(),
+            script(&[(27, vec![U32(0), U32(0), U32(0)])]),
+            Some(NOT_SUBJECTIVE),
+        ),
+        (
+            "by id: readFile",
+            DbMode::verify(),
+            script(&[(28, vec![Bytes(b"x".to_vec()), U32(0)])]),
+            Some("Files are only available during subjective execution"),
+        ),
+        (
+            "by id: emitEvent",
+            DbMode::verify(),
+            script(&[(29, vec![U32(0), Bytes(vec![1])])]),
+            Some("events can only be emitted by a transaction"),
+        ),
+        // It has no database handle and can come by none: every call on a
+        // handle finds none, nothing can be exported, and what it imports
+        // is an empty list (a close of handle 0 after it finds no handle).
+        (
+            "by id: kvOpenAt",
+            DbMode::verify(),
+            script(&[(12, vec![U32(0), Bytes(vec![]), U32(1)])]),
+            Some(NO_HANDLE),
+        ),
+        (
+            "by id: kvClose",
+            DbMode::verify(),
+            script(&[(13, vec![U32(0)])]),
+            Some(NO_HANDLE),
+        ),
+        (
+            "by id: kvPut",
+            DbMode::verify(),
+            script(&[(
+                16,
+                vec![U32(0), Bytes(b"k".to_vec()), Bytes(b"v".to_vec()), U32(0)],
+            )]),
+            Some(NO_HANDLE),
+        ),
+        (
+            "by id: kvRemove",
+            DbMode::verify(),
+            script(&[(17, vec![U32(0), Bytes(b"k".to_vec())])]),
+            Some(NO_HANDLE),
+        ),
+        (
+            "by id: kvGet",
+            DbMode::verify(),
+            script(&[(18, vec![U32(0), Bytes(b"k".to_vec()), U32(8), U32(0)])]),
+            Some(NO_HANDLE),
+        ),
+        (
+            "by id: kvRemoveRange",
+            DbMode::verify(),
+            script(&[(
+                19,
+                vec![U32(0), Bytes(vec![]), Bytes(vec![]), U32(0), U32(1)],
+            )]),
+            Some(NO_HANDLE),
+        ),
+        (
+            "by id: kvScan",
+            DbMode::verify(),
+            script(&[(
+                2,
+                vec![
+                    U32(0),
+                    Bytes(vec![]),
+                    Bytes(vec![]),
+                    U32(0),
+                    U32(64),
+                    U32(1),
+                    U32(8),
+                ],
+            )]),
+            Some(NO_HANDLE),
+        ),
+        (
+            "by id: exportHandles, a handle",
+            DbMode::verify(),
+            script(&[(14, vec![Bytes(psio::to_pssz(&vec![0u32]))])]),
+            Some(NO_HANDLE),
+        ),
+        (
+            "by id: exportHandles, none",
+            DbMode::verify(),
+            script(&[
+                (14, vec![Bytes(psio::to_pssz(&Vec::<u32>::new()))]),
+                (10, vec![Bytes(vec![1])]),
+            ]),
+            None,
+        ),
+        (
+            "by id: importHandles",
+            DbMode::verify(),
+            script(&[(15, vec![U32(16)]), (10, vec![Bytes(vec![1])])]),
+            None,
+        ),
+        (
+            "by id: importHandles gives no handle",
+            DbMode::verify(),
+            script(&[(15, vec![U32(16)]), (13, vec![U32(0)])]),
+            Some(NO_HANDLE),
+        ),
+        (
+            "by id: kvGetStorageUsage",
+            DbMode::verify(),
+            script(&[(20, vec![U32(16)])]),
+            Some("kvGetStorageUsage requires privileges"),
+        ),
+        // What it may call: verify code by its id, as itself; itself too.
+        (
+            "by id: calls itself",
+            DbMode::verify(),
+            calls(by_id.value, by_id.value, 0, script(&[(10, vec![Bytes(vec![1])])])),
+            None,
+        ),
+        (
+            "by id: calls as another sender",
+            DbMode::verify(),
+            calls(7, by_id.value, 0, script(&[])),
+            Some("service is not authorized to call as another sender"),
+        ),
+        (
+            "by id: calls an account",
+            DbMode::verify(),
+            calls(by_id.value, conf().value, 0, script(&[])),
+            Some("verify code calls code this chain does not hold"),
+        ),
+        (
+            "by id: a call in another run mode",
+            DbMode::verify(),
+            calls(by_id.value, by_id.value, 1, script(&[])),
+            Some("Can only change run mode in a transaction"),
+        ),
+        (
+            "by id: a call with a flag that is none",
+            DbMode::verify(),
+            calls(by_id.value, by_id.value, 99, script(&[])),
+            Some("Invalid call flags: 99"),
         ),
         ("rpc: read service", DbMode::rpc(), open(0, 1), None),
         (
@@ -2054,14 +2545,21 @@ fn get_sequence_is_a_transactions_and_a_block_has_2_to_the_24() {
     // (a verify service, so that it runs in proof verification at all;
     // in a transaction it may call like any other)
     chain.set_privileged(true);
+    // (the code a claim names is the same module, named by its id)
+    let by_id = conf_id(&chain);
     let run = |bc: &Rc<BlockContext>, mode: DbMode| -> Option<String> {
         let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), mode);
         let _session = bc.db.start_write(chain.writer.clone()).unwrap();
+        let (sender, service) = if mode.verify_by_id() {
+            (AccountNumber::default(), by_id)
+        } else {
+            (conf(), conf())
+        };
         tc.exec_non_trx_action(
             0,
             Action {
-                sender: conf(),
-                service: conf(),
+                sender,
+                service,
                 method: MethodNumber::from("run"),
                 rawData: Vec::new(),
             },
@@ -2077,6 +2575,7 @@ fn get_sequence_is_a_transactions_and_a_block_has_2_to_the_24() {
         ("rpc", DbMode::rpc(), Some(REFUSED)),
         ("callback", DbMode::callback(), Some(REFUSED)),
         ("verify", DbMode::verify_listed(), Some(REFUSED)),
+        ("the code a claim names", DbMode::verify(), Some(REFUSED)),
     ] {
         assert_eq!(run(&bc, mode).as_deref(), expected, "{name}");
     }

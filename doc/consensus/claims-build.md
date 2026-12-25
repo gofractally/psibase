@@ -268,65 +268,146 @@ happy-path branch together.
 
 ```
 Claim      = verifier 8 bytes, rawData bytes        packed as before (claims.md, section 2)
-VerifyArgs = signedHash 32 bytes, claim, proof      packed as before; the first member's name
+VerifyArgs = signedHash 32 bytes, claim, proof      packed as before
 ```
+
+(The names are the design's. In the Rust library the first member of `VerifyArgs` is still
+`transactionHash` and a claim's 8 bytes are still the member `service`, typed as an account
+number: the renames are a last commit that changes no byte. Until then a log or a trace
+prints a claim's id as the account name that number would be.)
 
 **The id as a number.** An action's `sender` and `service` are 64-bit numbers. Where one of
 them carries a code id it is the id's 8 bytes read as a little-endian number, so the packed
 action holds the id's bytes in their order.
 
 **The check of one claim of a transaction.** It is made on the state the transaction's proofs
-are checked against (the state at the start of the block), in this order; the first that
-fails refuses the transaction:
+are checked against (the state at the start of the block). First the block the transaction
+names is looked up (2.3: `NAMES_NO_BLOCK` where its slot holds none). Then, in this order,
+the first that fails refusing the transaction:
 
 | # | Check | Refused with |
 |---|---|---|
 | V1 | `verifier` is not 8 zero bytes | `a transaction's claim names no code` |
 | V2 | the id is bound (table 31, 3.1); `codeHash` is what it is bound to | `the claim names code this chain does not hold` |
 | V3 | a code row of that hash with `vmType` 0 is stored: a row of table 3 whose key begins `0003 | 00 | codeHash | 00`. Where several are (one hash under several `vmVersion`), the first in key order; they hold the same bytes | the same text |
-| V4 | the module is loaded: compiled, or taken from the node's cache | what loading any code is refused with |
+| V4 | the module is loaded as any code is: taken from the node's compiled modules, or read, inflated, admitted and compiled; here under the limits for proofs | what loading any code is refused with |
 | V5 | it is run (below) and returns `true` | the checker's own abort text, or `the claim's code did not accept the proof` |
 
-- V1 to V3 are made in every check, whether or not the node holds the compiled module, so
+- V1 to V3 are made in every check and by every way into it (a block's proofs, a node's own
+  pre-check, `exec_verify_proof`), whether or not the node holds the compiled module, so
   that a node which has it and one which does not agree (as for a service's code row today).
+  After V3 the code is counted (below), then loaded.
+- Nodes must agree on taken or refused. The text of a refusal is for people: which text is
+  reported where one abort follows another is a node's setting, and admission's words are an
+  engine's.
 - **One profile.** The module is compiled under the strict profile (`vmVersion` 0) and the
   limits of the chain's settings for proofs (native table 6), whatever version the row was
-  stored under: one id, one behaviour. It is admitted again before it is compiled, as any
-  code is when it is loaded. A module the strict profile does not take refuses every claim
-  that names it.
+  stored under: one id, one behaviour. The profile refuses no module. It settles how an
+  operator that an engine may compute in one step or in two (the relaxed multiply-add) is
+  computed: in two. What can refuse at V4 is the limits: a module that was stored under the
+  limits for transactions and that the limits for proofs do not admit (more pages of memory
+  than their `max_pages`, and so on) refuses every claim that names it for as long as those
+  limits stand.
 - **No account.** The run has no account and no flag of one: it is never privileged, and
   the flag `isVerify` of whoever holds the bytes is not read. (The flag keeps its other use:
   it lists a service in the consensus record, for producers' claims.)
 - **The entry.** `called`, with `sender` 0, `service` the id as a number, `method`
-  `verifySys`, and `VerifyArgs` as the arguments. The claim is accepted when the run ends
-  without an abort and the value it returned (`setRetval`) is exactly the one byte `01`.
-  No return value, any other bytes (`00`, `01 00`, ...): refused, `the claim's code did not
-  accept the proof`. An abort: refused with the checker's text, as before.
-- **What it may call.** `call` with `service` the id of other verify code and `sender` its
-  own id (any other sender: `service is not authorized to call as another sender`, the
-  refusal a service without the privilege gets today). The callee is found by V2 and V3
-  (its texts say `verify code calls code this chain does not hold`), loaded by V4, and runs
-  under the same rules; what it returns goes to its caller, which decides. A call that asks
-  for another run mode (either of the two run-mode flags) is refused as verify mode refuses
-  it today, `Can only change run mode in a transaction`; any other flag value as today
-  (`Invalid call flags: N`). How many
-  different codes one check may run, and how deep, are the limits verify mode has today
-  (the proof settings' number of services; the chain's depth).
-- **Nothing else.** No database, clock, randomness, socket or event, as verify mode refuses
-  them today, each with its present text.
-- **A node's own shortcut** (a token from its local pre-check that a proof was already run):
-  it skips V4 and V5 only. V1 to V3 read the state and are made either way: code that was
-  held when the token was made may be gone.
+  `verifySys`, and the packed `VerifyArgs` as the arguments. The claim is accepted when the
+  run ends without an abort and the value the claim's own code returned is exactly the one
+  byte `01`. That value is the last `setRetval` of its own action, made in `called` or in
+  the module's start function; a value that code it called returned is not it. No return
+  value, any other bytes (`00`, `01 00`, ...): refused, `the claim's code did not accept
+  the proof`. An abort: refused, with the aborting code's text.
+- **What it may ask of the node.** The node has 41 calls. Six are answered as for any
+  code: `call` (next point), `setRetval`, `getResult`, `abortMessage`, `sha256`, and
+  `writeConsole` (kept where a node keeps a trace, nowhere else). Two more are answered
+  and can do nothing: `exportHandles` of an empty list, and `importHandles`, which gives
+  an empty list, because verify code has no database handle and can come by none (it can
+  open no database, and code that calls it or that it calls has none to pass). The other
+  33 are refused, each with the text it has today, where the arguments are well formed
+  (an argument that is wrong in itself, a mode that is none, a key too long, is refused
+  as it is anywhere and may be said first):
+
+  | Call | Refused with |
+  |---|---|
+  | `kvOpen` | `service may not open databases` (what code without the privilege is told: verify code never has it) |
+  | `kvOpenAt`, `kvClose`, `kvPut`, `kvRemove`, `kvGet`, `kvScan`, `kvRemoveRange`; `exportHandles` of any handle | `Invalid bucket` (there is no handle) |
+  | `clockTimeGet` | `clockGetTime cannot be called in a deterministic context` |
+  | `getRandom` | `getRandom cannot be called in a deterministic context` |
+  | `setMaxCpuTime` | `setMaxCpuTime requires privileges` |
+  | `kvGetStorageUsage` | `kvGetStorageUsage requires privileges` |
+  | `checkoutSubjective`, `commitSubjective`, `abortSubjective` | `subjective sections are disabled during proof verification` |
+  | `socketOpen`, `socketSend`, `socketSetFlags`, `socketSubscribe` | `Sockets are only available during subjective execution` |
+  | `readFile`, `fileAppend`, `fileCommit`, `fileRemove`, `fileSize`, `fileRead` | `Files are only available during subjective execution` |
+  | `vault` | `The vault is only available during subjective execution` |
+  | `emitEvent` | `events can only be emitted by a transaction` |
+  | `indexEvent` | `index requests can only be made by a transaction` |
+  | `indexGasStated` | `the gas of index requests is a transaction's` |
+  | `getSequence` | `getSequence can only be called by a transaction` |
+  | `eventsRegion`, `eventsWait` | `Service is not allowed to index events` |
+  | `indexSetRoot` | `a root is reported on an index thread only` |
+
+  The row of the three section calls is NEW with this part, and holds for a listed verify
+  service too: the three were answered in verify mode before. They read no row (no
+  database can be opened), but they touch the state of the node's own data, which no check
+  of a proof may hang on. Every other row is the rule the call had already: the run is not
+  a transaction's, not a node's own (subjective) work, not an index thread's, and it has no
+  privilege.
+- **What it may call.** Verify code, by its id, as itself: `call` with `service` the
+  callee's id and `sender` its own id. It may call its own id. The checks of a call, in
+  their order: room on the stack and the chain's call depth, as for any call; the flags (a
+  call that asks for another run mode, either of the two run-mode flags: `Can only change
+  run mode in a transaction`; any other flag value: `Invalid call flags: N`); the sender
+  (any other than its own id: `service is not authorized to call as another sender`, what
+  code without the privilege is told today); the count (below); then the callee is found by
+  V2 and V3 (`verify code calls code this chain does not hold`), loaded by V4, and run
+  under the same rules. What the callee returns goes to its caller, which decides. A callee
+  that aborts refuses the claim: the caller is told and may only abort in its turn, as any
+  service; one that goes on is stopped by the node (`a service went on after it was told of
+  an abort`).
+- **The count.** One check runs at most as many different codes as the limits for proofs
+  say (`numExecutionMemories` of table 6), the claim's own code included; a call to a code
+  already counted is free; an id is counted before it is looked for. One more: `exceeded
+  maximum number of running services`. Each code has one instance for the whole check.
+- **A node's own shortcut.** A node that has run a claim before the block (its pre-check of
+  a transaction it was sent) keeps a token of that run and need not run the claim again
+  where the token still stands for the run. It stands for it only where everything the
+  outcome hangs on is the same: the action (the claim, the proof, the hash that was
+  signed), the code the id is bound to, the limits for proofs, and nothing else. So:
+  - V1 to V3 are made whatever token there is, and what a token must equal is made from
+    what they find in THIS state: the hash the id is bound to here, and this state's row of
+    the limits;
+  - a run that called other code leaves a token that stands for nothing. Its outcome hangs
+    on the codes it called being held, which only running it again finds out. Such a claim
+    is run where it is checked, by every node.
+
+  This is a rule of safety, not of bytes: a token never leaves its node, and each node may
+  make its own as it likes, as long as two honest nodes cannot come to disagree about a
+  block by it. (Found by the second reading: the token had stood for a run whatever it had
+  called, so a node holding one took a claim whose checker called code that was gone.)
+- **What bounds a claim's run until it is metered (step 4).** Any stored code can be named
+  by anyone's claim. Today its run is bounded by: the count and the depth above; the memory
+  and stack of the limits for proofs; the time limit of a node's pre-check, and a producer's
+  own limit for proofs where it has set one. NOT bounded today: a node that applies a block
+  sets no time limit on a claim's run (it never did, for a listed verify service either);
+  and the first claim that names a code makes each node compile that code under the limits
+  for proofs, once per node and code, outside any time limit and unbilled. Step 4 bills a
+  claim's run in gas and charges `setup` for each code made ready (claims.md, section 7);
+  `setup` has to be set knowing that a claim can make a node compile stored code a second
+  time. This branch does not go on a chain that takes strangers' transactions before then.
 - **A producer's claim is not changed here.** Its 8 bytes still name the account of a listed
   verify service, and a block's signature is checked as before, until step 5.
 - Gone with this part: running a transaction's claim by account. There is no second path.
 
-Tests (Rust; checkers are small modules written as text). 1 to 7 are one test of the node,
-`a_transactions_claim_is_checked_by_the_code_its_id_names` (`native_functions`), which
-failed before the change (the node took the 8 bytes for an account) and fails again with
-each of five faults put into the change: any return accepted; the token standing for the
-state too; the row's version deciding the profile; the stored row not looked for; the flag
-`isVerify` asked for.
+Tests (Rust; checkers are small modules written as text, or the conformance module named
+by the id of its code). 1 to 9 are one test of the node,
+`a_transactions_claim_is_checked_by_the_code_its_id_names` (`native_functions`). It failed
+before the change (the node took the 8 bytes for an account) and fails again with each of
+these faults put into the change: any return accepted; the row's version deciding the
+profile; the stored row not looked for; the flag `isVerify` asked for; a token standing
+for a run that called other code; the limits for proofs left out of what a token stands
+for. The case of another sender (in 5) cannot fail by a fault of this part: the refusal is
+the one any code without the privilege gets. It is there for its text.
 
 1. A checker that returns `true` is accepted by its id. Its code is a row of stored code
    and nothing else: no account holds it and no flag is anywhere.
@@ -334,22 +415,42 @@ state too; the row's version deciding the profile; the stored row not looked for
 3. A zero id; an id never bound; a row of that hash with `vmType` 1 only.
 4. V1 to V3 are made when the module is compiled: the code is removed after a successful
    check and the claim is refused; stored again under another version it is taken again.
+   The same bytes under versions 0 and 1 at once: taken while either row is there.
 5. A checker that calls another by id and returns what it got (accepted, and refused where
    the callee returns `00`); one that calls an id not held; one that names another sender;
    one that opens a database.
 6. Compiled strict whatever the row's version: a module that returns `true` only where a
    relaxed multiply-add is computed in two steps is accepted when stored under version 1.
-7. The node's shortcut: with the token of a claim whose code would refuse it, the claim is
-   taken without a run; with the code removed, and for the zero id, the token does not
-   help.
-8. The host function `sha256` gives the same digests in code a claim names
-   (`sha256_is_the_same_in_every_kind_of_run`, `index_threads`).
-9. A producer's claim and every verify-mode check of the host API go by account as before,
-   in the mode for listed verify services (the tests that were there, unchanged but for
-   the mode's name).
+7. The other entry (`exec_verify_proof`) makes V1 to V3 with the same texts.
+8. The node's shortcut, with tokens the node's own pre-check made (a posted verify run):
+   taken without a run; run again with no token, with the token of another proof, after
+   the limits for proofs changed, and always where the run called other code; refused,
+   token or not, when the called code is gone, when the claim's code is gone, and for the
+   zero id.
+9. The count (room for one code: a checker that calls another is refused; room for two:
+   taken). V4 (a module of two pages under limits of one: refused; under the default
+   limits: taken). The entry as the code is entered and as the trace has it: no sender,
+   its own id, `verifySys`, the packed `VerifyArgs`. The lookup of V2 and V3 on a state
+   that is only read.
+10. What verify code named by its id is refused and allowed of the node
+    (`modes_and_local_checks`): one case for each call of the table above that the
+    conformance module can make, and for the two that can do nothing (an export of
+    nothing; an import, after which a close of handle 0 finds no handle); a call to
+    itself, as another sender, to an account, with each kind of flag; the three section
+    calls in the listed mode too. `getSequence`:
+    `get_sequence_is_a_transactions_and_a_block_has_2_to_the_24`. NO case by id, because
+    the conformance module has no operation for them: `socketSubscribe`, the file calls
+    other than `readFile`, `vault`, `indexEvent`, `indexGasStated`, `eventsRegion`,
+    `eventsWait`, `indexSetRoot`. Each is refused first by a check of the kind a tested
+    call has (the kind of run, or the privilege); that is read from the code, not shown
+    by a test.
+11. The host function `sha256` gives the same digests in code a claim names
+    (`sha256_is_the_same_in_every_kind_of_run`, `index_threads`).
+12. A producer's claim goes by account as before, in the mode for listed verify services.
 
-Not made yet: the entry's bytes as a vector both languages read (`code-id.json`, a new
-member `entry`). The three tests that sign with a key (two of `system_services`, one of
+Not tested by id: the call depth (the same counter as for any call, tested there). Not
+made yet: the entry's bytes as a vector both languages read (`code-id.json`, a new member
+`entry`). The three tests that sign with a key (two of `system_services`, one of
 `consensus_sim`) were red with this part alone, because their claims named an account and
 their checker returned nothing; they pass since the services' part (3.3).
 
