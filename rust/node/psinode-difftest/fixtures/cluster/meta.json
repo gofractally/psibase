@@ -1,46 +1,46 @@
 {
  "build": "<home>/agents/build/psibase/build",
- "captured_at": "2026-12-25T08:45:23Z",
+ "captured_at": "2026-12-25T20:07:39Z",
  "heads": {
   "a": {
-   "blockNum": 106,
-   "commitNum": 104,
-   "previous": "00000069D60DFD6E34B2B9990EB8AFBEEC26964CFD1A4479BFF322B4F045A795",
+   "blockNum": 107,
+   "commitNum": 105,
+   "previous": "0000006ACEA58098DBCAACEF2B8711E7B5FE00D691B80B4A42613ADC9ABCE64C",
    "producer": "d",
    "term": 2,
-   "time": "2026-12-25T08:45:12Z"
+   "time": "2026-12-25T20:07:28Z"
   },
   "c": {
-   "blockNum": 106,
-   "commitNum": 104,
-   "previous": "00000069D60DFD6E34B2B9990EB8AFBEEC26964CFD1A4479BFF322B4F045A795",
+   "blockNum": 107,
+   "commitNum": 105,
+   "previous": "0000006ACEA58098DBCAACEF2B8711E7B5FE00D691B80B4A42613ADC9ABCE64C",
    "producer": "d",
    "term": 2,
-   "time": "2026-12-25T08:45:12Z"
+   "time": "2026-12-25T20:07:28Z"
   },
   "d": {
-   "blockNum": 106,
-   "commitNum": 104,
-   "previous": "00000069D60DFD6E34B2B9990EB8AFBEEC26964CFD1A4479BFF322B4F045A795",
+   "blockNum": 107,
+   "commitNum": 105,
+   "previous": "0000006ACEA58098DBCAACEF2B8711E7B5FE00D691B80B4A42613ADC9ABCE64C",
    "producer": "d",
    "term": 2,
-   "time": "2026-12-25T08:45:12Z"
+   "time": "2026-12-25T20:07:28Z"
   },
   "e": {
-   "blockNum": 86,
-   "commitNum": 84,
-   "previous": "00000055BF686F555D45181090F9A2038AD72C4F054B8EE83ADAA02C83A81AC7",
+   "blockNum": 87,
+   "commitNum": 85,
+   "previous": "000000561D7CDAF81F2991CD54E7966E1EBEBD911D332EE35E5C71A79EBB6E2E",
    "producer": "a",
    "term": 1,
-   "time": "2026-12-25T08:44:50Z"
+   "time": "2026-12-25T20:07:06Z"
   },
   "g": {
-   "blockNum": 86,
-   "commitNum": 84,
-   "previous": "00000055BF686F555D45181090F9A2038AD72C4F054B8EE83ADAA02C83A81AC7",
+   "blockNum": 87,
+   "commitNum": 85,
+   "previous": "000000561D7CDAF81F2991CD54E7966E1EBEBD911D332EE35E5C71A79EBB6E2E",
    "producer": "a",
    "term": 1,
-   "time": "2026-12-25T08:44:50Z"
+   "time": "2026-12-25T20:07:06Z"
   }
  },
  "psinode_version": "psinode 0.29.0",
@@ -48,12 +48,12 @@
  "steps": [
   {
    "ok": true,
-   "seconds": 34.455,
+   "seconds": 33.8,
    "step": "boot"
   },
   {
    "ok": true,
-   "seconds": 0.162,
+   "seconds": 1.133,
    "step": "root uses auth-any"
   },
   {
@@ -73,22 +73,22 @@
   },
   {
    "ok": true,
-   "seconds": 3.989,
+   "seconds": 3.16,
    "step": "b syncs"
   },
   {
    "ok": true,
-   "seconds": 2.22,
+   "seconds": 3.001,
    "step": "c syncs"
   },
   {
    "ok": true,
-   "seconds": 1.237,
+   "seconds": 1.245,
    "step": "d syncs"
   },
   {
    "ok": true,
-   "seconds": 8.349,
+   "seconds": 8.406,
    "step": "cft with a, b, c"
   },
   {
@@ -98,32 +98,32 @@
   },
   {
    "ok": true,
-   "seconds": 10.988,
+   "seconds": 10.985,
    "step": "bft with a, b, c, d"
   },
   {
    "ok": true,
-   "seconds": 0.996,
+   "seconds": 0.999,
    "step": "setSnapTime 2"
   },
   {
    "ok": true,
-   "seconds": 4.022,
+   "seconds": 4.023,
    "step": "blocks"
   },
   {
    "ok": true,
-   "seconds": 0.985,
+   "seconds": 0.989,
    "step": "new account alicecap"
   },
   {
    "ok": true,
-   "seconds": 0.982,
+   "seconds": 0.984,
    "step": "new account bobbycap"
   },
   {
    "ok": true,
-   "seconds": 0.215,
+   "seconds": 0.266,
    "step": "stop d"
   },
   {
@@ -133,12 +133,12 @@
   },
   {
    "ok": true,
-   "seconds": 0.655,
+   "seconds": 0.646,
    "step": "restart d"
   },
   {
    "ok": true,
-   "seconds": 0.122,
+   "seconds": 0.078,
    "step": "new account carolcap"
   },
   {
@@ -148,7 +148,7 @@
   },
   {
    "ok": true,
-   "seconds": 4.022,
+   "seconds": 4.024,
    "step": "blocks"
   },
   {
@@ -163,22 +163,22 @@
   },
   {
    "ok": true,
-   "seconds": 0.215,
+   "seconds": 0.265,
    "step": "stop the cft leader b"
   },
   {
    "ok": true,
-   "seconds": 7.039,
+   "seconds": 7.041,
    "step": "blocks after the election"
   },
   {
    "ok": true,
-   "seconds": 0.62,
+   "seconds": 0.568,
    "step": "setSnapTime off"
   },
   {
    "ok": true,
-   "seconds": 6.036,
+   "seconds": 6.041,
    "step": "blocks"
   },
   {
@@ -198,7 +198,7 @@
   },
   {
    "ok": true,
-   "seconds": 1.313,
+   "seconds": 1.414,
    "step": "start e"
   },
   {
@@ -208,7 +208,7 @@
   },
   {
    "ok": true,
-   "seconds": 1.418,
+   "seconds": 1.474,
    "step": "g receives the snapshot"
   },
   {
@@ -223,7 +223,7 @@
   },
   {
    "ok": true,
-   "seconds": 0.064,
+   "seconds": 0.032,
    "step": "state-dump a"
   },
   {
