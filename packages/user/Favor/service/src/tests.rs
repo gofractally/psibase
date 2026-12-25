@@ -1,10 +1,10 @@
 use super::*;
 use psibase::account;
 fn line(id: u64, a: AccountNumber, b: AccountNumber) -> Line {
-    let (_, low, high) = pair_key("USD", a, b);
+    let (_, low, high) = pair_key(favor_core::USD, a, b);
     Line {
         id,
-        symbol: "USD".into(),
+        unit: favor_core::USD,
         low,
         high,
         low_limit: 1000,
@@ -23,15 +23,14 @@ fn sample() -> (Envelope, Vec<Line>) {
     let c = account!("carol");
     let lines = vec![line(1, a, b), line(2, b, c)];
     let context = Context {
-        version: 1,
         epoch: 1,
-        payer: a.to_string(),
-        payee: c.to_string(),
-        symbol: "USD".into(),
+        payer: a.value,
+        payee: c.value,
+        unit: favor_core::USD.0,
         amount: 100,
         total: 101,
         expires_at: 123,
-        reference: "sample-reference".into(),
+        reference: *b"sample-reference",
         request: None,
     };
     let encoded = Envelope::seal(
@@ -39,7 +38,7 @@ fn sample() -> (Envelope, Vec<Line>) {
         context,
         &[
             (
-                a.to_string(),
+                a.value,
                 Hop {
                     line: 1,
                     amount: 101,
@@ -48,7 +47,7 @@ fn sample() -> (Envelope, Vec<Line>) {
                 },
             ),
             (
-                b.to_string(),
+                b.value,
                 Hop {
                     line: 2,
                     amount: 100,
@@ -57,7 +56,7 @@ fn sample() -> (Envelope, Vec<Line>) {
                 },
             ),
         ],
-        &[17; 360],
+        &[17; crypto::RANDOM],
     )
     .unwrap();
     (Envelope::parse(&encoded).unwrap(), lines)
@@ -108,9 +107,13 @@ fn current_fees_are_verified_even_with_same_revision() {
     assert!(validate(&e, &lines).is_err());
 }
 #[test]
-fn symbol_substitution_rejected() {
+fn unit_substitution_rejected() {
+    // A way sealed in one unit is never applied to a tie in another.
     let (e, mut lines) = sample();
-    lines[1].symbol = "BTC".into();
+    lines[1].unit = favor_core::BTC;
+    assert!(validate(&e, &lines).is_err());
+    let (e, mut lines) = sample();
+    lines[0].unit = favor_core::EUR;
     assert!(validate(&e, &lines).is_err());
 }
 #[test]
@@ -137,11 +140,11 @@ fn one_sided_good_will_and_a_favor_returned() {
 #[test]
 fn rejects_authenticated_but_invalid_route_structure() {
     let (e, lines) = sample();
-    let a = &e.context.payer;
-    let b = account!("bob").to_string();
+    let a = e.context.payer;
+    let b = account!("bob").value;
     for hops in [
         vec![(
-            a.clone(),
+            a,
             Hop {
                 line: 1,
                 amount: 101,
@@ -151,7 +154,7 @@ fn rejects_authenticated_but_invalid_route_structure() {
         )],
         vec![
             (
-                a.clone(),
+                a,
                 Hop {
                     line: 1,
                     amount: 100,
@@ -160,7 +163,7 @@ fn rejects_authenticated_but_invalid_route_structure() {
                 },
             ),
             (
-                b.clone(),
+                b,
                 Hop {
                     line: 2,
                     amount: 100,
@@ -171,7 +174,7 @@ fn rejects_authenticated_but_invalid_route_structure() {
         ],
         vec![
             (
-                a.clone(),
+                a,
                 Hop {
                     line: 1,
                     amount: 101,
@@ -180,7 +183,7 @@ fn rejects_authenticated_but_invalid_route_structure() {
                 },
             ),
             (
-                b.clone(),
+                b,
                 Hop {
                     line: 1,
                     amount: 100,
@@ -190,22 +193,31 @@ fn rejects_authenticated_but_invalid_route_structure() {
             ),
         ],
     ] {
-        let encoded = Envelope::seal(&[42; 32], e.context.clone(), &hops, &[7; 360]).unwrap();
+        let encoded =
+            Envelope::seal(&[42; 32], e.context.clone(), &hops, &[7; crypto::RANDOM]).unwrap();
         assert!(validate(&Envelope::parse(&encoded).unwrap(), &lines).is_err());
     }
 }
 #[test]
 fn crypto_benchmark_seven_hops() {
-    let names = ["alice", "bob", "carol", "dan", "erin", "frank", "grace"];
+    let names = [
+        account!("alice").value,
+        account!("bob").value,
+        account!("carol").value,
+        account!("dan").value,
+        account!("erin").value,
+        account!("frank").value,
+        account!("grace").value,
+    ];
     let mut c = sample().0.context;
-    c.payee = "heidi".into();
+    c.payee = account!("heidi").value;
     c.total = 100;
     let hops: Vec<_> = names
         .iter()
         .enumerate()
         .map(|(i, n)| {
             (
-                n.to_string(),
+                *n,
                 Hop {
                     line: i as u64 + 1,
                     amount: 100,
@@ -215,13 +227,13 @@ fn crypto_benchmark_seven_hops() {
             )
         })
         .collect();
-    let encoded = Envelope::seal(&[42; 32], c, &hops, &[17; 360]).unwrap();
+    let encoded = Envelope::seal(&[42; 32], c, &hops, &[17; crypto::RANDOM]).unwrap();
     let envelope = Envelope::parse(&encoded).unwrap();
     let start = std::time::Instant::now();
     for _ in 0..1000 {
         envelope.authenticate(&[42; 32]).unwrap();
         for (i, n) in names.iter().enumerate() {
-            std::hint::black_box(envelope.open(&[42; 32], n, i).unwrap());
+            std::hint::black_box(envelope.open(&[42; 32], *n, i).unwrap());
         }
     }
     eprintln!("Seven-hop authentication + decryption: {:?} per payment (native debug; WASM benchmark separately required)",start.elapsed()/1000);

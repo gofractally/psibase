@@ -29,7 +29,12 @@ import { buyRoom, enter, fee as feeOf, poolEntry, sellRoom } from "./lib/pool";
 import { baseCeil, baseFloor, compare, gridRatio, leastTake, minimumBase, parsePrice, quoteCeil, quoteFloor, rank, reach, restsAt, samePrice, step, stopReached, tooSmall } from "./lib/price";
 import { type TakenOf, take } from "./lib/take";
 
-export type Show = "" | "empty" | "signedout" | "busy" | "expiring" | "unread" | "nowallet" | "waiting" | "norows";
+export type Show = "" | "empty" | "signedout" | "busy" | "held" | "expiring" | "unread" | "nowallet" | "waiting" | "norows";
+/**
+ * What the supervisor's host says of a page whose app's updates it holds back (`show=held`), as it words it today: the
+ * page shows whatever the host says, where it says "Not live", and reads none of it.
+ */
+export const HELD_WORDS = "updates are on hold until your next action here";
 /** What the node says where the history cannot be read (`show=unread`): shown behind Details, read by nothing. */
 export const UNREAD_WORDS = "the node refused the query (500)";
 /** What the plugin says where the wallet could not say the person's rows (`show=norows`): shown behind Details, read by nothing. */
@@ -410,6 +415,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
     let nextSeq = 1000n;
     let nextTx = 1;
     const live = show !== "busy"; // (whether the node follows the subscription: the node's to say)
+    // (`show=held`: the host holds this app's updates until the person's next action here, and says so. Not the node's word: it ends.)
+    let onHold = show === "held";
     const asked = { history: [] as string[] };
     let reads = show !== "nowallet";
     /** Nothing at the exchange, no order, no history. */
@@ -809,7 +816,7 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
      */
     const held = new Set<Part>();
     function others(...parts: Part[]) {
-        if (live) return changed(...parts);
+        if (live && !onHold) return changed(...parts);
         for (const p of parts) held.add(p);
     }
     const again = (): Part[] => { const parts = [...held]; held.clear(); return parts; }; // prettier-ignore
@@ -855,7 +862,10 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
                 const refused = typeof said === "string" ? said : null;
                 if (!refused || shared) block++;
                 const applied = block;
-                const moved: Part[] = [...parts, "STAMP", "HISTORY", ...(refused ? [] : again())];
+                // (The person acted here: a host that held this app's updates lets them through, and what was held back is said.)
+                const released = onHold;
+                onHold = false;
+                const moved: Part[] = [...parts, "STAMP", "HISTORY", ...(refused && !released ? [] : again())];
                 const after = late || busy;
                 if (!after) changed(...moved);
                 // (the person's own trade moves the pool as anybody's does: a stop is checked at every change of it)
@@ -1229,7 +1239,8 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
         trades: (market, last, before) => open<Trade[]>(["TRADES"], () => (markets.get(market)?.trades ?? []).filter((t) => before === null || t.seq < before).slice(0, Math.min(last, 100))),
         candles: (market, interval, last, before) => open<Candle[]>(["CANDLES"], () => (markets.has(market) && INTERVALS.includes(interval) ? series(M_(market), interval).filter((c) => before === null || c.start < before).slice(0, Math.min(last, 500)).map((c) => ({ ...c })) : [])),
         pool_history: (market, interval, last, before) => open<PoolPoint[]>(["POOL", "TRADES"], () => (markets.has(market) && INTERVALS.includes(interval) ? poolRows(M_(market), interval).filter((r) => before === null || r.start < before).slice(0, Math.min(last, 500)).map((r) => ({ ...r })) : [])),
-        stamp: open<Stamp>(["STAMP"], () => ({ block, live: live && lost() === null })),
+        // (a host that holds this app's updates says so, and the page is not live; else live where the source is, and the wallet could say the person's rows)
+        stamp: open<Stamp>(["STAMP"], () => (onHold ? { block, live: false, reason: HELD_WORDS } : { block, live: live && lost() === null })),
         orders: (market) => open<Order[]>(["ORDERS", "SESSION"], () => (user ? orders.filter((o) => market === null || o.market === market).map(publicOrder) : [])),
         stops: (market) => open<Stop[]>(["STOPS", "SESSION", "STAMP"], () => (user ? stops.filter((s) => market === null || s.market === market).map((s) => ({ ...s, watching: live && (s.state === "ARMED" || s.state === "ASK") })) : [])),
         auto_permission: open<boolean>([], () => true),
@@ -1445,8 +1456,9 @@ export function makeDummy(options: DummyOptions = {}): Dummy {
             entries.unshift(...unsaid);
             entries.sort((a, b) => (a.seq < b.seq ? 1 : a.seq > b.seq ? -1 : 0));
             unsaid = [];
-            // (the wallet is asked again, and here it then says the person's rows)
+            // (the wallet is asked again, and here it then says the person's rows; a host that held this app's updates lets them through)
             norows = null;
+            onHold = false;
             changed("STAMP", "HISTORY", "SESSION", ...ALL, ...again());
         },
 

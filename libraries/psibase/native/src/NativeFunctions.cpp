@@ -757,7 +757,41 @@ namespace psibase
             fail(Cause::argument, "Unrecognized key in nativeConstrained");
       }
 
-      void verifyWriteSubjective(Database& db, std::span<const char> key, std::span<const char> value)
+      // Who may write or remove the MarkedOutletRow, the row that turns
+      // the hand-off of marked UI events on and off
+      // (gofractally/psibase#2856). It is taken from the code of the local
+      // service x-notify only: any local service that is privileged can
+      // hold a handle to nativeSubjective, and a chain service that has
+      // the name is not the node's x-notify.
+      void checkMarkedOutletWriter(AccountNumber writer, bool writerIsLocal)
+      {
+         check(writerIsLocal && writer == AccountNumber{"x-notify"},
+               "Only x-notify may turn the hand-off of marked events on or off");
+      }
+
+      // This node has no outlet (gofractally/psibase#2857): the row is
+      // held to the rule of the node that has one, stored, and never read.
+      void verifyMarkedOutletRow(AccountNumber         writer,
+                                 bool                  writerIsLocal,
+                                 std::span<const char> key,
+                                 std::span<const char> value)
+      {
+         checkMarkedOutletWriter(writer, writerIsLocal);
+         check(psio::validate_strict<MarkedOutletRow>(psio::pssz{}, value).ok(), Cause::argument,
+               "MarkedOutletRow has invalid format");
+         auto expected_key = psio::to_key(markedOutletKey());
+         check(key.size() == expected_key.size() &&
+                   !std::memcmp(key.data(), expected_key.data(), key.size()),
+               Cause::argument, "MarkedOutletRow has incorrect key");
+      }
+
+      // A write to nativeSubjective by the service whose code is `writer`
+      // (`writerIsLocal`: the node's own code, not the chain's).
+      void verifyWriteSubjective(Database&             db,
+                                 AccountNumber         writer,
+                                 bool                  writerIsLocal,
+                                 std::span<const char> key,
+                                 std::span<const char> value)
       {
          NativeTableNum table;
          check(key.size() >= sizeof(table), Cause::argument, "Unrecognized key in nativeSubjective");
@@ -770,8 +804,21 @@ namespace psibase
             verifyCodeByHashRow(key, value);
          else if (table == runTable)
             verifySubjectiveRunTableRow(db, key, value);
+         else if (table == markedOutletTable)
+            verifyMarkedOutletRow(writer, writerIsLocal, key, value);
          else
             fail(Cause::argument, "Unrecognized key in nativeSubjective");
+      }
+
+      // A removal from nativeSubjective. The one row whose removal a node
+      // acts on is the MarkedOutletRow: taking it away turns the hand-off
+      // off, and is its writer's alone.
+      void verifyRemoveSubjective(AccountNumber         writer,
+                                  bool                  writerIsLocal,
+                                  std::span<const char> key)
+      {
+         if (key.size() >= sizeof(NativeTableNum) && nativeTableOf(key) == markedOutletTable)
+            checkMarkedOutletWriter(writer, writerIsLocal);
       }
 
       // Usage metering (gofractally/psibase#2270): SocketIdentityRow is a
@@ -1890,7 +1937,9 @@ namespace psibase
          }
          else if (bucketDb == DbId::nativeSubjective)
          {
-            verifyWriteSubjective(database, fullKey, {value.data(), value.size()});
+            verifyWriteSubjective(database, self.code.codeNum,
+                                  (self.code.flags & ExecutionContext::isLocal) != 0, fullKey,
+                                  {value.data(), value.size()});
             if (write)
             {
                admitStoredCode(transactionContext, fullKey, {value.data(), value.size()}, true);
@@ -1935,7 +1984,11 @@ namespace psibase
             }
          }
          if (bucketDb == DbId::nativeSubjective)
+         {
+            verifyRemoveSubjective(self.code.codeNum,
+                                   (self.code.flags & ExecutionContext::isLocal) != 0, fullKey);
             noteRunRemoved(transactionContext, fullKey);
+         }
          database.kvRemoveRaw(bucketDb, fullKey);
       }
    }  // namespace
@@ -2313,7 +2366,8 @@ namespace psibase
       // the keys and (when values are asked for) the values.
       std::vector<char> packed;
       packed.reserve(size);
-      packed.push_back(more ? 1 : 0);
+      // assign, not push_back: GCC 15 warns there (-Wfree-nonheap-object)
+      packed.assign(1, more ? 1 : 0);
       put32(packed, need);
       put32(packed, scanResultFixed);
       put32(packed, 0);

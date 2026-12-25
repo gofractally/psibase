@@ -1,0 +1,506 @@
+/*
+ * The Ethereum page's own style sheet: plain CSS, both palettes. The
+ * person's choice of appearance (Home's Settings) is honoured by writing
+ * the ordinary rule for the device, `prefers-color-scheme`, which the page
+ * library answers with the choice (Supervisor/DOCK-APPS.md, section 10).
+ *
+ * Nothing is fixed to the window: Home makes the app's frame as tall as the
+ * page, so what opens (Move in, Move out, a batch) opens in place, where
+ * the person pressed.
+ */
+:root {
+    --bg: #ffffff;
+    --panel: #f5f5f8;
+    --line: #d9d9e2;
+    --text: #15151a;
+    --dim: #5a5a68;
+    --accent: #4a4be0;
+    --on-accent: #ffffff;
+    --ok: #12804f;
+    --warn: #8a5a00;
+    --name: #1d55c4;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #0a0a0a;
+        --panel: #141416;
+        --line: #26262b;
+        --text: #f2f2f4;
+        --dim: #9a9aa6;
+        --accent: #5b5cf0;
+        --on-accent: #ffffff;
+        --ok: #3ecf8e;
+        --warn: #e5a50a;
+        --name: #8ab4ff;
+    }
+}
+* {
+    box-sizing: border-box;
+}
+body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font:
+        15px/1.4 -apple-system,
+        "Segoe UI",
+        Roboto,
+        sans-serif;
+}
+.page {
+    max-width: 640px;
+    margin: 0 auto;
+    padding: 8px 16px calc(24px + env(safe-area-inset-bottom));
+}
+p {
+    margin: 8px 0;
+}
+
+/* The first line: the page's four places; the last is a gear, at the end of the line. */
+.places {
+    display: flex;
+    gap: 4px;
+}
+.places a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 14px;
+    border-radius: 8px;
+    color: var(--dim);
+    text-decoration: none;
+}
+.places a.active {
+    color: var(--text);
+    background: var(--panel);
+    font-weight: 600;
+}
+.places a.gear {
+    min-width: 44px;
+    margin-left: auto;
+    padding: 0;
+    justify-content: center;
+}
+
+/* A heading of a part, its "i", and (where nobody says a change) the quiet mark. */
+h2 {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px 6px;
+    min-height: 44px;
+    margin: 12px 0 4px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--dim);
+}
+h3 {
+    margin: 0 0 8px;
+    font-size: 16px;
+}
+h4 {
+    margin: 14px 0 4px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--dim);
+}
+.i {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    margin: 0 -10px;
+    text-decoration: none;
+    color: var(--dim);
+}
+.i-mark {
+    display: inline-grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    border: 1px solid var(--dim);
+    border-radius: 50%;
+    font-size: 11px;
+}
+.tip {
+    display: none;
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 100%;
+    z-index: 9;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--text);
+    font-size: 12px;
+    line-height: 1.35;
+}
+.i:hover .tip,
+.i:focus-visible .tip {
+    display: block;
+}
+.live {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: var(--ok);
+}
+.notlive {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+    font-size: 12px;
+}
+/* What stands at the end of a heading's line (the network; "Read again"), and when the coins were read. */
+h2 .aside {
+    margin-left: auto;
+}
+.asof {
+    font-size: 12px;
+}
+
+.acct {
+    color: var(--name);
+    font-weight: 600;
+}
+.figure,
+.amt {
+    font-variant-numeric: tabular-nums;
+}
+.hex {
+    font:
+        13px ui-monospace,
+        Menlo,
+        monospace;
+    overflow-wrap: anywhere;
+    word-break: break-all;
+}
+.chip {
+    margin-left: 6px;
+    padding: 1px 7px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: var(--dim);
+    font-size: 11px;
+    vertical-align: 1px;
+}
+.quiet {
+    color: var(--dim);
+    font-size: 13px;
+}
+
+.card,
+.sheet {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--panel);
+}
+.row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 12px 14px;
+}
+.row .nm {
+    flex: 1;
+    min-width: 0;
+}
+.row .nm small,
+.flow small,
+.stat small,
+.copyable small,
+.list small {
+    display: block;
+    color: var(--dim);
+    font-size: 12px;
+}
+.row .amt {
+    text-align: right;
+    white-space: nowrap;
+}
+
+.bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 12px 0;
+}
+.b {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 0 16px;
+    border: 0;
+    border-radius: 10px;
+    background: var(--accent);
+    color: var(--on-accent);
+    font: inherit;
+    font-weight: 600;
+    text-decoration: none;
+    cursor: pointer;
+}
+.b.q {
+    border: 1px solid var(--line);
+    background: var(--panel);
+    color: var(--text);
+    font-weight: 500;
+}
+.b:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+.b:focus-visible,
+.i:focus-visible,
+.places a:focus-visible,
+select:focus-visible,
+input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+/* What is under way: one line each, and the batch a line opens, in place. */
+.flow {
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--line);
+}
+.flow:last-child {
+    border-bottom: 0;
+}
+.flow .t {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.flow .state {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--dim);
+    font-size: 13px;
+}
+.flow .act {
+    margin-top: 8px;
+}
+.flow .sheet {
+    margin-top: 12px;
+    background: var(--bg);
+}
+.pend {
+    color: var(--warn);
+    font-size: 12px;
+}
+
+/* What a press opens: in place. */
+.sheet {
+    margin: 12px 0;
+    padding: 16px;
+    border-color: var(--accent);
+}
+label {
+    display: block;
+    margin: 10px 0 4px;
+    color: var(--dim);
+    font-size: 12px;
+}
+input,
+select {
+    width: 100%;
+    min-height: 44px;
+    padding: 0 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+}
+/* A choice of one (a node, a wallet) and a switch. The whole line is what is pressed, and the control itself is a
+   44 px target too: what is drawn of it is the 20 px in its middle (the page's own drawing, by its own colours),
+   and its margin takes the rest back, so that it stands where a 20 px control would. */
+input[type="radio"],
+input[type="checkbox"] {
+    appearance: none;
+    -webkit-appearance: none;
+    flex: none;
+    width: 44px;
+    height: 44px;
+    min-height: 0;
+    margin: -12px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background-color: transparent;
+    background-position: center;
+    background-repeat: no-repeat;
+    cursor: pointer;
+}
+input[type="radio"] {
+    background-image: radial-gradient(circle at center, var(--bg) 0 7.5px, var(--dim) 8px 9.5px, transparent 10px);
+}
+input[type="radio"]:checked {
+    background-image: radial-gradient(circle at center, var(--accent) 0 4.5px, var(--bg) 5px 7.5px, var(--accent) 8px 9.5px, transparent 10px);
+}
+input[type="checkbox"] {
+    background-image: linear-gradient(var(--bg), var(--bg)), linear-gradient(var(--dim), var(--dim));
+    background-size:
+        16px 16px,
+        20px 20px;
+}
+input[type="checkbox"]:checked {
+    background-image:
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M5 10.5l3.2 3.2L15 6.8' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"),
+        linear-gradient(var(--accent), var(--accent));
+    background-size:
+        20px 20px,
+        20px 20px;
+}
+input[type="radio"]:focus-visible,
+input[type="checkbox"]:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -10px;
+}
+.pick,
+.tog {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 44px;
+    margin: 0;
+    color: var(--text);
+    font-size: inherit;
+    cursor: pointer;
+}
+.pick {
+    flex-wrap: nowrap;
+    border-bottom: 1px solid var(--line);
+}
+.pick:last-child {
+    border-bottom: 0;
+}
+.tog {
+    margin: 8px 0;
+}
+.row label {
+    margin: 0;
+}
+.row select {
+    flex: 1 1 200px;
+    min-width: 0;
+}
+.sheet .quiet {
+    display: block;
+    margin-top: 6px;
+}
+.kv {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    margin-top: 8px;
+    color: var(--dim);
+    font-size: 13px;
+}
+.kv b {
+    color: var(--text);
+    font-weight: 500;
+}
+/* (In a narrow window the value takes the whole line and its Copy goes under it.) */
+.copyable {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    margin-top: 8px;
+}
+.copyable > div {
+    flex: 1 1 220px;
+    min-width: 0;
+}
+/* (What a call does names an Ethereum address, which has no place to break: it wraps where the line ends.) */
+.call p {
+    margin-top: 12px;
+    overflow-wrap: anywhere;
+}
+.list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+/* (A transaction of a review names Ethereum addresses, which have no place to break: as `.call p`.) */
+.list li {
+    padding: 6px 0;
+    overflow-wrap: anywhere;
+}
+
+.stat {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 8px;
+}
+.stat div {
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--panel);
+}
+.stat b {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+.hdr {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    padding: 9px 14px;
+    border-bottom: 1px solid var(--line);
+    font-variant-numeric: tabular-nums;
+    font-size: 13px;
+}
+.hdr:last-child {
+    border-bottom: 0;
+}
+.hdr .hex {
+    flex: 1;
+    min-width: 0;
+    color: var(--dim);
+    font-size: 12px;
+}
+
+.note {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin: 12px 0;
+    padding: 10px 14px;
+    border: 1px solid var(--warn);
+    border-radius: 12px;
+    color: var(--warn);
+    font-size: 13px;
+}
+.note .b {
+    margin-left: auto;
+}
+
+.terms {
+    margin: 0;
+}
+.terms dt {
+    margin-top: 10px;
+    color: var(--dim);
+    font-size: 12px;
+}
+.terms dd {
+    margin: 2px 0 0;
+}

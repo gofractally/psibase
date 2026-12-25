@@ -55,6 +55,8 @@ button{cursor:pointer;border:0;background:none;padding:0}
 .stat small{font-size:11px;color:var(--ink3)}
 .stat b{font-weight:550;font-size:13px}
 #live{margin-left:auto;display:flex;align-items:center;gap:8px}
+#whynot{font-size:12px;line-height:1.25;color:var(--ink2);max-width:14em}
+#whynot::first-letter{text-transform:uppercase}
 .unread{display:flex;align-items:center;gap:8px}
 #app[data-markets="none"]{display:block}
 .first{min-height:48px;padding:0 22px;border-radius:8px;font-size:16px;font-weight:650;background:var(--accent);color:var(--accent-ink)}

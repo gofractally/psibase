@@ -14,7 +14,9 @@
 // the place asked for as where to come back to (the owner's rule of 19 Dec 2026 for a place that needs an account).
 //
 // A RUN ENDS "failed" WITH EVERY STEP TAKEN while a red line stands. A red that is not the exchange's to mend is
-// marked OUTSIDE EX and counted apart; it fails the run all the same.
+// marked OUTSIDE EX and counted apart; it fails the run all the same. A RUN THAT WAS STOPPED WHERE IT WAS ASKED TO
+// (STOP=tokens|open|read|figure|take) is not the whole walk: its last line says "stopped at", and its exit code is 3
+// where nothing failed, never 0. THE ENGINE IS NAMED: anything but chromium or webkit, and no name, is refused.
 //
 // THE CHAIN is the keeper's (chain.mjs: production mode, every visitor signs in, sign-up open). SET UP, as the
 // producer's account from the command line and said as set-up: two listable tokens of DIFFERENT PLACES (aurum 4,
@@ -27,24 +29,53 @@
 // (model/src/vector.rs) and run through `ex-vec write`: the balances the pages show, where an order rests, and the
 // tape are compared with what the model says, to the atom. Nothing here computes a trade.
 //
-//   EX_VEC=<ex-vec built from this tree>   ENGINE=chromium|webkit   node ex-walk.mjs
+// KNOWN LIMITS: what this walk takes for granted, or does not look at. None is mended here; one line each.
+//   - The list's first market is of the walk's pair: with another pair first, B2's "draws the market" fails.
+//   - The bare Deposit names argent, the FIRST market's quote token: with another market first, the deposits fail.
+//   - Each way is one engine's on a chain: the first market by the first run, B3's sheet's "Show" by a later one.
+//   - The first market's price is checked only where the note says a run made it, as if nobody ever traded there.
+//   - Printed, not compared: order rows, the form's average and estimate, a press's figures, pool shares, last price.
+//   - "Signed in as the person" under the dock (TWO) is any words on the form's button but "Sign in".
+//   - A row that is not there is zero, in the model's rows and on the page alike: both missing agree.
+//   - Which market is shown, and its share token, are read from the closed Details' text, which no person sees.
+//   - "The same place" after the exchange's own address is three attributes; a miss is a red, and the walk goes on.
+//   - What to press is decided by attributes (the pressed tab, the form's side and kind), not by words.
+//   - A balance's row is found by its token's number; the token's name in the row is not read.
+//   - Tokens and "Expires" are chosen from their lists by value; the option's words are not read.
+//   - Home's own word (window.__home), not the bar's words, says who is signed in and which app is in front.
+//   - "In wallet" is the row's fourth cell; its heading is not read.
+//   - The tab against the window (B1, ONE) is the same page for the same person, twice: the person, not the figures.
+//   - The first market's fee goes from the sheet's own field into the model; nobody trades there to show another.
+//   - "The wallet's own figure" is the walk's arithmetic since set-up; the wallet's page is read twice after it.
+//   - The newest order is the last row of Open orders; the History's newest line is its first.
+//   - The model's numbers for markets, share tokens and ONE's first order are reckoned by the walk, not read from it.
+//   - B9's three steps do not stop the walk and lean on each other: one that fails makes the next fail otherwise.
+//   - B9's third person: Balances and Open orders draw "none" before the node answered; a later leak is not seen.
+//   Looked at by nothing here, either: which Ex package the chain has, and that EX_VEC is of the same tree; the
+//   model's settings (32 levels, no rules) against the chain's; the sign-up service's limits (three sign-ups a run,
+//   counted over a day); a keeper that does not answer the last question counts as no request refused. And these
+//   waits end on Home's own word or on one look: the sign-up's and the sign-out's end, the Live badge, Home's bar
+//   that offers to block an app, the first wait for the page's markets (which is outside any step).
+//
+//   EX_VEC=<ex-vec built from this tree>   ENGINE=chromium|webkit   [STOP=<place>]   node ex-walk.mjs
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { HOST, OUT, PORT, ROOT, handOff, keeper, originOf, pushAsProducer, cli } from "./chain-lib.mjs";
+import { HOST, OUT, PORT, ROOT, handOff, keeper, originOf, pushAsProducer } from "./chain-lib.mjs";
 import {
-    ENGINE, HOME, T, ZONE, askNode, check, closeBrowser, counts, frameOf, freeName, homeScreen, homeState, hostOf, inView, note, notes, openApp, person, press, red, reds,
-    shot, signIn, signOut, signUp, step, storeList, type, until, words, scrolled,
+    ENGINE, HOME, STOP, T, ZONE, askNode, check, closeBrowser, counts, frameOf, freeName, homeAtRest, homeScreen, homeState, hostOf, inView, note, notes, openApp, person, press, red,
+    reds, shot, signIn, signOut, signUp, step, type, until, words, scrolled,
 } from "./walk-lib.mjs"; // prettier-ignore
 import { pooled } from "./pooled.mjs";
 import {
     PB, PQ, PLACES, SCALE, SETUP, addFromStore, addInStore, answerWallet, atoms, ex, gold, inWallet, moved, namedByHome, notNow, offers, own, sends, sent, sentence, silver, takeToken, tally,
     tokens, walletAsk,
 } from "./ex-page.mjs"; // prettier-ignore
+import { comesBackTo, historyAgainst, historyAnswer, marksOf, restingAgainst, shownOf, verdict, walletMoves } from "./walk-rules.mjs";
 
 const EX_VEC = process.env.EX_VEC;
 if (!EX_VEC || !fs.existsSync(EX_VEC)) throw new Error("EX_VEC: the model's tool, built from this tree (cargo build -p ex-model --bin ex-vec)");
-const hand = handOff();
+handOff();
 // (The walk's own files: in the keeper's run folder, which has the place, or with another's chain in the walker's
 // own folder. After the hand-off was read: nothing is made where no chain is up.)
 fs.mkdirSync(path.join(OUT, "walk"), { recursive: true });
@@ -175,7 +206,11 @@ const rowOf = (vector, account, token) => BigInt(vector.final.rows.find((r) => r
 // ------------------------------------------------------------------ the walk
 const from = Date.now();
 let one, two;
-const stopHere = (name) => process.env.STOP === name;
+/** WHERE THE RUN WAS ASKED TO STOP (STOP=<place>), it stops; and it ends as a run that was stopped, never as the whole walk (walk-rules.mjs, `verdict`). */
+const stopHere = (name) => {
+    if (STOP === name) throw Object.assign(new Error("stopped where asked"), { stopped: true, asked: name });
+};
+let stoppedAt;
 try {
     // THIS WALK'S PREMISE: NOTHING OF THE EXCHANGE'S SECOND STAGE IS OPEN ON THE CHAIN. The model it replays beside
     // the page has nothing open: no margin, no speed limit of the pool, no coarser grid far from the average. A part
@@ -229,7 +264,7 @@ try {
             return `the wallet: ${have[0]} atoms of aurum (${PB} places) and ${have[1]} of argent (${PQ} places)`;
         });
     } // prettier-ignore
-    if (stopHere("tokens")) throw Object.assign(new Error("stopped where asked"), { stopped: true });
+    stopHere("tokens");
 
     // ---------------------------------------------------------------- B1: added from Home, opened, the dock's bar
     let exOne;
@@ -278,6 +313,15 @@ try {
     const would = (sender, action, args) => model(accounts, funds, [...steps, { sender, action, args }]).steps.at(-1).expect;
     // (A withdrawal is the wallet's transfer and no step of the model's: what was taken out is taken off the model's figure.)
     const out = new Map();
+    // WHAT EACH DID THAT IS A LINE OF THEIR HISTORY, in the order it was done, as the model answered it; and their
+    // orders that rest when the history is looked at (B7 compares the page's lines with these: walk-rules.mjs,
+    // `historyAgainst`). A line: a trade made as the taker, proceeds paid, a pool entered or left. No line: an order
+    // that only rests, and a cancel of an order nothing of which was bought (it pays no proceeds).
+    const HIST = { one: [], two: [] }, REST = { one: [], two: [] }; // prettier-ignore
+    /** A trade as the taker, as the model answered the take: the price a person reads is the quote paid by the base got. */
+    const tookLine = (says, result, feeIn) => ({ what: "FILL", says, base: BigInt(result.base), quote: BigInt(result.quote), price: Number(result.quote) / Number(result.base) / SCALE, fee: [BigInt(result.fee), feeIn] });
+    const poolLine = (what, [base, quote]) => ({ what, says: what === "ENTER" ? "Enter pool" : "Exit pool", base, quote });
+    let oneOrder; // (the number the chain gave ONE's offer: its payout's line names it)
     /** The pools' share tokens the walk reads: [the chain's token, the model's, what it is]. */
     const pools = [];
     let M1 = 0, M2 = 0, MM = 0; // the market shown first; the people's own, on the chain and in the model
@@ -383,6 +427,7 @@ try {
             paidIn("one", 1, FIRST.gold);
             paidIn("one", 2, FIRST.silver);
             did("one", "createMarket", { base: 1, quote: 2, baseAmount: String(FIRST.gold), quoteAmount: String(FIRST.silver), feePpm: fee });
+            HIST.one.push(poolLine("ENTER", [FIRST.gold, FIRST.silver])); // (a market made is its maker's entry)
             // THE MARKET STANDS, and is the one shown, with no other press.
             await exOne.scope.locator("#strip #pair").waitFor({ timeout: T });
             await until(`the market's name, ${PAIR}`, async () => (await exOne.pair()) === PAIR);
@@ -417,7 +462,7 @@ try {
         await shot(one, one.page, "b2-market");
         return `"${await exOne.text("#strip")}"${price ? `; the first market's price as written: ${price}` : ""}`;
     });
-    if (stopHere("open")) throw Object.assign(new Error("stopped where asked"), { stopped: true });
+    stopHere("open");
 
     // ---------------------------------------------------------------- B3 under Home's dock: the wallet's page shows over ours
     await step(one, "B3 Balances, Deposit: the sheet says what is in the wallet; where the wallet was not shown yet, the sheet's Show brings the wallet's own page over ours, named by Home, and allowed, the sheet is as it was", async () => {
@@ -454,7 +499,7 @@ try {
         check((await exOne.text("#dlg h3")) === "Transfer" && (await exOne.text("#mv-unit")) === argent, "the dialog is not as it was");
         return `${says ? `the wallet: "${says.slice(0, 120)}…"` : "the wallet was shown when the first market was made: no press here"}; the dialog: "${await exOne.text("#mv-r-avail")}"; ${tally(one, pushes)}`;
     });
-    if (stopHere("read")) throw Object.assign(new Error("stopped where asked"), { stopped: true });
+    stopHere("read");
 
     // ---------------------------------------------------------------- E: a press that did not do its work, said by its kind
     // THE WALLET'S QUESTION ENDS WITH NO APPROVAL, twice, each time in its own way: closed by Home's own "×" over it
@@ -510,7 +555,7 @@ try {
         await shot(one, page, "e-declined");
         return `the wallet: ${sentence(first)}; closed by Home's × ("${close}"): the sheet says "${UNANSWERED}", and behind Details "${came}"; asked again, the wallet: ${sentence(second)}; declined: the sheet says "Declined"${details ? ", with Details beside it" : ", with no Details (there is no more to it)"}${offered ? "; Home's bar offered to block the app for asking again at once: Not now" : ""}; ${tally(one, pushes)}`;
     });
-    if (stopHere("said")) throw Object.assign(new Error("stopped where asked"), { stopped: true });
+    stopHere("said");
     await step(one, "B3 a deposit of 2,000 argent: ONE press of Deposit, the wallet's page over ours, Approve, and it is in", async () => {
         one.markPrompts();
         const pushes = one.pushes.length;
@@ -556,6 +601,7 @@ try {
         paidIn("one", 1, gold("100"));
         MM = pools.length + 1;
         did("one", "createMarket", { base: 1, quote: 2, baseAmount: String(gold("100")), quoteAmount: String(silver("200")), feePpm: FEE });
+        HIST.one.push(poolLine("ENTER", [gold("100"), silver("200")]));
         M2 = await until("the new market is shown", async () => ((await exOne.text("#feestat")) === `${feeText}%` ? exOne.shown() : 0));
         check(M2 > M1, `the market shown is ${M2}`);
         const share = await shareOf(exOne);
@@ -570,7 +616,7 @@ try {
     // WHAT WAS MET ON A NODE: after a market paid in from the wallet the page kept the wallet's figure of before, until
     // the person's next action. The figure is the wallet's own live answer now: looked at here, and nothing pressed.
     await step(one, "B2 what the page says is in the wallet after the market that took 100 aurum from it: the wallet's own, with no press", async () => walletFigure(one, exOne, [[GOLD, PB, purse.one.gold], [SILVER, PQ, purse.one.silver]], "AFTER A MARKET PAID IN FROM IT"));
-    if (stopHere("figure")) throw Object.assign(new Error("stopped where asked"), { stopped: true });
+    stopHere("figure");
 
     // C: A 64-BIT AMOUNT BEYOND 2^53, as decimal text from the page through the supervisor's check of the plugin's arguments, the wallet, and back.
     await step(one, "C a deposit of 1,000,000,000,000.0001 aurum (more than 2^53 atoms): the page's decimal text is taken, to the atom", async () => {
@@ -615,6 +661,7 @@ try {
         did("one", "placeLimit", order);
         await exOne.atab("orders");
         await until("one open order", async () => (await exOne.count("#acct tr[data-mark]")) === 1);
+        oneOrder = await exOne.scope.locator("#acct tr[data-mark]").first().getAttribute("data-mark");
         const row = await exOne.text("#acct tr[data-mark]");
         const { said } = await figures([["one", exOne]], "after the order is placed");
         return `typed 2.5, "Rests at ${rests}" (the model: ${g.m} × 2^${g.x} atoms an atom, ${grid}); "${row}"; the model: ${said}; ${tally(one, pushes)}`;
@@ -716,9 +763,10 @@ try {
         const { vector, said } = await figures([["two", exTwo], ["one", exOne]], "after the take");
         tape = vector.steps[steps.length - 1].expect;
         check(tape.refused === null, `the model refuses the take: ${tape.refused}`);
+        HIST.two.push(tookLine("Bought", tape.result, "quote"));
         return `the form: ${preview}; the page: "${toast}"; the model: ${JSON.stringify(tape.result)}; ${said}; ${tally(two, pushes)}`;
     });
-    if (stopHere("take")) throw Object.assign(new Error("stopped where asked"), { stopped: true });
+    stopHere("take");
     await step(two, "B4 the tape shows the trade at the price reached, on both pages", async () => {
         const traded = tape.events.filter((e) => e.name === "traded");
         check(traded.length >= 1, `the model's take has ${traded.length} trades`);
@@ -753,8 +801,11 @@ try {
         await exOne.send(collect, "Open orders: Collect");
         await exOne.toast("Collected");
         did("one", "claim", { order: "1" });
+        // (What the collect paid, of each token: the model's figure of ONE's balance after it, less the one before it.)
+        const prior = model(accounts, funds, steps.slice(0, -1));
         const { vector, said } = await figures([["one", exOne], ["two", exTwo]], "after the collect");
         check(vector.steps[steps.length - 1].expect.refused === null, `the model refuses the collect: ${vector.steps[steps.length - 1].expect.refused}`);
+        HIST.one.push({ what: "PAYOUT", says: "Order paid out", order: oneOrder, base: rowOf(vector, "one", 1) - rowOf(prior, "one", 1), quote: rowOf(vector, "one", 2) - rowOf(prior, "one", 2) });
         return `the row said "${row}"; the model: ${said}; ${tally(one, pushes)}`;
     });
 
@@ -842,6 +893,7 @@ try {
         shares = BigInt(vector.steps[steps.length - 1].expect.result.shares);
         const paidIn = vector.steps[steps.length - 1].expect.result.paidIn;
         poolSeen.in = [BigInt(paidIn.base), BigInt(paidIn.quote)];
+        HIST.two.push(poolLine("ENTER", poolSeen.in));
         check(shares > 0n && rowOf(vector, "two", MM + 2) === shares, `the model gives ${shares} shares`);
         await exTwo.atab("pool");
         await until("the pool tab says the shares", async () => atoms((await exTwo.text("#myshares")).split("·")[0], PB) === shares);
@@ -867,6 +919,7 @@ try {
         const { vector, said } = await figures([["one", exOne], ["two", exTwo]], "after the sale");
         const answer = vector.steps[steps.length - 1].expect;
         check(answer.refused === null && answer.result.levels === 0, `the model's sale: ${JSON.stringify(answer.result ?? answer.refused)}`);
+        HIST.one.push(tookLine("Sold", answer.result, "base"));
         return `the model: ${JSON.stringify(answer.result)}; ${said}; ${tally(one, pushes)}`;
     });
     await step(two, "B6 TWO leaves the pool with all the shares", async () => {
@@ -892,6 +945,7 @@ try {
         const came = [(await exTwo.available(GOLD)) - had[0], (await exTwo.available(SILVER)) - had[1]];
         if (!back || atoms(back[0], PB) !== came[0] || atoms(back[1], PQ) !== came[1]) red(two.tag, `LEAVING THE POOL, THE SHEET SAID "${out}" WOULD COME BACK (the page calls the two tokens "${called.join('" and "')}"); what came (the model's, to the atom) is ${came[0]} atoms of aurum and ${came[1]} of argent`);
         poolSeen.out = came;
+        HIST.two.push(poolLine("EXIT", came));
         return `the sheet said "${out}"; what came back: ${came[0]} atoms of aurum and ${came[1]} of argent, the model's; the model: ${said}; ${tally(two, pushes)}`;
     });
 
@@ -921,29 +975,60 @@ try {
         const answer = vector.steps[steps.length - 1].expect;
         const after = await exTwo.available(SILVER);
         check(answer.refused === null && two.pushes.length - pushes === 1 && after < before, `the model: ${JSON.stringify(answer.result ?? answer.refused)}; ${two.pushes.length - pushes} transactions; Available ${before} then ${after}`);
+        REST.two.push({ side: "Buy", left: BigInt(answer.result.rested) });
         await exTwo.atab("orders");
         await until("the bid's row", async () => (await exTwo.count("#acct tr[data-mark]")) >= 1);
         return `right after the last key the button was ${atOnce.off ? `off ("${atOnce.says}")` : `on, over "Rests at ${atOnce.rests}"`}; pressed ("${label}") over "Rests at ${ready.rests}"; Available ${before} then ${after} atoms of argent; the model: ${said}; "${await exTwo.text("#acct tr[data-mark]")}"; ${tally(two, pushes)}`;
     });
-    // ---------------------------------------------------------------- B7: the history, which the token service does not let be read
-    for (const [p, x] of [[one, exOne], [two, exTwo]]) {
-        await step(p, "B7 History: not read is not none (Not available, with Refresh); what the node said is behind Details", async () => {
+    // ---------------------------------------------------------------- B7: the history
+    // ONE OF TWO THINGS IS WALKED, and the step's line says which. WHERE THE NODE ANSWERS THE HISTORY: the page's lines
+    // are what the person did, each compared with the model's answer to that step (`HIST`, `REST`, above; walk-rules.mjs
+    // `historyAgainst`, `restingAgainst`): what it is, the amount to the atom, and, where the window shows them, the
+    // market, a trade's price and its fee. WHERE IT DOES NOT (a node whose token service does not let it be read): not
+    // read is not none, the page says so with its one button, and what the node said is behind Details.
+    // THE TWO TOKENS ARE CALLED WHAT THE PAGE CALLS THEM IN THE MARKET: the names its strip writes over their handles
+    // (pooled.mjs, `namesOf`), read from the page and never written into the walk; a line's market cell writes the two
+    // with " / " between them. The walk's two markets are of the same two tokens, and the page calls them the same in
+    // both. IN WEBKIT the words are compared with their spaces left out, in Chromium word for word (walk-rules.mjs,
+    // `spaceless`, says why): the engine is handed to the rule.
+    for (const [p, x, who] of [[one, exOne, "one"], [two, exTwo, "two"]]) {
+        await step(p, "B7 History: where the node answers it, its lines are what the person did, each compared with the model, and so are the orders that rest; where it does not, not read is not none (Not available, with Refresh), and what the node said is behind Details", async () => {
             await x.atab("history");
             // (Read, it shows the person's resting orders and their lines; with neither, that there is none yet.)
             await until("the history's answer", async () => (await x.count("#acct #unread")) + (await x.count("#acct tr[data-seq]")) + (await x.count("#acct tr[data-resting]")) + (await x.count("#acct .empty")) > 0);
+            if ((await x.count("#acct #unread")) === 0) {
+                // ANSWERED. Newest first on the page. (The line of the person's last action comes with its block: looked at until it is there.)
+                const wanted = [...HIST[who]].reverse(), rests = [...REST[who]].reverse(); // prettier-ignore
+                const called = await x.names();
+                check(called.length === 2 && called.every(Boolean), `the market's strip does not name its two tokens: ${JSON.stringify(called)}`);
+                const OF = { pair: `${called[0]} / ${called[1]}`, base: [called[0], PB], quote: [called[1], PQ] };
+                const compared = async () => {
+                    const drawn = await x.history();
+                    const against = historyAgainst(drawn.lines, wanted, OF, ENGINE);
+                    return { drawn, against, wrong: [...against.wrong, ...restingAgainst(drawn.resting, rests, OF, ENGINE)] };
+                };
+                const got = await until("the history says what the person did", async () => {
+                    const now = await compared();
+                    return now.wrong.length ? undefined : now;
+                }, 30000).catch(compared); // prettier-ignore
+                await shot(p, x.page, "b7-history");
+                check(got.wrong.length === 0, `THE HISTORY IS NOT WHAT ${who.toUpperCase()} DID: ${got.wrong.join("; ")} (the page's lines: ${got.against.said.map((said) => `"${said}"`).join("; ") || "none"})`);
+                return `answered: ${got.against.compared} lines compared with the model, ${got.drawn.resting.length} resting orders${got.against.others ? `; ${got.against.others} more lines are the wallet's transfers, not compared` : ""}${got.drawn.mark ? `; the page marks the list "${got.drawn.mark}"` : ""} — ${got.against.said.map((said) => `"${said}"`).join("; ") || "no line"}`;
+            }
+            // NOT AVAILABLE.
             const panel = await x.text("#acct");
-            if ((await x.count("#acct tr[data-seq]")) + (await x.count("#acct tr[data-resting]"))) return `the history is read: ${await x.count("#acct tr[data-resting]")} resting orders, ${await x.count("#acct tr[data-seq]")} lines ("${panel.slice(0, 160)}")`;
             check((await x.text("#acct #unread .badge")) === "Not available" && (await x.count("#acct #reread")) === 1, `the panel says "${panel}"`);
             check(!/No history/.test(panel), `the panel says "${panel}"`);
             await inView(x.page, x.scope.locator("#acct #unread"), "Not available");
+            await inView(x.page, x.scope.locator("#acct #reread"), "Refresh");
             await x.press("#details summary", "Details");
             const why = ((await x.scope.locator("#detailtext").textContent()) ?? "").split("\n").find((line) => line.startsWith("history could not be read")) ?? "";
             check(why.length > "history could not be read: ".length, `Details says "${why}"`);
             check(!panel.includes(why.slice(27, 60)), "the node's words are on the panel");
             await shot(p, x.page, "b7-history");
             await x.press("#details summary", "Details, closed again");
-            return `the panel: "${panel}"; Details: "${why}"`;
-        });
+            return `not available: Refresh shown; the panel: "${panel}"; Details: "${why}"`;
+        }, { fatal: false }); // prettier-ignore
     }
 
     // ---------------------------------------------------------------- B7: a pool entered or left is a line of the person's own history
@@ -987,28 +1072,46 @@ try {
         await until("50 argent fewer", async () => (await exOne.available(SILVER)) === before - silver("50"));
         out.set("one 2", silver("50"));
         purse.one.silver += silver("50");
+        // THE WALLET'S PAGE WAS SHOWN, ONCE, AND SAID WHAT MOVES: 50 argent out of ONE's account at the exchange, to the atom.
+        check(asked.length === 1 && walletMoves(asked[0], "out", "argent", PQ) === silver("50"), `A WITHDRAWAL OF 50 ARGENT, AND THE WALLET'S PAGE ${asked.length ? `SAID: "${asked.map((said) => said.slice(0, 200)).join('" then "')}"` : "WAS NOT SHOWN"}`);
         const shown = (await exOne.balances()).find((r) => r.token === SILVER)?.cells[3];
         const wallet = await inWallet(one, SILVER);
         exOne.scope = await openApp(one, "ex");
         const again = (await exOne.balances()).find((r) => r.token === SILVER)?.cells[3];
         check(wallet === purse.one.silver, `the wallet has ${wallet} atoms of argent; with the 50 back it should hold ${purse.one.silver}`);
         if (shown === "—" || atoms(shown, PQ) !== wallet) red(one.tag, `AFTER THE WITHDRAWAL the page said "${shown}" argent in the wallet; the wallet has ${wallet} atoms (opened again, the page says "${again}")`);
-        return `the wallet's page: ${asked.length ? `"${asked[0].slice(0, 130)}"` : "NOT SHOWN"}; In wallet on the page right after: "${shown}", the wallet's own figure ${wallet} atoms, the page opened again: "${again}"; ${tally(one, pushes)}`;
+        return `the wallet's page, shown once, moves 50 argent out: "${asked[0].slice(0, 130)}"; In wallet on the page right after: "${shown}", the wallet's own figure ${wallet} atoms, the page opened again: "${again}"; ${tally(one, pushes)}`;
     });
 
     // ---------------------------------------------------------------- the exchange's own address, signed in
     const place = () => `/?market=${M2}&atab=balances`;
-    /** What a page of the exchange's shows of a person: the form's button and Available, the balances that are not nothing, the open orders. */
     const zero = (text, places) => text === "—" || text === "" || atoms(text.split(" ")[0], places) === 0n;
+    /**
+     * WHAT A PAGE OF THE EXCHANGE'S SHOWS OF A PERSON, EACH PANEL LOOKED AT ONLY ONCE IT HAS DRAWN: the form's button
+     * and Available; the History; the balances that are not nothing; the open orders. A panel that has drawn nothing
+     * yet shows nothing of anybody, and a look at it is no look.
+     *
+     * THE HISTORY IS WAITED FOR FIRST, until it says something of itself (walk-rules.mjs, `historyAnswer`: lines,
+     * its mark, or "No history yet", which the page says only of an answer). Balances and Open orders are then
+     * waited for until each has its own empty state or a row; AS THE PAGE IS BUILT THEY DRAW THAT EMPTY STATE BEFORE
+     * THE NODE HAS ANSWERED, so of the three only the History's word says that this page has heard about this person.
+     */
     const look = async (x) => {
         await x.section("order");
-        await until("the form's button", async () => (await x.text("#go")) !== "");
+        await until("the form's button and its Available", async () => (await x.text("#go")) !== "" && (await x.text("#avail")) !== "");
         const form = { go: await x.text("#go"), avail: await x.text("#avail") };
+        await x.atab("history");
+        const history = await until("the History says something of itself: lines, its mark, or that there is none yet", async () => {
+            const drawn = await x.history();
+            const says = historyAnswer(drawn, await x.text("#acct .empty"));
+            return says ? { says, lines: drawn.lines.length, resting: drawn.resting.length } : undefined;
+        });
         await x.atab("balances");
-        await until("the balances", async () => (await x.count("#firstdeposit")) + (await x.count("#acct tr[data-token]")) > 0, 20000).catch(() => {});
+        await until("Balances drawn: its empty state, or a row", async () => (await x.count("#firstdeposit")) + (await x.count("#acct tr[data-token]")) > 0);
         const rows = (await x.balances()).filter((r) => !zero(r.available, PLACES.get(r.token) ?? PB));
         await x.atab("orders");
-        return { ...form, rows, orders: await x.count("#acct tr[data-mark]") };
+        await until("Open orders drawn: its empty state, or a row", async () => (await x.text("#acct .empty")) === "No open orders" || (await x.count("#acct tr[data-mark]")) > 0);
+        return { ...form, history, rows, orders: await x.count("#acct tr[data-mark]") };
     };
     await step(one, "B1 ONE opens the exchange's own address in a new tab, signed in at Home: the tab is handed to Home with the exchange open at the same place and ONE's figures; nothing is drawn, framed or asked at the exchange's own address", async () => {
         const mine = [await exOne.available(GOLD), await exOne.available(SILVER)];
@@ -1034,52 +1137,86 @@ try {
 
     // ---------------------------------------------------------------- B9: signed out; another person in the same browser; back
     let before = [];
-    await step(one, "B9 ONE signs out in Home; the exchange's own address in a tab then ends at the network's sign-in page, which names the exchange and the place asked for as where to come back to (or in Home, as nobody), and nothing of ONE's is shown anywhere on the way", async () => {
+    await step(one, "B9 ONE signs out in Home; the exchange's own address in a tab then comes to rest at the network's sign-in page, which names the exchange at the place asked for as where to come back to (or in Home, as nobody, at that place), and nothing of ONE's is shown in any document of the tab", async () => {
         before = [await exOne.available(GOLD), await exOne.available(SILVER)];
+        // ONE'S OWN FIGURES, as ONE's page writes them while ONE is signed in (walk-rules.mjs, `marksOf`): what no
+        // document of the tab may show once ONE has left.
+        const cells = (await exOne.rows()).flatMap((row) => row.cells);
+        const marks = marksOf(cells);
+        check(marks.length > 0, `ONE's Balances have no figure that is ONE's to a reader (eight digits or more), so nothing could be looked for after the sign-out: ${JSON.stringify(cells)}`);
         await one.page.bringToFront();
         await signOut(one);
         const tab = await one.context.newPage();
         const went = await ownAddress(one, tab, place(), null);
+        // IN HOME THE TAB IS LOOKED AT ONCE IT HAS COME TO REST (walk-lib.mjs, `homeAtRest`): Home has its own word
+        // before it draws a screen, frames the exchange or takes a visitor into the sign-in round; looked at in
+        // between, the tab has no frame of the exchange's and no figure, whatever comes.
+        const rest = went.ended === "Home" ? await homeAtRest(tab) : { at: went.ended, screen: "" };
         const where = tab.url().slice(0, 110);
-        // WHEREVER THE TAB ENDED, no figure of the person who left is on it, and no page of the exchange's is drawn for them.
+        const placeOf = (url) => {
+            try {
+                const u = new URL(url);
+                return `${u.host.split(".")[0]}${u.pathname}`;
+            } catch {
+                return "no address";
+            }
+        };
+        // WHEREVER THE TAB CAME TO REST, no page of the exchange's is drawn there for the person who left.
         const frame = frameOf(tab, "ex");
         let shown = "no page of the exchange's";
         if (frame) {
             const at = ex(one, tab, frame);
-            await until("the page under the dock", async () => (await at.count("#go")) > 0, 20000).catch(() => {});
+            const drew = await until("the page under the dock", async () => (await at.count("#go")) > 0, 20000).then(() => true, () => false); // prettier-ignore
             const form = { go: await at.text("#go"), avail: await at.text("#avail"), rows: await at.count("#acct tr[data-token], #acct tr[data-mark]") };
-            shown = `the exchange under the dock, for nobody: button "${form.go}", Available "${form.avail}", ${form.rows} rows of the account`;
+            shown = drew ? `the exchange under the dock, for nobody: button "${form.go}", Available "${form.avail}", ${form.rows} rows of the account` : `a frame at the exchange's address under the dock with no page of the exchange's in it (${placeOf(frame.url())}: "${words(await frame.locator("body").innerText().catch(() => "")).slice(0, 100)}")`;
             // WHO THE PERSON IS, the page is told by the supervisor (it asks its plugin, as always, and knows nobody else's
             // word). Where Home in this very tab knows nobody and the page is drawn for the person who left all the
             // same, the supervisor still names them: said in red as what it is, with both, and the walk goes on.
-            if (!(form.go === "Sign in" && zero(form.avail, PQ) && form.rows === 0)) {
+            if (drew && !(form.go === "Sign in" && zero(form.avail, PQ) && form.rows === 0)) {
                 const home = await homeState(tab);
                 const bar = words(await tab.locator("body").innerText().catch(() => "")).slice(0, 90);
                 red(one.tag, `${home.account === null ? "OUTSIDE EX: " : ""}SIGNED OUT IN HOME, THE EXCHANGE UNDER THE DOCK IS DRAWN FOR THE PERSON WHO LEFT: ${shown}. Home in that tab knows ${home.account ?? "nobody"} (its bar: "${bar}")${home.account === null ? "; the supervisor in the same tab still names the account that signed out to the exchange's plugin" : ""}`);
             }
         }
+        // NO FIGURE OF ONE'S IS IN THE TAB: EVERY document of it is read, its own page and each frame at any depth (an
+        // app's page is a frame under Home's dock, and a frame's words are not its page's).
+        const texts = [];
+        for (const f of tab.frames()) texts.push({ where: `${f === tab.mainFrame() ? "the tab's page" : "a frame"} (${placeOf(f.url())})`, text: await f.evaluate(() => document.body?.innerText ?? "").catch(() => "") });
+        const left = shownOf(texts, marks);
+        check(left.length === 0, `SIGNED OUT, THE TAB STILL SHOWS FIGURES OF THE PERSON WHO LEFT: ${left.join(", ")}`);
         const body = words(await tab.locator("body").innerText().catch(() => ""));
         check(!body.includes("prod.aurum") && !/\d{3},\d{3}/.test(body), `SIGNED OUT, THE TAB SHOWS FIGURES: "${body.slice(0, 200)}"`);
         check(!metThere(went), `AT THE EXCHANGE'S OWN ADDRESS: ${metThere(went)}`);
-        const st = went.ended === "Home" ? await homeState(tab) : {};
+        const st = rest.at === "Home" ? await homeState(tab) : {};
         // THE RULE (the owner's, 19 Dec 2026): somebody who is not signed in, at a place that needs an account, is taken
-        // to the network's sign-in page, with that place as where they come back to. So the tab ends THERE, naming the
-        // exchange and the place that was asked for; or in Home, as nobody. Where it ends anywhere else, or in Home as
-        // somebody, the exchange's page had no part in it (it draws nothing and hands the tab on when it is served; a
-        // load the node did not serve never reached it): OUTSIDE EX.
+        // to the network's sign-in page, with that place as where they come back to. So the tab rests THERE, naming the
+        // exchange at the place that was asked for (by the exchange's own address where the node sent the tab, by Home's
+        // address of it where Home did: walk-rules.mjs, `comesBackTo`); or in Home, as nobody, AT THAT PLACE (Home's
+        // sign-in comes back to the tab's own address). Where it rests anywhere else, or in Home as somebody, the
+        // exchange's page had no part in it (it draws nothing and hands the tab on when it is served; a load the node
+        // did not serve never reached it): OUTSIDE EX. A place lost between the exchange's own address and Home is
+        // the exchange's where the address it handed to Home did not carry it.
+        const carried = went.urls.some((url) => url.includes("//home.") && url.includes(`market=${M2}`));
+        const way = `${where}; the way: ${went.way.join(" → ")}${went.ended === "Home" && rest.at !== "Home" ? " → (Home took the tab on) supervisor/sign-in.html" : ""}`;
         let back = "";
-        if (went.ended === "the network's sign-in page") {
+        if (rest.at === "the network's sign-in page") {
             const at = new URL(tab.url());
-            back = `${at.searchParams.get("app") ?? ""}${at.searchParams.get("path") ?? ""}`;
-            if (back !== `ex${place()}`) red(one.tag, `OUTSIDE EX: SIGNED OUT IN HOME, THE NETWORK'S SIGN-IN PAGE DOES NOT NAME THE PLACE ASKED FOR AS WHERE TO COME BACK TO: it names "${back}", and the exchange's own address was asked for ${place()} (${where}; the way: ${went.way.join(" → ")})`);
-        } else if (went.ended !== "Home") red(one.tag, `OUTSIDE EX: SIGNED OUT IN HOME, THE EXCHANGE'S OWN ADDRESS ENDED NEITHER AT THE NETWORK'S SIGN-IN PAGE NOR IN HOME but at ${went.ended} (${where}; the way: ${went.way.join(" → ")})`);
-        else if (st.account !== null) red(one.tag, `OUTSIDE EX: SIGNED OUT IN HOME, HOME IN A NEW TAB IS STILL ${st.account}`);
+            const [app, path] = [at.searchParams.get("app") ?? "", at.searchParams.get("path") ?? ""];
+            back = `${app}${path}`;
+            if (!comesBackTo(app, path, place())) red(one.tag, `${app === "home" && !carried ? "" : "OUTSIDE EX: "}SIGNED OUT IN HOME, THE NETWORK'S SIGN-IN PAGE DOES NOT NAME THE EXCHANGE AT THE PLACE ASKED FOR AS WHERE TO COME BACK TO: it names "${back}", and the exchange's own address was asked for ${place()} (${way})`);
+        } else if (rest.at !== "Home") red(one.tag, `OUTSIDE EX: SIGNED OUT IN HOME, THE EXCHANGE'S OWN ADDRESS ENDED NEITHER AT THE NETWORK'S SIGN-IN PAGE NOR IN HOME but at ${rest.at} (${way})`);
+        else {
+            if (st.account !== null) red(one.tag, `OUTSIDE EX: SIGNED OUT IN HOME, HOME IN A NEW TAB IS STILL ${st.account}`);
+            const at = new URL(tab.url());
+            back = `home${at.pathname}${at.search}`;
+            if (!comesBackTo("home", `${at.pathname}${at.search}`, place())) red(one.tag, `${carried ? "OUTSIDE EX: " : ""}SIGNED OUT IN HOME, THE TAB RESTS IN HOME AWAY FROM THE PLACE ASKED FOR, and Home's sign-in comes back to where the tab is: the tab is at "${back}", and the exchange's own address was asked for ${place()} (${way})`);
+        }
         // (Said, and no red of this step: the exchange's own host answering the browser of somebody who signed out.)
         if (went.way.some((at) => at.startsWith("ex/") && !at.startsWith("ex/common/"))) note(one.tag, `after Home's sign-out the node still SERVED the exchange's page at its own address to that browser (a session of that host outlives the sign-out: outside Ex); the page drew nothing and handed the tab to Home, which knew nobody`);
         await shot(one, tab, "b9-signed-out");
         await tab.close();
         await one.page.bringToFront();
-        return `the way: ${went.way.join(" → ")}${enteredBy(went)}; ended: ${went.ended}${went.ended === "Home" ? `, as ${st.account ?? "nobody"}` : `, to come back to "${back}"`}, at ${where}; ${shown}; presses on the way: ${went.presses.length}`;
+        return `the way: ${went.way.join(" → ")}${enteredBy(went)}; came to rest: ${rest.at}${rest.at === "Home" ? `, as ${st.account ?? "nobody"}, with ${rest.screen} drawn` : went.ended === "Home" ? ", taken there by Home" : ""}, to come back to "${back}", at ${where}; ${shown}; ${texts.length} document(s) of the tab read for ${marks.length} figure(s) of ONE's: none there; presses on the way: ${went.presses.length}`;
     }, { fatal: false });
     const C = freeName("thr");
     await step(one, "B9 another person signs up in the browser ONE signed out of: under Home's dock the exchange shows them nothing of ONE's, and its own address in a tab is handed to Home as them, with their figures and never ONE's", async () => {
@@ -1088,7 +1225,7 @@ try {
         await signUp(one, C);
         const { page } = one;
         const under = await look(ex(one, page, await addFromStore(one)));
-        check(under.rows.length === 0 && under.orders === 0 && zero(under.avail, PQ), `UNDER THE DOCK THE NEW PERSON IS SHOWN: Available "${under.avail}", balances ${JSON.stringify(under.rows)}, ${under.orders} open orders (ONE had ${before.join(" and ")} atoms)`);
+        check(under.rows.length === 0 && under.orders === 0 && zero(under.avail, PQ) && under.history.lines + under.history.resting === 0, `UNDER THE DOCK THE NEW PERSON IS SHOWN: Available "${under.avail}", balances ${JSON.stringify(under.rows)}, ${under.orders} open orders, a History of ${under.history.says} (ONE had ${before.join(" and ")} atoms)`);
         await shot(one, page, "b9-another-person-under-the-dock");
         const tab = await one.context.newPage();
         const went = await ownAddress(one, tab, place(), C);
@@ -1096,13 +1233,13 @@ try {
         const frame = await until("the exchange under the dock in the tab", async () => ((await homeState(tab)).active === "ex" ? frameOf(tab, "ex") : undefined));
         check((await homeState(tab)).account === C, `SIGNED IN AT HOME AS ${C}, HOME IN THE TAB IS ${(await homeState(tab)).account}`);
         const theirs = await look(ex(one, tab, frame));
-        check(theirs.rows.length === 0 && theirs.orders === 0 && zero(theirs.avail, PQ), `ANOTHER PERSON'S FIGURES: signed in at Home as ${C}, the exchange opened from its own address shows Available "${theirs.avail}", ${theirs.rows.map((r) => `${r.available} of token ${r.token}`).join(", ") || "no balance"}, ${theirs.orders} open orders (${A}, who signed out, had ${before.join(" and ")} atoms)`);
+        check(theirs.rows.length === 0 && theirs.orders === 0 && zero(theirs.avail, PQ) && theirs.history.lines + theirs.history.resting === 0, `ANOTHER PERSON'S FIGURES: signed in at Home as ${C}, the exchange opened from its own address shows Available "${theirs.avail}", ${theirs.rows.map((r) => `${r.available} of token ${r.token}`).join(", ") || "no balance"}, ${theirs.orders} open orders, a History of ${theirs.history.says} (${A}, who signed out, had ${before.join(" and ")} atoms)`);
         check(!metThere(went), `AT THE EXCHANGE'S OWN ADDRESS: ${metThere(went)}`);
         await shot(one, tab, "b9-another-person-own-address-in-home");
         const where = tab.url().slice(0, 110);
         await tab.close();
         await page.bringToFront();
-        return `${C} under the dock: button "${under.go}", Available "${under.avail}", no balance, no order; from the exchange's own address: the way ${went.way.join(" → ")}${enteredBy(went)}, PRESSES on the way: ${went.presses.length}${went.presses.length ? ` ("${went.presses.join('", "')}")` : ""}, ended at ${where} as ${C}, button "${theirs.go}", Available "${theirs.avail}", no balance, no order; passkey asked: ${one.prompts().join(", ") || "nothing"}`;
+        return `${C} under the dock, each panel looked at once it had drawn: button "${under.go}", Available "${under.avail}", History "${under.history.says}", no balance, no order; from the exchange's own address (History "${theirs.history.says}"): the way ${went.way.join(" → ")}${enteredBy(went)}, PRESSES on the way: ${went.presses.length}${went.presses.length ? ` ("${went.presses.join('", "')}")` : ""}, ended at ${where} as ${C}, button "${theirs.go}", Available "${theirs.avail}", no balance, no order; passkey asked: ${one.prompts().join(", ") || "nothing"}`;
     }, { fatal: false });
     await step(one, "B9 the other person signs out and ONE signs in again with the passkey: the same figures as before, and TWO's page has TWO's own", async () => {
         await one.page.bringToFront();
@@ -1137,7 +1274,8 @@ try {
         return `no refusal by the exchange's page's policy in ${one.all.length + two.all.length} lines the pages wrote${others.length ? ` (${others.length} by other pages' own)` : ""}; the exchange's page answers ${served.status} from the node to nobody`;
     });
 } catch (e) {
-    if (!e?.stopped) {
+    if (e?.asked) stoppedAt = e.asked;
+    else if (!e?.stopped) {
         counts.fail += 1;
         console.log(`FAIL the walk itself: ${e?.stack ?? e}`);
     }
@@ -1154,7 +1292,8 @@ try {
     if (scrolled.size) console.log(`note reached by scrolling the page, as a long page is: ${[...scrolled].join("; ")}`);
     for (const r of reds) console.log(`red  ${r}`);
     const outside = reds.filter((r) => r.includes("OUTSIDE EX:")).length;
-    console.log(`ex walk ${ENGINE}: ${counts.ok} passed, ${counts.fail + (reds.length ? 1 : 0)} failed (${reds.length} red${outside ? `, ${outside} of them outside Ex` : ""}), ${((Date.now() - from) / 1000).toFixed(0)} s`);
-    process.exitCode = counts.fail || reds.length ? 1 : 0;
+    const end = verdict({ engine: ENGINE, ok: counts.ok, fail: counts.fail, reds: reds.length, outside, seconds: ((Date.now() - from) / 1000).toFixed(0), stopped: stoppedAt });
+    console.log(end.line);
+    process.exitCode = end.code;
 }
 void [HOST, PORT, HOME, type];

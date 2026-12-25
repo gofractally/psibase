@@ -1,8 +1,21 @@
+//! THE BRIDGE'S ROWS. Each is one of two things, and each table says which:
+//!
+//! - HISTORY: a credited deposit (`DepositTable`), a FINISHED request (paid
+//!   or cancelled, `RequestTable`), a SETTLED batch (`BatchTable`) with its
+//!   revisions, signatures and signing links. Kept `HISTORY_SECONDS` (548
+//!   days) from the time on the row, then removed by the clean-up (`lib.rs`,
+//!   "HISTORY AND ITS CLEAN-UP"): nothing the bridge decides reads one.
+//! - WHAT THE BRIDGE DECIDES BY, NEVER REMOVED: an open request, an
+//!   outstanding batch, and every other table: the outputs (`UtxoTable`: the
+//!   guard against a second credit), the bridge's transactions (`TxTable`:
+//!   the guard that one is no deposit), addresses, scripts, keys, the
+//!   config, the fees, the window.
 use btcbridge_core as btc;
 use psibase::AccountNumber;
 #[psibase::service_tables]
 pub mod tables {
     use super::*;
+    /// The bridge's state. NEVER REMOVED.
     #[table(name = "ConfigTable", index = 0)]
     #[derive(
         Clone,
@@ -31,6 +44,7 @@ pub mod tables {
         #[primary_key]
         fn pk(&self) {}
     }
+    /// A deposit address and whose it is, for good. NEVER REMOVED.
     #[table(name = "AddressTable", index = 1)]
     #[derive(
         Clone,
@@ -55,6 +69,8 @@ pub mod tables {
             (self.owner, self.index)
         }
     }
+    /// A script of the bridge's own (a deposit address's, a batch's change): what says a paid
+    /// output is the bridge's, and whose. NEVER REMOVED.
     #[table(name = "ScriptTable", index = 2)]
     #[derive(
         Clone,
@@ -73,6 +89,10 @@ pub mod tables {
         pub index: u32,
         pub owner: AccountNumber,
     }
+    /// A Bitcoin output the bridge was paid: a credited deposit, or a batch's change. NEVER
+    /// REMOVED, spent or not: it is THE GUARD against a second credit of one output (`deposit`:
+    /// "Bitcoin output already processed") and the record of what the bridge holds. The deposit's
+    /// receipt (`DepositTable`) is history and goes; this row does not.
     #[table(name = "UtxoTable", index = 3)]
     #[derive(
         Clone,
@@ -113,12 +133,15 @@ pub mod tables {
             }
         }
     }
+    /// A withdrawal request. OPEN (`status` 0 queued, 1 in a batch, 4 fee allowance too low, 5
+    /// waiting for the reserve; `finished` 0) it is what the bridge owes and is NEVER REMOVED.
+    /// FINISHED (2 paid, 3 cancelled) it STAYS A ROW and is HISTORY: kept `HISTORY_SECONDS` from
+    /// `finished`, then removed by the clean-up. Its funds were settled in the action that
+    /// finished it, and its id is never issued again (`Config.next_request`).
     #[table(name = "RequestTable", index = 4)]
-    // Also the detail record of this service's history events, which GraphQL event queries expose.
     #[derive(
         Clone,
         Debug,
-        async_graphql::SimpleObject,
         psio::PsszPack,
         psio::PsszUnpack,
         psio::PsszView,
@@ -140,6 +163,12 @@ pub mod tables {
         pub batch: u32,
         pub paid_fee: u64,
         pub txid: String,
+        /// When it finished: the time (seconds since 1970) of the block that proved its payment
+        /// (`complete`) or cancelled it (`cancel`). 0: open.
+        pub finished: u64,
+        /// The state it was cancelled from (0 queued, 4 fee allowance too low, 5 waiting for the
+        /// reserve). None unless `status` is 3 (cancelled).
+        pub cancelled_from: Option<u8>,
     }
     impl Withdrawal {
         #[secondary_key(1)]
@@ -150,6 +179,30 @@ pub mod tables {
         fn by_owner(&self) -> (AccountNumber, u64) {
             (self.owner, self.id)
         }
+        /// THE CLEAN-UP'S ORDER: finished requests by when they finished, oldest first. An open
+        /// request is at 0, below every time the clean-up asks from (1).
+        #[secondary_key(3)]
+        fn by_finished(&self) -> (u64, u64) {
+            (self.finished, self.id)
+        }
+        /// AN ACCOUNT'S REQUESTS, THE OPEN ONES BEFORE THE FINISHED ONES: the owner, then
+        /// `finished` (THE OPEN STATE: 0 while the request is open, and from then on the time
+        /// it finished), then the request's number.
+        /// OPEN is status 0, 1, 4 or 5 (queued, in a batch, fee allowance too low, waiting for
+        /// the reserve); FINISHED is 2 or 3 (paid, cancelled).
+        /// An account's open requests are the range `(owner, 0, ..)`, and read from its end
+        /// they are newest first: what the bridge owes an account is read by this key (the
+        /// query service's `mine`) and is never behind what the account finished. Its finished
+        /// ones follow, by when they finished; read from the end, the one finished last first.
+        /// (A key is made of members only, so the order "newest first" is the reader's, from
+        /// the end, and not a member counted down.) WHAT KEEPS THE KEY RIGHT: `finished` is
+        /// written where the status becomes paid or cancelled and nowhere else (`complete`,
+        /// `cancel`), so the entry moves from the open ones to the finished ones exactly then;
+        /// `withdraw` and `makeBatch` write the open statuses, and leave it at 0.
+        #[secondary_key(4)]
+        fn by_owner_open(&self) -> (AccountNumber, u64, u64) {
+            (self.owner, self.finished, self.id)
+        }
         pub fn payment(&self) -> btc::Payment {
             btc::Payment {
                 id: self.id,
@@ -159,6 +212,10 @@ pub mod tables {
             }
         }
     }
+    /// A batch of withdrawals: one Bitcoin transaction the bridge fixed. OUTSTANDING (`status` 0,
+    /// `settled` 0) it is NEVER REMOVED. SETTLED (`status` 1: its payment was proven) it is
+    /// HISTORY, with its revisions, signatures and signing links: kept `HISTORY_SECONDS` from
+    /// `settled`, then removed by the clean-up, those rows first and this one last.
     #[table(name = "BatchTable", index = 5)]
     #[derive(
         Clone,
@@ -178,13 +235,24 @@ pub mod tables {
         pub current_revision: u32,
         pub requests: Vec<u64>,
         pub txid: String,
+        /// When it was settled: the time (seconds since 1970) of the block that proved its
+        /// payment (`complete`). 0: outstanding.
+        pub settled: u64,
     }
     impl Batch {
         #[secondary_key(1)]
         fn by_status(&self) -> (u8, u32) {
             (self.status, self.id)
         }
+        /// THE CLEAN-UP'S ORDER: settled batches by when they were settled, oldest first. An
+        /// outstanding batch is at 0, below every time the clean-up asks from (1).
+        #[secondary_key(2)]
+        fn by_settled(&self) -> (u64, u32) {
+            (self.settled, self.id)
+        }
     }
+    /// A batch's transaction as planned: revision 0, and one more for each raised fee. Its
+    /// batch's row: history once the batch is settled, and removed with it.
     #[table(name = "RevisionTable", index = 6)]
     #[derive(
         Clone,
@@ -211,6 +279,7 @@ pub mod tables {
             (self.batch, self.revision)
         }
     }
+    /// One signer's signatures of a batch's revision. Its batch's row: removed with it.
     #[table(name = "SignatureTable", index = 7)]
     #[derive(
         Clone,
@@ -234,6 +303,9 @@ pub mod tables {
             (self.batch, self.revision, self.signer)
         }
     }
+    /// A Bitcoin transaction the bridge itself fixed (each revision of each batch), by its id.
+    /// NEVER REMOVED: it is THE GUARD that a bridge transaction is no deposit (`deposit`: "Bridge
+    /// transaction is not a new deposit"; `reportSpend`), and it outlives its batch's rows.
     #[table(name = "TxTable", index = 8)]
     #[derive(
         Clone,
@@ -251,6 +323,8 @@ pub mod tables {
         pub batch: u32,
         pub revision: u32,
     }
+    /// The signing app's request for one signer's signature of one input of a batch's revision.
+    /// Its batch's row: removed with it.
     #[table(name = "SigningLinkTable", index = 9)]
     #[derive(
         Clone,
@@ -275,6 +349,7 @@ pub mod tables {
             (self.batch, self.revision, self.signer, self.input)
         }
     }
+    /// One of the three custody keys, at the signing app. NEVER REMOVED.
     #[table(name = "CustodyKeyTable", index = 10)]
     #[derive(
         Clone,
@@ -307,6 +382,7 @@ pub mod tables {
         pub fee_bps: u16,
         pub publisher_bps: u16,
     }
+    /// The deposit fee that applies, and the one announced. NEVER REMOVED.
     #[table(name = "DepositFeesTable", index = 11)]
     #[derive(
         Clone,
@@ -327,12 +403,14 @@ pub mod tables {
         #[primary_key]
         fn pk(&self) {}
     }
+    /// A CREDITED DEPOSIT'S RECEIPT: what was proven, for whom, and how it was split, written by
+    /// `deposit`. HISTORY: kept `HISTORY_SECONDS` from `credited_at`, then removed by the
+    /// clean-up. Nothing the bridge decides reads it: what refuses a second credit of the output
+    /// is its `UtxoTable` row, which stays.
     #[table(name = "DepositTable", index = 12)]
-    // Also the detail record of this service's history events, which GraphQL event queries expose.
     #[derive(
         Clone,
         Debug,
-        async_graphql::SimpleObject,
         psio::PsszPack,
         psio::PsszUnpack,
         psio::PsszView,
@@ -357,7 +435,6 @@ pub mod tables {
         pub height: u32,
         pub block: String,
         pub credited_at: u64,
-        pub legacy: bool,
     }
     impl Deposit {
         #[secondary_key(1)]
@@ -368,9 +445,14 @@ pub mod tables {
         fn by_owner(&self) -> (AccountNumber, u32, String) {
             (self.owner, self.height, self.id.clone())
         }
+        /// THE CLEAN-UP'S ORDER: by when it was credited, oldest first.
+        #[secondary_key(3)]
+        fn by_credited(&self) -> (u64, String) {
+            (self.credited_at, self.id.clone())
+        }
     }
     /// The reporting window's closed frontier (see the core library): every Bitcoin block at or
-    /// below it can no longer have a deposit reported. It only rises.
+    /// below it can no longer have a deposit reported. It only rises. NEVER REMOVED.
     #[table(name = "WindowTable", index = 13)]
     #[derive(
         Clone,

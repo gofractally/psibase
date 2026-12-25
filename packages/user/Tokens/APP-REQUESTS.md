@@ -2,7 +2,7 @@
 
 A DESIGN NOTE, not built. The owner has decided its two questions
 (sections 2 and 3, 2026-12-08); the build waits for the host's rule for
-shared transactions (see "Order of building"). It follows `.claude/skills/psibase-app/SKILL.md`, "Asking
+shared transactions (see "Order of building"). It follows `.agents/skills/psibase-app/references/asking-another-app.md`, "Asking
 another app for something" (the seven steps; "Nobody but O asks about
 O's actions"; the rules for whoever builds either side), and
 `APP-READ-GRANT.md` beside this file for the read grant, which already

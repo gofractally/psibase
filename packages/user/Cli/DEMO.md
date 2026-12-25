@@ -6,7 +6,7 @@ screens. Issue: gofractally/psibase#2439. Branch: `claude/cli-web-terminal`.
 
 ## Try it
 
-- Address: **https://cli.cliweb.lvh.me:8771/** (the chain is running; see "The node" below).
+- Address: **https://cli.<name>.lvh.me:<port>/** on a chain made as "The node" below says.
 - Nobody signed in: you see the network's landing screen as clpsi shows it.
   Press **Enter** on "Sign in" (or `s`). The browser's own sign-in page
   opens: choose "New here?" → the development sign-in → a name → your
@@ -28,7 +28,7 @@ screens. Issue: gofractally/psibase#2439. Branch: `claude/cli-web-terminal`.
   terminal while the question is open) → Enter uploads. `x` then `u`
   unpins. `d` keeps a file: the browser saves it as a download.
 - The pointer works: cards, tabs, rows, and the bar's `clpsi` and account.
-- `https://cli.cliweb.lvh.me:8771/?open=tokens` starts in an app.
+- `https://cli.<name>.lvh.me:<port>/?open=tokens` starts in an app.
 
 ## What was verified, and by what
 
@@ -38,8 +38,8 @@ screens. Issue: gofractally/psibase#2439. Branch: `claude/cli-web-terminal`.
 | The page in a real browser without a chain: drawing (WebGL), keys, pointer, the browser's rounds of signing in and out (from the bar's account, and from the landing page's own `o` and Sign in), the window narrower and shorter then wide again, and the user's files (question, chooser inside the key press, read by number, refusal of a number nobody was given, a kept file saved) | `ui/e2e/page.mjs`, Chromium and Playwright's WebKit (which is not Safari): 6 steps pass |
 | The view file the web terminal ran is the file of the app's package on its site (SHA-256), for tokens, vserver, profiles, ipfs | `ui/e2e/terminal.mjs` (the hash the page computed of the bytes it started) |
 | The same five view files run in `clpsi`, from the sites of the same chain | `live/both-hosts.sh`: tokens, vserver, profiles, ipfs, www each "ok", with the same SHA-256 (tokens `59aabaa9728838e0…` in both) |
-| The shell: routing, refusals in the broker's words, F1/Esc, hit regions, the bar, the file question | `host/` `cargo test`: 16 (and clpsi's own 4 screen tests, run inside this crate) |
-| The page's pieces: keys and pointer, loader of modules (and its refusals), files, the supervisor link (other origin and other window refused), and the landing page's REAL view under the shell | `ui/` `yarn vitest run`: 22 |
+| The shell: routing, refusals in the broker's words, F1/Esc, hit regions, the bar, the file question; a view's live query (it leaves as its bytes, every answer comes back packed under the view's own number, a view of contract 1 is refused the first answer in clpsi's words, a query let go of or of a view that stopped is stopped); a view's one timer (it is told `tick` once for a wake it asked for, never sooner than 50 ms nor later than a minute; the next wake takes the place of the one before; 0 or a key to the view takes it back; a view that stopped waits for none) | `host/` `cargo test` (and clpsi's own screen tests, run inside this crate) |
+| The page's pieces: keys and pointer, loader of modules (its refusals, and the contract a module says it was built for), files, the supervisor link (other origin and other window refused; a live query opened, answered and let go of), a view's timer on a clock the test moves (it comes once and is never set again by the page, one for a view, taken back), and the landing page's REAL view under the shell | `ui/` `yarn vitest run` |
 | The allowance: only `cli` may name a view; the check for it; what the terminal page is given and nobody else; the user's files (invented handle, another app's handle, a chooser only for the app's own view) | `Supervisor/ui/src/host/shell.test.ts`: 23 |
 
 ## What matches clpsi, and what does not yet
@@ -47,7 +47,10 @@ screens. Issue: gofractally/psibase#2439. Branch: `claude/cli-web-terminal`.
 Matches: the frame (title bar, status bar, the reserved orange), the
 landing page and its cards, opening by number, Enter or click, F1/Ctrl-G,
 Esc and Esc-twice, hit regions and mouse messages, notices of apps in the
-background on the bar, `● live #block`, every app's own screen and keys.
+background on the bar, `● live #block`, every app's own screen and keys,
+the views that keep live queries open (a module of contract 2:
+Profiles, Contacts, psi, Accounts), and a view's one timer (`term.wake`:
+psi's countdowns move with no key pressed).
 
 Does not, yet:
 
@@ -73,8 +76,11 @@ Does not, yet:
   Moving those two forms to the plugin's `pick_files` and dropping
   `term.file` changes the wallet plugin's form (its field "File" is a
   path, and the page's tests are held to the same cases); not done here.
-- A stream (`next`) from a plugin to a view and `held` are not carried by
-  the supervisor's frame to any page; no view here uses them.
+- Of what a plugin answers more than once, a view is carried its LIVE
+  QUERIES (`psibase_client_plugin::live`), which is what the supervisor's
+  frame opens for a page. A stream of another method is refused by that
+  frame in its own words ("a page opens it as a live query"), and `held`
+  is not carried to any page; no view here uses either.
 - Not tried: real Safari, a phone, Firefox.
 
 Found on the way, not fixed: on the Rust node a `clpsi` that starts within
@@ -97,32 +103,21 @@ app is first opened (the wallet's: 832,386 bytes; the others 280 to 410 KB).
 
 ## The node
 
-- Running: `https://cliweb.lvh.me:8771` (the terminal: `https://cli.cliweb.lvh.me:8771/`),
-  PID **56516** (also in `/tmp/cli-web/chain2/psinode.pid`). Certificates are
-  the lvh.me developer CA's (`~/.psibase-dev-ca-lvh`).
-- Node: the Rust node, `/Users/dlarimer/agents/app/cli-web-build/rust-node-target-2/release/psinode-rs`;
-  node and packages are of one tree (this branch, which has
-  `bytemaster/head` 59c7205d1 merged through `claude/apps-on-www-2438`).
-- Data: `/tmp/cli-web/chain2`; log: `/tmp/cli-web/chain2/node.log`; the
-  admin's one-time password: `/tmp/cli-web/chain2/admin-enroll-password.txt`.
+There is no standing demo node. A chain for the demo is made with
+
+```sh
+PSIBASE_HOST=<name>.lvh.me PSIBASE_CA=<the developer CA's folder> \
+packages/user/Cli/live/demo-chain.sh <build-dir> <port> <new chain dir>
+```
+
+- It is the Rust node with the packages of the same tree, https only; the
+  certificates are that developer CA's.
 - There is no account made beforehand: an account's key is a passkey of
   the browser that makes it, so the demo account is the one you make at
   the first sign-in (the development sign-in asks for a name and nothing
-  else). The test's own accounts (`term…`, `bh…`) are on the chain.
-- Stop: `kill $(cat /tmp/cli-web/chain2/psinode.pid)`
-- Start again (the same chain):
-
-  ```sh
-  cd /Users/dlarimer/agents/app/cli-web-build
-  PSINODE_RS_PREFIX=$PWD PSIBASE_ADMIN_ENROLL_PASSWORD=$(cat /tmp/cli-web/chain2/admin-enroll-password.txt) \
-  nohup ./rust-node-target-2/release/psinode-rs /tmp/cli-web/chain2 --producer prod --host cliweb.lvh.me \
-      --listen https://127.0.0.1:8771 --listen /tmp/cli-web/chain2/socket \
-      --tls-cert ~/.psibase-dev-ca-lvh/cliweb.lvh.me.pem --tls-key ~/.psibase-dev-ca-lvh/cliweb.lvh.me.key \
-      >> /tmp/cli-web/chain2/node.log 2>&1 &
-  echo $! > /tmp/cli-web/chain2/psinode.pid
-  ```
-- A new chain: `PSIBASE_HOST=<name>.lvh.me PSIBASE_CA=$HOME/.psibase-dev-ca-lvh
-  packages/user/Cli/live/demo-chain.sh <build-dir> <port> <new chain dir>`.
+  else).
+- The script prints the terminal's address and how to stop the node; the
+  node's pid is in `<new chain dir>/psinode.pid`.
 
 ## Run the tests
 
@@ -138,11 +133,11 @@ cd packages/user/Supervisor/ui && yarn vitest run src/host/shell.test.ts
 PLAYWRIGHT_CORE=<dir> node packages/user/Cli/ui/e2e/page.mjs
 # a browser against the chain (from a directory with node_modules/playwright-core
 # and Supervisor/ui/e2e/signin-lib.mjs beside the script)
-PSIBASE_HOST=cliweb.lvh.me NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca-lvh/ca.pem \
-PACKAGES=<build>/share/psibase/packages node terminal.mjs 8771
+PSIBASE_HOST=<name>.lvh.me NODE_EXTRA_CA_CERTS=<the developer CA's folder>/ca.pem \
+PACKAGES=<build>/share/psibase/packages node terminal.mjs <port>
 # the same view files in clpsi, on the same chain
-PSIBASE_HOST=cliweb.lvh.me PSIBASE_CA=~/.psibase-dev-ca-lvh \
-packages/user/Cli/live/both-hosts.sh <build> 8771 /tmp/cli-web/chain2 <clpsi>
+PSIBASE_HOST=<name>.lvh.me PSIBASE_CA=<the developer CA's folder> \
+packages/user/Cli/live/both-hosts.sh <build> <port> <chain dir> <clpsi>
 ```
 
 ## What it is made of
@@ -159,6 +154,18 @@ view's own app's plugin) → the supervisor's frame, on a channel the page
 opened as that app's view → the broker → the plugin. Signing is where every
 page's is: the supervisor's frame and the vault. No key and no token is in
 the `cli` page.
+
+A view's live query goes the same way, as its bytes: the shell asks the
+page to open it on the channel of that app's view, each answer comes back
+to the view under the view's own number for as long as it keeps the query,
+and the frame is told when the view lets go of it. Nothing asks again by
+itself: the plugin answers anew when what the query reads changes.
+
+A view's timer (`term.wake`) is the one thing here that runs on a clock.
+The shell keeps clpsi's rules for it (which wake a view waits for, the
+limits, what takes it back); the page sets one timer for the view, once
+for each asking, and tells the shell when it comes. Neither sets one
+again by itself: a view that wants another tick asks for it.
 
 ### Why a port and not clpsi's own session code
 

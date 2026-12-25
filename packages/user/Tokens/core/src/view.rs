@@ -422,10 +422,20 @@ impl View {
             // (A token's totals are not part of this view: they change
             // with every transfer and no event says each change. They
             // are read when they are shown.)
+            // (THE DISPLAY DATA is not part of this view either: what a
+            // token's issuer says it is, an account's mark, a trustee's
+            // names for its kinds and a share's halves are read by
+            // whoever shows them, who takes these events as the word
+            // that they changed.)
             Event::TokenCreated { .. }
             | Event::OfferSet { .. }
             | Event::HolderSet { .. }
-            | Event::DayClosed { .. } => {}
+            | Event::DayClosed { .. }
+            | Event::Described { .. }
+            | Event::MarkSet { .. }
+            | Event::MarkRemoved { .. }
+            | Event::KindNamed { .. }
+            | Event::HalvesSet { .. } => {}
             Event::TokenFlagsSet { token, flags } => {
                 if let Some(t) = self.tokens.get_mut(token) {
                     t.flags = *flags;

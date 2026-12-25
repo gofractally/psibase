@@ -73,7 +73,7 @@ describe("the legacy frame under the dock enters the app as the dock's account (
     it("an app that is entered as nobody: entered as who `home` is, as this origin's own call, and the device's record follows", async () => {
         const { supervisor, logins } = frame([FAVOR, HOME], { home: "alice" });
         await supervisor.seedFromDock(FAVOR);
-        expect(logins).toEqual([[SUPERVISOR, true, "host", "accounts", "admin", "login-for", "favor", "alice"]]);
+        expect(logins).toEqual([[SUPERVISOR, true, "host", "login", "admin", "login-for", "favor", "alice"]]);
         expect(remembered).toEqual([["favor", "alice"]]);
     });
 

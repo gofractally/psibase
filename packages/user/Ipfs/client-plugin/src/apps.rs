@@ -16,7 +16,8 @@
 //! host is asked to show the page, and the caller is told `needs-user`.
 
 use crate::api::apps::{
-    events, tier, ApiHandler, AppEntry, AppFolder, GrantRequest, Usage, MAX_FILE,
+    events, tier, ApiHandler, AppEntry, AppFolder, File, Folder, GrantRequest, Place, Usage,
+    WriteIf, MAX_FILE, MAX_PLACES,
 };
 use crate::node;
 use ipfs_core::{self as core, Cid};
@@ -73,6 +74,15 @@ fn calling_app() -> Result<String> {
         .map_err(|_| Error::new("the caller is not an app"))?
         .to_string();
     Ok(app)
+}
+
+/// An app the Files page names, as its number. The null account (an
+/// empty text reads as it) is no app: nothing is granted to it or ended.
+fn app_named(app: &str) -> Result<AccountNumber> {
+    AccountNumber::from_exact(app)
+        .ok()
+        .filter(|number| number.value != 0)
+        .ok_or_else(|| Error::new(format!("{app:?} is not an app")))
 }
 
 fn own_view() -> Result<()> {
@@ -161,6 +171,12 @@ async fn ask_user(app: &str, bytes: u64, of: u8) -> Result<Usage> {
 
 /// A file's bytes by its path in an account's files; none: not there.
 async fn read_at(account: &str, path: &str) -> Result<Option<Vec<u8>>> {
+    Ok(file_at(account, path).await?.map(|(_, bytes)| bytes))
+}
+
+/// A file's bytes by its path in an account's files, WITH THE ID THE PATH
+/// NAMED when it was read (the bytes are checked against it); none: not there.
+async fn file_at(account: &str, path: &str) -> Result<Option<(Cid, Vec<u8>)>> {
     let Some(found) = node::resolve(account, path).await? else {
         return Ok(None);
     };
@@ -180,7 +196,124 @@ async fn read_at(account: &str, path: &str) -> Result<Option<Vec<u8>>> {
             "the file store sent bytes that are not that file's",
         ));
     }
-    Ok(Some(bytes))
+    Ok(Some((cid, bytes)))
+}
+
+/// The entries of the folder at the full path `at` of an account's
+/// files, each with its content id; none: no folder is there. An entry
+/// the store names by something that is not a content id is a fault of
+/// the whole list.
+async fn list_at(account: &str, at: &str) -> Result<Option<Vec<AppEntry>>> {
+    let mut entries = Vec::new();
+    let mut after = String::new();
+    for _ in 0..core::MAX_ENTRIES.div_ceil(200) {
+        let Some(page) = node::folder(account, at, &after, None).await? else {
+            return Ok(None);
+        };
+        for entry in page.entries {
+            entries.push(entry_of(entry)?);
+        }
+        if !page.more {
+            break;
+        }
+        after = page.end;
+    }
+    Ok(Some(entries))
+}
+
+/// The folder at the full path `at` of an account's files: ITS id and
+/// its entries, both from the node's one read of the folder (the folder
+/// query answers the id of the folder it lists). A folder of more than a
+/// page is read in pages, and every page says the folder's id: a page of
+/// another id is a page of another folder (something was stored there
+/// meanwhile), and the call is refused, never answered with the entries
+/// of one folder under the id of another. None: no folder is there.
+async fn folder_at(account: &str, at: &str) -> Result<Option<Folder>> {
+    let mut entries = Vec::new();
+    let mut after = String::new();
+    let mut id: Option<Cid> = None;
+    for _ in 0..core::MAX_ENTRIES.div_ceil(200) {
+        let Some(page) = node::folder(account, at, &after, None).await? else {
+            if id.is_some() {
+                return Err(Error::new(CHANGED));
+            }
+            return Ok(None);
+        };
+        let Some(of) = Cid::parse(&page.id).filter(|of| !of.is_raw()) else {
+            return Err(Error::new(
+                "the file store named a folder by something that is not a folder's content id",
+            ));
+        };
+        if *id.get_or_insert(of) != of {
+            return Err(Error::new(CHANGED));
+        }
+        for entry in page.entries {
+            entries.push(entry_of(entry)?);
+        }
+        if !page.more {
+            break;
+        }
+        after = page.end;
+    }
+    Ok(id.map(|id| Folder {
+        id: id.to_bytes(),
+        entries,
+    }))
+}
+
+/// A folder read in pages had another id at a later page.
+const CHANGED: &str = "that folder changed while it was read: ask again";
+
+/// An entry as the node lists it, with its content id in binary.
+fn entry_of(entry: crate::api::Entry) -> Result<AppEntry> {
+    let Some(cid) = Cid::parse(&entry.handle) else {
+        return Err(Error::new(
+            "the file store named a file by something that is not a content id",
+        ));
+    };
+    Ok(AppEntry {
+        name: entry.name,
+        kind: entry.kind,
+        size: entry.size,
+        id: cid.to_bytes(),
+    })
+}
+
+/// A place of `app`'s folder in an account's files, as the node is asked
+/// for it: the account as the text of its NUMBER (so a name and the text
+/// of a hashed name's number are one account), and the full path, which
+/// is inside `apps/<app>/` whatever `path` says. Refused: an account
+/// that cannot be one, a path that cannot be a path inside the folder.
+fn place_of(app: &str, account: &str, path: &str) -> Result<(String, String)> {
+    let number = AccountNumber::from_exact(account)
+        .ok()
+        .filter(|number| number.value != 0)
+        .ok_or_else(|| Error::new(format!("{account:?} is not an account")))?;
+    Ok((number.to_string(), full(app, &inside(path)?)))
+}
+
+/// The content ids at `places` of `app`'s folder. EVERY place is read
+/// before the node is asked anything: one that cannot be a place refuses
+/// the call, and so does a list longer than the cap (nothing is cut).
+async fn ids_at(app: &str, places: &[Place]) -> Result<Vec<Option<[u8; 36]>>> {
+    if places.len() > MAX_PLACES {
+        return Err(Error::new(format!(
+            "at most {MAX_PLACES} places in one question ({} asked)",
+            places.len()
+        )));
+    }
+    let mut asked = Vec::with_capacity(places.len());
+    for (at, place) in places.iter().enumerate() {
+        asked.push(
+            place_of(app, &place.account, &place.path)
+                .map_err(|refusal| Error::new(format!("place {}: {}", at + 1, refusal.text())))?,
+        );
+    }
+    Ok(node::ids(&asked)
+        .await?
+        .into_iter()
+        .map(|found| found.map(|cid| cid.to_bytes()))
+        .collect())
 }
 
 /// What the chain says of a `setAppPath` with no grant.
@@ -189,14 +322,21 @@ const NO_GRANT: &str = "that app has no grant to store in your files";
 /// The actions of a write into `app`'s folder of the signed-in user's
 /// files, and the file's id: the file's one chunk (if the store lacks
 /// it) and `setAppPath`. Everything that decides whether the app may
-/// write is here, for `app_write` and `app_write_into` alike: the path is
-/// inside the app's folder, the file is one chunk, and THE USER'S GRANT
-/// IS THERE (read from the chain now); with none, the user is asked in
-/// the Files app's own page and the caller is told `needs-user`.
+/// write is here, for `app_write`, `app_write_if` and `app_write_into`
+/// alike: the path is inside the app's folder, the file is one chunk, and
+/// THE USER'S GRANT IS THERE (read from the chain now); with none, the
+/// user is asked in the Files app's own page and the caller is told
+/// `needs-user`.
+///
+/// `was`: none for a write that says nothing of what its writer read
+/// (`setAppPath`); otherwise what the writer read at the path, an id or
+/// nothing, and the write is the one the chain refuses where that is not
+/// what is there (`setAppPathIf`).
 async fn write_actions(
     app: &str,
     path: &str,
     bytes: Vec<u8>,
+    was: Option<Option<Cid>>,
 ) -> Result<(Cid, Vec<(String, Vec<u8>)>)> {
     let names = inside(path)?;
     let Some(last) = names.last() else {
@@ -241,11 +381,56 @@ async fn write_actions(
     }
     let app_number =
         AccountNumber::from_exact(app).map_err(|_| Error::new("the caller is not an app"))?;
-    actions.push((
-        "setAppPath".to_string(),
-        psio::to_pssz(&(app_number, names.join("/"), cid.to_string())),
-    ));
+    actions.push(match was {
+        None => (
+            "setAppPath".to_string(),
+            psio::to_pssz(&(app_number, names.join("/"), cid.to_string())),
+        ),
+        Some(was) => (
+            "setAppPathIf".to_string(),
+            set_app_path_if_args(app_number, &names.join("/"), &cid, was.as_ref()),
+        ),
+    });
     Ok((cid, actions))
+}
+
+/// THE BYTES OF `setAppPathIf`'s ARGUMENTS as this plugin sends them: the
+/// one place they are packed. A client's host reads these very bytes
+/// before it signs the write unasked (Supervisor `host/transaction.ts`,
+/// `setAppPathIfOf`), in another language: what is packed here for one
+/// fixed example, with `was` an id and with none, is kept as a file that
+/// both sides are held to (`set-app-path-if.vectors.json` beside that
+/// reader; this crate's test `tests/apps.rs` writes or compares it).
+pub fn set_app_path_if_args(
+    app: AccountNumber,
+    path: &str,
+    id: &Cid,
+    was: Option<&Cid>,
+) -> Vec<u8> {
+    psio::to_pssz(&(
+        app,
+        path.to_string(),
+        id.to_string(),
+        was.map(|was| was.to_string()),
+    ))
+}
+
+/// Whether a failure of the transaction of a conditional write is THE
+/// CHAIN'S REFUSAL "not what the writer read": of the kind `chain`, with
+/// the service's fixed words (`core::CHANGED_SINCE_READ`, the words of no
+/// other failure) in what the host relays. Nothing is read out of the text.
+fn refused_as_changed(error: &Error) -> bool {
+    error.kind() == kind::CHAIN && error.text().contains(core::CHANGED_SINCE_READ)
+}
+
+/// The content id at the full path `at` of `user`'s files now, by one
+/// query that reads no file; none: nothing is there.
+async fn id_now(user: &str, at: &str) -> Result<Option<Cid>> {
+    Ok(node::ids(&[(user.to_string(), at.to_string())])
+        .await?
+        .first()
+        .copied()
+        .flatten())
 }
 
 /// The action that takes `path` out of `app`'s folder.
@@ -302,24 +487,7 @@ impl ApiHandler for Apps {
     async fn app_list(&self, path: String) -> Result<Option<Vec<AppEntry>>> {
         let app = calling_app()?;
         let at = full(&app, &inside(&path)?);
-        let user = user()?;
-        let mut entries = Vec::new();
-        let mut after = String::new();
-        for _ in 0..core::MAX_ENTRIES.div_ceil(200) {
-            let Some(page) = node::folder(&user, &at, &after, None).await? else {
-                return Ok(None);
-            };
-            entries.extend(page.entries.into_iter().map(|entry| AppEntry {
-                name: entry.name,
-                kind: entry.kind,
-                size: entry.size,
-            }));
-            if !page.more {
-                break;
-            }
-            after = page.end;
-        }
-        Ok(Some(entries))
+        list_at(&user()?, &at).await
     }
 
     async fn app_read(&self, path: String) -> Result<Option<Vec<u8>>> {
@@ -333,7 +501,7 @@ impl ApiHandler for Apps {
 
     async fn app_write(&self, path: String, bytes: Vec<u8>) -> Result<()> {
         let app = calling_app()?;
-        let (_, actions) = write_actions(&app, &path, bytes).await?;
+        let (_, actions) = write_actions(&app, &path, bytes, None).await?;
         let mut transaction = host::transaction();
         for (method, data) in actions {
             transaction.add(method, data);
@@ -343,6 +511,64 @@ impl ApiHandler for Apps {
             .await?;
         emit().apps_changed();
         Ok(())
+    }
+
+    async fn app_file(&self, path: String) -> Result<Option<File>> {
+        let app = calling_app()?;
+        let names = inside(&path)?;
+        if names.is_empty() {
+            return Err(Error::new("name a file"));
+        }
+        Ok(file_at(&user()?, &full(&app, &names))
+            .await?
+            .map(|(cid, bytes)| File {
+                id: cid.to_bytes(),
+                bytes,
+            }))
+    }
+
+    async fn app_write_if(
+        &self,
+        path: String,
+        bytes: Vec<u8>,
+        was: Option<[u8; 36]>,
+    ) -> Result<WriteIf> {
+        let app = calling_app()?;
+        let was = match was {
+            None => None,
+            Some(id) => Some(
+                Cid::from_bytes(&id)
+                    .ok_or_else(|| Error::new("what the writer read is not a content id"))?,
+            ),
+        };
+        if inside(&path)?.is_empty() {
+            return Err(Error::new("name a file"));
+        }
+        let (account, at) = place_of(&app, &user()?, &path)?;
+        let changed = |now: Option<Cid>| WriteIf::Changed(now.map(|now| now.to_bytes()));
+        // What is there already differs from what the writer read: said at once, and nothing is sent.
+        let now = id_now(&account, &at).await?;
+        if now != was {
+            return Ok(changed(now));
+        }
+        let (cid, actions) = write_actions(&app, &path, bytes, Some(was)).await?;
+        let mut transaction = host::transaction();
+        for (method, data) in actions {
+            transaction.add(method, data);
+        }
+        match transaction
+            .submit_under(format!("{app}: {PERMISSION}"))
+            .await
+        {
+            Ok(_) => {
+                emit().apps_changed();
+                Ok(WriteIf::Written(cid.to_bytes()))
+            }
+            // Somebody wrote between the read above and the transaction: the chain refused it. What is there
+            // now is read once more for the answer; whether to write again is the caller's to decide.
+            Err(error) if refused_as_changed(&error) => Ok(changed(id_now(&account, &at).await?)),
+            Err(error) => Err(error),
+        }
     }
 
     async fn app_remove(&self, path: String) -> Result<()> {
@@ -360,7 +586,7 @@ impl ApiHandler for Apps {
 
     async fn app_write_into(&self, tx: u64, path: String, bytes: Vec<u8>) -> Result<[u8; 36]> {
         let app = calling_app()?;
-        let (cid, actions) = write_actions(&app, &path, bytes).await?;
+        let (cid, actions) = write_actions(&app, &path, bytes, None).await?;
         add_under_grant(tx, actions).await?;
         Ok(cid.to_bytes())
     }
@@ -383,10 +609,33 @@ impl ApiHandler for Apps {
         if names.is_empty() {
             return Err(Error::new("name a file"));
         }
-        let account = AccountNumber::from_exact(&account)
-            .map_err(|_| Error::new(format!("{account} is not an account")))?
-            .to_string();
-        read_at(&account, &full(&app, &names)).await
+        let (account, at) = place_of(&app, &account, &names.join("/"))?;
+        read_at(&account, &at).await
+    }
+
+    async fn app_folder(&self, path: String) -> Result<Option<Folder>> {
+        let app = calling_app()?;
+        let at = full(&app, &inside(&path)?);
+        folder_at(&user()?, &at).await
+    }
+
+    async fn app_folder_of(&self, account: String, path: String) -> Result<Option<Folder>> {
+        let app = calling_app()?;
+        let (account, at) = place_of(&app, &account, &path)?;
+        folder_at(&account, &at).await
+    }
+
+    async fn app_ids_of(&self, places: Vec<Place>) -> Result<Vec<Option<[u8; 36]>>> {
+        ids_at(&calling_app()?, &places).await
+    }
+
+    async fn app_id_of(&self, account: String, path: String) -> Result<Option<[u8; 36]>> {
+        let app = calling_app()?;
+        Ok(ids_at(&app, &[Place { account, path }])
+            .await?
+            .first()
+            .copied()
+            .flatten())
     }
 
     // ---- the Files app's own view ----
@@ -399,8 +648,7 @@ impl ApiHandler for Apps {
     async fn app_set_quota(&self, app: String, quota: u64) -> Result<String> {
         own_view()?;
         user()?;
-        let number = AccountNumber::from_exact(&app)
-            .map_err(|_| Error::new(format!("{app} is not an app")))?;
+        let number = app_named(&app)?;
         let mut transaction = host::transaction();
         transaction.add("grant", psio::to_pssz(&(number, quota)));
         let applied = transaction.submit().await?;
@@ -412,8 +660,7 @@ impl ApiHandler for Apps {
     async fn app_end(&self, app: String, delete: bool) -> Result<String> {
         own_view()?;
         let user = user()?;
-        let number = AccountNumber::from_exact(&app)
-            .map_err(|_| Error::new(format!("{app} is not an app")))?;
+        let number = app_named(&app)?;
         let folder = node::app_folder(&user, &app).await?;
         let mut transaction = host::transaction();
         transaction.add("revoke", psio::to_pssz(&(number,)));

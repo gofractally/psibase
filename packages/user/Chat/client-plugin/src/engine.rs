@@ -71,6 +71,11 @@ pub struct Core {
     pub user: String,
     pub me: Account,
     pub identity: Option<Rc<Identity>>,
+    /// The account whose seed was opened here last (`unlock`), by its
+    /// number. It stays when the seed is dropped because another account
+    /// signed in ([`drop_anothers`]): that account is refused until it
+    /// opens its own ([`mine`]). None: no seed was opened yet.
+    pub owned: Option<Account>,
     /// Raised at every `unlock`: a task of an earlier one stops.
     pub epoch: u64,
     /// The chain's key row for the user: version, enc, sign.
@@ -89,6 +94,13 @@ pub struct Core {
     flying: BTreeSet<Id>,
     /// Mails to acknowledge.
     pub acks: Vec<u64>,
+    /// THE MAILS OF THE INBOX THAT WERE HANDLED HERE: each one's id, and the digest of its bytes
+    /// ([`HANDLED`]). A mail stays in the inbox until its acknowledgement lands. Met again meanwhile
+    /// (`catch_up` reads the inbox from its first page), it is known by these BEFORE it is opened, and is
+    /// not opened again ([`process`]). By its bytes too: the ids are a counter of the service's, so after
+    /// a fork an id may be another mail's, which must be opened. An id is let go of when the chain says
+    /// its mail was acknowledged, or when a whole read of the inbox no longer shows it.
+    handled: BTreeMap<u64, [u8; 32]>,
     /// When the newest of them was noted (ms): see [`ACK_SETTLE_MS`].
     acks_at: u64,
     pub due: Vec<DueRow>,
@@ -115,15 +127,25 @@ pub struct Core {
     /// Transactions this instance made that were applied.
     pub transactions: u32,
     /// The accounts that knocked since this plugin started ("X wants to
-    /// write to you"): kept in memory only, so that an account with no
-    /// chat key, which has no store here yet, is told too.
-    pub knocks: BTreeSet<Account>,
+    /// write to you"), each with the account it knocked AT (that one
+    /// first): kept in memory only, so that an account with no chat key,
+    /// which has no store here yet, is told too. An account is told its
+    /// own ([`knocks_of_me`]).
+    pub knocks: BTreeSet<(Account, Account)>,
     /// The knocks made and not yet said to be sent: what each signed.
     knocking: BTreeMap<Account, wire::KnockSigned>,
     /// THE CHAIN-SIGNAL FALLBACK of the introducer: introductions that
     /// wait for a transaction (`chat::signal`), each for one account, as
     /// one or more events' data.
     pub signals: Vec<(Account, Vec<Vec<u8>>)>,
+    /// THE BADGE'S MEMORY ([`crate::badge`]): of each conversation that
+    /// holds something for the person, the line its notice is about, as
+    /// it was last looked up (none: it has no such line). A conversation
+    /// that changed since is not in it.
+    pub noticed: BTreeMap<Id, Option<crate::badge::Line>>,
+    /// The two lists of conversations in their order, for a live query's
+    /// page ([`crate::query::Lists`]).
+    pub lists: crate::query::Lists,
 }
 
 thread_local! {
@@ -252,16 +274,91 @@ pub fn identity() -> Result<Rc<Identity>> {
         .ok_or_else(|| Error::new("locked: the chat seed has not been opened on this device yet"))
 }
 
+impl Core {
+    /// The seed that was opened here last is ANOTHER account's than the
+    /// one signed in (the two by their numbers).
+    pub fn anothers(&self) -> bool {
+        self.owned.is_some_and(|owner| owner != self.me)
+    }
+}
+
+/// THE CHECK OF EVERY METHOD THAT ANSWERS OR CHANGES AN ACCOUNT'S CHAT DATA:
+/// what this plugin holds, or held last, is the signed-in account's to ask
+/// for. Where the seed that was opened here last is another account's
+/// ([`Core::anothers`]) it fails with `locked`: that account is told
+/// nothing and changes nothing, until it opens its own seed. Where no seed
+/// was opened, or the account's own was, it passes, and the method says
+/// what it always said.
+pub fn mine() -> Result<()> {
+    if with(|core| core.anothers()) {
+        return Err(Error::new(api::LOCKED));
+    }
+    Ok(())
+}
+
+/// AN ACCOUNT WAS SIGNED IN (`login`; the plugin's memory says who).
+/// THE PLUGIN'S OWN GUARD: no host signs a second account into a live
+/// instance today (one user per instance), and nothing here leans on that.
+/// Where the seed that is open is ANOTHER account's, IT IS DROPPED, at
+/// this first moment the plugin knows of it: the identity and everything
+/// that was opened under it leave memory, so that what runs with no
+/// method called (an event's mail, the held mails, the catch-up, the
+/// flush) finds no seed, and nothing is sent or taken in that account's
+/// name while another is signed in. What the device keeps stays, sealed:
+/// the account opens its seed again as at a first use. Whose seed it was
+/// stays too ([`Core::owned`]), and so do the knocks, which are no
+/// seed's. Nothing is said.
+pub fn drop_anothers() {
+    if !with(|core| core.anothers()) {
+        return;
+    }
+    direct::forget();
+    with(|core| {
+        *core = Core {
+            user: std::mem::take(&mut core.user),
+            me: core.me,
+            owned: core.owned,
+            epoch: core.epoch,
+            started: core.started,
+            knocks: std::mem::take(&mut core.knocks),
+            ..Core::default()
+        };
+    });
+}
+
+/// The accounts that knocked at the signed-in account since this plugin
+/// started.
+pub fn knocks_of_me(say: crate::Words) -> Vec<String> {
+    with(|core| {
+        core.knocks
+            .iter()
+            .filter(|(at, _)| *at == core.me)
+            .map(|(_, from)| say(*from))
+            .collect()
+    })
+}
+
 pub(crate) fn emit() -> events::api::Proxy<Notify> {
     events::api::Proxy(Notify::views())
 }
 
 pub fn changed(conv: &Id) {
     emit().changed(hex(conv));
+    // (Whatever a view reads again, the badge may be another for.)
+    crate::badge::touched(conv);
+    // (And an open query's answer.)
+    crate::live::touched(conv);
 }
 
 pub fn status_changed() {
     emit().status();
+    crate::live::say();
+}
+
+/// The work that waits for a transaction now (`Core::pending`); none:
+/// there is no memory to ask (the thread is ending).
+pub(crate) fn waiting_now() -> Option<u32> {
+    CORE.try_with(|core| core.borrow().pending()).ok()
 }
 
 pub(crate) fn want_sync() {
@@ -281,6 +378,8 @@ pub struct Guard(());
 impl Drop for Guard {
     fn drop(&mut self) {
         let _ = BUSY.try_with(|busy| busy.set(false));
+        // (Whoever held it is done: what waits for a transaction may be another count.)
+        crate::live::settled();
         if let Ok(Some(waker)) = WAITING.try_with(|waiting| waiting.borrow_mut().pop_front()) {
             waker.wake();
         }
@@ -869,10 +968,11 @@ pub async fn ensure_dm(identity: &Identity, peer: Account, by_me: bool) -> Resul
         let request = !by_me && !core.known(peer);
         core.convs.insert(
             id,
+            // (No title: a conversation of two is called by the other account when an answer is made,
+            // `title_of`.)
             ConvRow {
                 id,
                 peer,
-                title: name(peer),
                 request,
                 ..ConvRow::default()
             },
@@ -980,7 +1080,7 @@ pub fn conv_of_key(key: &str) -> Id {
 }
 
 /// How many of the newest messages of a conversation are looked at to count the unread ones again.
-const UNREAD_WINDOW: u32 = 512;
+pub(crate) const UNREAD_WINDOW: u32 = 512;
 
 /// A conversation's unread count, counted again from what was read on any
 /// device: the messages of others (among the newest [`UNREAD_WINDOW`])
@@ -1365,17 +1465,35 @@ pub enum Source {
     Own,
 }
 
+/// What the digest of a handled mail's bytes is made under ([`Core::handled`]).
+const HANDLED: &[u8] = b"psibase chat/1/handled";
+
+/// One envelope that came by the chain's mailbox: `mail` is its id in the
+/// inbox (none: it is not there, a call handed it in). It is placed, and
+/// its acknowledgement is owed whatever became of it. A MAIL OF THE INBOX
+/// THAT WAS HANDLED HERE ALREADY (its id, with these bytes) is not placed
+/// again: nothing of it is opened and no row is read for it. Its
+/// acknowledgement is owed as before.
 pub async fn process(mail: Option<u64>, bytes: &[u8]) {
     let Ok(identity) = identity() else { return };
     let guard = lock().await;
-    let placed = place(&identity, bytes, Carrier::Mailbox).await;
+    let mark = mail.map(|id| (id, chat_core::keys::digest(HANDLED, bytes)));
+    let known =
+        mark.is_some_and(|(id, digest)| with(|core| core.handled.get(&id) == Some(&digest)));
+    // (None: it was placed before, and is not placed again.)
+    let placed = if known {
+        Ok(None)
+    } else {
+        place(&identity, bytes, Carrier::Mailbox).await.map(Some)
+    };
     match placed {
         Ok(placed) => {
-            if let Placed::Dropped(why) = placed {
+            if let Some(Placed::Dropped(why)) = placed {
                 pcp::log(&format!("chat: an envelope was dropped: {why}"));
             }
-            if let Some(id) = mail {
+            if let Some((id, digest)) = mark {
                 with(|core| {
+                    core.handled.insert(id, digest);
                     if !core.acks.contains(&id) {
                         core.acks.push(id);
                         core.acks_at = pcp::now_ms().max(1);
@@ -2576,8 +2694,9 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
                 ));
                 return Ok(());
             }
-            if with(|core| core.knocks.insert(from)) {
+            if with(|core| core.knocks.insert((me, from))) {
                 emit().knock(name(from));
+                crate::live::say();
             }
             // An account that has a key says so, to the one instance that asked.
             let ready = with(|core| {
@@ -3226,8 +3345,11 @@ async fn submit(items: &[Item]) -> Result<()> {
 
 /// The mails of `ids` the inbox still has: one that expired, or that
 /// another device acknowledged, would fail every acknowledgement it is in.
+/// The inbox is oldest first, by id, and it is read ONLY AS FAR AS THE
+/// GREATEST ID ASKED: no mail after that one is one of them.
 async fn still_there(ids: &[u64]) -> Result<Vec<u64>> {
     let user = with(|core| core.user.clone());
+    let last = ids.iter().copied().max().unwrap_or(0);
     let mut there = Vec::new();
     let mut after: Option<String> = None;
     for _ in 0..MAX_INBOX_PAGES {
@@ -3239,7 +3361,9 @@ async fn still_there(ids: &[u64]) -> Result<Vec<u64>> {
                 .map(|mail| mail.id)
                 .filter(|id| ids.contains(id)),
         );
-        if !page.more || page.end.is_none() {
+        // (By id: nothing after a mail at or past the greatest id asked is one of them.)
+        let past = page.mails.last().is_some_and(|mail| mail.id >= last);
+        if past || !page.more || page.end.is_none() {
             break;
         }
         after = page.end;
@@ -3272,6 +3396,8 @@ async fn refused(identity: &Identity, item: Item, why: &Error) -> Result<u32> {
                 core.pending_since = pcp::now_ms().max(1);
                 core.ack_tries <= ACK_TRIES
             });
+            // (Not under the lock: an open query is told the count here.)
+            crate::live::settled();
             if again {
                 emit().sync_wanted();
             }
@@ -3361,7 +3487,11 @@ pub async fn flush() -> Result<u32> {
 async fn put_back(identity: &Identity, items: Vec<Item>, why: &Error) -> Result<()> {
     for item in items {
         match item {
-            Item::Ack(ids) => with(|core| core.acks.extend(ids)),
+            Item::Ack(ids) => {
+                with(|core| core.acks.extend(ids));
+                // (Not under the lock: an open query is told the count here.)
+                crate::live::settled();
+            }
             // (An introduction is of the moment: it is not tried again.)
             Item::Signal(..) => {}
             // (What was read waits for the user's next word in its conversation again: a transaction
@@ -3557,10 +3687,16 @@ pub async fn unlock(seed: [u8; 32]) -> Result<()> {
         None => Vec::new(),
     };
 
+    // THE ACCOUNT THAT ASKED IS NO LONGER THE ONE SIGNED IN (another signed in while the store was
+    // read): nothing is opened. The seed is not that account's.
+    if with(|core| core.me != me) {
+        return Err(Error::new(api::LOCKED));
+    }
     direct::forget();
     with(|core| {
         let (epoch, started) = (core.epoch + 1, core.started);
         *core = Core {
+            owned: Some(me),
             user,
             me,
             identity: Some(identity.clone()),
@@ -3612,6 +3748,11 @@ pub async fn catch_up() -> Result<()> {
         // And what is held for an account's first key: it may have opened Chat meanwhile.
         release_held(&identity).await?;
     }
+    // (The ids this read is shown. At its end, a mail that was handled here and that the whole inbox does
+    // not show is gone from it, acknowledged or expired, and its id is let go of. So is one that came
+    // while the read was under way and after the answer that would have shown it was made: met again,
+    // it is opened once more.)
+    let mut shown: BTreeSet<u64> = BTreeSet::new();
     let mut after: Option<String> = None;
     for _ in 0..MAX_INBOX_PAGES {
         if !current() {
@@ -3622,9 +3763,11 @@ pub async fn catch_up() -> Result<()> {
             if !current() {
                 return Ok(());
             }
+            shown.insert(mail.id);
             process(Some(mail.id), &mail.body).await;
         }
         if !page.more || page.end.is_none() {
+            with(|core| core.handled.retain(|id, _| shown.contains(id)));
             break;
         }
         after = page.end;
@@ -3633,6 +3776,61 @@ pub async fn catch_up() -> Result<()> {
         want_sync();
     }
     Ok(())
+}
+
+thread_local! {
+    /// A read that the person's action asked for ([`refresh`]) is in flight.
+    static CATCHING: Cell<bool> = const { Cell::new(false) };
+    /// Notified when that read is no longer in flight.
+    static CAUGHT: pcp::Signal = pcp::Signal::new();
+    /// How the read that was in flight last ended; none: it was let go of
+    /// before its end (whoever asked for it withdrew).
+    static CAUGHT_AS: RefCell<Option<Result<()>>> = const { RefCell::new(None) };
+}
+
+/// The one read in flight. However it goes (to its end, or dropped with
+/// the task of a call that was withdrawn), it is in flight no more, how it
+/// ended is kept, and whoever waited for it is woken.
+struct Catching(Option<Result<()>>);
+
+impl Drop for Catching {
+    fn drop(&mut self) {
+        let _ = CAUGHT_AS.try_with(|ended| *ended.borrow_mut() = self.0.take());
+        let _ = CATCHING.try_with(|catching| catching.set(false));
+        let _ = CAUGHT.try_with(pcp::Signal::notify_all);
+    }
+}
+
+/// THE PERSON ACTED OR NAVIGATED (`opened`, `refresh`). WHILE THE NODE
+/// SENDS THIS PLUGIN NO EVENTS that is when what came meanwhile is read:
+/// once, the read that is made when the events come back ([`catch_up`]).
+/// What it brings is taken as an event's would be, and the views and the
+/// open queries are told what changed. While the events come nothing is
+/// read: they say it all.
+///
+/// AT MOST ONE SUCH READ IS IN FLIGHT. Whoever asks while one is, waits
+/// for it, and its end is theirs (its failure too); only where it was let
+/// go of before its end does the one that waited read. Nothing here waits
+/// for a time and nothing tries again: a read that failed is said to
+/// whoever asked, and the next one is the person's next action.
+pub async fn refresh() -> Result<()> {
+    loop {
+        if crate::live::followed() {
+            return Ok(());
+        }
+        if !CATCHING.get() {
+            break;
+        }
+        CAUGHT.with(pcp::Signal::clone).wait().await;
+        if let Some(ended) = CAUGHT_AS.with(|ended| ended.borrow().clone()) {
+            return ended;
+        }
+    }
+    CATCHING.set(true);
+    let mut one = Catching(None);
+    let ended = catch_up().await;
+    one.0 = Some(ended.clone());
+    ended
 }
 
 // ------------------------------------------------------- the live events
@@ -3698,8 +3896,14 @@ pub async fn on_event(body: &[u8]) -> Result<()> {
             process(Some(mail.id), &body).await;
         }
         Some(Event::Acked(acked)) if acked.account == me => {
-            // Another device of the account acknowledged them.
-            with(|core| core.acks.retain(|id| !acked.ids.contains(id)));
+            // Another device of the account acknowledged them (or this one did): they are gone from
+            // the inbox, and nothing is owed or kept for them.
+            with(|core| {
+                core.acks.retain(|id| !acked.ids.contains(id));
+                core.handled.retain(|id, _| !acked.ids.contains(id));
+            });
+            // (Not under the lock: an open query is told the count here.)
+            crate::live::settled();
         }
         // THE FALLBACK INTRODUCER: an introduction (or a part of one) as a signalling event.
         Some(Event::Signal(signal)) => direct::signal_in(signal.from, &signal.data).await?,
@@ -3721,12 +3925,15 @@ pub async fn follow() -> Result<()> {
                 pcp::spawn(catch_up());
             }
             heard = true;
+            crate::live::following(true);
             for body in &update.events {
                 if let Err(error) = on_event(body).await {
                     pcp::log(&format!("chat: an event was not applied: {error}"));
                 }
             }
         }
+        // (The subscription ended: until the next one answers, nothing of others arrives by itself.)
+        crate::live::following(false);
         first = false;
         if !heard {
             let _ = host::sleep(2_000).await;

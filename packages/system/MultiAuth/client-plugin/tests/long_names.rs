@@ -88,8 +88,9 @@ fn a_member_whose_number_does_not_give_the_name_back_is_shown_by_name_and_may_ap
     );
     // The person IS that member: bob's proposal is theirs to approve.
     assert_eq!(first["shared"][0]["waiting"][0]["yours"], true);
-    // The one name that is not read from its number was asked of the host, once.
-    assert_eq!(host.name_calls, [vec![number(HASHED)]]);
+    // The one name that is not read from its number is the person's OWN: it is the name they are signed in
+    // under, and the host was not asked for it.
+    assert_eq!(host.name_calls, Vec::<Vec<u64>>::new());
     // Another member's page names them the same.
     assert_eq!(
         fresh(&host.node, "alice")[0]["people"][1],
@@ -494,10 +495,13 @@ fn the_names_of_one_answer_are_asked_of_the_host_together_and_once() {
 
 #[test]
 fn an_account_the_host_has_no_spelling_for_is_written_as_the_text_of_its_number() {
+    // (alice is signed in: the member whose name is hashed is another's account, asked of the host. The
+    // person's own is never asked.)
     let mut node = team();
+    node.reader = "alice".to_string();
     node.invite_members("ourteam12", &[(LONGEST, 1)], HASHED);
     node.unregistered = vec![LONGEST.to_string()];
-    let mut host = Host::start_with(node, HASHED, false);
+    let mut host = Host::start_with(node, "alice", false);
     let shared = Prepared::new(SHARED);
     let page = host.open(shared.request());
     let (first, _) = all(&mut host, &shared, page);
@@ -523,7 +527,10 @@ fn an_account_the_host_has_no_spelling_for_is_written_as_the_text_of_its_number(
 
 #[test]
 fn a_host_that_fails_the_names_fails_the_answer_that_had_one_to_name() {
-    let mut host = Host::start_with(team(), HASHED, false);
+    // (alice is signed in: the one hashed name of the answer is another's account, and has to be asked.)
+    let mut node = team();
+    node.reader = "alice".to_string();
+    let mut host = Host::start_with(node, "alice", false);
     host.names_fail = Some("this host names no account".to_string());
     let shared = Prepared::new(SHARED);
     let page = host.open(shared.request());
@@ -1114,7 +1121,7 @@ fn what_an_approver_is_warned_of_says_the_account_by_its_name() {
             rows[0].clone(),
         ),
     ] {
-        auth_multi_client_plugin::names::as_new();
+        psibase_client_plugin::names::kept::as_new();
         let mut host = Host::start(three());
         host.answers.push((
             format!("{field}("),

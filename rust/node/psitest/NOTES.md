@@ -8,8 +8,8 @@ wherever one is expected (CTest's `./psitest -v X-test.wasm -s`,
 `cargo-psibase test --psitest=PATH`, `psibase create-snapshot`).
 
 "Verified" below means compared with the C++ `psitest` 0.29.0 of
-`/Users/dlarimer/psibase-cpp-reference` (run in place, never written to;
-its sources are `/Users/dlarimer/psibase-tokens`, whose
+`<home>/psibase-cpp-reference` (run in place, never written to;
+its sources are `<home>/psibase-tokens`, whose
 `programs/psitest/main.cpp` is byte-identical to this tree's). Everything ran
 on arm64 macOS, rustc 1.100.0, offline.
 
@@ -263,7 +263,7 @@ test chain and every suite ran on that path.
 cd rust/node && cargo build --offline --release -j 6 -p psitest
 cd ../psitest
 perl -e 'alarm 10800; exec @ARGV' python3 compare.py \
-    --build /Users/dlarimer/psibase-cpp-reference \
+    --build <home>/psibase-cpp-reference \
     --rs ../target/release/psitest-rs \
     --out /tmp/psitest-rs-cmp --time-limit 1200
 ```
@@ -346,7 +346,7 @@ tree were built and run offline (`CARGO_NET_OFFLINE=true`, wasm32-wasip1
 is installed) with the reference build's `cargo-psibase`:
 
 ```sh
-cd rust && CARGO_NET_OFFLINE=true /Users/dlarimer/psibase-cpp-reference/rust/release/cargo-psibase test \
+cd rust && CARGO_NET_OFFLINE=true <home>/psibase-cpp-reference/rust/release/cargo-psibase test \
     --manifest-path test_contract/Cargo.toml --target-dir /tmp/psitest-rs-cargo-target \
     --psitest /tmp/psitest-rs-run/psitest-rs    # a copy next to a link to the build's share/
 ```

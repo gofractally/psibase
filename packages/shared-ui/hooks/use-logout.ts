@@ -22,8 +22,8 @@ export const useLogout = (options: UseMutationOptions<void, Error> = {}) => {
             if (hostOnlyPage()) return;
             await supervisor.functionCall({
                 service: "host",
-                plugin: "accounts",
-                intf: "activeApp",
+                plugin: "login",
+                intf: "api",
                 method: "logout",
                 params: [],
             });

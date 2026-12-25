@@ -67,14 +67,14 @@ namespace
       for (std::size_t i = 0; i < result.trx.actions.size(); ++i)
       {
          const auto& action = result.trx.actions[i];
-         top.innerTraces.push_back({ConsoleTrace{"checking"}});
-         top.innerTraces.push_back(
-             {called(act("transact", "auth-sig", "checkAuthSys", static_cast<char>(i)),
-                     i == failAt && authFails ? std::optional{error} : std::nullopt)});
+         top.innerTraces.emplace_back(ConsoleTrace{"checking"});
+         top.innerTraces.emplace_back(
+             called(act("transact", "auth-sig", "checkAuthSys", static_cast<char>(i)),
+                    i == failAt && authFails ? std::optional{error} : std::nullopt));
          if (i == failAt && authFails)
             break;
-         top.innerTraces.push_back(
-             {called(action, i == failAt ? std::optional{error} : std::nullopt)});
+         top.innerTraces.emplace_back(
+             called(action, i == failAt ? std::optional{error} : std::nullopt));
          if (i == failAt)
             break;
       }

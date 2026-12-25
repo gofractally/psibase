@@ -63,8 +63,6 @@ fn the_names_are_what_the_tests_take_them_for() {
 /// What the mailbox on the person's node has.
 #[derive(Default)]
 struct Chain {
-    /// Who is signed in: the asker of every query.
-    user: &'static str,
     /// The slots AT the asker: (from, expires).
     slots: Vec<(&'static str, u32)>,
     /// How many slots a page of `mySlots` holds (0: all).
@@ -303,7 +301,6 @@ fn the_sender_itself_is_not_notified_whichever_text_names_it() {
 fn the_slots_of_a_receiver_are_read_where_a_sender_has_a_name_that_is_hashed() {
     the_names_are_what_the_tests_take_them_for();
     let chain = Chain {
-        user: HASHED,
         slots: vec![(READABLE, 2_000_000_100), (OTHER_HASHED, 2_000_000_200)],
         ..Chain::default()
     };
@@ -329,7 +326,6 @@ fn the_slots_of_a_receiver_are_read_where_a_sender_has_a_name_that_is_hashed() {
     // text of its number, and every slot is given once.
     let senders = [READABLE, OTHER_HASHED, "alice", "bob", HASHED];
     let chain = Chain {
-        user: "carol",
         slots: senders.iter().map(|from| (*from, 2_000_000_300)).collect(),
         page: 2,
         ..Chain::default()
@@ -378,7 +374,6 @@ fn the_slots_of_a_receiver_are_read_where_a_sender_has_a_name_that_is_hashed() {
 fn the_link_of_an_account_whose_name_is_hashed_is_read() {
     the_names_are_what_the_tests_take_them_for();
     let chain = Chain {
-        user: HASHED,
         links: vec![(HASHED, "", 41), (READABLE, OTHER_HASHED, 7)],
         ..Chain::default()
     };
@@ -432,7 +427,6 @@ fn the_link_of_an_account_whose_name_is_hashed_is_read() {
 fn the_links_of_several_accounts_are_each_said_as_they_were_asked_for() {
     the_names_are_what_the_tests_take_them_for();
     let chain = Chain {
-        user: READABLE,
         links: vec![
             (HASHED, "", 41),
             (OTHER_HASHED, HASHED, 42),
@@ -481,7 +475,6 @@ fn the_links_of_several_accounts_are_each_said_as_they_were_asked_for() {
 fn the_slot_sent_to_an_account_whose_name_is_hashed_is_read() {
     the_names_are_what_the_tests_take_them_for();
     let chain = Chain {
-        user: HASHED,
         sent: vec![(OTHER_HASHED, 2_000_000_400), (READABLE, 2_000_000_500)],
         ..Chain::default()
     };

@@ -1,15 +1,17 @@
 // The page's forms: each ends in ONE call of the plugin (a command), says
 // the plugin's own sentence when it is done, and leaves the figures to be
 // read again from the chain (model.ts).
-import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 
+import { steps } from "./goodwill.mjs";
 import { requestLink } from "./links";
-import type { Model, Snapshot } from "./model";
-import { percent, ppm, symbol as checkSymbol, units } from "./money.mjs";
-import type { Quote, Request, Tie } from "./plugin";
+import type { Model, Once, Snapshot } from "./model";
+import { decimal, percent, ppm, typed, unitTyped } from "./money.mjs";
+import type { Quote, Unit } from "./plugin";
+import type { Tie } from "./record";
 import { Field, Sheet, Switch } from "./ui";
-import { ACCOUNT, DEFAULT_SYMBOL, NOT_READY, accountTyped, amountOf, isZero, whenOf, why } from "./words";
+import { ACCOUNT, DEFAULT_UNIT, NOT_READY, accountTyped, amountOf, isZero, whenOf, why } from "./words";
 import { FOR_WHOM_WORDS, WHO_WORDS, quietProps } from "./quiet";
 
 type FormProps = { model: Model; snapshot: Snapshot; onClose: () => void; onDone: (text: string) => void };
@@ -40,25 +42,73 @@ const Problem = ({ text }: { text: string }) =>
         </p>
     ) : null;
 
-/** What was typed, checked as the plugin will check it; the first thing wrong, in words, or "". */
-const check = (...tests: (() => unknown)[]): string => {
-    for (const test of tests) {
-        try {
-            test();
-        } catch (error) {
-            return (error as Error).message;
-        }
+/**
+ * What was typed, read into what the plugin takes (a unit by its code, an amount in whole steps): `read` gives it,
+ * or throws the first thing wrong, in words, which is then `wrong`.
+ */
+const reading = <T,>(read: () => T): { said: T; wrong: "" } | { said: null; wrong: string } => {
+    try {
+        return { said: read(), wrong: "" };
+    } catch (error) {
+        return { said: null, wrong: (error as Error).message };
     }
-    return "";
 };
-const anAccount = (name: string, me: string | undefined) => () => {
+const anAccount = (name: string, me: string | undefined) => {
     if (!ACCOUNT.test(name)) throw new Error("Enter the person's account name, such as alice.");
     if (name === me) throw new Error("Choose somebody other than yourself.");
 };
 
+// WHAT EACH FORM SENDS FOR WHAT A PERSON TYPED, apart from the screen so that it is tested alone (forms.test.tsx).
+// `units`: the plugin's. `me`: the account. `name`: the other account, as typed (accountTyped). Each throws the
+// first thing wrong, in words.
+
+/** "Extend good will": the unit by its code, the amount in whole steps of it (0 ends it), the part kept in millionths. */
+export const extendTyped = (units: readonly Unit[], me: string | undefined, name: string, denomination: string, amount: string, kept: string) => {
+    anAccount(name, me);
+    const unit = unitTyped(units, denomination);
+    return { unit: unit.code, amount: typed(amount, unit), kept: ppm(kept) };
+};
+
+/** "Record a favor": the unit's code, the amount in whole steps, and the request's secret as its 64 hex digits, or null where none was given. */
+export const recordTyped = (units: readonly Unit[], me: string | undefined, name: string, denomination: string, amount: string, memo: string, secret: string) => {
+    anAccount(name, me);
+    const unit = unitTyped(units, denomination);
+    const asked = typed(amount, unit);
+    if (asked <= 0n) throw new Error("Enter an amount greater than zero.");
+    if (new TextEncoder().encode(memo).length > 256) throw new Error("A note is at most 256 bytes.");
+    // A secret is 32 bytes, which the plugin takes as their 64 hex digits.
+    const given = secret.trim();
+    if (given && !/^[0-9a-fA-F]{64}$/.test(given)) throw new Error("A request's secret is 64 characters: the digits 0 to 9 and the letters a to f.");
+    return { unit: unit.code, amount: asked, secret: given || null };
+};
+
+/** "Record a favor returned": the amount in whole steps of the tie's unit; more than nothing, and no more than the favors shown. */
+export const returnTyped = (tie: Tie, amount: string): bigint => {
+    const returned = typed(amount, tie);
+    if (returned <= 0n) throw new Error("Enter an amount greater than zero.");
+    if (returned > tie.shown_by_you) throw new Error(`That is more than the favors you have shown @${tie.peer} (${amountOf(tie.shown_by_you, tie)}).`);
+    return returned;
+};
+
+/** "New request": the unit's code and the amount in whole steps (left empty: any amount, which the plugin takes as 0); `name` empty: for whoever holds the secret. */
+export const requestTyped = (units: readonly Unit[], me: string | undefined, name: string, denomination: string, amount: string) => {
+    const unit = unitTyped(units, denomination);
+    const asked = amount ? typed(amount, unit) : 0n;
+    if (name) anAccount(name, me);
+    return { unit: unit.code, amount: asked };
+};
+
+/**
+ * What a form's denomination opens on for the unit `code`: the unit's letters, as a person would type them. Not
+ * given: the unit an invite's favor is in. null: left for the person to type. Empty too where Favor has no unit of
+ * that code.
+ */
+const lettersFor = (units: readonly Unit[], code: number | null | undefined): string => (code === null ? "" : (units.find((unit) => unit.code === (code ?? DEFAULT_UNIT))?.letters ?? ""));
+
+/** A UNIT IS TYPED BY ITS LETTERS and looked up among the plugin's own (money.mjs, `unitTyped`): what goes to the plugin is its code. */
 const SymbolField = ({ value, onChange }: { value: string; onChange: (value: string) => void }) => (
-    <Field label="Denomination" hint="A word the two of you agree on: 2 to 12 letters, such as PSI or HOURS.">
-        <input value={value} onChange={(event) => onChange(event.target.value.toUpperCase())} maxLength={12} autoCapitalize="characters" autoComplete="off" spellCheck={false} data-testid="field-symbol" />
+    <Field label="Denomination" hint="One of Favor's units, by its letters, such as PSI, USD or HOUR.">
+        <input value={value} onChange={(event) => onChange(event.target.value.toUpperCase())} maxLength={4} autoCapitalize="characters" autoComplete="off" spellCheck={false} data-testid="field-symbol" />
     </Field>
 );
 
@@ -76,21 +126,21 @@ const AmountField = ({ label, hint, value, onChange, placeholder = "0" }: { labe
 
 /**
  * EXTEND, CHANGE OR END GOOD WILL. `peer`: the person (absent: typed here, by account name: "to anyone").
- * `symbol`: the denomination it opens on. The good will is SET to the amount: "0" ends it. A newcomer needs
- * nothing set up first: this is one transaction of their own.
+ * `unit`: the unit it opens on, by its code (null: left for the person to type). The good will is SET to the
+ * amount: "0" ends it. A newcomer needs nothing set up first: this is one transaction of their own.
  */
-export const ExtendForm = ({ model, snapshot, onClose, onDone, peer, symbol }: FormProps & { peer?: string; symbol?: string }) => {
+export const ExtendForm = ({ model, snapshot, onClose, onDone, peer, unit }: FormProps & { peer?: string; unit?: number | null }) => {
     const [account, setAccount] = useState(peer ?? "");
-    const [denomination, setDenomination] = useState(symbol ?? DEFAULT_SYMBOL);
+    const [denomination, setDenomination] = useState(() => lettersFor(snapshot.units, unit));
     const name = accountTyped(account);
     /** What is there already between the two in this denomination, as last read. */
-    const existing = snapshot.ties?.find((tie) => tie.peer === name && tie.symbol === denomination);
+    const existing = snapshot.ties?.find((tie) => tie.peer === name && tie.letters === denomination.trim());
     const extended = existing && !isZero(existing.you_extend) ? existing : undefined;
     const [amount, setAmount] = useState<string | null>(null);
     const [kept, setKept] = useState<string | null>(null);
     const [passing, setPassing] = useState<boolean | null>(null);
     // (What was not touched follows what is on record; a new tie passes favors on and keeps nothing.)
-    const amountNow = amount ?? (extended ? extended.you_extend : "");
+    const amountNow = amount ?? (extended ? decimal(extended.you_extend, extended.places) : "");
     const keptNow = kept ?? (existing ? percent(existing.your_fee_ppm) : "0");
     const passingNow = passing ?? existing?.your_forwarding ?? true;
     const { busy, failure, setFailure, run } = useCommand();
@@ -99,14 +149,9 @@ export const ExtendForm = ({ model, snapshot, onClose, onDone, peer, symbol }: F
 
     const submit = async (event: FormEvent) => {
         event.preventDefault();
-        const wrong = check(
-            anAccount(name, snapshot.user),
-            () => checkSymbol(denomination),
-            () => units(amountNow),
-            () => ppm(keptNow),
-        );
-        if (wrong) return setFailure(wrong);
-        const done = await run(() => model.extend(name, denomination, amountNow, ppm(keptNow), passingNow));
+        const { said, wrong } = reading(() => extendTyped(snapshot.units, snapshot.user, name, denomination, amountNow, keptNow));
+        if (said === null) return setFailure(wrong);
+        const done = await run(() => model.extend(name, said.unit, said.amount, said.kept, passingNow));
         if (done) onDone(done.text);
     };
 
@@ -115,7 +160,7 @@ export const ExtendForm = ({ model, snapshot, onClose, onDone, peer, symbol }: F
             <form onSubmit={submit}>
                 <p className="lead">Good will is how much favor you are willing to show someone before any comes back. Nothing leaves your account, and you can change or end it at any time.</p>
                 {!peer && <AccountField label="To whom" value={account} onChange={setAccount} />}
-                <AmountField label="Good will you extend" hint={extended ? `Now ${amountOf(extended.you_extend, denomination)}. Enter 0 to end it; what is on record between you stays.` : undefined} value={amountNow} onChange={setAmount} placeholder="200" />
+                <AmountField label="Good will you extend" hint={extended ? `Now ${amountOf(extended.you_extend, extended)}. Enter 0 to end it; what is on record between you stays.` : undefined} value={amountNow} onChange={setAmount} placeholder="200" />
                 <SymbolField value={denomination} onChange={setDenomination} />
                 <Switch
                     on={passingNow}
@@ -144,7 +189,7 @@ export const EndForm = ({ model, onClose, onDone, tie }: FormProps & { tie: Tie 
     return (
         <Sheet title={`End good will to @${tie.peer}`} onClose={onClose} busy={busy} testid="sheet-end">
             <p className="lead">
-                You extend @{tie.peer} {amountOf(tie.you_extend, tie.symbol)} of good will. Ending it leaves no room for more favors from you to them. What is on record between you stays, and you can extend good will again at any time.
+                You extend @{tie.peer} {amountOf(tie.you_extend, tie)} of good will. Ending it leaves no room for more favors from you to them. What is on record between you stays, and you can extend good will again at any time.
             </p>
             <Problem text={failure} />
             <button
@@ -153,7 +198,7 @@ export const EndForm = ({ model, onClose, onDone, tie }: FormProps & { tie: Tie 
                 disabled={busy}
                 data-testid="end-submit"
                 onClick={async () => {
-                    const done = await run(() => model.extend(tie.peer, tie.symbol, "0", tie.your_fee_ppm, tie.your_forwarding));
+                    const done = await run(() => model.extend(tie.peer, tie.unit, 0n, tie.your_fee_ppm, tie.your_forwarding));
                     if (done) onDone(done.text);
                 }}
             >
@@ -181,14 +226,19 @@ const Rows = ({ rows }: { rows: [string, ReactNode, string?][] }) => (
  * RECORD A FAVOR SOMEBODY SHOWED YOU. First what and from whom; the plugin then finds a way (directly where the
  * tie has room, otherwise by way of people who pass favors on) and seals it as a quote; the quote is shown (the
  * favor, what those who pass it on keep, what goes on record on your side) and one press records it as quoted.
+ * `unit` and `amount`: what it opens on (a request's link gives them: the unit's code, whole steps of it). The
+ * quote's reference is the plugin's own; the page gives none.
  */
-export const RecordForm = ({ model, snapshot, onClose, onDone, peer, symbol, amount: amountAsked, secret: secretGiven }: FormProps & { peer?: string; symbol?: string; amount?: string; secret?: string }) => {
+export const RecordForm = ({ model, snapshot, onClose, onDone, peer, unit, amount: amountAsked, secret: secretGiven }: FormProps & { peer?: string; unit?: number; amount?: bigint; secret?: string }) => {
     const [account, setAccount] = useState(peer ?? "");
-    const [denomination, setDenomination] = useState(symbol ?? DEFAULT_SYMBOL);
-    const [amount, setAmount] = useState(amountAsked ?? "");
+    const [denomination, setDenomination] = useState(() => lettersFor(snapshot.units, unit));
+    // (An amount asked for is filled in only where Favor has the unit it is of: its places say how it is written.)
+    const [amount, setAmount] = useState(() => {
+        const asked = snapshot.units.find((known) => known.code === unit);
+        return asked && amountAsked ? decimal(amountAsked, asked.places) : "";
+    });
     const [memo, setMemo] = useState("");
     const [secret, setSecret] = useState(secretGiven ?? "");
-    const [reference, setReference] = useState("");
     const [quote, setQuote] = useState<Quote | null>(null);
     const { busy, failure, setFailure, run } = useCommand();
     const name = accountTyped(account);
@@ -196,18 +246,9 @@ export const RecordForm = ({ model, snapshot, onClose, onDone, peer, symbol, amo
 
     const ask = async (event: FormEvent) => {
         event.preventDefault();
-        const wrong = check(
-            anAccount(name, snapshot.user),
-            () => checkSymbol(denomination),
-            () => {
-                if (units(amount) <= 0n) throw new Error("Enter an amount greater than zero.");
-            },
-            () => {
-                if (new TextEncoder().encode(memo).length > 256) throw new Error("A note is at most 256 bytes.");
-            },
-        );
-        if (wrong) return setFailure(wrong);
-        const quoted = await run(() => model.quote(name, denomination, amount, reference.trim(), secret.trim()));
+        const { said, wrong } = reading(() => recordTyped(snapshot.units, snapshot.user, name, denomination, amount, memo, secret));
+        if (said === null) return setFailure(wrong);
+        const quoted = await run(() => model.quote(name, said.unit, said.amount, said.secret));
         if (quoted) setQuote(quoted);
     };
     const record = async () => {
@@ -219,15 +260,17 @@ export const RecordForm = ({ model, snapshot, onClose, onDone, peer, symbol, amo
     };
 
     const title = peer ? `Record a favor @${peer} showed you` : "Record a favor someone showed you";
-    if (quote)
+    if (quote) {
+        // The quote's figures are the plugin's, in whole steps of its unit; the quote itself goes back as it was given.
+        const counted = model.unit(quote.unit);
         return (
             <Sheet title={title} onClose={onClose} busy={busy} testid="sheet-record">
                 <p className="lead">This is what will go on record. It is good for about a minute.</p>
                 <Rows
                     rows={[
-                        [`Favor @${quote.payee} showed you`, amountOf(quote.amount, quote.symbol), "amount"],
-                        ["Kept by those who pass it on", amountOf(quote.fee, quote.symbol), "kept"],
-                        ["Goes on record on your side", amountOf(quote.total, quote.symbol), "total"],
+                        [`Favor @${quote.payee} showed you`, amountOf(steps(quote.amount), counted), "amount"],
+                        ["Kept by those who pass it on", amountOf(steps(quote.fee), counted), "kept"],
+                        ["Goes on record on your side", amountOf(steps(quote.total), counted), "total"],
                         ...(memo ? ([["Note", memo, "memo"]] as [string, ReactNode, string][]) : []),
                     ]}
                 />
@@ -240,6 +283,7 @@ export const RecordForm = ({ model, snapshot, onClose, onDone, peer, symbol, amo
                 </button>
             </Sheet>
         );
+    }
     return (
         <Sheet title={title} onClose={onClose} busy={busy} testid="sheet-record">
             <form onSubmit={ask}>
@@ -260,9 +304,6 @@ export const RecordForm = ({ model, snapshot, onClose, onDone, peer, symbol, amo
                     <Field label="Request secret" hint="If they gave you the secret of a request of theirs.">
                         <input value={secret} onChange={(event) => setSecret(event.target.value)} autoCapitalize="none" autoComplete="off" spellCheck={false} data-testid="field-secret" />
                     </Field>
-                    <Field label="Reference" hint="8 to 64 letters, digits and hyphens. The same reference records once. Left empty, one is made.">
-                        <input value={reference} onChange={(event) => setReference(event.target.value)} autoCapitalize="none" autoComplete="off" spellCheck={false} data-testid="field-reference" />
-                    </Field>
                 </details>
                 <Problem text={failure} />
                 <button type="submit" className="btn primary wide" disabled={busy || !ready} data-testid="record-quote">
@@ -279,34 +320,27 @@ export const RecordForm = ({ model, snapshot, onClose, onDone, peer, symbol, amo
  */
 export const ReturnForm = ({ model, onClose, onDone, tie }: FormProps & { tie: Tie }) => {
     const [amount, setAmount] = useState("");
-    const [reference, setReference] = useState("");
+    // THIS ONE THING, for as long as the form is open: the plugin's reference for it is asked for with the first
+    // try and handed back with every try (model.ts, `Once`), so that pressing again records once.
+    const once = useRef<Once>({});
     const { busy, failure, setFailure, run } = useCommand();
     const submit = async (event: FormEvent) => {
         event.preventDefault();
-        const wrong = check(() => {
-            if (units(amount) <= 0n) throw new Error("Enter an amount greater than zero.");
-            if (units(amount) > units(tie.shown_by_you)) throw new Error(`That is more than the favors you have shown @${tie.peer} (${amountOf(tie.shown_by_you, tie.symbol)}).`);
-        });
-        if (wrong) return setFailure(wrong);
-        const done = await run(() => model.recordReturn(tie.peer, tie.symbol, amount, reference.trim()));
+        const { said, wrong } = reading(() => returnTyped(tie, amount));
+        if (said === null) return setFailure(wrong);
+        const done = await run(() => model.recordReturn(tie.peer, tie.unit, said, once.current));
         if (done) onDone(done.text);
     };
     return (
         <Sheet title={`Record a favor @${tie.peer} returned`} onClose={onClose} busy={busy} testid="sheet-return">
             <form onSubmit={submit}>
                 <p className="lead">
-                    Use this when @{tie.peer} returned a favor outside Favor. It takes that much away from the favors you have shown them, now {amountOf(tie.shown_by_you, tie.symbol)}.
+                    Use this when @{tie.peer} returned a favor outside Favor. It takes that much away from the favors you have shown them, now {amountOf(tie.shown_by_you, tie)}.
                 </p>
-                <AmountField label={`How much (${tie.symbol})`} value={amount} onChange={setAmount} />
-                <button type="button" className="btn plain" onClick={() => setAmount(tie.shown_by_you)} data-testid="return-all">
-                    All of it: {amountOf(tie.shown_by_you, tie.symbol)}
+                <AmountField label={`How much (${tie.letters})`} value={amount} onChange={setAmount} />
+                <button type="button" className="btn plain" onClick={() => setAmount(decimal(tie.shown_by_you, tie.places))} data-testid="return-all">
+                    All of it: {amountOf(tie.shown_by_you, tie)}
                 </button>
-                <details>
-                    <summary>More options</summary>
-                    <Field label="Reference" hint="8 to 64 letters, digits and hyphens. The same reference records once. Left empty, one is made.">
-                        <input value={reference} onChange={(event) => setReference(event.target.value)} autoCapitalize="none" autoComplete="off" spellCheck={false} data-testid="field-reference" />
-                    </Field>
-                </details>
                 <Problem text={failure} />
                 <button type="submit" className="btn primary wide" disabled={busy} data-testid="return-submit">
                     {busy ? "Recording…" : "Record favor returned"}
@@ -347,9 +381,12 @@ const Copyable = ({ label, value, testid }: { label: string; value: string; test
     );
 };
 
+/** What is handed over of a request: its unit (by code), its amount in whole steps (0: any), its secret as hex digits, and when it runs out. */
+export type Shared = { unit: number; amount: bigint; secret: string; expires_at: number };
+
 /** A request to hand over: its link (as text and as a code to scan) and its secret. */
-export const Share = ({ user, request }: { user: string; request: Pick<Request, "symbol" | "amount" | "secret" | "expires_at"> }) => {
-    const link = requestLink(window.location.origin, { from: user, symbol: request.symbol, amount: request.amount, secret: request.secret });
+export const Share = ({ user, request }: { user: string; request: Shared }) => {
+    const link = requestLink(window.location.origin, { from: user, unit: request.unit, amount: request.amount, secret: request.secret });
     const [code, setCode] = useState("");
     useEffect(() => {
         let live = true;
@@ -375,22 +412,18 @@ export const Share = ({ user, request }: { user: string; request: Pick<Request, 
 /** A NEW REQUEST: ask someone to record a favor you showed them. The plugin makes the secret and keeps it on this device. */
 export const RequestForm = ({ model, snapshot, onClose }: Omit<FormProps, "onDone">) => {
     const [amount, setAmount] = useState("");
-    const [denomination, setDenomination] = useState(DEFAULT_SYMBOL);
+    const [denomination, setDenomination] = useState(() => lettersFor(snapshot.units, undefined));
     const [from, setFrom] = useState("");
     const [seconds, setSeconds] = useState(86400);
-    const [made, setMade] = useState<Pick<Request, "symbol" | "amount" | "secret" | "expires_at"> | null>(null);
+    const [made, setMade] = useState<Shared | null>(null);
     const { busy, failure, setFailure, run } = useCommand();
     const name = accountTyped(from);
     const submit = async (event: FormEvent) => {
         event.preventDefault();
-        const wrong = check(
-            () => checkSymbol(denomination),
-            () => amount && units(amount),
-            () => name && anAccount(name, snapshot.user)(),
-        );
-        if (wrong) return setFailure(wrong);
-        const answer = await run(() => model.createRequest(denomination, amount || "0", seconds, name));
-        if (answer) setMade({ symbol: denomination, amount: amount || "0", secret: answer.secret, expires_at: answer.expires_at });
+        const { said, wrong } = reading(() => requestTyped(snapshot.units, snapshot.user, name, denomination, amount));
+        if (said === null) return setFailure(wrong);
+        const answer = await run(() => model.createRequest(said.unit, said.amount, seconds, name));
+        if (answer) setMade({ ...said, secret: answer.secret, expires_at: answer.expires_at });
     };
     if (made)
         return (

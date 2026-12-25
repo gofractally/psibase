@@ -32,6 +32,15 @@
 //! answers pql, and the plugin's host compiles the text (no compiler is
 //! linked here).
 //!
+//! ACCOUNTS AND THEIR NAMES (gofractally/psibase#2608, #2718, #2880). An
+//! account is a NUMBER: the picture's members, approvals and invites, and
+//! the user's own (`kept::me`), are held and compared by number, never by
+//! their letters. A name is had only to WORD something, and from one
+//! place, the runtime's (`psibase_client_plugin::names::kept`, shared by
+//! every plugin: what is asked of the host, what is believed of its
+//! answer, what is kept): `kept::written` inside `kept::worded_now`,
+//! `kept::learn_of`. Nothing of it is this plugin's own.
+//!
 //! WHAT A PAGE WATCHES (`live`) is answered from the plugin's picture
 //! (`picture`): the person's shared accounts and their open proposals,
 //! read once and then kept by the service's events. The calls above it
@@ -39,7 +48,6 @@
 
 pub use auth_multi_client_api as api;
 
-pub mod names;
 pub mod picture;
 pub mod query;
 
@@ -48,7 +56,7 @@ use api::{
     Rejection, Rendered, Shared, Step, Working, WrapAsk, Wrapped,
 };
 use psibase::{AccountNumber, Action, Claim, MethodNumber};
-use psibase_client_plugin::{envelope, host, kind, live::Live, Error, Result};
+use psibase_client_plugin::{envelope, host, kind, live::Live, names::kept, Error, Result};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -263,10 +271,10 @@ pub fn read_proposals(value: &Value) -> Result<Vec<Proposal>> {
 
 /// The proposals of an answer, for a view: what each warns of
 /// ([`caution`]) is a sentence of this plugin's that names an account, so
-/// it is worded as every such sentence is ([`names::worded_now`]): the
+/// it is worded as every such sentence is ([`kept::worded_now`]): the
 /// host is asked once for the accounts it has not named yet.
 async fn proposals_worded(value: &Value) -> Result<Vec<Proposal>> {
-    names::worded_now(|| read_proposals(value)).await?
+    kept::worded_now(|| read_proposals(value)).await?
 }
 
 pub fn read_closed(value: &Value) -> Closed {
@@ -564,18 +572,18 @@ pub fn method_name(method: &str) -> String {
         .map_or_else(|| method.to_string(), |known| known.to_string())
 }
 /// An account a line names, AS A PERSON READS IT: its name
-/// ([`names::written`]). Whoever words a line does so inside
-/// [`names::worded_now`], which has the host name the accounts whose
+/// ([`kept::written`]). Whoever words a line does so inside
+/// [`kept::worded_now`], which has the host name the accounts whose
 /// numbers do not give their names back, for the whole line together; an
 /// account the host has no name for is the text of its number.
 fn called(account: AccountNumber) -> String {
-    names::written(account.value)
+    kept::written(account.value)
 }
 
 /// The same for an account handed as a text (a name, or the text of a
 /// number); a text that is no account's is said as it came.
 fn named(text: &str) -> String {
-    names::number_of(text).map_or_else(|| text.to_string(), names::written)
+    kept::number_of(text).map_or_else(|| text.to_string(), kept::written)
 }
 
 /// The line of an action a proposal holds: its service and its method
@@ -721,12 +729,12 @@ fn is_address_name(name: &str) -> bool {
 }
 
 /// THE ADDRESS OF AN ACCOUNT'S PAGE, for an account held as its number:
-/// written with the account's NAME ([`names::written`]; worded inside
-/// [`names::worded_now`]), which is what the page's address takes. EMPTY:
+/// written with the account's NAME ([`kept::written`]; worded inside
+/// [`kept::worded_now`]), which is what the page's address takes. EMPTY:
 /// NONE. An account the host has no name for, or whose name the address
 /// does not take, gets no address rather than one that opens nothing.
 pub fn address_of(account: u64, tab: &str) -> String {
-    let name = names::written(account);
+    let name = kept::written(account);
     if is_address_name(&name) {
         page_of(&name, tab)
     } else {
@@ -882,7 +890,7 @@ async fn answer_invite(account_name: &str, accepted: bool) -> Result<()> {
             change,
             role.value,
             accepted,
-            names::me(),
+            kept::me(),
             applied.block.map(|block| block.number),
         ),
         Err(e) => {
@@ -913,7 +921,7 @@ pub fn members_changed(body: &[u8], service: u64) -> Option<u64> {
 
 /// What the plugin tells its views for the events of one update: one
 /// `roles_members_changed` per member change in it, in order. The account
-/// is told by its NAME (`names::written`: for an account whose number does
+/// is told by its NAME (`kept::written`: for an account whose number does
 /// not give its name back, the spelling the host gave; whoever tells has it
 /// asked first, `picture::follow`).
 pub fn to_tell(events: &[Vec<u8>], service: u64) -> Vec<api::events::MembersChanged> {
@@ -921,7 +929,7 @@ pub fn to_tell(events: &[Vec<u8>], service: u64) -> Vec<api::events::MembersChan
         .iter()
         .filter_map(|body| members_changed(body, service))
         .map(|account| api::events::MembersChanged {
-            account: names::written(account),
+            account: kept::written(account),
         })
         .collect()
 }
@@ -992,7 +1000,7 @@ impl ApiHandler for AuthMulti {
         .await
         {
             Ok(d) => Ok(Some(
-                names::worded_now(|| read_proposal(&d["proposal"])).await??,
+                kept::worded_now(|| read_proposal(&d["proposal"])).await??,
             )),
             Err(e) if is_not_shown(&e) => Ok(None),
             Err(e) => Err(e),
@@ -1062,7 +1070,7 @@ impl ApiHandler for AuthMulti {
     async fn names(&self, accounts: Vec<String>) -> Result<Vec<String>> {
         own_view_only()?;
         // (Worded as every answer is: the host is asked once, for all it has not named yet.)
-        names::worded_now(|| accounts.iter().map(|text| named(text)).collect()).await
+        kept::worded_now(|| accounts.iter().map(|text| named(text)).collect()).await
     }
 
     // ---- what is read live ----
@@ -1087,7 +1095,7 @@ impl ApiHandler for AuthMulti {
             Ok(applied) => picture::confirm(
                 change,
                 id,
-                names::me(),
+                kept::me(),
                 applied.block.map(|block| block.number),
             ),
             Err(e) => {
@@ -1203,7 +1211,7 @@ impl ApiHandler for AuthMulti {
         let change = picture::begin_making(&name);
         match one("newAccount", data).await {
             Ok(applied) => {
-                picture::confirm_making(change, names::me());
+                picture::confirm_making(change, kept::me());
                 Ok(applied.id)
             }
             Err(e) => {
@@ -1270,7 +1278,7 @@ impl ApiHandler for AuthMulti {
         }
         let record = record_of(&account).await.ok().flatten();
         // What each action says, its accounts by name: asked of the host for all of them together.
-        let headlines = names::worded_now(|| {
+        let headlines = kept::worded_now(|| {
             actions
                 .iter()
                 .map(|a| {
@@ -1315,7 +1323,7 @@ impl ApiHandler for AuthMulti {
             return Err(Error::new("not an action of the shared-account service"));
         }
         // The line and the address name accounts: by name, asked of the host for both together.
-        names::worded_now(|| {
+        kept::worded_now(|| {
             let detail = match method_name(&action.method).as_str() {
                 "propose" => psio::from_pssz::<(AccountNumber, Vec<Action>, String, Option<u32>)>(
                     &action.data,
@@ -1352,7 +1360,7 @@ impl ApiHandler for AuthMulti {
             .max();
         // (The account as the host handed it, a name or the text of a number: by number, and the address by name.)
         let on = self::account(&account)?.value;
-        let link = names::worded_now(|| {
+        let link = kept::worded_now(|| {
             let waiting = address_of(on, "waiting");
             match open {
                 Some(id) if !waiting.is_empty() => format!("{waiting}/{id}"),
@@ -1370,7 +1378,7 @@ impl ApiHandler for AuthMulti {
     async fn page(&self, account: String) -> Result<String> {
         host_only()?;
         let of = self::account(&account)?.value;
-        names::worded_now(|| address_of(of, "people")).await
+        kept::worded_now(|| address_of(of, "people")).await
     }
 
     async fn level(&self, account: String, person: String) -> Result<String> {
@@ -1451,7 +1459,7 @@ pub fn shared_of(rows: Vec<roles_client_api::Role>) -> Vec<Shared> {
 /// One answer of a live query: the query run over what is held, after
 /// what is held was read if it was not.
 ///
-/// THE ACCOUNTS OF THE ANSWER ARE NAMED TOGETHER (`names::worded_now`): the
+/// THE ACCOUNTS OF THE ANSWER ARE NAMED TOGETHER (`kept::worded_now`): the
 /// answer is made, and where it had to write an account whose number does
 /// not give its name back and whose spelling is not known yet, the host is
 /// asked for all of those in one call and the answer is made again. The
@@ -1461,7 +1469,7 @@ async fn evaluate(query: &[u8]) -> Result<Live> {
     if !user.is_empty() {
         picture::ensure().await?;
     }
-    let (answer, pending) = names::worded_now(|| {
+    let (answer, pending) = kept::worded_now(|| {
         let root = query::Root::new(user.clone());
         let answer =
             psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());

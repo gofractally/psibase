@@ -11,7 +11,7 @@ import { accountName, accountNumber } from "../../../../CommonApi/common/package
 import type { HostCall } from "./broker";
 import { type Environment, makeDeps } from "./deps";
 import { PQL } from "./door";
-import { ClientHost, type HostDeps, type Stamped, fromHex, toHex } from "./host";
+import { type Channel, ClientHost, type HostDeps, type Stamped, fromHex, toHex } from "./host";
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { GRAPHQL, OWN_NAMES, type PqlDeps, createPql, leafTypes, schemaHoldOff } from "./pql";
 import fixture from "./pql-fixture.json";
@@ -528,8 +528,25 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
 
 // A FAILING SUBSCRIPTION OR READ IS NOT REPEATED BY THE HOST AS FAST AS A PLUGIN ASKS (host.ts). A plugin
 // that keeps a subscription up subscribes again the moment one fails (vserver's `keep_statement`), and one
-// that failed before it reached the socket was failed at once: a loop with a request in it.
+// that failed before it reached the socket was failed at once: a loop with a request in it. A READ that keeps
+// failing is delayed. A SUBSCRIPTION is not asked for again because time passed: the app's next one is held for
+// a person's moment (a page of the app calls, here), not sooner than the wait (host-let-go.test.ts has the rest).
 describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
+    /** A smallest client plugin (wasm-module.test.ts): memory, alloc, deliver, schema, _initialize. */
+    const smallest = (): Uint8Array => {
+        const name = (s: string) => [s.length, ...new TextEncoder().encode(s)];
+        const section = (id: number, body: number[]) => [id, body.length, ...body];
+        const exported = (of: string, kind: number, index: number) => [...name(of), kind, index];
+        const exports = [exported("memory", 2, 0), exported("alloc", 0, 1), exported("deliver", 0, 2), exported("schema", 0, 3), exported("_initialize", 0, 4)];
+        return Uint8Array.from([
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+            ...section(1, [4, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7f, 0x60, 2, 0x7f, 0x7f, 0, 0x60, 0, 0]),
+            ...section(3, [5, 0, 1, 2, 1, 3]),
+            ...section(5, [1, 0, 1]),
+            ...section(7, [exports.length, ...exports.flat()]),
+            ...section(10, [5, ...[4, 0, 0x41, 1, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b], ...[4, 0, 0x41, 0, 0x0b], ...[2, 0, 0x0b]]),
+        ]);
+    };
     const made = (deps: Partial<HostDeps>) => {
         const replies: { id: number; method: string; json: string }[] = [];
         const timers: { run: () => void; after: number }[] = [];
@@ -537,8 +554,10 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
         const host = new ClientHost({
             user: "alice",
             chain: "c0ffee",
+            session: 1,
             token: () => "the-token",
             subscribed: memorySubscribed(),
+            loadPlugin: async () => new WebAssembly.Module(smallest() as BufferSource),
             read: async () => {
                 throw new Error("nothing is read in this test");
             },
@@ -549,8 +568,19 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
             log: () => undefined,
             ...deps,
         } as unknown as HostDeps);
-        const inner = host as unknown as { hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
-        inner.answer = (id, method, json) => void replies.push({ id, method, json });
+        const inner = host as unknown as { start(): Promise<void>; broker: unknown; hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
+        // (No broker in this test: a plugin that started is listed and says nothing; a page's call is taken and not answered.)
+        const nothing = { log: [], outside: [], hostCalls: [], nextDeadline: 0 };
+        let requests = 0;
+        inner.start = async () => void (inner.broker = { listen: () => undefined, addPlugin: () => nothing, setFuelApp: () => undefined, call: () => ({ ...nothing, error: null, request: ++requests }) });
+        /** A PLUGIN THAT KEEPS ITS SUBSCRIPTION UP subscribes again the moment one fails: `left` times more (bounded, so that a loop shows as a count). */
+        const keepsUp = { left: 0 };
+        inner.answer = (id, method, json) => {
+            replies.push({ id, method, json });
+            if (method !== "error" || keepsUp.left <= 0) return;
+            keepsUp.left -= 1;
+            call("subscribe");
+        };
         let next = 100;
         const call = (method: string) => {
             const id = ++next;
@@ -560,6 +590,16 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
         const settle = async () => {
             for (let i = 0; i < 20; ++i) await new Promise((r) => setTimeout(r, 0));
         };
+        /** A page of the app, connected, its plugin started. */
+        const page = async (): Promise<Channel> => {
+            const channel: Channel = { app: "vserver", page: true, send: () => undefined };
+            host.attach(channel);
+            await new Promise((r) => setTimeout(r, 10));
+            return channel;
+        };
+        let calls = 0;
+        /** The page calls its plugin: a person's moment for the app (host.ts `moment`). */
+        const press = (channel: Channel) => host.call(channel, ++calls, "anything", "{}");
         /** The timers the host set for waiting (not its own short housekeeping), run in order, the clock moved to each. */
         const runWaits = (atLeast: number) => {
             const due = timers.filter((t) => t.after >= atLeast);
@@ -570,49 +610,70 @@ describe("an app whose subscriptions or reads keep failing (host.ts)", () => {
             }
             return due.map((t) => t.after);
         };
-        return { call, replies, timers, settle, runWaits, clock };
+        return { host, call, replies, timers, settle, runWaits, clock, keepsUp, page, press };
+    };
+    /** A service whose query cannot be made ready: how often that was tried. */
+    const unready = () => {
+        const tried = { compiles: 0 };
+        const pql: HostDeps["pql"] = {
+            compile: async () => {
+                ++tried.compiles;
+                throw new Error("refused: it cannot be made ready");
+            },
+            forget: () => undefined,
+            resetNames: () => undefined,
+            displayAccounts: (_app, json) => json,
+        };
+        return { tried, pql };
     };
 
-    it("a subscription that fails before it reaches the socket: the plugin's next ones wait, longer each time, before anything is asked for them", async () => {
-        let compiles = 0;
-        const h = made({
-            pql: {
-                compile: async () => {
-                    ++compiles;
-                    throw new Error("refused: it cannot be made ready");
-                },
-                forget: () => undefined,
-                resetNames: () => undefined,
-                displayAccounts: (_app, json) => json,
-            },
-        });
-        // The first is tried at once, and fails.
+    it("a subscription that fails before it reaches the socket: the plugin asks again at once and THE LOOP DOES NOT TURN (a thousand turns allowed: it is asked for once, and its next call is not answered); no timer is set; it is asked for once more when a page of the app calls after the wait, which doubles to a minute", async () => {
+        const { tried, pql } = unready();
+        const h = made({ pql });
+        const open = await h.page();
+        h.keepsUp.left = 1000;
         h.call("subscribe");
         await h.settle();
-        expect([compiles, h.replies.length]).toEqual([1, 1]);
-        // The plugin subscribes again at once, a thousand times over: nothing is asked for any of them yet.
-        for (let i = 0; i < 1000; ++i) h.call("subscribe");
-        await h.settle();
-        expect(compiles).toBe(1);
+        expect(tried.compiles).toBe(1);
         expect(h.replies.length).toBe(1);
-        // Each is held for the wait of an app that failed once (2 s), then longer.
-        const waits = h.timers.filter((t) => t.after >= 1000).map((t) => t.after);
-        expect(waits.length).toBe(1000);
-        expect(Math.min(...waits)).toBeGreaterThanOrEqual(1900);
-        // One plugin, one subscription at a time, as vserver keeps its own: the waits double to a minute.
-        h.timers.length = 0;
-        const seen: number[] = [];
-        for (let round = 0; round < 8; ++round) {
-            h.call("subscribe");
+        expect(h.timers).toEqual([]);
+        // From here the loop turns with the person: once at each call, and not before the wait since the last failure is over.
+        for (const [round, wait] of [2000, 4000, 8000, 16_000, 32_000, 60_000, 60_000].entries()) {
+            h.clock.now += wait - 1;
+            h.press(open);
             await h.settle();
-            const before = compiles;
-            seen.push(...h.runWaits(1000));
+            expect(tried.compiles).toBe(1 + round);
+            h.clock.now += 1;
+            h.press(open);
             await h.settle();
-            expect(compiles).toBe(before + 1);
+            expect(tried.compiles).toBe(2 + round);
         }
-        expect(seen.length).toBe(8);
-        for (let i = 1; i < seen.length; ++i) expect(seen[i]).toBeGreaterThanOrEqual(seen[i - 1]);
-        expect(seen[seen.length - 1]).toBe(60_000);
+    });
+
+    it("nothing is asked for it while nothing happens, however far the clock is moved and with every timer there is run", async () => {
+        const { tried, pql } = unready();
+        const h = made({ pql });
+        h.keepsUp.left = 1000;
+        h.call("subscribe");
+        await h.settle();
+        h.clock.now += 24 * 60 * 60_000;
+        h.runWaits(0);
+        await h.settle();
+        expect(tried.compiles).toBe(1);
+    });
+
+    it("one that is held when the host ENDS is never asked for", async () => {
+        const { tried, pql } = unready();
+        const h = made({ pql });
+        const open = await h.page();
+        h.keepsUp.left = 1;
+        h.call("subscribe");
+        await h.settle();
+        h.host.end();
+        h.clock.now += 2000;
+        h.press(open);
+        await h.settle();
+        expect(tried.compiles).toBe(1);
     });
 
     it("reads that keep failing: after two in a row the next waits half a second, doubling to ten; one that is answered ends it", async () => {
@@ -788,5 +849,172 @@ describe("a transfer's number, by the schema: its digits in a string", () => {
         for (const bad of ['{"seq":7}', '{"seq":"07"}', '{"seq":""}', '{"seq":"-1"}', '{"seq":"18446744073709551616"}']) {
             for (const format of ["ijson", "json"] as const) expect(() => numbered.jsonToPssz(bad, format), `${format}: ${bad}`).toThrow();
         }
+    });
+});
+
+// AN AMOUNT WITH ITS DECIMAL PLACES (`Decimal`): its decimal number, "12.5000", never the record under the id.
+//
+// THE FAULT this keeps out: no table knew the id `Decimal`, so a reader that has only a schema and bytes
+// (this host and the terminal's for a compiled answer, the node's text door for every page and script)
+// wrote `{"quantity":{"value":125000},"precision":4}` where the typed reader has `"12.5000"`.
+//
+// The record, its bytes and its text are the ones of the Rust test of `psibase::schema_handlers()`
+// (rust/psibase/tests/service_schema.rs, `a_decimal_is_its_decimal_number_through_a_schema`, which holds
+// PRICED as the schema Rust derives for `Priced { nothing, small, price, most }`) and the values of the C++
+// test "A Decimal through psibase_types() is the text the type writes" (libraries/psibase/common/tests/
+// rust_twins.cpp). The text is Rust's: `Display` writes it and `FromStr` reads it.
+describe("an amount with its decimal places, by the schema: its decimal number", () => {
+    const PRICED =
+        '{"package":{"name":"","version":"","attributes":[]},"interfaces":[],"worlds":[],"uses":[],"types":[{"name":"Priced","type":{"value":{"Object":{"members":[{"name":"nothing","type":{"value":{"Type":{"type":"Decimal"}}},"attributes":[]},{"name":"small","type":{"value":{"Type":{"type":"Decimal"}}},"attributes":[]},{"name":"price","type":{"value":{"Type":{"type":"Decimal"}}},"attributes":[]},{"name":"most","type":{"value":{"Type":{"type":"Decimal"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"Decimal","type":{"value":{"Custom":{"type":{"value":{"Object":{"members":[{"name":"quantity","type":{"value":{"Type":{"type":"Quantity"}}},"attributes":[]},{"name":"precision","type":{"value":{"Type":{"type":"Precision"}}},"attributes":[]}],"attributes":[]}}},"id":"Decimal"}}},"attributes":[]},{"name":"Quantity","type":{"value":{"Object":{"members":[{"name":"value","type":{"value":{"Type":{"type":"@3"}}},"attributes":[]}],"attributes":[]}}},"attributes":[]},{"name":"@3","type":{"value":{"Int":{"bits":64,"isSigned":false}}},"attributes":[]},{"name":"Precision","type":{"value":{"Custom":{"type":{"value":{"Int":{"bits":8,"isSigned":false}}},"id":"Precision"}}},"attributes":[]}],"ir_version":1}';
+    // One decimal on the wire: its header, where its quantity is, its places, the quantity's header and
+    // its number, low byte first.
+    const decimal = (quantity: bigint, places: number) => {
+        const number = new Uint8Array(8);
+        new DataView(number.buffer).setBigUint64(0, quantity, true);
+        return `0202${places.toString(16).padStart(2, "0")}08${toHex(number)}`;
+    };
+    const MOST = (1n << 64n) - 1n;
+    const HEAD = "0404101c28";
+    const PRICE = decimal(125000n, 4);
+    const PSSZ = HEAD + decimal(0n, 0) + decimal(5n, 4) + PRICE + decimal(MOST, 8);
+    const TEXT = '{"nothing":"0","small":"0.0005","price":"12.5000","most":"184467440737.09551615"}';
+    // (`requireHandlers` is not asked here as it is above: the places are a custom type of their own,
+    // `Precision`, under `Decimal`, and no table has it. That the table has `Decimal` is what the first
+    // test shows: without it the record is written.)
+    const priced = psio.PsszSchema.fromJson(PRICED, "ijson", { handlers: leafTypes }).type("Priced");
+    const withPrice = (hex: string) => PSSZ.replace(PRICE, hex);
+    const spelled = (text: string) => TEXT.replace('"12.5000"', text);
+
+    it("the bytes are the ones Rust packs", () => {
+        expect(PSSZ).toBe("0404101c280202000800000000000000000202040805000000000000000202040848e801000000000002020808ffffffffffffffff");
+    });
+    it("it is its decimal number in a string, both ways, in both JSON formats", () => {
+        for (const format of ["ijson", "json"] as const) {
+            expect(priced.psszToJson(fromHex(PSSZ), format), format).toBe(TEXT);
+            expect(toHex(priced.jsonToPssz(TEXT, format)), format).toBe(PSSZ);
+        }
+        // Without this table it is the record: what every reader had.
+        const record = psio.PsszSchema.fromJson(PRICED, "ijson").type("Priced").psszToJson(fromHex(PSSZ));
+        expect(record).toContain('"precision":4}');
+        expect(record).not.toContain("12.5000");
+    });
+    // Each line is one way to write the number wrong: the zeros after the point that the quantity does not
+    // have (padding one short writes ".0005"; one long, "00.0005"), the point counted from the left (which
+    // writes "1250.00"), a point with no places, the last digit of 2^64 - 1.
+    it("has exactly its places after the point, and no point at none", () => {
+        const written = (quantity: bigint, places: number) => JSON.parse(priced.psszToJson(fromHex(withPrice(decimal(quantity, places))))).price;
+        const values: [bigint, number, string][] = [
+            [0n, 0, "0"],
+            [0n, 4, "0.0000"],
+            [5n, 4, "0.0005"],
+            [125000n, 4, "12.5000"],
+            [15n, 1, "1.5"],
+            [7n, 0, "7"],
+            [99999999n, 8, "0.99999999"],
+            [100000000n, 8, "1.00000000"],
+            [MOST, 0, "18446744073709551615"],
+            [MOST, 8, "184467440737.09551615"],
+        ];
+        for (const [quantity, places, text] of values) {
+            expect(written(quantity, places), text).toBe(text);
+            expect(toHex(priced.jsonToPssz(spelled(`"${text}"`))), text).toBe(withPrice(decimal(quantity, places)));
+        }
+    });
+    // The digits after the point ARE the places: "12.5" and "12.5000" are two values. A reader that took
+    // the places from anywhere else (the type, the value it replaces) would read the second line as 125000
+    // at 4.
+    it("is read in every spelling Rust reads, the digits after the point being its places", () => {
+        const spellings: [string, bigint, number][] = [
+            ["12.5000", 125000n, 4],
+            ["12.5", 125n, 1],
+            [".5", 5n, 1],
+            ["5.", 5n, 0],
+            ["007", 7n, 0],
+            ["01.50", 150n, 2],
+            ["0.00000001", 1n, 8],
+        ];
+        for (const [text, quantity, places] of spellings) {
+            for (const format of ["ijson", "json"] as const)
+                expect(toHex(priced.jsonToPssz(spelled(`"${text}"`), format)), `${format}: ${text}`).toBe(withPrice(decimal(quantity, places)));
+        }
+    });
+    it("what is no decimal number is no value", () => {
+        // An empty text, a point alone, two points, a sign, a space, an exponent, hex, a letter, digits of
+        // another script, a ninth place, and one more than a quantity holds (at no places and at eight):
+        // the list of the Rust test.
+        const notDecimal = ["", ".", "1.2.3", "+1", "-1", " 1", "1 ", "1e3", "0x10", "1a", "\\u0661", "0.123456789", "18446744073709551616", "184467440737.09551616"];
+        for (const bad of notDecimal) {
+            const text = spelled(`"${bad}"`);
+            expect(text).not.toBe(TEXT);
+            for (const format of ["ijson", "json"] as const) expect(() => priced.jsonToPssz(text, format), `${format}: ${text}`).toThrow();
+        }
+        // The record under the id, and a bare number, are not the value either.
+        for (const bad of ['{"quantity":{"value":125000},"precision":4}', "125000"])
+            for (const format of ["ijson", "json"] as const) expect(() => priced.jsonToPssz(spelled(bad), format), `${format}: ${bad}`).toThrow();
+    });
+    // A ninth place in TEXT is refused by the handler itself, before ten is raised to the number of places
+    // (a text with very many digits after the point costs nothing), and so in the words every text that
+    // is no value gets, which the node's text door says too. Without that refusal the table's `check`
+    // would refuse nine places in the invariant's words after the work, and three hundred in others still.
+    // The invariant's words are for BYTES (the next test).
+    it("a ninth place in text is refused as text, whatever the number of places", () => {
+        const NOT_A_VALUE = "json: text is not a value of the custom type";
+        for (const bad of ["0.123456789", `0.${"0".repeat(300)}`, `1.${"5".repeat(100_000)}`, "-1"])
+            for (const format of ["ijson", "json"] as const)
+                expect(() => priced.jsonToPssz(spelled(`"${bad}"`), format), `${format}: ${bad.slice(0, 24)}`).toThrow(NOT_A_VALUE);
+    });
+    // One more than a quantity holds, at no places and at eight, is refused by the handler itself and so
+    // in the same words: Rust and C++ say them for it too. Left to the packing of the quantity it was
+    // refused in others ("custom handler produced a value that is not the inner type").
+    it("more than a quantity holds is refused as text", () => {
+        const NOT_A_VALUE = "json: text is not a value of the custom type";
+        for (const bad of ["18446744073709551616", "184467440737.09551616", "1844674407370955161.6", `9${"0".repeat(40)}`])
+            for (const format of ["ijson", "json"] as const) expect(() => priced.jsonToPssz(spelled(`"${bad}"`), format), `${format}: ${bad}`).toThrow(NOT_A_VALUE);
+        // The most a quantity holds is read, at no places and at eight.
+        for (const [text, places] of [["18446744073709551615", 0], ["184467440737.09551615", 8]] as const)
+            expect(toHex(priced.jsonToPssz(spelled(`"${text}"`))), text).toBe(withPrice(decimal(MOST, places)));
+    });
+    it("more places than 8 are no decimal: the bytes are refused in the words of the type's own invariant", () => {
+        expect(JSON.parse(priced.psszToJson(fromHex(withPrice(decimal(15n, 8))))).price).toBe("0.00000015");
+        for (const format of ["ijson", "json"] as const)
+            expect(() => priced.psszToJson(fromHex(withPrice(decimal(15n, 9))), format), format).toThrow("Value 9 outside allowed Precision range: 0 to 8");
+        expect(() => priced.psszToJson(fromHex(withPrice(decimal(15n, 255))))).toThrow("Value 255 outside allowed Precision range: 0 to 8");
+    });
+});
+
+// The same through a compiled query: the terminal's host (rust/clpsi/src/pql.rs, `a_decimal_is_written_
+// and_read_as_its_decimal_number`) wrote the request for each text and the JSON it reads from the answer;
+// this host sends the same bytes (an amount as an argument, in every spelling) and writes the same JSON.
+describe("an amount with its decimal places, in a compiled query and its answer", () => {
+    // (The two texts of that test, letter for letter: the fixture's cases are found by them.)
+    const PRICES =
+        "{ a: price(quantity: 0, places: 0) b: price(quantity: 0, places: 4) c: price(quantity: 5, places: 4) d: price(quantity: 125000, places: 4) e: price(quantity: 18446744073709551615, places: 0) f: price(quantity: 18446744073709551615, places: 8) }";
+    const WORTHS = '{ a: worth(of: "12.5000") b: worth(of: "12.5") c: worth(of: "7") d: worth(of: ".5") e: worth(of: "5.") f: worth(of: "007") }';
+
+    it("is its decimal number in the answer, as the terminal's host writes it", async () => {
+        const { pql } = service("root");
+        const answer = (await ask(pql, PRICES)).json;
+        expect(answer).toBe(jsonOf(PRICES));
+        expect(JSON.parse(answer).data).toEqual({ a: "0", b: "0.0000", c: "0.0005", d: "12.5000", e: "18446744073709551615", f: "184467440737.09551615" });
+    });
+    it("is read from the same text as an argument: the request is the terminal host's", async () => {
+        const { pql, sent } = service("root");
+        const answer = (await ask(pql, WORTHS)).json;
+        expect(sent).toEqual(["GET forum/pql-schema", `POST forum/pql ${WORTHS}`]);
+        expect(answer).toBe(jsonOf(WORTHS));
+        expect(JSON.parse(answer).data).toEqual({ a: "12.5000", b: "12.5", c: "7", d: "0.5", e: "5", f: "7" });
+    });
+    // (Text this host cannot compile goes to the node's text door, which is not there for this service:
+    // the answer is the compiler's own words. No compiled request is sent for it.)
+    it("text that is no decimal number does not compile", async () => {
+        const { pql, sent, state } = service("root");
+        state.textDoor = false;
+        const texts = ["0.123456789", "-1", "18446744073709551616", ""].map((bad) => `{ worth(of: "${bad}") }`);
+        for (const query of texts) {
+            const refused = JSON.parse((await ask(pql, query)).json);
+            expect(refused.errors[0].message, query).toMatch(/^the query does not meet the service's schema: /);
+            expect(refused.data, query).toBeUndefined();
+        }
+        expect(sent).toEqual(["GET forum/pql-schema", ...texts.map((query) => `POST forum/graphql ${query}`)]);
     });
 });

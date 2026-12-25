@@ -123,6 +123,7 @@ set(UI_PROJECTS
     system/AuthDelegate/ui:AuthDelegate_js
     user/Profiles/ui:Profiles_js
     user/Psi/ui:Psi_js
+    user/PowerPlay/ui:PowerPlay_js
     user/Forum/ui:Forum_js
     user/Chat/ui:Chat_js
     user/Mail/ui:Mail_js
@@ -309,6 +310,99 @@ function(psibase_page_queries TARGET_NAME)
     add_custom_command(OUTPUT ${WEB_APPS_DIR}/${TARGET_NAME}.stamp APPEND DEPENDS ${stamp})
 endfunction()
 
+# Prepares the queries of a page made of plain JavaScript files: one with no
+# build of its own, no bundler and no import map, whose files are served as
+# they are from a package's `data`. Adds the target <target>.
+#
+#   psibase_plain_page_queries(<target>
+#       SCHEMA <schema.bin>         the schema the app's client plugin (or service) publishes
+#       QUERIES <dir>               the page's query files: every <name>.graphql of it
+#       OUT <dir>                   where the three files are written (see below)
+#       [DEPENDS <dep>...])         what makes the schema file, when a build step does
+#
+# It writes, into OUT, all a page needs beside its own files:
+#
+#   queries.js       `export const <name> = "...";` for each <name>.graphql
+#                    (`my-rows.graphql`: myRows): the prepared query, as
+#                    `pqlQuery` of the run time takes it (its bytes in base64)
+#   pql-runtime.js   PSIO's run time, as the target psio_js built it
+#   pql-errors.js    the error classes the run time imports
+#
+# and the page, which is given the three side by side, imports them by
+# relative path:
+#
+#   import { pqlQuery } from './pql-runtime.js';
+#   import { myRows } from './queries.js';
+#   const query = pqlQuery(myRows);       // query.request(variables), query.read(answer)
+#
+# queries.js imports nothing and the run time imports only ./pql-errors.js:
+# the step refuses a run time that names a module any other way than by a
+# relative path. The target's property PSIBASE_PLAIN_PAGE_QUERIES_FILES
+# lists the three files.
+#
+# The three files are build outputs and none is in git: OUT must be under
+# the build directory or a git-ignored dist directory (a directory named
+# `dist` that `git check-ignore` accepts; cmake/PlainPageQueriesOut.cmake).
+# A package takes them from a dist directory, since its `data` names a
+# directory relative to its service crate, in the source tree:
+#
+#   psibase_plain_page_queries(UnionVoteQueries
+#       SCHEMA ${dir}/client-plugin/api/schema.bin
+#       QUERIES ${dir}/queries
+#       OUT ${dir}/generated/dist)
+#
+#   data = [{ src = "../site", dst = "/" }, { src = "../generated/dist", dst = "/" }]
+#
+# and the target that packs the package must depend on <target>: the files
+# are not there before its step has run.
+#
+# What runs when: the one step, when the schema, the compiler, the run time
+# or a query file changes (a file added to or removed from QUERIES included:
+# the step lists the directory itself, in its depfile). It writes a file
+# only when its content differs, so what is made from the three files is
+# made again only when one of them changes. A no-change build runs nothing.
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/PlainPageQueriesOut.cmake)
+function(psibase_plain_page_queries TARGET_NAME)
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "SCHEMA;QUERIES;OUT" "DEPENDS")
+    foreach(needed SCHEMA QUERIES OUT)
+        if(NOT ARG_${needed})
+            message(FATAL_ERROR "psibase_plain_page_queries(${TARGET_NAME}): ${needed} is not given")
+        endif()
+    endforeach()
+    if(ARG_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR "psibase_plain_page_queries(${TARGET_NAME}): unknown argument ${ARG_UNPARSED_ARGUMENTS}")
+    endif()
+    get_filename_component(out ${ARG_OUT} ABSOLUTE)
+    cmake_path(NORMAL_PATH out)
+    psibase_plain_page_queries_out_refusal(refusal "${out}" "${CMAKE_SOURCE_DIR}" "${CMAKE_BINARY_DIR}")
+    if(refusal)
+        message(FATAL_ERROR "psibase_plain_page_queries(${TARGET_NAME}): ${refusal}")
+    endif()
+    set(stamp ${WEB_APPS_DIR}/${TARGET_NAME}.plain-queries.stamp)
+    file(RELATIVE_PATH depfile-target ${CMAKE_BINARY_DIR} ${stamp})
+    set(prepare ${CMAKE_SOURCE_DIR}/packages/prepare-plain-page-queries.mjs)
+    set(files ${out}/queries.js ${out}/pql-runtime.js ${out}/pql-errors.js)
+    add_custom_command(
+        OUTPUT ${stamp}
+        BYPRODUCTS ${files}
+        COMMAND ${PSIBASE_NODE} ${prepare}
+            --tool ${PSIO_PQL_PREPARE}
+            --schema ${ARG_SCHEMA}
+            --queries ${ARG_QUERIES}
+            --runtime ${PSIO_JS_DIR}/dist
+            --out ${out}
+            --stamp ${stamp}
+            --depfile ${stamp}.d
+            --depfile-target ${depfile-target}
+        DEPFILE ${stamp}.d
+        DEPENDS ${ARG_SCHEMA} ${prepare} ${PSIO_JS_OUTPUTS} ${ARG_DEPENDS}
+        COMMENT "Preparing the queries of the plain page ${TARGET_NAME}"
+        VERBATIM
+    )
+    add_custom_target(${TARGET_NAME} ALL DEPENDS ${stamp})
+    set_target_properties(${TARGET_NAME} PROPERTIES PSIBASE_PLAIN_PAGE_QUERIES_FILES "${files}")
+endfunction()
+
 # The wallet's page: its live queries (packages/user/Tokens/ui/src/queries),
 # prepared against the schema the wallet's client plugin publishes.
 set(TOKENS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Tokens)
@@ -348,6 +442,15 @@ psibase_page_queries(Psi_js
     QUERIES ${PSI_DIR}/ui/src/queries
     OUT ${PSI_DIR}/ui/src/generated
 )
+# PowerPlay's page: its two live queries (packages/user/PowerPlay/ui/src/queries),
+# prepared the same way against the schema PowerPlay's client plugin publishes.
+set(POWERPLAY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/PowerPlay)
+psibase_page_queries(PowerPlay_js
+    SCHEMA ${POWERPLAY_DIR}/client-plugin/api/schema.bin
+    SDL ${POWERPLAY_DIR}/client-plugin/api/schema.graphql
+    QUERIES ${POWERPLAY_DIR}/ui/src/queries
+    OUT ${POWERPLAY_DIR}/ui/src/generated
+)
 
 # The example and test of the step above (tools/page-queries-example): a
 # page built as every yarn page is, with one prepared query. It is in no
@@ -365,3 +468,31 @@ psibase_page_queries(PageQueriesExample_js
     QUERIES ${PAGE_QUERIES_EXAMPLE_DIR}/queries
     OUT ${PAGE_QUERIES_EXAMPLE_DIR}/ui/src/generated
 )
+
+# The test of psibase_plain_page_queries (tools/plain-page-queries-selftest):
+# one query against the example's schema, prepared twice: into the build
+# directory, and into a git-ignored dist directory of the source tree, where
+# a package's `data` would take it. No page calls the function for it and it
+# is in no package. Its test is plain-page-queries-selftest
+# (rust/CMakeLists.txt), which reads the three files from each directory as
+# a page would. PLAIN_PAGE_QUERIES_SELFTEST_OUT (not set in any build) is
+# for seeing an OUT refused by hand:
+#   cmake -DPLAIN_PAGE_QUERIES_SELFTEST_OUT=tools/plain-page-queries-selftest/generated <build>
+# (and `cmake -UPLAIN_PAGE_QUERIES_SELFTEST_OUT <build>` after: it stays in the cache).
+psibase_plain_page_queries(PlainPageQueriesSelftest
+    SCHEMA ${PAGE_QUERIES_EXAMPLE_DIR}/schema.bin
+    QUERIES ${CMAKE_CURRENT_SOURCE_DIR}/tools/plain-page-queries-selftest/queries
+    OUT ${CMAKE_CURRENT_BINARY_DIR}/plain-page-queries-selftest
+)
+psibase_plain_page_queries(PlainPageQueriesSelftestDist
+    SCHEMA ${PAGE_QUERIES_EXAMPLE_DIR}/schema.bin
+    QUERIES ${CMAKE_CURRENT_SOURCE_DIR}/tools/plain-page-queries-selftest/queries
+    OUT ${CMAKE_CURRENT_SOURCE_DIR}/tools/plain-page-queries-selftest/dist
+)
+if(PLAIN_PAGE_QUERIES_SELFTEST_OUT)
+    psibase_plain_page_queries(PlainPageQueriesSelftestRefused
+        SCHEMA ${PAGE_QUERIES_EXAMPLE_DIR}/schema.bin
+        QUERIES ${CMAKE_CURRENT_SOURCE_DIR}/tools/plain-page-queries-selftest/queries
+        OUT ${PLAIN_PAGE_QUERIES_SELFTEST_OUT}
+    )
+endif()

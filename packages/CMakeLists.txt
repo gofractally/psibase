@@ -38,7 +38,7 @@ function(add_cargo_psibase_test workspace name)
     endif()
     add_test(
         NAME rs-test-${name}
-        COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --run-only -p ${crate-name} --target-dir ${target-dir} --psitest=${PSIBASE_TESTER_EXECUTABLE}
+        COMMAND ${PSIBASE_CARGO_PSIBASE} test --run-only -p ${crate-name} --target-dir ${target-dir} --psitest=${PSIBASE_TESTER_EXECUTABLE}
     )
     set_tests_properties(rs-test-${name} PROPERTIES FIXTURES_REQUIRED cargo-psibase-${workspace}-tests
         ENVIRONMENT "${PSIBASE_TESTER_ENVIRONMENT}")
@@ -68,7 +68,7 @@ function(add_cargo_psibase_test_build workspace)
     endif()
     add_test(
         NAME rs-build-${workspace}-tests
-        COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --no-run --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/${workspace}/Cargo.toml ${packages} --target-dir ${target-dir} --psitest=${PSIBASE_TESTER_EXECUTABLE}
+        COMMAND ${PSIBASE_CARGO_PSIBASE} test --no-run --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/${workspace}/Cargo.toml ${packages} --target-dir ${target-dir} --psitest=${PSIBASE_TESTER_EXECUTABLE}
     )
     # One build at a time in each target directory (and a first build of
     # every suite at once is long: its own time limit).
@@ -165,6 +165,11 @@ if(DEFINED IS_WASM)
     # order, the events against the queries, and the package's own site and
     # store listing.
     add_usr_cargo_psibase_test(Psi)
+    # PowerPlay: a round's program installed and called as ordinary code and
+    # compared with its reference, wins and what refuses them, the pot shared
+    # by weight, the events against the queries, and the package's own site
+    # and store listing.
+    add_usr_cargo_psibase_test(PowerPlay)
     add_usr_cargo_psibase_test(Registry)
     add_usr_cargo_psibase_test(Subgroups)
     # The landing page's account: which apps it says are installed.
@@ -191,6 +196,11 @@ if(DEFINED IS_WASM)
     # is a member of the user workspace, so it is built into that target
     # directory with the user suites.
     add_cargo_psibase_test(user XFiles local/XFiles/service/Cargo.toml)
+    # x-notify, the node-local service that wakes devices for marked
+    # events (gofractally/psibase#2854): in the user workspace as x-files
+    # is. Its wake-ups are written down and their signatures checked: the
+    # tester opens no socket.
+    add_cargo_psibase_test(user XNotify local/XNotify/service/Cargo.toml)
     # The token ledger held to its model on a simulated chain, its reads
     # for other services, and its history read from a long table.
     add_usr_cargo_psibase_test(Tokens)
@@ -233,6 +243,12 @@ if(DEFINED IS_WASM)
     add_cargo_psibase_test_build(user
         FAVOR_TEST_SERVICE=${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/favor.wasm
         FAVOR_TEST_QUERY_SERVICE=${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/r-favor.wasm)
+
+    add_test(
+        NAME supervisor-ui-vitest
+        COMMAND yarn workspace @psibase/supervisor-ui test
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..
+    )
 endif()
 
 if(DEFINED IS_WASM)

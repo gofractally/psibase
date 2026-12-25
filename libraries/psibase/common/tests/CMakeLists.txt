@@ -1,5 +1,12 @@
 add_compile_options( -Wall -Wstrict-aliasing -fstrict-aliasing )
 
+# False positives of GCC 15: an append to a std::vector, and a std::string
+# member of a row that its initializer sets.
+set_source_files_properties(block_sections.cpp PROPERTIES
+    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Wno-stringop-overflow>")
+set_source_files_properties(tables.cpp PROPERTIES
+    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Wno-maybe-uninitialized>")
+
 if(DEFINED IS_NATIVE)
     link_directories(${ICU_LIBRARY_DIR})
     find_package(Threads REQUIRED)

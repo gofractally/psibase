@@ -1905,6 +1905,7 @@ version = "0.29.0"
 dependencies = [
  "chacha20poly1305",
  "favor-client-api",
+ "favor-core",
  "hmac",
  "p256",
  "pem",
@@ -1922,6 +1923,7 @@ name = "favor-cli-view"
 version = "0.29.0"
 dependencies = [
  "favor-client-api",
+ "favor-core",
  "psibase_client_plugin",
  "psio",
  "ratatui",
@@ -1931,6 +1933,7 @@ dependencies = [
 name = "favor-client-api"
 version = "0.29.0"
 dependencies = [
+ "favor-core",
  "psibase_client_plugin",
  "psio",
 ]
@@ -1941,12 +1944,20 @@ version = "0.29.0"
 dependencies = [
  "favor",
  "favor-client-api",
+ "favor-core",
  "profiles-client-api",
  "psibase",
  "psibase_client_plugin",
  "psio",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "favor-core"
+version = "0.29.0"
+dependencies = [
+ "psio",
 ]
 
 [[package]]
@@ -2877,6 +2888,7 @@ dependencies = [
 name = "invite-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "favor-core",
  "invite-client-api",
  "psibase",
  "psibase_client_plugin",
@@ -2925,6 +2937,7 @@ name = "ipfs-cli-view"
 version = "0.29.0"
 dependencies = [
  "ipfs-client-api",
+ "ipfs-core",
  "psibase_client_plugin",
  "psio",
  "ratatui",
@@ -2936,6 +2949,7 @@ version = "0.29.0"
 dependencies = [
  "psibase_client_plugin",
  "psio",
+ "sha2",
  "xfiles-client-api",
 ]
 
@@ -2943,6 +2957,7 @@ dependencies = [
 name = "ipfs-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "event-wire",
  "hosts-client-api",
  "ipfs",
  "ipfs-client-api",
@@ -3791,6 +3806,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ntf-app"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4103,6 +4131,63 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "84df19adbe5b5a0782edcab45899906947ab039ccf4573713735ee7de1e6b08a"
 dependencies = [
  "zerovec",
+]
+
+[[package]]
+name = "powerplay-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "powerplay-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "event-wire",
+ "powerplay-client-api",
+ "powerplay-core",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "powerplay-core"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psio",
+ "serde",
+]
+
+[[package]]
+name = "powerplay-generator"
+version = "0.29.0"
+dependencies = [
+ "wasm-encoder",
+ "wasmparser",
+]
+
+[[package]]
+name = "powerplay-miner"
+version = "0.29.0"
+dependencies = [
+ "powerplay-core",
+ "powerplay-generator",
+]
+
+[[package]]
+name = "powerplay-pkg"
+version = "0.29.0"
+dependencies = [
+ "psibase-user-workspace-hack",
+ "pwp",
+ "r-pwp",
 ]
 
 [[package]]
@@ -4537,6 +4622,7 @@ dependencies = [
  "syn 1.0.109",
  "syn 2.0.106",
  "typenum",
+ "wasm-encoder",
  "wasmparser",
  "zeroize",
 ]
@@ -4656,6 +4742,24 @@ name = "pulldown-cmark-escape"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
+
+[[package]]
+name = "pwp"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "powerplay-core",
+ "powerplay-generator",
+ "powerplay-pkg",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+ "tokens",
+]
 
 [[package]]
 name = "quinn"
@@ -4843,6 +4947,7 @@ name = "r-favor"
 version = "0.29.0"
 dependencies = [
  "favor",
+ "favor-core",
  "psibase",
  "psibase_service",
  "psio",
@@ -4882,6 +4987,7 @@ dependencies = [
 name = "r-invite-pql"
 version = "0.29.0"
 dependencies = [
+ "favor-core",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",
@@ -5041,6 +5147,19 @@ dependencies = [
  "serde",
  "serde_json",
  "tokens-terms",
+]
+
+[[package]]
+name = "r-pwp"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "pwp",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -7697,6 +7816,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-notify"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "p256",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+ "xnotify-test-pkg",
+ "xnotify-wire",
+]
+
+[[package]]
 name = "xfiles-client"
 version = "0.29.0"
 dependencies = [
@@ -7730,6 +7866,24 @@ dependencies = [
  "psibase_names",
  "psio",
  "sha1",
+ "sha2",
+]
+
+[[package]]
+name = "xnotify-test-pkg"
+version = "0.29.0"
+dependencies = [
+ "ntf-app",
+ "psibase-user-workspace-hack",
+]
+
+[[package]]
+name = "xnotify-wire"
+version = "0.29.0"
+dependencies = [
+ "base64 0.22.1",
+ "p256",
+ "psio",
  "sha2",
 ]
 

@@ -480,3 +480,248 @@ TEST_CASE("An invite's history is answered to its inviter alone")
    INFO(none);
    CHECK(none.find("permission denied") != std::string::npos);
 }
+
+// GIFT INVITES, AND THE FAVOR ONE RECORDS.
+//
+// A gift invite's favor is `fuel + gift` in the smallest steps of the `favor`
+// service's unit `PSI`, which has the network token's own 4 decimal places
+// (`Invite::favorDecimals`). `favor` records the number it is given and
+// scales nothing, so the number is made right here or nowhere: in a token of
+// 4 places it is the token's own number, in a token of fewer places it is
+// scaled up exactly, and in a token of more places no gift invite is made
+// (nothing is rounded). `Invite::favorMax` is the most `favor` records as one
+// amount, counted in those steps.
+namespace
+{
+   // One PSI in the steps of favor's unit: also one of a token of 4 places.
+   constexpr std::uint64_t psi = 10'000;
+
+   // Each test runs with the inviter under a readable name and under a hashed
+   // one (which `addAccount` registers with its spelling). Accounts are
+   // compared by number.
+   constexpr const char* inviters[] = {"alice", "abcdefghijklmnopqrstuvwx"};
+
+   // The payload of an invite whose key is `pubKey`, with no secret.
+   std::vector<uint8_t> payloadOf(const AuthSig::SubjectPublicKeyInfo& pubKey)
+   {
+      Checksum256 fingerprint = psibase::sha256(pubKey.data.data(), pubKey.data.size());
+      auto        payload     = InvPayload{
+          .fingerprint = std::vector<uint8_t>{fingerprint.begin(), fingerprint.end()},
+          .secret      = "",
+      };
+      auto packed = psio::to_pssz(payload);
+      return std::vector<uint8_t>(packed.begin(), packed.end());
+   }
+
+   // A chain whose billing token has `places` decimal places. The inviter
+   // issues it and has `deposit` of it (the token's smallest unit, and all
+   // there is of it) on deposit with the invite service.
+   //
+   // THIS FILE HAD NO TOKEN BEFORE: no gift invite was tested in it. The
+   // network's own token (the Genesis package's) has 4 places and no other,
+   // so the token is made here with the tokens service's own actions, and
+   // named as the billing token by `vserver` (`init_billing`). Billing is
+   // NOT switched on: nothing is charged for a transaction, and a gift invite
+   // takes its fuel and its gift from the deposit and nothing more
+   // (`getGiftCost` is 0).
+   struct GiftChain
+   {
+      DefaultTestChain t;
+      AccountNumber    inviter;
+      std::uint32_t    token = 0;
+
+      auto invite() { return t.from(inviter).to<Invite>(); }
+
+      GiftChain(const char* name, std::uint8_t places, std::uint64_t deposit)
+          : inviter(t.addAccount(name))
+      {
+         auto tokens = t.from(inviter).to<Tokens>();
+         token       = tokens.create(Precision{places}, Quantity{deposit}).returnVal();
+         // What `init_billing` asks of a token: its issuer gave up taking,
+         // freezing and cancelling.
+         REQUIRE(tokens
+                     .setTokenConf(token, Tokens::TokenSettings::unrecallable |
+                                              Tokens::TokenSettings::unfreezable |
+                                              Tokens::TokenSettings::uncancellable)
+                     .succeeded());
+         REQUIRE(tokens.mint(token, Quantity{deposit}, psibase::Memo{""}).succeeded());
+         REQUIRE(t.from(VirtualServer::service)
+                     .to<VirtualServer>()
+                     .init_billing(inviter, token)
+                     .succeeded());
+         REQUIRE(invite().openDeposits().succeeded());
+         REQUIRE(tokens
+                     .transfer(token, TokensAddress::own(inviter),
+                               TokensAddress::held(Invite::service, inviter, Invite::kindDeposit),
+                               Quantity{deposit}, psibase::Memo{""}, std::vector<std::uint8_t>{},
+                               Tokens::TransferFlags{}, Tokens::Terms{})
+                     .succeeded());
+      }
+
+      // The inviter makes a gift invite of `fuel` and `gift`, in the token's
+      // smallest unit, with the key `pubKey`.
+      auto gift(const AuthSig::SubjectPublicKeyInfo& pubKey,
+                std::uint64_t                        fuel,
+                std::uint64_t                        given)
+      {
+         return invite().giftInvite(++inviteId, payloadOf(pubKey), Quantity{fuel}, Quantity{given});
+      }
+
+      // The same as a host's sign-up makes it: no favor comes of it.
+      auto host(const AuthSig::SubjectPublicKeyInfo& pubKey,
+                std::uint64_t                        fuel,
+                std::uint64_t                        given)
+      {
+         return invite().hostInvite(++inviteId, payloadOf(pubKey), Quantity{fuel}, Quantity{given});
+      }
+
+      // The record of the invite `id`, as its inviter is told it.
+      std::optional<GiftRecord> record(std::uint32_t id)
+      {
+         return invite().getGift(id).returnVal();
+      }
+   };
+}  // namespace
+
+// (The faults: the favor scaled up to 8 places, 10,000 times the token's
+// number, as it was while `favorDecimals` was 8; the fuel or the gift alone;
+// a record that names another account than its maker.)
+TEST_CASE("A gift invite's favor is its fuel and its gift in the token's own 4 places")
+{
+   for (auto name : inviters)
+   {
+      INFO("the inviter is " << name);
+      GiftChain c{name, 4, 1000 * psi};
+
+      // 100.0001 of fuel and 50 as a gift.
+      auto made = c.gift(invPub, 100 * psi + 1, 50 * psi);
+      REQUIRE(made.succeeded());
+      auto record = c.record(made.returnVal());
+      REQUIRE(record.has_value());
+      CHECK(record->inviter == c.inviter);
+      // 150.0001 PSI: the token's own number, to the last step.
+      CHECK(record->favor == 150 * psi + 1);
+   }
+}
+
+// (The faults: a token of fewer places passed unscaled, or scaled to another
+// number of places than 4; the size limit compared with the token's number
+// and not with favor's steps, or off by one step.)
+TEST_CASE("A token of fewer places is scaled up to the 4 places of favor's PSI, exactly")
+{
+   for (auto name : inviters)
+   {
+      INFO("the inviter is " << name);
+      {
+         // 2 places: one step of the token is 100 of PSI's. On deposit: the
+         // most favor records as one amount, and the first invite's 1.75.
+         const std::uint64_t most = Invite::favorMax / 100;
+         GiftChain           c{name, 2, most + 175};
+
+         auto made = c.gift(invPub, 125, 50);
+         REQUIRE(made.succeeded());
+         auto record = c.record(made.returnVal());
+         REQUIRE(record.has_value());
+         CHECK(record->favor == 17'500);
+
+         // THE LIMIT IS COUNTED IN FAVOR'S STEPS: one step of the token past
+         // it is refused, and the most is made and is favor's most.
+         CHECK(c.gift(thrdPub, most, 1).failed(giftTooLarge));
+         auto largest = c.gift(thrdPub, most - 1, 1);
+         REQUIRE(largest.succeeded());
+         auto top = c.record(largest.returnVal());
+         REQUIRE(top.has_value());
+         CHECK(top->favor == Invite::favorMax);
+      }
+      {
+         // No places: one step of the token is a whole PSI.
+         GiftChain c{name, 0, 1000};
+
+         auto made = c.gift(invPub, 3, 4);
+         REQUIRE(made.succeeded());
+         auto record = c.record(made.returnVal());
+         REQUIRE(record.has_value());
+         CHECK(record->favor == 7 * psi);
+      }
+   }
+}
+
+// (The faults: a token of more places rounded or cut to 4; refused in the
+// words of an amount that is too large; refused only where the amount is no
+// whole number of PSI's steps; a host's invite, which records no favor,
+// refused with it.)
+TEST_CASE("In a token of more places than favor's PSI no gift invite is made: nothing is rounded")
+{
+   for (auto name : inviters)
+   {
+      for (std::uint8_t places : {5, 8})
+      {
+         INFO("the inviter is " << name << ", the token has " << int{places} << " places");
+         GiftChain c{name, places, 1'000'000'000};
+         // One step of PSI, in the token's steps.
+         std::uint64_t step = 1;
+         for (auto i = Invite::favorDecimals; i < places; ++i)
+            step *= 10;
+
+         // Less than one step of PSI.
+         CHECK(c.gift(invPub, 1, 0).failed(giftFinerThanFavor));
+         // It is the token's places that are refused, whatever the amount:
+         // a whole number of PSI's steps too.
+         CHECK(c.gift(invPub, 3 * step, 2 * step).failed(giftFinerThanFavor));
+         // A host's invite records no favor: it is made in any token.
+         CHECK(c.host(invPub, 3 * step, 2 * step).succeeded());
+      }
+   }
+}
+
+// (The faults: the limit counted in steps of 8 places, a ten-thousandth of
+// this; the last step refused; no limit on the sum, so that the invite is
+// refused for its deposit or not at all.)
+TEST_CASE("The most a gift invite gives is the most favor records, in the 4 places of PSI")
+{
+   for (auto name : inviters)
+   {
+      INFO("the inviter is " << name);
+      GiftChain c{name, 4, Invite::favorMax};
+
+      // One step more than favor records as one amount.
+      CHECK(c.gift(invPub, Invite::favorMax, 1).failed(giftTooLarge));
+      // The most: 900,000,000,000 PSI.
+      auto made = c.gift(invPub, Invite::favorMax - 1, 1);
+      REQUIRE(made.succeeded());
+      auto record = c.record(made.returnVal());
+      REQUIRE(record.has_value());
+      CHECK(record->favor == Invite::favorMax);
+   }
+}
+
+// THE BOUND ON EACH OF THE TWO AMOUNTS, before they are added (`makeGift`):
+// it is what keeps their sum from wrapping, and for a host's invite, which
+// records no favor and so is never scaled, it is the only bound there is.
+//
+// (The faults: only the gift held to the bound, so that the largest fuel and
+// a gift of 2 add up to 1 and an invite of one step is made; no bound.)
+TEST_CASE("A fuel and a gift whose sum would wrap make no gift invite")
+{
+   for (auto name : inviters)
+   {
+      INFO("the inviter is " << name);
+      GiftChain c{name, 4, 1000 * psi};
+
+      // The largest 64-bit amount and 2 more: the sum wraps to 1.
+      CHECK(c.gift(invPub, ~std::uint64_t{0}, 2).failed(giftTooLarge));
+   }
+}
+
+// (The faults: the bound one step too wide; no bound: the invite is made,
+// since the deposit holds it.)
+TEST_CASE("A host's invite of one step more than favor records is refused")
+{
+   for (auto name : inviters)
+   {
+      INFO("the inviter is " << name);
+      GiftChain c{name, 4, Invite::favorMax + 1};
+
+      CHECK(c.host(invPub, Invite::favorMax + 1, 0).failed(giftTooLarge));
+   }
+}

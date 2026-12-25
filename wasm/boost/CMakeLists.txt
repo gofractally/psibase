@@ -71,6 +71,8 @@ endif()
 
 add_library(boost INTERFACE)
 target_mapped_include_directories(boost INTERFACE ${CMAKE_CURRENT_BINARY_DIR})
+# Boost's headers (e.g. flat_map's memmove, -Wnontrivial-memcall) are third-party.
+target_include_directories(boost SYSTEM INTERFACE ${CMAKE_CURRENT_BINARY_DIR})
 
 # Boost's sources are named from the top of the archive
 # (boost_1_81_0/libs/iostreams/src/gzip.cpp), wherever it was unpacked:

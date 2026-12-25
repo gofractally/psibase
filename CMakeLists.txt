@@ -31,6 +31,18 @@ if (${FORCE_COLORED_OUTPUT})
     endif ()
 endif ()
 
+# Warnings fail the build: C and C++ here and in the wasm project (CMake 3.24
+# and later), and Rust wherever cargo is started in the build directory, which
+# is where cargo looks for this file. Cargo applies it to path crates only, not
+# to registry or git dependencies, and builds nothing again because of it.
+option(PSIBASE_WARNINGS_AS_ERRORS "Treat C, C++ and Rust warnings as errors" ON)
+set(CMAKE_COMPILE_WARNING_AS_ERROR ${PSIBASE_WARNINGS_AS_ERRORS})
+if(PSIBASE_WARNINGS_AS_ERRORS)
+    file(WRITE ${CMAKE_BINARY_DIR}/.cargo/config.toml "[build]\nwarnings = \"deny\"\n")
+else()
+    file(REMOVE ${CMAKE_BINARY_DIR}/.cargo/config.toml)
+endif()
+
 file(WRITE ${CMAKE_BINARY_DIR}/CTestTestfile.cmake)
 
 option(BUILD_STATIC "Build static binaries" OFF)
@@ -92,17 +104,23 @@ set(PSIBASE_RUST_NODE_BUILD_COMMAND
         -p psinode -p psinode-replay -p psitest --features psinode/crash-points)
 
 if(PSIBASE_TESTER STREQUAL "rust")
-    set(PSIBASE_TESTER_EXECUTABLE ${PSIBASE_RUST_NODE_TARGET}/release/psitest-rs)
+    set(PSIBASE_TESTER_EXECUTABLE "" CACHE FILEPATH "Prebuilt psitest-rs (otherwise built from source)")
     set(PSIBASE_TESTER_ENVIRONMENT PSIBASE_DATADIR=${CMAKE_CURRENT_BINARY_DIR}/share/psibase)
-    # Cargo is asked every time (it alone knows every input) and leaves the
-    # program as it is when nothing changed, so nothing made with it is made
-    # again.
-    add_custom_target(psibase-tester
-        COMMAND ${PSIBASE_RUST_NODE_BUILD_COMMAND}
-        BYPRODUCTS ${PSIBASE_TESTER_EXECUTABLE}
-        COMMENT "Building psitest-rs (the Rust node workspace)"
-        VERBATIM
-    )
+    if(PSIBASE_TESTER_EXECUTABLE)
+        if(NOT EXISTS "${PSIBASE_TESTER_EXECUTABLE}" OR IS_DIRECTORY "${PSIBASE_TESTER_EXECUTABLE}")
+            message(FATAL_ERROR "Missing prebuilt tester: ${PSIBASE_TESTER_EXECUTABLE}")
+        endif()
+        add_custom_target(psibase-tester DEPENDS "${PSIBASE_TESTER_EXECUTABLE}")
+    else()
+        set(PSIBASE_TESTER_EXECUTABLE ${PSIBASE_RUST_NODE_TARGET}/release/psitest-rs)
+        # Let Cargo track its inputs, leaving the executable unchanged on a no-op build.
+        add_custom_target(psibase-tester
+            COMMAND ${PSIBASE_RUST_NODE_BUILD_COMMAND}
+            BYPRODUCTS ${PSIBASE_TESTER_EXECUTABLE}
+            COMMENT "Building psitest-rs (the Rust node workspace)"
+            VERBATIM
+        )
+    endif()
     install(PROGRAMS ${PSIBASE_TESTER_EXECUTABLE} TYPE BIN COMPONENT Tester)
 else()
     set(PSIBASE_TESTER_EXECUTABLE ${CMAKE_CURRENT_BINARY_DIR}/psitest)
@@ -111,6 +129,26 @@ else()
     add_dependencies(psibase-tester psitest)
 endif()
 message(STATUS "psibase tester: ${PSIBASE_TESTER} (${PSIBASE_TESTER_EXECUTABLE})")
+
+# The Rust tests also need the selected packager's path.
+set(PSIBASE_CARGO_PSIBASE "" CACHE FILEPATH "Prebuilt cargo-psibase (otherwise built from source)")
+if(PSIBASE_CARGO_PSIBASE)
+    if(NOT EXISTS "${PSIBASE_CARGO_PSIBASE}" OR IS_DIRECTORY "${PSIBASE_CARGO_PSIBASE}")
+        message(FATAL_ERROR "Missing prebuilt packager: ${PSIBASE_CARGO_PSIBASE}")
+    endif()
+    add_custom_target(cargo-psibase DEPENDS "${PSIBASE_CARGO_PSIBASE}")
+else()
+    set(PSIBASE_CARGO_PSIBASE ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase)
+    ExternalProject_Add(
+        cargo-psibase
+        SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/rust
+        CONFIGURE_COMMAND   ""
+        BUILD_COMMAND       cargo build -r --bin cargo-psibase --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rust
+        BUILD_BYPRODUCTS    ${PSIBASE_CARGO_PSIBASE}
+        BUILD_ALWAYS        1
+        INSTALL_COMMAND     ""
+    )
+endif()
 
 add_subdirectory(native)
 add_subdirectory(rust)
@@ -291,7 +329,7 @@ if(DEFINED WASI_SDK_PREFIX)
         PREFIX ${CMAKE_CURRENT_BINARY_DIR}/wasm/botan-${WASM_BOTAN_VERSION}
         INSTALL_DIR ${CMAKE_CURRENT_BINARY_DIR}/wasm/deps
         PATCH_COMMAND ${CMAKE_COMMAND} -DTYPES_H=<SOURCE_DIR>/src/lib/utils/types.h -P ${CMAKE_CURRENT_SOURCE_DIR}/wasm/patch-botan-word64.cmake
-        CONFIGURE_COMMAND <SOURCE_DIR>/configure.py --cc-bin=${WASI_SDK_PREFIX}/bin/clang++ --cc=gcc --cpu=generic --os=none --ar-command=${WASI_SDK_PREFIX}/bin/llvm-ar --build-targets=static --with-sysroot-dir=${WASI_SDK_PREFIX}/share/wasi-sysroot --minimized-build --enable-modules=ecdsa,bcrypt,raw_hash,auto_rng,sha2_64,getentropy,pcurves_secp256r1,pcurves_secp256k1 --with-os-feature=getentropy "--cxxflags=--target=wasm32-wasip1 -O3 -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic ${wasm_botan_prefix_maps}" --without-stack-protector --prefix=<INSTALL_DIR> ${wasm_botan_compiler_cache}
+        CONFIGURE_COMMAND python3 <SOURCE_DIR>/configure.py --cc-bin=${WASI_SDK_PREFIX}/bin/clang++ --cc=gcc --cpu=generic --os=none --ar-command=${WASI_SDK_PREFIX}/bin/llvm-ar --build-targets=static --with-sysroot-dir=${WASI_SDK_PREFIX}/share/wasi-sysroot --minimized-build --enable-modules=ecdsa,bcrypt,raw_hash,auto_rng,sha2_64,getentropy,pcurves_secp256r1,pcurves_secp256k1 --with-os-feature=getentropy "--cxxflags=--target=wasm32-wasip1 -O3 -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic ${wasm_botan_prefix_maps}" --without-stack-protector --prefix=<INSTALL_DIR> ${wasm_botan_compiler_cache}
         BUILD_COMMAND make -j${NUM_PROCS}
         INSTALL_COMMAND ${CMAKE_COMMAND} -E rm -rf <INSTALL_DIR>/lib/libbotan-3.a <INSTALL_DIR>/include/botan-3 <INSTALL_DIR>/include/botan-3-internal
         COMMAND make install
@@ -517,6 +555,7 @@ if(DEFINED WASI_SDK_PREFIX)
             -DWASM_CLANG_SUFFIX=${WASM_CLANG_SUFFIX}
             -DCMAKE_SYSROOT=${WASI_SDK_PREFIX}/share/wasi-sysroot
             -DFORCE_COLORED_OUTPUT=${FORCE_COLORED_OUTPUT}
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=${PSIBASE_WARNINGS_AS_ERRORS}
             -DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}
             -DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}
             -DCMAKE_FIND_ROOT_PATH=${CMAKE_CURRENT_BINARY_DIR}/wasm/deps
@@ -526,6 +565,7 @@ if(DEFINED WASI_SDK_PREFIX)
             -DCMAKE_INSTALL_LIBDIR=${CMAKE_INSTALL_DATADIR}/wasi-sysroot/lib
             -DPSIBASE_TESTER=${PSIBASE_TESTER}
             -DPSIBASE_TESTER_EXECUTABLE=${PSIBASE_TESTER_EXECUTABLE}
+            -DPSIBASE_CARGO_PSIBASE=${PSIBASE_CARGO_PSIBASE}
             -DPSIBASE_PSIO_SOURCE_DIR=${PSIBASE_PSIO_SOURCE_DIR}
             -DPSIBASE_WASM_DEPS_DIR=${PSIBASE_WASM_DEPS_DIR}
             -DUSER_WORKSPACE_TARGET=${USER_WORKSPACE_TARGET}
@@ -609,17 +649,6 @@ add_manpage(psibase)
 add_manpage(psibase-create-snapshot)
 add_manpage(psibase-load-snapshot)
 
-# Cargo psibase
-ExternalProject_Add(
-    cargo-psibase
-    SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/rust
-    CONFIGURE_COMMAND   ""
-    BUILD_COMMAND       cargo build -r --bin cargo-psibase --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/rust
-    BUILD_BYPRODUCTS    ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase
-    BUILD_ALWAYS        1
-    INSTALL_COMMAND     ""
-)
-
 include(web-apps.cmake)
 
 # Static (not built) resource dependencies
@@ -667,7 +696,7 @@ ExternalProject_Add(VerifyP384Signer
     # Built by `cargo psibase module`, as a service is built: the module is
     # published, and it is then the same file whatever directory or machine
     # builds it (with the same compiler), with no path of this machine in it.
-    BUILD_COMMAND       ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase --manifest-path ${VERIFY_P384_SIGNER_SOURCE}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/verify-p384-signer module --target wasm32-unknown-unknown -- --locked
+    BUILD_COMMAND       ${PSIBASE_CARGO_PSIBASE} --manifest-path ${VERIFY_P384_SIGNER_SOURCE}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/verify-p384-signer module --target wasm32-unknown-unknown -- --locked
     COMMAND             ${CMAKE_COMMAND} -E make_directory ${VERIFY_P384_SIGNER_SOURCE}/dist
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/verify-p384-signer/wasm32-unknown-unknown/release/verify_p384_signer.wasm ${VERIFY_P384_SIGNER_WASM}
     # And with the tools: the `psibase` program uses a P-384 key FILE through
@@ -684,7 +713,7 @@ ExternalProject_Add(VerifyP384Signer
 # Each app's `/client/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail KeyRoots:key-roots KeyNotes/notes-x:notes-x KeyNotes/notes-y:notes-y Psi:psi ../system/Accounts:accounts)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining Hosts:hosts Mailbox:mailbox Chat:chat Teams:teams Mail:mail KeyRoots:key-roots KeyNotes/notes-x:notes-x KeyNotes/notes-y:notes-y Psi:psi PowerPlay:powerplay ../system/Accounts:accounts)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -741,6 +770,11 @@ set(CLI_HOST_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/host/dist/cli-ho
 # gofractally/psibase#2506): a module that imports nothing, which the page's
 # background threads load. It goes beside the app's client plugin.
 set(MINING_MINER_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Mining/client-plugin/dist/miner.wasm)
+# PowerPlay's page's miner, `pwp`'s `/miner.wasm` (packages/user/PowerPlay/miner):
+# it makes a round's program in the browser and runs the tries. A module that
+# imports only the round's program's two functions, which the page's background
+# thread gives it. It goes beside the app's client plugin.
+set(POWERPLAY_MINER_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/PowerPlay/client-plugin/dist/miner.wasm)
 # Key notes' terminal view (packages/user/KeyNotes/cli-view): one module,
 # the `/cli/cli.wasm` of both of its apps, notes-x and notes-y.
 set(KEY_NOTES_CLI_VIEW_FILES
@@ -765,10 +799,12 @@ ExternalProject_Add(ClientPlugins
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/cli_host.wasm ${CLI_HOST_FILE}
     COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p mining-miner
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/mining_miner.wasm ${MINING_MINER_FILE}
+    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p powerplay-miner
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/powerplay_miner.wasm ${POWERPLAY_MINER_FILE}
     COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p key-notes-cli-view
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/key_notes_cli_view.wasm ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/KeyNotes/notes-x/client-plugin/dist/cli/cli.wasm
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/key_notes_cli_view.wasm ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/KeyNotes/notes-y/client-plugin/dist/cli/cli.wasm
-    BUILD_BYPRODUCTS    ${MINING_MINER_FILE} ${KEY_NOTES_CLI_VIEW_FILES} ${CLIENT_PLUGIN_FILES} ${CONTACTS_CLI_VIEW_FILE} ${WWW_CLIENT_PLUGIN_FILE} ${WWW_CLI_VIEW_FILE} ${IPFS_CLI_VIEW_FILE} ${CLI_VIEW_FILES} ${CLI_HOST_FILE}
+    BUILD_BYPRODUCTS    ${MINING_MINER_FILE} ${POWERPLAY_MINER_FILE} ${KEY_NOTES_CLI_VIEW_FILES} ${CLIENT_PLUGIN_FILES} ${CONTACTS_CLI_VIEW_FILE} ${WWW_CLIENT_PLUGIN_FILE} ${WWW_CLI_VIEW_FILE} ${IPFS_CLI_VIEW_FILE} ${CLI_VIEW_FILES} ${CLI_HOST_FILE}
     BUILD_ALWAYS        1
     INSTALL_COMMAND     ""
 )
@@ -824,11 +860,13 @@ add_rs_component_workspace(packages/:Plugins
     host-types
     login-prompt
     host-auth
+    host-login
     host-crypto
     host-vault
     web-crypto
     transact
     transact-admin
+    transact-query-auth
     workshop
     config
     producers
@@ -893,6 +931,7 @@ psibase_package(
     SERVICE transact
         SITE ${Plugins_OUTPUT_FILE_transact} /plugin.wasm
         SITE ${Plugins_OUTPUT_FILE_transact_admin} /admin.wasm
+        SITE ${Plugins_OUTPUT_FILE_transact_query_auth} /query-auth.wasm
     DEPENDS ${Plugins_DEP}
     PACKAGE_DEPENDS "TransactService(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "ClientData(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
 )
@@ -1030,6 +1069,7 @@ psibase_package(
         DATA ${Plugins_OUTPUT_FILE_host_prompt} /prompt.wasm
         DATA ${Plugins_OUTPUT_FILE_host_types} /types.wasm
         DATA ${Plugins_OUTPUT_FILE_host_auth} /auth.wasm
+        DATA ${Plugins_OUTPUT_FILE_host_login} /login.wasm
         DATA ${Plugins_OUTPUT_FILE_host_crypto} /crypto.wasm
         DATA ${Plugins_OUTPUT_FILE_host_vault} /vault.wasm
     DEPENDS ${Plugins_DEP}
@@ -1121,6 +1161,17 @@ cargo_psibase_package(
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/XFiles.psi
     PATH packages/local/XFiles/service
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+)
+
+# The node-local service that wakes a person's devices for events an app
+# marked (gofractally/psibase#2854). Not one of a node's default services:
+# a node's owner who wants its people told installs it
+# (`psibase install --local XNotify`); until then the node hands nothing
+# over and contacts no push service.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/XNotify.psi
+    PATH packages/local/XNotify/service
     TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
 
@@ -1298,6 +1349,21 @@ cargo_psibase_package(
 # The package takes `/client/client-plugin.wasm` from Psi/client-plugin/dist
 # (as for the Bridge above).
 add_dependencies(Psi_ext ClientPlugins)
+
+# PowerPlay (gofractally/psibase#3116): mining in the browser with a program
+# that changes every round. The `pwp` service and its query service, with
+# its client plugin, the page's miner, its page (a view of the plugin:
+# packages/user/PowerPlay/ui) and its store listing as its site's files. In
+# the package index; in no default set.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/PowerPlay.psi
+    PATH packages/user/PowerPlay
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ${PowerPlay_js_DEP} ClientPlugins
+)
+# The package takes `/client/client-plugin.wasm` and `/miner.wasm` from
+# PowerPlay/client-plugin/dist (as for the Bridge above).
+add_dependencies(PowerPlay_ext ClientPlugins)
 
 # Example and test issuer services for the token ledger's issuer overrides (proxied
 # tokens): in the package index, so that a test chain can install them
@@ -2080,7 +2146,7 @@ endforeach()
 list(REMOVE_DUPLICATES INVITE_PQL_INPUTS)
 add_custom_command(
     OUTPUT ${INVITE_PQL_WASM} ${INVITE_PQL_SCHEMA} ${INVITE_PQL_QUERY}
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase build
+    COMMAND ${PSIBASE_CARGO_PSIBASE} build
         --manifest-path ${INVITE_PQL_MANIFEST}
         --target-dir ${USER_WORKSPACE_TARGET}
         --psitest ${PSIBASE_TESTER_EXECUTABLE}
@@ -2669,7 +2735,7 @@ endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
-    Docs DiffAdjust DynLd Events EventsService Evaluations Ex Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Psi Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
+    Docs DiffAdjust DynLd Events EventsService Evaluations Ex Favor Forum Chat Teams Mail KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions PowerPlay Producers Profiles Psi Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
     Sites SetCode StagedTx Subgroups Supervisor TestUsers Tokens TestIssuers TestStorage TestDefiner UnionVote Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyP384 VerifyP384Listing VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Activity Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
@@ -2738,6 +2804,7 @@ install(
           ${SERVICE_DIR}/Producers.psi
           ${SERVICE_DIR}/Profiles.psi
           ${SERVICE_DIR}/Psi.psi
+          ${SERVICE_DIR}/PowerPlay.psi
           ${SERVICE_DIR}/Forum.psi
           ${SERVICE_DIR}/Chat.psi
           ${SERVICE_DIR}/Teams.psi

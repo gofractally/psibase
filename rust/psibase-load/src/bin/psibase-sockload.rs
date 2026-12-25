@@ -151,10 +151,10 @@ fn raise_nofile() -> (u64, u64, u64) {
         }
     }
     let before = lim.rlim_cur;
-    let mut want = lim.rlim_max;
+    let want = lim.rlim_max;
     // macOS refuses more than kern.maxfilesperproc whatever the hard limit says.
     #[cfg(target_os = "macos")]
-    {
+    let want = {
         let mut per_proc: libc::c_int = 0;
         let mut len = std::mem::size_of::<libc::c_int>();
         let name = b"kern.maxfilesperproc\0";
@@ -170,9 +170,11 @@ fn raise_nofile() -> (u64, u64, u64) {
             )
         };
         if ok == 0 && per_proc > 0 {
-            want = want.min(per_proc as u64);
+            want.min(per_proc as u64)
+        } else {
+            want
         }
-    }
+    };
     if want > lim.rlim_cur {
         let new = libc::rlimit {
             rlim_cur: want,

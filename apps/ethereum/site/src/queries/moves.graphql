@@ -1,0 +1,32 @@
+# The deposits the account brings over itself (the Wallet screen and the
+# Bridge screen): each one this wallet sent, or the person named by its
+# Ethereum transaction's hash, with how far it has come, what the press
+# would publish, and what there is to say of it in the plugin's words.
+# Kept on this device only (`kept` says so). A deposit's state is as of the
+# last read the person caused (`deposit_read`, `deposit_add`): nothing reads
+# because time passed. `user` says whose the answer is: an answer that
+# names another account is shown to nobody.
+{
+    user
+    moves {
+        chainId
+        kept
+        deposits {
+            hash
+            started
+            token
+            units
+            account
+            added
+            state
+            block
+            steps
+            transactions
+            short
+            said
+            bringing
+        }
+        reading
+        said
+    }
+}

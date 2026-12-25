@@ -145,7 +145,20 @@ impl World {
             .count()
     }
 
+    /// THE ACCOUNT `text` SAYS, as this world keeps it (the name it was made with): the node and the host
+    /// take an account by its name or by the text of its number, and both are the one account.
+    pub fn who(&self, text: &str) -> String {
+        let asked = AccountNumber::from_text(text).map(|account| account.value);
+        self.people
+            .keys()
+            .chain(self.keyless.iter())
+            .find(|name| asked.is_some() && Some(number(name)) == asked)
+            .cloned()
+            .unwrap_or_else(|| text.to_string())
+    }
+
     fn key_of(&self, account: &str) -> KeyOf {
+        let account = &self.who(account);
         let none = |state: u8| KeyOf {
             account: account.to_string(),
             app: APP.to_string(),
@@ -177,7 +190,7 @@ impl World {
             query[start..start + end].to_string()
         };
         if query.contains("noticed(") {
-            let to = quoted("to: \"");
+            let to = self.who(&quoted("to: \""));
             let there = self.notices.contains(&(to, user.to_string()));
             return format!("{{\"data\":{{\"noticed\":{there}}}}}");
         }
@@ -207,7 +220,9 @@ impl World {
         body: Vec<u8>,
     ) -> Result<Vec<u8>, String> {
         broker::reset();
+        // (The plugin is told the account as `user` writes it; the world serves the one account.)
         broker::login(plugin, user, APP, CHAIN_HEX);
+        let user = &self.who(user);
         let request = 5;
         rt::deliver(
             Envelope {
@@ -239,6 +254,16 @@ impl World {
                         let (account, app): (String, String) =
                             psio::from_pssz(&envelope.body).unwrap();
                         assert_eq!(app, APP, "a key in another app was asked for");
+                        // (As the key directory itself: it takes an account's NAME and no other text.)
+                        if roots::number_of(&account).is_none() {
+                            broker::reply(
+                                plugin,
+                                id,
+                                psibase_client_plugin::envelope::ERROR,
+                                psio::to_pssz(&format!("{account:?} is not an account name")),
+                            );
+                            continue;
+                        }
                         psio::to_pssz(&self.key_of(&account))
                     }
                     ("ipfs", "app_read") => {
@@ -268,6 +293,8 @@ impl World {
                                 name: at[inside.len()..].to_string(),
                                 kind: "file".into(),
                                 size: bytes.len() as u64,
+                                // (This played Files gives no content ids: nothing here reads one.)
+                                id: [0; ipfs_client_api::apps::ID_BYTES],
                             })
                             .collect();
                         psio::to_pssz(&(!entries.is_empty()).then_some(entries))

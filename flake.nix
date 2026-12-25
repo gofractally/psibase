@@ -2,6 +2,9 @@
   description = "Psibase dev environment";
 
   inputs = {
+    # nix/release.nix builds from `self`, which needs the external/ submodules.
+    self.submodules = true;
+
     # Package versions are intended to match `psibase-contributor`. Places where that's
     # impossible for nix packaging logical reason (packages not available where we need
     # them or the set of packages we need not available from the same place), we diverge.
@@ -285,6 +288,14 @@
           gdb
         ];
 
+        release = import ./nix/release.nix {
+          inherit pkgs rustToolchain wasiSdk cargoComponent nodejs24 yarnBerry
+            mdbook mdbookMermaid mdbookPagetoc mdbookPlugins mdbookLinkcheck
+            llvmPackages boostForCMake;
+          binaryen = binaryen133;
+          src = self;
+        };
+
       in
       {
         devShells.default = pkgs.mkShell {
@@ -424,7 +435,7 @@
           '';
         };
 
-        packages.wasi-sdk = wasiSdk;
+        packages = { wasi-sdk = wasiSdk; } // release.packages;
       }
     );
 }

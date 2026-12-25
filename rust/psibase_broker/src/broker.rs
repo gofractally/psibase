@@ -860,10 +860,13 @@ impl Broker {
     /// Which verify services `app`'s plugin may name in the evidence of
     /// its transactions (`submit_with`): the host's word, from the chain,
     /// with nothing taken from the plugin. The rule the host applies: `app`
-    /// itself, and the accounts that one installed package lists together
+    /// itself; the accounts that one installed package lists together
     /// with `app`, where that package's owner is the account that owns
-    /// `app`. Whatever the list says, the broker never lets one of the
-    /// chain's key verifiers through. With no list for an app every
+    /// `app`; and `app`'s own validator (`app+255`, [`VALIDATOR_SUFFIX`])
+    /// where that account exists and its code is flagged as a verify
+    /// service. Whatever the list says, the broker never lets one of the
+    /// chain's key verifiers through, nor another app's validator
+    /// ([`anothers_validator`]). With no list for an app every
     /// evidence of its plugin is refused. Setting a list lets the
     /// transactions go on that waited for it ([`VERIFIERS`]).
     pub fn set_allowed_verifiers(&mut self, app: &str, verifiers: Vec<AccountNumber>) {
@@ -2005,12 +2008,9 @@ impl Broker {
                     return Err(why);
                 }
                 for piece in &a.evidence {
-                    if !valid_app(&piece.verify_service) {
+                    if !valid_verifier(&piece.verify_service) {
                         self.counters.refused += 1;
-                        return Err(format!(
-                            "{:?} is not an account's name",
-                            piece.verify_service
-                        ));
+                        return Err(not_named(&piece.verify_service));
                     }
                     if psibase_client_plugin::host::KEY_VERIFIERS
                         .contains(&piece.verify_service.as_str())
@@ -2020,6 +2020,12 @@ impl Broker {
                             "{} checks the signatures of accounts: no evidence names it",
                             piece.verify_service
                         ));
+                    }
+                    // A validator is named only by its own app's plugin,
+                    // whatever a host listed.
+                    if anothers_validator(&piece.verify_service, &call.app) {
+                        self.counters.refused += 1;
+                        return Err(not_listed(&piece.verify_service, &call.app));
                     }
                 }
                 if !a.evidence.is_empty() {
@@ -2075,10 +2081,7 @@ impl Broker {
                         .find(|piece| !names_one_of(&piece.verify_service, allowed))
                     {
                         self.counters.refused += 1;
-                        return Err(format!(
-                            "{} is not a verify service of {}'s (its own account, or one its package installed with it)",
-                            piece.verify_service, call.app
-                        ));
+                        return Err(not_listed(&piece.verify_service, &call.app));
                     }
                 }
                 let actions =
@@ -2254,12 +2257,9 @@ impl Broker {
                     return Ok(Some(Vec::new()));
                 }
                 for piece in &a.evidence {
-                    if !valid_app(&piece.verify_service) {
+                    if !valid_verifier(&piece.verify_service) {
                         self.counters.refused += 1;
-                        return Err(format!(
-                            "{:?} is not an account's name",
-                            piece.verify_service
-                        ));
+                        return Err(not_named(&piece.verify_service));
                     }
                     if psibase_client_plugin::host::KEY_VERIFIERS
                         .contains(&piece.verify_service.as_str())
@@ -2269,6 +2269,12 @@ impl Broker {
                             "{} checks the signatures of accounts: no evidence names it",
                             piece.verify_service
                         ));
+                    }
+                    // A validator is named only by its own app's plugin,
+                    // whatever a host listed.
+                    if anothers_validator(&piece.verify_service, &call.app) {
+                        self.counters.refused += 1;
+                        return Err(not_listed(&piece.verify_service, &call.app));
                     }
                 }
                 // The bounds, over what is attached already and this.
@@ -2322,10 +2328,7 @@ impl Broker {
                     .find(|piece| !names_one_of(&piece.verify_service, listed))
                 {
                     self.counters.refused += 1;
-                    return Err(format!(
-                        "{} is not a verify service of {}'s (its own account, or one its package installed with it)",
-                        piece.verify_service, call.app
-                    ));
+                    return Err(not_listed(&piece.verify_service, &call.app));
                 }
                 let by = call.app.clone();
                 self.txs
@@ -3207,6 +3210,60 @@ pub fn valid_app(name: &str) -> bool {
         && !name.starts_with("x-")
 }
 
+/// How an app's VALIDATOR is written after the app's name: an app
+/// folder's `server/validate.wasm` is the code of the app's sub-account
+/// 255 (`psibase::app_folder::VALIDATOR_SUB`, rust/psibase/src/app_folder.rs;
+/// this crate does not link `psibase`), and a sub-account is its primary's
+/// name, `+` and its number, as the chain reads and writes it
+/// (`account_number_from_str`, rust/psibase_names/src/account_number.rs).
+pub const VALIDATOR_SUFFIX: &str = "+255";
+
+/// Whether `name` can be WHAT A PIECE OF EVIDENCE NAMES as its verify
+/// service (gofractally/psibase#2954): an app's name ([`valid_app`]), or
+/// an app's name followed by exactly [`VALIDATOR_SUFFIX`], the app's
+/// validator. No other sub-account of an app, and no other spelling of
+/// this one (a leading zero, a space, upper case, a second `+`).
+///
+/// This is only what the TEXT may be. WHOSE validator a plugin may name
+/// is its own app's and no other's, whatever a host listed
+/// ([`anothers_validator`]); WHETHER that account is one is the host's
+/// word ([`Broker::set_allowed_verifiers`]: it exists and its code is
+/// flagged as a verify service on the chain); and a key verifier is
+/// refused whatever is listed. [`valid_app`] is unchanged by it: an app's
+/// name, an address and what a host fetches for are never a sub-account.
+pub fn valid_verifier(name: &str) -> bool {
+    valid_app(name) || name.strip_suffix(VALIDATOR_SUFFIX).is_some_and(valid_app)
+}
+
+/// Whether `named` (what a piece names: [`valid_verifier`]) is a
+/// validator and NOT `app`'s own: the validator of another account than
+/// the app whose plugin names it. By number, as every account is
+/// compared. Only an account's primary makes its sub-account and
+/// authorises that sub-account's code (`accounts.preapproveAcc`,
+/// `setcode.authCode`), so `app+255` is `app`'s own word about its claims;
+/// another app's is not, though one package installed both.
+fn anothers_validator(named: &str, app: &str) -> bool {
+    named
+        .strip_suffix(VALIDATOR_SUFFIX)
+        .is_some_and(|of| AccountNumber::from_text(of) != AccountNumber::from_text(app))
+}
+
+/// Why a piece of evidence is refused whose `verify_service` is `named`
+/// and is not what a piece may name ([`valid_verifier`]).
+fn not_named(named: &str) -> String {
+    format!(
+        "{named:?} is not what a piece of evidence may name: an app's name, or an app's name and +255 (its validator)"
+    )
+}
+
+/// Why a piece of evidence is refused whose `verify_service`, `named`,
+/// the host did not list for `app`.
+fn not_listed(named: &str, app: &str) -> String {
+    format!(
+        "{named} is not a verify service of {app}'s (its own account, its own validator, or one its package installed with it)"
+    )
+}
+
 /// Whether `name` can be A PERSON'S ACCOUNT (the other account of an ask):
 /// an account's name BY THE TREE'S ONE RULE, as
 /// [`psibase_client_plugin::names::typed_number`] reads a spelling a person
@@ -4024,9 +4081,6 @@ mod tests {
             AccountNumber::from_text(&text).unwrap()
         };
         assert_eq!(account("tkbznonku").text(), "#lahl5g6q6hxia");
-        let not_listed = |name: &str, app: &str| {
-            format!("{name} is not a verify service of {app}'s (its own account, or one its package installed with it)")
-        };
 
         let mut broker = Broker::new("alice", "c");
         let (_view, bridge, serving) = a_bridge(&mut broker);
@@ -4190,6 +4244,336 @@ mod tests {
             serving,
         ));
         assert!(poke(&mut broker, "ethbridge").is_empty());
+    }
+
+    // ---- an app's own validator: `<app>+255` (gofractally/psibase#2954) ----
+
+    /// Who is signed in: a name its number gives back, and a hashed one.
+    const SIGNED_IN: [&str; 2] = ["alice", "tkbznonku"];
+
+    /// `app`'s own view asked its plugin something; the plugin is serving
+    /// that request. (As [`a_bridge`], for any app.)
+    fn an_app(broker: &mut Broker, app: &str) -> (Fake, Fake, u64) {
+        let (view, plugin) = (Fake::default(), Fake::default());
+        assert!(broker.add_plugin(app, Box::new(plugin.clone())));
+        view.send_next(request(app, "prove", 1));
+        assert!(broker.add_view(app, Box::new(view.clone())));
+        broker.pump();
+        let serving = plugin.last().request;
+        (view, plugin, serving)
+    }
+
+    /// What a piece is refused with when what it names is no app's name
+    /// and no app's validator.
+    fn not_named(verify: &str) -> String {
+        format!("{verify:?} is not what a piece of evidence may name: an app's name, or an app's name and +255 (its validator)")
+    }
+
+    /// What a piece is refused with when the host did not list what it names for `app`.
+    fn not_listed(verify: &str, app: &str) -> String {
+        format!("{verify} is not a verify service of {app}'s (its own account, its own validator, or one its package installed with it)")
+    }
+
+    // An app folder's validator is the app's sub-account 255: the code of
+    // `server/validate.wasm`. The app's own plugin names it by the app's
+    // name and `+255`, and where the host listed that account for the app
+    // (by NUMBER, as the chain says it) the evidence rides on the plugin's
+    // own transaction. With an app whose name is hashed too.
+    #[test]
+    fn a_plugin_names_its_own_apps_validator_in_the_evidence_of_its_own_transaction() {
+        let long = "abcdefghijklmnopqrstuvwx";
+        assert!(
+            account("tkbznonku").text().starts_with('#') && account(long).text().starts_with('#')
+        );
+        for user in SIGNED_IN {
+            for app in ["ethrelay", "tkbznonku", long] {
+                let validator = format!("{app}+255");
+                // (The validator is another account than the app: its number is the app's with 255.)
+                assert_eq!(account(&validator).value, account(app).value + 255);
+                let mut broker = Broker::new(user, "c");
+                let (_view, plugin, serving) = an_app(&mut broker, app);
+                broker.set_allowed_verifiers(app, vec![account(app), account(&validator)]);
+                let evidence = vec![piece(&validator, 32, 5000), piece(app, 1, 0)];
+                plugin.send_next(host_request(
+                    "submit_with",
+                    7,
+                    with(evidence.clone()),
+                    serving,
+                ));
+                let calls = poke(&mut broker, app);
+                assert_eq!(
+                    calls.iter().map(|c| c.method.as_str()).collect::<Vec<_>>(),
+                    [SUBMIT],
+                    "{user}, {app}: handed to the driver: {:?}",
+                    plugin
+                        .seen()
+                        .last()
+                        .map(|e| psio::from_pssz::<String>(&e.body))
+                );
+                let submit: Submit = psio::from_pssz(&calls[0].body).unwrap();
+                assert_eq!(submit.evidence, Some(evidence), "{user}, {app}");
+                assert_eq!(
+                    submit.evidence_by,
+                    Some(vec![app.to_string(); 2]),
+                    "{user}, {app}"
+                );
+            }
+        }
+    }
+
+    // The same where the plugin attaches its evidence to a transaction
+    // another plugin opened and handed it.
+    #[test]
+    fn a_plugin_names_its_own_apps_validator_in_evidence_it_attaches_to_anothers_transaction() {
+        for user in SIGNED_IN {
+            let mut broker = Broker::new(user, "c");
+            let c = a_carry(&mut broker);
+            broker.set_allowed_verifiers("relay", vec![account("relay"), account("relay+255")]);
+            c.relay.send_next(host_request(
+                "tx_prove",
+                5,
+                prove(c.handle, vec![piece("relay+255", 32, 4000)]),
+                c.at_relay,
+            ));
+            poke(&mut broker, "relay");
+            assert_eq!(said(&c.relay, 5), (OK.to_string(), String::new()), "{user}");
+            // It leaves with the opener's transaction, as relay's piece.
+            c.bridge.send_next(host_request(
+                "tx_submit",
+                7,
+                psio::to_pssz(&(c.handle,)),
+                c.at_bridge,
+            ));
+            let calls = poke(&mut broker, "bridge");
+            let call = calls
+                .iter()
+                .find(|call| call.method == SUBMIT)
+                .expect("handed to the driver");
+            let submit: Submit = psio::from_pssz(&call.body).unwrap();
+            assert_eq!(
+                submit.evidence,
+                Some(vec![piece("relay+255", 32, 4000)]),
+                "{user}"
+            );
+            assert_eq!(
+                submit.evidence_by,
+                Some(vec!["relay".to_string()]),
+                "{user}"
+            );
+        }
+    }
+
+    // What a piece may name is an app's name, or an app's name and exactly
+    // `+255`. No other sub-account of the app, and no other spelling of
+    // this one, though the host listed the very account the text is of.
+    #[test]
+    fn no_other_sub_account_and_no_other_spelling_of_the_validator_is_named_in_evidence() {
+        for user in SIGNED_IN {
+            for (n, bad) in [
+                "ethrelay+1",
+                "ethrelay+2",
+                "ethrelay+254",
+                "ethrelay+256",
+                "ethrelay+2550",
+                "ethrelay+0255",
+                "ethrelay+ 255",
+                "ethrelay +255",
+                "ethrelay+255 ",
+                " ethrelay+255",
+                "ethrelay+",
+                "ethrelay++255",
+                "ethrelay+255+255",
+                "ethrelay+1+255",
+                "Ethrelay+255",
+                "ETHRELAY+255",
+                "ethrelay/view+255",
+                "x-relay+255",
+                "1relay+255",
+                "#lahl5g6q6hxia+255",
+                "+255",
+                "255",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                // On the app's own transaction.
+                let mut broker = Broker::new(user, "c");
+                let (_view, plugin, serving) = an_app(&mut broker, "ethrelay");
+                let mut listed = vec![account("ethrelay"), account("ethrelay+255")];
+                // (Where the text is an account's at all, the host listed that account.)
+                listed.extend(AccountNumber::from_text(bad));
+                broker.set_allowed_verifiers("ethrelay", listed.clone());
+                plugin.send_next(host_request(
+                    "submit_with",
+                    7,
+                    with(vec![piece("ethrelay+255", 32, 10), piece(bad, 32, 10)]),
+                    serving,
+                ));
+                poke(&mut broker, "ethrelay");
+                assert_eq!(
+                    said(&plugin, 7),
+                    (ERROR.to_string(), not_named(bad)),
+                    "{user}, {bad:?}"
+                );
+                // Attached to another plugin's.
+                let mut broker = Broker::new(user, "c");
+                let c = a_carry(&mut broker);
+                let mut listed = vec![account("relay"), account("relay+255")];
+                let bad = bad
+                    .replace("ethrelay", "relay")
+                    .replace("Ethrelay", "Relay")
+                    .replace("ETHRELAY", "RELAY");
+                listed.extend(AccountNumber::from_text(&bad));
+                broker.set_allowed_verifiers("relay", listed);
+                c.relay.send_next(host_request(
+                    "tx_prove",
+                    5,
+                    prove(c.handle, vec![piece(&bad, 32, 10)]),
+                    c.at_relay,
+                ));
+                poke(&mut broker, "relay");
+                assert_eq!(
+                    said(&c.relay, 5),
+                    (ERROR.to_string(), not_named(&bad)),
+                    "{user}, {bad:?} ({n})"
+                );
+            }
+        }
+    }
+
+    // Another app's validator is not a plugin's to name, in both places:
+    // not though the host listed it for the app (one package installed
+    // both, say). (The bridge's plugin naming `ethrelay+255`.) And an
+    // app's own is named only where the host listed it.
+    #[test]
+    fn another_apps_validator_is_not_a_plugins_to_name_in_evidence() {
+        for user in SIGNED_IN {
+            let mut broker = Broker::new(user, "c");
+            let (_view, bridge, serving) = a_bridge(&mut broker);
+            broker.set_allowed_verifiers(
+                "ethbridge",
+                vec![
+                    account("ethbridge"),
+                    account("ethbridge+255"),
+                    account("verify-eth"),
+                    account("ethrelay"),
+                    account("ethrelay+255"),
+                ],
+            );
+            // (The other app has its own on its own list.)
+            broker.set_allowed_verifiers(
+                "ethrelay",
+                vec![account("ethrelay"), account("ethrelay+255")],
+            );
+            bridge.send_next(host_request(
+                "submit_with",
+                7,
+                with(vec![
+                    piece("ethbridge+255", 32, 10),
+                    piece("ethrelay+255", 32, 10),
+                ]),
+                serving,
+            ));
+            poke(&mut broker, "ethbridge");
+            assert_eq!(
+                said(&bridge, 7),
+                (ERROR.to_string(), not_listed("ethrelay+255", "ethbridge")),
+                "{user}"
+            );
+            // And its own, where the host did not list it (no such account, or its code not flagged).
+            broker.set_allowed_verifiers(
+                "ethbridge",
+                vec![account("ethbridge"), account("verify-eth")],
+            );
+            bridge.send_next(host_request(
+                "submit_with",
+                8,
+                with(vec![piece("ethbridge+255", 32, 10)]),
+                serving,
+            ));
+            poke(&mut broker, "ethbridge");
+            assert_eq!(
+                said(&bridge, 8),
+                (ERROR.to_string(), not_listed("ethbridge+255", "ethbridge")),
+                "{user}"
+            );
+
+            let mut broker = Broker::new(user, "c");
+            let c = a_carry(&mut broker);
+            broker.set_allowed_verifiers(
+                "relay",
+                vec![
+                    account("relay"),
+                    account("relay+255"),
+                    account("other"),
+                    account("other+255"),
+                ],
+            );
+            broker.set_allowed_verifiers("other", vec![account("other"), account("other+255")]);
+            c.relay.send_next(host_request(
+                "tx_prove",
+                5,
+                prove(c.handle, vec![piece("other+255", 32, 10)]),
+                c.at_relay,
+            ));
+            poke(&mut broker, "relay");
+            assert_eq!(
+                said(&c.relay, 5),
+                (ERROR.to_string(), not_listed("other+255", "relay")),
+                "{user}"
+            );
+            // And its own, where the host did not list it.
+            broker.set_allowed_verifiers("relay", vec![account("relay"), account("other")]);
+            c.relay.send_next(host_request(
+                "tx_prove",
+                6,
+                prove(c.handle, vec![piece("relay+255", 32, 10)]),
+                c.at_relay,
+            ));
+            poke(&mut broker, "relay");
+            assert_eq!(
+                said(&c.relay, 6),
+                (ERROR.to_string(), not_listed("relay+255", "relay")),
+                "{user}"
+            );
+        }
+    }
+
+    // The chain's key verifiers stay out, whatever the host listed.
+    #[test]
+    fn a_key_verifier_is_named_by_no_evidence_whatever_the_host_listed() {
+        for user in SIGNED_IN {
+            for (n, verify) in psibase_client_plugin::host::KEY_VERIFIERS
+                .iter()
+                .enumerate()
+            {
+                let mut broker = Broker::new(user, "c");
+                let (_view, plugin, serving) = an_app(&mut broker, "ethrelay");
+                broker.set_allowed_verifiers(
+                    "ethrelay",
+                    vec![
+                        account("ethrelay"),
+                        account("ethrelay+255"),
+                        account(verify),
+                    ],
+                );
+                plugin.send_next(host_request(
+                    "submit_with",
+                    7,
+                    with(vec![piece("ethrelay+255", 32, 10), piece(verify, 32, 10)]),
+                    serving,
+                ));
+                poke(&mut broker, "ethrelay");
+                assert_eq!(
+                    said(&plugin, 7),
+                    (
+                        ERROR.to_string(),
+                        format!("{verify} checks the signatures of accounts: no evidence names it")
+                    ),
+                    "{user}, {verify} ({n})"
+                );
+            }
+        }
     }
 
     #[test]
@@ -4387,7 +4771,7 @@ mod tests {
             c.at_bridge,
         ));
         poke(&mut broker, "bridge");
-        assert_eq!(said(&c.bridge, 5), (ERROR.to_string(), "verify-rly is not a verify service of bridge's (its own account, or one its package installed with it)".to_string()));
+        assert_eq!(said(&c.bridge, 5), (ERROR.to_string(), "verify-rly is not a verify service of bridge's (its own account, its own validator, or one its package installed with it)".to_string()));
         // Relay attaching another package's verifier, or bridge's own account.
         for (n, verify) in [(6u64, "verify-oth"), (7, "bridge")] {
             c.relay.send_next(host_request(

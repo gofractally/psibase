@@ -1,17 +1,17 @@
 // THE WALK over the mock build (mock-dist/index.html), headless.
 //
-//   yarn mock && EX_PLAYWRIGHT=<folder> EX_SERVE=<file> node e2e/ex-mock.mjs
+//   yarn mock && EX_PLAYWRIGHT=<folder> node e2e/ex-mock.mjs
 //   EX_ENGINES=chromium,webkit  EX_SIZES=1280x800,390x844  EX_SCHEMES=light,dark  EX_PORT=8898  EX_SHOTS=<folder>
 //   EX_FILE=<another build of the page>   EX_WALKS=young,states  (only the walks whose name has one of these words)
 //
-// TWO THINGS OF THE MACHINE IT RUNS ON ARE TOLD TO IT, and neither is guessed:
+// ONE THING OF THE MACHINE IT RUNS ON IS TOLD TO IT, and is not guessed:
 //   EX_PLAYWRIGHT   the node_modules folder that holds playwright-core
-//   EX_SERVE        the script that serves one file over https on loopback: `node <it> <file> <port>`, which
-//                   prints a line with "up " once it listens (the mock loop's serve.mjs)
-// One that is not set, or names nothing that is there, is said by name and the walk ends.
+// Not set, or naming nothing that is there, it is said by name and the walk ends.
 //
-// It serves the one built file over https on loopback (EX_SERVE),
-// and stops that server by its own pid. A walk PRESSES ONLY WHAT A PERSON
+// THE PAGE IS SERVED BY THE WALK ITSELF: it starts serve-file.mjs, which lies beside it (`node serve-file.mjs
+// <file> <port>`: the one built file over https at 127.0.0.1, port EX_PORT, with a certificate made for the run
+// that the walk's browsers are told to take; nothing is served in the clear), waits for its line "up <port>",
+// and stops that server by its own pid when the walk ends. A walk PRESSES ONLY WHAT A PERSON
 // CAN SEE: before every press the control must be shown, inside the window,
 // on top at its own centre, and (narrow) at least 44 px high and wide.
 // After every press nothing is wider than the window.
@@ -21,6 +21,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import zlib from "node:zlib";
 import { namesOf, pooled } from "./pooled.mjs";
+import { historyAgainst, historyAnswer, readHistory } from "./walk-rules.mjs";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 /** A place of this machine: told, there, or the walk ends saying which is missing. */
@@ -32,7 +33,7 @@ const told = (name, what) => {
 };
 const require = createRequire(path.join(told("EX_PLAYWRIGHT", "the node_modules folder that holds playwright-core"), path.sep));
 const pw = require("playwright-core");
-const SERVE = told("EX_SERVE", "the script that serves one file over https on loopback");
+const SERVE = path.join(here, "serve-file.mjs");
 const FILE = process.env.EX_FILE ?? path.join(here, "..", "mock-dist", "index.html");
 const PORT = Number(process.env.EX_PORT ?? 8898);
 const ENGINES = (process.env.EX_ENGINES ?? "chromium,webkit").split(",");
@@ -747,6 +748,65 @@ async function stage1(context, narrow, scheme, tag) {
     ok((await w.count("#hresting tr[data-resting]")) >= 1, "the history does not begin with the resting orders");
     ok(await page.evaluate(() => document.querySelector("#hresting").getBoundingClientRect().bottom <= document.querySelector("#hlines").getBoundingClientRect().top), "the resting orders are not above the lines");
     ok(/^#\d+$/.test(await w.text('#hlines tr[data-what="PAYOUT"] [data-order]')), "a payout's line does not name its order");
+    // THE NODE WALK'S READER AND RULE (walk-rules.mjs `readHistory`, `historyAgainst`: ex-walk.mjs compares a node's
+    // lines with the model by them) ARE HELD TO THIS PAGE: every line the page has drawn, read by that reader, is the
+    // line the page was given, by that rule: what it is, its order, its amount to the atom, and, where this window
+    // shows them, its market, a trade's price and its fee (narrow, those three are in the page and not shown).
+    // A LINE'S TOKENS ARE CALLED WHAT THE PAGE CALLS THEM IN THE LINE'S MARKET, worked here from what the page was
+    // given, by the page's one rule for a token's short name (src/view.ts `tokenShown`): the person's own label; else
+    // the name the market's maker gave it there; else its issuer's name; else its handle; a pool's shares, which nobody
+    // named, by their pool ("BTC/USD Pool", with the pool's fee where another pool is of the same two). The market's
+    // cell writes the two names with " / " between them. FOR THE MARKET SHOWN THOSE NAMES ARE HELD TO THE ONES THE
+    // PAGE'S STRIP WRITES (pooled.mjs `namesOf`), so the rule as it is worked here is the page's. IN WEBKIT the words
+    // are compared with their spaces left out, in Chromium word for word (walk-rules.mjs `spaceless` says why).
+    const drawn = await page.locator("#acct").evaluate(readHistory);
+    const given = await page.evaluate((count) => {
+        const now = (live) => {
+            let got;
+            live((answer) => (got = answer))();
+            return got;
+        };
+        const all = now(exMock.markets(100, null)), markets = new Map(all.map((m) => [m.id, m])); // prettier-ignore
+        const feeMark = (m) => (all.some((x) => x.id !== m.id && x.base.id === m.base.id && x.quote.id === m.quote.id) ? `${(m.fee_ppm / 1e4).toFixed(2)}%` : null);
+        const called = (t, within, depth = 0) => {
+            const named = t.own_name || (!within ? null : within.base.id === t.id ? within.base_name : within.quote.id === t.id ? within.quote_name : null);
+            if (named) return named;
+            const pool = depth < 4 ? all.find((m) => m.share_token === t.id) : undefined;
+            if (!pool) return t.issuer_name || t.name || `Token ${t.id}`;
+            const fee = feeMark(pool);
+            return `${called(pool.base, pool, depth + 1)}/${called(pool.quote, pool, depth + 1)} Pool${fee ? ` ${fee}` : ""}`;
+        };
+        const shown = Number((document.querySelector("#detailtext")?.textContent ?? "").match(/^market (\d+) /)?.[1] ?? 0), strip = markets.get(shown);
+        return {
+            strip: strip ? [called(strip.base, strip), called(strip.quote, strip)] : null,
+            lines: now(exMock.history(null, null, null, 100, null)).slice(0, count).map((e) => {
+                const m = e.market === null ? null : markets.get(e.market);
+                return { what: e.what, side: e.side, order: e.order === null ? null : String(e.order), base: String(e.base ?? 0n), quote: String(e.quote ?? 0n), fee: String(e.fee ?? 0n), of: m ? { pair: `${called(m.base, m)} / ${called(m.quote, m)}`, base: [called(m.base, m), m.base.precision], quote: [called(m.quote, m), m.quote.precision] } : null };
+            }),
+        };
+    }, drawn.lines.length).then(async (said) => {
+        const strip = await page.locator("#pair .tok").evaluateAll(namesOf);
+        ok(!!said.strip && said.strip.join(" | ") === strip.join(" | "), `the names the walk works out for the market shown (${JSON.stringify(said.strip)}) are not the ones the page's strip writes (${JSON.stringify(strip)})`);
+        return said.lines;
+    });
+    ok(drawn.lines.length === (await hist()) && given.length === drawn.lines.length, `the reader found ${drawn.lines.length} lines of the ${await hist()} drawn; the page was given ${given.length} or more`);
+    ok(drawn.lines.every((l) => l.cells.length === 6 && l.cells[1].shown && l.cells[3].shown && [2, 4, 5].every((k) => l.cells[k].shown === !narrow)), "a line's words or amount are not shown, or its market, price and fee are shown narrow (or not shown wide)");
+    const wanted = given.filter((e) => ["FILL", "PAYOUT", "ENTER", "EXIT"].includes(e.what)).map((e) => {
+        const base = BigInt(e.base), quote = BigInt(e.quote); // prettier-ignore
+        if (e.what === "FILL") return { what: "FILL", says: e.side === "SELL" ? "Sold" : "Bought", base, quote, price: Number(quote) / 10 ** e.of.quote[1] / (Number(base) / 10 ** e.of.base[1]), fee: [BigInt(e.fee), e.side === "SELL" ? "base" : "quote"], of: e.of };
+        if (e.what === "PAYOUT") return { what: "PAYOUT", says: e.order === null ? "Cancelled orders paid out" : "Order paid out", order: e.order, base, quote, of: e.of };
+        return { what: e.what, says: e.what === "ENTER" ? "Enter pool" : "Exit pool", base, quote, of: e.of };
+    });
+    const against = historyAgainst(drawn.lines, wanted, null, page.context().browser().browserType().name());
+    ok(against.wrong.length === 0 && against.compared === wanted.length && against.compared >= 20 && against.others === given.length - wanted.length, `the history the page drew is not what it was given, by the node walk's rule (${against.compared} of ${wanted.length} lines compared): ${against.wrong.slice(0, 3).join("; ")}`);
+    ok(["FILL", "PAYOUT"].every((kind) => wanted.some((e) => e.what === kind)) && given.some((e) => e.what === "DEPOSIT" || e.what === "WITHDRAW"), `the lines compared lack a trade, a payout or a transfer of the wallet's: ${[...new Set(given.map((e) => e.what))].join(", ")}`);
+    // (The orders that rest, as that reader finds them: each with its side and what is left where this window shows them.
+    // What is left is a figure and the token's name, which may be of several words; the side ends the cell that says it.
+    // WebKit's text of a cell has no space where its line breaks: there the space after the figure, and the one before
+    // the side, may be missing, and in Chromium neither may.)
+    const loose = page.context().browser().browserType().name() === "webkit";
+    const LEFT = loose ? /^[\d,.]+ ?[^\d,. ].*$/ : /^[\d,.]+ [^\d,. ].*$/, SIDE = loose ? /(Buy|Sell)$/ : /(^| )(Buy|Sell)$/; // prettier-ignore
+    ok(drawn.resting.length === (await w.count("#hresting tr[data-resting]")) && drawn.resting.every((r) => r.cells.length === 5 && r.cells[3].shown && LEFT.test(r.cells[3].text) && r.cells[4].shown && r.cells[1].shown === !narrow && [r.cells[0], r.cells[1]].some((c) => c.shown && SIDE.test(c.text))), `the resting orders as the reader finds them: ${JSON.stringify(drawn.resting.slice(0, 2))}`);
     ok((await w.mock("exMock.asked.history.length")) === 0, "an older page was asked for before More");
     const shown = await hist();
     await w.press("#morehistory");
@@ -916,7 +976,19 @@ async function states(context, narrow, tag) {
     await w.press("dialog .foot .ghost");
     await w.atab("orders");
     ok((await w.text("#acct")).includes("No open orders"), "no orders is not said");
+    // THE NODE WALK'S SIGN THAT A PERSON'S PANELS HAVE DRAWN (walk-rules.mjs `historyAnswer`: ex-walk.mjs looks at a new
+    // person's account only after it) IS HELD TO THIS PAGE. With nothing held, the History says so, of an answer.
+    const answer = async (v) => historyAnswer(await v.page.locator("#acct").evaluate(readHistory), (await v.count("#acct .empty")) ? await v.text("#acct .empty") : "");
+    await w.atab("history");
+    await w.until("the History's own words for none", async () => (await answer(w)) === "No history yet");
     await done(w, `${tag} empty`);
+    // WHILE THE HISTORY'S ANSWER IS STILL OUT it says nothing of itself, and the walk's sign is not given. (Of the three
+    // panels only the History can be shown so here: the mock answers the balances and the orders at once.)
+    w = await open(context, "tick=off&show=waiting", narrow);
+    await w.atab("history");
+    await w.until("the History's panel, with no line", async () => (await w.count("#acct .empty")) === 1 && (await w.count("#acct tr[data-seq]")) === 0);
+    ok((await answer(w)) === undefined, `with its answer still out the History says "${await w.text("#acct .empty")}", and the node walk would take the page for drawn`);
+    await done(w, `${tag} waiting`);
 
     // not live, and at the order limit
     w = await open(context, "tick=off&show=busy", narrow);
@@ -930,6 +1002,22 @@ async function states(context, narrow, tag) {
     await w.page.waitForTimeout(200);
     ok((await w.text("#live")).includes("Not live") && (await w.count("#refresh")) === 1, "a press of Refresh made the view call itself live");
     await done(w, `${tag} busy`);
+
+    // HELD BY THE HOST (the supervisor's host holds this app's updates until the person's next action here, and says
+    // so): Not live, with the host's own words where the badge is, inside the window. Refresh is that next action:
+    // the view is live again, and the words and the button are gone. (The words are the mock's: hooks-dummy.ts.)
+    w = await open(context, "tick=off&show=held", narrow);
+    ok((await w.text("#live .badge")).trim() === "Not live", "a view the host holds is not marked Not live");
+    const why = await w.page.evaluate(() => {
+        const e = document.querySelector("#live #whynot");
+        if (!e) return { text: "", inside: false };
+        const b = e.getBoundingClientRect();
+        return { text: e.textContent, inside: b.width > 0 && b.height > 0 && b.left >= -0.5 && b.top >= -0.5 && b.right <= innerWidth + 0.5 && b.bottom <= innerHeight + 0.5 };
+    });
+    ok(why.text === "updates are on hold until your next action here" && why.inside, `the host's reason is not said, in the window, where the badge is: "${why.text}"`);
+    await w.press("#refresh");
+    await w.until("live again after the person's press, with the reason and Refresh gone", async () => (await w.text("#live")).trim() === "Live" && (await w.count("#whynot")) === 0 && (await w.count("#refresh")) === 0);
+    await done(w, `${tag} held`);
 
     // An order's time comes. The permission is each order's own: the one that has it is cancelled by the app,
     // the one whose permission the person withdrew asks, and nothing is sent for it.
