@@ -24,6 +24,8 @@
 // A frame's port has no "closed" event: a frame holds a Web Lock for as long
 // as it lives and tells the host its name; the host is granted that lock
 // exactly when the frame is gone, and forgets its pages then.
+import type { Undecided } from "@psibase/common-lib/messaging";
+
 import { type Beside, transferOfBeside } from "./beside";
 import { failure, markSent, wasSent } from "./failure";
 import { statedBlock } from "./floor-record";
@@ -81,8 +83,8 @@ export type ToHost =
     | { t: "saw"; ch: string; block: number }
     /** The window of the page `ch` came to the front (host.ts `pageFront`): said by its frame, once for a host. Nothing else is in it. */
     | { t: "front"; ch: string }
-    /** The dock: the page it showed for `app`'s `request` was closed with nothing decided (host.ts `undecided`). */
-    | { t: "undecided"; ch: string; app: string; request: string }
+    /** The dock: the page it showed for `app`'s `request` was closed with nothing decided, and `how`, in the dock's word (host.ts `undecided`, which takes only one of its four). */
+    | { t: "undecided"; ch: string; app: string; request: string; how?: Undecided }
     /** The page asks to go where its refusal pointed (host.ts `proceed`). */
     | { t: "proceed"; ch: string; hop: string }
     /** The dock's answer to the question `ask` that was put to it on the page `ch` (host.ts `backgroundAnswered`). */
@@ -633,7 +635,7 @@ export const serveHost = (
             } else if (message.t === "undecided") {
                 const channel = frame.channels.get(message.ch);
                 if (channel && typeof message.app === "string" && typeof message.request === "string")
-                    void host?.then((h) => h.undecided(channel, message.app, message.request), () => undefined);
+                    void host?.then((h) => h.undecided(channel, message.app, message.request, message.how), () => undefined);
             } else if (message.t === "background-answer") {
                 const channel = frame.channels.get(message.ch);
                 const answer = message.answer;
@@ -779,9 +781,9 @@ export const remoteHost = (
             const ch = names.get(channel);
             if (ch !== undefined) port.post({ t: "proceed", ch, hop });
         },
-        undecided(channel, app, request) {
+        undecided(channel, app, request, how) {
             const ch = names.get(channel);
-            if (ch !== undefined) port.post({ t: "undecided", ch, app, request });
+            if (ch !== undefined) port.post({ t: "undecided", ch, app, request, ...(how ? { how } : {}) });
         },
         backgroundAnswered(channel, ask, answer) {
             const ch = names.get(channel);

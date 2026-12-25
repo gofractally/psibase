@@ -4,6 +4,7 @@
 //
 //   node e2e/approvals-faults.mjs <chromium|webkit> [a word of a fault's name, or several: "a|b"] [--jobs=N] [--stop] [--json=<file>]
 import { faultRun } from "./mock-faults.mjs";
+import { QUESTION_FAULTS } from "./question-ends-faults.mjs";
 
 /** The builders and their words, Home's style sheets, and the dummy-hooks page's pictures. */
 const MADE = "src/approvals.ts";
@@ -52,6 +53,8 @@ const FAULTS = [
     { name: "the reason pushes Close out of the window", file: ROLES, find: "#ask-said { display: grid; gap: 6px; }", put: "#ask-said { display: grid; gap: 6px; padding-top: 100vh; }" },
     // ---- the dummy-hooks page's own ----
     { name: "an error is thrown whenever a picture is drawn", file: MOCK, find: `    if (!word) return;\n`, put: `    if (!word) return;\n    queueMicrotask(() => {\n        throw new Error("planted");\n    });\n` },
+    // ---- another app's question in Home's window, and how it ends (question-ends-faults.mjs) ----
+    ...QUESTION_FAULTS,
 ];
 
 await faultRun({ faults: FAULTS, walk: "approvals-mock.mjs", me: "approvals-faults.mjs", scratchName: "approvals-view-faults" });

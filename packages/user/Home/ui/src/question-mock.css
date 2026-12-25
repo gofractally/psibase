@@ -1,0 +1,14 @@
+/* THE MOCK'S OWN (question-mock.ts): the stand-in for the page of the app that asks. Nothing here is in Home. */
+html[data-question-on] #mock-app-body { grid-auto-flow: column; justify-content: center; align-items: center; padding: 4px 24px 12px; }
+html[data-question-on] #mock-app-body > .mark { width: 44px; height: 44px; border-radius: 12px; font-size: 20px; }
+html[data-question-on] #mock-app-body h1 { font-size: 20px; }
+#mock-asker { display: grid; justify-items: center; gap: 10px; width: min(560px, 100%); margin-top: 6px; }
+#mock-asker label { color: var(--dim); font-size: 13px; }
+#mock-asker input { width: 140px; min-height: 40px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: inherit; font: inherit; text-align: center; }
+#mock-status { min-height: 1.45em; margin: 0; text-align: center; }
+#mock-calls { margin: 0; padding: 0 0 0 20px; color: var(--dim); font-size: 13px; justify-self: stretch; }
+#mock-calls code, #mock-reasons code { font: 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text, inherit); }
+#mock-reasons { justify-self: stretch; border-collapse: collapse; font-size: 13px; }
+#mock-reasons caption { padding-bottom: 6px; text-align: left; color: var(--dim); }
+#mock-reasons th, #mock-reasons td { padding: 6px 8px; border-top: 1px solid var(--line); text-align: left; vertical-align: top; }
+#mock-reasons th { color: var(--dim); font-weight: 600; }

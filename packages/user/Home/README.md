@@ -164,15 +164,29 @@ Each with the alternative that was not taken.
    page that never loads is said so in the panel ("<App> could not show its
    question here"), and the dock sends nobody anywhere for it.
    A second, different request while one is up is answered
-   at once with the owning app's own refusal, as if the person had closed it.
+   at once with the owning app's own refusal, said as "busy" (decision 8).
    Alternative: a queue.
    **An app that asks again at once can be blocked.** When a request of app
    A's page is shown or refused as busy less than 2 seconds (a constant,
    `ASK_AGAIN_MS`) after A's previous one was put up or ended, the dock's
    own bar says "Block @A from making requests? You can re-enable it in
    Settings." with Block and "Not now". A is the app WHOSE PAGE ASKS, never
-   the app whose page would answer. Blocked, A's requests are answered at
-   once as undecided and nothing is shown; what A has up comes down. The
+   the app whose page would answer. THE BAR NEVER LIES OVER THE WINDOW:
+   while the window is up it is a row of the window's own frame, under the
+   title bar and over the owning app's page, which gives way
+   (`question-window.ts`); the title and the close stay in sight and
+   pressable. Neither of its presses is the filled one, drawing it moves no
+   focus, and Escape with the offer up is "Not now": the question stays. Blocked, A's requests are answered at
+   once as undecided and no question is shown; what A has up comes down.
+   A BLOCKED APP IS NOT SILENT: the first time since the dock's page
+   loaded that a blocked app in front asks, the dock's bar says so in one
+   quiet line ("@A is blocked from making requests.") with "Allow again",
+   the press of its row in Settings. Once for an app, never at every
+   request. The line goes at "Allow again", at a press elsewhere in the
+   dock's own page, and when A leaves the front; a press inside A's own
+   page is not the dock's to see, so A's next request stands for it where
+   it is not "again at once" (`question-ends.ts`). Nothing A said is in
+   the line. The
    block is one of the account's settings (`asks`, read through the one
    filter at every request, so "Allow again" in Settings holds from the next
    request with nothing loaded again), and it goes when A leaves the
@@ -187,6 +201,22 @@ Each with the alternative that was not taken.
    nothing was decided: the asking app hears the owning app's refusal and may
    ask again; the request stays on record in the owning app until it runs out.
    Declining is the owning app's own button.
+   **The dock says HOW a question ended with nothing decided**, in one word
+   of its own (`question-ends.ts`): `closed`, `busy` (another was up),
+   `blocked` (the account blocked the app), `cannot-show` (never put up).
+   The supervisor hands that word, and nothing else of the question, to the
+   docked page that asked, beside the refusal, so the page can say something
+   calm in its own words instead of the refusal's text (Supervisor
+   `DOCK-APPS.md`, section 5).
+   **A question is up only while the app that asked is in front.** When the
+   person goes to the dock's own screen or to another app, or closes the
+   app, the question ends the same way, as closed (`question-ends.ts`
+   `seen`): questions are one at a time, so a question nobody can see must
+   not stay up and answer "busy" to whatever app the person went to. Its
+   window goes and the stage takes presses again; back at the app, a new
+   press asks again. Until 2026-12-20 the window was only hidden: the
+   question stayed up, and everything on the stage stayed `inert` under it,
+   the dock's own screen included.
 9. **An approval comes up over the app that asked, and that app is brought to
    the front.** If the person is in another app when a request arrives, the
    dock switches to the asker. Alternative: a badge on the asker's entry.
@@ -1091,7 +1121,8 @@ Each with the alternative that was not taken.
     `makeFront`; `main.ts` `tellShown`, run by every draw and by the top
     document's `visibilitychange`). ONE NOTION FOR A PAGE, "shown to the
     person or not": shown is the app in front (for an approval page: the
-    app it is on top of) AND the dock's own tab visible; so hiding the
+    app it is on top of, and it is gone when that app leaves the front:
+    decision 8) AND the dock's own tab visible; so hiding the
     tab, or putting the installed app away, tells the app in front the
     same thing as bringing another app forward. A page asks common-lib,
     never the document: `dock.visible()`, `dock.onVisibility(handler)`,
@@ -1727,7 +1758,11 @@ it, each with what it needs.
 - **Another app's approval page is put on top only for the app in front**,
   and takes no press for 1.2 s after it appears. A background app's request
   is answered "not now"; it is not brought forward. Alternative: bringing
-  the asking app forward, as before.
+  the asking app forward, as before. And it stays only while that app is in
+  front: when the person leaves it, the question ends, nothing decided
+  (decision 8). Alternative not taken: keeping it for the person's return;
+  then the app they went to is answered "busy" for a question they cannot
+  see.
 - **A background app's calls are still carried** (a wallet stays current
   while another app is in front); nothing is raised for it.
 - **When the account changes, every app's frame is discarded.** After a

@@ -395,6 +395,8 @@ describe("shown to the person or not: what the dock tells each page (decision 40
     it("an approval page is on top of the app that asked: shown while that app is in front, whose page it is does not matter", () => {
         const approval = { app: "tokens", asked: { askerApp: "invite" } };
         expect(isShown(approval, { active: "invite", visible: true })).toBe(true);
+        // (A state the stage no longer keeps: a question whose asker leaves the front ends as closed, question-ends.ts
+        // `seen`. Asked of the rule all the same: the page's own app in front is not what shows it.)
         expect(isShown(approval, { active: "tokens", visible: true })).toBe(false);
         expect(isShown(approval, { active: "invite", visible: false })).toBe(false);
     });

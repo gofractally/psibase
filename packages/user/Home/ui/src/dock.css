@@ -339,15 +339,20 @@ body[data-width="narrow"] #ask .ask-x { width: 44px; height: 44px; }
 #bar { position: fixed; z-index: 22; top: var(--top); left: 50%; width: min(620px, 100vw); margin-left: max(-310px, -50vw); display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px;
     background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 14px 14px; box-shadow: var(--shadow); animation: drop .18s ease-out; }
 
-/* (The offer to block an app that asked again at once: the same bar, said while the dock's window is up, so over its dimmed part.) */
+/* WHILE THE DOCK'S WINDOW IS UP the bar is a row of the window's own frame (question-window.ts `placeBar`): under its
+   title bar, as wide as it, and over the owning app's page, which gives way. It lies over nothing of the window: the
+   title and the close stay where they were, in sight and pressable. */
+#ask > #bar { position: relative; z-index: 1; top: auto; left: auto; flex: none; width: min(var(--ask-w), 100%); margin: 0; border-radius: 0; box-shadow: none; animation: none; }
+body[data-width="narrow"] #ask > #bar { width: 100%; border-left: 0; border-right: 0; }
+/* (The offer to block an app that asked again at once: the dock's own sentence, and two presses of which neither is the filled one.) */
 #bar #block-offer b { font-weight: 600; }
+/* (The dock's one line over a blocked app that asked: quiet, and its press is not the filled one.) */
+#bar #blocked-said { color: var(--soft); }
 /* What allowing means, in the dock's question about a host for an app's files: a line of its own under the question, in sight. */
 #bar #host-means { display: block; margin-top: 6px; color: var(--soft); font-size: 12.5px; line-height: 1.4; }
 /* (A phone has no room for the question beside its answers: the question on rows of its own, the two answers under it, side by side.) */
 body[data-width="narrow"] #bar #host-ask { flex: 1 0 100%; }
 body[data-width="narrow"] #bar #host-ask ~ .press { flex: 1; }
-#bar .bar-x { flex: none; width: 44px; height: 44px; border: 0; border-radius: 10px; background: none; color: var(--soft); font-size: 22px; line-height: 42px; }
-#bar .bar-x:hover, #bar .bar-x:focus-visible { background: var(--line); color: var(--text); }
 /* (Settings: an app the account blocked, and the press that lets it ask again.) */
 .item.ask-row .act { flex: none; color: var(--acc); font-weight: 600; font-size: 13px; white-space: nowrap; }
 

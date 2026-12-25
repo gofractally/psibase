@@ -192,6 +192,17 @@ export const blockWords = (asker: { app: string; name: string }, narrow = false)
     allow: "Allow again",
 });
 
+/**
+ * THE DOCK'S ONE LINE OVER A BLOCKED APP THAT ASKS (question-ends.ts): which app, as every sentence of the dock's
+ * names one (`namedApp`), and the press that lets it ask again, in the words of the row in Settings. Nothing the app
+ * said is in it: not its request, and not the app whose answer it wanted.
+ */
+export const blockedWords = (asker: { app: string; name: string }, narrow = false): { said: string; allow: string } => ({
+    // (A phone's bar: the account alone and the short sentence.)
+    said: narrow ? `@${asker.app} is blocked.` : `${namedApp(asker.app, asker.name)} is blocked from making requests.`,
+    allow: blockWords(asker).allow,
+});
+
 /** Where the person was going when the dock took them to the store instead: the dock's own record, never anything a page said. */
 export type Carried = {
     /** The app that is not installed. */

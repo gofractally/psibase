@@ -120,12 +120,47 @@ when nothing in it is needed. Forum is the example
 
 Call your own plugin as usual; your plugin asks the other app's plugin.
 
-**In the dock** there is nothing to handle. If the person has to decide, the
-dock shows the OWNING app's approval page on top of yours, and your call is
-answered when they have decided: with the result, or with the owning app's
-"declined". Your page stays loaded; keep no draft for this.
+**In the dock** nobody goes anywhere. If the person has to decide, the dock
+shows the OWNING app's approval page in a window on top of yours, and your
+call is held until the question ends. Your page stays loaded; keep no draft
+for this. The call is then answered:
 
-**On your own host** the call fails with a refusal that names a hop:
+- decided, yes: with the result;
+- decided, no: it fails with the owning app's "declined";
+- NOTHING DECIDED: it fails, and the failure carries `undecided`, the dock's
+  one word for how the question ended. `undecidedHow(e)` reads it.
+
+| `undecided`     | how the question ended                                                                              |
+| --------------- | --------------------------------------------------------------------------------------------------- |
+| `"closed"`      | the person closed it (its ×, Escape), or left your app while it was up                              |
+| `"busy"`        | another question was up: one at a time, and none is kept for later                                  |
+| `"blocked"`     | the person blocked your app's requests in the dock; every request is answered so until they allow it |
+| `"cannot-show"` | it was never shown: your app was not in front, or the owning app has no page the dock may frame     |
+
+```ts
+try {
+    await plugin.call("withdraw", args);
+} catch (e) {
+    const how = undecidedHow(e);        // "closed" | "busy" | "blocked" | "cannot-show", or null; from "@psibase/common-lib"
+    if (!how) throw e;                  // every other failure: as before
+    status.textContent = SAID[how];     // your own calm words for each of the four
+}
+```
+
+WHAT THE PAGE DOES: a calm status in its own words ("Nothing was sent."),
+what the person typed kept as it was, and the button pressable again: a new
+press asks again. NEVER THE FAILURE'S TEXT: `e.message` is the owning
+plugin's refusal ("Needs-user: tokens c8c6…"), written for the library and
+not for a person. After `"blocked"` do not ask again by yourself: only the
+person allows your app again, in the dock.
+
+The word is the dock's own, handed on by the supervisor beside `message`:
+one of the four and nothing more (not the request, not the owning app, not
+a word of the question). A plugin never sets it, and your plugin sees what it
+saw before. A failure without it is not this case.
+
+**On your own host** there is no `undecided`: the call fails with a refusal
+that names a hop:
 
 ```ts
 try {
@@ -142,8 +177,9 @@ try {
 of the message and does not build the address. Keep the person's draft before
 `proceed`; when the page loads again, ask again.
 
-One code path serves both: in the dock `needsUser(e)` is never non-null for a
-request the dock could show.
+One code path serves both: `undecidedHow(e)` first, then `needsUser(e)`. In
+the dock `needsUser(e)` is always null; on your own host `undecidedHow(e)`
+is.
 
 ## 6. Being asked (the owning side) — there
 

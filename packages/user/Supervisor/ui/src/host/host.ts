@@ -35,6 +35,8 @@
 //     says of a block (a query's answer at a block, a block's events).
 //   - Nothing here blocks: a plugin never waits inside a call, the host
 //     never makes a synchronous request.
+import type { Undecided } from "@psibase/common-lib/messaging";
+
 import { type Beside, CALL_BYTES_MAX, isBeside } from "./beside";
 import { appNamePattern } from "../../../../../shared-ui/lib/account-form.ts";
 import { Broker, type HostCall, type Outcome } from "./broker";
@@ -86,6 +88,13 @@ export type Payload =
            * the request is shown and the call held).
            */
           needsUser?: { app: string; hop: string };
+          /**
+           * TO AN APP'S PAGE IN THE DOCK ONLY: the call was held for another app's question, and that question
+           * ended with nothing decided. HOW, in the dock's word (`undecided`), one of four: the person closed it,
+           * another question was up, the person has blocked this app's requests, or it could not be shown. THE
+           * HOST'S WORD, never a plugin's: nothing of it is read out of `message`, and it names no request and no app.
+           */
+          undecided?: Undecided;
       }
     /**
      * WHERE A TOP-LEVEL PAGE GOES NEXT, at the host's word: to `app`'s own site at `path`. Sent after the page's own
@@ -241,6 +250,9 @@ export type Channel = { app: string; shell?: string; terminal?: boolean; page?: 
 export const isTerminal = (channel: { shell?: string; terminal?: boolean }) => channel.shell === SHELL_APP || (channel.shell === DOCK_APP && channel.terminal === true);
 /** Whether `channel` is an APP'S PAGE in the dock (not the terminal page there): another app's view is shown for its requests. */
 const isDocked = (channel: { shell?: string; terminal?: boolean }) => channel.shell === DOCK_APP && channel.terminal !== true;
+/** The page library's four words for how a question ended with nothing decided (`Undecided`: the compiler holds this list to it). */
+const HOW: Record<Undecided, true> = { closed: true, busy: true, blocked: true, "cannot-show": true };
+const isHow = (word: unknown): word is Undecided => typeof word === "string" && Object.prototype.hasOwnProperty.call(HOW, word);
 
 /**
  * An answer's bytes with the block the node says they are as of (`block` 0: it did not say; `id` "" where only the number is known).
@@ -538,6 +550,8 @@ export const tellsOf = (sub: { told: number }, block: number, events: number): b
 };
 /**
  * `live`: the request is a live query (`ClientHost.live`): it is answered more than once, and is open until its end or the page's stop.
+ * THE DOCK: `shown` is the `<app>\n<request>` of the question last shown over the page for this call, and `how` the
+ * dock's word when that question ended with nothing decided (`undecided`); a later question of the call takes it back.
  * `reads`: THE CALL ONLY READS (../../../DOCK-APPS.md, section 14). The dock's page asks an app's plugin for itself on a
  * channel of its own (`dock/<app>`), which this host takes as that app's own view calling its plugin; a plugin that
  * is merely asked for a figure would so have its own service's actions signed as the person, use their key, reach an
@@ -558,7 +572,7 @@ export const tellsOf = (sub: { told: number }, block: number, events: number): b
  * read public keys (`app_pub`, `app_xpub`), and what `key_ask`, `key_answer_open`, `dismiss`, `dismiss_to`,
  * `wake_at` do, which sign nothing and tell nobody.
  */
-type Open = { channel: Channel; id: number; live?: true; reads?: true };
+type Open = { channel: Channel; id: number; live?: true; reads?: true; shown?: string; how?: Undecided };
 /** The most live queries one page may have open. */
 export const MAX_LIVE_PER_PAGE = 64;
 /** An app's client plugin file being asked for again (`ClientHost.fresh`): the block the answer must be of at least, the pages whose connect waits for it, and when it is over. */
@@ -909,11 +923,15 @@ export class ClientHost {
     /**
      * THE DOCK SAYS the page it showed for `app`'s `request` was closed with nothing decided. Taken only from
      * the channel that request was shown on: the call that waited is answered with the plugin's own refusal.
+     * `how`: the dock's word for HOW it ended, noted for the call the question was shown for and said to its page
+     * with that call's failure (`process`). What is none of the four words is no word.
      */
-    undecided(channel: Channel, app: string, request: string) {
+    undecided(channel: Channel, app: string, request: string, how?: Undecided) {
         const key = `${app}\n${request}`;
         if (this.shown.get(key) !== channel) return;
         this.shown.delete(key);
+        const word = isHow(how) ? how : undefined;
+        for (const open of this.open.values()) if (open.shown === key) open.how = word;
         const outcome = this.broker?.presentationUndecided(app, request, this.deps.now());
         if (outcome) this.process(outcome);
     }
@@ -1596,6 +1614,10 @@ export class ClientHost {
                     const need = this.refused.get(message.inReplyTo);
                     this.refused.delete(message.inReplyTo);
                     const hop = need && text.startsWith(`needs-user: ${need.app} ${need.request}: `) ? this.offer(asked.channel, need) : undefined;
+                    // THE DOCK said how the question this call was held for ended with nothing decided (`undecided`):
+                    // its word goes with the failure, to an app's page in the dock and to no other. The plugin's text
+                    // is passed on as it was, and is not read for it.
+                    const how = isDocked(asked.channel) ? asked.how : undefined;
                     asked.channel.send({
                         kind: "reply",
                         id: asked.id,
@@ -1604,6 +1626,7 @@ export class ClientHost {
                         ...(timeout ? { code: "timeout" as const } : {}),
                         message: text,
                         ...(hop ? { needsUser: { app: need!.app, hop } } : {}),
+                        ...(how ? { undecided: how } : {}),
                     });
                 } else {
                     this.refused.delete(message.inReplyTo);
@@ -2167,6 +2190,10 @@ export class ClientHost {
                     const request = String(args.request);
                     if (!/^[A-Za-z0-9_-]{1,64}$/.test(request)) return this.fail(id, failure("host", "the request to show has no id a page can be asked for"));
                     this.shown.set(`${call.app}\n${request}`, asked);
+                    // (The call this question is shown for: how an earlier question of it ended is said no more.)
+                    const held = this.open.get(call.root)!;
+                    held.shown = `${call.app}\n${request}`;
+                    delete held.how;
                     asked.send({ kind: "dock-present", session: this.deps.session, app: call.app, request });
                     return this.reply(id, "ok", null);
                 }
