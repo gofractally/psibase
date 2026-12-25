@@ -33,15 +33,18 @@ that changes, member by member.
 | Home's settings | #3294 | #3293 | whole |
 | The compare tool: lines made anew in every run | #3295 | #3077 | whole |
 | The new bytes: document and vector files | to come | #3275, #3274 | whole |
-| The new bytes in the Rust library | to come | #3275 | not yet |
-| One Rust node and one signer: a transaction that verifies | to come | #3275 | not yet |
-| The C++ node, the browser's signers, refusals and edge cases | to come | #3275 | not yet |
+| The new rules as functions of the Rust library (`rust/psibase/src/claims.rs`) | to come | #3275 | whole |
+| The header's new type in both libraries, both nodes, Transact | to come | #3275 | not yet |
+| Claims by code id; code stored compressed | to come | #3275, #2480 | not yet |
+| The budget metered and billed; the size claim of a `setCode` | to come | #3275, #2480 | not yet |
+| The browser's signers, refusals and edge cases, the whole test set | to come | #3275 | not yet |
 
 ## What was run
 
 | State | Built | Tests |
 |---|---|---|
 | the six members, merged | not yet | workspace-hack check: current; compare self-test: passed |
+| + the rules in the Rust library | `psibase` crate, macOS | `claims_vectors`: 8 of 8 passed |
 
 Each member was built and tested at its own tip before it was merged here; the merged state is
 built on the Linux build machine and this table says what that showed.
