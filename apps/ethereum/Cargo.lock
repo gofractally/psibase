@@ -1064,6 +1064,7 @@ version = "0.29.0"
 dependencies = [
  "ethbridge",
  "ethrelay",
+ "ethrelay-core",
  "psibase",
  "psibase_macros",
  "psibase_service",
@@ -1100,6 +1101,7 @@ dependencies = [
 name = "ethereum-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "anyhow",
  "bip32",
  "ethbridge",
  "ethbridge-core",

@@ -265,10 +265,22 @@ fn a_block_is_answered_from_its_header() {
     assert_eq!(first["transactions"][0]["type"], "0x2");
     let by_hash = result(&mut node, "eth_getTransactionByHash", json!([hash]));
     assert_eq!(by_hash, first["transactions"][0]);
+    // A block asked for by its hash is the one asked for by its number;
+    // a hash no block has: null.
+    for (by_number, full) in [(&genesis, false), (&first, true), (&head, false)] {
+        let by_hash = result(
+            &mut node,
+            "eth_getBlockByHash",
+            json!([by_number["hash"], full]),
+        );
+        assert_eq!(&by_hash, by_number);
+    }
+    let unknown = hex_of(&[9; 32]);
+    let none = result(&mut node, "eth_getBlockByHash", json!([unknown, false]));
+    assert_eq!(none, Value::Null);
     // A block that is not made yet, and a transaction nobody sent: null.
     let later = result(&mut node, "eth_getBlockByNumber", json!(["0x3", false]));
     assert_eq!(later, Value::Null);
-    let unknown = hex_of(&[9; 32]);
     let none = result(&mut node, "eth_getTransactionByHash", json!([unknown]));
     assert_eq!(none, Value::Null);
     let none = result(&mut node, "eth_getTransactionReceipt", json!([unknown]));

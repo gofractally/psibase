@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { mineQuery } from "@/generated/mine.pql";
 import { publicQuery } from "@/generated/public.pql";
+import { serversQuery } from "@/generated/servers.pql";
 import { useLiveQuery } from "@/hooks/use-live-query";
+import { useOwnDeposits } from "@/hooks/use-own-deposits";
 import { useSession } from "@/hooks/use-session";
 import { hexOfBytes } from "@/lib/address";
 import { type EthCall, cancelMoveOut, claimCall, moveOut, refusalOf } from "@/lib/plugin";
@@ -10,6 +12,7 @@ import { APP, DEPOSIT_STATE, withdrawalState } from "@/lib/words";
 
 import { BatchSheet } from "@/components/batch";
 import { Bring } from "@/components/bring";
+import { Deposits } from "@/components/deposits";
 import { MoveIn } from "@/components/move-in";
 import { MoveOut } from "@/components/move-out";
 import { Account, Address, BridgeCoinName, CallToSend, CoinAmount, Failed, Info, NotLive } from "@/components/ui";
@@ -23,14 +26,29 @@ const NO_VARIABLES = {};
  * account's is under way, each row with its coin; what the vault keeps for
  * an address a paid withdrawal went to; and what is in the vault of each
  * coin. Every amount is written with its coin's own places. Everything
- * shown is the answer of two live queries (what is everybody's, and what
- * is the account's own); the screen reads nothing, and what changes on it
+ * shown is the answer of live queries (what is everybody's, and what is
+ * the account's own); the screen reads nothing, and what changes on it
  * changed in an answer.
+ *
+ * A DEPOSIT THE PERSON BRINGS OVER THEMSELVES (one sent from the Wallet,
+ * or from any wallet and named here by its transaction's hash) is listed
+ * with how far it has come. Ethereum is asked of those only when the
+ * person opens the screen, comes back to it (`onFront`) or presses "Read
+ * again": never because time passed.
  */
 export const BridgeScreen = () => {
-    const { plugin, account, signIn } = useSession();
+    const { plugin, account, signIn, onFront } = useSession();
     const shown = useLiveQuery(plugin, "public", publicQuery, NO_VARIABLES, null);
     const own = useLiveQuery(plugin, "mine", mineQuery, account ? NO_VARIABLES : undefined, account ?? null);
+    // The Ethereum nodes, for the one thing this screen says of them: that a host is not allowed.
+    const nodes = useLiveQuery(plugin, "servers", serversQuery, account ? NO_VARIABLES : undefined, account ?? null);
+    const deposits = useOwnDeposits();
+    const arriveDeposits = deposits.arrive;
+    // The person opened the screen, or came back to it.
+    useEffect(() => {
+        arriveDeposits();
+        return onFront(arriveDeposits);
+    }, [arriveDeposits, onFront]);
     const [open, setOpen] = useState<"in" | "out" | "bring">();
     // The row whose batch is open, by its request: a batch pays several, and it opens under the one that was pressed.
     const [batchOpen, setBatchOpen] = useState<bigint>();
@@ -162,7 +180,7 @@ export const BridgeScreen = () => {
                             </button>
                         </div>
                     )}
-                    {!bridge.paused && open === "in" && <MoveIn account={account} feeBps={bridge.feeBps} coins={coins} onClose={() => setOpen(undefined)} />}
+                    {!bridge.paused && open === "in" && <MoveIn account={account} fees={bridge} coins={coins} onClose={() => setOpen(undefined)} />}
                     {!bridge.paused && open === "out" && (
                         <MoveOut coins={coins} signers={bridge.signers.length} busy={asked.busy} refusal={asked.refusal} onAsk={ask} onClose={() => setOpen(undefined)} />
                     )}
@@ -172,6 +190,7 @@ export const BridgeScreen = () => {
                             Not moved out: {asked.refusal}
                         </p>
                     )}
+                    <Deposits own={deposits} coins={coins} nodes={[...(nodes.data?.servers?.servers ?? []), ...deposits.beacons]} onAllowed={deposits.read} />
                     <h2>
                         <span>Under way</span>
                         <Info to="/about#move-out" label="About moving out">

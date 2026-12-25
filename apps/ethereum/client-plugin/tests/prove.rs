@@ -676,7 +676,7 @@ fn bridge_says(vault: Option<&str>) -> Vec<u8> {
     let members = match vault {
         None => r#""bridge":null,"coins":[],"batches":[]"#.to_string(),
         Some(vault) => format!(
-            r#""bridge":{{"chainId":1337,"vault":"{vault}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":3,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{{"token":7,"contract":"{eth}","decimals":18,"places":8,"reserve":0,"locked":0}}],"batches":[]"#,
+            r#""bridge":{{"chainId":1337,"vault":"{vault}","paused":false,"feeBps":10,"publisherBps":5000,"nextFeeBps":10,"nextPublisherBps":5000,"nextFeeAt":0,"withdrawalFee":1000,"batchSize":3,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":null}},"coins":[{{"token":7,"contract":"{eth}","decimals":18,"places":8,"reserve":0,"locked":0}}],"batches":[]"#,
             a = "11".repeat(20),
             b = "22".repeat(20),
             c = "33".repeat(20),

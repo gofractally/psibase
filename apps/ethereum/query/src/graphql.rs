@@ -26,6 +26,11 @@
 //! `credited(ids)`: whether the bridge has credited a deposit of the
 //! vault's. The vault's deposits are public on Ethereum; it says nothing
 //! of whose.
+//! `relay`: what the Ethereum relay holds that a proof of finality must
+//! agree with (its network, its period and that period's committee, the
+//! next one's, its finalized block), as the relay answers it. Anybody's to
+//! read. It is another app's: its three roots are bytes here (`Hash`),
+//! whatever the relay keeps them as; its network is the relay's own text.
 //!
 //! AN ADDRESS OR A HASH IS BYTES here as in the service's rows and events,
 //! not text: the scalars `Address` (20 bytes), `Hash` (32), `Signature`
@@ -37,8 +42,8 @@
 //! WHAT NO EVENT KEEPS CURRENT, and so is asked when it is wanted: what
 //! the bridge holds for an account (`mine.held`, `held`: the token
 //! service's, which the account moves without the bridge), `credited`
-//! (said to a deposit's owner only), and `batch.published` (the signing
-//! app's). And a row that is removed is not said (the service's text says
+//! (said to a deposit's owner only), `batch.published` (the signing
+//! app's) and `relay` (the relay's). And a row that is removed is not said (the service's text says
 //! when: 548 days after a deposit was credited, a request finished or a
 //! batch settled).
 //!
@@ -138,6 +143,12 @@ pub struct Bridge {
     /// The share of that fee paid to whoever published the deposit's
     /// proof, in hundredths of a percent; the rest is the treasury's.
     pub publisher_bps: u32,
+    /// A fee that was announced: the two shares for every deposit proven
+    /// from `next_fee_at` on (this chain's time, seconds since 1970).
+    /// None announced: the two shares above, and 0.
+    pub next_fee_bps: u32,
+    pub next_publisher_bps: u32,
+    pub next_fee_at: u64,
     /// What a withdrawal of ETH costs, in units of ETH. A withdrawal of
     /// another coin costs nothing here.
     pub withdrawal_fee: u64,
@@ -316,6 +327,43 @@ fn batch_said(row: &ethbridge::Batch, signers: &[[u8; 20]; 3]) -> Batch {
     }
 }
 
+/// WHAT THE ETHEREUM RELAY HOLDS THAT A PROOF OF FINALITY MUST AGREE
+/// WITH: the relay's own row, as the relay answers it (`findState`). A
+/// person who brings their own deposit over makes the proof on their
+/// device from a beacon node's answer, and the relay takes it only on the
+/// network it was set up with and signed by the committee it holds for
+/// the period: so the client holds the proof to these before it spends a
+/// transaction on it, and takes neither from the beacon node. (The
+/// relay's own app says its state as it changes, for what is shown; it
+/// does not say these.)
+#[derive(psio::GraphqlObject)]
+pub struct RelayHeld {
+    /// The Ethereum network the relay follows, as it keeps it: JSON, its
+    /// genesis validators root, its genesis time and its fork schedule.
+    pub network: String,
+    /// The sync-committee period the relay is in.
+    pub period: u64,
+    /// The root of that period's committee.
+    pub current: Hash,
+    /// The root of the next period's committee; null: the relay has not
+    /// been shown it.
+    pub next: Option<Hash>,
+    /// The finalized beacon block the relay holds: its slot and its root.
+    pub slot: u64,
+    pub root: Hash,
+}
+
+/// A root of the relay's, which keeps it as 64 hex digits: its 32 bytes.
+/// (The relay writes each root itself, from evidence it has checked: one
+/// that is not 32 bytes is the state of a relay that is not this build's.
+/// No test's chain can make the relay hold one, so the refusal here is
+/// reached by none.)
+fn root_of(text: &str) -> Answer<Hash> {
+    ethrelay_core::bytes::<32>(text)
+        .map(Hash)
+        .map_err(|_| "the relay holds a root that is not 32 bytes".to_string())
+}
+
 /// Whether the bridge is set up (its signers are known then).
 fn set_up() -> bool {
     ConfigTable::read().get_index_pk().get(&()).is_some()
@@ -333,6 +381,9 @@ impl Query {
             paused: config.paused,
             fee_bps: config.fee_bps as u32,
             publisher_bps: config.publisher_bps as u32,
+            next_fee_bps: config.next_fee_bps as u32,
+            next_publisher_bps: config.next_publisher_bps as u32,
+            next_fee_at: config.next_fee_at,
             withdrawal_fee: config.withdrawal_fee,
             batch_size: config.batch_size,
             treasury: config.treasury.to_string(),
@@ -489,5 +540,23 @@ impl Query {
             return Err("at most 32 deposits at a time".to_string());
         }
         Ok(ids.iter().map(|id| ethbridge::is_credited(*id)).collect())
+    }
+
+    /// What the Ethereum relay holds that a proof of finality must agree
+    /// with; null before the relay is set up. Anybody's to read: all of it
+    /// is public on Ethereum. (Another service's rows are not this one's
+    /// to open: the relay is ASKED.)
+    fn relay(&self) -> Answer<Option<RelayHeld>> {
+        let Some(held) = ethrelay::Wrapper::call().findState() else {
+            return Ok(None);
+        };
+        Ok(Some(RelayHeld {
+            network: held.network,
+            period: held.period,
+            current: root_of(&held.current)?,
+            next: held.next.as_deref().map(root_of).transpose()?,
+            slot: held.finalized_slot,
+            root: root_of(&held.finalized_root)?,
+        }))
     }
 }

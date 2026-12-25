@@ -40,11 +40,18 @@ const SETTLED: u8 = 1;
 
 /// What is everybody's: the bridge (null before it is set up), the coins
 /// (the first 50, by their tokens) and the newest batches.
-pub const PUBLIC_QUERY: &str = "query { bridge { chainId vault paused feeBps publisherBps withdrawalFee batchSize treasury signers { index provider address } batch } coins { token contract decimals places reserve locked } batches { nonce status gathered made settled block digest payments { token receiver units } signatures } }";
+pub const PUBLIC_QUERY: &str = "query { bridge { chainId vault paused feeBps publisherBps nextFeeBps nextPublisherBps nextFeeAt withdrawalFee batchSize treasury signers { index provider address } batch } coins { token contract decimals places reserve locked } batches { nonce status gathered made settled block digest payments { token receiver units } signatures } }";
 /// The fields of what is one account's own (`mine(owner: ...)`).
 pub const MINE_FIELDS: &str = "{ held deposits { id token amount credited fee bounty publisher block time } withdrawals { id token receiver amount fee created finished status batch } }";
 /// The fields of one batch's detail (`batch(nonce: ...)`).
 pub const BATCH_FIELDS: &str = "{ batch { nonce status gathered made settled block digest payments { token receiver units } signatures } published call }";
+
+/// The most deposits one read asks about (the query service's own bound
+/// of one `credited`).
+pub const MAX_CREDITED: usize = 32;
+/// The fields of what the relay holds that a proof of finality must
+/// agree with (`relay`; the query service asks the relay).
+pub const RELAY_FIELDS: &str = "{ network period current next slot root }";
 
 /// The query of what is `owner`'s own. `owner` is an account's name: the
 /// caller holds it to letters, digits and `-` before it is written here.
@@ -54,6 +61,16 @@ pub fn mine_query(owner: &str) -> String {
 /// The query of one batch's detail.
 pub fn batch_query(nonce: u64) -> String {
     format!("query {{ batch(nonce: {nonce}) {BATCH_FIELDS} }}")
+}
+/// THE ONE READ A PERSON'S OWN PROOF IS MADE WITH: whether each of these
+/// deposits of the vault's is credited (at most [`MAX_CREDITED`]), and
+/// what the relay holds. Asked inside a read the person caused.
+pub fn proving_query(ids: &[u64]) -> String {
+    let list: Vec<String> = ids.iter().map(u64::to_string).collect();
+    format!(
+        "query {{ credited(ids: [{}]) relay {RELAY_FIELDS} }}",
+        list.join(", ")
+    )
 }
 /// The query of whether each of these deposits of the vault's is credited.
 pub fn credited_query(ids: &[u64]) -> String {
@@ -115,6 +132,10 @@ fn block_said<'de, D: serde::Deserializer<'de>>(from: D) -> Result<String, D::Er
         digits
     })
 }
+/// The same, where none may be said (null).
+fn opt_hex_said<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<Bytes>::deserialize(from)?.map(Bytes::hex))
+}
 fn hexes_said<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
     Ok(Vec::<Bytes>::deserialize(from)?
         .into_iter()
@@ -163,6 +184,11 @@ pub struct Bridge {
     pub paused: bool,
     pub fee_bps: u32,
     pub publisher_bps: u32,
+    /// A fee that was announced, and from when (0: none is).
+    pub next_fee_bps: u32,
+    pub next_publisher_bps: u32,
+    #[serde(deserialize_with = "u64_said")]
+    pub next_fee_at: u64,
     #[serde(deserialize_with = "u64_said")]
     pub withdrawal_fee: u64,
     pub batch_size: u32,
@@ -406,6 +432,34 @@ pub fn credited_of(text: &str) -> Result<Vec<bool>, String> {
     data_of::<Data>(text).map(|data| data.credited)
 }
 
+/// What the relay holds that a proof of finality must agree with: its
+/// network's rules as it was given them (JSON), the sync-committee period
+/// it is in, the root of that period's committee and of the next one (if
+/// it was shown it), and the finalized block it holds (slot and root).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RelayHeld {
+    pub network: String,
+    #[serde(deserialize_with = "u64_said")]
+    pub period: u64,
+    #[serde(deserialize_with = "hex_said")]
+    pub current: String,
+    #[serde(deserialize_with = "opt_hex_said")]
+    pub next: Option<String>,
+    #[serde(deserialize_with = "u64_said")]
+    pub slot: u64,
+    #[serde(deserialize_with = "hex_said")]
+    pub root: String,
+}
+/// What the relay holds, as [`proving_query`] is answered. `Ok(None)`:
+/// the relay is not set up.
+pub fn relay_of(text: &str) -> Result<Option<RelayHeld>, String> {
+    #[derive(Deserialize)]
+    struct Data {
+        relay: Option<RelayHeld>,
+    }
+    data_of::<Data>(text).map(|data| data.relay)
+}
+
 impl Public {
     /// ONE EVENT OF THE SERVICE THAT IS EVERYBODY'S (`Terms`, `Coin`,
     /// `Batch`), put into what is held. Whether anything changed.
@@ -418,6 +472,9 @@ impl Public {
                 paused,
                 fee_bps,
                 publisher_bps,
+                next_fee_bps,
+                next_publisher_bps,
+                next_fee_at,
                 withdrawal_fee,
                 batch_size,
                 treasury,
@@ -442,6 +499,9 @@ impl Public {
                     paused: *paused,
                     fee_bps: *fee_bps as u32,
                     publisher_bps: *publisher_bps as u32,
+                    next_fee_bps: *next_fee_bps as u32,
+                    next_publisher_bps: *next_publisher_bps as u32,
+                    next_fee_at: *next_fee_at,
                     withdrawal_fee: *withdrawal_fee,
                     batch_size: *batch_size,
                     treasury: treasury.to_string(),

@@ -13,6 +13,9 @@
         paused
         feeBps
         publisherBps
+        nextFeeBps
+        nextPublisherBps
+        nextFeeAt
         withdrawalFee
         batchSize
         treasury

@@ -92,6 +92,26 @@ pub mod send_state {
     pub const FAILED: u8 = 2;
 }
 
+/// How far a deposit the person brings over themselves has come
+/// (`OwnDeposit::state`). Each changes only by a read the person caused:
+/// nothing looks because time passed.
+pub mod move_state {
+    /// Sent to Ethereum, and not seen in a block yet.
+    pub const SENT: u8 = 0;
+    /// In a block that Ethereum has not made final yet.
+    pub const IN_BLOCK: u8 = 1;
+    /// Final on Ethereum: its proof can be made.
+    pub const FINAL: u8 = 2;
+    /// Its proof is made and checked on this device, and waits for the
+    /// press that publishes it.
+    pub const READY: u8 = 3;
+    /// The bridge has credited it.
+    pub const CREDITED: u8 = 4;
+    /// Nothing to bring over: the transaction failed in its block, or it
+    /// is no deposit into the bridge's vault.
+    pub const NOTHING: u8 = 5;
+}
+
 /// The name, in the vault, of the wallet this app has by itself: a phrase
 /// the vault derives for the app. A phrase the person brought in has a
 /// name that begins `imported/`.
@@ -301,6 +321,17 @@ pub struct Bridge {
     /// The share of that fee paid to whoever published the deposit's
     /// proof, in hundredths of a percent; the rest is the treasury's.
     pub publisher_bps: u32,
+    /// A FEE THAT WAS ANNOUNCED: the share of a deposit kept as its fee
+    /// when the deposit is proven at `next_fee_at` or later. None
+    /// announced: the share above.
+    pub next_fee_bps: u32,
+    /// The share of the announced fee paid to whoever published the
+    /// deposit's proof. None announced: the share above.
+    pub next_publisher_bps: u32,
+    /// From when the announced fee applies, by this chain's time (seconds
+    /// since 1970); 0: no fee is announced. It stays as it is until the
+    /// first deposit proven from that time on, which makes it the fee.
+    pub next_fee_at: u64,
     /// What a withdrawal of ETH costs, in units of ETH. A withdrawal of
     /// another coin costs nothing here.
     pub withdrawal_fee: u64,
@@ -948,6 +979,151 @@ pub struct Quote {
     pub server: String,
 }
 
+/// A deposit the person brings over THEMSELVES: one they sent from this
+/// wallet, or any deposit into the bridge's vault they named by its
+/// Ethereum transaction's hash.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct OwnDeposit {
+    /// The deposit's Ethereum transaction: its hash (64 hex digits).
+    pub hash: String,
+    /// This wallet sent it (`movein_send`). False: the person named it by
+    /// its hash (`deposit_add`).
+    pub started: bool,
+    /// The coin's token here; 0: not known yet (a deposit named by its
+    /// hash, before its receipt was read).
+    pub token: u32,
+    /// How much, in the coin's units here; 0: not known yet.
+    pub units: u64,
+    /// The account it is for, as the deposit itself says; empty: not
+    /// known yet. THE BRIDGE CREDITS THAT ACCOUNT, whoever brings it over.
+    pub account: String,
+    /// When it was sent, or named (milliseconds since 1970, by this
+    /// device).
+    pub added: u64,
+    /// One of [`move_state`].
+    pub state: u8,
+    /// The Ethereum block it is in; 0 while it is in none.
+    pub block: u64,
+    /// With the proof ready: how many proof steps the press publishes.
+    /// 0 otherwise.
+    pub steps: u32,
+    /// With the proof ready: in how many transactions of this network
+    /// the press publishes them. 0 otherwise.
+    pub transactions: u32,
+    /// With the proof ready: how many Ethereum blocks the relay is still
+    /// short of the deposit's AFTER those steps (it is too far back for
+    /// one press: press again then). 0: the steps end with the deposit.
+    pub short: u64,
+    /// What there is to say of it, in words for a person: when to come
+    /// back, what the press sends, why there is nothing to bring over.
+    pub said: String,
+    /// It is being brought over now (`deposit_bring` is under way).
+    pub bringing: bool,
+}
+
+/// The deposits the person brings over themselves, on the network the
+/// bridge is bound to.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct OwnDeposits {
+    /// The Ethereum network: the one the bridge is bound to.
+    pub chain_id: u64,
+    /// WHERE THIS LIST IS KEPT, in words for a person: on this device,
+    /// and on no other.
+    pub kept: String,
+    /// The newest first: at most 20.
+    pub deposits: Vec<OwnDeposit>,
+    /// Ethereum is being asked about them now (`deposit_read`).
+    pub reading: bool,
+    /// What the last read has to say that is of no one deposit (no node
+    /// answered, a node is not allowed); empty: nothing.
+    pub said: String,
+}
+
+/// One Ethereum transaction of a move in, as the review lists it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct MoveInTx {
+    /// What it does, in words for a person.
+    pub text: String,
+    /// The contract it calls (40 hex digits, no `0x`): the vault, or the
+    /// coin's own.
+    pub to: String,
+    /// The sending address's number of it.
+    pub nonce: u64,
+    /// The most gas it may use.
+    pub gas: u64,
+    /// The most Ethereum's fee for it can be, in wei (`gas` at the most
+    /// it pays a gas): 32 bytes, the big end first.
+    pub fee_most: Vec<u8>,
+}
+
+/// THE REVIEW OF A MOVE IN: every Ethereum transaction the one press
+/// sends, what Ethereum's fees can come to, and the bridge's own fee.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct MoveIn {
+    /// The address sending (40 hex digits, no `0x`).
+    pub from: String,
+    /// The coin's token here.
+    pub token: u32,
+    /// How much, in the coin's units here.
+    pub units: u64,
+    /// The same on Ethereum, in the coin's smallest part: 32 bytes, the
+    /// big end first.
+    pub amount: Vec<u8>,
+    /// The transactions, in the order they are sent: for a coin, its
+    /// allowance set to nothing where an unspent one of another amount is
+    /// there, then the allowance, then the deposit; for ETH the deposit
+    /// alone.
+    pub txs: Vec<MoveInTx>,
+    /// The most Ethereum's fees for all of them can be, in wei: 32 bytes,
+    /// the big end first.
+    pub fee_most: Vec<u8>,
+    /// The most each pays a gas, in wei.
+    pub max_fee: u64,
+    /// The bridge's fee when the deposit is credited, in the coin's units,
+    /// at the fee as it is now.
+    pub bridge_fee: u64,
+    /// Of that fee, what is paid to whoever brings the deposit over: the
+    /// person themselves, if they do.
+    pub publisher_part: u64,
+    /// What the account is credited, in the coin's units, at the fee as
+    /// it is now.
+    pub credited: u64,
+    /// ANOTHER FEE IS ANNOUNCED, AND THIS DEPOSIT WOULD BE CREDITED
+    /// ANOTHER AMOUNT UNDER IT: from when it applies, by this chain's time
+    /// (seconds since 1970). A deposit is credited at the fee of the
+    /// moment its proof is brought over, which is some time after it is
+    /// sent. 0: no fee is announced, or what is credited is the same.
+    pub next_fee_at: u64,
+    /// What the account is credited if the deposit is brought over at
+    /// that time or later, in the coin's units. Where `next_fee_at` is 0:
+    /// as `credited`.
+    pub next_credited: u64,
+    /// The Ethereum node that said it, as `servers` lists it.
+    pub server: String,
+}
+
 pub mod live {
     /// The schema the plugin publishes: what queries are prepared against.
     /// (Kept the plugin's own by a test of the plugin's crate.)
@@ -1140,6 +1316,83 @@ interface! {
 
         /// Whether the next node is asked when the first does not answer.
         fn servers_next(on: bool);
+
+        // A PERSON BRINGS THEIR OWN DEPOSIT OVER, relying on nobody
+        // else. Of the intents below, FOUR reach outside the plugin, each
+        // only while the call a view made is open: `movein_quote` asks an
+        // Ethereum node; `movein_send` asks the vault and then that node;
+        // `deposit_add` and `deposit_read` ask an Ethereum node and, where
+        // finality has to be proven, a beacon node. `deposit_bring` asks
+        // nobody outside: it publishes what was made. What each changed
+        // shows through the live queries (`moves`, `beacons`).
+
+        /// THE REVIEW OF A MOVE IN, with nothing signed and nothing sent:
+        /// `units` of the coin `token` from the wallet's address `from`
+        /// into the bridge's vault, for the signed-in account. The node
+        /// is asked for the address's next number, what it holds, the
+        /// fees and, for a coin, what the vault is already allowed to
+        /// take. Answers every Ethereum transaction the press would
+        /// send, their fees and the bridge's. Refused, in words: more
+        /// than the address holds, no ETH for the fees, what the node
+        /// says would fail. The review is kept for `movein_send`.
+        fn movein_quote(from: String, token: u32, units: u64) -> MoveIn;
+
+        /// SENDS EXACTLY WHAT WAS LAST REVIEWED for these three (refused
+        /// if that was something else: review first): the vault signs
+        /// every transaction of it in one asking, and the node that said
+        /// the review is sent each in order. The deposit shows at once
+        /// among `moves`, as sent. Answers the deposit's transaction's
+        /// hash (64 hex digits). A locked vault is the failure
+        /// `vault-locked`, with nothing sent. A second call while one is
+        /// under way finds no review and sends nothing.
+        fn movein_send(from: String, token: u32, units: u64) -> String;
+
+        /// A DEPOSIT SENT FROM ANY WALLET, by its Ethereum transaction's
+        /// hash (64 hex digits, with or without `0x`): put on the list
+        /// of `moves` and read at once, as `deposit_read` reads. What is
+        /// no deposit into the bridge's vault is said so, and can be
+        /// taken off again.
+        fn deposit_add(hash: String);
+
+        /// READS ETHEREUM ONCE for every deposit on the list that is not
+        /// credited: whether it is in a block, whether Ethereum has made
+        /// that block final, and, where it has, MAKES ITS PROOF (the
+        /// finality update, the headers back to its block, its receipt
+        /// in the block's receipts), every part of it checked on this
+        /// device. Nothing is published. `moves.reading` is true
+        /// meanwhile. A view calls it when a person opens the list,
+        /// comes back to it, or asks: NOTHING CALLS IT BECAUSE TIME
+        /// PASSED. Answers once the read is over (at once, if one is
+        /// under way).
+        fn deposit_read();
+
+        /// BRING IT OVER: publishes the proof made for the deposit
+        /// `hash`, in as few transactions of this network as their
+        /// bounds allow (the row said how many steps, in how many
+        /// transactions). The bridge then credits the account
+        /// the deposit names, and pays whoever published (the signed-in
+        /// account) the publisher's part of its fee. Refused where no
+        /// proof is ready (read first), and while it is already being
+        /// brought over: a second press sends nothing. Answers the
+        /// transactions' ids.
+        fn deposit_bring(hash: String) -> Vec<String>;
+
+        /// Takes a deposit off the list. Nothing on Ethereum or on this
+        /// network changes: it can be named by its hash again.
+        fn deposit_forget(hash: String);
+
+        /// The beacon node asked first from now on: `address` as
+        /// `beacons` lists it.
+        fn beacons_pick(address: String);
+
+        /// The person's own beacon node for this network: `https://`, a
+        /// host by name and a path, as `servers_own` takes one. Empty:
+        /// none.
+        fn beacons_own(address: String);
+
+        /// Whether the next beacon node is asked when the first does not
+        /// answer.
+        fn beacons_next(on: bool);
     }
 }
 

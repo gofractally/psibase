@@ -37,7 +37,7 @@ const WALLET_STATE: u64 = 104;
 
 fn public_says(reserve: u64, locked: u64, batch: &str, batches: &[String]) -> String {
     format!(
-        r#""bridge":{{"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"withdrawalFee":1000,"batchSize":2,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":{batch}}},"coins":[{{"token":{TOKEN},"contract":"{eth}","decimals":18,"places":8,"reserve":{reserve},"locked":{locked}}},{{"token":{COIN},"contract":"{COIN_CONTRACT}","decimals":6,"places":6,"reserve":77000000,"locked":5000000}}],"batches":[{}]"#,
+        r#""bridge":{{"chainId":1337,"vault":"{VAULT}","paused":false,"feeBps":10,"publisherBps":5000,"nextFeeBps":10,"nextPublisherBps":5000,"nextFeeAt":0,"withdrawalFee":1000,"batchSize":2,"treasury":"treasury","signers":[{{"index":0,"provider":"sigone","address":"{a}"}},{{"index":1,"provider":"sigtwo","address":"{b}"}},{{"index":2,"provider":"sigtri","address":"{c}"}}],"batch":{batch}}},"coins":[{{"token":{TOKEN},"contract":"{eth}","decimals":18,"places":8,"reserve":{reserve},"locked":{locked}}},{{"token":{COIN},"contract":"{COIN_CONTRACT}","decimals":6,"places":6,"reserve":77000000,"locked":5000000}}],"batches":[{}]"#,
         batches.join(","),
         a = "11".repeat(20),
         b = "22".repeat(20),
@@ -266,7 +266,18 @@ impl Open {
             Ask::ClaimCall { token, recipient } => {
                 ("claim_call", psio::to_pssz(&(*token, recipient.clone())))
             }
-            Ask::Prove { .. } | Ask::Leave => panic!("not the plugin's: {ask:?}"),
+            // (A deposit the person brings over themselves is the
+            // plugin's too, behind another host than this file plays: its
+            // tests are `client-plugin/tests/own.rs`, and this view's of
+            // it are at the end of this file, from that plugin's answers.)
+            Ask::Prove { .. }
+            | Ask::Leave
+            | Ask::DepositAdd { .. }
+            | Ask::DepositRead
+            | Ask::DepositBring { .. }
+            | Ask::DepositForget { .. }
+            | Ask::ServersOwn { .. }
+            | Ask::BeaconsOwn { .. } => panic!("not played here: {ask:?}"),
         };
         call(self.next, method, body);
         self.pushed();
@@ -498,6 +509,69 @@ fn the_bridge_screen_says_whether_it_follows_the_chain_and_as_of_which_block() {
     assert!(!text.contains("not set up"), "{text}");
 }
 
+/// ANOTHER FEE THE BRIDGE HAS ANNOUNCED is said under the fee, with its
+/// two shares and when it begins, in UTC (a terminal's own clock and zone
+/// are not asked); where none is announced, nothing is said of one.
+///
+/// The faults this catches: an announced fee not shown, or shown where
+/// none is; its time written wrong (a leap day, the end of a year).
+#[test]
+fn a_fee_that_is_announced_is_said_under_the_fee_with_when_it_begins() {
+    use ethereum_cli_view::model::utc;
+    assert_eq!(
+        [
+            0,
+            951_782_399,
+            951_782_400,
+            1_700_090_000,
+            1_709_251_199,
+            1_735_689_600
+        ]
+        .map(utc),
+        [
+            "1970-01-01 00:00:00 UTC",
+            "2000-02-28 23:59:59 UTC",
+            "2000-02-29 00:00:00 UTC",
+            "2023-11-15 23:13:20 UTC",
+            "2024-02-29 23:59:59 UTC",
+            "2025-01-01 00:00:00 UTC",
+        ]
+    );
+    // None announced: the fee, and nothing of another.
+    start("");
+    let mut view = Open::new();
+    serve_with(&node);
+    view.pushed();
+    let text = view.text();
+    assert!(
+        text.contains("Deposit fee       0.1%   (50% of it") && !text.contains("Announced fee"),
+        "{text}"
+    );
+    // Announced: 1%, none of it the publisher's.
+    let announced = |query: &str| {
+        node(query).map(|said| {
+            assert!(!said.contains("\"bridge\"") || said.contains("\"nextFeeAt\":0,"));
+            said.replace(
+                r#""nextFeeBps":10,"nextPublisherBps":5000,"nextFeeAt":0,"#,
+                r#""nextFeeBps":100,"nextPublisherBps":0,"nextFeeAt":1700090000,"#,
+            )
+        })
+    };
+    start("");
+    let mut view = Open::new();
+    serve_with(&announced);
+    view.pushed();
+    let text = view.text();
+    assert!(
+        text.contains("Deposit fee       0.1%   (50% of it to whoever publishes the proof first)")
+            && text
+                .contains("Announced fee     1%   (0% of it to whoever publishes the proof first)")
+            && text.contains("for deposits proven from 2023-11-15 23:13:20 UTC on"),
+        "{text}"
+    );
+    fits(&view);
+}
+
 /// A TERMINAL HAS NO VAULT. The view asks the plugin once, as it opens, to
 /// ask the vault (`wallet_open`, as `resize` of the view's wiring does);
 /// the terminal's client has no vault call at all ("no such method"), the
@@ -642,7 +716,10 @@ fn every_row_and_every_action_can_be_pointed_at() {
     }
     // Each screen's actions.
     for (tab, keys) in [
-        ("2", vec!["coin:7", "coin:9", "d", "b"]),
+        (
+            "2",
+            vec!["coin:7", "coin:9", "d", "b", "h", "r", "o", "n", "e"],
+        ),
         ("3", vec!["coin:7", "coin:9", "w"]),
         ("6", vec!["m", "c", "p"]),
     ] {
@@ -1965,4 +2042,403 @@ fn more_coins_than_the_screen_has_room_for_keep_the_chosen_one_in_sight() {
     // (The last coin: Down goes no further.)
     view.key("Down");
     assert!(view.text().contains("w   Withdraw eth.#18: "));
+}
+
+// ---------------------------------------------------------------------------
+// A DEPOSIT THE PERSON BRINGS OVER THEMSELVES, on the Deposit screen.
+//
+// The bytes are the plugin's own answers to this view's `moves` query, kept
+// by the plugin's test `what_the_pages_tests_read_of_a_deposit_on_its_way`
+// (client-plugin/tests/own.rs: the plugin behind the host that plays a
+// device's tables, a development Ethereum node and its test beacon chain):
+// the evidence's deposit of 0.01 ETH for alicesmith, named by its hash, with
+// her own Ethereum node and beacon node named. What the view asks to have
+// done is held here as the `Ask` its wiring hands to the plugin.
+// ---------------------------------------------------------------------------
+
+fn own_fixture(name: &str) -> psibase_client_plugin::live::Live {
+    let file = format!("{}/tests/fixtures/{name}.bin", env!("CARGO_MANIFEST_DIR"));
+    psibase_client_plugin::live::Live {
+        block: 40,
+        pending: false,
+        followed: true,
+        answer: std::fs::read(&file).unwrap_or_else(|_| panic!("{file}")),
+    }
+}
+
+/// The view on the Deposit screen, with the plugin's answer `name` of the
+/// deposits she follows.
+fn deposit_screen(name: &str) -> Open {
+    let (mut view, _) = Open::shown();
+    view.key("2");
+    view.model.moves(Ok(own_fixture(name)));
+    view
+}
+
+/// The hash of the first deposit the model holds.
+fn first_hash(view: &Open) -> String {
+    view.model.moves.as_ref().expect("the deposits").deposits[0]
+        .hash
+        .clone()
+}
+
+/// The faults this catches: a state of the view's own making; `o` asking
+/// for a deposit whose proof is not ready, or for another's; a second `o`
+/// while the first is under way; `x` for one that is being brought over,
+/// or held back from one the plugin would take off (its rule is the one
+/// rule: whatever is not being brought over now); words of the view's own
+/// where the plugin has them.
+#[test]
+fn a_deposit_she_brings_over_is_the_plugins_row_and_o_publishes_the_one_that_is_ready() {
+    // None followed: the keys, and that neither node is named.
+    let mut view = deposit_screen("moves.none.answer");
+    let text = view.text();
+    assert!(
+        text.contains("A deposit you bring over yourself, once Ethereum has made it final"),
+        "{text}"
+    );
+    // (Where the list is kept is said in the plugin's words, and in no
+    // others.)
+    assert!(
+        words(&text).contains("Kept on this device only. On another device, name a deposit by its Ethereum transaction's hash."),
+        "{text}"
+    );
+    assert!(!text.contains("(kept on this device)"), "{text}");
+    assert_eq!(
+        view.words("n   Your Ethereum node:"),
+        "n Your Ethereum node: none"
+    );
+    assert_eq!(
+        view.words("e   Your beacon node:"),
+        "e Your beacon node: none"
+    );
+    assert!(!text.contains("x   Take"), "{text}");
+    assert_eq!(view.key("o"), vec![]);
+    assert!(view.model.failed);
+    assert_eq!(
+        view.model.message,
+        "no deposit's proof is ready: r reads, and each deposit says when to come back"
+    );
+    assert_eq!(view.key("x"), vec![]);
+    assert_eq!(
+        view.model.message,
+        "there is no deposit to take off the list now"
+    );
+    assert_eq!(view.model.input, None);
+
+    // Its proof is ready: its line, the plugin's sentence under it, and
+    // her two nodes as the plugin holds them.
+    view.model.moves(Ok(own_fixture("moves.ready.answer")));
+    let hash = first_hash(&view);
+    assert_eq!(hash.len(), 64);
+    let line = view.words(&format!("0x{}", &hash[..8]));
+    assert_eq!(
+        line,
+        format!(
+            "0x{}…{} proof ready 0.01000000 eth for @alicesmith",
+            &hash[..8],
+            &hash[56..]
+        )
+    );
+    let said = words(&view.text());
+    assert!(
+        said.contains("Final on Ethereum, and its proof is checked on this device. Bring it over sends 3 proof steps in 1 transaction of this network."),
+        "{said}"
+    );
+    assert_eq!(
+        view.words("n   Your Ethereum node:"),
+        "n Your Ethereum node: node.example"
+    );
+    assert_eq!(
+        view.words("e   Your beacon node:"),
+        "e Your beacon node: beacon.example"
+    );
+    fits(&view);
+    // It is not over, and not being brought over: `x` is offered and is
+    // for it (the plugin takes off the list whatever is not being brought
+    // over now).
+    assert!(
+        view.text().contains("x   Take a deposit off the list"),
+        "{}",
+        view.text()
+    );
+    assert_eq!(
+        view.key("x"),
+        vec![Ask::DepositForget { hash: hash.clone() }]
+    );
+    // `o`: that deposit, once, and it is said which.
+    assert_eq!(
+        view.key("o"),
+        vec![Ask::DepositBring { hash: hash.clone() }]
+    );
+    assert_eq!(
+        view.model.message,
+        format!("Bringing 0x{}…{} over…", &hash[..8], &hash[56..])
+    );
+    // Under way, by the plugin's word: `o` asks for nothing, and `x` is
+    // neither offered nor for it.
+    view.model.moves(Ok(own_fixture("moves.bringing.answer")));
+    assert!(
+        view.words(&format!("0x{}", &hash[..8]))
+            .contains("bringing it over…"),
+        "{}",
+        view.text()
+    );
+    assert!(!view.text().contains("x   Take"), "{}", view.text());
+    assert_eq!(view.key("o"), vec![]);
+    assert_eq!(view.key("x"), vec![]);
+    assert_eq!(view.model.input, None);
+    // Credited: said; and it is over, so `x` takes it off the list.
+    view.model.moves(Ok(own_fixture("moves.credited.answer")));
+    assert!(
+        view.words(&format!("0x{}", &hash[..8]))
+            .contains(" credited "),
+        "{}",
+        view.text()
+    );
+    assert!(words(&view.text()).contains("Credited."), "{}", view.text());
+    assert!(view.text().contains("x   Take a deposit off the list"));
+    assert_eq!(view.key("o"), vec![]);
+    let forget = Ask::DepositForget { hash: hash.clone() };
+    assert_eq!(view.key("x"), vec![forget.clone()]);
+    // (Done: said which one it was.)
+    view.model.heard(forget, Ok(Heard::Done));
+    assert_eq!(
+        view.model.message,
+        format!("0x{}…{} is taken off the list.", &hash[..8], &hash[56..])
+    );
+}
+
+/// The faults this catches: `o` or `x` acting on the first deposit that
+/// qualifies where there are several (the person never said which); a
+/// deposit chosen by digits that fit more than one, or none; one that is
+/// not drawn being out of reach.
+#[test]
+fn with_several_it_can_be_for_o_and_x_ask_which_by_the_first_digits_of_its_hash() {
+    // Two whose proof is ready. (The second is the plugin's row again
+    // under another hash, which shares its first four digits with the
+    // first: no answer of the plugin's tests has two that are ready.)
+    let mut view = deposit_screen("moves.ready.answer");
+    let first = first_hash(&view);
+    let other = {
+        let fifth = if &first[4..5] == "0" { "1" } else { "0" };
+        format!("{}{fifth}{}", &first[..4], &first[5..])
+    };
+    let moves = view.model.moves.as_mut().expect("the deposits");
+    let mut second = moves.deposits[0].clone();
+    second.hash = other.clone();
+    moves.deposits.push(second);
+    (view.model.cols, view.model.rows) = (120, 50);
+
+    // `o`: nothing is asked of the plugin; which one is asked of her.
+    assert_eq!(view.key("o"), vec![]);
+    assert!(
+        view.text()
+            .contains("Bring which over? The first digits of its hash (0x…)"),
+        "{}",
+        view.text()
+    );
+    // (Digits both begin with: neither.)
+    view.keys(&first[..4]);
+    assert_eq!(view.key("Enter"), vec![]);
+    assert!(view.model.failed);
+    assert_eq!(
+        view.model.message,
+        format!(
+            "more than one begins with 0x{}: type more of it",
+            &first[..4]
+        )
+    );
+    // (Digits none begins with.)
+    assert_eq!(view.key("o"), vec![]);
+    let none = if &first[..1] == "f" { "e" } else { "f" };
+    view.keys(none);
+    assert_eq!(view.key("Enter"), vec![]);
+    assert_eq!(
+        view.model.message,
+        format!("none of them begins with 0x{none}")
+    );
+    // (Nothing typed.)
+    assert_eq!(view.key("o"), vec![]);
+    assert_eq!(view.key("Enter"), vec![]);
+    assert_eq!(
+        view.model.message,
+        "the first digits of its hash, as its line shows them"
+    );
+    // The second, by five digits, with `0x` and in capitals: that one.
+    assert_eq!(view.key("o"), vec![]);
+    view.keys(&format!("0x{}", other[..5].to_uppercase()));
+    assert_eq!(
+        view.key("Enter"),
+        vec![Ask::DepositBring {
+            hash: other.clone()
+        }]
+    );
+    assert_eq!(
+        view.model.message,
+        format!("Bringing 0x{}…{} over…", &other[..8], &other[56..])
+    );
+    // `x` the same way: the first, by its five digits.
+    assert_eq!(view.key("x"), vec![]);
+    assert!(
+        view.text()
+            .contains("Take which off the list? The first digits of its hash (0x…)"),
+        "{}",
+        view.text()
+    );
+    view.keys(&first[..5]);
+    assert_eq!(
+        view.key("Enter"),
+        vec![Ask::DepositForget {
+            hash: first.clone()
+        }]
+    );
+    // Esc leaves the question, and nothing is asked.
+    assert_eq!(view.key("x"), vec![]);
+    assert_eq!(view.key("Esc"), vec![]);
+    assert_eq!(view.model.input, None);
+}
+
+/// The faults this catches: a hash or an address judged or changed by the
+/// view (the plugin reads what was typed); a read asked for by anything
+/// but its key; a refusal not said in the plugin's words.
+#[test]
+fn h_names_a_deposit_r_reads_and_n_and_e_name_her_nodes_each_as_typed() {
+    let mut view = deposit_screen("moves.none.answer");
+    // h: the hash, as typed.
+    assert_eq!(view.key("h"), vec![]);
+    assert!(
+        view.text().contains("The deposit's transaction hash (0x…)"),
+        "{}",
+        view.text()
+    );
+    view.keys("0xAb12");
+    assert_eq!(
+        view.key("Enter"),
+        vec![Ask::DepositAdd {
+            hash: "0xAb12".to_string()
+        }]
+    );
+    assert_eq!(view.model.message, "Reading Ethereum…");
+    // (The plugin refuses what is no hash, in its words.)
+    view.model.heard(
+        Ask::DepositAdd {
+            hash: "0xAb12".to_string(),
+        },
+        Err(Refusal {
+            kind: kind::PLUGIN.to_string(),
+            text: "a transaction's hash is 64 hex digits".to_string(),
+        }),
+    );
+    assert!(view.model.failed);
+    assert!(
+        view.model
+            .message
+            .contains("a transaction's hash is 64 hex digits"),
+        "{}",
+        view.model.message
+    );
+    // r: one read.
+    assert_eq!(view.key("r"), vec![Ask::DepositRead]);
+    view.model.heard(Ask::DepositRead, Ok(Heard::Done));
+    assert_eq!(
+        (view.model.message.as_str(), view.model.failed),
+        ("", false)
+    );
+    // n and e: her nodes, as typed (and trimmed of the spaces around).
+    assert_eq!(view.key("n"), vec![]);
+    assert!(
+        view.text()
+            .contains("Your Ethereum node (https://…, empty for none)"),
+        "{}",
+        view.text()
+    );
+    view.keys(" https://node.example/rpc  ");
+    let ask = Ask::ServersOwn {
+        address: "https://node.example/rpc".to_string(),
+    };
+    assert_eq!(view.key("Enter"), vec![ask.clone()]);
+    view.model.heard(ask, Ok(Heard::Done));
+    assert_eq!(view.model.message, "Your Ethereum node is set.");
+    assert_eq!(view.key("e"), vec![]);
+    view.keys("  https://beacon.example ");
+    let ask = Ask::BeaconsOwn {
+        address: "https://beacon.example".to_string(),
+    };
+    assert_eq!(view.key("Enter"), vec![ask.clone()]);
+    view.model.heard(ask, Ok(Heard::Done));
+    assert_eq!(view.model.message, "Your beacon node is set.");
+    // On another screen these keys are not these.
+    view.key("3");
+    for key in ["h", "r", "o", "x", "n", "e"] {
+        let asks = view.key(key);
+        assert!(
+            !asks.iter().any(|ask| matches!(
+                ask,
+                Ask::DepositAdd { .. }
+                    | Ask::DepositRead
+                    | Ask::DepositBring { .. }
+                    | Ask::DepositForget { .. }
+                    | Ask::ServersOwn { .. }
+                    | Ask::BeaconsOwn { .. }
+            )),
+            "{key}: {asks:?}"
+        );
+        view.key("Esc");
+    }
+}
+
+/// The faults this catches: the deposits pushing the coins, or the keys,
+/// off a small terminal; a deposit that is not drawn and not said to be.
+#[test]
+fn in_a_small_terminal_the_newest_deposit_is_drawn_whole_and_the_rest_are_counted() {
+    // Two on the list (what is no deposit, and the credited one).
+    let mut view = deposit_screen("moves.nothing.answer");
+    let hashes: Vec<String> = view
+        .model
+        .moves
+        .as_ref()
+        .unwrap()
+        .deposits
+        .iter()
+        .map(|d| d.hash.clone())
+        .collect();
+    assert_eq!(hashes.len(), 2);
+    // Room for both.
+    (view.model.cols, view.model.rows) = (120, 50);
+    let text = view.text();
+    assert!(
+        text.contains(&format!("0x{}", &hashes[0][..8]))
+            && text.contains(&format!("0x{}", &hashes[1][..8])),
+        "{text}"
+    );
+    assert!(text.contains("nothing to bring over"), "{text}");
+    assert!(!text.contains("more, not drawn"), "{text}");
+    fits(&view);
+    // 24 lines: the newest whole, the other counted; the coins and every
+    // key are still there.
+    (view.model.cols, view.model.rows) = (120, 24);
+    let text = view.text();
+    assert!(text.contains(&format!("0x{}", &hashes[0][..8])), "{text}");
+    assert!(!text.contains(&format!("0x{}", &hashes[1][..8])), "{text}");
+    assert!(
+        text.contains("… and 1 more, not drawn: a taller window shows them"),
+        "{text}"
+    );
+    let hits = view.hits();
+    for key in ["d", "b", "h", "r", "o", "x", "n", "e"] {
+        assert!(hits.iter().any(|hit| hit == key), "{key}: {hits:?}");
+    }
+    assert!(hits.iter().any(|hit| hit.starts_with("coin:")), "{hits:?}");
+    // (`x` asks which of the two, and the one that is not drawn can be
+    // named.)
+    assert_ne!(hashes[0][..6], hashes[1][..6]);
+    assert_eq!(view.key("x"), vec![]);
+    view.keys(&hashes[1][..6]);
+    assert_eq!(
+        view.key("Enter"),
+        vec![Ask::DepositForget {
+            hash: hashes[1].clone()
+        }]
+    );
 }

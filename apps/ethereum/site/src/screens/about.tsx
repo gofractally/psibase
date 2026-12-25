@@ -5,7 +5,7 @@ import { publicQuery } from "@/generated/public.pql";
 import { useLiveQuery } from "@/hooks/use-live-query";
 import { useSession } from "@/hooks/use-session";
 import { amountText } from "@/lib/amount";
-import { APP, TOKEN, percentText } from "@/lib/words";
+import { APP, TOKEN, feeText, timeText } from "@/lib/words";
 
 import { Account, Address, Failed } from "@/components/ui";
 
@@ -53,9 +53,13 @@ export const AboutScreen = () => {
             {bridge && (
                 <dl className="terms" data-testid="terms">
                     <dt>Moving in costs</dt>
-                    <dd data-testid="term-in">
-                        {percentText(bridge.feeBps)} of the amount; {percentText(bridge.publisherBps)} of that goes to whoever publishes the proof
-                    </dd>
+                    <dd data-testid="term-in">{feeText(bridge.feeBps, bridge.publisherBps)}</dd>
+                    {bridge.nextFeeAt > 0n && (
+                        <>
+                            <dt data-testid="term-in-from">Brought over from {timeText(bridge.nextFeeAt)} on, it costs</dt>
+                            <dd data-testid="term-in-next">{feeText(bridge.nextFeeBps, bridge.nextPublisherBps)}</dd>
+                        </>
+                    )}
                     <dt>Moving out costs</dt>
                     <dd data-testid="term-out">
                         {amountText(bridge.withdrawalFee)} {TOKEN}
@@ -94,9 +98,23 @@ export const AboutScreen = () => {
             )}
             <h2 id="move-in">Moving in</h2>
             <p>
-                Move in shows a call to the vault for an amount, to send from an Ethereum wallet of your own; for a coin, two calls: the coin&apos;s own, which allows the vault to take the amount, then the
-                vault&apos;s. A plain send to the vault is refused. Once Ethereum has made it final and its proof is published on
-                this network, the amount less the fee is held for you here. This page sends nothing to Ethereum.
+                From the Wallet, Move in sends a coin into the vault from your own address: one review lists every Ethereum transaction it sends (for a coin, the coin&apos;s own, which allows the vault to
+                take the amount, then the vault&apos;s deposit; an unspent allowance of another amount is set to nothing first), their fees and the bridge&apos;s fee, and one press sends them, each
+                signed by your vault. On the Bridge screen, Move in shows the same calls to send from any Ethereum wallet, and takes the deposit&apos;s transaction hash once it is sent. A plain send
+                to the vault is refused.
+            </p>
+            <h2 id="own-proof">Bringing a deposit over</h2>
+            <p>
+                A deposit counts here once Ethereum has made it final (about 15 minutes after it is in a block) and its proof is published on this network. You bring your own over: when you open the
+                screen, come back to it or press Read again, the app reads the deposit from an Ethereum node and what Ethereum has made final from a beacon node, checks it on this device (all but
+                the signature of Ethereum&apos;s committee, which this network checks), and says how many proof steps the press will publish. Bring it over publishes them, and the bridge credits the
+                deposit, less its fee; the part of the fee that goes to whoever publishes the proof (Its terms, above) is then yours. Nothing is read while the page sits open, and nothing is published
+                without the press. A node that does not tell the truth costs you the read: what does not check here is not published, and a signature that is not the committee&apos;s is refused by
+                this network, with everything sent beside it. Anybody may bring any deposit over; it is credited to the account the deposit itself names.
+            </p>
+            <p>
+                The deposits you follow are kept on this device only. On another device, name a deposit by its Ethereum transaction&apos;s hash. A deposit in a block with a receipt of more than 1 MiB
+                cannot be proven from an app today, and one further back than one proof reaches takes a second press.
             </p>
             <h2 id="move-out">Moving out</h2>
             <p>
@@ -122,6 +140,13 @@ export const AboutScreen = () => {
                 own, an https address. Every one of them is a host outside this network: this app reaches it only after you have allowed that host, which Home asks you about. A node that is not allowed is not a
                 node that does not answer, and the two are said apart.
             </p>
+            <h2 id="beacons">The beacon node</h2>
+            <p>
+                A beacon node says what Ethereum has made final, signed by Ethereum&apos;s own committee; it is asked only when you bring a deposit over yourself, and is not told your account or your
+                deposit (like any server you reach, it sees your device&apos;s internet address). What it answers is checked on this device against what this network&apos;s relay holds, and the committee&apos;s signature is checked by this network before anything is taken. For
+                Ethereum Mainnet and Sepolia the app names some; you can give your own. It is a host outside this network, as an Ethereum node is: reached only after you have allowed it, which Home asks
+                you about.
+            </p>
             <h2 id="keys">Keys</h2>
             <p>
                 The wallet&apos;s recovery words are shown, and a phrase from another wallet is typed, only on the vault&apos;s own page, after your passkey; it opens in a tab of its own. A phrase you bring in is
@@ -130,8 +155,7 @@ export const AboutScreen = () => {
             <h2 id="wallet-not">What the wallet does not do yet</h2>
             <ul className="list" data-testid="wallet-not">
                 <li>It lists what you sent from here. A coin that came in shows only in what you hold.</li>
-                <li>It does not move coins in to the bridge: Move in shows a call to send from a wallet of your own.</li>
-                <li>It proves nothing a node says.</li>
+                <li>Of what you hold, it proves nothing a node says.</li>
                 <li>It takes a recovery phrase, not a single private key, and no extra passphrase; it uses one path for addresses (m/44&apos;/60&apos;/0&apos;/0/n).</li>
                 <li>A send cannot be sped up or cancelled.</li>
                 <li>It shows no QR code.</li>
