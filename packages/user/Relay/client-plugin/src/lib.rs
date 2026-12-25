@@ -40,7 +40,7 @@ pub struct Provider {
     pub chain: String,
     pub root: String,
 }
-table!(Provider, persistent, (String, String), |row| (
+table!(Provider, shared, (String, String), |row| (
     row.app.clone(),
     row.chain.clone()
 ));
@@ -63,7 +63,7 @@ pub struct Asked {
     /// Seconds since 1970, by this device's clock.
     pub made: i64,
 }
-table!(Asked, persistent, String, |row| row.id.clone());
+table!(Asked, local, String, |row| row.id.clone());
 
 /// How long a request to connect stays open, in seconds.
 const ASKED_FOR: i64 = 3600;

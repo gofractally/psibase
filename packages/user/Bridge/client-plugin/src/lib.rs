@@ -68,7 +68,7 @@ pub struct Sent {
     /// network that page said delivered it there.
     pub by: Option<String>,
 }
-table!(Sent, persistent, (String, u64), |row| (
+table!(Sent, local, (String, u64), |row| (
     row.to_chain.clone(),
     row.seq
 ));
@@ -83,7 +83,7 @@ pub struct Given {
     /// The transfer's body, as the link carried it; empty: it did not.
     pub body: Vec<u8>,
 }
-table!(Given, persistent, (String, u64), |row| (
+table!(Given, local, (String, u64), |row| (
     row.from_chain.clone(),
     row.seq
 ));
@@ -96,7 +96,7 @@ pub struct Used {
     pub chain: String,
     pub since: u64,
 }
-table!(Used, persistent, String, |row| row.provider.clone());
+table!(Used, local, String, |row| row.provider.clone());
 
 /// A site this device has answered in the check window.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -104,7 +104,7 @@ pub struct Site {
     pub site: String,
     pub since: u64,
 }
-table!(Site, persistent, String, |row| row.site.clone());
+table!(Site, local, String, |row| row.site.clone());
 
 /// A provider's host as it is kept: lower case, no scheme, no path.
 fn provider_of(text: &str) -> Result<String> {

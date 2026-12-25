@@ -10,7 +10,7 @@ import { accountName as hashedText, accountNumber as encodeAccountName } from ".
 import { fromHex } from "./host";
 import fixture from "./transaction.fixture.json";
 import writeIf from "./set-app-path-if.vectors.json";
-import { AUTO_FILL_KEY, AUTO_FILL_TABLE, KEY_EXTENDED, KEY_PLAIN, NO_ARGUMENTS, type Transfer, accountNumber, autoFillRowOf, actionsOf, packSetRoots, packPublishAccount, packPublishAppKey, packSetAppPath, packSetAppPathIf, packTransaction, packTransfer, setAppPathIfOf, setAppPathOf } from "./transaction";
+import { AUTO_FILL_BUCKET, AUTO_FILL_KEY, AUTO_FILL_TABLE, KEY_EXTENDED, KEY_PLAIN, NO_ARGUMENTS, type Transfer, accountNumber, autoFillRowOf, actionsOf, packSetRoots, packPublishAccount, packPublishAppKey, packSetAppPath, packSetAppPathIf, packTransaction, packTransfer, setAppPathIfOf, setAppPathOf } from "./transaction";
 
 const n = (name: string) => accountNumber(name)!;
 type Act = { sender?: string; service: string; method: string; data: Uint8Array };
@@ -1028,7 +1028,8 @@ describe("the auto-fill setting is the DEVICE'S, and its level an INTEGER of the
         const source = readFileSync(new URL("../../../../../system/VirtualServer/client-plugin/src/lib.rs", import.meta.url), "utf8");
         expect(source).toContain(`const AUTO_FILL_ROW: &str = "${ROW}";`);
         expect(source).toContain(`const AUTO_FILL_KEY: &str = "${AUTO_FILL_KEY}";`);
-        expect(source).toContain("table!(AutoFill, persistent, u8, |row| row.id);");
+        // (The bucket the host names when it reads the row itself is the one the plugin declares the table in.)
+        expect(source).toContain(`table!(AutoFill, ${AUTO_FILL_BUCKET}, u8, |row| row.id);`);
         expect(AUTO_FILL_TABLE).toBe("AutoFill");
         expect(autoFillRowOf(ROW)).toEqual({ on: true, thresholdPercent: 35, topUp: 405000n });
         expect(autoFillRowOf(OFF)).toEqual({ on: false, thresholdPercent: 35, topUp: 405000n });

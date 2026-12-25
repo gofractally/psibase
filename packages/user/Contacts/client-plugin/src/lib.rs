@@ -59,7 +59,7 @@ pub struct Kept {
     pub note: String,
     pub added_at: u64,
 }
-table!(Kept as "Contact", persistent, String, |row| row.account.clone());
+table!(Kept as "Contact", shared, String, |row| row.account.clone());
 
 /// A choice of the user's that is kept on this device.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -67,7 +67,7 @@ pub struct Setting {
     pub name: String,
     pub on: bool,
 }
-table!(Setting, persistent, String, |row| row.name.clone());
+table!(Setting, shared, String, |row| row.name.clone());
 
 /// The setting: names and pictures are read from Profiles.
 const SHOW_PROFILES: &str = "show-profiles";
@@ -79,7 +79,7 @@ pub struct Permission {
     pub what: String,
     pub since: u64,
 }
-table!(Permission, persistent, String, |row| row.app.clone());
+table!(Permission, shared, String, |row| row.app.clone());
 
 /// A request of another app that waits for the user. Kept by the host, so
 /// that it is still there if the program (or a browser's page) is not the
@@ -93,7 +93,7 @@ pub struct Asked {
     pub text: String,
     pub asked_at: u64,
 }
-table!(Asked, persistent, String, |row| row.id.clone());
+table!(Asked, local, String, |row| row.id.clone());
 
 /// What the user chose for an app's `pick`, until that app takes it: one
 /// for an app. Kept by the host for the same reason as `Asked`: where the
@@ -106,7 +106,7 @@ pub struct Chosen {
     /// When (ms).
     pub chosen_at: u64,
 }
-table!(Chosen, persistent, String, |row| row.app.clone());
+table!(Chosen, local, String, |row| row.app.clone());
 
 /// What the user answered to an app's `suggest`, until that app takes it:
 /// one for an app, kept as `Chosen` is and for as long.
@@ -119,7 +119,7 @@ pub struct Suggested {
     /// When (ms).
     pub answered_at: u64,
 }
-table!(Suggested, persistent, String, |row| row.app.clone());
+table!(Suggested, local, String, |row| row.app.clone());
 
 /// For how long a choice waits for the app that asked. After that it is
 /// nothing: an app does not get, tomorrow, what the user chose today.

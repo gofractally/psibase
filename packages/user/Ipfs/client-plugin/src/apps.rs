@@ -42,7 +42,7 @@ pub struct GrantAsked {
     pub bytes: u64,
     pub tier: u8,
 }
-table!(GrantAsked, persistent, String, |row| row.id.clone());
+table!(GrantAsked, local, String, |row| row.id.clone());
 
 /// The user said no to an app: it is not asked about again until the
 /// user grants from the Apps list.
@@ -51,7 +51,7 @@ pub struct GrantDeclined {
     pub app: String,
     pub since: u64,
 }
-table!(GrantDeclined, persistent, String, |row| row.app.clone());
+table!(GrantDeclined, shared, String, |row| row.app.clone());
 
 fn emit() -> events::api::Proxy<Notify> {
     events::api::Proxy(Notify::views())
