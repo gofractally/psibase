@@ -3434,6 +3434,10 @@ lines any more, and the mock's index writes none.
   the transfer out of the margin account (not shown as a line: it
   names no market's trade), and the cover's row among the market's
   recent trades, which names nobody.
+  (THE HISTORY OF SECTION 4 READS NO LIST OF THE WALLET'S: of the
+  person's transfers with `ex` a deposit and a withdrawal alone are a
+  line, and this transfer is walked past as every other leg is. So
+  nothing the history reads says the cover then.)
 - THE HISTORY WANTS THE PERSON'S PART for this (`Root::history`): a
   view that shows the history alone still has the loans' rows read and
   followed. Where that part cannot be held the other lines are said
