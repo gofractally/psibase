@@ -89,7 +89,7 @@ pub struct KeptAddress {
     /// 40 hex digits.
     pub address: String,
 }
-table!(KeptAddress as "WalletAddress", persistent, (String, u32), |row| (
+table!(KeptAddress as "WalletAddress", local, (String, u32), |row| (
     row.seed.clone(),
     row.index
 ));
@@ -100,7 +100,7 @@ pub struct KeptShown {
     pub id: u8,
     pub seed: String,
 }
-table!(KeptShown as "WalletShown", persistent, u8, |row| row.id);
+table!(KeptShown as "WalletShown", local, u8, |row| row.id);
 
 /// The person's choices about one network's nodes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -113,7 +113,7 @@ pub struct KeptServers {
     /// The next node is asked when one does not answer.
     pub next: bool,
 }
-table!(KeptServers as "WalletServers", persistent, u64, |row| row
+table!(KeptServers as "WalletServers", shared, u64, |row| row
     .chain_id);
 
 /// A coin the person added on one network, with what its contract said of
@@ -129,7 +129,7 @@ pub struct KeptCoin {
     /// When it was added (milliseconds since 1970).
     pub added: u64,
 }
-table!(KeptCoin as "WalletCoin", persistent, (u64, String), |row| (
+table!(KeptCoin as "WalletCoin", shared, (u64, String), |row| (
     row.chain_id,
     row.contract.clone()
 ));
@@ -156,7 +156,7 @@ pub struct KeptSend {
     pub state: u8,
     pub block: u64,
 }
-table!(KeptSend as "WalletSend", persistent, (u64, String), |row| (
+table!(KeptSend as "WalletSend", local, (u64, String), |row| (
     row.chain_id,
     row.hash.clone()
 ));
