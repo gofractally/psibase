@@ -1095,6 +1095,110 @@ fn a_pool_leg_pays_the_rate_of_each_band_it_crosses() {
     assert!(!said(Faults::one(Fault::SurchargeEventNotSent)));
 }
 
+/// THE MARKET'S FEE IS THE LEAST A POOL LEG PAYS (the owner, 22 Dec, 17:12: "a trade never
+/// pays less than the market's fee. Wherever the fee is under the cap this is the same as
+/// tested."), by hand on the usual pool (K = 10^20, 1,000,000,000 base and 100,000,000,000
+/// quote at the average). What a band charges is the larger of the market's fee and (fee
+/// plus surcharge, held to the cap); a leg that hands the pool `a` atoms at `rate` pays
+/// ceil(a * rate / (10^6 - rate)) on top, which is `rate` of all it hands over.
+#[test]
+fn a_pool_leg_never_pays_less_than_the_markets_fee() {
+    let k = 100_000_000_000_000_000_000u128;
+    let on_top = |a: u128, rate: u128| (a * rate).div_ceil(1_000_000 - rate);
+    // A take of a play as the model answers it under `f`: what went to the pool or came
+    // from it in quote, all it paid on top, and the surcharge in that.
+    let paid = |name: &str, step: usize, f: Faults| {
+        let v = vector::write(&file(name), f).unwrap();
+        ["quote", "fee", "surcharge"].map(|k| num(&result(&v, step)[k]))
+    };
+    let off = Faults::one(Fault::FeeFloorOff);
+
+    // (a) `surcharge-fee-over-cap`: a fee of 5% (50,000 ppm), the cap at its default, 3%.
+    // Bob buys 1,000,000 base from the average, AWAY from it: the quote reserve goes to
+    // ceil(K / 999,000,000) = 100,100,100,101, so the pool gets 100,100,101.
+    let y1 = k.div_ceil(999_000_000);
+    assert_eq!(y1 - 100_000_000_000, 100_100_101);
+    // The fee: ceil(100,100,101 * 50,000 / 950,000) = 5,268,427, which is 5% of the
+    // 105,368,528 he hands over. None of it is surcharge.
+    assert_eq!(on_top(100_100_101, 50_000), 5_268_427);
+    let play = "surcharge-fee-over-cap";
+    assert_eq!(paid(play, 1, Faults::NONE), [100_100_101, 5_268_427, 0]);
+    // PLANTED (FeeFloorOff): the cap, ceil(100,100,101 * 30,000 / 970,000) = 3,095,880:
+    // 3% of 103,195,981, less than the market's fee.
+    assert_eq!(on_top(100_100_101, 30_000), 3_095_880);
+    assert_eq!(paid(play, 1, off), [100_100_101, 3_095_880, 0]);
+    // His sell of 500,000 back TOWARD the average pays the fee whatever the least is:
+    // ceil(500,000 * 50,000 / 950,000) = 26,316 base, for y1 - ceil(K / 999,500,000) quote.
+    let y2 = k.div_ceil(999_500_000);
+    assert_eq!((y2, y1 - y2), (100_050_025_013, 50_075_088));
+    assert_eq!(paid(play, 2, Faults::NONE), [50_075_088, 26_316, 0]);
+    assert_eq!(paid(play, 2, off), [50_075_088, 26_316, 0]);
+    // FAR OUT it is the fee still: 10,000,000 base more take the quote reserve to
+    // ceil(K / 989,500,000) = 101,061,141,991, 1.06% over the average (a market at the
+    // usual fee is at its cap from 0.72% on). The pool gets 1,011,116,978 and he pays
+    // ceil(1,011,116,978 * 50,000 / 950,000) = 53,216,684 on top, no surcharge.
+    let y3 = k.div_ceil(989_500_000);
+    assert_eq!((y3, y3 - y2), (101_061_141_991, 1_011_116_978));
+    assert_eq!(on_top(1_011_116_978, 50_000), 53_216_684);
+    assert_eq!(paid(play, 3, Faults::NONE), [1_011_116_978, 53_216_684, 0]);
+    // PLANTED (FeeFloorOff): the cap again, ceil(1,011,116,978 * 30,000 / 970,000).
+    assert_eq!(on_top(1_011_116_978, 30_000), 31_271_660);
+    assert_eq!(paid(play, 3, off), [1_011_116_978, 31_271_660, 0]);
+    // All of it is the market's: the fee pots hold it, the surcharge pots nothing.
+    let pots = |name: &str, steps: usize, f: Faults| {
+        let m = at(name, steps, f);
+        let m = &m.markets[&1];
+        (m.fx, m.fy, m.sx, m.sy)
+    };
+    assert_eq!(
+        pots(play, 4, Faults::NONE),
+        (26_316, 5_268_427 + 53_216_684, 0, 0)
+    );
+    assert_eq!(pots(play, 4, off), (26_316, 3_095_880 + 31_271_660, 0, 0));
+
+    // A CAP SET UNDER THE FEE, 0 included (`surcharge-cap-under-fee`: the usual fee, 1,000
+    // ppm, and `surchargeCapPpm` set to 0): the fee. The same first buy pays
+    // ceil(100,100,101 * 1,000 / 999,000) = 100,201.
+    let play = "surcharge-cap-under-fee";
+    assert_eq!(on_top(100_100_101, 1_000), 100_201);
+    assert_eq!(paid(play, 2, Faults::NONE), [100_100_101, 100_201, 0]);
+    // PLANTED (FeeFloorOff): a cap of nothing is the rate, and the buy pays nothing on top.
+    assert_eq!(paid(play, 2, off), [100_100_101, 0, 0]);
+    // Far out: 10,000,000 more, the quote reserve to ceil(K / 989,000,000) =
+    // 101,112,234,581: ceil(1,012,134,480 * 1,000 / 999,000) = 1,013,148 on top.
+    let y4 = k.div_ceil(989_000_000);
+    assert_eq!((y4, y4 - y1), (101_112_234_581, 1_012_134_480));
+    assert_eq!(on_top(1_012_134_480, 1_000), 1_013_148);
+    assert_eq!(paid(play, 3, Faults::NONE), [1_012_134_480, 1_013_148, 0]);
+    assert_eq!(paid(play, 3, off), [1_012_134_480, 0, 0]);
+    // The sell back toward the average: ceil(500,000 * 1,000 / 999,000) = 501 base.
+    let y5 = k.div_ceil(989_500_000);
+    assert_eq!(paid(play, 4, Faults::NONE), [y4 - y5, 501, 0]);
+    assert_eq!(paid(play, 4, off), [y4 - y5, 501, 0]);
+    assert_eq!(
+        pots(play, 5, Faults::NONE),
+        (501, 100_201 + 1_013_148, 0, 0)
+    );
+    assert_eq!(pots(play, 5, off), (501, 0, 0, 0));
+
+    // (b) WHERE THE FEE IS AT OR UNDER THE CAP NOTHING MOVES: the least is the fee, which
+    // such a band pays anyway. `surcharge-buy`'s first buy (fee 1,000 ppm, cap 30,000) pays
+    // what `a_pool_leg_pays_the_rate_of_each_band_it_crosses` works out, 841,448 with
+    // 439,002 of surcharge, with the least and without it.
+    let play = "surcharge-buy";
+    assert_eq!(paid(play, 1, Faults::NONE), [401_606_426, 841_448, 439_002]);
+    assert_eq!(paid(play, 1, off), [401_606_426, 841_448, 439_002]);
+    // PLANTED (FeeFloorAtCap): the least is the cap, and a fee under it is raised to it:
+    // every atom beyond the average pays 30,000 ppm, ceil(401,606,426 * 30,000 / 970,000) =
+    // 12,420,818 on top, of which floor(12,420,818 * 1,000 / 30,000) = 414,027 is the
+    // market's and the other 12,006,791 surcharge.
+    assert_eq!(on_top(401_606_426, 30_000), 12_420_818);
+    assert_eq!(
+        paid(play, 1, Faults::one(Fault::FeeFloorAtCap)),
+        [401_606_426, 12_420_818, 12_420_818 - 414_027]
+    );
+}
+
 /// Part 1 (c): THE HAND-OVER THAT KNOWS THE FEE, by hand. Before an ask at 101 the usual
 /// pool (K = 10^20) is left at the base reserve isqrt(floor(floor(K / 101) * 999,000 /
 /// (10^6 - rate))) + 1, where `rate` is what the pool's band charges there.

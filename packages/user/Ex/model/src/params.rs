@@ -43,7 +43,9 @@ pub struct MarginParams {
     /// Rule 18: the most generations of the exit queue that may hold waiting shares at once.
     pub exit_generations_max: u32,
     /// The most a pool leg pays, the market's fee and the surcharge together (the tested
-    /// model's `cap_ppm`).
+    /// model's `cap_ppm`). No pool leg pays less than the market's fee: where the fee is
+    /// over this figure, or this figure was set under the fee (0 is accepted), a leg pays
+    /// the fee and there is no surcharge (`clock::rate`).
     pub surcharge_cap_ppm: u32,
     /// The least one deviation is, in millionths of the price (the tested `vol_floor_ppm`).
     pub deviation_floor_ppm: u32,

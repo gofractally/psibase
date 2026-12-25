@@ -7,7 +7,7 @@ use ex_model::check::check_invariants;
 use ex_model::cover::{self, Chase, CoverEvent};
 use ex_model::fault::{Fault, Faults};
 use ex_model::ledger::{flags, terms};
-use ex_model::margin::{self, text, Pool, Position};
+use ex_model::margin::{self, text, Pool};
 use ex_model::model::{Action, Answer, OrderInput};
 use ex_model::stage2::{Action2, Event2};
 use ex_model::wide::w as wide;
@@ -170,8 +170,10 @@ impl World {
         self.m.ledger.balance(&Address::margin(who, MK), token)
     }
 
-    fn position(&self, who: &str) -> Option<&Position> {
-        self.m.s2.margin.positions.get(&(who.to_string(), MK))
+    /// The read `position`: what `who` owes and holds now, whatever covers its group has
+    /// had since its row was written. None: nothing is owed.
+    fn position(&self, who: &str) -> Option<margin::Now> {
+        position_of(&self.m, who)
     }
 
     fn debt(&self, token: u32) -> &margin::Debt {
@@ -430,11 +432,24 @@ fn loans_are_tested(f: Faults) -> Play {
         p.step_cap_ppm = 1_000_000;
         p.steps_max = 1;
     });
-    w.no(
+    // (No step is free: Dan, who has more than Bea's group counts, joins it.)
+    w.ok(
         "the cap on occupied steps",
         "dan",
         take(1, SELL, 10_000_000),
-        text::STEPS_MAX,
+    )?;
+    let step = |who: &str| w.m.s2.margin.positions[&(who.to_string(), MK)].step;
+    check(
+        "the cap on occupied steps",
+        step("dan") == step("bea") && w.debt(BASE).steps == 1,
+        || {
+            format!(
+                "one occupied step is allowed; Dan stands on {} and Bea on {}, and {} are occupied",
+                step("dan"),
+                step("bea"),
+                w.debt(BASE).steps
+            )
+        },
     )
 }
 
@@ -736,7 +751,44 @@ fn a_cover_is_made_when_the_average_passes_the_line() {
 
 // ----- margin, part 3: forced covers ---------------------------------------------------------
 
-/// The covers an action made (events 13) and the positions they touched (events 15).
+/// The read `position` of `who` in the market: none where nothing is owed.
+fn position_of(m: &Model, who: &str) -> Option<margin::Now> {
+    m.position(who, MK).filter(|n| n.units != 0)
+}
+
+/// WHAT THE COVERS TOOK OF `who`, as (atoms sold out of its row, atoms repaid, its part of
+/// the charge): from the event 15 of the action `out` where that action handed over for
+/// it; else what the read says its row has yet to hand over (the same arithmetic, before
+/// it is written). `next`: the state the action left.
+fn taken_of(next: &Model, out: &Outcome, who: &str) -> Option<(u64, u64, u64)> {
+    let said = out.more.events.iter().find_map(|e| match e {
+        Event2::Cover(CoverEvent::Covered {
+            account,
+            sold,
+            repaid,
+            charge,
+            ..
+        }) if account == who => Some((*sold, *repaid, *charge)),
+        _ => None,
+    });
+    said.or_else(|| {
+        next.position(who, MK)
+            .filter(|n| n.covers > 0)
+            .map(|n| (n.owes, n.repaid, n.charge))
+    })
+}
+
+/// What of `who`'s margin row of `token` is its own in `m`: the row less what it has yet
+/// to hand the pool's row for its group's covers (the read's `owes`; 0 once handed over).
+fn own_row(m: &Model, who: &str, token: u32) -> u64 {
+    let owes = m
+        .position(who, MK)
+        .filter(|n| n.token != token)
+        .map_or(0, |n| n.owes);
+    m.ledger.balance(&Address::margin(who, MK), token) - owes
+}
+
+/// The covers an action made (events 13) and the hand-overs it made (events 15).
 fn cover_events(out: &Outcome) -> (Vec<CoverEvent>, Vec<CoverEvent>) {
     let (mut made, mut touched) = (vec![], vec![]);
     for e in &out.more.events {
@@ -786,25 +838,25 @@ fn a_cover_in_part(f: Faults) -> Play {
                 accounts,
                 ..
             }],
-            [CoverEvent::Covered {
-                account,
-                sold: paid,
-                charge: her_charge,
-                ..
-            }],
-        ) = (&made[..], &touched[..])
+            Some((paid, _, her_charge)),
+        ) = (&made[..], taken_of(&next, &out, "ann"))
         else {
             return Err(format!(
                 "[one cover of one position] the action made {made:?} and touched {touched:?}"
             ));
         };
+        let (paid, her_charge) = (&paid, &her_charge);
         let was = w.position("ann").expect("she owes").clone();
-        let is = next.s2.margin.positions.get(&("ann".to_string(), MK));
+        let is = position_of(&next, "ann");
+        let is = is.as_ref();
         check(
             "only the part that brings her group back is covered",
             (1..1_000_000).contains(part_ppm)
                 && is.is_some_and(|p| p.units > 0 && p.units < was.units && p.step == was.step)
-                && (*token, *accounts, account.as_str()) == (BASE, 1, "ann")
+                && (*token, *accounts) == (BASE, 1)
+                && touched
+                    .iter()
+                    .all(|c| matches!(c, CoverEvent::Covered { account, .. } if account == "ann"))
                 // (Made in the gap since the last block, at the first second of it at
                 // which the average, moved over the gap, has her group past its line.)
                 && *cause == 0,
@@ -827,22 +879,26 @@ fn a_cover_in_part(f: Faults) -> Play {
             *charge as u128 == (*sold as u128 * 1_000).div_ceil(PPM) && her_charge == charge,
             || format!("the cover cost {sold} and the charge is {charge}, hers {her_charge}"),
         )?;
+        // (Her row's own: what it holds less what it has yet to hand over. With `sweep` at
+        // its default the action that made the cover handed over for her at once.)
+        let hers = own_row(&next, "ann", QUOTE);
         check(
             "her own row pays it",
-            w.held("ann", QUOTE) - next.ledger.balance(&Address::margin("ann", MK), QUOTE) == *paid,
+            w.held("ann", QUOTE) - hers == *paid,
             || {
                 format!(
-                    "her row held {} and holds {}; the cover says {paid} left it",
+                    "her row held {} and {hers} of it is hers now; the cover says {paid} leaves it",
                     w.held("ann", QUOTE),
-                    next.ledger.balance(&Address::margin("ann", MK), QUOTE)
                 )
             },
         )?;
         // T: the exact collateral a unit of what is left, a hair down, on the same step.
+        // THE ROUNDING ALLOWANCE STAYS ASIDE: the atoms no test counted are not in what is
+        // left, and what is left is counted for her units and the atom more of debt.
         let step0 = &w.m.s2.margin.steps[&(MK, BASE, was.step)];
-        let rest = step0.locked - sold - charge;
+        let rest = step0.locked - step0.allow - sold - charge;
         let exact = wide(((rest - 1) as u128) << 64)
-            .div_floor(wide(is.units))
+            .div_floor(wide(is.units + step0.extra))
             .shl(64);
         let step1 = &next.s2.margin.steps[&(MK, BASE, was.step)];
         check(
@@ -868,8 +924,10 @@ fn a_cover_in_part(f: Faults) -> Play {
                 )
             },
         )?;
-        // The same action with every invariant and the picture.
+        // The same action with every invariant and the picture; then an action of her
+        // own, which hands over first what her row owes the pool's.
         w.ok("the cover's action", "cyd", a)?;
+        w.ok("her own next action", "ann", to_margin(QUOTE, 1))?;
         return Ok(());
     }
     Err(
@@ -910,6 +968,9 @@ fn a_due_group_is_covered_in_part_at_its_members_cost() {
                 Fault::CvRatioNoHair,
                 "the group's exact collateral a unit is written on its step",
             ),
+            // (The model's own alarm: her row still holds its allowance, which the group's
+            // record no longer counts, and the books of the cover do not add up.)
+            (Fault::RaSpentInPart, "the price rises"),
             (
                 Fault::MgPartRoundsUp,
                 "what her loan cost falls with the units covered",
@@ -936,18 +997,24 @@ fn a_loan_covers_others_first(f: Faults) -> Play {
     let last_cover = out.transfers.iter().rposition(|t| t.data.w == "cover");
     let first_own = out.transfers.iter().position(|t| t.data.w != "cover");
     let said: Vec<&str> = out.transfers.iter().map(|t| t.data.w).collect();
+    // The numbers on the tape say the order too: a cover made before the action's own
+    // trade carries the lower one.
+    let trade = out.events.iter().find_map(|e| match e {
+        ex_model::Event::Traded { seq, .. } => Some(*seq),
+        _ => None,
+    });
     check(
         "a cover an action makes due is made before the action's own effect",
         covers(&out) > 0
-            && made
-                .iter()
-                .all(|c| matches!(c, CoverEvent::CoverMade { cause: 2, .. }))
+            && made.iter().all(
+                |c| matches!(c, CoverEvent::CoverMade { cause: 2, seq, .. } if Some(*seq) < trade),
+            )
             && touched
                 .iter()
                 .all(|c| matches!(c, CoverEvent::Covered { account, .. } if account == "ann"))
-            && last_cover < first_own
+            && (last_cover.is_none() || last_cover < first_own)
             && said.contains(&"borrow"),
-        || format!("the transfers are {said:?}; the covers {made:?}"),
+        || format!("the transfers are {said:?}; the covers {made:?}; the trade {trade:?}"),
     )?;
     // The same action with every invariant and the picture.
     w.ok("bea's loan", "bea", loan).map(|_| ())
@@ -1007,9 +1074,18 @@ fn a_filing_under_a_written_ratio(f: Faults) -> Play {
         .div_ceil(wide(debt.sd))
         .to_u128()
         .expect("units");
+    // (The filing counts the rounding allowance: the atoms kept aside, and the collateral
+    // for the atom more of debt.)
+    let allowance = w.m.s2.markets[&MK].params.cover;
+    let extra = wide((allowance.rounding_debt as u128) << 32)
+        .mul(wide(debt.shares))
+        .div_ceil(wide(debt.sd))
+        .to_u128()
+        .expect("units");
+    let aside = allowance.rounding_atoms as u64;
     let puts = (0..4_000_000u64)
         .step_by(100)
-        .find(|c| margin::file(units, c + quote, Faults::NONE) == Some(step))
+        .find(|c| margin::file(units + extra, c + quote - aside, Faults::NONE) == Some(step))
         .ok_or("[the play: some collateral files on her step] none does")?;
     w.ok("dan's collateral", "dan", to_margin(QUOTE, puts))?;
     let loan = take(1, SELL, 100_000);
@@ -1023,7 +1099,8 @@ fn a_filing_under_a_written_ratio(f: Faults) -> Play {
         "he is filed on the next step down, whose collateral a unit he has",
         dan.step == step - margin::LADDER_STRIDE
             && group.members == 1
-            && margin::counted(dan.units, rung(dan.step)).is_some_and(|c| c <= held),
+            && margin::counted(dan.units + dan.extra, rung(dan.step))
+                .is_some_and(|c| c + dan.allow <= held),
         || format!("dan stands as {dan:?} with {held} in his row; her step holds {group:?}"),
     )?;
     // The same action with every invariant and the picture.
@@ -1107,25 +1184,25 @@ fn both_whole_with_the_crossing(f: Faults) -> Play {
             accounts: 1,
             ..
         }],
-        [CoverEvent::Covered {
-            sold: ann_paid,
-            repaid: ann_repaid,
-            ..
-        }, CoverEvent::Covered {
-            sold: bea_paid,
-            repaid: bea_repaid,
-            ..
-        }],
-    ) = (&made[..], &touched[..])
+        Some((ann_paid, ann_repaid, _)),
+        Some((bea_paid, bea_repaid, _)),
+    ) = (
+        &made[..],
+        taken_of(&next, &out, "ann"),
+        taken_of(&next, &out, "bea"),
+    )
     else {
         return Err(format!(
             "[both are covered whole in one round] the action made {made:?} and touched {touched:?}"
         ));
     };
+    let (ann_paid, ann_repaid, bea_paid, bea_repaid) =
+        (&ann_paid, &ann_repaid, &bea_paid, &bea_repaid);
     let book = &next.s2.margin;
     check(
         "both are covered whole in one round",
-        book.positions.is_empty()
+        position_of(&next, "ann").is_none()
+            && position_of(&next, "bea").is_none()
             && [BASE, QUOTE]
                 .iter()
                 .all(|t| book.debts[&(MK, *t)].sd == 0 && book.debts[&(MK, *t)].shares == 0)
@@ -1176,10 +1253,8 @@ fn both_whole_with_the_crossing(f: Faults) -> Play {
         || format!("the covers {made:?}"),
     )?;
     // Each row pays its own cover and charge, and what is left of the collateral stays.
-    let left = [
-        next.ledger.balance(&Address::margin("ann", MK), QUOTE),
-        next.ledger.balance(&Address::margin("bea", MK), BASE),
-    ];
+    // (Each row's own: what it holds less what it has yet to hand over.)
+    let left = [own_row(&next, "ann", QUOTE), own_row(&next, "bea", BASE)];
     check(
         "each row pays its cover and the charge, and the rest stays its own",
         rows[0] - left[0] == b_sold + b_charge
@@ -1189,8 +1264,12 @@ fn both_whole_with_the_crossing(f: Faults) -> Play {
             && left[1] > 0,
         || format!("the rows held {rows:?} and hold {left:?}; the covers {made:?} {touched:?}"),
     )?;
-    // The same action with every invariant and the picture.
-    w.ok("the margin is raised", "ex", raise).map(|_| ())
+    // The same action with every invariant and the picture; then an action of each of
+    // the two, which hands over first what its row owes the pool's.
+    w.ok("the margin is raised", "ex", raise)?;
+    w.ok("ann's own next action", "ann", to_margin(QUOTE, 1))?;
+    w.ok("bea's own next action", "bea", to_margin(BASE, 1))
+        .map(|_| ())
 }
 
 /// NO CHASE, THE ROW (T `nc_note`, `nc_now`). Ann owes base with the least collateral
@@ -2782,6 +2861,15 @@ fn the_figures_of_the_plays() {
             done.map(|_| w.position("ann").unwrap().step)
         };
         let most = largest(600_000_000, |n| posts(n).is_ok());
+        if most == 0 {
+            // (Since the grid far from the average: a sale resting at 200 beside a pool
+            // at 150 is on no grid there.)
+            println!(
+                "a step with collateral {times} times the loan: no amount is accepted: {:?}",
+                posts(1).err()
+            );
+            continue;
+        }
         println!(
             "a step with collateral {times} times the loan: at most {most} base atoms of {X} in the pool, at step {:?}; one atom more: {:?}",
             posts(most).ok(),
@@ -2828,7 +2916,7 @@ fn the_figures_of_the_covers() {
     let mut w = World::new(Faults::NONE);
     let say = |w: &World, what: &str| {
         let m = &w.m.markets[&MK];
-        let p = w.position("ann").cloned();
+        let p = w.position("ann");
         let step = p
             .as_ref()
             .and_then(|p| w.m.s2.margin.steps.get(&(MK, p.token, p.step)));
@@ -2998,4 +3086,179 @@ fn the_cost_of_one_cover() {
         cost_of_one_cover(n, false);
         cost_of_one_cover(n, true);
     }
+}
+
+// ----- no step is free: the nearest group in use --------------------------------------
+
+/// The figure of the refusal `needs more collateral: N`.
+fn needs_more(t: &str) -> Option<u64> {
+    t.strip_prefix(text::NEEDS_MORE)?.trim().parse().ok()
+}
+
+/// NO STEP IS FREE (the owner, 22 Dec): "He joins the nearest group in use that counts LESS
+/// collateral than he has. The extra stays his and is free to take out, and the form shows
+/// the forced-cover price he gets before he confirms. Only if he has less than every group
+/// in use is he told how much more collateral he needs."
+///
+/// Ann, Bea and Dan owe the same 10,000,000 base with 900, 1,500 and 2,400 million quote of
+/// their own: three groups. Eve brings 2,000 million, between Bea's and Dan's; Fay 300
+/// million, under Ann's.
+fn joining(f: Faults) -> Play {
+    let mut w = World::among(f, X, Y, (4, 4), &["eve".to_string(), "fay".to_string()]);
+    let loan = take(1, SELL, 10_000_000);
+    for (who, own) in [
+        ("ann", 900_000_000u64),
+        ("bea", 1_500_000_000),
+        ("dan", 2_400_000_000),
+    ] {
+        w.ok("the play: the groups", who, to_margin(QUOTE, own))?;
+        w.ok("the play: the groups", who, loan.clone())?;
+        // (Each sale moves the pool; the average follows before the next.)
+        w.now += 3_000;
+        w.poke("the play: the average follows")?;
+    }
+    let step = |m: &Model, who: &str| m.s2.margin.positions[&(who.to_string(), MK)].step;
+    let members = |m: &Model, at: i32| m.s2.margin.steps[&(MK, BASE, at)].members;
+    let (low, mid, high) = (step(&w.m, "ann"), step(&w.m, "bea"), step(&w.m, "dan"));
+    // WHILE A STEP IS FREE NOTHING CHANGES: each stands on the ladder's own step for his
+    // collateral, and so does Eve, between Bea's and Dan's.
+    let label = "while a step is free a borrower is filed by the ladder, on a step of his own";
+    check(label, low < mid && mid < high, || {
+        format!("Ann, Bea and Dan stand on {low}, {mid} and {high}")
+    })?;
+    w.ok(
+        "the play: eve's collateral",
+        "eve",
+        to_margin(QUOTE, 2_000_000_000),
+    )?;
+
+    let (free, _) =
+        w.m.step(w.now, "eve", &loan)
+            .map_err(|t| format!("[{label}] her loan was refused: {t}"))?;
+    let own = step(&free, "eve");
+    check(
+        label,
+        mid < own && own < high && members(&free, own) == 1,
+        || format!("eve stands on step {own}; the groups on {low}, {mid} and {high}"),
+    )?;
+
+    // NO STEP IS FREE: three occupied steps are allowed, and three are occupied.
+    w.params(|p| p.steps_max = 3);
+    let label = "she joins the nearest group that counts less than she has";
+    let shown =
+        w.m.cover_line_after(w.now, "eve", MK, &loan)
+            .map_err(|t| format!("[{label}] the read before she confirms was refused: {t}"))?;
+    let (next, _) =
+        w.m.step(w.now, "eve", &loan)
+            .map_err(|t| format!("[{label}] her loan was refused: {t}"))?;
+    let at = step(&next, "eve");
+    check(label, at == mid && members(&next, mid) == 2, || {
+        format!("eve stands on step {at}; the groups on {low} (Ann), {mid} (Bea) and {high} (Dan)")
+    })?;
+    w.ok("eve's loan", "eve", loan.clone())?;
+    // THE FORCED-COVER PRICE SHE WAS SHOWN before she confirmed is the one she has, and it
+    // is her group's.
+    let (has, beas) = (
+        w.m.cover_line("eve", MK, w.now),
+        w.m.cover_line("bea", MK, w.now),
+    );
+    check(
+        "the forced-cover price she is shown before she confirms is the one she then has",
+        shown.is_some() && shown == has && has == beas,
+        || format!("she was shown {shown:?}; she has {has:?}; Bea, of her group, has {beas:?}"),
+    )?;
+
+    // WHAT SHE HOLDS BEYOND HER GROUP'S COUNT is not counted, and leaves when she says so.
+    let eve = w.m.s2.margin.positions[&("eve".to_string(), MK)].clone();
+    let extra = w.held("eve", QUOTE) - eve.held;
+    check(
+        "her group's collateral a unit is all that is counted of hers",
+        extra > 0
+            && margin::counted(eve.units + eve.extra, rung(mid)) == Some(eve.held - eve.allow),
+        || {
+            format!(
+                "her row holds {} and {} of it is counted for {eve:?}",
+                w.held("eve", QUOTE),
+                eve.held
+            )
+        },
+    )?;
+    let label = "what she holds beyond her group's count is free to take out";
+    w.ok(label, "eve", to_spot(QUOTE, extra / 2))?;
+    w.ok(label, "eve", to_spot(QUOTE, extra - extra / 2))?;
+    check(label, step(&w.m, "eve") == mid, || {
+        format!(
+            "after taking it out eve stands on step {}",
+            step(&w.m, "eve")
+        )
+    })?;
+
+    // ONLY WITH LESS THAN EVERY GROUP COUNTS IS SHE REFUSED, and the refusal says how much
+    // more joins the lowest: with that much she stands in Ann's group, with an atom fewer
+    // she is told one atom.
+    let label = "with less than every group counts she is told how much more she needs";
+    w.now += 3_000;
+    w.poke("the play: the average follows")?;
+    w.ok(
+        "the play: fay's collateral",
+        "fay",
+        to_margin(QUOTE, 300_000_000),
+    )?;
+    let told = match w.m.step(w.now, "fay", &loan) {
+        Err(t) => needs_more(&t).ok_or(format!("[{label}] her loan was refused: {t}"))?,
+        Ok(_) => return Err(format!("[{label}] her loan was accepted")),
+    };
+    let with = |more: u64| -> Result<i32, String> {
+        let mut m = w.m.clone();
+        m.apply(w.now, "fay", &to_margin(QUOTE, more))?;
+        let (next, _) = m.step(w.now, "fay", &loan)?;
+        Ok(step(&next, "fay"))
+    };
+    check(
+        label,
+        told > 1
+            && with(told) == Ok(low)
+            && with(told - 1).is_err_and(|t| needs_more(&t) == Some(1)),
+        || {
+            format!(
+                "she is told {told}; with that much more: {:?} (Ann's group is on {low}); with an atom fewer: {:?}",
+                with(told),
+                with(told - 1)
+            )
+        },
+    )
+}
+
+#[test]
+fn with_no_step_free_a_borrower_joins_the_nearest_group_that_counts_less_than_he_has() {
+    red(
+        "joining a group in use",
+        joining,
+        &[
+            (
+                Fault::JnAlways,
+                "while a step is free a borrower is filed by the ladder, on a step of his own",
+            ),
+            (
+                Fault::JnLowest,
+                "she joins the nearest group that counts less than she has",
+            ),
+            (
+                Fault::JnHigher,
+                "she joins the nearest group that counts less than she has",
+            ),
+            (
+                Fault::JnQuoteFreeStep,
+                "the forced-cover price she is shown before she confirms is the one she then has",
+            ),
+            (
+                Fault::JnExtraLocked,
+                "what she holds beyond her group's count is free to take out",
+            ),
+            (
+                Fault::JnFigureOff,
+                "with less than every group counts she is told how much more she needs",
+            ),
+        ],
+    );
 }
