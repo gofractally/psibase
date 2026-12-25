@@ -213,6 +213,10 @@ test("the outer record is a packed transaction and its proofs, as bytes written 
     assert.equal(hex(packSignedTransaction(bytes(transaction), [])), "08000000" + "08000000" + "21000000" + transaction);
 });
 
+test("the outer record packs to the file's bytes: every case of its list (no proof, one, two, an empty one, an empty one before another)", () => {
+    for (const c of signed.signedTransaction) assert.equal(hex(packSignedTransaction(bytes(c.transaction), c.proofs.map(bytes))), c.packed, c.name);
+});
+
 // ---- signed-transaction.json: the head a signer reads (claims.md, section 8) ----
 
 const headOf = (c) => ({
@@ -269,6 +273,12 @@ test("a head that contradicts itself is refused: an index that does not name its
 
 test("an index names the block the file says: every head and index of its list", () => {
     for (const c of signed.namedBlock) assert.equal(namedBlock(c.head, c.refBlockIndex), c.names, `head ${c.head}, index ${c.refBlockIndex}`);
+});
+
+// Which block a node names in the head it answers is the node's business (the file's list `headNamed`); a signer
+// only reads the answer. What this reader holds an answer to is that its index names its block under its own head.
+test("the block a node names for a head is the one its index names under that head: every case of the file's list", () => {
+    for (const c of signed.headNamed) assert.equal(namedBlock(c.headNum, c.refBlockIndex), c.refBlockNum, c.name);
 });
 
 // And the RULE itself, by walking the record a node keeps as its chain grows: every block is written to the slot

@@ -8,13 +8,14 @@ import { describe, expect, it } from "vitest";
 import { transactionBytes } from "@psibase/common-lib";
 
 import { fromHex, toHex } from "./host";
-import { type NextClaim, type NextTapos, type PackedAction, nextActionsOf, nextClaimsOf, nextTaposOf, packNextTransaction, packSignedTransaction, transactionOfSigned } from "./transaction";
+import { type NextClaim, type NextTapos, type PackedAction, nextActionsOf, nextClaimsOf, nextTaposOf, packNextTransaction, packSignedTransaction, signedOf, transactionOfSigned } from "./transaction";
 
 type HeaderCase = { expiration: string; flags: number; refBlockIndex: number; claimBudget: number; packed: string };
 type TransactionCase = { name: string; tapos: Omit<HeaderCase, "packed">; transaction: string };
 const file = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../../../../doc/consensus/vectors/signed-transaction.json"), "utf8")) as {
     header: HeaderCase[];
     transactions: TransactionCase[];
+    signedTransaction: { name: string; transaction: string; proofs: string[]; packed: string }[];
 };
 
 const taposOf = (t: Omit<HeaderCase, "packed">): NextTapos => ({ expiration: BigInt(t.expiration), flags: t.flags, refBlockIndex: t.refBlockIndex, claimBudget: t.claimBudget });
@@ -103,5 +104,12 @@ describe("the next form of a packed transaction (doc/consensus/claims.md)", () =
             "an empty proof between two": [Uint8Array.of(7), new Uint8Array(0), Uint8Array.of(8, 9)],
         };
         for (const [what, proofs] of Object.entries(proofSets)) expect(toHex(transactionBytes.packSignedTransaction(tx, proofs)), what).toBe(toHex(packSignedTransaction(tx, proofs)));
+    });
+    it("the outer record as this host packs it and reads it is the file's: every case of its list (no proof, one, two, an empty one, an empty one before another)", () => {
+        for (const c of file.signedTransaction) {
+            expect(toHex(packSignedTransaction(fromHex(c.transaction), c.proofs.map(fromHex))), c.name).toBe(c.packed);
+            const read = signedOf(fromHex(c.packed));
+            expect([toHex(read.transaction), read.proofs.map(toHex)], c.name).toEqual([c.transaction, c.proofs]);
+        }
     });
 });
