@@ -287,7 +287,7 @@ import { NEEDS_FUEL, WORDS_MAX, notTold, switchOff, wordsFault } from "./backgro
 import { failure } from "./failure";
 import { DOCK_APP } from "./origin";
 import { isShell } from "./shell";
-import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, SET_ROOTS, packPublishAccount, packPublishAppKey, packSetRoots, type AutoFillKept, NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathIfOf, setAppPathOf, signedOf, transferOf, autoFillRowOf } from "./transaction";
+import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, SET_ROOTS, packPublishAccount, packPublishAppKey, packSetRoots, type AutoFillKept, NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, nextActionsOf, nextClaimsOf, packTransaction, setAppPathIfOf, setAppPathOf, signedOf, transferOf, autoFillRowOf } from "./transaction";
 
 /**
  * One piece of evidence as the broker hands it on (`Submit.evidence`,
@@ -923,10 +923,10 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
  * claims and proofs. `whyNotSigned` below is the whole comparison, of the
  * signed transaction: use that where the bytes leave.
  */
-export const sameActions = (packed: Uint8Array, checked: Checked): boolean => {
+export const sameActions = (packed: Uint8Array, checked: Checked, form: SignedForm = PRESENT_FORM): boolean => {
     let actions: PackedAction[];
     try {
-        actions = actionsOf(packed);
+        actions = form.actionsOf(packed);
     } catch {
         return false;
     }
@@ -944,9 +944,25 @@ export const sameActions = (packed: Uint8Array, checked: Checked): boolean => {
  * open: the key it was asked to sign with (the public key's bytes, as a key
  * claim carries them) and the signature it answered. In the browser every
  * signature of the legacy path passes the frame's own `sign`
- * (supervisor.ts), which records them.
+ * (supervisor.ts), which records them. `digest`: the 32 bytes the key
+ * store was asked to sign, as that `sign` handed them over: what a
+ * transaction signed for a head is held to (signing-head.ts
+ * `whyNotForHead`).
  */
-export type KeyStoreSignature = { key: Uint8Array; signature: Uint8Array };
+export type KeyStoreSignature = { key: Uint8Array; signature: Uint8Array; digest?: Uint8Array };
+
+/**
+ * How a packed `Transaction` is read where it leaves: in the present form, or in the next (transaction.ts; doc/
+ * consensus/claims.md), whose header differs. A claim's 8 bytes are, in both, the verify service's account number.
+ * THE CHOICE LEAVES WITH THE PRESENT FORM: until then a transaction is read in the next form only where its
+ * signing read the chain's head the new way (supervisor.ts `hostSubmit`).
+ */
+export type SignedForm = { actionsOf: (packed: Uint8Array) => PackedAction[]; claimsOf: (packed: Uint8Array) => PackedClaim[] };
+const PRESENT_FORM: SignedForm = { actionsOf, claimsOf };
+export const NEXT_FORM: SignedForm = {
+    actionsOf: nextActionsOf,
+    claimsOf: (packed) => nextClaimsOf(packed).map((c) => ({ service: new DataView(c.verifier.buffer, c.verifier.byteOffset, 8).getBigUint64(0, true), data: c.data })),
+};
 
 const NOT_CHECKED = "the transaction about to be sent is not the one that was checked";
 /** Why an account's own way of signing is not one the host signs with. */
@@ -987,20 +1003,24 @@ const cannotUse = (how: string) =>
  * with the key that signed, not with a key read from the chain); and the
  * hash the signature is over (the chain's verify service checks the
  * signature against the transaction it receives).
+ * (A transaction of the NEXT form, `form`, is signed for a head: the block
+ * its header names, its budget and the hash its signature is over are then
+ * held BESIDE this comparison, where it is called, by signing-head.ts
+ * `whyNotForHead`.)
  * Synchronous: it is called where the bytes leave.
  */
-export const whyNotSigned = (signed: Uint8Array, checked: Checked, made: readonly KeyStoreSignature[]): string | undefined => {
+export const whyNotSigned = (signed: Uint8Array, checked: Checked, made: readonly KeyStoreSignature[], form: SignedForm = PRESENT_FORM): string | undefined => {
     try {
         let read: { transaction: Uint8Array; proofs: Uint8Array[] };
         let claims: PackedClaim[];
         try {
             read = signedOf(signed);
-            claims = claimsOf(read.transaction);
+            claims = form.claimsOf(read.transaction);
         } catch (e) {
             return `${NOT_CHECKED}: ${(e as Error).message}`;
         }
         const { transaction, proofs } = read;
-        if (!sameActions(transaction, checked)) return `${NOT_CHECKED}: its actions are not the checked actions`;
+        if (!sameActions(transaction, checked, form)) return `${NOT_CHECKED}: its actions are not the checked actions`;
         const n = checked.evidence.length;
         const keyClaim = (c: PackedClaim) => KEY_VERIFIERS.some((name) => c.service === accountNumber(name));
         // The key store's own: one claim of a key verifier; or none, and then no evidence.
