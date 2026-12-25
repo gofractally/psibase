@@ -22,6 +22,9 @@ import * as login from "../src/lib/admin-login.ts";
 import { readKey, writeKey } from "../src/lib/admin-key.ts";
 import { PRF_INPUT } from "../src/lib/vault-box.ts";
 import { vaultAdmin } from "../src/lib/vault-admin.ts";
+import { keyRoute } from "../src/lib/admin-key-route.ts";
+import { adminLoginStandIn } from "../e2e/admin-login-standin.mjs";
+import { nodeCurve } from "./fixtures/admin-key/node-curve.mjs";
 
 const { fromBase64Url, toBase64Url } = login;
 
@@ -301,30 +304,145 @@ test("what the vault says of a key is said of a key: its sentence about a passke
     assert.deepEqual(login.keyOutcome({ answer: "waiting", words: login.WAITING }), { answer: "waiting", words: login.KEY_WAITING });
     // (No box reached the node: of a key that is the page's failure to seal it, not a passkey that gives no secret.)
     assert.deepEqual(login.keyOutcome({ answer: "no-prf", words: login.NO_PRF }), { answer: "refused", words: login.KEY_NOT_SEALED });
-    assert.equal(login.KEY_NOT_SEALED, "This page could not seal the secret key for the node, so nothing was sent. Try again.");
+    assert.equal(login.KEY_NOT_SEALED, "This page could not seal the secret key for the node, so nothing was changed. Try again.");
     assert.deepEqual(login.keyOutcome({ answer: "unlocked" }), { answer: "unlocked" });
     assert.deepEqual(login.keyOutcome({ answer: "made" }), { answer: "made" });
     assert.equal(login.keyOutcome(undefined), undefined);
 });
 
-// ------------------------------------------------ the node's side of the key's way in is not built yet
+// ------------------------------------------------ the key's way in: what is sent, and what comes of it
 
-test("until the node takes a secret key, the page says so, sends nothing, and wipes the key", async () => {
-    // (PHASE 1 of gofractally/psibase#3019. The three requests of the key's way in are defined, `KeyRoute` in
-    // src/lib/admin-login.ts, and their network side waits for the service's design: this case is replaced by the
-    // messages' own when it is built.)
+const HOST = "x-admin.node.example:8080";
+const PASSWORD = "a-one-time-password";
+/** A browser's `fetch` onto the stand-in node (e2e/admin-login-standin.mjs: NOT the node's code), with its cookie. */
+const browser = (standIn) => {
     const sent = [];
-    const client = login.adminLogin(async (address, init) => {
-        sent.push([address, init]);
-        return new Response("{}", { status: 200 });
-    });
-    const waits = (e) => e instanceof login.AdminLoginError && e.message === login.KEY_ROUTE_WAITING;
-    assert.match(login.KEY_ROUTE_WAITING, /^[A-Z].*secret key.*\.$/);
-    await assert.rejects(client.keyPassword("the one-time password"), waits);
-    const enrolling = await readKey(KEY_TEXT);
-    await assert.rejects(client.enrollKey("the one-time password", enrolling), waits);
-    const signing = await readKey(KEY_TEXT);
-    await assert.rejects(client.signInKey(signing), waits);
-    assert.equal(sent.length, 0, "something was sent to a node that has no route for it");
-    for (const key of [enrolling, signing]) assert.equal(hex(key), "00".repeat(32));
+    const answers = [];
+    let cookie = "";
+    const ask = async (path, init = {}) => {
+        const method = init.method ?? "GET";
+        const text = typeof init.body === "string" ? init.body : "";
+        sent.push({ method, path, text, body: text ? JSON.parse(text) : undefined });
+        const answer = standIn.handle(method, path, { ...(method === "POST" ? { origin: `https://${HOST}` } : {}), ...(cookie ? { cookie } : {}) }, text);
+        answers.push({ path, signedIn: cookie !== "", body: answer.body });
+        if (answer.cookie !== undefined) cookie = answer.cookie.split(";")[0].endsWith("=") ? "" : answer.cookie.split(";")[0];
+        return new Response(answer.status === 204 ? null : answer.body, { status: answer.status, headers: answer.contentType ? { "Content-Type": answer.contentType } : {} });
+    };
+    return { ask, sent, answers, signOut: () => (cookie = "") };
+};
+/** A node armed with the one-time password, a browser at it, and the key's way in as the page has it. */
+const armed = () => {
+    const standIn = adminLoginStandIn({ host: HOST, rootHost: "node.example", password: PASSWORD });
+    const b = browser(standIn);
+    const curve = nodeCurve();
+    return { standIn, b, curve, keys: keyRoute(b.ask, curve), client: login.adminLogin(b.ask) };
+};
+/** Whether any of these texts holds the key, the unlock secret, or the key's text, in a form a page would write. */
+const holds = (texts, ...secrets) => texts.some((text) => secrets.some((bytes) => [hex(bytes), Buffer.from(bytes).toString("base64url"), Buffer.from(bytes).toString("base64")].some((form) => text.includes(form))) || text.includes(KEY_TEXT));
+
+test("set-up by key: the one-time password is checked without being spent, then the key's public half and its proof are sent", async () => {
+    const { standIn, b, curve, keys, client } = armed();
+    // A wrong password: the node's words, and nothing is sent after the one request.
+    await assert.rejects(keys.keyPassword("not the password"), (e) => e instanceof login.AdminLoginError && e.status === 403 && e.message === "Wrong password.");
+    assert.deepEqual(b.sent.map((r) => r.path), ["/admin-login/key/enroll/begin"]);
+    // The right one: the node says so, spends nothing, and has no admin yet.
+    await keys.keyPassword(PASSWORD);
+    assert.deepEqual(b.sent.at(-1).body, { password: PASSWORD });
+    let state = await client.state();
+    assert.deepEqual([state.enrolled, state.armed, state.keyAdmin, state.signedIn], [false, true, false, false]);
+
+    const key = await readKey(KEY_TEXT);
+    const before = b.sent.length;
+    assert.deepEqual(await keys.enrollKey(PASSWORD, key), { answer: "made" });
+    const [begin, finish] = b.sent.slice(before);
+    assert.deepEqual([begin.path, begin.body], ["/admin-login/key/enroll/begin", { password: PASSWORD }]);
+    assert.equal(finish.path, "/admin-login/key/enroll/finish");
+    // The challenge that was given, the public half, the proof, and the unlock secret in its box: no more.
+    assert.deepEqual(Object.keys(finish.body).sort(), ["box", "challenge", "publicKey", "signature"]);
+    assert.equal(fromBase64Url(finish.body.publicKey).length, 91);
+    assert.equal(fromBase64Url(finish.body.signature).length, 64);
+    assert.equal(fromBase64Url(finish.body.box).length, 125);
+    // The node has an admin now, who is a key and is signed in; the password is spent.
+    state = await client.state();
+    assert.deepEqual([state.enrolled, state.armed, state.keyAdmin, state.signedIn], [true, false, true, true]);
+    assert.equal(standIn.state.passkey.publicKey, finish.body.publicKey);
+    assert.equal(login.screenFor(state), "admin");
+    // The 32 bytes never left the page, and neither did the unlock secret in the clear; the key and the scalars made from it are wiped.
+    assert.equal(holds(b.sent.map((r) => `${r.path} ${r.text}`), BYTES, Buffer.from(VECTOR_U, "hex")), false, "a request holds the key");
+    assert.equal(hex(key), "00".repeat(32));
+    assert.ok(curve.seen.length >= 2);
+    for (const scalar of curve.seen) assert.equal(hex(scalar), "00".repeat(32));
+    // A second set-up is refused: there is an admin.
+    await assert.rejects(keys.enrollKey(PASSWORD, await readKey(KEY_TEXT)), (e) => e.status === 409);
+});
+
+test("sign-in by key: the proof and the box for a challenge of the node's, and the vault is unlocked by it", async () => {
+    const { standIn, b, keys, client } = armed();
+    await keys.enrollKey(PASSWORD, await readKey(KEY_TEXT));
+    await client.signOut();
+    standIn.lockVault();
+    let state = await client.state();
+    assert.deepEqual([state.keyAdmin, state.signedIn], [true, false]);
+    assert.equal(login.screenFor(state), "sign-in");
+
+    const key = await readKey(KEY_TEXT);
+    const before = b.sent.length;
+    assert.deepEqual(await keys.signInKey(key), { answer: "unlocked" });
+    const [begin, finish] = b.sent.slice(before);
+    assert.deepEqual([begin.path, begin.body], ["/admin-login/key/begin", {}]);
+    assert.equal(finish.path, "/admin-login/key/finish");
+    assert.deepEqual(Object.keys(finish.body).sort(), ["box", "challenge", "signature"]);
+    assert.equal(hex(key), "00".repeat(32));
+    state = await client.state();
+    assert.equal(state.signedIn, true);
+    assert.equal(holds(b.sent.map((r) => `${r.path} ${r.text}`), BYTES, Buffer.from(VECTOR_U, "hex")), false);
+    // A proof is used once: the same finish again is refused, in the node's words.
+    const again = await b.ask("/admin-login/key/finish", { method: "POST", body: finish.text });
+    assert.equal(again.status, 403);
+});
+
+test("a key that is not the admin's is refused before the vault is asked, said of a key, and signs nobody in", async () => {
+    const { standIn, b, keys, client } = armed();
+    await keys.enrollKey(PASSWORD, await readKey(KEY_TEXT));
+    await client.signOut();
+    const asked = standIn.state.vaultAsked ?? 0;
+    const other = await readKey("KwdMAjGmerYanjeui5SHS7JkmpZvVipYvB2LJGU1ZxJwYvP98617");
+    await assert.rejects(keys.signInKey(other), (e) => e instanceof login.AdminLoginError && e.status === 403 && e.message === login.KEY_WRONG && !e.message.includes("KwdMAj"));
+    assert.equal(hex(other), "00".repeat(32));
+    assert.equal(standIn.state.vaultAsked ?? 0, asked, "the vault was asked about a key that is not the admin's");
+    assert.equal((await client.state()).signedIn, false);
+    assert.equal(b.sent.at(-2).path, "/admin-login/key/finish");
+});
+
+test("nothing made from the key is told to a visitor who is not signed in, and the page needs none of it", async () => {
+    // (Of the stand-in, which is written as the node is described; the node's own test holds the node to it.)
+    const { standIn, b, keys, client } = armed();
+    await keys.enrollKey(PASSWORD, await readKey(KEY_TEXT));
+    await client.signOut();
+    await client.state();
+    await keys.signInKey(await readKey(KEY_TEXT));
+    const publicKey = fromBase64Url(standIn.state.passkey.publicKey);
+    const identifier = fromBase64Url(standIn.state.passkey.id);
+    const toStrangers = b.answers.filter((a) => !a.signedIn).map((a) => `${a.path} ${a.body}`);
+    assert.ok(toStrangers.some((text) => text.startsWith("/admin-login/key/begin ")));
+    assert.ok(toStrangers.some((text) => text.startsWith("/admin-login/state ")));
+    for (const text of toStrangers) for (const bytes of [publicKey, identifier]) for (const form of [hex(bytes), Buffer.from(bytes).toString("base64url"), Buffer.from(bytes).toString("base64")]) assert.equal(text.includes(form), false, text.slice(0, 60));
+    // A begin's answer: the challenge, the host, the vault's challenge.
+    const begun = JSON.parse(b.answers.findLast((a) => a.path === "/admin-login/key/begin").body);
+    assert.deepEqual(Object.keys(begun).sort(), ["challenge", "rpId", "vault"]);
+});
+
+test("a node whose admin is a passkey, or that has none, refuses a key in words; a node that gives no vault challenge is set up without a box", async () => {
+    const { standIn, keys } = armed();
+    await assert.rejects(keys.signInKey(await readKey(KEY_TEXT)), (e) => e.status === 409 && e.message === "This node has no admin yet");
+    standIn.state.passkey = { id: "AAAA", publicKey: "AAAA" };
+    const key = await readKey(KEY_TEXT);
+    await assert.rejects(keys.signInKey(key), (e) => e.status === 409 && e.message === "This node's admin signs in with a passkey");
+    assert.equal(hex(key), "00".repeat(32));
+    // No vault to make a box for (a node without one): the set-up stands, and says nothing of a vault.
+    const bare = armed();
+    bare.standIn.state.vaultSilent = true;
+    assert.equal(await bare.keys.enrollKey(PASSWORD, await readKey(KEY_TEXT)), undefined);
+    assert.deepEqual(Object.keys(bare.b.sent.at(-1).body).sort(), ["challenge", "publicKey", "signature"]);
+    assert.equal((await bare.client.state()).keyAdmin, true);
 });

@@ -257,6 +257,9 @@ test("the key's way is never the first thing offered: one link under the passkey
     assert.equal(gate.split("<OtherOptionsScreen").length - 1, 1);
     assert.match(gate, /other \? \(\s*<OtherOptionsScreen/);
     assert.match(gate, /useState\(false\)/);
+    // The key's requests are made by the one thing that makes them, with the page's curve; the passkey's sign-in has none of it.
+    assert.match(gate, /const keys = keyRoute\(undefined, pageCurve\);/);
+    assert.equal(gate.split("node={keys}").length - 1, 2);
 });
 
 test("the words of the layout", () => {
@@ -266,6 +269,7 @@ test("the words of the layout", () => {
         "without a passkey",
         "A secret key takes the passkey's place. Whoever holds it is this node's admin. The node keeps no copy of it. Keep it in your password manager.",
         "A key of your own must be a well-formed secret key",
+        "Use a key that was made at random. A key made from a phrase can be guessed by someone who copies the node's disk.",
         "One-time password",
         "Make a new secret key for me",
         "Use a secret key I already have",

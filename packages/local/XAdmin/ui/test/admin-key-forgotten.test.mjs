@@ -77,7 +77,12 @@ const setup = await import("../src/lib/admin-key-setup.ts");
 const login = await import("../src/lib/admin-login.ts");
 const vaultAdminModule = await import("../src/lib/vault-admin.ts");
 const vaultBox = await import("../src/lib/vault-box.ts");
-const modules = { key, setup, login, vaultAdminModule, vaultBox };
+const proof = await import("../src/lib/admin-key-proof.ts");
+const route = await import("../src/lib/admin-key-route.ts");
+const touch = await import("../src/lib/vault-touch.ts");
+const { adminLoginStandIn } = await import("../e2e/admin-login-standin.mjs");
+const { nodeCurve } = await import("./fixtures/admin-key/node-curve.mjs");
+const modules = { key, setup, login, vaultAdminModule, vaultBox, proof, route, touch };
 
 const hex = (bytes) => Buffer.from(bytes).toString("hex");
 
@@ -155,6 +160,25 @@ const everything = async () => {
     await vault.touchByKey(ask);
     await vault.change("set-secret", "x-signup.github", { key: ask, development: false, value: "v" });
     await vault.change("remove-secret", "x-signup.github", { key: ask, development: false });
+    // The key's own way in, against a stand-in node: set up, signed out, signed in. The sign-in key's scalar is
+    // followed too (each array the curve was handed).
+    const standIn = adminLoginStandIn({ host: "x-admin.node.example:8080", rootHost: "node.example", password: "a-one-time-password" });
+    let cookie = "";
+    const curve = nodeCurve();
+    const keys = route.keyRoute(async (path, init = {}) => {
+        const text = typeof init.body === "string" ? init.body : "";
+        n.sent.push(`${path} ${text}`);
+        const answer = standIn.handle(init.method ?? "GET", path, { origin: "https://x-admin.node.example:8080", ...(cookie ? { cookie } : {}) }, text);
+        if (answer.cookie !== undefined) cookie = answer.cookie.split(";")[0];
+        return new Response(answer.body, { status: answer.status });
+    }, curve);
+    await keys.keyPassword("a-one-time-password");
+    await setup.setUpOwnKey({ enrollKey: (password, bytes) => keys.enrollKey(password, keep("the set-up's request", bytes)) }, "a-one-time-password", TEXT);
+    cookie = "";
+    await setup.signInByKey({ signInKey: (bytes) => keys.signInKey(keep("the sign-in's request", bytes)) }, TEXT);
+    assert.equal(curve.seen.length, 4);
+    for (const scalar of curve.seen) wiped.push(hold("the sign-in key's scalar", scalar));
+    curve.seen.length = 0;
     // The key this test knows is the LAST one written, as it is the last one read: what would keep "the last key" or
     // "the last text" keeps one that the walk through the exports can tell.
     const known = hold("writeKey", new Uint8Array(Buffer.from(BYTES, "hex")));
@@ -182,9 +206,9 @@ test("making, reading and using a key touches no storage, cookie, address, log o
     assert.deepEqual(touched, [], "the page reached for a place to keep or send something");
     assert.deepEqual(logged, [], "the page wrote to the log");
     // What went to the node: the vault's own paths, and nothing of the key or of the unlock secret in the clear.
-    assert.equal(sent.length, 5);
+    assert.equal(sent.length, 10);
     for (const request of sent) {
-        assert.match(request, /^\/vault\/(challenge|set-secret|remove-secret) /);
+        assert.match(request, /^\/(vault\/(challenge|set-secret|remove-secret)|admin-login\/key\/(enroll\/)?(begin|finish)) /);
         for (const form of FORMS) assert.equal(request.includes(form), false, "a request holds the key");
     }
 });
@@ -243,7 +267,7 @@ test("the array that held a key is not reachable once it was used: the collector
 
     // Every array that held a key, from each way a key comes to the page. (The fault: a module, a closure or a cache
     // that still holds one. `let last = key` at the top of a file is enough to fail this.)
-    assert.equal(held.length, 12);
+    assert.equal(held.length, 18);
     for (const [name, ref, length] of held) {
         assert.equal(length, 32, name);
         assert.equal(ref.deref(), undefined, `${name}: the array that held the key is still reachable from the page`);
@@ -260,7 +284,7 @@ test("the files that handle a key have nothing at module level that can change, 
         readFileSync(new URL(`../src/lib/${file}`, import.meta.url), "utf8")
             .replace(/\/\*[\s\S]*?\*\//g, "")
             .replace(/^\s*\/\/.*$/gm, "");
-    for (const file of ["admin-key.ts", "admin-key-setup.ts"]) {
+    for (const file of ["admin-key.ts", "admin-key-setup.ts", "admin-key-proof.ts", "admin-key-route.ts"]) {
         const text = source(file);
         const lines = text.split("\n");
         let constants = 0;
@@ -281,6 +305,8 @@ test("the files that handle a key have nothing at module level that can change, 
     }
     assert.doesNotMatch(source("admin-key.ts"), /^\s*import\b/m, "admin-key.ts imports nothing: only the browser's own");
     for (const [, from] of source("admin-key-setup.ts").matchAll(/from\s+"([^"]+)"/g)) assert.match(from, /^\.\/(admin-key|admin-login)\.ts$/);
+    // What makes the proof and what sends it bring in nothing but the page's own files beside them: no package.
+    for (const file of ["admin-key-proof.ts", "admin-key-route.ts"]) for (const [, from] of source(file).matchAll(/from\s+"([^"]+)"/g)) assert.match(from, /^\.\/(admin-key-proof|admin-login|vault-box)\.ts$/, file);
     // The two older files a key passes through have no variable at module level either.
     for (const file of ["vault-admin.ts", "vault-box.ts", "admin-login.ts"])
         for (const line of source(file).split("\n")) assert.doesNotMatch(line, /^(export\s+)?(let|var)\b/, `${file}: ${line}`);

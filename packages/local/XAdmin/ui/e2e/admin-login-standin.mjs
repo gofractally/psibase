@@ -25,6 +25,16 @@
 // to a visitor the stand-in takes for an admin; `lockVault()` is a restart
 // of the node, or an admin's lock. The real vault's rules (admins,
 // approval, the master key) are not here.
+//
+// AN ADMIN WHOSE WAY IN IS A SECRET KEY (gofractally/psibase#3019): the four
+// `/admin-login/key/...` routes, as the node's are described: the one-time
+// password (the same five wrong tries as a passkey's enrolment), a
+// challenge that is used once and for what it was given for, and a proof
+// that is checked with the public key that was enrolled BEFORE the vault
+// is asked anything: the signature over the label, the purpose, this
+// host, the challenge and the hash of the box. A `begin` gives the
+// challenge and the vault's, and nothing made from the key. A node whose
+// admin is a key refuses the passkey's two routes, and the other way round.
 import crypto from "node:crypto";
 
 const B64URL = /^[A-Za-z0-9_-]+$/;
@@ -35,6 +45,8 @@ const sha256 = (bytes) => crypto.createHash("sha256").update(bytes).digest();
 const COOKIE = "__Host-ADMIN";
 
 export const VAULT_REFUSAL = "this passkey cannot unlock the node's vault";
+export const KEY_REFUSAL = "This is not the secret key of this node's admin";
+const KEY_PROOF = "psibase node admin key proof v1";
 const UNLOCK_BOX = Buffer.from("psibase node vault unlock box v1");
 
 /** What was sealed to `key` (an ECDH object) with `context`, or nothing: the vault's `open_box`. */
@@ -159,6 +171,23 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
         return undefined;
     };
 
+    /** Whether `body.signature` is the proof of the key whose public half is `publicKey` (base64url, DER), for `purpose`, here, with the challenge and the box of `body`. */
+    const proven = (body, purpose, publicKey) => {
+        const box = typeof body.box === "string" && B64URL.test(body.box) ? bytesOf(body.box) : Buffer.alloc(0);
+        const zero = Buffer.from([0]);
+        const message = Buffer.concat([Buffer.from(KEY_PROOF), zero, Buffer.from(purpose), zero, Buffer.from(rpId), zero, Buffer.from(body.challenge), zero, sha256(box)]);
+        try {
+            const key = crypto.createPublicKey({ key: bytesOf(publicKey), format: "der", type: "spki" });
+            if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1") return false;
+            const signature = bytesOf(body.signature);
+            return signature.length === 64 && crypto.verify("sha256", message, { key, dsaEncoding: "ieee-p1363" }, signature);
+        } catch {
+            return false;
+        }
+    };
+    /** A challenge of this kind, taken: true once. */
+    const taken = (made, kind) => s.challenges.get(made) === kind && s.challenges.delete(made);
+
     /** Answers a request: `{ status, body, contentType?, cookie? }`. `headers`: lower-case names. */
     const handle = (method, path, headers, text) => {
         if (path === "/vault") {
@@ -172,7 +201,7 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
         if (path === "/admin-login/state") {
             if (method !== "GET") return refuse(405, "GET only");
             const signedIn = !!sessionOf(headers);
-            return { ...json(200, { enrolled: !!s.passkey, armed: armed(), signedIn, authorized: signedIn || s.authorizedOtherwise, rpId, rootHost }), cacheControl: "no-store" };
+            return { ...json(200, { enrolled: !!s.passkey, armed: armed(), keyAdmin: !!s.passkey?.key, signedIn, authorized: signedIn || s.authorizedOtherwise, rpId, rootHost }), cacheControl: "no-store" };
         }
         if (method !== "POST") return refuse(405, "POST only");
         if (headers.origin !== origin) return refuse(403, "A request to the admin sign-in has to come from the admin page itself.");
@@ -223,12 +252,56 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
                 // A passkey that gave its secret at its making: the vault is asked with the enrolment.
                 return signIn(body.box !== undefined && kept ? unlock(kept, body.box) : undefined);
             }
+            case "/admin-login/key/enroll/begin": {
+                if (s.passkey) return refuse(409, "This node already has an admin.");
+                if (!armed()) return refuse(409, "Enrolment is not open on this node.");
+                if (body.password !== s.password) {
+                    // (The passkey's counter: five wrong tries in all, by either route.)
+                    s.wrong += 1;
+                    return refuse(403, s.wrong >= 5 ? "Wrong password. Enrolment is closed until the node is started again." : "Wrong password.");
+                }
+                const made = challenge("key-enroll");
+                return json(200, { challenge: made, rpId, ...vaultChallenge(made) });
+            }
+            case "/admin-login/key/enroll/finish": {
+                if (s.passkey) return refuse(409, "This node already has an admin.");
+                if (!armed()) return refuse(409, "Enrolment is not open on this node.");
+                const lacking = fields(body, ["challenge", "publicKey", "signature"]);
+                if (lacking) return refuse(400, `${lacking} is missing, or is not base64url.`);
+                const kept = s.vaultChallenges.get(body.challenge);
+                s.vaultChallenges.delete(body.challenge);
+                if (!taken(body.challenge, "key-enroll")) return refuse(400, "The challenge was not given for a set-up by secret key, was used, or has expired.");
+                if (!proven(body, "enroll", body.publicKey)) return refuse(400, "The secret key's proof was not accepted.");
+                s.passkey = { id: b64(sha256(bytesOf(body.publicKey))), publicKey: body.publicKey, key: true };
+                s.password = undefined; // Spent.
+                return signIn(body.box !== undefined && kept ? unlock(kept, body.box) : undefined);
+            }
+            case "/admin-login/key/begin": {
+                if (!s.passkey?.key) return refuse(409, s.passkey ? "This node's admin signs in with a passkey" : "This node has no admin yet");
+                const made = challenge("key-sign-in");
+                // The challenge and the vault's: nothing that is made from the key.
+                return json(200, { challenge: made, rpId, ...vaultChallenge(made) });
+            }
+            case "/admin-login/key/finish": {
+                if (!s.passkey?.key) return refuse(409, s.passkey ? "This node's admin signs in with a passkey" : "This node has no admin yet");
+                const lacking = fields(body, ["challenge", "signature"]);
+                if (lacking) return refuse(403, `${lacking} is missing, or is not base64url.`);
+                const kept = s.vaultChallenges.get(body.challenge);
+                s.vaultChallenges.delete(body.challenge);
+                if (!taken(body.challenge, "key-sign-in")) return refuse(403, "The challenge was not given for a sign-in by secret key, was used, or has expired.");
+                // The proof first: a key that is not the admin's does not reach the vault.
+                if (!proven(body, "sign-in", s.passkey.publicKey)) return refuse(403, KEY_REFUSAL);
+                s.vaultAsked = (s.vaultAsked ?? 0) + 1;
+                return signIn(unlock(kept, body.box));
+            }
             case "/admin-login/begin": {
+                if (s.passkey?.key) return refuse(409, "This node's admin signs in with a secret key");
                 if (!s.passkey) return refuse(409, "No passkey is enrolled for this node's admin.");
                 const made = challenge("sign-in");
                 return json(200, { challenge: made, rpId, credentialIds: [s.passkey.id], timeout: 120000, ...vaultChallenge(made) });
             }
             case "/admin-login/finish": {
+                if (s.passkey?.key) return refuse(409, "This node's admin signs in with a secret key");
                 if (!s.passkey) return refuse(403, "No passkey is enrolled for this node's admin.");
                 const lacking = fields(body, ["challenge", "credentialId", "clientDataJSON", "authenticatorData", "signature"]);
                 if (lacking) return refuse(403, `${lacking} is missing, or is not base64url.`);
