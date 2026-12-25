@@ -57,6 +57,32 @@ fn a_transaction(head: &SigningHead) -> Transaction {
     }
 }
 
+/// A program that packs by itself is given the bytes to sign only for a
+/// header that names the head's block: a signature for one block under a
+/// header that names another is one every node refuses.
+#[test]
+fn the_bytes_to_sign_are_given_only_under_a_header_that_names_the_heads_block() {
+    let head = head_at(&block_id(387, 0x11));
+    let packed = psio::to_pssz(&a_transaction(&head));
+    let id = sha256(&packed);
+    assert_eq!(packed[..4], [0x15, 0, 0, 0]);
+    assert_eq!(
+        head.bytes_to_sign(&packed),
+        Some(signed_hash_preimage(&head.refBlockId, &id))
+    );
+    assert_eq!(sha256(&head.bytes_to_sign(&packed).unwrap()), head.signed_hash(&id));
+    // The same transaction with the index of another block
+    let mut other = a_transaction(&head);
+    other.tapos.refBlockIndex ^= 1;
+    assert_eq!(head.bytes_to_sign(&psio::to_pssz(&other)), None);
+    // A head of another block whose index is not this one
+    let later = head_at(&block_id(388, 0x11));
+    assert_eq!(later.bytes_to_sign(&packed), None);
+    // Not a transaction at all
+    assert_eq!(head.bytes_to_sign(&packed[..10]), None);
+    assert_eq!(head.bytes_to_sign(&[]), None);
+}
+
 #[test]
 fn a_signature_is_for_one_block_and_no_other() {
     let key = a_key();
