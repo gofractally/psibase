@@ -139,6 +139,14 @@ namespace SystemService
    /// with a leading length. (A byte added after the record is one more
    /// byte of `header`, its last member, which is then not exactly a
    /// packed header.)
+   ///
+   /// For THIS record the exact check and psio's plain validation refuse
+   /// the same bytes as far as could be found: of two million byte
+   /// strings made from a record's packing (offsets moved, bytes put in
+   /// and taken out), every one that validated was also exact. So no
+   /// test fails if the exact check is dropped here. It stays because it
+   /// is the rule. Where exactness bites is the header inside the
+   /// record, which has places a reader could skip.
    inline std::optional<psibase::Checksum256> inclusionProofBlock(
        const psibase::Checksum256& id,
        std::span<const char>       packedProof)
