@@ -21,11 +21,13 @@
 // src/lib/admin-key-setup.ts, which is tested by itself; the screens call
 // those steps and nothing else sends anything.
 //
-// THE PAGE KEEPS NOTHING OF THE KEY. A typed key is read from its field
-// when the form is sent and is not put in the screen's state; its 32 bytes
-// are wiped when the node has answered (`withKey`). A made key's text is in
-// this screen's state while it is shown, and is gone when the screen is.
-// Nothing here writes to a storage, to the address or to a log.
+// THE PAGE KEEPS NOTHING OF THE KEY. A typed key is taken out of its field
+// when the form is sent (the steps named `…Typed`: the field is empty
+// before the node is asked anything, whatever comes of it) and is not put
+// in the screen's state; its 32 bytes are wiped when the node has answered
+// (`withKey`). A made key's text is in this screen's state while it is
+// shown, and is gone when the screen is. Nothing here writes to a storage,
+// to the address or to a log.
 //
 // THE FIELDS ARE PASSWORDS TO A BROWSER, ON PURPOSE: the key is meant to be
 // kept in a password manager, which goes by a field's type and its
@@ -69,13 +71,13 @@ import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 import { RadioGroup, RadioGroupItem } from "@shared/shadcn/ui/radio-group";
 
-import { readKey } from "../lib/admin-key";
 import {
+    confirmKeyTyped,
     finishMadeKey,
     keyNotGiven,
     makeAdminKey,
-    setUpOwnKey,
-    signInByKey,
+    setUpOwnKeyTyped,
+    signInByKeyTyped,
 } from "../lib/admin-key-setup";
 import {
     type AdminLoginState,
@@ -86,8 +88,6 @@ import { Failure, Note, Screen, hostOf, said } from "./screens";
 
 /** The node's own name for its admin: what a password manager files the key under. */
 const ADMIN_NAME = "admin";
-
-const NO_KEY_TYPED = "Paste or type the secret key first.";
 
 /**
  * Whose password the key is, for a password manager: a field it reads and
@@ -137,16 +137,13 @@ export const OtherOptionsScreen = ({
     const next = async (event: FormEvent) => {
         event.preventDefault();
         if (busy || !password) return;
-        if (choice === "own" && !own.current?.value.trim()) {
-            setFailure(NO_KEY_TYPED);
-            return;
-        }
         setBusy(true);
         setFailure(undefined);
         setNote(undefined);
         try {
             if (choice === "make") setMade(await makeAdminKey(node, password));
-            else await onDone(await setUpOwnKey(node, password, own.current?.value));
+            // (The key's field is empty from here on, whatever the node says.)
+            else await onDone(await setUpOwnKeyTyped(node, password, own.current));
         } catch (e) {
             setFailure(said(e));
         } finally {
@@ -414,14 +411,11 @@ export const KeySignInScreen = ({
     const signIn = async (event: FormEvent) => {
         event.preventDefault();
         if (busy) return;
-        if (!field.current?.value.trim()) {
-            setFailure(NO_KEY_TYPED);
-            return;
-        }
         setBusy(true);
         setFailure(undefined);
         try {
-            await onDone(await signInByKey(node, field.current.value));
+            // (The key's field is empty from here on, whatever the node says.)
+            await onDone(await signInByKeyTyped(node, field.current));
         } catch (e) {
             setFailure(said(e));
         } finally {
@@ -531,20 +525,16 @@ export const KeyConfirmHost = ({ children }: { children: ReactNode }) => {
         event.stopPropagation();
         const asked = waiting.current;
         if (!asked) return;
-        if (!field.current?.value.trim()) {
-            setFailure(NO_KEY_TYPED);
-            return;
-        }
         try {
-            // Read here: a text that is no key is said in the box, which stays up, and nothing is sent.
-            const key = await readKey(field.current.value);
+            // Read here, and taken out of the field: a text that is no key is said in the box, which stays up
+            // with its field empty, and nothing is sent.
+            const key = await confirmKeyTyped(field.current);
             if (waiting.current !== asked) {
                 // The box was closed meanwhile: nobody is waiting for these bytes.
                 key.fill(0);
                 return;
             }
             waiting.current = undefined;
-            if (field.current) field.current.value = "";
             setOpen(false);
             asked.give(key);
         } catch (e) {

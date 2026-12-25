@@ -28,7 +28,9 @@
 //   4. A second node, "Use a secret key I already have": free text and hex
 //      are refused on the page before anything is sent; a well-formed key
 //      sets the node up in one press, and signs in afterwards.
-//   5. Nothing of a key is kept: after each screen closes no storage,
+//   5. Nothing of a key is kept: a key's field is empty as soon as its
+//      form was sent, also when the screen stays up after a refusal; after
+//      each screen closes no storage,
 //      cookie, address, request or field holds it; and while a screen of
 //      the set-up or of the sign-in is up, no host but the page's own is
 //      asked anything.
@@ -342,6 +344,12 @@ const paste = async (p, id, text) => {
     expect((await field.inputValue()) === text, `the field ${id} does not hold what was pasted into it`);
 };
 
+/** The field `id` holds nothing: a key that was typed is taken out of its field when the form is sent, whatever comes of it. */
+const fieldEmptied = async (p, id, when) => {
+    await p.page.waitForFunction((selector) => document.querySelector(selector)?.value === "", sel(id), { timeout: T }).catch(() => undefined);
+    expect((await p.page.locator(sel(id)).inputValue()) === "", `the field ${id} still holds what was typed, ${when}`);
+};
+
 /**
  * What a password manager goes by, of the field `id`: its type, its
  * autocomplete and its name, and whether a field that says whose password
@@ -573,6 +581,7 @@ await step("a key with one character changed: refused on the page, and nothing i
     await paste(v, "admin-key-sign-in-key", mistyped);
     await v.page.click(sel("admin-key-sign-in-send"));
     await refusedWith(v, MISTAKE);
+    await fieldEmptied(v, "admin-key-sign-in-key", "after a text that is no key was refused");
     await pause(1000);
     same(keyAsked(v) - before, 0, "requests to /admin-login/key/ for a text that is no key");
     same(posted(v) - posts, 0, "requests that sent anything");
@@ -594,6 +603,7 @@ await step("a well-formed key that is not the admin's: refused by the node, in t
     same(finish.status, 403, `the node's answer (${JSON.stringify(finish.answer)})`);
     await refusedWith(v, /^This is not the secret key of this node's admin\.$/);
     same(await errorText(v), KEY_WRONG, "what the screen says");
+    await fieldEmptied(v, "admin-key-sign-in-key", "after the node refused a key that is not the admin's");
     same(node.state.vaultAsked ?? 0, 0, "times the node's vault was asked by a key that is not the admin's");
     await waitFor(v, "admin-key-sign-in");
     same(await count(v, "admin-pages"), 0, "the admin pages");
@@ -675,6 +685,7 @@ await step("\"Use a secret key I already have\": free text and hex are refused o
         await w.page.click(sel("admin-key-continue"));
         const words = await refusedWith(w, pattern);
         expect(/^This is not a secret key/.test(words), `${what}: the screen says "${words}"`);
+        await fieldEmptied(w, "admin-key-own", `after ${what} was refused`);
         await pause(1000);
         same(keyAsked(w), 0, `requests to /admin-login/key/ for ${what}`);
         same(posted(w) - posts, 0, `requests that sent anything for ${what}`);

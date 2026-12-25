@@ -17,7 +17,15 @@
 // A key's bytes exist from the moment its text is read until the node has
 // answered, and are wiped then (`withKey`). Nothing is kept here: this
 // file has no variable at module level.
-import { newKeyText, withKey } from "./admin-key.ts";
+//
+// A TYPED KEY DOES NOT STAY IN ITS FIELD. The screens hand the field itself
+// to the steps named `…Typed`, which take the text out of it
+// (`takeKeyText`): the field is empty before the node is asked anything,
+// and so whatever comes of it. A sign-in that keeps its screen up (a key
+// that is not the admin's, a vault that does not unlock, a node that does
+// not answer) leaves no key in the document; neither does a text that is
+// no key, which may be the key but for one character.
+import { newKeyText, readKey, withKey } from "./admin-key.ts";
 import type { KeyRoute, VaultOutcome } from "./admin-login.ts";
 
 export const KEEP_FIRST =
@@ -66,6 +74,47 @@ export const signInByKey = (
     node: Pick<KeyRoute, "signInKey">,
     text: unknown,
 ): Promise<VaultOutcome | undefined> => withKey(text, (key) => node.signInKey(key));
+
+/** All these steps need of a field a key is typed or pasted into: what it holds. */
+export interface KeyField {
+    value: string;
+}
+
+export const NO_KEY_TYPED = "Paste or type the secret key first.";
+
+/**
+ * The text of a key's field, TAKEN OUT OF IT: the field is emptied as it is
+ * read, on every path. Nothing typed (or no field): said so, and nothing
+ * is asked of anybody.
+ */
+export const takeKeyText = (field: KeyField | null | undefined): string => {
+    const text = field?.value ?? "";
+    if (field) field.value = "";
+    if (!text.trim()) throw new Error(NO_KEY_TYPED);
+    return text;
+};
+
+/** "Continue" with "Use a secret key I already have", from the key's field, which is empty from here on. */
+export const setUpOwnKeyTyped = async (
+    node: Pick<KeyRoute, "enrollKey">,
+    password: string,
+    field: KeyField | null | undefined,
+): Promise<VaultOutcome | undefined> => setUpOwnKey(node, password, takeKeyText(field));
+
+/** "Sign in", from the key's field, which is empty from here on. */
+export const signInByKeyTyped = async (
+    node: Pick<KeyRoute, "signInKey">,
+    field: KeyField | null | undefined,
+): Promise<VaultOutcome | undefined> => signInByKey(node, takeKeyText(field));
+
+/**
+ * "Confirm" in the box that asks for the key at a change to the vault: the
+ * key's 32 bytes, for whoever asked (who wipes them), from the box's
+ * field, which is empty from here on.
+ */
+export const confirmKeyTyped = async (
+    field: KeyField | null | undefined,
+): Promise<Uint8Array> => readKey(takeKeyText(field));
 
 /**
  * The box that asks for the key at a change to the vault was closed: the
