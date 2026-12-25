@@ -10,11 +10,11 @@
 use serde_json::{json, Value};
 
 pub struct V {
-    v: Value,
-    clock: u32,
+    pub(crate) v: Value,
+    pub(crate) clock: u32,
 }
 
-type Step = (&'static str, Value);
+pub(crate) type Step = (&'static str, Value);
 
 const RICH: u64 = 10_000_000_000_000;
 
@@ -192,6 +192,22 @@ pub fn create(base: u32, quote: u32, x: u64, y: u64, fee: u32) -> Step {
         json!({ "base": base, "quote": quote, "baseAmount": n(x), "quoteAmount": n(y), "feePpm": fee }),
     )
 }
+/// Point (e): `createMarket` with its two last, optional fields: a name that is `None` is
+/// a key not written, as an older caller sends the action.
+pub fn create_named(
+    (base, quote): (u32, u32),
+    (x, y): (u64, u64),
+    fee: u32,
+    names: [Option<&str>; 2],
+) -> Step {
+    let (name, mut args) = create(base, quote, x, y, fee);
+    for (key, given) in ["baseName", "quoteName"].into_iter().zip(names) {
+        if let Some(text) = given {
+            args[key] = json!(text);
+        }
+    }
+    (name, args)
+}
 pub fn enter(market: u32, base: u64, quote: u64, at_least: u64) -> Step {
     (
         "enterPool",
@@ -277,6 +293,7 @@ pub fn margin(action: &'static str) -> Step {
 pub fn all() -> Vec<(String, Value)> {
     let mut out = vec![];
     out.extend(basics());
+    out.extend(names());
     out.extend(book());
     out.extend(takes());
     out.extend(least_takes());
@@ -285,7 +302,61 @@ pub fn all() -> Vec<(String, Value)> {
     out.extend(entries_in_proportion());
     out.extend(edges());
     out.extend(adversarial());
+    // Stage 2 (vectors-2.md): the families of the sub-stages built.
+    out.extend(crate::scenarios2::all());
     out
+}
+
+/// Point (e): THE MARKET'S SHORT NAMES (`names-*`).
+fn names() -> Vec<(String, Value)> {
+    // Tokens 1 and 2, a pool of 1,000,000 atoms of each, at `fee`.
+    let named = |fee: u32, base: Option<&str>, quote: Option<&str>| {
+        create_named((1, 2), (1_000_000, 1_000_000), fee, [base, quote])
+    };
+    vec![
+        vec("names-given", &["3"], "Point (e), THE MARKET'S SHORT NAMES: the creator names the two tokens as this market shows them. `createMarket`'s last two fields, `baseName` and `quoteName`, are each optional and each 0 to 8 characters of A to Z and 0 to 9. (1) `BTC` and `USD`: event 0 carries both as its last two fields, and the market's query answers them. (2) Eight characters, a digit among them, and the quote's name not written: event 0 says the empty text for it, and so does the query. (3) An empty name is a name not given; one character is a name. (4) A trade later: the names are the row's, no action changes them. Two markets need not have different names: these three are one pair of tokens at three fees.")
+            .people()
+            .step("alice", named(1000, Some("BTC"), Some("USD")))
+            .step("alice", named(2000, Some("ABCDEFG8"), None))
+            .step("alice", named(3000, Some(""), Some("0")))
+            .step("bob", take(1, BUY, 10_000, ANY_BUY, 0))
+            .done(),
+        vec("names-absent", &["3"], "Point (e), THE OLDER CALLER: (1) `createMarket` sent with its five fields and neither name (the two keys are not in the step's `args`) is read as before, and event 0 carries the two names, empty. (2) Both names sent empty: the same.")
+            .people()
+            .step("alice", create(1, 2, 1_000_000, 1_000_000, 1000))
+            .step("alice", named(2000, Some(""), Some("")))
+            .done(),
+        vec("names-too-long", &["3"], "Point (e): a name of nine characters is refused, `bad name`: as the base's name (1), as the quote's (2), letters or digits. (3) Eight are kept.")
+            .people()
+            .step("alice", named(1000, Some("ABCDEFGHI"), Some("USD")))
+            .step("alice", named(1000, Some("BTC"), Some("123456789")))
+            .step("alice", named(1000, Some("ABCDEFGH"), Some("12345678")))
+            .done(),
+        vec("names-lowercase", &["3"], "Point (e): a lowercase letter is refused, `bad name`: a name all in lowercase (1), one letter of the quote's name (2). The page converts what is typed; the action does not. (3) In capitals it is a market.")
+            .people()
+            .step("alice", named(1000, Some("btc"), Some("USD")))
+            .step("alice", named(1000, Some("BTC"), Some("Usd")))
+            .step("alice", named(1000, Some("BTC"), Some("USD")))
+            .done(),
+        vec("names-bad-character", &["3"], "Point (e): a character that is neither a capital letter A to Z nor a digit is refused, `bad name`: a hyphen (1), a space (2), a full stop (3), a capital letter outside A to Z (4: a C with a cedilla). (5) Without them it is a market.")
+            .people()
+            .step("alice", named(1000, Some("BT-C"), Some("USD")))
+            .step("alice", named(1000, Some("BTC"), Some("US D")))
+            .step("alice", named(1000, Some("BTC."), Some("USD")))
+            .step("alice", named(1000, Some("BT\u{c7}"), Some("USD")))
+            .step("alice", named(1000, Some("BTC"), Some("USD")))
+            .done(),
+        vec("names-refusal-place", &["3"], "Point (e), where `bad name` stands among rule 3's refusals: with the checks of the arguments' form, after `bad fee` and before anything is read of what exists. (1) A bad name and a fee over the most: `bad fee`. (2) A market. (3) A bad name for that same pair and fee: `bad name`, not `market exists`. (4) A bad name and a pool of nothing: `bad name`, not `pool too small`.")
+            .people()
+            .step("alice", named(100_001, Some("btc"), None))
+            .step("alice", named(1000, Some("BTC"), Some("USD")))
+            .step("alice", named(1000, Some("btc"), None))
+            .step(
+                "alice",
+                create_named((1, 2), (0, 0), 2000, [Some("btc"), None]),
+            )
+            .done(),
+    ]
 }
 
 fn basics() -> Vec<(String, Value)> {
@@ -377,13 +448,13 @@ fn basics() -> Vec<(String, Value)> {
 
 fn book() -> Vec<(String, Value)> {
     let mut out = vec![
-        vec("place-refusals", &["6", "N2", "N3", "N5", "E2"], "Rule 6: every refusal in the order written, post only; then orders that rest. The minimum at 100 is ceil(10^4 / 800) = 13 base atoms.")
+        vec("place-refusals", &["6", "N2", "N3", "N5", "E2"], "Rule 6: every refusal in the order written, post only; then orders that rest. `bad kind` is asked with kind 3, a kind no build has (2 is LEND, stage 2's lend order: a build that has lend orders answers it by rule 6L). The minimum at 100 is ceil(10^4 / 800) = 13 base atoms.")
             .usual()
             .step("bob", post(9, BUY, 1000, p(799)))
             .step("bob", order(9, 1, BUY, 1000, p(799), 1))
             .step("bob", order(1, 1, 2, 1000, p(799), 1))
-            .step("bob", order(1, 0, 2, 1000, p(799), 2))
-            .step("bob", order(1, 0, BUY, 0, p(799), 2))
+            .step("bob", order(1, 0, 2, 1000, p(799), 3))
+            .step("bob", order(1, 0, BUY, 0, p(799), 3))
             .step("bob", order(1, 0, BUY, 0, (0, 8), 1))
             .step("bob", post(1, BUY, 0, p(799)))
             .step("bob", post(1, BUY, 1000, (0, 8)))

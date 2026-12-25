@@ -24,8 +24,12 @@
 //! the query the wallet's plugin sends, [`Rig::held_of`], answered again at
 //! the end of every block; its live query's `userBalances`: the person's
 //! own balance read from the REAL token service by the query the wallet's
-//! plugin reads one with, [`Rig::own_of`], the same); the device's tables
-//! (the runtime's own `Store`).
+//! plugin reads one with, [`Rig::own_of`], the same; its live query's
+//! `transfersWith`: a page of the person's own history read from the REAL
+//! token service by the query the wallet's plugin sends, of which the
+//! exchange's transfers are kept as the wallet keeps them,
+//! [`Rig::with_of`], answered once); the device's tables (the runtime's
+//! own `Store`).
 
 use super::super::bench::*;
 use super::super::driver::TEXTS;
@@ -46,7 +50,7 @@ use psibase_client_plugin::stamp::{Stamp, Stamped};
 use psibase_client_plugin::store::Store;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use tokens_client_api::{HeldByRow, OneBalance};
+use tokens_client_api::{AppTransfer, HeldByRow, OneBalance};
 
 pub const VIEW: &str = "ex/view";
 pub const ISSUER: &str = "mint1";
@@ -312,7 +316,21 @@ impl Rig {
                 base_amount,
                 quote_amount,
                 fee_ppm,
-            } => b.create_market(sender, *base, *quote, *base_amount, *quote_amount, *fee_ppm),
+                base_name,
+                quote_name,
+            } => {
+                // The model writes no name as the empty text.
+                b.create_market_named(
+                    sender,
+                    *base,
+                    *quote,
+                    *base_amount,
+                    *quote_amount,
+                    *fee_ppm,
+                    (!base_name.is_empty()).then_some(base_name.as_str()),
+                    (!quote_name.is_empty()).then_some(quote_name.as_str()),
+                )
+            }
             A::EnterPool {
                 market,
                 base,
@@ -370,6 +388,8 @@ impl Rig {
                 to,
                 amount,
             } => return b.transfer(sender, *token, real(from), real(to), *amount),
+            A::Two(model::stage2::Action2::SetOpen { bits }) => b.set_open(sender, *bits),
+            A::Two(model::stage2::Action2::Poke { market }) => b.poke(sender, *market),
             other => panic!("the rig does not play {other:?}"),
         };
         done.refused
@@ -479,8 +499,19 @@ impl Rig {
             .expect("the mock's open block")
             .events;
         let packed: Vec<Vec<u8>> = said.iter().map(ex_mock_backends::ex::packed).collect();
-        if packed.len() != ours.len() || packed.iter().zip(&ours).any(|(p, e)| *p != e.event) {
-            let theirs: Vec<String> = ours.iter().map(|e| hex(&e.event)).collect();
+        // (The protections' events, 8 and above, are not the mock's yet: it
+        // says stage 1's. They are left out of THIS comparison and are
+        // still delivered below, as a node delivers them.)
+        let stage1: Vec<&&EmittedEvent> = ours
+            .iter()
+            .filter(|e| {
+                event_wire::unpack(&e.event)
+                    .and_then(|(_, body)| event_wire::unpack_body(body))
+                    .is_some_and(|(_, index, _)| index < crate::ui::CLOCK_CHANGED)
+            })
+            .collect();
+        if packed.len() != stage1.len() || packed.iter().zip(&stage1).any(|(p, e)| *p != e.event) {
+            let theirs: Vec<String> = stage1.iter().map(|e| hex(&e.event)).collect();
             let mine: Vec<String> = said
                 .iter()
                 .zip(&packed)
@@ -695,6 +726,96 @@ impl Rig {
         })
     }
 
+    /// A PAGE OF THE PERSON'S TRANSFERS WITH THE EXCHANGE, read from the REAL token service with the person's
+    /// session by the query the wallet's plugin sends (`Tokens/plugin/src/logic.rs`, `app_history_query`: the
+    /// person's own history, `first` entries after the entry `after`), and made the wallet's page as its
+    /// `transfers_with` makes it (`Tokens/client-plugin/src/plugin.rs`; `logic.rs`, `with_app`): of the
+    /// entries read, the transfers in which the exchange is a party of either address (by NUMBER), newest
+    /// first, each as the log holds it, its accounts as the token service writes them. Older entries remain
+    /// where the service says a page comes before this one; the page then goes on from the last entry the
+    /// service READ. (`amount`, the units as decimal text, needs the token's places, which the wallet reads
+    /// besides: the exchange's plugin does not select it and it is left empty here.)
+    pub fn with_of(&mut self, user: &str, first: u32, after: Option<u64>) -> played::WithPage {
+        let mut args = format!("user: \"{user}\", last: {}", first.clamp(1, 100));
+        if let Some(after) = after {
+            args += &format!(", before: \"{after}\"");
+        }
+        let text = format!(
+            "query {{ history({args}) {{ edges {{ cursor node {{ seq transfer {{ time tokenId from to amount flags memo by data waited {{ memo }} }} }} }} \
+             pageInfo {{ hasPreviousPage endCursor }} }} headBlock }}"
+        );
+        let session = self.login_at(user, TOKENS);
+        let reply = self
+            .b
+            .chain
+            .post_auth(TOKENS, "/graphql", HttpBody::graphql(&text), &session)
+            .unwrap_or_else(|e| panic!("{text}: {e}"));
+        let said: Value =
+            serde_json::from_slice(&reply.body).unwrap_or_else(|e| panic!("{text}: not JSON: {e}"));
+        let list = &said["data"]["history"];
+        let edges = list["edges"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{text}: the token service says {said}"));
+        let digits = |v: &Value| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                .unwrap_or_else(|| panic!("a number: {v} in {said}"))
+        };
+        let words = |v: &Value| {
+            v.as_str()
+                .unwrap_or_else(|| panic!("a text: {v} in {said}"))
+                .to_string()
+        };
+        let place = |v: &Value| tokens_client_api::Address {
+            trustee: words(&v["trustee"]),
+            beneficiary: words(&v["beneficiary"]),
+            kind: digits(&v["kind"]) as u8,
+            tag: digits(&v["tag"]),
+            name: String::new(),
+        };
+        let with_ex =
+            |a: &tokens_client_api::Address| acct(&a.trustee) == EX || acct(&a.beneficiary) == EX;
+        // (A transfer's data in an answer written as text: the list of its bytes' numbers, `[]` for none,
+        // as the token service's text answer writes bytes.)
+        let bytes = |v: &Value| -> Vec<u8> {
+            v.as_array()
+                .unwrap_or_else(|| panic!("a transfer's data, a list of bytes: {v} in {said}"))
+                .iter()
+                .map(|byte| digits(byte) as u8)
+                .collect()
+        };
+        let rows: Vec<AppTransfer> = edges
+            .iter()
+            // (An entry that is no movement of funds, a token's change or a sweep, has no transfer.)
+            .filter(|edge| !edge["node"]["transfer"].is_null())
+            .map(|edge| {
+                let (seq, t) = (digits(&edge["cursor"]), &edge["node"]["transfer"]);
+                AppTransfer {
+                    seq,
+                    time: (seq >> 32) as u32,
+                    token_id: digits(&t["tokenId"]) as u32,
+                    from: place(&t["from"]),
+                    to: place(&t["to"]),
+                    units: digits(&t["amount"]),
+                    amount: String::new(),
+                    // (An answer may leave the flags out where none is set.)
+                    flags: t["flags"].as_u64().unwrap_or(0) as u8,
+                    by: words(&t["by"]),
+                    memo: words(&t["memo"]),
+                    data: bytes(&t["data"]),
+                    sent_memo: String::new(),
+                }
+            })
+            .filter(|t| with_ex(&t.from) || with_ex(&t.to))
+            .collect();
+        let more = list["pageInfo"]["hasPreviousPage"] == true;
+        let end = match more {
+            true => Some(digits(&list["pageInfo"]["endCursor"])),
+            false => rows.last().map(|t| t.seq),
+        };
+        played::WithPage { rows, end, more }
+    }
+
     /// What the wallet's plugin answers a live query of `userBalances` now (the person let the exchange read).
     fn own_answer(&mut self, query: &[u8]) -> Vec<u8> {
         let user = self.user.clone();
@@ -718,7 +839,12 @@ impl Rig {
             .into_iter()
             .map(|token| (token, self.held_of(&user, token)))
             .collect();
-        played::wallet_live_answer(query, !user.is_empty(), Some(Ok(rows)))
+        // (Where the wallet cannot say the rows, `fail_held`, it says so in its words: issue 3015.)
+        let rows = match &self.wallet.fail_held {
+            Some(words) => Err(words.clone()),
+            None => Ok(rows),
+        };
+        played::wallet_live_answer(query, !user.is_empty(), Some(rows))
     }
 
     /// A live query on the wallet's plugin, as the real one serves it: its
@@ -736,6 +862,26 @@ impl Rig {
                 answer,
             })
         };
+        if let Some((_, first, after)) = played::wallet_with_asked(&query) {
+            // `transfersWith`: not read yet, then the page as the token service has it now. (The exchange's
+            // plugin takes the first page said and lets go of the query: nothing is answered again here.)
+            self.wallet.with_opened.push(after);
+            let user = self.user.clone();
+            broker::reply(
+                plugin,
+                id,
+                NEXT,
+                said(played::wallet_with_answer(&query, !user.is_empty(), None)),
+            );
+            let page = match user.is_empty() {
+                true => Err("not-signed-in".to_string()),
+                false => Ok(self.with_of(&user, first, after)),
+            };
+            let answer = played::wallet_with_answer(&query, !user.is_empty(), Some(page));
+            broker::reply(plugin, id, NEXT, said(answer.clone()));
+            self.wallet.with_lives.insert(id, (query, answer));
+            return;
+        }
         match played::wallet_own_tokens(&query) {
             Some(tokens) => {
                 self.wallet.own_opened.push(tokens);
@@ -899,6 +1045,7 @@ impl Rig {
         self.replies.clear();
         self.wallet.lives.clear();
         self.wallet.own_lives.clear();
+        self.wallet.with_lives.clear();
         self.user = user.to_string();
         broker::login(plugin, user, "ex", "c0ffee");
         self.serve(None);
@@ -1039,6 +1186,7 @@ impl Rig {
                     let gone: u64 = psio::from_pssz(&envelope.body).unwrap();
                     self.wallet.lives.remove(&gone);
                     self.wallet.own_lives.remove(&gone);
+                    self.wallet.with_lives.remove(&gone);
                     self.subs.remove(&gone);
                     self.sleepers.retain(|(_, id)| *id != gone);
                     continue;

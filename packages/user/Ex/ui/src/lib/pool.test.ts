@@ -1,8 +1,8 @@
 // Entering the pool (section 1.10), the pool's curve and the depth series, and a take's bounds.
 import { describe, expect, it } from "vitest";
 
-import type { Level, Pool, PoolPoint } from "../hooks";
-import { buyCost, buyRoom, carried, depthPoints, enter, fee, isqrt, largest, poolBaseTo, poolEntry, sellLastRoom, sellProceeds, sellRoom, sharesWorth } from "./pool";
+import type { Level, MarginMarket, Market, Pool, PoolPoint } from "../hooks";
+import { buyCost, buyRoom, carried, depthPoints, enter, fee, interestADay, isqrt, largest, lentOut, lentPart, pairFill, poolBaseTo, poolEntry, sellLastRoom, sellProceeds, sellRoom, sharesWorth } from "./pool";
 import { compare, gridRatio } from "./price";
 import { take } from "./take";
 
@@ -193,6 +193,39 @@ describe("the depth chart's series", () => {
         expect(few.length).toBeLessThanOrEqual(2 * 10 + 2 + 4);
         for (const l of [...bids, ...asks]) expect(few.some((q) => q.price.m === l.price.m && q.price.x === l.price.x)).toBe(true);
     });
+    // HALF THE PRICE EACH SIDE (the widest zoom but All). The pool trades X * |sqrt(P / p) - 1| from its price P to p:
+    // to 1.5 P it sells 18.35% of its base, to P / 2 it buys 41.42% as much again.
+    const X = Number(p.base), P = 1024; // prettier-ignore
+    const curve = (price: number) => X * Math.abs(Math.sqrt(P / price) - 1);
+    const num = (q: { price: { m: number; x: number } }) => q.price.m * 2 ** q.price.x;
+    it("out to half the price each side every grid price is reached: the far points are the edges themselves", () => {
+        const every = depthPoints(p, bids, asks, 500_000, 4096);
+        expect([every[0].price, every[every.length - 1].price]).toEqual([{ m: 512, x: 0 }, { m: 768, x: 1 }]);
+        expect([Number(every[0].pool), Number(every[every.length - 1].pool)].map((v) => Math.round(v / 100))).toEqual([4142, 1835]);
+        // (a pool whose price is no grid price, far from 1: the same, to the grid price inside each edge)
+        const odd = { base: 123_456_789n, quote: 9_876_543_210_123n }, at = Number(odd.quote) / Number(odd.base); // prettier-ignore
+        const far = depthPoints(odd, [], [], 500_000, 4096);
+        const [low, high] = [num(far[0]), num(far[far.length - 1])];
+        expect([low >= at / 2, low < (at / 2) * (1 + 1 / 512), high <= at * 1.5, high > at * 1.5 * (1 - 1 / 512)]).toEqual([true, true, true, true]);
+    });
+    it("out to half the price the pool's part is a curve and no straight line: half way out the sellers' side is over the chord from the price to the edge and the buyers' side under it, each by what the pool's rule gives", () => {
+        const wide = depthPoints(p, bids, asks, 500_000);
+        const side = (up: boolean) => wide.filter((q) => (up ? num(q) > P : num(q) < P));
+        /** How far the point nearest half way out is from the straight line between the price (nothing) and the edge. */
+        const off = (pts: typeof wide, edge: (typeof wide)[number]) => {
+            const half = (P + num(edge)) / 2, mid = pts.reduce((a, q) => (Math.abs(num(q) - half) < Math.abs(num(a) - half) ? q : a)); // prettier-ignore
+            const chord = (to: number) => (to * (num(mid) - P)) / (num(edge) - P);
+            return { is: Number(mid.pool) - chord(Number(edge.pool)), rule: curve(num(mid)) - chord(curve(num(edge))) };
+        };
+        const sellers = side(true), buyers = side(false); // prettier-ignore
+        const up = off(sellers, sellers[sellers.length - 1]), down = off(buyers, buyers[0]); // prettier-ignore
+        // sellers: 10.6% of the pool's base at 1.25 P against a chord of 9.2%; buyers: 15.5% at 0.75 P against a chord of 20.7%
+        expect([Math.round(up.rule / 1000), Math.round(down.rule / 1000)]).toEqual([14, -52]);
+        expect([Math.abs(up.is - up.rule) < 2, Math.abs(down.is - down.rule) < 2]).toEqual([true, true]);
+        // and the orders still step on it: each level counts from its own price outward
+        expect([at(513, 1).orders, at(515, 1).orders, at(1022, 0).orders, at(1019, 0).orders]).toEqual([100n, 350n, 100n, 300n]);
+        expect(wide.filter((q) => [513, 515].includes(q.price.m) && q.price.x === 1).map((q) => q.orders)).toEqual([100n, 350n]);
+    });
 });
 
 describe("a take stops where it was told to", () => {
@@ -332,5 +365,102 @@ describe("the pool is priced from the product it keeps, and hands over to an ord
         const part = take(at, bid(44_926_648n), "SELL", 100_000n, gridRatio({ m: 599, x: -2 }), 32, 0);
         expect([part.base, part.quote]).toEqual([100_000n, 14_975_000n]);
         expect(part.book.map((l) => l.remaining)).toEqual([29_951_648n]);
+    });
+});
+
+describe("a new market of two tokens a pool already prices: the one amount follows from the other", () => {
+    const token = (id: number, precision: number) => ({ id, name: `t${id}`, precision, listable: true });
+    const market = (id: number, base: number, quote: number, share: number, reserves: { base: bigint; quote: bigint; shares: bigint }, fee = 1000): Market => ({
+        id, base: token(base, 8), quote: token(quote, 4), fee_ppm: fee, share_token: share, side_pool_of: null, pool: { ...reserves, fee_base: 999n, fee_quote: 999n },
+        best_bid: null, best_ask: null, last: null, prev_close: null, day: null, base_name: "", quote_name: "",
+    }); // prettier-ignore
+    // 3 of token 3 and 1,000 of token 2 in the pool, 7 shares (token 5): nothing here divides evenly.
+    const M = market(1, 3, 2, 5, { base: 300_000_000n, quote: 10_000_000n, shares: 700_000_000n });
+
+    it("shares against a token of their pool: a share is worth twice its part of that side, as the Pool tab counts it, rounded down; the shares for an amount never ask more than it", () => {
+        const inQuote = pairFill(5, 2, [M])!, inBase = pairFill(5, 3, [M])!; // prettier-ignore
+        // one share: its part of the 1,000 is 142.8571(4…), of the 3 it is 0.42857142(8…): twice each, the last place cut
+        expect([inQuote.one, inQuote.toQuote(100_000_000n), inBase.toQuote(100_000_000n)]).toEqual(["base", 2_857_142n, 85_714_284n]);
+        // (that is arithmetic: the pair is locked to it, whichever way round the new market has the two)
+        expect([inQuote.lock, inBase.lock, pairFill(3, 5, [M])!.lock]).toEqual([true, true, true]);
+        expect(inQuote.toQuote(100_000_000n)).toBe(2n * sharesWorth(M.pool, 100_000_000n).quote);
+        // the other way: 285.7142 pays for no whole share (0.9999997 of one), and that many shares are worth no more than it
+        expect(inQuote.toBase(2_857_142n)).toBe(99_999_970n);
+        expect(inQuote.toQuote(inQuote.toBase(2_857_142n)) <= 2_857_142n).toBe(true);
+        expect(inBase.toBase(85_714_284n)).toBe(99_999_998n);
+    });
+    it("the shares may be what the market is priced in: the same worth, the other way round", () => {
+        const f = pairFill(3, 5, [M])!;
+        expect([f.one, f.toBase(100_000_000n), f.toQuote(85_714_284n)]).toEqual(["quote", 85_714_284n, 99_999_998n]);
+    });
+    it("the two tokens of a market there is: that market's pool's price, written as its price line writes a price, either way round, and never the pool's bare ratio; without a pool the last trade's; of two such markets the one whose pool holds more of the token priced in", () => {
+        const same = pairFill(3, 2, [M])!, turned = pairFill(2, 3, [M])!; // prettier-ignore
+        // the pool's ratio is 333.3333(3…); the price line writes 333.33, and that is the price: 1 of token 3 is 333.33 of token 2
+        expect([same.one, same.toQuote(100_000_000n), same.toBase(3_333_300n), turned.toQuote(3_333_300n), turned.toBase(100_000_000n)]).toEqual(["base", 3_333_300n, 100_000_000n, 100_000_000n, 3_333_300n]);
+        // (what does not divide is rounded down: 1 of token 2 is 0.00300003(0…) of token 3; an atom of token 3 is no atom of token 2)
+        expect([same.toBase(10_000n), turned.toQuote(10_000n), same.toQuote(1n)]).toEqual([300_003n, 300_003n, 0n]);
+        // (that is a proposal: a market of the same two tokens may start at a price of its maker's own)
+        expect([same.lock, turned.lock]).toEqual([false, false]);
+        // A pool a hair beside the price the page shows (100,624.9999 a token; the last trade was at 100,625.00): written
+        // as the line writes a price it is 100,625.00, ROUNDED and not cut, and half a token is 50,312.5; the other way
+        // round, 50,312.5 is half a token. So too where nothing has traded yet.
+        const traded: Market = { ...market(4, 3, 2, 7, { base: 1_000_000_000n, quote: 10_062_499_990n, shares: 1n }), last: { quote: 1_006_250_000n, base: 100_000_000n } };
+        expect([pairFill(3, 2, [traded])!.toQuote(50_000_000n), pairFill(2, 3, [traded])!.toQuote(503_125_000n)]).toEqual([503_125_000n, 50_000_000n]);
+        expect(pairFill(3, 2, [{ ...traded, last: null }])!.toQuote(50_000_000n)).toBe(503_125_000n);
+        // THE POOL'S PRICE, NOT THE LAST TRADE'S: the pool at 63,990.12 and the last trade at 64,000.00, one token is 63,990.12.
+        const apart: Market = { ...market(5, 3, 2, 8, { base: 1_000_000_000n, quote: 6_399_012_000n, shares: 1n }), last: { quote: 640_000_000n, base: 100_000_000n } };
+        expect(pairFill(3, 2, [apart])!.toQuote(100_000_000n)).toBe(639_901_200n);
+        // No pool to read a price from: the last trade's price as the line writes it, either way round; with neither, nothing.
+        const poolless: Market = { ...apart, id: 8, pool: { ...apart.pool, base: 0n, quote: 0n, shares: 0n } };
+        expect([pairFill(3, 2, [poolless])!.toQuote(100_000_000n), pairFill(2, 3, [poolless])!.toBase(100_000_000n), pairFill(3, 2, [{ ...poolless, last: null }])]).toEqual([640_000_000n, 640_000_000n, null]);
+        // (a market that has a pool goes before one that has none, wherever it stands in the list)
+        expect([pairFill(3, 2, [poolless, apart])!.market.id, pairFill(3, 2, [apart, poolless])!.market.id]).toEqual([5, 5]);
+        // A price far under 1 is written with the places that say it (0.000007500): a million of the token is 7.5 of the other.
+        const cheap = market(6, 3, 2, 9, { base: 100_000_000_000_000n, quote: 75_000n, shares: 1n });
+        expect([pairFill(3, 2, [cheap])!.toQuote(100_000_000_000_000n), pairFill(3, 2, [cheap])!.toBase(75_000n)]).toEqual([75_000n, 100_000_000_000_000n]);
+        // (a price whose line could only write noughts prices nothing)
+        expect(pairFill(3, 2, [market(7, 3, 2, 10, { base: 10n ** 30n, quote: 1n, shares: 1n })])).toBeNull();
+        const deeper = market(2, 3, 2, 6, { base: 300_000_000n, quote: 12_000_000n, shares: 1n }, 3000);
+        expect([pairFill(3, 2, [M, deeper])!.market.id, pairFill(3, 2, [deeper, M])!.market.id, pairFill(3, 2, [M, deeper])!.toQuote(100_000_000n)]).toEqual([2, 2, 4_000_000n]);
+    });
+    it("no pool prices the pair: nothing is filled (two tokens with no market; shares against a token that is not of their pool; a pool with nothing in it)", () => {
+        const empty = market(3, 8, 9, 10, { base: 0n, quote: 0n, shares: 0n });
+        expect([pairFill(3, 4, [M]), pairFill(5, 4, [M]), pairFill(4, 5, [M]), pairFill(10, 9, [empty]), pairFill(8, 9, [empty])]).toEqual([null, null, null, null, null]);
+    });
+});
+
+describe("what a pool lends now", () => {
+    const tokens = { base: 7, quote: 9 };
+    const lends: Pool = { base: 1_000_000n, quote: 3_000_000n, fee_base: 0n, fee_quote: 1_000_000n, shares: 1_000_000n };
+    const side = (over: Partial<MarginMarket> = {}): MarginMarket => ({
+        market: 1, open: true, open_margin_ppm: 1_250_000, as_of: 0,
+        base: { token: 7, borrowed: 0n, rate_ppm: 30_000, min_borrow: 1n },
+        quote: { token: 9, borrowed: 10_001n, rate_ppm: 50_000, min_borrow: 1n },
+        ...over,
+    }); // prettier-ignore
+
+    it("a line a token, the quote token first: what is owed of it, the part that is of what the pool has of the token (its side and the fees kept beside it), cut and never rounded up, and the year's rate", () => {
+        expect(lentOut(lends, tokens, side())).toEqual([
+            // (10,001 of 4,000,000 is 2,500.25 millionths: said as 2,500, not more than is lent)
+            { token: 9, amount: 10_001n, part_ppm: 2_500, rate_ppm: 50_000 },
+            { token: 7, amount: 0n, part_ppm: 0, rate_ppm: 30_000 },
+        ]);
+    });
+
+    it("no line where margin is not open, or of a token with no loans' row; a pool that has none of a token says no part of it", () => {
+        expect([lentOut(lends, tokens, null), lentOut(lends, tokens, side({ open: false }))]).toEqual([[], []]);
+        expect(lentOut(lends, tokens, side({ base: null })).map((l) => l.token)).toEqual([9]);
+        expect(lentOut({ ...lends, quote: 0n, fee_quote: 0n }, tokens, side())[0].part_ppm).toBeNull();
+    });
+
+    it("the part as it is written: per cent to two places, cut and never rounded up; under a hundredth of a per cent of something lent it says so, and not that none is; nothing lent is 0.00%", () => {
+        const line = (amount: bigint, part_ppm: number | null) => lentPart({ token: 9, amount, part_ppm, rate_ppm: 50_000 });
+        expect([line(1n, 2_599), line(1n, 100), line(1n, 99), line(1n, 0), line(0n, 0), line(1n, 1_000_000), line(1n, null)]).toEqual(["0.25%", "0.01%", "<0.01%", "<0.01%", "0.00%", "100.00%", null]);
+    });
+
+    it("what borrowers pay a day at the rate now: what is owed times the year's rate, by 365, cut", () => {
+        // (10,001 at 5% a year is 500.05 a year, 1.37 a day: 1, not 2)
+        expect(lentOut(lends, tokens, side()).map(interestADay)).toEqual([1n, 0n]);
+        expect(interestADay({ token: 9, amount: 73_000_000n, part_ppm: null, rate_ppm: 50_000 })).toBe(10_000n);
     });
 });

@@ -3,7 +3,9 @@
 //! The same view as the exchange's page (packages/user/Ex/ui), in the same
 //! words: the markets, one market (its book, its tape, its last price),
 //! order entry (limit or market, any price, where it rests), the person's
-//! open orders, balances, the pool (enter, exit) and history. What is shown
+//! open orders, balances, the pool (enter, exit), a market's margin account
+//! (what is borrowed, its cost a day, the collateral, the margin level)
+//! and history. What is shown
 //! and what each key does is `model` (no terminal in it; tests/screen.rs).
 //! Here: the drawing, and the exchange's client plugin behind the model.
 //!

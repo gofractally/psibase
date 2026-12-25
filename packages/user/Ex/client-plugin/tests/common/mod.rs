@@ -130,6 +130,23 @@ pub struct Wallet {
     pub own_lives: BTreeMap<u64, (Vec<u8>, Vec<u8>)>,
     /// Every live query of `userBalances` opened on it, by the tokens it named.
     pub own_opened: Vec<Vec<u32>>,
+    /// The live queries of `transfersWith` (the person's transfers with the exchange) open on it: by request,
+    /// the query and the answer sent last.
+    pub with_lives: BTreeMap<u64, (Vec<u8>, Vec<u8>)>,
+    /// Every live query of `transfersWith` opened on it, by the entry it asked to go on after (none: the
+    /// newest page).
+    pub with_opened: Vec<Option<u64>>,
+    /// The wallet cannot read the person's history: `transfersWith` fails with these words.
+    pub fail_with: Option<String>,
+    /// This many more queries of `transfersWith` are answered; the next ones fail as the node's lost connection
+    /// does ([`LOST`]).
+    pub fail_with_after: Option<usize>,
+    /// THE WALLET'S READ OF THE PERSON'S HISTORY IS ON ITS WAY: a query of `transfersWith` newly opened on it is
+    /// answered "not read yet" and no more, for as long as this is set, whatever blocks go by. Put out, the
+    /// wallet answers what it had not when it next says something ([`Host::wallet_decided`], a block).
+    pub slow_with: bool,
+    /// How the accounts of a transfer are written ([`Written`]).
+    pub written: Written,
     /// The wallet cannot read the rows: `heldBy` fails with these words.
     pub fail_held: Option<String>,
     /// The wallet cannot say the person's own balances: `userBalances` fails with these words.
@@ -145,10 +162,36 @@ pub struct Wallet {
     /// of the block before; only then does the wallet hear the block. (The two plugins are two modules on one
     /// socket: which of them is handed a block first is the host's. Met on a node, 2026-12-18.)
     pub late: bool,
+    /// THE WALLET'S ANSWERS OF `heldBy` ARE ON THEIR WAY: what it would say at a block is made then (the rows as
+    /// it read them, the block its tables were at) and reaches the exchange's plugin only with
+    /// [`Host::held_arrives`], the oldest first. (The real one reads the node for each answer, one token after
+    /// another: a block or more can go by before its answer is there.)
+    pub on_its_way: bool,
+    /// Those answers: the request, the block, the answer.
+    out: Vec<(u64, u32, Vec<u8>)>,
     /// The person's balances as the wallet's tables have them, while it is `behind`.
     seen: Option<Ledger>,
     ids: u64,
 }
+
+/// HOW THE WALLET WRITES THE ACCOUNTS OF A TRANSFER IT ANSWERS AN APP (`tokens_client_api::AppTransfer`). They
+/// are TEXT, and equal text is not promised: a hashed account is its spelling where the host has one, or the `#`
+/// text of its number. (An account whose name is its number's own text has the one form.)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Written {
+    /// BOTH FORMS IN EVERY TRANSFER: of the first, the third, ... of a page the address the funds left by the
+    /// text of the accounts' numbers and the address they went to by their spellings; of the others the other
+    /// way round.
+    #[default]
+    Mixed,
+    /// Every account by the text of its number.
+    Numbers,
+    /// Every account by its spelling.
+    Spellings,
+}
+
+/// The words of a read the wallet could not make because the node's connection is gone.
+pub const LOST: &str = "the connection to the node was lost";
 
 impl Wallet {
     /// A wallet whose view the host shows and where the person allows (`approve`), with the read grant given.
@@ -198,9 +241,22 @@ impl Wallet {
 }
 
 mod wallet_schema {
+    use psio::graphql::Connection;
     use std::collections::BTreeMap;
     // (The wallet's records under the name its plugin has for them.)
     use tokens_client_api as api;
+
+    /// One page of the person's transfers with the asking app as the wallet
+    /// read it (`transfersWith`): the transfers it answers,
+    /// newest first; `end`, the number of the last entry of the person's
+    /// list it READ (past the last answered where it left some out; none:
+    /// the list has no entry there); `more`: older entries were not read.
+    #[derive(Debug, Clone, Default)]
+    pub struct WithPage {
+        pub rows: Vec<api::AppTransfer>,
+        pub end: Option<u64>,
+        pub more: bool,
+    }
 
     /// THE WALLET'S LIVE SCHEMA AS FAR AS THE EXCHANGE ASKS IT: `heldBy` and
     /// `userBalances`, at the places they have among the root's fields in
@@ -210,6 +266,9 @@ mod wallet_schema {
     /// the definitions it was prepared against, so a wallet that moves or
     /// changes one of them is answered "other definitions" here, and the
     /// plugin's tests are red until this follows.
+    ///
+    /// `transfersWith` is the 28th and the root's last (after `acceptances`,
+    /// `tokenList` and `ownNames`, which are not asked here).
     #[derive(Default)]
     pub struct WalletRoot {
         pub signed_in: bool,
@@ -225,6 +284,12 @@ mod wallet_schema {
         pub asked: std::cell::RefCell<Vec<u32>>,
         /// The tokens the query's `userBalances` named; none: it selects none.
         pub asked_own: std::cell::RefCell<Option<Vec<u32>>>,
+        /// The page of the person's transfers with the asking app, as the
+        /// wallet read it: none: not read yet. `Err`: the field's failure.
+        pub with: Option<Result<WithPage, String>>,
+        /// What the query's `transfersWith` asked (token, first, after);
+        /// none: it selects none.
+        pub asked_with: std::cell::RefCell<Option<(u32, u32, Option<u64>)>>,
     }
 
     #[psio::graphql_object(name = "Query")]
@@ -343,9 +408,49 @@ mod wallet_schema {
                 )),
             }
         }
+        fn d24(&self) -> bool {
+            false
+        }
+        fn d25(&self) -> bool {
+            false
+        }
+        fn d26(&self) -> bool {
+            false
+        }
+        // (As the wallet's plugin writes it. FOR ANOTHER APP'S PLUGIN, NO GRANT: the signed-in person's
+        // transfers in which the ASKING app is the trustee or the beneficiary of either address, newest
+        // first: among `first` entries (at most 100) of the person's own list after the entry `after` (not
+        // given: from the newest). A page may be short or empty with `pageInfo.hasNextPage` true;
+        // `pageInfo.endCursor` is the last entry READ. Null until the wallet has read.)
+        fn transfers_with(
+            &self,
+            token: u32,
+            first: u32,
+            after: Option<u64>,
+        ) -> std::result::Result<Option<Connection<api::AppTransfer, u64>>, String> {
+            *self.asked_with.borrow_mut() = Some((token, first, after));
+            if !self.signed_in {
+                return Err("not-signed-in".to_string());
+            }
+            match &self.with {
+                None => Ok(None),
+                Some(Err(why)) => Err(why.clone()),
+                Some(Ok(page)) => {
+                    let mut said = Connection::new(
+                        page.rows.iter().map(|t| (t.seq, t.clone())),
+                        false,
+                        page.more,
+                    );
+                    if page.end.is_some() {
+                        said.page_info.end_cursor = page.end;
+                    }
+                    Ok(Some(said))
+                }
+            }
+        }
     }
 }
-pub use wallet_schema::WalletRoot;
+pub use wallet_schema::{WalletRoot, WithPage};
 
 /// WHAT THE REAL WALLET'S PLUGIN SAYS TO AN APP THE PERSON HAS NOT LET READ (`Tokens/client-plugin/src/plugin.rs`,
 /// `readers_app`): the failure of a call that reads the person's own balances, and of the live `userBalances`.
@@ -369,6 +474,87 @@ pub fn wallet_own_tokens(query: &[u8]) -> Option<Vec<u32>> {
     };
     psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
     root.asked_own.take()
+}
+
+/// What a live query's `transfersWith` asks (token, first, after); none: the query selects no `transfersWith`.
+pub fn wallet_with_asked(query: &[u8]) -> Option<(u32, u32, Option<u64>)> {
+    let root = WalletRoot {
+        signed_in: true,
+        ..WalletRoot::default()
+    };
+    psio::graphql::service::answer(&root, query, &psio::graphql::Limits::default());
+    root.asked_with.take()
+}
+
+/// One answer of the wallet's plugin to a live query of `transfersWith`.
+pub fn wallet_with_answer(
+    query: &[u8],
+    signed_in: bool,
+    with: Option<Result<WithPage, String>>,
+) -> Vec<u8> {
+    psio::graphql::service::answer(
+        &WalletRoot {
+            signed_in,
+            with,
+            ..WalletRoot::default()
+        },
+        query,
+        &psio::graphql::Limits::default(),
+    )
+}
+
+/// A page of the mock's `transfersWith` as the wallet's plugin says it: its records as the wallet's own
+/// (`AppTransfer`), the accounts written as `written` has it.
+pub fn with_page(page: ex_mock_backends::tokens::AppTransfers, written: Written) -> WithPage {
+    let number = |name: &str| {
+        psibase_client_plugin::AccountNumber::from_text(name)
+            .expect("an account of the model")
+            .text()
+    };
+    let place = |a: &Address, numbers: bool| {
+        let text = |name: &str| match numbers {
+            true => number(name),
+            false => name.to_string(),
+        };
+        wallet::Address {
+            trustee: text(&a.trustee),
+            beneficiary: text(&a.beneficiary),
+            kind: a.kind,
+            tag: a.tag,
+            name: String::new(),
+        }
+    };
+    let rows = page
+        .transfers
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let (from, to) = match written {
+                Written::Mixed => (i % 2 == 0, i % 2 != 0),
+                Written::Numbers => (true, true),
+                Written::Spellings => (false, false),
+            };
+            wallet::AppTransfer {
+                seq: t.seq,
+                time: t.time,
+                token_id: t.token,
+                from: place(&t.from, from),
+                to: place(&t.to, to),
+                units: t.units,
+                amount: t.amount.clone(),
+                flags: t.flags,
+                by: number(&t.by),
+                memo: t.memo.clone(),
+                data: t.data.clone(),
+                sent_memo: String::new(),
+            }
+        })
+        .collect();
+    WithPage {
+        rows,
+        end: page.end,
+        more: page.more,
+    }
 }
 
 /// One answer of the wallet's plugin to a live query of `heldBy`.
@@ -537,8 +723,15 @@ pub struct Host {
     slow: Vec<(u64, u32, String)>,
     /// This many more reads are answered; then the connection is gone (`fail_reads`).
     pub fail_after: Option<usize>,
+    /// THE NODE ANSWERS A READ IN ANOTHER FORM THAN IT IS ASKED IN (a node whose services are of another
+    /// version than the plugin): the body of a read the node answers is passed through this before it is
+    /// sent (the query's text, the body). A subscription's answer is not.
+    pub reform: Option<fn(&str, String) -> String>,
     /// The device takes no write (its store is full, or gone): a table's write fails.
     pub fail_writes: bool,
+    /// The host's answer to an applied transaction names no block (`Applied.block` is a trailing optional: a
+    /// node that does not say it).
+    pub names_no_block: bool,
     /// Every transaction that was applied, and every one the chain refused.
     pub applied: Vec<Vec<Step>>,
     pub refused: Vec<String>,
@@ -854,10 +1047,6 @@ impl Host {
         // (The least take at one atom: these tests trade small amounts, as the small-amount vectors do.
         // The rule itself, at the service's default and as `ex` sets it: intents.rs.)
         chain.model.min_take = 1;
-        // (The exchange's rows link their transfers by counterparty: the pair's read has the history to
-        // give. NOT THE EXCHANGE OF TODAY, whose rows are not linked and whose pair reads empty on a chain:
-        // `MockTokens::links`.)
-        chain.tokens.links.insert("ex".into());
         chain.next_block(T0);
         let mut host = Host {
             store: Store::default(),
@@ -877,7 +1066,9 @@ impl Host {
             reads: Vec::new(),
             fail_reads: false,
             fail_after: None,
+            reform: None,
             fail_writes: false,
+            names_no_block: false,
             applied: Vec::new(),
             refused: Vec::new(),
             gate: Gate::default(),
@@ -920,6 +1111,8 @@ impl Host {
                     base_amount: 10_000_000,
                     quote_amount: 20_000_000,
                     fee_ppm: 3000,
+                    base_name: String::new(),
+                    quote_name: String::new(),
                 },
             )
             .unwrap();
@@ -937,6 +1130,7 @@ impl Host {
         self.sleepers.clear();
         self.wallet.lives.clear();
         self.wallet.own_lives.clear();
+        self.wallet.with_lives.clear();
         self.user = user.to_string();
         broker::login(plugin, user, "ex", "c0ffee");
         self.serve(None);
@@ -1005,6 +1199,10 @@ impl Host {
         let (status, body) = self
             .chain
             .answered(self.reader().map(str::to_string).as_deref(), text);
+        let body = match self.reform {
+            Some(reform) if status == 200 => reform(text, body),
+            _ => body,
+        };
         let mut block = self.stamp();
         if at_least >= self.chain.block || of_the_index_alone(text) {
             let finished = self.chain.block - 1;
@@ -1092,7 +1290,7 @@ impl Host {
                 self.applied.push(steps);
                 let done = Applied {
                     id: format!("{:04x}", self.applied.len()),
-                    block: Some(self.stamp()),
+                    block: (!self.names_no_block).then(|| self.stamp()),
                 };
                 (OK, psio::to_pssz(&done))
             }
@@ -1150,6 +1348,34 @@ impl Host {
         wallet_own_answer(query, !self.user.is_empty(), Some(own))
     }
 
+    /// What the wallet's plugin answers a live query of `transfersWith` now: the page of the person's own
+    /// history as the mock's token service has it, of which it keeps the exchange's.
+    fn with_answer(&self, query: &[u8]) -> Vec<u8> {
+        let (token, first, after) = wallet_with_asked(query).expect("a query of transfersWith");
+        let page = match &self.wallet.fail_with {
+            Some(why) => Err(why.clone()),
+            None => self
+                .chain
+                .tokens
+                .transfers_with(
+                    &self.chain.model.ledger,
+                    "ex",
+                    (!self.user.is_empty()).then_some(self.user.as_str()),
+                    token,
+                    first,
+                    after,
+                )
+                .map(|page| with_page(page, self.wallet.written))
+                // (A read the node could not finish reaches the wallet as it reaches any plugin: the host
+                // fails it, kind `refused`, in these words.)
+                .map_err(|why| match why.as_str() {
+                    "not-signed-in" => why,
+                    _ => format!("the node refused the query (500): {why}"),
+                }),
+        };
+        wallet_with_answer(query, !self.user.is_empty(), Some(page))
+    }
+
     /// A live query on the wallet's plugin, as the real one serves it: its first answer comes before the
     /// wallet has read (the field null), the next when it has; then one whenever what it says changed,
     /// as far as the node sends the wallet its events (`follows`). `heldBy` it reads from the node;
@@ -1166,6 +1392,29 @@ impl Host {
                 answer,
             })
         };
+        if let Some((_, _, after)) = wallet_with_asked(&query) {
+            // `transfersWith`: read from the node, as `heldBy` is. (A wallet that cannot reach the node ends
+            // the field in the node's words.)
+            self.wallet.with_opened.push(after);
+            match self.wallet.fail_with_after {
+                Some(0) => {
+                    self.wallet.fail_with = Some(LOST.to_string());
+                    self.wallet.fail_with_after = None;
+                }
+                Some(left) => self.wallet.fail_with_after = Some(left - 1),
+                None => {}
+            }
+            let unread = wallet_with_answer(&query, !self.user.is_empty(), None);
+            broker::reply(plugin, id, NEXT, said(unread.clone()));
+            if self.wallet.slow_with {
+                self.wallet.with_lives.insert(id, (query, unread));
+                return;
+            }
+            let answer = self.with_answer(&query);
+            broker::reply(plugin, id, NEXT, said(answer.clone()));
+            self.wallet.with_lives.insert(id, (query, answer));
+            return;
+        }
         match wallet_own_tokens(&query) {
             Some(tokens) => {
                 self.wallet.own_opened.push(tokens);
@@ -1202,6 +1451,44 @@ impl Host {
         for id in ids {
             let answer = self.held_answer(&self.wallet.lives[&id].0);
             if answer != self.wallet.lives[&id].1 {
+                if self.wallet.on_its_way {
+                    self.wallet.out.push((id, block, answer.clone()));
+                } else {
+                    broker::reply(
+                        plugin,
+                        id,
+                        NEXT,
+                        psio::to_pssz(&Live {
+                            block,
+                            pending: false,
+                            followed: self.follows,
+                            answer: answer.clone(),
+                        }),
+                    );
+                }
+                self.wallet.lives.get_mut(&id).unwrap().1 = answer;
+            }
+        }
+        self.own_lives_again();
+        self.with_lives_again();
+    }
+
+    /// The wallet took a movement (or has read what it had not): a query of `transfersWith` that is not
+    /// answered yet is, and THE NEWEST PAGE is answered again where it is another now; a page after an entry
+    /// that was answered stays as it was read.
+    fn with_lives_again(&mut self) {
+        let block = self.chain.head();
+        let ids: Vec<u64> = self.wallet.with_lives.keys().copied().collect();
+        for id in ids {
+            let (query, last) = self.wallet.with_lives[&id].clone();
+            let (_, _, after) = wallet_with_asked(&query).expect("a query of transfersWith");
+            let unread = wallet_with_answer(&query, !self.user.is_empty(), None);
+            let answered = last != unread;
+            if (after.is_some() && answered) || (self.wallet.slow_with && !answered) {
+                continue;
+            }
+            let answer = self.with_answer(&query);
+            if answer != last {
                 broker::reply(
                     plugin,
                     id,
@@ -1213,10 +1500,33 @@ impl Host {
                         answer: answer.clone(),
                     }),
                 );
-                self.wallet.lives.get_mut(&id).unwrap().1 = answer;
+                self.wallet.with_lives.get_mut(&id).unwrap().1 = answer;
             }
         }
-        self.own_lives_again();
+    }
+
+    /// THE OLDEST ANSWER OF `heldBy` THAT WAS ON ITS WAY REACHES THE PLUGIN: the rows as the wallet read them
+    /// when it made the answer, stamped with the block its tables were at then; or, `stamp`, with a later block.
+    /// THE REAL WALLET'S STAMP IS THE BLOCK ITS TABLES ARE AT WHEN IT HAS DONE READING
+    /// (`Tokens/client-plugin/src/live.rs`, `evaluate`: `block: state::block()` at its end, each read made for
+    /// the block the tables were at when that read began): a wallet that hears the next block while it reads
+    /// says the rows of the block before under the next block's number, and then answers again.
+    pub fn held_arrives(&mut self, stamp: Option<u32>) {
+        let (id, block, answer) = self.wallet.out.remove(0);
+        if self.wallet.lives.contains_key(&id) {
+            broker::reply(
+                plugin,
+                id,
+                NEXT,
+                psio::to_pssz(&Live {
+                    block: stamp.unwrap_or(block),
+                    pending: false,
+                    followed: self.follows,
+                    answer,
+                }),
+            );
+        }
+        self.serve(None);
     }
 
     fn own_lives_again(&mut self) {
@@ -1246,6 +1556,7 @@ impl Host {
     /// again, as the real one does by itself.
     pub fn wallet_decided(&mut self) {
         self.own_lives_again();
+        self.with_lives_again();
         self.serve(None);
     }
 
@@ -1263,6 +1574,7 @@ impl Host {
         for (id, _) in std::mem::take(&mut self.wallet.lives)
             .into_iter()
             .chain(std::mem::take(&mut self.wallet.own_lives))
+            .chain(std::mem::take(&mut self.wallet.with_lives))
         {
             broker::reply(plugin, id, ERROR, psio::to_pssz(&words.to_string()));
         }
@@ -1308,6 +1620,7 @@ impl Host {
                     let gone: u64 = psio::from_pssz(&envelope.body).unwrap();
                     self.wallet.lives.remove(&gone);
                     self.wallet.own_lives.remove(&gone);
+                    self.wallet.with_lives.remove(&gone);
                     self.subs.remove(&gone);
                     self.held_subs.retain(|(id, _)| *id != gone);
                     self.sleepers.retain(|(_, id)| *id != gone);
@@ -1882,6 +2195,11 @@ impl Host {
     pub fn open_transactions(&self) -> usize {
         self.txs.len()
     }
+
+    /// Every transaction the plugin ever opened with the host: sent, dropped, or still open.
+    pub fn transactions_opened(&self) -> u64 {
+        self.next_tx - 1
+    }
 }
 
 /// The model's action for one of the service's, by its method and packed arguments.
@@ -1898,14 +2216,20 @@ pub fn model_action(method: &str, data: &[u8]) -> Result<Action, String> {
             token: args::<(u32,)>(data)?.0,
         },
         "createMarket" => {
-            let (base, quote, base_amount, quote_amount, fee_ppm) =
-                args::<(u32, u32, u64, u64, u32)>(data)?;
+            // (The two short names are the action's last two fields, each optional and bounded to 8 bytes, as
+            // the service declares them: absent is none, and the five older arguments alone are read so.)
+            type Name = Option<psio::pssz::BoundedString<8>>;
+            let (base, quote, base_amount, quote_amount, fee_ppm, base_name, quote_name) =
+                args::<(u32, u32, u64, u64, u32, Name, Name)>(data)?;
+            let text = |name: Name| name.map(|n| n.into_inner()).unwrap_or_default();
             Action::CreateMarket {
                 base,
                 quote,
                 base_amount,
                 quote_amount,
                 fee_ppm,
+                base_name: text(base_name),
+                quote_name: text(quote_name),
             }
         }
         "enterPool" => {
@@ -1964,6 +2288,26 @@ pub fn model_action(method: &str, data: &[u8]) -> Result<Action, String> {
                     base: worst.base,
                 },
                 at_least,
+            }
+        }
+        "toMargin" | "toSpot" | "withdrawMargin" => {
+            let (market, token, amount) = args::<(u32, u32, u64)>(data)?;
+            match method {
+                "toMargin" => Action::ToMargin {
+                    market,
+                    token,
+                    amount,
+                },
+                "toSpot" => Action::ToSpot {
+                    market,
+                    token,
+                    amount,
+                },
+                _ => Action::WithdrawMargin {
+                    market,
+                    token,
+                    amount,
+                },
             }
         }
         other => return Err(format!("ex has no action {other}")),
@@ -2113,6 +2457,13 @@ pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
             return Err(format!("the best price of side {side}"));
         }
     }
+    // Stage 2: the parts open, the clock, the parameters, the surcharge pots, the debts.
+    if ho.two != fo.two {
+        return Err(format!(
+            "the open market's stage 2 rows: {:?} != {:?}",
+            ho.two, fo.two
+        ));
+    }
     // The tape: the plugin holds the newest 500, the fresh read the newest 100.
     let newest: Vec<_> = ho.tape.values().rev().take(fo.tape.len()).rev().collect();
     if newest != fo.tape.values().collect::<Vec<_>>() {
@@ -2138,6 +2489,21 @@ pub fn agrees(held: &Picture, fresh: &Picture) -> Result<(), String> {
         let gone = hm.orders.keys().find(|id| !fm.orders.contains_key(id));
         return Err(format!(
             "the person's orders: {odd:?}; held and not there: {gone:?}"
+        ));
+    }
+    if hm.by_market != fm.by_market {
+        return Err("the index of the person's orders by market".into());
+    }
+    if hm.owes != fm.owes {
+        return Err(format!(
+            "what the person owes: {:?} != {:?}",
+            hm.owes, fm.owes
+        ));
+    }
+    if hm.ratio != fm.ratio {
+        return Err(format!(
+            "what a cover wrote on the person's group: {:?} != {:?}",
+            hm.ratio, fm.ratio
         ));
     }
     // (The person's balances are no part of the picture: the wallet says them. A test holds them to the rows.)

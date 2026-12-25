@@ -152,6 +152,8 @@ fn opened() -> (Host, Vec<Query>) {
             base_amount: 10_000_000,
             quote_amount: 5_000_000,
             fee_ppm: 1000,
+            base_name: String::new(),
+            quote_name: String::new(),
         },
     )
     .unwrap();
@@ -211,6 +213,8 @@ fn one_subscription_names_every_part_in_use_and_every_part_follows_by_it() {
             base_amount: 10_000_000,
             quote_amount: 5_000_000,
             fee_ppm: 1000,
+            base_name: String::new(),
+            quote_name: String::new(),
         },
     )
     .unwrap();

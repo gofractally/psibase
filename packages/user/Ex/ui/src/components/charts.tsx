@@ -5,12 +5,14 @@
 import { type PointerEvent, type ReactNode, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-import type { Candle, Level, Market, Order, PoolPoint, Price, RatePoint, RateRule } from "../hooks";
-import { about, dayText, fixed, pct, shortStamp, timeText, trim, units } from "../lib/num";
+import type { Candle, Level, Market, Order, PoolPoint, Price } from "../hooks";
+import { TAG_HALF, priceWritten, timeAt, timeTicks } from "../lib/axis";
+import { about, dayText, shortStamp, timeText, trim, units } from "../lib/num";
 import { type PoolRow, carried, depthPoints, levelBase } from "../lib/pool";
 import { compare, gridRatio } from "../lib/price";
 import { useSize } from "../lib/use";
-import { prices } from "../view";
+import { prices, tokenLabel, usePage } from "../view";
+import { Tok } from "./token";
 
 const R = 74; // the price axis at the right
 const tickText = (t: number, iv: number) => (iv >= 86400 ? dayText(t) : timeText(t));
@@ -88,12 +90,12 @@ export function PriceChart({ market, candles, interval, now, readInto }: { marke
                 if (!rows.length) return [null, <Empty><ChartIcon />No trades yet</Empty>]; // prettier-ignore
                 const hi = Math.max(...rows.map((c) => px.ratio(c.high))), lo = Math.min(...rows.map((c) => px.ratio(c.low))), pad = (hi - lo) * 0.06 || hi * 0.01; // prettier-ignore
                 const y = (p: number) => top + ((hi + pad - p) / (hi - lo + 2 * pad)) * PH, xOf = (t: number) => ((t - t0) / interval) * slot + slot / 2; // prettier-ignore
-                const vmax = Math.max(...rows.map((c) => Number(c.base)), 1), bw = Math.max(3, slot - 3), every = Math.ceil(n / (W < 500 ? 4 : 7)); // prettier-ignore
+                const vmax = Math.max(...rows.map((c) => Number(c.base)), 1), bw = Math.max(3, slot - 3); // prettier-ignore
                 const hover = at === null ? null : (rows.find((c) => c.start === t0 + Math.round((at - slot / 2) / slot) * interval) ?? null);
                 const c = hover ?? rows[0], up = px.ratio(c.close) >= px.ratio(c.open); // prettier-ignore
                 const lp = px.last, ly = Math.min(Math.max(y(lp), top), top + PH); // prettier-ignore
-                const ticks: number[] = [];
-                for (let i = Math.ceil(every / 2); i < n; i += every) ticks.push(t0 + i * interval);
+                // (the times under the candles: never two over one another, however few candles there are: lib/axis.ts)
+                const ticks = timeTicks(n, slot, W < 500 ? 4 : 7);
                 return [
                             <>
                                 <span className="faint">{shortStamp(c.start)}</span> &nbsp;O <b>{px.text(px.ratio(c.open))}</b>H <b>{px.text(px.ratio(c.high))}</b>L <b>{px.text(px.ratio(c.low))}</b>C{" "}
@@ -103,9 +105,10 @@ export function PriceChart({ market, candles, interval, now, readInto }: { marke
                         <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H}>
                             {[0, 1, 2, 3, 4].map((i) => {
                                 const p = lo - pad + ((hi - lo + 2 * pad) * i) / 4;
-                                return <g key={i}><line className="grid" x1="0" x2={W - R} y1={y(p)} y2={y(p)} /><text x={W - R + 6} y={y(p) + 4}>{px.text(p)}</text></g>; // prettier-ignore
+                                // (the axis price the last price's tag would cover gives way: lib/axis.ts)
+                                return <g key={i}><line className="grid" x1="0" x2={W - R} y1={y(p)} y2={y(p)} />{priceWritten(y(p), ly) && <text className="ap" x={W - R + 6} y={y(p) + 4}>{px.text(p)}</text>}</g>; // prettier-ignore
                             })}
-                            {ticks.map((t) => <text key={t} x={xOf(t)} y={H - 5} textAnchor="middle">{tickText(t, interval)}</text>)} {/* prettier-ignore */}
+                            {ticks.map((i) => <text key={i} className="tm" x={timeAt(i, slot)} y={H - 5} textAnchor="middle">{tickText(t0 + i * interval, interval)}</text>)} {/* prettier-ignore */}
                             {rows.map((c) => {
                                 const o = px.ratio(c.open), cl = px.ratio(c.close), u = cl >= o, col = u ? "var(--up)" : "var(--down)", x = xOf(c.start); // prettier-ignore
                                 const vh = Math.max(1, (Number(c.base) / vmax) * VH);
@@ -119,8 +122,8 @@ export function PriceChart({ market, candles, interval, now, readInto }: { marke
                                 );
                             })}
                             <line className="cross" x1="0" x2={W - R} y1={ly} y2={ly} />
-                            <rect x={W - R + 1} y={ly - 9} width={R - 3} height="18" rx="4" fill="var(--ink)" />
-                            <text x={W - R + 6} y={ly + 4} style={{ fill: "var(--bg)", fontWeight: 600 }}>{px.text(lp)}</text> {/* prettier-ignore */}
+                            <rect className="ptag" x={W - R + 1} y={ly - TAG_HALF} width={R - 3} height={2 * TAG_HALF} rx="4" fill="var(--ink)" />
+                            <text className="ptagt" x={W - R + 6} y={ly + 4} style={{ fill: "var(--bg)", fontWeight: 600 }}>{px.text(lp)}</text> {/* prettier-ignore */}
                             <line className="axis" x1={W - R} x2={W - R} y1="0" y2={H - Bm} />
                             {hover && <line className="cross" x1={xOf(hover.start)} x2={xOf(hover.start)} y1="0" y2={H - Bm} />}
                         </svg>,
@@ -131,7 +134,11 @@ export function PriceChart({ market, candles, interval, now, readInto }: { marke
 }
 
 // ------------------------------------------------------------------ depth
-export const ZOOMS = [5000, 10000, 20000, 50000, 100000, 0]; // part of the price shown each side of it, in ppm; 0: all
+export const ZOOMS = [5000, 10000, 20000, 50000, 100000, 250000, 500000, 0]; // part of the price shown each side of it, in ppm; 0: all
+/** A zoom as its button says it: the part each side in percent, or All. */
+export const zoomName = (ppm: number): string => (ppm ? `${ppm / 10000}%` : "All");
+/** One step in or out from a zoom, never past the first or the last. */
+export const zoomStep = (zoom: number, d: number): number => Math.min(ZOOMS.length - 1, Math.max(0, zoom + d));
 
 export function DepthChart(props: {
     market: Market; book: Level[]; zoom: number; onZoom: (d: number) => void; readInto: HTMLElement | null;
@@ -143,6 +150,7 @@ export function DepthChart(props: {
     preview?: number | null;
 }) {
     const { market, book, zoom, edge, marked, preview } = props; // prettier-ignore
+    const { markets } = usePage();
     const px = prices(market);
     const bids = useMemo(() => book.filter((l) => l.side === "BUY"), [book]);
     const asks = useMemo(() => book.filter((l) => l.side === "SELL"), [book]);
@@ -184,13 +192,13 @@ export function DepthChart(props: {
                 const h = hp === null ? null : atPrice(hp);
                 const mo = marked?.order.market === market.id ? marked.order : null;
                 const mp = mo ? px.num(mo.price) : 0;
-                const moText = mo ? (mo.side === "SELL" ? px.base(mo.remaining) : px.quote(mo.remaining)) + " " + (mo.side === "SELL" ? market.base.name : market.quote.name) : "";
+                const moText = mo ? (mo.side === "SELL" ? px.base(mo.remaining) : px.quote(mo.remaining)) + " " + tokenLabel(mo.side === "SELL" ? market.base : market.quote, markets, market) : "";
                 const mw = moText.length * 6.6 + 16;
                 return [
                             <>
                                 <span className="key" id="k-pool"><svg width="22" height="10"><line x1="1" x2="21" y1="5" y2="5" stroke="var(--pool)" strokeWidth="2" strokeDasharray="6 4" /></svg>Pool{h && <> <b>{trim(h.pool, 4)}</b></>}</span>
                                 <span className="key" id="k-orders"><svg width="22" height="10"><line x1="1" x2="11" y1="5" y2="5" stroke="var(--up)" strokeWidth="2" /><line x1="11" x2="21" y1="5" y2="5" stroke="var(--down)" strokeWidth="2" /></svg>Orders{h && <> <b>{trim(h.orders, 4)}</b></>}</span>
-                                {h && hp !== null && <><span className="key" id="k-total">Total <b>{trim(h.pool + h.orders, 4)} {market.base.name ?? "shares"}</b></span><span className="faint">{px.text(hp)}</span></>}
+                                {h && hp !== null && <><span className="key" id="k-total">Total <b>{trim(h.pool + h.orders, 4)} <Tok t={market.base} m={market} /></b></span><span className="faint">{px.text(hp)}</span></>}
                             </>
                         , // prettier-ignore
                         <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H}>
@@ -273,7 +281,7 @@ export const sideTotal = (levels: Level[]) => levels.reduce((t, l) => t + levelB
 // ------------------------------------------------------------------- pool
 /** Three panels, one time axis: the pool's size, the fees taken, the value of one share. */
 export function PoolChart({ market, points, interval, now, inBase, readInto }: { market: Market; points: PoolPoint[]; interval: number; now: number; inBase: boolean; readInto: HTMLElement | null }) {
-    const px = prices(market), unitName = (inBase ? market.base.name : market.quote.name) ?? "shares"; // prettier-ignore
+    const px = prices(market), unitName = <Tok t={inBase ? market.base : market.quote} m={market} />; // prettier-ignore
     return (
         <Plot label="Pool chart" readInto={readInto}>
             {(W, H, at) => {
@@ -329,62 +337,6 @@ export function PoolChart({ market, points, interval, now, inBase, readInto }: {
                             {rows.map((row, i) => (i >= Math.ceil(every / 2) && (i - Math.ceil(every / 2)) % every === 0 ? <text key={row.time} x={x(row.time)} y={H - 4} textAnchor="middle">{tickText(row.time, interval)}</text> : null))} {/* prettier-ignore */}
                             <line className="axis" x1={W - R} x2={W - R} y1="0" y2={H - Bm} />
                             {hover && <line className="cross phx" x1={x(hover.time)} x2={x(hover.time)} y1="0" y2={H - Bm} />}
-                        </svg>,
-                ];
-            }}
-        </Plot>
-    );
-}
-
-// ------------------------------------------------------------------- rate
-/** Stage 2. Above: the rate, a step line. Below: what is borrowed against the pool, and its target. One token at a time. */
-export function RateChart({ points: history, rule, target, interval, readInto }: { points: RatePoint[]; rule: RateRule; target: number; interval: number; readInto: HTMLElement | null }) {
-    return (
-        <Plot label="Rate chart" readInto={readInto}>
-            {(W, H, at) => {
-                const Bm = 20, top = 10, gap = 26, all = H - Bm - top - gap, PH = Math.round(all * 0.58), UH = all - PH, utop = top + PH + gap; // prettier-ignore
-                // what is borrowed against what could be: the figure the rate follows
-                const points = history.map((p) => ({ time: p.start, rate: p.rate_ppm, utilisation: p.lendable > 0n ? Number((p.borrowed * 1_000_000n) / p.lendable) : 0 }));
-                const rows = points.slice(0, Math.floor((W - R) / (W < 500 ? 4 : 6))).reverse();
-                if (rows.length < 2) return [null, <Empty>No history yet</Empty>]; // prettier-ignore
-                const t0 = rows[0].time, t1 = rows[rows.length - 1].time + interval; // prettier-ignore
-                const rmax = Math.max(...rows.map((r) => r.rate)) * 1.15, umax = Math.max(target, ...rows.map((r) => r.utilisation)) * 1.15, umin = Math.min(target, ...rows.map((r) => r.utilisation)) * 0.85; // prettier-ignore
-                const x = (t: number) => ((t - t0) / (t1 - t0)) * (W - R), y = (v: number) => top + PH - (v / rmax) * PH, yu = (v: number) => utop + UH - ((v - umin) / (umax - umin)) * UH; // prettier-ignore
-                const ty = yu(target), last = rows[rows.length - 1], every = Math.ceil(rows.length / (W < 500 ? 3 : 6)); // prettier-ignore
-                const hp = at === null ? null : t0 + (Math.min(Math.max(at, 0), W - R) / (W - R)) * (t1 - t0);
-                const r = hp === null ? last : ([...rows].reverse().find((q) => q.time <= hp) ?? rows[0]);
-                const over = r.utilisation > target;
-                const util = rows.map((q, i) => `${i ? "L" : "M"}${x(q.time).toFixed(1)},${yu(q.utilisation).toFixed(1)}`).join("");
-                const above = rows.map((q, i) => `${i ? "L" : "M"}${x(q.time).toFixed(1)},${Math.min(ty, yu(q.utilisation)).toFixed(1)}`).join("") + `L${x(last.time)},${ty}L0,${ty}Z`;
-                const rate = rows.map((q, i) => (i ? `H${x(q.time).toFixed(1)}V` : "M0,") + y(q.rate).toFixed(1)).join("") + `H${W - R}`;
-                return [
-                            <>
-                                <span className="key" id="k-rate">Rate <b>{pct(r.rate)}</b></span>
-                                <span className="key" id="k-util">Borrowed / pool <b>{over ? "▲" : "▼"} {pct(r.utilisation)}</b></span>
-                                <span className="key" id="k-target">Target <b>{pct(target)}</b></span>
-                                <span className="faint">{shortStamp(r.time)}</span>
-                            </>
-                        , // prettier-ignore
-                        <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H}>
-                            {[1, 2, 3].map((i) => <g key={i}><line className="grid" x1="0" x2={W - R} y1={y((rmax * i) / 3.3)} y2={y((rmax * i) / 3.3)} /><text x={W - R + 6} y={y((rmax * i) / 3.3) + 4}>{pct((rmax * i) / 3.3)}</text></g>)} {/* prettier-ignore */}
-                            <line className="grid" x1="0" x2={W - R} y1={yu(umin + (umax - umin) * 0.9)} y2={yu(umin + (umax - umin) * 0.9)} />
-                            <text x={W - R + 6} y={yu(umin + (umax - umin) * 0.9) + 4}>{pct(umin + (umax - umin) * 0.9)}</text>
-                            {rows.map((q, i) => (i >= Math.ceil(every / 2) && (i - Math.ceil(every / 2)) % every === 0 ? <text key={q.time} x={x(q.time)} y={H - 5} textAnchor="middle">{tickText(q.time, interval)}</text> : null))} {/* prettier-ignore */}
-                            {([[rule.floor, "Floor"], [rule.ceiling, "Ceiling"]] as const).map(([v, name]) => v <= rmax && (
-                                <g key={name}><line x1="0" x2={W - R} y1={y(v)} y2={y(v)} stroke="var(--ink3)" strokeWidth="1" strokeDasharray="1 5" /><text x="6" y={y(v) - 5} style={{ fill: "var(--ink3)" }}>{name} {pct(v)}</text></g>
-                            ))} {/* prettier-ignore */}
-                            <text x="6" y={top + 12} style={{ fontWeight: 600 }}>Rate</text>
-                            <text x="6" y={utop - 6} style={{ fontWeight: 600 }}>Borrowed / pool</text>
-                            <line id="g-target" x1="0" x2={W - R} y1={ty} y2={ty} stroke="var(--ink)" strokeWidth="1.2" strokeDasharray="6 4" />
-                            <rect x={W - R + 1} y={ty - 9} width={R - 3} height="18" rx="4" fill="var(--panel)" stroke="var(--ink3)" />
-                            <text x={W - R + 6} y={ty + 4} style={{ fill: "var(--ink)", fontWeight: 600 }}>{fixed(target / 1e4, 1)}% ◂</text>
-                            {/* above the target the area is filled: there the rate climbs */}
-                            <path d={above} fill="var(--ink3)" opacity=".28" />
-                            <path id="util-line" d={util} fill="none" stroke="var(--ink2)" strokeWidth="1.6" />
-                            <path id="rate-line" d={rate} fill="none" stroke="var(--ink)" strokeWidth="2" />
-                            <line className="axis" x1={W - R} x2={W - R} y1="0" y2={H - Bm} />
-                            <line className="axis" x1="0" x2={W - R} y1={top + PH + 8} y2={top + PH + 8} />
-                            {hp !== null && <line className="cross" x1={x(hp)} x2={x(hp)} y1="0" y2={H - Bm} />}
                         </svg>,
                 ];
             }}

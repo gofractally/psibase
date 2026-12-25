@@ -7,8 +7,10 @@
 //!
 //! WHAT THE TOKEN SERVICE LOGGED OF THE EXCHANGE'S TRANSFERS is held too:
 //! its own `transfersIn` for the party `ex` (no counterparty: that read it
-//! answers), each record through `ex+1`'s row of it and the plugin's
-//! reader, against the mock's log.
+//! answers), each record as the wallet hands it to the plugin (its accounts
+//! as text, its data as the bytes recorded) through the plugin's reader,
+//! against the mock's log. (The plugin asks the exchange's query service
+//! for no transfer: a person's are the wallet's to say, `rig::with_of`.)
 //!
 //! The events are held by the rig at every block: the chain's bytes are the
 //! mock's (`Rig::roll`).
@@ -16,7 +18,7 @@
 use super::super::bench::acct;
 use super::rig::Rig;
 use super::*;
-use ex_client_plugin::wire;
+use ex_client_plugin::{seam_transfers, wire};
 use psibase::*;
 
 /// One text asked of both: the service's answer as the plugin reads it.
@@ -233,73 +235,33 @@ fn asked_and_refused(w: &mut World) {
         None,
         &wire::mine_query(played::number(ALICE)),
     );
-    // The person's transfers with the exchange are the person's too: the same refusal, before the token
-    // service is asked anything.
-    rig.both(
-        "transfers, asked by another",
-        Some(BOB),
-        &wire::transfers_query(played::number(ALICE), None),
-    );
-    rig.both(
-        "transfers, asked by nobody",
-        None,
-        &wire::transfers_query(played::number(ALICE), None),
-    );
-    // Asked by the person: both ANSWER, and answer NO ROW (`PAIR_READS_EMPTY`), newest and before a time.
-    for (what, before) in [("transfers", None), ("transfers before", Some(7 << 32))] {
-        let (service, mock) = rig.both(
-            what,
-            Some(ALICE),
-            &wire::transfers_query(played::number(ALICE), before),
-        );
-        for (who, body) in [("the service", service), ("the mock", mock)] {
-            let said: serde_json::Value = serde_json::from_str(&body).unwrap();
-            assert_eq!(
-                said["data"]["me"]["transfers"],
-                serde_json::json!({ "rows": [], "upTo": 0, "more": false }),
-                "{what}: {who}: {PAIR_READS_EMPTY}: {body}"
-            );
-        }
-    }
 }
 
 /// Where the real query service and the mock part, and what is said there:
-/// nowhere. (`me.transfers` is the token service's range read of the pair
-/// on both: `PAIR_READS_EMPTY`.)
+/// nowhere.
 const EXPECTED: [(&str, &str); 0] = [];
-
-/// OPEN (2026-12-19, with the owner). The token service answers one pair's
-/// transfers from the pair's chain, which holds only the transfers of rows
-/// opened with `Terms::LINKS`; a pair with no chain reads EMPTY and
-/// nothing is refused (Tokens/query-service, `transfersIn`). `ex` opens
-/// its rows without the bit (service/src/rules.rs, `TERMS_SPOT`), so the
-/// read of a person's transfers with the exchange answers no row on a
-/// chain, though the person has them
-/// ([`the_token_services_log_is_the_mocks`]: the party's own read holds
-/// them). The mock's token service answers the same where no trustee
-/// links (`MockTokens::links`). Red the day the rows are linked.
-pub const PAIR_READS_EMPTY: &str = "the pair (ex, a person) has no chain: ex's rows are not linked";
 
 /// THE TOKEN SERVICE'S LOG OF THE EXCHANGE'S TRANSFERS WITH PEOPLE against
 /// the mock's: the newest pages `ex` is a party of, read by the token
 /// service's own `transfersIn` as one of `ex`'s services reads it (no
-/// counterparty: the read it answers today), and of them the transfers a
-/// person is a party of, which are what a pair's read would give. (The
-/// others are the exchange's own, between its rows: a share token's issue
-/// passes the issuer's row first, which the mock does not play.) Each
-/// record goes through `ex+1`'s row of it (`r_ex::transfer_row`: the
-/// data's pjson made text) and the plugin's reader (`memo::decode`), for
-/// every person, and must be the mock's record read the same way: the
-/// token, the amount, the memo, the time, the kinds of both rows, and
-/// every figure of the data. (A seq's low half is the token service's own
-/// count; the mock's is its own.) The rows that were held, as the plugin
-/// reads the token service's, newest first.
+/// counterparty), and of them the transfers a person is a party of, which
+/// are what the wallet answers that person's page from. (The others are
+/// the exchange's own, between its rows: a share token's issue passes the
+/// issuer's row first, which the mock does not play.) Each record is made
+/// the transfer the plugin is handed (`seam_transfers::Transfer`: the
+/// accounts as text, the data as the bytes recorded) and goes through the
+/// plugin's reader (`memo::decode`), for every person, and must be the
+/// mock's record read the same way: the token, the amount, the memo, the
+/// time, the kinds of both rows, and every figure of the data. (A seq's
+/// low half is the token service's own count; the mock's is its own.) The
+/// rows that were held, as the plugin reads the token service's, newest
+/// first.
 pub(super) fn the_token_services_log_is_the_mocks(
     rig: &mut Rig,
     people: &[&str],
-) -> Vec<wire::JTransfer> {
+) -> Vec<seam_transfers::Transfer> {
     use ex_client_plugin::memo;
-    use psibase::services::tokens::Seq;
+    use psibase::services::tokens::{Address, Seq};
     let ex = crate::Wrapper::SERVICE;
     // (Whose a transfer is, is held by NUMBER: the token service's record has the accounts' numbers, the
     // mock's the model's names.)
@@ -314,8 +276,15 @@ pub(super) fn the_token_services_log_is_the_mocks(
         real.extend(
             page.transfers
                 .iter()
-                .map(ex_pkg::r_ex::transfer_row)
-                .filter(|r| persons([r.from.0, r.from.1, r.to.0, r.to.1])),
+                .filter(|r| {
+                    persons([
+                        r.from.trustee,
+                        r.from.beneficiary,
+                        r.to.trustee,
+                        r.to.beneficiary,
+                    ])
+                })
+                .cloned(),
         );
         before = page.last;
         if !page.more {
@@ -347,17 +316,45 @@ pub(super) fn the_token_services_log_is_the_mocks(
             break;
         }
     }
-    let address = |trustee: String, beneficiary: String, kind: u8, tag: u64| serde_json::json!({ "trustee": trustee, "beneficiary": beneficiary, "kind": kind, "tag": tag.to_string() });
     let mut held = Vec::new();
     for (row, mocked) in real.iter().zip(&mock) {
-        let of = |a: (AccountNumber, AccountNumber, u8, u64)| {
-            address(a.0.to_string(), a.1.to_string(), a.2, a.3)
+        let of = |a: &Address| seam_transfers::Row {
+            trustee: a.trustee.to_string(),
+            beneficiary: a.beneficiary.to_string(),
+            kind: a.kind.0,
+            tag: a.tag.0,
         };
-        let service: wire::JTransfer = serde_json::from_value(serde_json::json!({ "seq": 0, "time": row.time, "tokenId": row.token_id, "from": of(row.from), "to": of(row.to), "amount": row.amount, "memo": row.memo, "data": row.data })).expect("a row the plugin reads");
-        let at =
-            |a: &model::Address| address(a.trustee.clone(), a.beneficiary.clone(), a.kind, a.tag);
-        let other: wire::JTransfer = serde_json::from_value(serde_json::json!({ "seq": 0, "time": mocked.time(), "tokenId": mocked.token, "from": at(&mocked.from), "to": at(&mocked.to), "amount": mocked.amount, "memo": mocked.memo, "data": mocked.data })).unwrap();
-        assert_eq!(row.flags, mocked.flags, "{row:?} != {mocked:?}");
+        let service = seam_transfers::Transfer {
+            seq: 0,
+            time: (row.seq.0 >> 32) as u32,
+            token: row.token_id,
+            from: of(&row.from),
+            to: of(&row.to),
+            units: row.amount,
+            memo: row.memo.clone(),
+            data: row.data.clone(),
+        };
+        let at = |a: &model::Address| seam_transfers::Row {
+            trustee: a.trustee.clone(),
+            beneficiary: a.beneficiary.clone(),
+            kind: a.kind,
+            tag: a.tag,
+        };
+        let other = seam_transfers::Transfer {
+            seq: 0,
+            time: mocked.time(),
+            token: mocked.token,
+            from: at(&mocked.from),
+            to: at(&mocked.to),
+            units: mocked.amount,
+            memo: mocked.memo.clone(),
+            // (The mock keeps a record's data as text: the bytes as its own page gives them.)
+            data: match mocked.data.as_str() {
+                "" => Vec::new(),
+                text => psio::pjson_json::from_json(text).expect("the mock's data is pjson"),
+            },
+        };
+        assert_eq!(row.flags.0, mocked.flags, "{row:?} != {mocked:?}");
         for person in people {
             assert_eq!(
                 memo::decode(&service, played::number(person), played::number("ex")),
@@ -418,18 +415,9 @@ fn every_query_the_plugin_sends_is_answered_by_the_service_as_by_the_mock(
     for (what, service, mock) in &w.rig.refusals {
         eprintln!("NOTE join wire: both refuse {what}: the service {service:?}, the mock {mock:?}");
     }
-    // The person's root is the person's: asked by another or by nobody, both refuse, the orders and the
-    // transfers alike, in the same words.
+    // The person's root is the person's: asked by another or by nobody, both refuse, in the same words.
     let refused: Vec<&str> = w.rig.refusals.iter().map(|r| r.0.as_str()).collect();
-    assert_eq!(
-        refused,
-        [
-            "mine, asked by another",
-            "mine, asked by nobody",
-            "transfers, asked by another",
-            "transfers, asked by nobody"
-        ]
-    );
+    assert_eq!(refused, ["mine, asked by another", "mine, asked by nobody"]);
     assert!(
         w.rig
             .refusals

@@ -112,6 +112,9 @@ pub struct Pair {
 #[derive(Clone, Copy, Debug)]
 pub enum Bound {
     Price(Price),
+    /// A level at this price whose fill pays the first rate (ppm), ahead of a pool leg
+    /// that pays the second: the hand-over that knows the fee.
+    PriceAt(Price, u32, u64),
     Ratio(Ratio),
 }
 
@@ -507,9 +510,50 @@ pub fn quote_limit(k: u128, p: Price) -> Option<u128> {
     Some(isqrt(q) as u128 + 1)
 }
 
+/// THE HAND-OVER THAT KNOWS THE FEE (stage 2; the tested model's `v_lim_fee`). Where the
+/// pool's band charges `rate` ppm, more than the `fee` ppm an order's fill pays, the pool is
+/// left for an ASK at `p` earlier, where after both fees the order is the cheaper fill: at
+/// the base reserve `isqrt(floor(floor(k / p) * (10^6 - fee) / (10^6 - rate))) + 1`, and
+/// never under [`base_limit`]. With `rate` not over `fee` it is [`base_limit`].
+pub fn base_limit_at(k: u128, p: Price, fee: u32, rate: u64) -> Option<u128> {
+    let plain = base_limit(k, p)?;
+    if rate <= fee as u64 {
+        return Some(plain);
+    }
+    let v = w(k)
+        .shl(64)
+        .div_floor(p.scaled())
+        .mul(w(PPM - fee as u128))
+        .div_floor(w(PPM - rate as u128))
+        .to_u128()?;
+    Some((isqrt(v) as u128 + 1).max(plain))
+}
+
+/// The same for a BID at `p`, over the quote reserve:
+/// `isqrt(floor(floor(k * p) * (10^6 - fee) / (10^6 - rate))) + 1`, never under
+/// [`quote_limit`].
+pub fn quote_limit_at(k: u128, p: Price, fee: u32, rate: u64) -> Option<u128> {
+    let plain = quote_limit(k, p)?;
+    if rate <= fee as u64 {
+        return Some(plain);
+    }
+    let v = w(k)
+        .mul(p.scaled())
+        .shr(64)
+        .mul(w(PPM - fee as u128))
+        .div_floor(w(PPM - rate as u128))
+        .to_u128()?;
+    Some((isqrt(v) as u128 + 1).max(plain))
+}
+
 /// The most base a buy's pool leg may take before an ask at `p`.
 pub fn buy_room(x: u64, k: u128, p: Price, f: Faults) -> u64 {
-    let Some(limit) = base_limit(k, p) else {
+    buy_room_at(x, k, p, 0, 0, f)
+}
+
+/// The same where an order's fill pays `fee` ppm and the pool leg `rate`.
+pub fn buy_room_at(x: u64, k: u128, p: Price, fee: u32, rate: u64, f: Faults) -> u64 {
+    let Some(limit) = base_limit_at(k, p, fee, rate) else {
         return 0;
     };
     let off = f.has(Fault::HandOverOff) as u128;
@@ -520,7 +564,12 @@ pub fn buy_room(x: u64, k: u128, p: Price, f: Faults) -> u64 {
 /// the base reserve `ceil(k / limit)`, and nothing unless the quote
 /// reserve is above the limit.
 pub fn sell_room(x: u64, y: u64, k: u128, p: Price, f: Faults) -> u64 {
-    let Some(limit) = quote_limit(k, p) else {
+    sell_room_at(x, y, k, p, 0, 0, f)
+}
+
+/// The same where an order's fill pays `fee` ppm and the pool leg `rate`.
+pub fn sell_room_at(x: u64, y: u64, k: u128, p: Price, fee: u32, rate: u64, f: Faults) -> u64 {
+    let Some(limit) = quote_limit_at(k, p, fee, rate) else {
         return 0;
     };
     if y as u128 <= limit {
@@ -582,14 +631,16 @@ pub fn buy_pool_leg(
 ) -> u64 {
     let mut room = x.saturating_sub(MIN_RESERVE).min(cap);
     for b in bounds {
-        if let Bound::Price(p) = b {
-            room = room.min(buy_room(x, k, *p, f));
+        match b {
+            Bound::Price(p) => room = room.min(buy_room(x, k, *p, f)),
+            Bound::PriceAt(p, fee, rate) => room = room.min(buy_room_at(x, k, *p, *fee, *rate, f)),
+            Bound::Ratio(_) => {}
         }
     }
     largest(room, |dx| {
         bounds.iter().all(|b| match b {
             Bound::Ratio(l) => buy_within(x, y, k, dx, *l, f),
-            Bound::Price(_) => true,
+            Bound::Price(_) | Bound::PriceAt(..) => true,
         }) && more(dx, buy_cost(x, y, k, dx, f))
     })
 }
@@ -609,14 +660,18 @@ pub fn sell_pool_leg(
 ) -> u64 {
     let mut room = cap.min(u64::MAX - x).min(sell_last_room(x, y, k, f));
     for b in bounds {
-        if let Bound::Price(p) = b {
-            room = room.min(sell_room(x, y, k, *p, f));
+        match b {
+            Bound::Price(p) => room = room.min(sell_room(x, y, k, *p, f)),
+            Bound::PriceAt(p, fee, rate) => {
+                room = room.min(sell_room_at(x, y, k, *p, *fee, *rate, f))
+            }
+            Bound::Ratio(_) => {}
         }
     }
     largest(room, |dx| {
         bounds.iter().all(|b| match b {
             Bound::Ratio(l) => sell_within(x, y, k, dx, *l, f),
-            Bound::Price(_) => true,
+            Bound::Price(_) | Bound::PriceAt(..) => true,
         }) && more(dx, sell_proceeds(x, y, k, dx, f))
     })
 }

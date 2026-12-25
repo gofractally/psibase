@@ -77,10 +77,18 @@ pub struct Held {
     pub open: bool,
     /// By token: the row that exists (one kept at zero included), as last said.
     pub spot: BTreeMap<u32, u64>,
+    /// By (market, token): the person's margin account of the market, the
+    /// row that exists, as last said (in the same answer).
+    pub margin: BTreeMap<(u32, u32), u64>,
     /// The tokens that answer was for (one of them that is not in `spot` has no row).
     pub answered: BTreeSet<u32>,
     /// The wallet has said the rows at least once.
     pub heard: bool,
+    /// The block the answer that said them is stamped with: the block the
+    /// wallet's tables were at when it gave that answer first. (NOT the
+    /// block each row was read at: the wallet reads token after token and
+    /// stamps when it is done, `World::one_block`.)
+    pub block: u32,
     /// The query that is open has said nothing yet.
     pub fresh: bool,
     /// The query is open and the wallet says the node sends it its events.
@@ -177,6 +185,90 @@ pub struct World {
     pub history_ready: bool,
 }
 
+impl World {
+    /// WHETHER WHAT THE EXCHANGE SAYS OF THE PERSON'S MARGIN ACCOUNT OF A
+    /// MARKET (what is owed there: the picture, by the exchange's events)
+    /// AND WHAT THE WALLET SAYS OF IT (its two rows, `heldBy`) ARE OF ONE
+    /// BLOCK. An answer worked out of both is said only then
+    /// (`Touched::apart`): right after a margin trade the picture has the
+    /// loan a moment before the wallet has the rows, and the loan over
+    /// the rows of the block before is the answer of no block.
+    ///
+    /// THE WALLET SAYS NOTHING FOR A BLOCK IN WHICH ITS ANSWER IS THE SAME
+    /// (an answer is sent when its bytes are another), so its silence
+    /// does not say how far it has read. THE EXCHANGE SAYS IT: its event
+    /// 10, to the account alone, comes with every action of the
+    /// exchange's that moved a row of the account or changed its loan
+    /// (a move in or out, a margin order's fill, posting, cancel and
+    /// claim, a forced cover) and carries the two rows after it
+    /// (`picture::Mine::rows`). So:
+    ///
+    /// - THE WALLET'S ROWS ARE THE EXCHANGE'S LAST FIGURE: one block. The
+    ///   event said rows the wallet has already (an action that moved
+    ///   none; a wallet that read first): nothing is waited for. Else
+    ///   that block is waited for, until the wallet says those rows: by
+    ///   their VALUE, not by its stamp (below).
+    /// - THEY DIFFER, the wallet's answer is stamped with a LATER block
+    ///   than the exchange's last action there, and the picture has
+    ///   heard that block: one block. A DEPOSIT FROM OUTSIDE: anybody
+    ///   may add to a margin account's row with a plain transfer of the
+    ///   token (the row's terms), of which the exchange says nothing,
+    ///   ever; it is not waited for. (And the reverse order, the wallet
+    ///   ahead: its rows wait for the picture to hear its block, whose
+    ///   event 10 then says them.)
+    /// - NO FIGURE YET (the part was read and no event 10 of the market
+    ///   came since): once the picture has heard the wallet's block.
+    ///
+    /// A SOURCE THAT IS FOLLOWED NO MORE IS NOT WAITED FOR (the
+    /// subscription ended, the wallet's query ended or failed or is not
+    /// live): nothing more comes of it by itself, what is held is said,
+    /// and the answer's `followed` says that it is not live.
+    ///
+    /// WHERE THIS IS NOT EXACT, and why (nothing here can know more):
+    /// - THE WALLET'S STAMP IS NOT THE BLOCK ITS ROWS WERE READ AT
+    ///   (`Held::block`). In the second case an answer whose reads began
+    ///   before the exchange's action and ended a block or more after it
+    ///   (rows of before it, or one row of before and one of after,
+    ///   under a later number) is taken as later and SAID, until the
+    ///   wallet's next answer puts it right. It takes an action applied
+    ///   while the wallet is still reading for an earlier change. (An
+    ///   answer stamped with the action's own block is not taken so.)
+    /// - A DEPOSIT FROM OUTSIDE THAT THE WALLET READS TOGETHER WITH THE
+    ///   EXCHANGE'S ACTION, under that action's block, is held until the
+    ///   wallet next says anything: its rows are not the exchange's
+    ///   figure and its stamp is not later.
+    /// - THE READ OF THE PART says the loan and not the rows, and the
+    ///   part is read anew each time the one subscription is opened (a
+    ///   market opened here for the first time, a refresh, a sign-in):
+    ///   a read that falls between an action's block and the wallet's
+    ///   reading of it joins the two once.
+    ///
+    /// What would close all three is not this plugin's: the wallet
+    /// saying the block its rows were read at (or how far it has read),
+    /// and the service's read saying the rows as event 10 does.
+    pub fn one_block(&self, market: u32, base: u32, quote: u32) -> bool {
+        let row = |token: u32| self.held.margin.get(&(market, token)).copied().unwrap_or(0);
+        self.rows_of_one_block(market, [row(base), row(quote)])
+    }
+
+    /// [`World::one_block`], of the two rows (base, quote) the wallet has
+    /// said of the market's margin account.
+    pub fn rows_of_one_block(&self, market: u32, wallets: [u64; 2]) -> bool {
+        let Some(mine) = &self.picture.mine else {
+            return true;
+        };
+        if !mine.followed || !self.held.followed {
+            return true;
+        }
+        let heard = mine.block >= self.held.block;
+        match mine.rows.get(&market) {
+            Some((_, said)) if *said == wallets => true,
+            Some((at, _)) => self.held.block > *at && heard,
+            None => heard,
+        }
+    }
+}
+
 /// What a query selected: the markets it has open, and the history.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Touched {
@@ -184,6 +276,11 @@ pub struct Touched {
     pub history: bool,
     /// The wallet's list of the person's tokens.
     pub listed: bool,
+    /// The markets of which a field worked something out of the person's
+    /// margin account AND what they owe there while the two were not of
+    /// one block ([`World::one_block`]): THE ANSWER IS NOT SAID. Nothing
+    /// new is said of the query until they are (`lib.rs::evaluate`).
+    pub apart: BTreeSet<u32>,
 }
 
 pub struct Root {
@@ -220,11 +317,11 @@ fn point(p: &Point) -> PoolPoint {
     }
 }
 
+/// An order's kind as it was placed, in the read's word.
 pub fn kind_word(kind: u8) -> &'static str {
     match kind {
         0 => "STANDARD",
-        1 => "POST_ONLY",
-        _ => "LEND",
+        _ => "POST_ONLY",
     }
 }
 
@@ -324,6 +421,8 @@ impl Root {
             last: m.last.map(|p| self.px(w, m, p)),
             prev_close: m.prev_close.map(|p| self.px(w, m, p)),
             day: m.day.as_ref().map(|c| self.candle(w, m, c)),
+            base_name: m.base_name.clone(),
+            quote_name: m.quote_name.clone(),
         }
     }
 
@@ -376,16 +475,89 @@ impl Root {
         Ok(None)
     }
 
-    /// The person's exchange balance of (base, quote) of an open market, if
-    /// their part is pictured and the wallet said both.
-    fn funds(&self, w: &World, open: &Open) -> Option<(u64, u64)> {
-        w.picture
+    /// The person's exchange balance of (base, quote) of an open market, as
+    /// the wallet said both. None: nobody is signed in; or the wallet has
+    /// not said both (they are wanted: nothing is answered before they are
+    /// held). Whatever else of the person is pictured. IT FAILS IN THE
+    /// WALLET'S WORDS WHERE THE WALLET COULD NOT SAY: what could not be
+    /// read is not taken as nothing held, and not as nobody's.
+    fn funds(&self, w: &World, open: &Open) -> Result<Option<(u64, u64)>, String> {
+        if self.user == 0 {
+            return Ok(None);
+        }
+        let (base, quote) = (
+            self.spot(w, open.market.base)?,
+            self.spot(w, open.market.quote)?,
+        );
+        Ok(base.zip(quote))
+    }
+
+    /// The person's own in an open market, for a dry run: their exchange
+    /// balance, their margin account (both as the wallet said them, in one
+    /// answer) and what they owe. None: their part is not pictured, or the
+    /// wallet has not said both tokens (it is asked). It fails in the
+    /// wallet's words where the wallet could not say them (`funds`).
+    fn me_in(&self, w: &World, open: &Open) -> Result<Option<preview::Me>, String> {
+        let Some(mine) = w
+            .picture
             .mine
             .as_ref()
-            .filter(|m| m.user == self.user && self.user != 0)?;
-        let of = |token: u32| self.spot(w, token).ok().flatten();
-        let (base, quote) = (of(open.market.base), of(open.market.quote));
-        Some((base?, quote?))
+            .filter(|m| m.user == self.user && self.user != 0)
+        else {
+            return Ok(None);
+        };
+        let Some(spot) = self.funds(w, open)? else {
+            return Ok(None);
+        };
+        let (id, base, quote) = (open.market.id, open.market.base, open.market.quote);
+        let row = |token: u32| w.held.margin.get(&(id, token)).copied().unwrap_or(0);
+        Ok(Some(preview::Me {
+            spot: Some(spot),
+            margin: (row(base), row(quote)),
+            owes: mine.owes.get(&id).cloned(),
+            ratio: mine.ratio.get(&id).copied().unwrap_or_default(),
+        }))
+    }
+
+    /// A field works something out of the person's margin account of an
+    /// open market AND what they owe there: noted where the two are not
+    /// of one block, and the answer is then not said (`Touched::apart`).
+    fn joins(&self, w: &World, open: &Open) {
+        let m = &open.market;
+        if !w.one_block(m.id, m.base, m.quote) {
+            self.touched.borrow_mut().apart.insert(m.id);
+        }
+    }
+
+    /// The person's margin account of an open market (`positions`).
+    fn position_of(&self, w: &World, open: &Open) -> Result<Option<Position>, String> {
+        let Some(me) = self.me_in(w, open)? else {
+            return Ok(None);
+        };
+        // (The row is one answer: what is held beside what is owed, and the collateral and the level of both.)
+        self.joins(w, open);
+        let id = open.market.id;
+        let (rests, due) = w
+            .picture
+            .mine
+            .as_ref()
+            .map_or(((0, 0), (0, 0)), |mine| mine.margin_orders(id));
+        Ok(Some(Position {
+            market: id,
+            held: Pair {
+                base: me.margin.0,
+                quote: me.margin.1,
+            },
+            in_orders: Pair {
+                base: rests.0,
+                quote: rests.1,
+            },
+            claimable: Pair {
+                base: due.0,
+                quote: due.1,
+            },
+            owes: preview::owes(open, &me)?,
+        }))
     }
 
     /// Whether this device has a live picture of `market`.
@@ -487,8 +659,11 @@ impl Root {
         Ok(levels.unwrap_or_default())
     }
 
-    /// The open market's trades, newest first, at most 100; `before`: a
-    /// trade's seq, for the page of older ones.
+    /// The open market's tape, newest first, at most 100; `before`: a
+    /// row's seq, for the page of older ones. A row is a trade or a FORCED
+    /// COVER (`cover` true): the exchange sold or bought to pay a loan
+    /// down. A cover's `px` is its own average price and its `time` its
+    /// own second; it is in no candle, no volume and no last price.
     fn trades(
         &self,
         market: u32,
@@ -509,6 +684,7 @@ impl Root {
                     quote: t.quote,
                     px: self.px(w, &open.market, t.px),
                     time: t.time,
+                    cover: t.cover,
                 })
                 .collect();
             let oldest = open.tape.keys().next().copied();
@@ -617,19 +793,6 @@ impl Root {
         }
     }
 
-    /// STAGE 2: always empty.
-    fn rate_history(
-        &self,
-        market: u32,
-        token: u32,
-        interval: u32,
-        last: Option<u32>,
-        before: Option<u32>,
-    ) -> Vec<RatePoint> {
-        let _ = (market, token, interval, last, before);
-        Vec::new()
-    }
-
     /// The block the picture is as of. (Whether it is live: `followed` of the answer.)
     fn stamp(&self) -> Stamp {
         Stamp {
@@ -638,14 +801,46 @@ impl Root {
     }
 
     /// The person's open orders, of one market or of all, at most 256.
+    /// `cancelRepays`, `claimRepays` are said of a margin order whose
+    /// market is open on this device (`market`, `positions`) once the
+    /// wallet has said the margin account.
     fn orders(&self, market: Option<u32>) -> Result<Vec<Order>, String> {
         let rows = self.mine(|w, mine| {
-            mine.orders
-                .values()
-                .filter(|o| market.is_none_or(|m| o.market == m))
-                .take(256)
+            // One market's orders are a range of the index; all: the orders by id.
+            let all: Box<dyn Iterator<Item = &crate::picture::MyOrder> + '_> = match market {
+                Some(market) => Box::new(mine.of_market(market)),
+                None => Box::new(mine.orders.values()),
+            };
+            all.take(256)
                 .map(|o| {
                     let record = w.expiries.get(&o.id);
+                    // A margin order where the person owes: what its cancel and its claim would
+                    // bring into the margin account of the token owed pays the loan.
+                    let repays = o
+                        .margin()
+                        .then(|| w.picture.open.get(&o.market))
+                        .flatten()
+                        .and_then(|open| {
+                            // (The order's row is the exchange's and is said whatever the wallet says. Where
+                            // the wallet could not say the margin account, the two figures are not said.)
+                            let me = self.me_in(w, open).ok().flatten()?;
+                            // (What a cancel or a claim pays back is of the loan and of the account's row.)
+                            self.joins(w, open);
+                            let owed = me.owes.as_ref()?.token;
+                            let (offers, receives) = if o.side == BID {
+                                (open.market.quote, open.market.base)
+                            } else {
+                                (open.market.base, open.market.quote)
+                            };
+                            let of =
+                                |token: u32, amount: u64| if token == owed { amount } else { 0 };
+                            let claim = of(receives, o.claimable());
+                            let cancel = claim.saturating_add(of(offers, o.remaining));
+                            Some((
+                                preview::repays(open, &me, cancel)?,
+                                preview::repays(open, &me, claim)?,
+                            ))
+                        });
                     Order {
                         id: o.id,
                         market: o.market,
@@ -660,11 +855,113 @@ impl Root {
                         open: o.open,
                         expires: record.map(|r| r.expires),
                         auto: auto::order_state(record, self.now).to_string(),
+                        mode: if o.margin() { "MARGIN" } else { "SPOT" }.to_string(),
+                        cancel_repays: repays.map(|r| r.0),
+                        claim_repays: repays.map(|r| r.1),
                     }
                 })
                 .collect()
         })?;
         Ok(rows.unwrap_or_default())
+    }
+
+    /// Margin in one market: whether it is open, the collateral a loan
+    /// must have, and of each token what is borrowed, the rate now and the
+    /// least loan. Selecting it opens the market. Null: no such market, or
+    /// not held yet.
+    fn margin_market(&self, market: u32) -> Result<Option<MarginMarket>, String> {
+        self.open(market, |_, open| preview::margin_market(open))
+    }
+
+    /// THE PERSON'S MARGIN ACCOUNTS: of `market`, one row (an account that
+    /// holds nothing and owes nothing too); of all (null), at most 100:
+    /// the markets in which they owe and those whose margin account the
+    /// wallet says holds something (of the tokens of the markets this
+    /// device knows). What an account HOLDS is the wallet's figure, live;
+    /// what is OWED is the exchange's, by its own arithmetic, as of
+    /// `Owes.asOf`. A row is said once its market is open here (selecting
+    /// this opens each: its pool, book, tape and every event of it) and
+    /// the wallet has said both its tokens.
+    fn positions(&self, market: Option<u32>) -> Result<Vec<Position>, String> {
+        let found = self.mine(|w, mine| {
+            let markets: Vec<u32> = match market {
+                Some(market) => vec![market],
+                None => {
+                    let mut all: BTreeSet<u32> = mine.owes.keys().copied().collect();
+                    all.extend(
+                        w.held
+                            .margin
+                            .iter()
+                            .filter(|(_, amount)| **amount > 0)
+                            .map(|((market, _), _)| *market),
+                    );
+                    // A MARKET THAT HAS NO ROW HERE IS SAID TOO: that nothing is held and nothing owed
+                    // there. Where the exchange's own event says the account holds something that the
+                    // wallet has not said yet (the first collateral, a moment before the wallet reads
+                    // it), "nothing" under the picture's block is the answer of no block either.
+                    for market in mine.rows.keys().filter(|market| !all.contains(market)) {
+                        if !w.rows_of_one_block(*market, [0, 0]) {
+                            self.touched.borrow_mut().apart.insert(*market);
+                        }
+                    }
+                    all.into_iter().take(100).collect()
+                }
+            };
+            // Which margin accounts hold something is the wallet's to say: until it has, it is asked.
+            let unsaid = if market.is_none() && !w.held.heard {
+                self.want(Want::Held(None)).err()
+            } else {
+                None
+            };
+            (markets, unsaid)
+        })?;
+        let Some((markets, unsaid)) = found else {
+            return Ok(Vec::new());
+        };
+        if let Some(why) = unsaid {
+            return Err(why);
+        }
+        let mut rows = Vec::new();
+        for id in markets {
+            if let Some(row) = self.open(id, |w, open| self.position_of(w, open))? {
+                rows.extend(row?);
+            }
+        }
+        Ok(rows)
+    }
+
+    /// What moving `amount` of `token` between two of the person's places
+    /// would do now, one of them the margin account of `market`, and the
+    /// most that can be moved. `from` and `to`, each WALLET (the person's
+    /// own balance), SPOT (the exchange balance) or MARGIN: WALLET to
+    /// MARGIN (`deposit` with the target MARGIN), SPOT to MARGIN
+    /// (`to_margin`), MARGIN to SPOT (`to_spot`), MARGIN to WALLET
+    /// (`withdraw_margin`). From the WALLET the amount is taken to arrive:
+    /// what the wallet holds is the wallet's to say, and `most` is null.
+    /// Any other pair: refused, `bad target`. Null: not held yet.
+    fn margin_move(
+        &self,
+        market: u32,
+        token: u32,
+        amount: u64,
+        from: String,
+        to: String,
+    ) -> Result<Option<MoveQuote>, String> {
+        self.signed_in()?;
+        let found = self.open(market, |w, open| {
+            Ok::<_, String>(self.me_in(w, open)?.map(|me| {
+                self.joins(w, open);
+                preview::margin_move(open, token, amount, &from, &to, &me)
+            }))
+        })?;
+        // (Where the wallet could not say the person's rows the move is not "not held yet": it fails, in the
+        // wallet's words.)
+        let found = found.transpose()?.flatten();
+        if found.is_none() {
+            // (The person's part is wanted with the market.)
+            self.mine(|_, _| ())?;
+        }
+        Ok(found)
     }
 
     /// The person's stops on this device, newest first, at most 100.
@@ -795,14 +1092,19 @@ impl Root {
 
     /// The person's history with the exchange, newest first, at most 100 a
     /// page; `before`: an entry's seq, for older ones. `what`: any of FILL
-    /// (a trade the person made as the taker), PAYOUT (proceeds of their
-    /// orders paid to them), ENTER, EXIT (a pool entered, left), DEPOSIT,
-    /// WITHDRAW. The trades, payouts and pool lines are
-    /// the exchange's own lines of the person, as many as it keeps; what
-    /// filled a resting order, one fill at a time, is kept by nobody (the
-    /// order's row says what rests and what is ready: `orders`). The
-    /// deposits and withdrawals are the person's transfers with the
-    /// exchange. Whether a line may be missing: `historyState`.
+    /// (a trade the person made as the taker), PAYOUT (the proceeds of an
+    /// order paid to them), ENTER, EXIT (a pool entered, left), BORROW (a
+    /// margin order that borrowed at its posting), REPAY (a payout or a
+    /// move paid back some of a loan), MOVE (funds moved into or out of a
+    /// margin account), FORCED_COVER (the exchange sold some of a margin
+    /// account's collateral and paid its loan down with it), DEPOSIT,
+    /// WITHDRAW. The trade, loan and cover lines are the exchange's own
+    /// lines of the person, as many as it keeps; what filled a resting
+    /// order, one fill at a time, is kept by nobody (the order's row says
+    /// what rests and what is ready: `orders`). The deposits, withdrawals,
+    /// payouts, moves and pool lines are the person's transfers with the
+    /// exchange, as the wallet records them. Whether a line may be
+    /// missing: `historyState`.
     fn history(
         &self,
         market: Option<u32>,
@@ -836,7 +1138,13 @@ impl Root {
             || w.history.asked.is_some()
             || w.lines.reading()
         {
-            let ready = w.history_ready && !(w.history.rows.is_empty() && w.lines.rows.is_empty());
+            // THE LIST HAS TWO SOURCES, and each is known or not by itself: the exchange's own lines once they
+            // were read, the person's transfers once a page of them came or where the device keeps some. A
+            // source that was never read is not "none of that kind": deposits alone are not shown as if she had
+            // made no trade, nor trades alone as if nothing had been deposited.
+            let known = w.lines.read != 0 && (w.history.read || !w.history.rows.is_empty());
+            let ready =
+                w.history_ready && known && !(w.history.rows.is_empty() && w.lines.rows.is_empty());
             drop(w);
             // (What is held is shown though the node could not be asked for newer.)
             match self.want(Want::History) {
@@ -891,7 +1199,9 @@ impl Root {
     /// What an order would do now, worked out from the picture with the
     /// service's arithmetic. `atLeast` null: a limit order; a number: a
     /// market order (0: fill what fits; the amount: all or nothing).
-    /// `side`: BUY or SELL. `kind`: STANDARD or POST_ONLY. `mode`: SPOT.
+    /// `side`: BUY or SELL. `kind`: STANDARD or POST_ONLY. `mode`: SPOT,
+    /// or MARGIN (from the person's margin account of the market: what it
+    /// borrows, and why it would be refused, are in the answer).
     /// `amount`: base atoms. The limit is `limitQuote / limitBase`.
     #[allow(clippy::too_many_arguments)]
     fn quote(
@@ -909,8 +1219,17 @@ impl Root {
             mode.unwrap_or_else(|| "SPOT".into()),
             kind.unwrap_or_else(|| "STANDARD".into()),
         );
+        let margin = preview::mode_number(&mode) == 1;
         let found = self.open(market, |w, open| {
-            preview::quote(
+            // (Where the wallet could not say the person's rows the quote is not answered with the person
+            // left out: it fails, in the wallet's words.)
+            let me = self.me_in(w, open)?;
+            // (An order from the margin account is run on the account and the loan; one from the exchange
+            // balance on neither.)
+            if me.is_some() && margin {
+                self.joins(w, open);
+            }
+            Ok::<_, String>(preview::quote(
                 open,
                 &side,
                 amount,
@@ -918,9 +1237,20 @@ impl Root {
                 &kind,
                 &mode,
                 at_least,
-                self.funds(w, open),
-            )
+                me.as_ref(),
+            ))
         })?;
+        let found = found.transpose()?;
+        // AN ORDER IS THE PERSON'S: a margin order is run on their margin account and their loan; an order from
+        // the exchange balance on their funds, and with their loan in the book (the cover its own effect would
+        // make due is made first). So their part is wanted with the market, as `margin_move` wants it, whatever
+        // else a view asks beside the quote. Until it is held the quote is not answered (and never as nobody's,
+        // the figures of the trade with no loan and no refusal of the person's: so it was answered to a view
+        // that asked the quote alone). Nobody signed in has no part: the trade itself is said, and no loan
+        // (`Quote::margin`).
+        if self.user != 0 {
+            self.mine(|_, _| ())?;
+        }
         Ok(found.unwrap_or_else(|| Quote {
             refused: Some("no market".into()),
             ..Quote::default()
@@ -931,8 +1261,9 @@ impl Root {
     /// would do now.
     fn pool_entry(&self, market: u32, base: u64, quote: u64) -> Result<PoolEntry, String> {
         let found = self.open(market, |w, open| {
-            preview::pool_entry(open, base, quote, self.funds(w, open))
+            Ok::<_, String>(preview::pool_entry(open, base, quote, self.funds(w, open)?))
         })?;
+        let found = found.transpose()?;
         Ok(found.unwrap_or_else(|| PoolEntry {
             refused: Some("no market".into()),
             ..PoolEntry::default()
@@ -978,5 +1309,41 @@ impl Root {
                 preview::curve(&open.market, points.unwrap_or(48))
             })?
             .unwrap_or_default())
+    }
+
+    /// THE MOST an order from the person's margin account of `market` can
+    /// be now, in base atoms, before anything is typed: the largest amount
+    /// whose order the service takes as the account stands. `side`: BUY or
+    /// SELL. `taking` false: a limit order at `limitQuote / limitBase`;
+    /// true: a market order with that as its worst price, whose most is
+    /// what the order would trade. `most` 0: none is taken, and `refused`
+    /// says why in the service's own text. Null: not held yet. (Worked
+    /// out of what the module holds: nothing is asked of the node. A form
+    /// asks it when "Max" or a part of it is pressed and lets go at the
+    /// first answer; kept open, it is said anew when the market or the
+    /// account changes.)
+    fn order_most(
+        &self,
+        market: u32,
+        side: String,
+        limit_quote: u64,
+        limit_base: u64,
+        taking: bool,
+    ) -> Result<Option<OrderMost>, String> {
+        self.signed_in()?;
+        let found = self.open(market, |w, open| {
+            Ok::<_, String>(self.me_in(w, open)?.map(|me| {
+                self.joins(w, open);
+                preview::order_most(open, &side, (limit_quote, limit_base), taking, &me)
+            }))
+        })?;
+        // (Where the wallet could not say the person's rows the most is not "not held yet": it fails, in the
+        // wallet's words.)
+        let found = found.transpose()?.flatten();
+        if found.is_none() {
+            // (The person's part is wanted with the market.)
+            self.mine(|_, _| ())?;
+        }
+        Ok(found)
     }
 }

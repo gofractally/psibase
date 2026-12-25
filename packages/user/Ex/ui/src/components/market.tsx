@@ -1,48 +1,59 @@
 // THE MARKET'S OWN PANELS: the strip with the market picker, the chart
 // panel, the order book, the trades, and Details (the one place where the
 // plumbing is said).
-import { useMemo, useState } from "react";
+import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import type { Level, MarginMarket, Market, Order, OrderExtra, Stamp } from "../hooks";
+import type { LendingMarket, Level, MarginMarket, Market, Order, OrderExtra, Quantity, Stamp } from "../hooks";
 import { about, clock, fixed, pct, shortStamp, trim, units } from "../lib/num";
 import { levelBase } from "../lib/pool";
-import { useLive, useNarrow } from "../lib/use";
-import { pairName, prices, tokenLabel, usePage } from "../view";
-import { DepthChart, PoolChart, PriceChart, RateChart } from "./charts";
+import { useLive, useNarrow, useSize } from "../lib/use";
+import { FORCED_COVER, marketsAlike, prices, tokenLabel, usePage } from "../view";
+import { Pair, Tok } from "./token";
+import { DepthChart, PoolChart, PriceChart, ZOOMS, zoomName, zoomStep } from "./charts";
 
 export const INTERVALS: [number, string][] = [[60, "1m"], [300, "5m"], [900, "15m"], [3600, "1h"], [14400, "4h"], [86400, "1d"]]; // prettier-ignore
-export type ChartMode = "price" | "depth" | "rate" | "pool";
+export type ChartMode = "price" | "depth" | "pool";
 
 // ------------------------------------------------------------------ strip
-export function Strip({ market, stamp, punit, margin, marginMode }: { market: Market; stamp: Stamp | undefined; punit: number; margin: MarginMarket | null; marginMode: boolean }) {
+export function Strip({ market, stamp, punit }: { market: Market; stamp: Stamp | undefined; punit: number }) {
     const page = usePage(), px = prices(market); // prettier-ignore
     const [picking, setPicking] = useState(false);
+    // (two markets of the menu that read alike are each written with its handles: the page's one rule, `marketsAlike`)
+    const alike = marketsAlike(page.markets);
     // since the service's day began (00:00 UTC, said in the device's time): the last price against the last one before it, and the day's candle
     const day = market.day, was = market.prev_close ? px.ratio(market.prev_close) : 0, clockNow = page.hooks.now(); // prettier-ignore
     const since = day?.start ?? clockNow - (clockNow % 86400);
     const change = market.last && was ? Math.round((px.last / was - 1) * 1e6) : 0, up = change >= 0; // prettier-ignore
     const high = day ? px.ratio(day.high) : null, low = day ? px.ratio(day.low) : null, volume = day ? units(day.base, px.bp) : 0; // prettier-ignore
-    const base = tokenLabel(market.base, page.markets), quote = tokenLabel(market.quote, page.markets); // prettier-ignore
     const size = 2 * (punit ? units(market.pool.base, px.bp) : units(market.pool.quote, px.qp));
+    // (the strip's height is told to the page's rows: ex.css `--strip`. Long names make it two lines high, and the
+    // panes under it are sized so that they end at the window's edge)
+    const strip = useRef<HTMLElement>(null);
+    useLayoutEffect(() => {
+        const el = strip.current;
+        if (!el) return;
+        const tell = () => document.documentElement.style.setProperty("--strip", `${el.offsetHeight}px`);
+        tell();
+        const sized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(tell);
+        sized?.observe(el);
+        return () => {
+            sized?.disconnect();
+            document.documentElement.style.removeProperty("--strip");
+        };
+    }, []);
     return (
-        <section className="panel" id="strip">
+        <section className="panel" id="strip" ref={strip}>
             <button id="pick" aria-haspopup="listbox" aria-expanded={picking} onClick={() => setPicking(!picking)}>
-                <span id="pair">{pairName(market, page.markets)}</span>
+                <span id="pair"><Pair m={market} full plain /></span>
                 <span className="car" />
             </button>
-            <div id="last" className={up ? "up" : "down"}>{px.text(px.last)}</div>
+            <div id="last" className={up ? "up" : "down"}>{px.shown}</div>
             <div className="stat" id="today" title={"Since " + shortStamp(since)}><small>Today</small><b id="chg" className={up ? "up" : "down"}>{(up ? "▲ +" : "▼ ") + (change / 1e4).toFixed(2) + "%"}</b></div>
             <div className="stat wideonly"><small>High</small><b id="hi">{high === null ? "—" : px.text(high)}</b></div>
             <div className="stat wideonly"><small>Low</small><b id="lo">{low === null ? "—" : px.text(low)}</b></div>
-            <div className="stat wideonly"><small>Volume</small><b id="vol">{about(volume, px.bp, 2)} {base}</b></div>
-            <div className="stat wideonly"><small>Pool</small><b id="poolstat">{about(size, punit ? px.bp : px.qp, punit ? 2 : 0)} {punit ? base : quote}</b></div>
+            <div className="stat wideonly"><small>Volume</small><b id="vol">{about(volume, px.bp, 2)} <Tok t={market.base} m={market} /></b></div>
+            <div className="stat wideonly"><small>Pool</small><b id="poolstat">{about(size, punit ? px.bp : px.qp, punit ? 2 : 0)} <Tok t={punit ? market.base : market.quote} m={market} /></b></div>
             <div className="stat"><small>Fee</small><b id="feestat">{pct(market.fee_ppm)}</b></div>
-            {margin && marginMode && (
-                <>
-                    <div className="stat" id="marginbox"><small>Margin</small><b>{(margin.maintenance_margin / 1000).toFixed(2)}</b></div>
-                    <div className="stat" id="ratebox"><small>Borrow rate</small><b>{pct(margin.rate.quote)} {quote} · {pct(margin.rate.base)} {base}</b></div>
-                </>
-            )}
             <div id="live">
                 {stamp && !stamp.live ? (
                     <>
@@ -61,9 +72,10 @@ export function Strip({ market, stamp, punit, margin, marginMode }: { market: Ma
                         const p = prices(m), of = m.side_pool_of !== null ? page.markets.find((x) => x.id === m.side_pool_of) : undefined; // prettier-ignore
                         return (
                             <button key={m.id} className="row" role="option" aria-selected={m.id === market.id} aria-current={m.id === market.id} data-mk={m.id} onClick={() => { setPicking(false); page.go(m.id); }}>
-                                <b>{pairName(m, page.markets)}{of && <span className="sidetag">Side pool of {pairName(of, page.markets)}</span>}</b>
+                                <b><Pair m={m} full={alike.has(m.id)} plain />{of && <span className="sidetag">Side pool of <Pair m={of} /></span>}</b>
                                 <span>{p.text(p.last)}</span>
-                                <span className="dim">{pct(m.fee_ppm)}</span>
+                                {/* (every row says its market's fee: two markets of the same two tokens are told apart by it here) */}
+                                <span className="dim fee">{pct(m.fee_ppm)}</span>
                             </button>
                         ); // prettier-ignore
                     })}
@@ -77,49 +89,58 @@ export function Strip({ market, stamp, punit, margin, marginMode }: { market: Ma
 // ------------------------------------------------------------------ chart
 export function ChartPanel(props: {
     market: Market; book: Level[]; mode: ChartMode; setMode: (m: ChartMode) => void; interval: number; setInterval: (iv: number) => void;
-    punit: number; setPunit: (u: number) => void; zoom: number; setZoom: (z: number) => void; margin: MarginMarket | null;
+    punit: number; setPunit: (u: number) => void; zoom: number; setZoom: (z: number) => void; margin: LendingMarket | null;
+    /** The market's margin side (the plugin's): its two borrow rates now stand among the Pool tab's figures. Null, or not open: none. */
+    rates: MarginMarket | null;
     marked: { order: Order; lend: boolean } | null; preview: number | null;
 }) {
-    const { market, mode, interval, punit, zoom, margin } = props; // prettier-ignore
+    const { market, mode, interval, punit, zoom, margin, rates } = props; // prettier-ignore
     const page = usePage(), { hooks } = page; // prettier-ignore
-    const [rtok, setRtok] = useState(0);
     const [read, setRead] = useState<HTMLElement | null>(null);
-    const base = tokenLabel(market.base, page.markets), quote = tokenLabel(market.quote, page.markets); // prettier-ignore
     const candles = useLive(`candles:${market.id}:${interval}`, mode === "price" ? () => hooks.candles(market.id, interval, 300, null) : null);
     const points = useLive(`pool:${market.id}:${interval}`, mode === "pool" ? () => hooks.pool_history(market.id, interval, 300, null) : null);
-    const token = rtok ? market.base.id : market.quote.id;
-    const rates = useLive(`rate:${market.id}:${token}:${interval}`, mode === "rate" && margin ? () => hooks.rate_history(market.id, token, interval, 300, null) : null);
-    const seg = (id: string, items: [string | number, string][], value: string | number, set: (v: never) => void) => (
+    const seg = (id: string, items: [string | number, ReactNode][], value: string | number, set: (v: never) => void) => (
         <div className="seg" id={id}>
             {items.map(([v, text]) => <button key={v} aria-pressed={v === value} onClick={() => set(v as never)}>{text}</button>)}
         </div>
     ); // prettier-ignore
-    const modes: [string, string][] = [["price", "Price"], ["depth", "Depth"], ...(margin ? ([["rate", "Rate"]] as [string, string][]) : []), ["pool", "Pool"]]; // prettier-ignore
+    const modes: [string, string][] = [["price", "Price"], ["depth", "Depth"], ["pool", "Pool"]]; // prettier-ignore
     return (
         <section className="panel" id="chart">
             <div className="phead">
                 {seg("mode", modes, mode, props.setMode)}
                 {mode !== "depth" && seg("ivals", INTERVALS, interval, props.setInterval)}
-                {mode === "pool" && seg("punit", [[0, quote], [1, base]], punit, props.setPunit)}
-                {mode === "rate" && seg("rtok", [[0, quote], [1, base]], rtok, setRtok)}
-                {mode === "depth" && seg("zooms", [[0, "0.5%"], [1, "1%"], [2, "2%"], [3, "5%"], [4, "10%"], [5, "All"]], zoom, props.setZoom)}
+                {mode === "pool" && seg("punit", [[0, <Tok t={market.quote} m={market} />], [1, <Tok t={market.base} m={market} />]], punit, props.setPunit)}
+                {mode === "depth" && seg("zooms", ZOOMS.map((z, i): [number, string] => [i, zoomName(z)]), zoom, props.setZoom)}
             </div>
             <div id="ohlc" className={mode === "depth" ? "wrap" : ""} ref={setRead} />
+            {/* (what borrowing costs now, of each token: the rate a year, by the page's one word for a rate; said here, where the pool that lends is drawn) */}
+            {mode === "pool" && rates?.open && (rates.base || rates.quote) && (
+                <div id="brates">
+                    <span>Borrow APR</span>
+                    {rates.quote && <b data-rate="quote">{pct(rates.quote.rate_ppm)} <Tok t={market.quote} m={market} /></b>}
+                    {rates.base && <b data-rate="base">{pct(rates.base.rate_ppm)} <Tok t={market.base} m={market} /></b>}
+                </div>
+            )}
             <div id="plot">
                 {mode === "price" && candles && <PriceChart market={market} candles={candles} interval={interval} now={hooks.now()} readInto={read} />}
                 {mode === "depth" && (
-                    <DepthChart market={market} book={props.book} zoom={zoom} onZoom={(d) => props.setZoom(Math.min(5, Math.max(0, zoom + d)))} edge={margin?.edge} marked={props.marked} preview={props.preview} readInto={read} />
+                    <DepthChart market={market} book={props.book} zoom={zoom} onZoom={(d) => props.setZoom(zoomStep(zoom, d))} edge={margin?.edge} marked={props.marked} preview={props.preview} readInto={read} />
                 )}
                 {mode === "pool" && points && <PoolChart market={market} points={points} interval={interval} now={hooks.now()} inBase={!!punit} readInto={read} />}
-                {mode === "rate" && margin && rates && <RateChart points={rates} rule={margin.rate_rule} target={margin.utilisation_target} interval={interval} readInto={read} />}
             </div>
         </section>
     ); // prettier-ignore
 }
 
 // ------------------------------------------------------------------- book
+/** The height of one level of the book (ex.css `.lv`). */
+const LEVEL_HIGH = 22;
 export function Book({ market, book, mine, onPick }: { market: Market; book: Level[]; mine: Order[]; onPick: (level: Level) => void }) {
-    const page = usePage(), px = prices(market), n = useNarrow() ? 6 : 7; // prettier-ignore
+    // THE BOOK SHOWS THE LEVELS THAT FIT, each whole: where its panel is shorter (a short window), fewer on each side,
+    // never one cut through at the panel's edge. (Narrow: the panel is as high as its levels; six on each side.)
+    const asks = useRef<HTMLDivElement>(null), room = useSize(asks).h, narrow = useNarrow(); // prettier-ignore
+    const px = prices(market), n = narrow ? 6 : room > 0 ? Math.max(1, Math.min(7, Math.floor(room / LEVEL_HIGH))) : 7; // prettier-ignore
     const own = useMemo(() => new Set(mine.filter((o) => o.market === market.id && o.remaining > 0n).map((o) => `${o.side}:${o.price.m}:${o.price.x}`)), [mine, market.id]);
     const rows = (side: "BUY" | "SELL") => {
         let cum = 0;
@@ -144,9 +165,9 @@ export function Book({ market, book, mine, onPick }: { market: Market; book: Lev
     return (
         <section className="panel" id="book">
             <div className="phead"><h2>Order book</h2></div>
-            <div className="cols"><span id="bk-p">Price {tokenLabel(market.quote, page.markets)}</span><span id="bk-a">Amount {tokenLabel(market.base, page.markets)}</span><span>Total</span></div>
+            <div className="cols"><span id="bk-p">Price <Tok t={market.quote} m={market} /></span><span id="bk-a">Amount <Tok t={market.base} m={market} /></span><span>Total</span></div>
             <div id="bookrows">
-                <div className="side asks" id="asks">{rows("SELL")}</div>
+                <div className="side asks" id="asks" ref={asks}>{rows("SELL")}</div>
                 <div id="spread"><b>{px.text(px.last)}</b>{a && b && <small>Spread {px.text(sp)} · {((sp / px.last) * 100).toFixed(2)}%</small>}</div>
                 <div className="side bids" id="bids">{rows("BUY")}</div>
             </div>
@@ -155,6 +176,21 @@ export function Book({ market, book, mine, onPick }: { market: Market; book: Lev
 }
 
 // ----------------------------------------------------------------- trades
+/**
+ * A trade's amount in the list: four places. A REAL AMOUNT IS NEVER WRITTEN AS 0: one too small for four places (the
+ * little an entry to the pool converted is a trade, and is on the tape) is written with the places it needs.
+ */
+const traded = (atoms: Quantity, places: number) => {
+    const size = units(atoms, places), four = trim(size, 4); // prettier-ignore
+    return atoms > 0n && Number(four) === 0 ? about(size, places) : four;
+};
+/**
+ * THE PAST TRADES, as the plugin's tape says them, newest first: every row it says, in its order (a row's number is
+ * its key and nothing else: the numbers have gaps). A FORCED COVER's row is marked in History's words; its colour is
+ * its side's, as the plugin says it (a sale where the quote token was owed, a purchase where the base was); its
+ * price is its own average. NOTHING ELSE ON THE PAGE IS WORKED OUT OF THESE ROWS: the last price, the day's figures
+ * and the candles are the plugin's own answers, which a cover is in none of.
+ */
 export function Trades({ market }: { market: Market }) {
     const { hooks } = usePage(), px = prices(market); // prettier-ignore
     const trades = useLive(`trades:${market.id}`, () => hooks.trades(market.id, 40, null)) ?? [];
@@ -164,10 +200,11 @@ export function Trades({ market }: { market: Market }) {
             <div className="cols"><span>Price</span><span>Amount</span><span>Time</span></div>
             <div id="traderows">
                 {trades.length ? trades.map((t) => (
-                    <div className="tr" key={String(t.seq)}>
+                    <div className={t.cover ? "tr cover" : "tr"} key={String(t.seq)} data-seq={String(t.seq)}>
                         <span className={t.side === "SELL" ? "down" : "up"}>{t.side === "SELL" ? "▼" : "▲"} {px.text(px.ratio(t))}</span>
-                        <span>{trim(units(t.base, px.bp), 4)}</span>
+                        <span>{traded(t.base, px.bp)}</span>
                         <span className="dim">{clock(t.time)}</span>
+                        {t.cover && <span className="tag" data-cover>{FORCED_COVER}</span>}
                     </div>
                 )) : <div className="empty">No trades yet</div>}
             </div>
@@ -177,27 +214,31 @@ export function Trades({ market }: { market: Market }) {
 
 // ---------------------------------------------------------------- details
 /** The one place where the plumbing is said: ids, the grid's numbers, blocks, what is asked and sent. */
-export function Details({ market, book, stamp, margin, orders, extras, unread }: { market: Market; book: Level[]; stamp: Stamp | undefined; margin: MarginMarket | null; orders: Order[]; extras: OrderExtra[]; unread: string | null }) {
+export function Details({ market, book, stamp, margin, orders, extras, unread, failed }: { market: Market; book: Level[]; stamp: Stamp | undefined; margin: LendingMarket | null; orders: Order[]; extras: OrderExtra[]; unread: string | null; failed: string | null }) {
+    const page = usePage();
     const b = book.find((l) => l.side === "BUY")?.price ?? null, a = book.find((l) => l.side === "SELL")?.price ?? null, timed = orders.filter((o) => o.expires !== null).length; // prettier-ignore
     const lines = [
         `market ${market.id}   base token ${market.base.id} (precision ${market.base.precision})   quote token ${market.quote.id} (precision ${market.quote.precision})   as of block ${stamp?.block ?? "?"}`,
         `best bid (m, x) = (${b ? b.m : 0}, ${b ? b.x : 0})   best ask (m, x) = (${a ? a.m : 0}, ${a ? a.x : 0})   price = m * 2^x quote units per base unit, 512 <= m <= 1023`,
         `pool reserves ${market.pool.base} base atoms, ${market.pool.quote} quote atoms; fees kept beside them ${market.pool.fee_base}, ${market.pool.fee_quote}; ${market.pool.shares} shares of token ${market.share_token}`,
         `fee ${market.fee_ppm} ppm, set when the market was made, paid on top in the token paid`,
-        `a price may be typed freely: an order rests at the grid price back from it (a buy below, a sell above); the smallest order is one grid position, ${fixed(100 / (a?.m ?? 1023), 4)}% of one ${market.base.name ?? "share"} at the best ask`,
+        `a price may be typed freely: an order rests at the grid price back from it (a buy below, a sell above); the smallest order is one grid position, ${fixed(100 / (a?.m ?? 1023), 4)}% of one ${tokenLabel(market.base, page.markets, market)} at the best ask`,
         `a market order fills what fits inside its worst price and one order's reach, and the rest is returned; ticked "All or nothing" it is refused unless it fills whole`,
         `an order with a time is cancelled by this app at that time, while this app is open on one of your devices; the exchange itself keeps an order until it is cancelled${timed ? ` (${timed} of your orders have a time)` : ""}`,
         `this page reads the client plugin: markets, book, trades, candles, pool_history, orders, stops, balances, history, quote, pool_entry, parse_price`,
         `every figure is kept current by the exchange's events (poolChanged, levelChanged, traded, orderChanged) and, for your balances, by the wallet's own live rows of what the exchange holds for you; nothing is asked for on a timer${stamp && !stamp.live ? "; this view is NOT live: it is read again when you act, change market or press Refresh" : ""}`,
         `change, high, low and volume are since 00:00 UTC`,
         `and sends: place_limit · take · cancel · cancel_all · claim · set_expiry · deposit · withdraw · enter_pool · exit_pool · create_market`,
-        `your trades and payouts are the exchange's own lines of you; deposits and withdrawals are kept on this device once final, and only newer ones are asked for`,
+        `your trades, and a loan taken or paid back, are the exchange's own lines of you; deposits, withdrawals, payouts, moves between your accounts and pool entries and exits are your transfers as the wallet records them, kept on this device once final, and only newer ones are asked for`,
         // (The words of whoever failed the read, as they came. Nothing reads them.)
         ...(unread !== null ? [`history could not be read: ${unread || "no reason was given"}`] : []),
+        ...(page.unread.balances !== null ? [`balances could not be read: ${page.unread.balances || "no reason was given"}`] : []),
+        ...(page.unread.positions !== null ? [`margin accounts could not be read: ${page.unread.positions || "no reason was given"}`] : []),
+        // (What the last press that did not do its work was answered with, as it came. Nothing reads it.)
+        ...(failed !== null ? [`the last press that failed was answered: ${failed}`] : []),
         ...(margin
             ? [
-                  `Margin (stage 2, sample data): margin ${margin.maintenance_margin / 1000}; borrowed ${margin.borrowed.base} base atoms, ${margin.borrowed.quote} quote atoms; the earning threshold is where the lendable depth and the pool's, counted from the price outward, equal it`,
-                  `the rate: every ${margin.rate_rule.period} s multiplied by 1 + ${margin.rate_rule.gain / 1e6} * (d - d*) / d*, step at most ${margin.rate_rule.max_step / 1e4}%, d* = ${margin.utilisation_target / 1e4}%, d = borrowed / pool`,
+                  `Lending (stage 2, sample data): borrowed ${margin.borrowed.base} base atoms, ${margin.borrowed.quote} quote atoms; the earning threshold is where the lendable depth and the pool's, counted from the price outward, equal it`,
                   `a stop is watched by this app, as an order's time is: while this app is open on one of your devices${extras.length ? "" : ""}`,
               ]
             : []),

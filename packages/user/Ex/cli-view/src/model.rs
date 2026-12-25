@@ -11,7 +11,7 @@
 //! became of it a [`Heard`]: an intent changes nothing on the screen but
 //! the word said of it; the lists change when the plugin's answers do.
 
-use crate::queries::{entry, history, list, market, mine, price, quote};
+use crate::queries::{entry, history, list, market, mine, position, price, quote};
 use ex_client_api::{state, OrderInput, RatioInput, Receipt};
 use psibase_client_plugin::live::Live;
 use psibase_client_plugin::AccountNumber;
@@ -21,6 +21,11 @@ pub const UPDATED: &str = "Exchange was updated: open it again.";
 pub const NOT_LIVE: &str = "Not live";
 /// The history could not be read just now: the page's words for it (components/account.tsx).
 pub const NOT_AVAILABLE: &str = "Not available";
+/// THE PERSON'S BALANCES COULD NOT BE READ (the wallet could not say what the exchange holds for them): the
+/// page's words for it (ui/src/view.ts, `NO_BALANCES`). Said wherever one of them would be shown, once, and
+/// what a press that rests on them is refused with. What failed the read is no word of a person's: it stands
+/// under these as the screen's one dim line ([`detail`]).
+pub const NO_BALANCES: &str = "Balances not available";
 pub const TABS: [&str; 4] = ["Markets", "Orders", "Balances", "History"];
 pub const BOOK_ROWS: usize = 8;
 
@@ -60,19 +65,55 @@ pub fn what_word(what: &str) -> &str {
     match what {
         "DEPOSIT" => "Deposit",
         "WITHDRAW" => "Withdraw",
+        "PAYOUT" => PAID_OUT,
         "ENTER" => "Enter pool",
         "EXIT" => "Exit pool",
         other => other,
     }
 }
 
-/// A trade the person made, by its side; proceeds paid to them, of one
-/// order (which the line then names) or of the orders one "Cancel all"
-/// cancelled: the page's words (components/account.tsx).
+/// A trade the person made, by its side; proceeds paid to them, of ONE
+/// order, which the line names (one "Cancel all" leaves a line an order):
+/// the page's words (components/account.tsx).
 pub const BOUGHT: &str = "Bought";
 pub const SOLD: &str = "Sold";
 pub const PAID_OUT: &str = "Order paid out";
-pub const PAID_OUT_ALL: &str = "Cancelled orders paid out";
+/// THE MARGIN ACCOUNT'S LINES. A loan made when an order was posted (the line names the order). Under a line
+/// of the margin account, each on a line of its own: what the action borrowed, what it paid back of the loan,
+/// and how much of what it paid was interest.
+pub const BORROWED: &str = "Borrowed";
+pub const BORROWED_FOR: &str = "Borrowed for order";
+pub const REPAID: &str = "Repaid";
+pub const INTEREST_IN_IT: &str = "of which interest";
+/// A LOAN PAID BACK, a line of its own (its amount is what was paid back, in the loan's token): by what one
+/// order of the margin account paid or gave back (the line names it), by the orders one "Cancel all"
+/// cancelled, or by funds moved into the account (`REPAID`, under the move's own line).
+pub const REPAID_FROM: &str = "Repaid from order";
+pub const REPAID_FROM_ALL: &str = "Repaid from cancelled orders";
+/// A FORCED COVER (the page's words, components/account.tsx and margin.tsx): the exchange sold some of the
+/// margin account's collateral and paid the loan down with it. The line's amount is what was sold, out of
+/// the account, and its price the cover's own; under it, each on a line of its own, what of the loan that
+/// paid back and the charge, in the token it was taken in.
+pub const FORCED_COVER: &str = "Forced cover";
+pub const CHARGE: &str = "Charge";
+/// Funds moved into a market's margin account, back to the exchange balance, or out to the person's own.
+pub const MOVED_TO_MARGIN: &str = "Moved to margin";
+/// A market's margin account, in the page's words (components/margin.tsx): what is borrowed and what it costs
+/// a day, the collateral, the margin level; and, where the level is under what a loan must have, that it is.
+/// The forced-cover price is the page's "Liq. price", written with "≈" (it is a figure that moves), and the
+/// same a day on behind it.
+pub const MARGIN: &str = "Margin";
+pub const NOTHING_BORROWED: &str = "Nothing borrowed";
+pub const INTEREST: &str = "Interest";
+pub const A_DAY: &str = "a day";
+pub const COLLATERAL: &str = "Collateral";
+pub const MARGIN_LEVEL: &str = "Margin level";
+pub const UNDER: &str = "Under";
+pub const LIQ_PRICE: &str = "Liq. price";
+pub const ABOUT: &str = "≈";
+pub const IN_A_DAY: &str = "in a day";
+pub const MOVED_TO_SPOT: &str = "Moved to spot";
+pub const MOVED_TO_WALLET: &str = "Moved to wallet";
 /// One "cancel all" cancels 32 orders at the most: what is said when it is applied, with none of the person's
 /// left open in that market and with some; and the note that stands while one of those is open.
 pub const CANCELLED_ALL: &str = "Orders cancelled";
@@ -85,7 +126,18 @@ fn line_word(e: &HistoryRow) -> String {
         ("FILL", Some("SELL"), _) => SOLD.into(),
         ("FILL", _, _) => BOUGHT.into(),
         ("PAYOUT", _, Some(order)) => format!("{PAID_OUT} #{order}"),
-        ("PAYOUT", _, None) => PAID_OUT_ALL.into(),
+        ("REPAY", _, Some(order)) => format!("{REPAID_FROM} #{order}"),
+        ("REPAY", _, None) if e.to.is_some() => REPAID.into(),
+        ("REPAY", _, None) => REPAID_FROM_ALL.into(),
+        ("BORROW", _, Some(order)) => format!("{BORROWED_FOR} #{order}"),
+        ("BORROW", _, None) => BORROWED.into(),
+        ("FORCED_COVER", _, _) => FORCED_COVER.into(),
+        ("MOVE", _, _) => match e.to.as_deref() {
+            Some("MARGIN") => MOVED_TO_MARGIN.into(),
+            Some("SPOT") => MOVED_TO_SPOT.into(),
+            Some("WALLET") => MOVED_TO_WALLET.into(),
+            _ => what_word(&e.what).into(),
+        },
         _ => what_word(&e.what).into(),
     }
 }
@@ -114,6 +166,20 @@ pub fn amount(atoms: u64, precision: u32, places: u32) -> String {
     } else {
         format!("{whole}.{part}")
     }
+}
+
+/// A MARGIN LEVEL for reading, as the page says it: times, two places, cut and never rounded up ("1.60x"; a
+/// level is never said higher than it is). It comes in millionths; the plugin's largest figure stands for
+/// itself and anything over it, and is said so.
+pub fn times(level: u32) -> String {
+    if level == u32::MAX {
+        return format!("over {}x", grouped(&(level / 1_000_000).to_string()));
+    }
+    format!(
+        "{}.{:02}x",
+        grouped(&(level / 1_000_000).to_string()),
+        level % 1_000_000 / 10_000
+    )
 }
 
 /// A number with exactly `d` places, grouped.
@@ -252,6 +318,9 @@ pub struct MarketRow {
     pub id: u32,
     pub base: Token,
     pub quote: Token,
+    /// The short names the market's creator gave the two tokens, for this market; empty: none given.
+    pub base_name: String,
+    pub quote_name: String,
     pub fee_ppm: u32,
     pub share_token: u32,
     pub pool: (u64, u64),
@@ -271,8 +340,9 @@ pub struct OpenMarket {
     pub low: Option<String>,
     /// Side word, price, remaining (in the token the side offers); best first.
     pub book: Vec<(String, P, u64)>,
-    /// Side word, base, the price reached (the plugin's text), time; newest first.
-    pub trades: Vec<(String, u64, String, u32)>,
+    /// The tape, newest first: side word, base, the price (the plugin's text: the price a trade reached, a
+    /// forced cover's own), time, and whether the row is a forced cover.
+    pub trades: Vec<(String, u64, String, u32, bool)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -296,23 +366,61 @@ pub struct BalanceRow {
     pub claimable: u64,
 }
 
+/// What the person owes in a market: the trader's figures alone (how the exchange files a loan is not read).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwesRow {
+    pub token: u32,
+    pub amount: u64,
+    pub interest_day: u64,
+    /// The margin level, millionths ([`times`]).
+    pub level: u32,
+    /// The level is at or over what a loan must have in this market.
+    pub holds: bool,
+    /// THE FORCED-COVER PRICE, as the plugin says it and as (quote, base) atoms: the price at which a first
+    /// part of the collateral would be sold for the loan. None: no price brings that.
+    pub at: Option<(u64, u64)>,
+    /// The same a day on, should nothing else change.
+    pub in_a_day: Option<(u64, u64)>,
+}
+
+/// The person's margin account of one market.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PositionRow {
+    pub market: u32,
+    /// What the account holds: base, quote (the wallet's figure).
+    pub held: (u64, u64),
+    pub owes: Option<OwesRow>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HistoryRow {
     pub time: u32,
     pub what: String,
     pub market: Option<u32>,
     pub side: Option<String>,
-    /// A payout: the order paid (none: several, summed). A trade: the order it left resting.
+    /// A payout: the order paid. A loan paid back: the order whose proceeds paid it (none: a move, or the
+    /// orders one "Cancel all" cancelled). A trade: the order it left resting.
     pub order: Option<u64>,
     pub token: u32,
     pub amount: u64,
     pub incoming: bool,
-    /// A payout: what was paid of each token of the market (none: nothing of it). A pool entered or left:
-    /// what was pooled of each.
+    /// A payout: what was paid, under the one of the market's two tokens it was paid in. A pool entered or
+    /// left: what was pooled of each (none: nothing of it).
     pub base: Option<u64>,
     pub quote: Option<u64>,
     /// What the person paid or got a unit, over all of the action: (quote, base). A trade's only.
     pub avg: Option<(u64, u64)>,
+    /// A line of the margin account: what the action borrowed and paid back of the loan, and the interest
+    /// in what it paid, in atoms of the loan's token (`loan_token`; none: it did neither).
+    pub borrowed: Option<u64>,
+    pub repaid: Option<u64>,
+    pub interest: Option<u64>,
+    pub loan_token: Option<u32>,
+    /// Funds moved: MARGIN, SPOT or WALLET. A loan paid back: MARGIN where a move into the account paid it.
+    pub to: Option<String>,
+    /// A forced cover: its charge, in atoms of `fee_token` (the token the exchange sold).
+    pub fee: Option<u64>,
+    pub fee_token: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -335,6 +443,9 @@ pub struct Quoted {
     /// The least a market order on this side hands over, atoms of the token it pays with.
     pub least_take: u64,
     pub refused: Option<String>,
+    /// THE READING COULD NOT BE HAD (the page's `Quote.unread`): what failed it, as it came. Every figure is
+    /// nought then and none is shown; Enter sends nothing and says [`NO_BALANCES`].
+    pub unread: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -344,6 +455,8 @@ pub struct Entered {
     pub returned: (u64, u64),
     pub fee: u64,
     pub refused: Option<String>,
+    /// The reading could not be had: what failed it, as it came (as a [`Quoted`]'s).
+    pub unread: Option<String>,
 }
 
 /// The live queries there are.
@@ -356,6 +469,7 @@ pub enum Slot {
     Price,
     Quote,
     Entry,
+    Position,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -371,6 +485,8 @@ pub enum Screen {
     Order,
     /// The open market's pool; with a form, entering or leaving it.
     Pool,
+    /// The person's margin account of the open market.
+    Margin,
     /// Deposit or withdraw of the token chosen in Balances.
     Fund,
 }
@@ -533,6 +649,11 @@ pub struct Model {
     pub mine_known: bool,
     pub history: Vec<HistoryRow>,
     pub history_known: bool,
+    /// The person's margin account as it was last answered (none: not answered yet): shown on the Margin
+    /// screen of ITS market alone.
+    pub position: Option<PositionRow>,
+    /// What a loan must have in that market, millionths (1,250,000: 1.25 times).
+    pub needed: Option<u32>,
     /// The history shown is not what the exchange holds now: a line of the person's last action may be
     /// missing, or its last read did not come (the plugin's `historyState`). Marked as a picture that is
     /// not live is, with the same key.
@@ -565,6 +686,10 @@ pub struct Model {
     /// The terminal's width in cells (0: not said). A list wider than it lets its lesser columns give way
     /// ([`table`]).
     pub cols: u16,
+    /// ENTER WAS PRESSED ON A FORM WHOSE READING HAD NOT COME (what the order, or the entry, would do): the
+    /// press waits for it, as the page's does, and when it is held the order goes or is refused in words
+    /// ([`Model::due`]). Nothing is sent without the reading. Any key withdraws the press.
+    pub waiting: bool,
 }
 
 /// An answer's data. A FIELD THAT FAILED is null in it and its words are in `$failed`: what the other
@@ -601,7 +726,7 @@ fn order_figures(model: &Model, m: &MarketRow, o: &OrderRow) -> (String, String)
         format!(
             "{} {}",
             amount(atoms, places, places),
-            model.token_label(token)
+            model.label_in(m, token)
         )
     };
     if o.side == "SELL" {
@@ -628,31 +753,56 @@ fn side_word(side: &str) -> &'static str {
 impl Model {
     // -------------------------------------------------------------- names and prices
 
-    /// What a person calls a token. A pool's share token is named by its market.
+    /// What a person calls a token outside any market. A POOL'S SHARES ARE CALLED BY THEIR POOL, "BTC/USD
+    /// Pool": its two tokens as that market names them (the page's rule, `tokenShown` in ui/src/view.ts). The
+    /// name the token service has for such a token, an issuer and a number, says nothing to a person and is
+    /// written nowhere. Any other token: its name; one that has none, "Token 7".
     pub fn token_label(&self, token: &Token) -> String {
         self.label_of(token.id, token.name.as_deref(), 0)
     }
 
     fn label_of(&self, id: u32, name: Option<&str>, depth: u32) -> String {
-        if let Some(name) = name {
-            return name.to_string();
+        match (self.pool_of(id), name) {
+            (Some(of), _) if depth < 4 => format!("{} Pool", self.pair_at(of, depth + 1)),
+            // (Shares of a pool of shares of a pool ...: past the fourth the innermost is cut short.)
+            (Some(_), _) => "… Pool".into(),
+            (None, Some(name)) => name.to_string(),
+            (None, None) => format!("Token {id}"),
         }
-        match self
-            .markets
-            .iter()
-            .find(|m| m.share_token == id)
-            .filter(|_| depth < 4)
-        {
-            Some(of) => format!("{} Pool", self.pair_at(of, depth + 1)),
-            None => format!("Token {id}"),
+    }
+
+    /// The market whose pool's shares `token` is, among the markets the view holds: its list, which is the
+    /// first hundred by id. (Of a market past those nothing the view reads says whose shares its token is.)
+    fn pool_of(&self, token: u32) -> Option<&MarketRow> {
+        self.markets.iter().find(|m| m.share_token == token)
+    }
+
+    /// What a token is called IN A MARKET: the short name the market's creator gave it there; where none
+    /// was given, what it is called anywhere ([`Model::token_label`]).
+    pub fn label_in(&self, m: &MarketRow, token: &Token) -> String {
+        self.label_in_at(m, token, 0)
+    }
+
+    fn label_in_at(&self, m: &MarketRow, token: &Token, depth: u32) -> String {
+        let short = if token.id == m.base.id {
+            m.base_name.as_str()
+        } else if token.id == m.quote.id {
+            m.quote_name.as_str()
+        } else {
+            ""
+        };
+        if short.is_empty() {
+            self.label_of(token.id, token.name.as_deref(), depth)
+        } else {
+            short.to_string()
         }
     }
 
     fn pair_at(&self, m: &MarketRow, depth: u32) -> String {
         format!(
             "{}/{}",
-            self.label_of(m.base.id, m.base.name.as_deref(), depth),
-            self.label_of(m.quote.id, m.quote.name.as_deref(), depth)
+            self.label_in_at(m, &m.base, depth),
+            self.label_in_at(m, &m.quote, depth)
         )
     }
 
@@ -706,6 +856,16 @@ impl Model {
         self.market.as_ref().filter(|m| Some(m.row.id) == self.open)
     }
 
+    /// THE PERSON'S BALANCES COULD NOT BE READ: what failed the read, as it came. None: they were read, or
+    /// their answer is still out, or nobody is signed in. (The query that says them is open on every screen.)
+    fn balances_unread(&self) -> Option<&str> {
+        self.unread
+            .iter()
+            .find(|(screen, _)| *screen == Screen::Balances)
+            .filter(|_| self.user != 0)
+            .map(|(_, why)| why.as_str())
+    }
+
     fn spot(&self, token: u32) -> u64 {
         self.balances
             .iter()
@@ -731,13 +891,18 @@ impl Model {
                 want(Slot::History, history::Variables {}.request());
             }
         }
-        let Some(id) = self
-            .open
-            .filter(|_| matches!(self.screen, Screen::Market | Screen::Order | Screen::Pool))
-        else {
+        let Some(id) = self.open.filter(|_| {
+            matches!(
+                self.screen,
+                Screen::Market | Screen::Order | Screen::Pool | Screen::Margin
+            )
+        }) else {
             return out;
         };
         want(Slot::Market, market::Variables { id }.request());
+        if self.screen == Screen::Margin && self.user != 0 {
+            want(Slot::Position, position::Variables { market: id }.request());
+        }
         let Some(m) = self.shown() else { return out };
         if self.screen == Screen::Order {
             let f = &self.order;
@@ -836,6 +1001,8 @@ impl Model {
                                 name: m.quote.name,
                                 precision: m.quote.precision,
                             },
+                            base_name: m.base_name,
+                            quote_name: m.quote_name,
                             fee_ppm: m.fee_ppm,
                             share_token: m.share_token,
                             pool: (m.pool.base, m.pool.quote),
@@ -870,6 +1037,8 @@ impl Model {
                             name: m.quote.name,
                             precision: m.quote.precision,
                         },
+                        base_name: m.base_name,
+                        quote_name: m.quote_name,
                         fee_ppm: m.fee_ppm,
                         share_token: m.share_token,
                         pool: (m.pool.base, m.pool.quote),
@@ -895,7 +1064,7 @@ impl Model {
                         .trades
                         .unwrap_or_default()
                         .into_iter()
-                        .map(|t| (t.side, t.base, t.px.text, t.time))
+                        .map(|t| (t.side, t.base, t.px.text, t.time, t.cover))
                         .collect(),
                 });
             }),
@@ -954,6 +1123,13 @@ impl Model {
                             base: e.base,
                             quote: e.quote,
                             avg: e.avg.map(|a| (a.quote, a.base)),
+                            borrowed: e.borrowed,
+                            repaid: e.repaid,
+                            interest: e.interest,
+                            loan_token: e.loan_token,
+                            to: e.to,
+                            fee: e.fee,
+                            fee_token: e.fee_token,
                         })
                         .collect();
                     self.history_known = true;
@@ -966,6 +1142,26 @@ impl Model {
                     && d.history_state
                         .is_some_and(|s| s.behind || s.failed.is_some());
             }),
+            Slot::Position => data!(position, item, failed).map(|d| {
+                // (No row: the plugin has not the market open yet, or the wallet has not said the account's
+                // two balances. Nothing is shown of an account then, and never an empty one.)
+                let row = d.positions.and_then(|rows| rows.into_iter().next());
+                self.position = row.map(|p| PositionRow {
+                    market: p.market,
+                    held: (p.held.base, p.held.quote),
+                    owes: p.owes.map(|o| OwesRow {
+                        token: o.token,
+                        amount: o.amount,
+                        interest_day: o.interest_day,
+                        level: o.level,
+                        holds: o.holds,
+                        at: o.at.map(|p| (p.quote, p.base)),
+                        // (`inADay`, as the query's macro spells the field.)
+                        in_a_day: o.in_aday.map(|p| (p.quote, p.base)),
+                    }),
+                });
+                self.needed = d.margin_market.flatten().map(|m| m.open_margin_ppm);
+            }),
             Slot::Price => data!(price, item, failed).map(|d| {
                 self.order.parsed = d.parse_price.flatten().map(|p| Parsed {
                     limit: (p.limit.quote, p.limit.base),
@@ -976,31 +1172,65 @@ impl Model {
                     self.order.quoted = None;
                 }
             }),
+            // (A READING THAT FAILED is held as one that could not be had, never as none: a press with no
+            // reading held waits for it, and this one has come.)
             Slot::Quote => data!(quote, item, failed).map(|d| {
-                self.order.quoted = d.quote.map(|q| Quoted {
-                    base: q.base,
-                    quote: q.quote,
-                    fee: q.fee,
-                    rests_at: q.rests_at.map(|p| (p.m, p.x)),
-                    rests: q.rests,
-                    returned: q.returned,
-                    minimum: q.minimum,
-                    least_take: q.least_take,
-                    refused: q.refused,
+                let unread = failed.take().map(|why| Quoted {
+                    unread: Some(why),
+                    ..Quoted::default()
                 });
+                self.order.quoted = d
+                    .quote
+                    .map(|q| Quoted {
+                        base: q.base,
+                        quote: q.quote,
+                        fee: q.fee,
+                        rests_at: q.rests_at.map(|p| (p.m, p.x)),
+                        rests: q.rests,
+                        returned: q.returned,
+                        minimum: q.minimum,
+                        least_take: q.least_take,
+                        refused: q.refused,
+                        unread: None,
+                    })
+                    .or(unread);
             }),
             Slot::Entry => data!(entry, item, failed).map(|d| {
-                self.pool.entered = d.pool_entry.map(|e| Entered {
-                    shares: e.shares,
-                    paid_in: (e.paid_in.base, e.paid_in.quote),
-                    returned: (e.returned.base, e.returned.quote),
-                    fee: e.fee,
-                    refused: e.refused,
+                let unread = failed.take().map(|why| Entered {
+                    unread: Some(why),
+                    ..Entered::default()
                 });
+                self.pool.entered = d
+                    .pool_entry
+                    .map(|e| Entered {
+                        shares: e.shares,
+                        paid_in: (e.paid_in.base, e.paid_in.quote),
+                        returned: (e.returned.base, e.returned.quote),
+                        fee: e.fee,
+                        refused: e.refused,
+                        unread: None,
+                    })
+                    .or(unread);
             }),
         };
         if let Err(why) = read {
             self.say(Err(why));
+        }
+        // (What a press was refused with for rows that could not be read does not stand on once they are.)
+        let unread = self.balances_unread().is_some()
+            || self
+                .order
+                .quoted
+                .as_ref()
+                .is_some_and(|q| q.unread.is_some())
+            || self
+                .pool
+                .entered
+                .as_ref()
+                .is_some_and(|e| e.unread.is_some());
+        if !unread && self.message == NO_BALANCES {
+            self.message.clear();
+            self.failed = false;
         }
     }
 
@@ -1049,6 +1279,13 @@ impl Model {
     }
 
     fn go(&mut self, screen: Screen) {
+        // (The market's query is open on its own screens alone: its mark does not stand on once they are left.)
+        if !matches!(
+            screen,
+            Screen::Market | Screen::Order | Screen::Pool | Screen::Margin
+        ) {
+            self.not_live.retain(|slot| *slot != Slot::Market);
+        }
         self.screen = screen;
         self.chosen = 0;
         self.message.clear();
@@ -1077,6 +1314,7 @@ impl Model {
         if self.sending {
             return Vec::new();
         }
+        self.waiting = false;
         // "CANCEL ALL" IS ASKED FIRST: Enter sends it; any other key keeps the orders and does nothing else.
         if let Some(market) = self.asking_all.take() {
             if key != "Enter" {
@@ -1198,6 +1436,8 @@ impl Model {
                 self.pool = PoolForm::default();
                 self.go(Screen::Pool);
             }
+            (Screen::Market, "m") => self.go(Screen::Margin),
+            (Screen::Margin, "Esc") => self.go(Screen::Market),
             (Screen::Order, "Esc") => self.go(Screen::Market),
             (Screen::Order, "Tab" | "Down" | "Up" | "BackTab") => {
                 self.order.field = 1 - self.order.field
@@ -1273,6 +1513,25 @@ impl Model {
         Vec::new()
     }
 
+    /// THE PRESS THAT WAITED FOR ITS FORM'S READING, once that is held: what Enter does with it (the order or
+    /// the entry is sent, or refused in words). Asked with every answer; nothing: no press waits, or the
+    /// reading has not come.
+    pub fn due(&mut self) -> Vec<Ask> {
+        let held = match self.screen {
+            Screen::Order => self.order.quoted.is_some(),
+            Screen::Pool => self.pool.entered.is_some(),
+            _ => false,
+        };
+        if !(self.waiting && held) {
+            return Vec::new();
+        }
+        self.waiting = false;
+        match self.screen {
+            Screen::Order => self.send_order(),
+            _ => self.send_pool(),
+        }
+    }
+
     fn ask(&mut self, ask: Ask) -> Vec<Ask> {
         if self.user == 0 {
             self.say(Err("Sign in".into()));
@@ -1284,7 +1543,9 @@ impl Model {
         vec![ask]
     }
 
-    /// The order form is sent: only what the plugin's preview does not refuse.
+    /// The order form is sent: only what the plugin's preview does not refuse. NOTHING IS SENT WITHOUT THE
+    /// PREVIEW: where it could not be had the press is refused in words, and where it has not come yet the
+    /// press waits for it ([`Model::due`]).
     fn send_order(&mut self) -> Vec<Ask> {
         let Some(m) = self.shown() else {
             return Vec::new();
@@ -1304,7 +1565,12 @@ impl Model {
                 .to_string(),
             ),
             (_, Some(q)) => refused_words(self, m, q),
-            _ => None,
+            (Some(_), None) => {
+                self.waiting = true;
+                self.message.clear();
+                self.failed = false;
+                return Vec::new();
+            }
         };
         if let Some(why) = refused {
             self.say(Err(why));
@@ -1356,6 +1622,9 @@ impl Model {
             match &f.entered {
                 _ if base == 0 && quote == 0 => self.say(Err("Enter an amount".into())),
                 Some(Entered {
+                    unread: Some(_), ..
+                }) => self.say(Err(NO_BALANCES.into())),
+                Some(Entered {
                     refused: Some(why), ..
                 }) => self.say(Err(words(why))),
                 // (At least the shares the preview says: less is refused, never taken.)
@@ -1367,12 +1636,20 @@ impl Model {
                         at_least: e.shares,
                     })
                 }
-                None => {}
+                // (NEVER SILENCE: the press waits for the reading, as an order's does.)
+                None => {
+                    self.waiting = true;
+                    self.message.clear();
+                    self.failed = false;
+                }
             }
         } else if f.leaving {
             let shares = atoms(&f.shares, 0);
             if shares == 0 {
                 self.say(Err("Enter an amount".into()));
+            } else if self.balances_unread().is_some() {
+                // (Shares that could not be read are not "more than your shares".)
+                self.say(Err(NO_BALANCES.into()));
             } else if shares > self.spot(share) {
                 self.say(Err("More than your shares".into()));
             } else {
@@ -1427,7 +1704,8 @@ impl Model {
             Screen::Orders => "↑↓ choose · c cancel · C cancel all · l collect · a at its time · 1-4 tabs · q leave",
             Screen::Balances => "↑↓ choose · d deposit · w withdraw · 1-4 tabs · q leave",
             Screen::History => "1-4 tabs · q leave",
-            Screen::Market => "b buy · s sell · p pool · Esc markets",
+            Screen::Market => "b buy · s sell · p pool · m margin · Esc markets",
+            Screen::Margin => "Esc back",
             Screen::Order => "type · Tab next field · t limit/market · k post only · e expires · Enter send · Esc back",
             Screen::Pool => "e enter · x exit · Enter send · Esc back",
             Screen::Fund => "type · Enter send · Esc back",
@@ -1575,6 +1853,26 @@ fn field(label: &str, text: &str, unit: &str, front: bool) -> String {
     )
 }
 
+/// THE PERSON'S BALANCES COULD NOT BE READ, said where one of them would be shown: in a person's words, and
+/// under them what failed the read, as it came.
+fn unread_lines(why: &str, out: &mut Vec<String>) {
+    out.push(format!("  {NO_BALANCES}"));
+    if !why.is_empty() {
+        out.push(format!("  {why}"));
+    }
+}
+
+/// THE ONE LINE OF `lines` (the screen's, [`lines`]) THAT IS A DETAIL: what failed the read of the person's
+/// balances, in the words of whoever failed it (the wallet, the node). It is no word of a person's, and the
+/// terminal has no place to fold it away: it is drawn dim, under the line that says it in a person's words.
+/// None: the screen has none.
+pub fn detail(model: &Model, lines: &[String]) -> Option<usize> {
+    let why = model.balances_unread().filter(|why| !why.is_empty())?;
+    let said = format!("  {NO_BALANCES}");
+    let under = lines.iter().position(|line| *line == said)? + 1;
+    (lines.get(under) == Some(&format!("  {why}"))).then_some(under)
+}
+
 /// The screen, as lines of text.
 pub fn lines(model: &Model) -> Vec<String> {
     let mut out = Vec::new();
@@ -1622,7 +1920,7 @@ pub fn lines(model: &Model) -> Vec<String> {
                 };
                 let volume = m
                     .day
-                    .map(|d| format!("{} {}", amount(d.0, px.bp, 2), model.token_label(&m.base)))
+                    .map(|d| format!("{} {}", amount(d.0, px.bp, 2), model.label_in(m, &m.base)))
                     .unwrap_or_else(|| "—".into());
                 rows.push((mark(at), vec![model.pair(m), price, today, volume]));
             }
@@ -1834,14 +2132,26 @@ pub fn lines(model: &Model) -> Vec<String> {
                     format!(
                         "{sign}{} {}",
                         amount(atoms, token.precision, token.precision),
-                        model.token_label(token)
+                        // (A token of the line's market goes by its name there.)
+                        market
+                            .map_or_else(|| model.token_label(token), |m| model.label_in(m, token))
                     )
                 };
-                // (A payout, a pool entered or left: what was paid of each token of the market, the second on
-                // a line of its own under the first; an entry paid it out of the exchange balance. Any other
-                // line: what it moved.)
+                // (A payout: what the order paid, of the one token it paid. A pool entered or left: what was
+                // pooled of each token of the market, the second on a line of its own under the first; an
+                // entry paid it out of the exchange balance. Any other line: what it moved; a loan paid back:
+                // what was paid back, of the loan's token, out of the account.)
                 let sign = if e.incoming { "+" } else { "−" };
                 let mut signed = match (e.what.as_str(), market) {
+                    // (A forced cover: what the exchange sold of the collateral, out of the account. It sold
+                    // base where base was sold, and quote where base was bought back.)
+                    ("FORCED_COVER", Some(m)) => {
+                        let (sold, token) = match e.side.as_deref() {
+                            Some("SELL") => (e.base, &m.base),
+                            _ => (e.quote, &m.quote),
+                        };
+                        vec![one("−", sold.unwrap_or_default(), token)]
+                    }
                     ("PAYOUT" | "ENTER" | "EXIT", Some(m)) => {
                         [(e.base, &m.base), (e.quote, &m.quote)]
                             .into_iter()
@@ -1866,6 +2176,38 @@ pub fn lines(model: &Model) -> Vec<String> {
                     let empty = String::new;
                     rows.push((" ", vec![empty(), empty(), empty(), more, empty()]));
                 }
+                // A LINE THAT HAS A LOAN PART says, each on a line of its own under it, what the action
+                // borrowed and paid back of the loan, and how much of what it paid was interest, in the loan's
+                // token. (A loan's own line has what was borrowed as its amount, and a payment's own line
+                // what was paid back: neither says it twice.)
+                if let Some(loan) = e.loan_token.map(|id| model.token(id)) {
+                    let borrowed = e.borrowed.filter(|_| e.what != "BORROW");
+                    let repaid = e.repaid.filter(|_| e.what != "REPAY");
+                    for (word, atoms) in [
+                        (BORROWED, borrowed),
+                        (REPAID, repaid),
+                        (INTEREST_IN_IT, e.interest),
+                    ] {
+                        if let Some(atoms) = atoms.filter(|atoms| *atoms > 0) {
+                            let empty = String::new;
+                            let figure = one("", atoms, &loan);
+                            rows.push((
+                                " ",
+                                vec![empty(), word.to_string(), empty(), figure, empty()],
+                            ));
+                        }
+                    }
+                }
+                // A FORCED COVER'S CHARGE, on a line of its own, in the token it was taken in (the one sold).
+                // (Only a forced cover's line names the token of its charge.)
+                if let Some((charge, of)) = e.fee.zip(e.fee_token) {
+                    let empty = String::new;
+                    let figure = one("", charge, &model.token(of));
+                    rows.push((
+                        " ",
+                        vec![empty(), CHARGE.to_string(), empty(), figure, empty()],
+                    ));
+                }
             }
             let columns = [
                 Column("Time", false, 1),
@@ -1878,7 +2220,7 @@ pub fn lines(model: &Model) -> Vec<String> {
                 out.extend(table(model.cols, &columns, &rows).0);
             }
         }
-        Screen::Market | Screen::Order | Screen::Pool => match model.shown() {
+        Screen::Market | Screen::Order | Screen::Pool | Screen::Margin => match model.shown() {
             None => out.push(if model.failed {
                 String::new()
             } else {
@@ -1887,6 +2229,7 @@ pub fn lines(model: &Model) -> Vec<String> {
             Some(m) => match model.screen {
                 Screen::Market => market_lines(model, m, &mut out),
                 Screen::Order => order_lines(model, m, &mut out),
+                Screen::Margin => margin_lines(model, m, &mut out),
                 _ => pool_lines(model, m, &mut out),
             },
         },
@@ -1911,10 +2254,18 @@ pub fn lines(model: &Model) -> Vec<String> {
                     ""
                 }
             ));
+        } else if *screen == Screen::Balances {
+            unread_lines(why, &mut out);
         } else {
             out.push(format!("  {why}"));
         }
     }
+    // (Enter waits for the form's reading: the sign of an answer that is still out.)
+    if model.waiting {
+        out.push(String::new());
+        out.push("  …".into());
+    }
+    // (Where there is a message it is the screen's last line: the terminal draws it as one.)
     if !model.message.is_empty() {
         out.push(String::new());
         out.push(format!("  {}", model.message));
@@ -1925,8 +2276,8 @@ pub fn lines(model: &Model) -> Vec<String> {
 fn market_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     let px = Px::of(&m.row);
     let (base, quote) = (
-        model.token_label(&m.row.base),
-        model.token_label(&m.row.quote),
+        model.label_in(&m.row, &m.row.base),
+        model.label_in(&m.row, &m.row.quote),
     );
     out.push(format!("  {}", model.pair(&m.row)));
     let last = m
@@ -1985,19 +2336,102 @@ fn market_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     if m.trades.is_empty() {
         out.push("  No trades yet".into());
     }
-    for (side, b, at, time) in &m.trades {
-        out.push(format!(
+    for (side, b, at, time, cover) in &m.trades {
+        let row = format!(
             "    {}  {:<4} {:>14} {:>18}",
             clock(*time),
             side_word(side),
             places(at, px.decimals),
             amount(*b, px.bp, px.bp)
-        ));
+        );
+        // (A forced cover is a row of the tape, said in the history's own words for it.)
+        out.push(if *cover {
+            format!("{row}  {FORCED_COVER}")
+        } else {
+            row
+        });
     }
     out.push(String::new());
     out.push("  b   Buy".into());
     out.push("  s   Sell".into());
     out.push("  p   Pool".into());
+    out.push(format!("  m   {MARGIN}"));
+}
+
+/// THE PERSON'S MARGIN ACCOUNT OF THE MARKET, the figures a trader watches and no other: what is borrowed, of
+/// which token (by its name in this market), what a day of it costs, the collateral, the margin level (with
+/// what a loan must have, where the level is under it), and THE FORCED-COVER PRICE: the price at which a
+/// first part of the collateral would be sold for the loan, as the plugin says it, and the same a day on.
+/// Both are written with "≈": the price is of the market's slow average and moves as others borrow or pay
+/// back. Where the plugin says none (no price brings a cover), no line is drawn; nothing here works one out.
+/// How the exchange files a loan is not shown.
+fn margin_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
+    out.push(format!("  {}   {MARGIN}", model.pair(&m.row)));
+    if model.user == 0 {
+        out.push("  Sign in".into());
+        return;
+    }
+    // (Another market's account, still held from before, is not this market's.)
+    let Some(p) = model.position.as_ref().filter(|p| p.market == m.row.id) else {
+        // (An account that could not be read is said so: never nothing, and never an empty one.)
+        match model.balances_unread() {
+            Some(why) => unread_lines(why, out),
+            None => out.push("  …".into()),
+        }
+        return;
+    };
+    let said = |atoms: u64, token: &Token| {
+        format!(
+            "{} {}",
+            amount(atoms, token.precision, token.precision),
+            model.label_in(&m.row, token)
+        )
+    };
+    let owed = p.owes.as_ref().map(|o| {
+        let token = match o.token == m.row.base.id {
+            true => &m.row.base,
+            false => &m.row.quote,
+        };
+        (o, token)
+    });
+    match owed {
+        None => out.push(format!("  {NOTHING_BORROWED}")),
+        Some((o, token)) => {
+            out.push(format!("  {BORROWED:<14} {}", said(o.amount, token)));
+            out.push(format!(
+                "  {INTEREST:<14} {} {A_DAY}",
+                said(o.interest_day, token)
+            ));
+        }
+    }
+    let held: Vec<String> = [(p.held.0, &m.row.base), (p.held.1, &m.row.quote)]
+        .into_iter()
+        .filter(|(atoms, _)| *atoms > 0)
+        .map(|(atoms, token)| said(atoms, token))
+        .collect();
+    out.push(format!(
+        "  {COLLATERAL:<14} {}",
+        match held.is_empty() {
+            true => "—".to_string(),
+            false => held.join(" + "),
+        }
+    ));
+    if let Some((o, _)) = owed {
+        let under = model
+            .needed
+            .filter(|_| !o.holds)
+            .map(|needed| format!("   {UNDER} {}", times(needed)))
+            .unwrap_or_default();
+        out.push(format!("  {MARGIN_LEVEL:<14} {}{under}", times(o.level)));
+        if let Some(at) = o.at {
+            let px = Px::of(&m.row);
+            let later = o
+                .in_a_day
+                .map(|later| format!("   {ABOUT} {} {IN_A_DAY}", px.text(later)))
+                .unwrap_or_default();
+            out.push(format!("  {LIQ_PRICE:<14} {ABOUT} {}{later}", px.text(at)));
+        }
+    }
 }
 
 /// Why the order in the form is refused, in a person's words (the page's, components/form.tsx); none: it is
@@ -2005,23 +2439,27 @@ fn market_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
 /// grid position, in base); a market order's least, which is of what it hands over with its fee, in the
 /// token it pays with (a sell: base; a buy: quote).
 fn refused_words(model: &Model, m: &OpenMarket, q: &Quoted) -> Option<String> {
+    // (A reading that could not be had says nothing of the order: the words for what could not be read.)
+    if q.unread.is_some() {
+        return Some(NO_BALANCES.to_string());
+    }
     let why = q.refused.as_deref()?;
     let (f, px) = (&model.order, Px::of(&m.row));
     Some(match (why, f.market, f.sell) {
         ("order too small", true, true) => format!(
             "Minimum {} {}",
             amount(q.least_take, px.bp, px.bp),
-            model.token_label(&m.row.base)
+            model.label_in(&m.row, &m.row.base)
         ),
         ("order too small", true, false) => format!(
             "Minimum {} {}",
             amount(q.least_take, px.qp, px.qp),
-            model.token_label(&m.row.quote)
+            model.label_in(&m.row, &m.row.quote)
         ),
         ("order too small", false, _) if q.minimum > 0 => format!(
             "Minimum {} {} at this price",
             amount(q.minimum, px.bp, px.bp),
-            model.token_label(&m.row.base)
+            model.label_in(&m.row, &m.row.base)
         ),
         _ => words(why),
     })
@@ -2030,8 +2468,8 @@ fn refused_words(model: &Model, m: &OpenMarket, q: &Quoted) -> Option<String> {
 fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     let px = Px::of(&m.row);
     let (base, quote) = (
-        model.token_label(&m.row.base),
-        model.token_label(&m.row.quote),
+        model.label_in(&m.row, &m.row.base),
+        model.label_in(&m.row, &m.row.quote),
     );
     let f = &model.order;
     out.push(format!(
@@ -2060,12 +2498,17 @@ fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     } else {
         model.spot(m.row.quote.id)
     };
-    let have = match (model.user == 0, f.sell) {
+    // (A balance that could not be read is no figure: said so under it, once, and not again by the reading.)
+    let unread = model.balances_unread();
+    let have = match (model.user == 0 || unread.is_some(), f.sell) {
         (true, _) => "—".to_string(),
         (_, true) => format!("{} {base}", amount(have, px.bp, px.bp)),
         (_, false) => format!("{} {quote}", amount(have, px.qp, px.qp)),
     };
     out.push(format!("  {:<12} {have}", "Available"));
+    if let Some(why) = unread {
+        unread_lines(why, out);
+    }
     if let Some(p) = f.parsed.as_ref().filter(|_| !f.market) {
         out.push(format!("  {:<12} {}", "Rests at", p.shown));
     }
@@ -2077,7 +2520,7 @@ fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
             out.push(format!("  {:<12} {says} {}", "", limit.unwrap_or_default()));
         }
     }
-    if let Some(q) = &f.quoted {
+    if let Some(q) = f.quoted.as_ref().filter(|q| q.unread.is_none()) {
         // What trades now, and what the part that waits would trade for at its price
         // (the page's sum: a buy pays it rounded up and the fee, a sell gets it rounded down).
         let waits = q.rests_at.map_or(0, |p| at_price(q.rests, p, !f.sell));
@@ -2137,8 +2580,8 @@ fn order_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
 fn pool_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
     let px = Px::of(&m.row);
     let (base, quote) = (
-        model.token_label(&m.row.base),
-        model.token_label(&m.row.quote),
+        model.label_in(&m.row, &m.row.base),
+        model.label_in(&m.row, &m.row.quote),
     );
     let f = &model.pool;
     out.push(format!("  {}   Pool", model.pair(&m.row)));
@@ -2149,15 +2592,19 @@ fn pool_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
         amount(m.row.pool.1 + m.fees.1, px.qp, px.qp)
     ));
     let mine = model.spot(m.row.share_token);
+    let unread = model.balances_unread();
     out.push(format!(
         "  {:<12} {}",
         "Your shares",
-        if model.user == 0 {
+        if model.user == 0 || unread.is_some() {
             "—".to_string()
         } else {
             grouped(&mine.to_string())
         }
     ));
+    if let Some(why) = unread {
+        unread_lines(why, out);
+    }
     if mine > 0 && m.shares > 0 {
         let part = |all: u64| ((all as u128) * (mine as u128) / (m.shares as u128)) as u64;
         out.push(format!(
@@ -2172,7 +2619,7 @@ fn pool_lines(model: &Model, m: &OpenMarket, out: &mut Vec<String>) {
         out.push("  Enter pool".into());
         out.push(field("Amount", &f.base, &base, f.field == 0));
         out.push(field("Amount", &f.quote, &quote, f.field == 1));
-        if let Some(e) = &f.entered {
+        if let Some(e) = f.entered.as_ref().filter(|e| e.unread.is_none()) {
             out.push(format!(
                 "  {:<12} {}",
                 "Shares",

@@ -33,6 +33,23 @@ fn tests(folder: &str, prefix: &str, names: &str) -> String {
         .collect()
 }
 
+/// One test per stage 2 vector (`vectors/stage2/*.vec.json`), played or
+/// said not to be by `tests/src/stage2.rs`.
+fn stage2(names: &str) -> String {
+    names
+        .split(',')
+        .filter(|n| !n.is_empty())
+        .map(|n| {
+            let name = n.trim_end_matches(".vec.json");
+            let id: String = name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect();
+            format!("#[test]\nfn stage2_{id}() {{\n    play(\"{name}\");\n}}\n")
+        })
+        .collect()
+}
+
 /// One test per file of the tested model's own answers
 /// (`vectors/tested/*.tvec.json`), played by `tests/src/tested.rs`.
 fn tested(names: &str) -> String {
@@ -71,6 +88,26 @@ fn main() {
     std::fs::write(
         dir.join("tested_tests.rs"),
         tested(&names("../vectors/tested", ".tvec.json")),
+    )
+    .unwrap();
+    // The page's query files, by name, for the join (`tests/src/join/fold.rs`).
+    let files: Vec<String> = names("../ui/src/queries", ".graphql")
+        .split(',')
+        .filter(|n| !n.is_empty())
+        .map(|n| format!("{:?}", n.trim_end_matches(".graphql")))
+        .collect();
+    std::fs::write(
+        dir.join("page_queries.rs"),
+        format!(
+            "const PAGE_QUERY_FILES: [&str; {}] = [{}];\n",
+            files.len(),
+            files.join(", ")
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("stage2_tests.rs"),
+        stage2(&names("../vectors/stage2", ".vec.json")),
     )
     .unwrap();
 }

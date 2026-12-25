@@ -1,21 +1,27 @@
 //! The person's history.
 //!
-//! THEIR TRADES AND PAYOUTS are the exchange's own lines of the person
-//! (`me.history`): a line a trade they made as the taker, a line a payout
-//! of their orders' proceeds. An answer as of the block of an action has
-//! that action's line, so a read that follows the person's action is asked
-//! AS OF THE ACTION'S BLOCK and waits until the node has finished it; where
-//! the node answered earlier than was asked, or the index has not taken
-//! that action's record, the history says it is behind. An answer that was
-//! too early is asked for once more when a later block is heard of; a
-//! record that was not taken is not asked after (no later block brings
-//! it): her next action reads her lines again, or she asks.
+//! WHAT ONLY THE EXCHANGE CAN SAY is read from the exchange's own lines of
+//! the person (`me.history`): a trade they made as the taker, with its
+//! price and its fee; a loan and what was paid back of it. An answer as of
+//! the block of an action has that action's line, so a read that follows
+//! the person's action is asked AS OF THE ACTION'S BLOCK and waits until
+//! the node has finished it; where the node answered earlier than was
+//! asked, or the index has not taken that action's record, the history
+//! says it is behind. An answer that was too early is asked for once more
+//! when a later block is heard of; a record that was not taken is not
+//! asked after (no later block brings it): her next action reads her lines
+//! again, or she asks.
 //!
-//! THEIR DEPOSITS AND WITHDRAWALS are read from their transfers with the
-//! exchange, newest first, kept on the device once final, and never read
-//! again; a walk that is interrupted goes on where it stood, and leaves no
-//! hole. Every other transfer (the legs of a trade, a claim, a cancel) is
-//! walked past: no line is put together from legs.
+//! EVERYTHING ELSE IS A TRANSFER OF THEIRS WITH THE EXCHANGE, read from the
+//! wallet (its plugin's live `transfersWith`: the person's own history, of
+//! which the wallet keeps the exchange's): a deposit, a withdrawal, the
+//! proceeds of an order paid to them, funds moved into or out of a margin
+//! account, a pool entered or left. Newest first, kept on the device once
+//! final, and never read again; a walk that is interrupted goes on where
+//! it stood, and leaves no hole; a page that holds few of their transfers,
+//! or none, is not the end of it. Every other transfer (the legs of a
+//! trade, what a cancel gives back) is walked past: no line is put
+//! together from legs, and no kind of line has two sources.
 
 mod common;
 use common::*;
@@ -28,19 +34,43 @@ fn history(before: Option<u64>) -> String {
     format!("{{ history(last: 100{before}) {{ seq what token amount incoming final time }} }}")
 }
 
-/// `count` deposits of alice, a few a block.
-fn deposits(host: &mut Host, count: usize) {
+fn deposit(host: &mut Host, amount: u64) {
+    host.chain
+        .transfer(
+            "alice",
+            BASE,
+            &Address::wallet("alice"),
+            &Address::spot("alice"),
+            amount,
+            "deposit",
+        )
+        .unwrap();
+}
+
+/// One payment of alice's to bob, out of her own balance: an entry of HER
+/// history that the exchange has no part in. The wallet reads it and
+/// leaves it out of what it answers the exchange.
+fn pays_bob(host: &mut Host) {
+    host.chain
+        .transfer(
+            "alice",
+            QUOTE,
+            &Address::wallet("alice"),
+            &Address::wallet("bob"),
+            1,
+            "",
+        )
+        .unwrap();
+}
+
+/// `count` deposits of alice, a few a block; after each of them `between`
+/// payments of hers to bob.
+fn deposits_among(host: &mut Host, count: usize, between: usize) {
     for n in 0..count {
-        host.chain
-            .transfer(
-                "alice",
-                BASE,
-                &Address::wallet("alice"),
-                &Address::spot("alice"),
-                1 + n as u64,
-                "deposit",
-            )
-            .unwrap();
+        deposit(host, 1 + n as u64);
+        for _ in 0..between {
+            pays_bob(host);
+        }
         if n % 7 == 6 {
             host.block();
         }
@@ -48,17 +78,42 @@ fn deposits(host: &mut Host, count: usize) {
     host.block();
 }
 
+/// `count` deposits of alice, a few a block.
+fn deposits(host: &mut Host, count: usize) {
+    deposits_among(host, count, 0);
+}
+
 /// Every transfer between alice and the exchange, newest first.
 fn all_of(host: &Host) -> Vec<u64> {
-    let party = |a: &Address| a.beneficiary == "alice" && a.trustee == "ex" || a.trustee == "alice";
+    let hers = |a: &Address| a.trustee == "ex" && a.beneficiary == "alice";
     host.chain
         .tokens
         .log
         .iter()
         .rev()
-        .filter(|r| party(&r.from) || party(&r.to))
+        .filter(|r| hers(&r.from) || hers(&r.to))
         .map(|r| r.seq)
         .collect()
+}
+
+/// Every entry of alice's own history (what the wallet reads a page of),
+/// newest first.
+fn entries_of(host: &Host) -> Vec<u64> {
+    let hers = |a: &Address| a.trustee == "alice" || a.beneficiary == "alice";
+    host.chain
+        .tokens
+        .log
+        .iter()
+        .rev()
+        .filter(|r| hers(&r.from) || hers(&r.to))
+        .map(|r| r.seq)
+        .collect()
+}
+
+/// The pages of her transfers asked of the wallet since last asked: of
+/// each, the entry it was to go on after (none: the newest page).
+fn pages(host: &mut Host) -> Vec<Option<u64>> {
+    std::mem::take(&mut host.wallet.with_opened)
 }
 
 fn seqs(answer: &Value) -> Vec<u64> {
@@ -76,19 +131,26 @@ fn seqs(answer: &Value) -> Vec<u64> {
 }
 
 /// The whole history as a view pages through it: `last: 100`, then
-/// `before` the last seq shown, until a page comes short.
-fn paged(host: &mut Host) -> Vec<u64> {
-    let mut all: Vec<u64> = Vec::new();
+/// `before` the last seq shown, until a page comes short. Its lines.
+fn paged_lines(host: &mut Host) -> Vec<Value> {
+    let mut all: Vec<Value> = Vec::new();
+    let mut last = None;
     loop {
-        let query = host.open(&history(all.last().copied()));
-        let page = seqs(&host.latest(&query));
+        let query = host.open(&history(last));
+        let page = host.latest(&query);
         host.close(query);
-        let short = page.len() < 100;
-        all.extend(page);
+        last = seqs(&page).last().copied().or(last);
+        let lines = page["history"].as_array().unwrap().clone();
+        let short = lines.len() < 100;
+        all.extend(lines);
         if short {
             return all;
         }
     }
+}
+
+fn paged(host: &mut Host) -> Vec<u64> {
+    seqs(&json!({ "history": paged_lines(host) }))
 }
 
 #[test]
@@ -97,17 +159,15 @@ fn a_page_of_history_is_read_once_and_never_again() {
     deposits(&mut host, 250);
     // (Old enough to be final by the clock: an hour and more.)
     host.block_after(2 * 3600);
-    host.reads_taken();
+    pages(&mut host);
     let whole = paged(&mut host);
     assert_eq!(whole, all_of(&host), "every record, newest first");
-    let reads = host.reads_taken();
-    let transfers: Vec<&String> = reads.iter().filter(|r| r.contains("transfers(")).collect();
+    let asked = pages(&mut host);
     assert_eq!(
-        transfers.len(),
-        3,
-        "250 records: three pages of at most 100: {transfers:?}"
+        (asked.len(), asked[0]),
+        (3, None),
+        "250 records: three pages of at most 100, the first from the newest: {asked:?}"
     );
-    assert_eq!(host.chain.tokens.calls, 3);
     assert_eq!(
         host.table_len("HistoryRow"),
         250,
@@ -118,33 +178,22 @@ fn a_page_of_history_is_read_once_and_never_again() {
     host.act("bob", take(1, 0, 5_000, 1_000, 1)).unwrap();
     host.block_after(600);
     assert_eq!(paged(&mut host), whole);
-    assert_eq!(
-        host.reads_taken()
-            .iter()
-            .filter(|r| r.contains("transfers("))
-            .count(),
-        0,
-        "what is held is not read again"
-    );
+    assert_eq!(pages(&mut host), vec![], "what is held is not read again");
 
     // THE APP IS OPENED AGAIN (the module is new; the device is the same):
-    // ONE read, of the newest page, which meets what the device holds.
+    // ONE page, the newest, which meets what the device holds.
     host.sign_in("alice");
-    host.reads_taken();
     assert_eq!(paged(&mut host), whole);
-    let reads = host.reads_taken();
-    let transfers: Vec<&String> = reads.iter().filter(|r| r.contains("transfers(")).collect();
-    assert_eq!(transfers.len(), 1, "{transfers:?}");
-    assert!(!transfers[0].contains("before"), "the newest page");
     assert_eq!(
-        host.chain.tokens.calls, 4,
-        "the 150 older records came from the device"
+        pages(&mut host),
+        vec![None],
+        "the newest page alone: the 150 older records came from the device"
     );
 
     // The person's own action brings what is new: one page, from the newest down to what is held.
     let query = host.open(&history(None));
     host.latest(&query);
-    host.reads_taken();
+    pages(&mut host);
     let receipt = host.intent(
         "deposit",
         psio::to_pssz(&(BASE, 77u64, "SPOT".to_string(), None::<u32>, false)),
@@ -161,13 +210,7 @@ fn a_page_of_history_is_read_once_and_never_again() {
         json!(false),
         "seen once and new: not final yet"
     );
-    assert_eq!(
-        host.reads_taken()
-            .iter()
-            .filter(|r| r.contains("transfers("))
-            .count(),
-        1
-    );
+    assert_eq!(pages(&mut host), vec![None]);
 }
 
 #[test]
@@ -181,76 +224,71 @@ fn an_interrupted_walk_goes_on_where_it_stood_and_leaves_no_hole() {
     deposits(&mut host, 350);
     host.block_after(2 * 3600);
     host.sign_in("alice");
-    host.reads_taken();
-    // The walk from the newest: its first page comes, its second does not.
-    host.fail_after = Some(1);
+    pages(&mut host);
+    // The walk from the newest: its first page comes, its second does not (the wallet cannot reach the node).
+    host.wallet.fail_with_after = Some(1);
     let query = host.open(&history(None));
     let shown = seqs(&host.latest(&query));
     assert_eq!(shown, all_of(&host)[..100], "what came is shown");
-    let reads = host.reads_taken();
     assert_eq!(
-        reads.iter().filter(|r| r.contains("transfers(")).count(),
+        pages(&mut host).len(),
         2,
         "the newest page, and the one that failed"
     );
     host.close(query);
-    // The connection is back. The view asks again: the walk goes on FROM WHERE IT STOOD.
-    host.fail_reads = false;
+    // The wallet can read again. The view asks again: the walk goes on FROM WHERE IT STOOD.
+    host.wallet.fail_with = None;
     let whole = paged(&mut host);
     assert_eq!(
         whole,
         all_of(&host),
         "no hole between what is new and what was held"
     );
-    let reads = host.reads_taken();
-    let transfers: Vec<&String> = reads.iter().filter(|r| r.contains("transfers(")).collect();
+    let asked = pages(&mut host);
     assert!(
-        transfers.iter().all(|r| r.contains("before")),
-        "nothing is walked from the newest again: {transfers:?}"
+        asked.iter().all(Option::is_some),
+        "nothing is walked from the newest again: {asked:?}"
     );
-    let mut distinct = transfers.clone();
+    let mut distinct = asked.clone();
     distinct.dedup();
-    assert_eq!(
-        distinct.len(),
-        transfers.len(),
-        "no page is asked for twice"
-    );
+    assert_eq!(distinct.len(), asked.len(), "no page is asked for twice");
     // 350 new: the first 100 came before the interruption; 250 more, down to the 30 held: three pages.
-    assert_eq!(transfers.len(), 3, "{transfers:?}");
+    assert_eq!(asked.len(), 3, "{asked:?}");
 }
 
+/// A PAGE'S LENGTH SAYS NOTHING. The wallet reads a hundred entries of her
+/// history a page and answers the exchange's of them: here every fourth
+/// (she paid bob three times after each deposit), so a page holds 25 of
+/// her deposits and says that older entries were not read.
 #[test]
-fn a_short_page_with_more_is_walked_on_and_an_unopted_exchange_says_so() {
+fn a_short_page_with_more_is_walked_on_and_a_read_that_failed_says_so() {
     let mut host = Host::with_market();
-    deposits(&mut host, 60);
+    deposits_among(&mut host, 60, 3);
     host.block_after(2 * 3600);
-    // Tokens walks at most 25 records a call: pages come short with `more`.
-    host.chain.tokens.walk_cap = 25;
-    // The view asked for a hundred: the reader walks on while `more` says so, page after page.
+    pages(&mut host);
+    // The view asked for a hundred: the reader walks on while the wallet says so, page after page.
     let first = host.now(&history(None));
     assert_eq!(seqs(&first), all_of(&host), "all 60, in three short pages");
-    assert_eq!(host.chain.tokens.calls, 3);
+    assert_eq!(all_of(&host).len(), 60);
+    assert_eq!(pages(&mut host).len(), 3);
     assert_eq!(
         paged(&mut host),
         all_of(&host),
         "the walk loops on `more`, never on a page's length"
     );
     // While the app is closed, 40 more: the walk down from the newest to what is held
-    // is three short pages too, and a short page is not the end of it.
-    host.chain.tokens.walk_cap = 512;
-    deposits(&mut host, 40);
+    // is short pages too, and a short page is not the end of it.
+    deposits_among(&mut host, 40, 3);
     host.block_after(2 * 3600);
     host.sign_in("alice");
-    host.chain.tokens.walk_cap = 25;
     let first = host.now(&history(None));
     assert_eq!(
         seqs(&first),
         all_of(&host),
         "all 100: no hole between the new and the held"
     );
-    // A read of the person's transfers that the node could not finish (`MockTokens::ends`: no service of
-    // today ends it; a run cut short does): the node answers 500 with its words, the host fails the
-    // plugin's read with them, and the view is told those words: no page of records, and no body read.
+    // A read of the person's history that the node could not finish (`MockTokens::ends`: a run cut short):
+    // the wallet's field fails in the node's words, and the view is told those words: no page of records.
     let refused = format!("the node refused the query (500): {ENDED}");
     let mut host = Host::with_market();
     host.chain.tokens.ends = Some(ENDED.into());
@@ -265,8 +303,8 @@ fn a_short_page_with_more_is_walked_on_and_an_unopted_exchange_says_so() {
         "{answer}"
     );
     // THE SAME FOR A WALK BEGUN BESIDE THE VIEW (the wallet says her balance moved): a history that is
-    // shown and holds nothing does not go on saying "nothing" when the node could not be asked for the
-    // newer records. It fails in the same words.
+    // shown and holds nothing does not go on saying "nothing" when the newer records could not be read.
+    // It fails in the same words.
     let mut host = Host::with_market();
     // (As a page has it: her balances are shown too, so the wallet is asked and says when one moves.)
     let balances = host.open("{ balances { token { id } spot } }");
@@ -279,17 +317,8 @@ fn a_short_page_with_more_is_walked_on_and_an_unopted_exchange_says_so() {
         "she has no transfer with the exchange yet: {shown}"
     );
     host.chain.tokens.ends = Some(ENDED.into());
-    let asked = host.chain.tokens.calls;
-    host.chain
-        .transfer(
-            "alice",
-            BASE,
-            &Address::wallet("alice"),
-            &Address::spot("alice"),
-            5,
-            "deposit",
-        )
-        .unwrap();
+    pages(&mut host);
+    deposit(&mut host, 5);
     host.block();
     let answer = host
         .answers(&query)
@@ -305,14 +334,78 @@ fn a_short_page_with_more_is_walked_on_and_an_unopted_exchange_says_so() {
         "{answer}"
     );
     // Asked ONCE: what could not be read is the failure, and is not asked for again to say so.
-    assert_eq!(host.chain.tokens.calls - asked, 1);
+    assert_eq!(pages(&mut host).len(), 1);
 }
 
-/// THE REFUSAL OF THIS READ THAT THE EXCHANGE'S OWN QUERY SERVICE STILL GIVES: the person's root is answered
-/// to the person's session and to nobody else (`query-service`, `me`). Where the node no longer knows the
-/// session, the read comes back 200 with the service's words in the body, and the history says it could not
-/// be read, in those words: never "none". (The words are held to the chain by the join: `tests/src/join/
-/// wire.rs`, "transfers, asked by nobody".)
+/// AN EMPTY PAGE IS NOT THE END. Her newest entries are none of them hers
+/// with the exchange (she paid bob 250 times since her last deposit): the
+/// wallet answers pages that hold NO transfer and says that older entries
+/// were not read. The walk goes on from the last entry the wallet READ,
+/// and her deposits, which are older than all of that, are shown.
+#[test]
+fn an_empty_page_with_more_is_not_the_end_of_the_walk() {
+    let mut host = Host::with_market();
+    deposits(&mut host, 3);
+    for n in 0..250 {
+        pays_bob(&mut host);
+        if n % 50 == 49 {
+            host.block();
+        }
+    }
+    host.block_after(2 * 3600);
+    pages(&mut host);
+    let shown = host.now(&history(None));
+    assert_eq!(all_of(&host).len(), 3);
+    assert_eq!(
+        seqs(&shown),
+        all_of(&host),
+        "her three deposits, under 250 entries that are not the exchange's"
+    );
+    let entries = entries_of(&host);
+    assert_eq!(
+        pages(&mut host),
+        vec![None, Some(entries[99]), Some(entries[199])],
+        "two pages that held no transfer, each gone on from at the last entry the wallet READ"
+    );
+
+    // THE APP IS OPENED AGAIN: ONE page. It holds no transfer, and it read down to what was read before.
+    host.sign_in("alice");
+    assert_eq!(seqs(&host.now(&history(None))), all_of(&host));
+    assert_eq!(
+        pages(&mut host),
+        vec![None],
+        "the newest page reads down into what was read: nothing below it is asked for again"
+    );
+
+    // She deposits once more and pays bob 120 times. The walk from the newest: a page of 100 payments (no
+    // transfer; newer than all that was read); a page with her deposit, which ends 79 entries into the older
+    // ones, still above the entry the walk before had read down to; and a page that reads past that entry.
+    // THAT PAGE ENDS THE WALK, though no transfer of hers is in it: what is below it was read.
+    deposit(&mut host, 9);
+    for _ in 0..120 {
+        pays_bob(&mut host);
+    }
+    host.block_after(2 * 3600);
+    host.sign_in("alice");
+    let shown = host.now(&history(None));
+    assert_eq!(all_of(&host).len(), 4);
+    assert_eq!(
+        seqs(&shown),
+        all_of(&host),
+        "her new deposit above the three"
+    );
+    let entries = entries_of(&host);
+    assert_eq!(
+        pages(&mut host),
+        vec![None, Some(entries[99]), Some(entries[199])],
+        "three pages, and none below the one that read down into what was read before"
+    );
+}
+
+/// THE PERSON'S OWN LINES ARE ANSWERED TO THE PERSON'S SESSION and to nobody else (`query-service`, `me`).
+/// Where the node no longer knows the session, their read comes back 200 with the service's words in the
+/// body, and the history says it could not be read, in those words: never "none", and not her transfers
+/// alone as if she had no line. (The words are held to the chain by the join: `tests/src/join/wire.rs`.)
 #[test]
 fn a_history_the_query_service_refuses_the_reader_is_not_read_and_says_the_services_words() {
     let mut host = Host::with_market();
@@ -333,10 +426,43 @@ fn a_history_the_query_service_refuses_the_reader_is_not_read_and_says_the_servi
     assert_eq!(all_of(&host).len(), 3);
 }
 
-/// Met on a node (2026-12-18, where the token service still refused the pair's read; here the read is one
-/// the node could not finish, `MockTokens::ends`): the history says it could not be read; then a balance of
-/// the person's moves, the walk for newer records begins beside the views, and WHILE ITS PAGE WAS OUT the
-/// history answered with the rows held, of which there are none: "No history" of what was never read.
+/// THE OTHER WAY ROUND. Her trade is the exchange's to say, and was read; her transfers are the wallet's to
+/// say, and its read of them did not come, on a device that keeps none of them. The history says that it
+/// could not be read, in the node's words: never her trade alone, as if she had deposited nothing.
+#[test]
+fn a_history_whose_transfers_were_never_read_is_not_her_trades_alone() {
+    let mut host = Host::with_market();
+    deposits(&mut host, 3);
+    host.act("alice", take(1, 0, 5_000, 1_000, 1)).unwrap();
+    host.block();
+    host.chain.tokens.ends = Some(ENDED.into());
+    let query = host.open(&history(None));
+    let answer = host.answers(&query).pop().unwrap().2;
+    let refused = format!("the node refused the query (500): {ENDED}");
+    assert_eq!(
+        (
+            &answer["data"]["history"],
+            answer["errors"][0]["message"].as_str()
+        ),
+        (&Value::Null, Some(refused.as_str())),
+        "{answer}"
+    );
+    // The wallet reads again: asked anew by the view, her trade above her deposits.
+    host.chain.tokens.ends = None;
+    host.close(query);
+    let shown = host.now(&history(None));
+    let whats: Vec<&str> = shown["history"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{shown}"))
+        .iter()
+        .map(|line| line["what"].as_str().unwrap())
+        .collect();
+    assert_eq!(whats, ["FILL", "DEPOSIT", "DEPOSIT", "DEPOSIT"], "{shown}");
+}
+
+/// Met on a node (2026-12-18): the history says it could not be read; then a balance of the person's moves,
+/// the walk for newer records begins beside the views, and WHILE ITS PAGE WAS OUT the history answered with
+/// the rows held, of which there are none: "No history" of what was never read.
 #[test]
 fn while_a_walk_is_under_way_a_history_that_was_never_read_is_not_said_to_be_empty() {
     let mut host = Host::with_market();
@@ -353,21 +479,12 @@ fn while_a_walk_is_under_way_a_history_that_was_never_read_is_not_said_to_be_emp
         unread(&host.latest_response(&shown)),
         "the read is refused: not read, and not none"
     );
-    // The node's answers are on their way from now on.
-    host.hold = vec!["read", "read_at"];
+    // The wallet's reads of her history are on their way from now on.
+    host.wallet.slow_with = true;
     // A balance of alice's moves (a deposit from another device of hers): the walk begins beside the views.
-    host.chain
-        .transfer(
-            "alice",
-            BASE,
-            &Address::wallet("alice"),
-            &Address::spot("alice"),
-            500,
-            "deposit",
-        )
-        .unwrap();
+    deposit(&mut host, 500);
     host.block();
-    assert_eq!(host.held_out(), 1, "the walk's page is out");
+    assert_eq!(host.wallet.with_lives.len(), 1, "the walk's page is out");
     let said: Vec<Value> = host
         .answers(&shown)
         .into_iter()
@@ -390,9 +507,9 @@ fn while_a_walk_is_under_way_a_history_that_was_never_read_is_not_said_to_be_emp
         Vec::<Value>::new(),
         "the view that opened meanwhile waits for the page that is out"
     );
-    // The node refuses the page; both say what the first said.
-    host.hold.clear();
-    host.answer_held();
+    // The wallet's read comes back refused; both say what the first said.
+    host.wallet.slow_with = false;
+    host.wallet_decided();
     assert!(unread(&host.latest_response(&second)));
     assert!(host
         .answers(&shown)
@@ -401,8 +518,8 @@ fn while_a_walk_is_under_way_a_history_that_was_never_read_is_not_said_to_be_emp
 }
 
 /// The same where NOTHING MARKS THE HISTORY DUE AGAIN while the page is out (no view of the balances: the
-/// wallet is not asked and says nothing). The walk begun beside the views took what was due with it; a view
-/// asked again meanwhile, by whatever else changed, must still not say "none" of what was never read.
+/// wallet is not asked for them and says nothing). The walk begun beside the views took what was due with it;
+/// a view asked again meanwhile, by whatever else changed, must still not say "none" of what was never read.
 #[test]
 fn a_history_asked_again_while_the_walk_begun_beside_it_is_out_is_not_said_to_be_empty() {
     let mut host = Host::with_market();
@@ -418,19 +535,13 @@ fn a_history_asked_again_while_the_walk_begun_beside_it_is_out_is_not_said_to_be
         unread(&host.latest_response(&shown)),
         "the read is refused: not read, and not none"
     );
-    let transfers = |host: &Host| {
-        host.reads
-            .iter()
-            .filter(|read| read.contains("transfers("))
-            .count()
-    };
-    assert_eq!(transfers(&host), 1);
-    host.hold = vec!["read", "read_at"];
+    assert_eq!(host.wallet.with_opened.len(), 1);
+    host.wallet.slow_with = true;
     // An order of alice's from another device of hers: her own event, and the walk for newer records begins.
     host.act("alice", limit(1, 1, 1_000, 300, 100)).unwrap();
     host.block();
     assert_eq!(
-        (transfers(&host), host.held_out()),
+        (host.wallet.with_opened.len(), host.wallet.with_lives.len()),
         (2, 1),
         "the walk's page is out"
     );
@@ -446,9 +557,9 @@ fn a_history_asked_again_while_the_walk_begun_beside_it_is_out_is_not_said_to_be
         said.iter().all(unread),
         "asked again while the walk's page is out, the history is said to be empty: {said:?}"
     );
-    // The node refuses the page: it is what it was, not read.
-    host.hold.clear();
-    host.answer_held();
+    // The wallet's read comes back refused: it is what it was, not read.
+    host.wallet.slow_with = false;
+    host.wallet_decided();
     assert!(host
         .answers(&shown)
         .iter()
@@ -576,9 +687,10 @@ fn fill(event: (u8, u64, u64, u64, u32), order: Option<u64>) -> Value {
     })
 }
 
-/// What the line of a payout must say: what was paid of each token (none: null), and the one order it was
-/// paid for (none: several, summed).
-fn payout(base: u64, quote: u64, order: Option<u64>, time: u32) -> Value {
+/// What the line of a payout must say: the proceeds of ONE order, of the one token they are of (the other:
+/// null), and the order. Nothing of a trade is in it: no side, no fee, no price.
+fn payout(base: u64, quote: u64, order: u64, time: u32) -> Value {
+    assert!((base == 0) != (quote == 0), "a payout is of one token");
     json!({
         "what": "PAYOUT", "market": 1, "side": null, "order": order,
         "token": if base != 0 { BASE } else { QUOTE }, "amount": if base != 0 { base } else { quote },
@@ -587,12 +699,12 @@ fn payout(base: u64, quote: u64, order: Option<u64>, time: u32) -> Value {
     })
 }
 
-/// What the line of a pool entered or left must say: what was pooled of each token (none: null); an entry
-/// paid it out of her exchange balance (not incoming), an exit was paid it.
-fn pool_line(what: &str, base: u64, quote: u64, time: u32) -> Value {
+/// What the line of a pool entered or left must say: the shares she was handed (an entry) or handed back (an
+/// exit: incoming, for what she was paid), and what was pooled of each token for them (none: null).
+fn pool_line(what: &str, share: u32, shares: u64, base: u64, quote: u64, time: u32) -> Value {
     json!({
         "what": what, "market": 1, "side": null, "order": null,
-        "token": if base != 0 { BASE } else { QUOTE }, "amount": if base != 0 { base } else { quote },
+        "token": share, "amount": shares,
         "incoming": what == "EXIT", "base": (base != 0).then_some(base), "quote": (quote != 0).then_some(quote),
         "fee": null, "avg": null, "time": time,
     })
@@ -690,11 +802,12 @@ fn two_takes_in_one_block_are_two_lines() {
 }
 
 /// A placing that traded is a trade's line, and names the order it left resting. A claim that pays proceeds
-/// is a payout's line, and names its order. A `cancelAll` that pays the proceeds of several orders is ONE
-/// line, with their sums, and names no order. A placing that only rests, a maker's fill, and a cancel that
-/// pays no proceeds are no line.
+/// is a payout's line, and names its order. A `cancelAll` that pays the proceeds of two orders is TWO lines,
+/// a line an order. EACH PAYOUT IS SHOWN ONCE: it is her transfer out of the market's proceeds, and the
+/// exchange's own line of the same payout is not put beside it. A placing that only rests, a maker's fill,
+/// and what a cancel gives back of the order itself are no line.
 #[test]
-fn a_payout_is_a_line_that_names_its_order_and_a_cancel_all_is_one_line_with_the_sums() {
+fn a_payout_is_one_line_an_order_and_is_shown_once() {
     let mut host = Host::with_market();
     let orders = host.open(ORDERS);
     host.latest(&orders);
@@ -758,54 +871,90 @@ fn a_payout_is_a_line_that_names_its_order_and_a_cancel_all_is_one_line_with_the
     assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");
     let claimed_at = host.chain.time;
     host.block();
-    let first = payout(0, earned[0], Some(asks[0]), claimed_at);
+    let first = payout(0, earned[0], asks[0], claimed_at);
     assert_eq!(
         view.now(&mut host),
-        (vec![first.clone(), bought.clone()], current())
+        (vec![first.clone(), bought.clone()], current()),
+        "ONE line of the claim: her transfer, and not the exchange's line of it too"
+    );
+    // (The exchange does keep a line of that payout: it is what is not shown a second time.)
+    let kept = &host.chain.people["alice"].lines;
+    assert!(
+        kept.iter()
+            .any(|line| { line.kind == ex_mock_backends::ex::LINE_PAID && line.order == asks[0] }),
+        "the exchange's own line of the payout: {kept:?}"
     );
 
     // Carol sells down into her bid. Then she cancels everything: the second ask's proceeds (quote) and the
-    // bid's (base) are paid in ONE line, which names no order.
+    // bid's (base) are a line each, each of its own order; what the cancel gives back of the orders
+    // themselves (the rest of the bid's quote, the rest of the asks' base) is no line.
     host.act("carol", take(1, 1, 900_000, 1, 1_000)).unwrap();
     host.block();
     let got = host.chain.model.order_pays(bid[0]).unwrap();
     assert!(got > 0, "the bid earned base");
+    let (rests, _) = host.chain.model.order_figures(bid[0]).unwrap();
+    assert!(rests > 0, "and has a rest that the cancel gives back");
     let receipt = host.intent("cancel_all", psio::to_pssz(&(1u32,)));
     assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");
     let cancelled_at = host.chain.time;
     host.block();
+    let (lines, stands) = view.now(&mut host);
+    assert_eq!(stands, current());
     assert_eq!(
-        view.now(&mut host),
-        (
-            vec![payout(got, earned[1], None, cancelled_at), first, bought],
-            current()
-        )
+        lines.len(),
+        4,
+        "two payouts, the claim, the trade: {lines:?}"
     );
+    // (Both are of one second: which stands above is the order the exchange paid them in.)
+    let by_order = |mut lines: Vec<Value>| {
+        lines.sort_by_key(|line| line["order"].as_u64());
+        lines
+    };
+    assert_eq!(
+        by_order(lines[..2].to_vec()),
+        by_order(vec![
+            payout(got, 0, bid[0], cancelled_at),
+            payout(0, earned[1], asks[1], cancelled_at)
+        ]),
+        "a line an order, and nothing summed"
+    );
+    assert_eq!(lines[2..], [first, bought]);
 }
 
-/// A POOL ENTERED OR LEFT IS A LINE: what went into the pool for the shares (an entry: out of her exchange
-/// balance), or came out of it for them (an exit: into it), of each token. An entry that converts is still
-/// ONE line, and nothing of the conversion's trade is in it: no FILL, no fee, no price. (carol made the
-/// market: alice has no line of that.)
+/// A POOL ENTERED OR LEFT IS ONE LINE, READ FROM THE TRANSFER OF THE SHARES: the shares she was handed (an
+/// entry) or handed back (an exit), and what went into the pool for them, or came out of it, of each token,
+/// as that transfer's note says both. An entry that converts is still ONE line, and nothing of the
+/// conversion's trade is in it: no FILL, no fee, no price; nor is a line made of the transfer of either
+/// token. (carol made the market: alice has no line of that.)
 #[test]
-fn a_pool_entered_or_left_is_a_line_of_what_was_pooled() {
+fn a_pool_entered_or_left_is_one_line_of_the_shares_and_of_what_was_pooled() {
     let mut host = Host::with_market();
     let orders = host.open(ORDERS);
     host.latest(&orders);
     let mut view = View::open(&mut host);
     assert_eq!(view.now(&mut host), (vec![], current()));
-    let enters = |host: &mut Host, base: u64, quote: u64| -> u32 {
+    let share = host.chain.model.markets[&1].share_token;
+    let held = |host: &Host, token: u32| {
+        host.chain
+            .model
+            .ledger
+            .balance(&Address::spot("alice"), token)
+    };
+    // (An entry: the time it was made at, and the shares she was handed for it.)
+    let enters = |host: &mut Host, base: u64, quote: u64| -> (u32, u64) {
+        let had = held(host, share);
         let receipt = host.intent("enter_pool", psio::to_pssz(&(1u32, base, quote, 0u64)));
         assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");
-        host.chain.time
+        (host.chain.time, held(host, share) - had)
     };
 
     // In the pool's own proportion (10,000,000 : 20,000,000): nothing is converted, and the line is what
     // she gave.
-    let time = enters(&mut host, 100_000, 200_000);
+    let (time, shares) = enters(&mut host, 100_000, 200_000);
+    assert!(shares > 0);
     assert_eq!(traded(&host), vec![], "nothing to convert");
     host.block();
-    let first = pool_line("ENTER", 100_000, 200_000, time);
+    let first = pool_line("ENTER", share, shares, 100_000, 200_000, time);
     assert_eq!(view.now(&mut host), (vec![first.clone()], current()));
 
     // With base alone: a part of it is sold to the pool first (a trade, on the tape). ONE line: what was
@@ -830,10 +979,17 @@ fn a_pool_entered_or_left_is_a_line_of_what_was_pooled() {
         e.paid_in.base > 0 && e.paid_in.base < 300_000 && e.paid_in.quote > 0,
         "the entry is to convert: {e:?}"
     );
-    let time = enters(&mut host, 300_000, 0);
+    let (time, shares) = enters(&mut host, 300_000, 0);
     assert_eq!(traded(&host).len(), 1, "the conversion is a trade");
     host.block();
-    let second = pool_line("ENTER", e.paid_in.base, e.paid_in.quote, time);
+    let second = pool_line(
+        "ENTER",
+        share,
+        shares,
+        e.paid_in.base,
+        e.paid_in.quote,
+        time,
+    );
     assert_eq!(
         view.now(&mut host),
         (vec![second.clone(), first.clone()], current()),
@@ -841,13 +997,7 @@ fn a_pool_entered_or_left_is_a_line_of_what_was_pooled() {
     );
 
     // She leaves with half her shares: what the pool paid her, of each token, is what her balances rose by.
-    let held = |host: &Host, token: u32| {
-        host.chain
-            .model
-            .ledger
-            .balance(&Address::spot("alice"), token)
-    };
-    let shares = held(&host, host.chain.model.markets[&1].share_token) / 2;
+    let shares = held(&host, share) / 2;
     let had = (held(&host, BASE), held(&host, QUOTE));
     let receipt = host.intent("exit_pool", psio::to_pssz(&(1u32, shares, 0u64, 0u64)));
     assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");
@@ -858,16 +1008,21 @@ fn a_pool_entered_or_left_is_a_line_of_what_was_pooled() {
     assert_eq!(
         view.now(&mut host),
         (
-            vec![pool_line("EXIT", got.0, got.1, time), second, first],
+            vec![
+                pool_line("EXIT", share, shares, got.0, got.1, time),
+                second,
+                first
+            ],
             current()
         )
     );
 }
 
-/// From her transfers with the exchange ONLY a deposit and a withdrawal are lines. The legs of a placing, a
-/// claim and a cancel are walked past, and the list is one, by time, whatever a line was read from.
+/// Of her transfers with the exchange the legs of a placing and of a trade, and what a cancel gives back of
+/// the order itself, are no line: they are walked past. Her deposit, the payout of her order and her
+/// withdrawal are, and the list is one, by time.
 #[test]
-fn of_the_transfers_only_a_deposit_and_a_withdrawal_are_lines_and_the_list_is_one_by_time() {
+fn the_legs_of_a_trade_and_what_a_cancel_gives_back_are_no_lines_and_the_list_is_one_by_time() {
     let mut host = Host::with_market();
     let orders = host.open(ORDERS);
     host.latest(&orders);
@@ -903,8 +1058,20 @@ fn of_the_transfers_only_a_deposit_and_a_withdrawal_are_lines_and_the_list_is_on
     let receipt = host.intent("claim", psio::to_pssz(&(id,)));
     assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");
     host.block();
+    // (The cancel gives the rest of the order back, out of its price level's row, and pays no proceeds: they
+    // were claimed.)
     let receipt = host.intent("cancel", psio::to_pssz(&(id,)));
     assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");
+    let back = host.chain.tokens.log.last().unwrap().clone();
+    assert_eq!(
+        (back.amount, back.to.clone(), back.from.kind),
+        (rests, Address::spot("alice"), ex_model::ledger::kind::LEVEL),
+        "what the cancel gave back: {back:?}"
+    );
+    host.block();
+    // (And she takes: the legs of her own trade are transfers of hers with the exchange too.)
+    takes(&mut host, "BUY", 5_000);
+    let bought = traded(&host);
     host.block();
     let receipt = host.intent("withdraw", psio::to_pssz(&(QUOTE, 345u64)));
     assert_eq!(receipt.state, api::state::APPLIED, "{receipt:?}");
@@ -916,16 +1083,17 @@ fn of_the_transfers_only_a_deposit_and_a_withdrawal_are_lines_and_the_list_is_on
         (
             vec![
                 ("WITHDRAW".to_string(), QUOTE as u64, 345),
+                ("FILL".to_string(), BASE as u64, bought[0].1),
                 ("PAYOUT".to_string(), QUOTE as u64, earned),
                 ("DEPOSIT".to_string(), BASE as u64, 77),
             ],
             current()
         ),
-        "her deposit, the payout of her order, her withdrawal: newest first"
+        "her deposit, the payout of her order, her trade, her withdrawal: newest first"
     );
     assert!(
-        all_of(&host).len() > 3,
-        "her transfers with the exchange are more than these: the legs of the placing, the claim and the cancel"
+        all_of(&host).len() > 6,
+        "her transfers with the exchange are more than these: the legs of the placing, of the cancel and of the trade"
     );
 
     // A page of two, and the page before its last line.
@@ -938,15 +1106,15 @@ fn of_the_transfers_only_a_deposit_and_a_withdrawal_are_lines_and_the_list_is_on
             .map(|l| l["what"].as_str().unwrap().to_string())
             .collect()
     };
-    assert_eq!(whats(&page), ["WITHDRAW", "PAYOUT"]);
+    assert_eq!(whats(&page), ["WITHDRAW", "FILL"]);
     let last = seqs(&page)[1];
     let older = host.now(&format!(
         "{{ history(last: 2, before: \"{last}\") {{ seq what }} }}"
     ));
-    assert_eq!(whats(&older), ["DEPOSIT"]);
+    assert_eq!(whats(&older), ["PAYOUT", "DEPOSIT"]);
     // Only her trades and payouts.
     let own = host.now("{ history(what: [\"FILL\", \"PAYOUT\"]) { seq what } }");
-    assert_eq!(whats(&own), ["PAYOUT"]);
+    assert_eq!(whats(&own), ["FILL", "PAYOUT"]);
 }
 
 /// A RECORD THE INDEX HAS NOT TAKEN. Her lines are read as of her action's block, and the index has not taken
@@ -1251,6 +1419,47 @@ fn more_lines_than_one_read_gives_are_read_down_to_the_oldest_kept() {
     );
 }
 
+/// THE EXCHANGE KEEPS HER NEWEST 148 LINES; THE WALLET KEEPS HER TRANSFERS (548 days). Deposits that are
+/// older than the oldest line the exchange still has are shown all the same, under her lines: of that time
+/// the exchange's own lines are gone (her twelve oldest trades), and what her transfers say of it is not cut
+/// off with them.
+#[test]
+fn a_deposit_older_than_the_oldest_line_the_exchange_keeps_is_still_shown() {
+    let mut host = Host::with_market();
+    deposits(&mut host, 2);
+    host.block_after(100);
+    for n in 0..160u64 {
+        let action = match n % 2 {
+            0 => take(1, 0, 5_000 + n, 1_000, 1),
+            _ => take(1, 1, 2_000 + n, 1, 1_000),
+        };
+        host.act("alice", action).unwrap();
+        if n % 5 == 4 {
+            host.block();
+        }
+    }
+    host.block();
+    host.sign_in("alice");
+    let lines = paged_lines(&mut host);
+    let whats: Vec<&str> = lines
+        .iter()
+        .map(|line| line["what"].as_str().unwrap())
+        .collect();
+    let mut expected = vec!["FILL"; 148];
+    expected.extend(["DEPOSIT"; 2]);
+    assert_eq!(
+        whats, expected,
+        "the 148 trades the exchange keeps, and under them her two deposits"
+    );
+    let oldest_trade = lines[147]["time"].as_u64().unwrap();
+    assert!(
+        lines[148..]
+            .iter()
+            .all(|line| line["time"].as_u64().unwrap() < oldest_trade),
+        "the deposits are older than the oldest line the exchange keeps"
+    );
+}
+
 /// A FORK: of her lines nothing of the other fork stands. They are read again, and a trade the new fork does
 /// not have is gone from the list.
 #[test]
@@ -1310,7 +1519,8 @@ fn a_view_that_lets_go_while_her_lines_are_out_does_not_leave_the_next_one_waiti
 }
 
 /// NO LINE OF HERS IS SHOWN ABOVE A DEPOSIT THAT WAS NOT READ YET. Her transfers come a short page at a time
-/// (the token service walks so many records a call), and her trades are older than her newest deposits: a
+/// (the wallet reads a hundred entries of her history a page, and most are not the exchange's), and her
+/// trades are older than her newest deposits: a
 /// view that asks for 27 lines is given her 27 newest deposits, read page after page, and not the first short
 /// page of them with her old trades put under it.
 #[test]
@@ -1321,9 +1531,10 @@ fn an_older_line_of_hers_is_not_shown_above_deposits_that_were_not_read_yet() {
         host.block();
     }
     host.block_after(100);
-    deposits(&mut host, 60);
+    // (Three payments to bob after each deposit: a page of a hundred entries of her history holds 25 of her
+    // deposits.)
+    deposits_among(&mut host, 60, 3);
     host.sign_in("alice");
-    host.chain.tokens.walk_cap = 25;
     let brief = |page: &Value| -> Vec<(String, u64)> {
         page["history"]
             .as_array()
@@ -1346,6 +1557,45 @@ fn an_older_line_of_hers_is_not_shown_above_deposits_that_were_not_read_yet() {
     let mut expected = vec!["DEPOSIT"; 60];
     expected.extend(["FILL"; 3]);
     assert_eq!(whats, expected);
+}
+
+/// HER TRANSFERS WERE READ, AND NONE OF THEM IS A LINE (her funds were at the exchange already; the legs of her
+/// trade are walked past). That is known of them, as much as a page with lines in it: when she asks again and
+/// the node cannot be asked, her trade stays on the screen and the history says that the read failed. (It
+/// is the wallet's page that came which says so, not a line held.)
+#[test]
+fn transfers_that_were_read_and_hold_no_line_are_known_and_her_trade_stays_when_a_later_read_fails()
+{
+    let mut host = Host::with_market();
+    host.act("alice", take(1, 0, 5_000, 1_000, 1)).unwrap();
+    host.block();
+    host.sign_in("alice");
+    let mut view = View::open(&mut host);
+    let kinds = |lines: &[Value]| -> Vec<String> {
+        lines
+            .iter()
+            .map(|line| line["what"].as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+    let (lines, stands) = view.now(&mut host);
+    assert_eq!(
+        (kinds(&lines), stands),
+        (vec!["FILL".to_string()], current())
+    );
+    assert_eq!(
+        pages(&mut host),
+        vec![None],
+        "her transfers were asked of the wallet, and the page came"
+    );
+    host.fail_reads = true;
+    assert!(host.view("refresh", psio::to_pssz(&())).is_ok());
+    let (lines, stands) = view.now(&mut host);
+    assert_eq!(
+        (kinds(&lines), stands["failed"].is_string()),
+        (vec!["FILL".to_string()], true),
+        "her trade stays, and the history says the read failed: {}",
+        view.said
+    );
 }
 
 /// THE READ OF HER LINES FAILS PART WAY (the newest hundred came, the rest did not). What came is shown, the
