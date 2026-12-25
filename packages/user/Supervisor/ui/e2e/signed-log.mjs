@@ -13,36 +13,58 @@
 //          address, and when (between the press and the answer, by this program's clock);
 //        - its answer is the node's: the level, the outcome, the block's number and the block's id; its state is
 //          "in-block" (or "final").
-//   4. EVERY push heard since the first page, whoever sent it: one sent by a document of the supervisor's origin has
+//   4. PROVEN TO THE SENDER (gofractally/psibase#3278). The node's answer carries its proof that the block holds the
+//      transaction. THIS PROGRAM'S OWN READER of that proof (proof-reader.mjs beside this file: Node's SHA-256 and
+//      the rule as the vector file states it, nothing of the supervisor's) comes to the block the node named, from
+//      the id this program took of the bytes; and the row says PROVEN in that block. What is proven is the sender's
+//      own assurance that the block of that id holds the transaction; that the block is final stays the node's word.
+//   5. A PROOF CHANGED ON THE WAY. A second transfer, and this program changes ONE BIT of the proof in the node's
+//      answer before the browser has it (a route, for the length of this step only; the line says which byte). The
+//      row says the proof DID NOT HOLD and at which step, says nothing proven, and keeps the node's word beside it.
+//      (A question the browser puts to the node for the proof while this step looks is not let through, and is
+//      counted: asked again, the node would give the proof as it is, and the row would rightly say proven.)
+//   6. EVERY push heard since the first page, whoever sent it: one sent by a document of the supervisor's origin has
 //      a row with the node's id. One that a page of another origin sent by itself has none, and is SAID. A sign-up has
 //      two such: the invite's own page sends the transaction that makes the account (signed with the invite's key)
 //      and THE NEW ACCOUNT'S FIRST TRANSACTION, which takes the invite's gift and which the vault signed with the
 //      account's own key (packages/user/Invite/ui/src/accept.ts). That second one is the person's and is not in the
 //      log: ../../SIGNED-LOG.md, "Not built".
-//   5. A push the node refuses is a row too: its state is "not-in" and it keeps the node's words. (Asked of the node
+//   7. A push the node refuses is a row too: its state is "not-in" and it keeps the node's words. (Asked of the node
 //      with a transfer of more than the account holds. If the wallet's plugin refuses before anything is sent, the
 //      step says so and holds only that nothing was sent and no row was written.)
-//   6. THE LOG OUTLIVES THE PAGE: read from a new tab, after the first is closed, it has the same rows.
-//   7. NO APP READS IT WITHOUT LEAVE. The wallet's own page asks (`clientPlugin().signedLog`) and is refused,
+//   8. THE LOG OUTLIVES THE PAGE: read from a new tab, after the first is closed, it has the same rows.
+//   9. WHAT IS PROVEN OUTLIVES IT TOO: in the new tab the transfer's row says proven in the same block, checked at the
+//      same time. It is read from the store; nothing was in the new document's memory.
+//  10. NO APP READS IT WITHOUT LEAVE. The wallet's own page asks (`clientPlugin().signedLog`) and is refused,
 //      "no-leave", and nobody is asked anything (a page at its own address is not carried by Home, and only Home
 //      asks). Another account's log is refused as "another-account".
-//   8. WITH LEAVE the same call gives the rows: the transfer, with the node's id, its state and its block, and the
+//  11. WITH LEAVE the same call gives the rows: the transfer, with the node's id, its state and its block, and the
 //      bytes only when one row is asked for. Taken back, the call is refused again.
 //      THE LEAVE IS WRITTEN BY THIS PROGRAM, in the supervisor's own frame (`signedLog.setReader`, which no page of an
 //      app can reach), STANDING IN FOR HOME: the question and the switch are Home's to show, and no Home has them yet.
-//   9. AN APP SHOWN INSIDE HOME. Activity's own address takes the tab to Home, at Activity's page in the App Store
+//  12. WITH LEAVE, THE APP IS TOLD WHAT IS PROVEN AND NEVER THE PROOF. The transfer's row says proven in the node's
+//      block. And EVERY member of what the page was given, at every depth, in the list and in the one row with its
+//      bytes, is looked through IN THE PAGE for the proof the node sent: the header, `proofHash`, the path and each
+//      item of what was billed (16 bytes and more), as hex in either case, as bytes, as a list of numbers or as a
+//      string of characters; and for anything as long as the packed proof. The search is first seen to find each of
+//      those forms where this program puts them.
+//  13. AN APP SHOWN INSIDE HOME. Activity's own address takes the tab to Home, at Activity's page in the App Store
 //      (an app is used in Home, and Home opens only an app the person has added). "Add app" there is a transaction
 //      of the App Store's page, which Home shows: its row names THE APP STORE as the app, and Home as the page that
 //      showed it (not Home as the app). Activity then opens in Home and says, in its own words, that Home does not
 //      pass the log to apps yet: nothing of the log is shown to it.
-//  10. Signed out, the log is not read (a page with nobody signed in is refused), and it is still there: the rows are
+//  14. Signed out, the log is not read (a page with nobody signed in is refused), and it is still there: the rows are
 //      the person's own and are kept.
 //
 // NOT COVERED HERE (unit tests hold them; ../../SIGNED-LOG.md says what each is):
 //   - the question Home puts, its one-a-minute bound, and the Settings switch (signed-ask.test.ts,
 //     frame-signed-ask.test.ts): no Home asks yet;
 //   - the Activity app reading the log in Home (packages/user/Activity): the Home of this tree does not pass the log
-//     to apps. Step 9 holds what it says until then, and is the step to change when Home does;
+//     to apps. Step 13 holds what it says until then, and is the step to change when Home does;
+//   - the browser ASKING a node for a proof (`POST /tx_proof`), the node's word that a proven block is final, and a
+//     fork (signed-proofs.test.ts): this walk reads the proof a node gives with its answer to a push, and no more;
+//   - every other way a proof is refused, and a header that is not exactly its own packing (inclusion-proof.test.ts,
+//     signed-proof.test.ts): step 5 changes one bit of the path;
 //   - a page that ends between the note and the answer, a store that refuses the note, more notes than are kept
 //     (signed-log.test.ts);
 //   - Safari and Firefox: this walk is Chromium's;
@@ -56,13 +78,15 @@
 //   [CHROME=<Chromium's executable>] [SHOTS=<dir>]
 //       node signed-log.mjs <https-port> [name]
 //
-// (with signup-steps.mjs beside it: the way through a sign-up is that file's). Every step prints "ok" or "FAIL"; the
-// first failure ends the run with what the pages said.
+// (with signup-steps.mjs beside it: the way through a sign-up is that file's; and proof-reader.mjs: this program's own
+// reader of a proof, held to doc/consensus/vectors/inclusion-proof.json by `node --test proof-reader.test.mjs`).
+// Every step prints "ok" or "FAIL"; the first failure ends the run with what the pages said.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { blockOf, changedMember, lookFor, packedLength, planted, soughtOf } from "./proof-reader.mjs";
 import { carryOn } from "./signup-steps.mjs";
 
 const port = process.argv[2];
@@ -183,7 +207,8 @@ const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
 // A HARNESS PAGE is a small document the node serves at every app's origin to anybody, with no script and no
 // policy of its own (`/common/chainid`: a line of JSON); the script below is run in it as the document is made.
 // It loads the node's `/common/common-lib.js` and uses `clientPlugin()`, as any page of that app does. Nothing is
-// routed (client-host.mjs says why a route must not be).
+// routed (client-host.mjs says why a route must not be), BUT FOR THE LENGTH OF ONE STEP, "A PROOF CHANGED ON THE WAY":
+// no page moves on during it, and its routes are taken off before the step ends, however it ends.
 const HARNESS_PATH = "/common/chainid";
 await context.addInitScript((harnessPath) => {
     if (window.top !== window || window.location.pathname !== harnessPath) return;
@@ -206,12 +231,25 @@ await context.addInitScript((harnessPath) => {
                 (said) => ({ ok: true, rows: said.rows, more: said.more }),
                 (e) => ({ ok: false, code: e?.code, message: String(e?.message ?? e) }),
             );
+        /**
+         * A reading of the log, LOOKED THROUGH for a proof HERE IN THE PAGE, on the value as the page has it and
+         * before anything else is done with it (`lookFor`, proof-reader.mjs: its text is put in this document below).
+         */
+        window.readLooking = (account, query, sought, size, own) =>
+            plugin.signedLog(account, query ?? undefined).then(
+                (said) => ({ ok: true, rows: said.rows, more: said.more, looked: window.lookFor(said, sought, size, own) }),
+                (e) => ({ ok: false, code: e?.code, message: String(e?.message ?? e) }),
+            );
         window.ready = true;
     };
     const start = () => run().catch((e) => console.error("harness:", e));
     if (document.body) start();
     else document.addEventListener("DOMContentLoaded", start);
 }, HARNESS_PATH);
+// (The search for a proof in what a page is given is proof-reader.mjs's `lookFor`, and the answer it is first seen
+// to find one in is its `planted`; the reader's test holds both. The same functions, by their text, in the harness
+// page and in no other document.)
+await context.addInitScript(`if (window.top === window && window.location.pathname === ${JSON.stringify(HARNESS_PATH)}) { window.lookFor = ${lookFor}; window.planted = ${planted}; }`);
 const harness = async (app, p = page) => {
     await p.goto(`${origin(app)}${HARNESS_PATH}`);
     await p.waitForFunction(() => window.ready === true, null, { timeout: 30000 });
@@ -223,6 +261,8 @@ const hostFrameOf = (p = page) => {
     return frame;
 };
 const hex = (bytes) => Buffer.from(bytes).toString("hex");
+/** An id as the log keeps it: small letters, in whichever case the node wrote it. Every id is compared so. */
+const low = (id) => (typeof id === "string" ? id.toLowerCase() : "");
 /** The account's rows as the supervisor's frame reads them, newest first; each row's bytes as hex. */
 const rowsOf = (account, p = page) =>
     hostFrameOf(p).evaluate(async (who) => {
@@ -265,18 +305,18 @@ await step("send 1.5 psi from the wallet's page: one transaction leaves the brow
     check(made.sent.length === 1, `${made.sent.length} transactions were pushed for one transfer`);
     sent = made.sent[0];
     check(sent.status === 200 && sent.reply?.outcome === "ok", `the node answered ${sent.status} ${JSON.stringify(sent.reply)?.slice(0, 300)}`);
-    check(/^[0-9a-f]{64}$/.test(sent.reply.id ?? ""), `the node's answer names no transaction id: ${JSON.stringify(sent.reply).slice(0, 300)}`);
-    check(sent.id === sent.reply.id, `this program reads the id ${sent.id} from the bytes; the node says ${sent.reply.id}`);
-    check(Number.isInteger(sent.reply.block?.number) && sent.reply.block.number > 0, `the node's answer names no block: ${JSON.stringify(sent.reply.block)}`);
+    check(/^[0-9a-f]{64}$/.test(low(sent.reply.id)), `the node's answer names no transaction id: ${JSON.stringify(sent.reply).slice(0, 300)}`);
+    check(sent.id === low(sent.reply.id), `this program reads the id ${sent.id} from the bytes; the node says ${sent.reply.id}`);
+    check(Number.isInteger(sent.reply.block?.number) && sent.reply.block.number > 0 && /^[0-9a-f]{64}$/.test(low(sent.reply.block.id)), `the node's answer names no block: ${JSON.stringify(sent.reply.block)}`);
     return `id ${sent.id.slice(0, 16)}…, ${sent.body.length} bytes, sent by ${where(sent)}; the node: level ${sent.reply.level}, block ${sent.reply.block.number}`;
 });
 
 let row;
 await step("THE LOG HAS IT: the row's id is the node's and this program's own, its bytes are the bytes that left, and its answer is the node's", async () => {
     const rows = await rowsOf(A);
-    row = rows.find((r) => r.id === sent.reply.id);
-    check(row, `no row has the id ${sent.reply.id}; the log's rows: ${rows.map((r) => `${r.id.slice(0, 12) || "(unread)"} ${r.path}`).join(", ") || "none"}`);
-    check(rows.filter((r) => r.id === sent.reply.id).length === 1, "the transaction has more than one row");
+    row = rows.find((r) => r.id === sent.id);
+    check(row, `no row has the id ${sent.id}; the log's rows: ${rows.map((r) => `${r.id.slice(0, 12) || "(unread)"} ${r.path}`).join(", ") || "none"}`);
+    check(rows.filter((r) => r.id === sent.id).length === 1, "the transaction has more than one row");
     check(row.bytes === hex(sent.body), `the row's bytes are not what left the browser (${row.bytes?.length / 2} bytes kept, ${sent.body.length} sent)`);
     check(row.size === sent.body.length, `the row says ${row.size} bytes; ${sent.body.length} were sent`);
     check(row.account === A, `the row is filed under ${row.account}`);
@@ -294,11 +334,102 @@ await step("THE LOG HAS IT: the row's id is the node's and this program's own, i
     check(row.tapos && Math.abs(row.tapos.expiration - pressedAt / 1000) < (sequenced ? 3600 : 60), `the row's ${sequenced ? "sequence" : "expiration"} is ${row.tapos?.expiration} (flags ${row.tapos?.flags}); pressed at ${pressedAt}`);
     const a = row.answer;
     check(a && a.status === 200 && a.outcome === "ok" && a.level === sent.reply.level, `the row's answer is ${JSON.stringify(a)}; the node said level ${sent.reply.level}, outcome ${sent.reply.outcome}`);
-    check(a.id === sent.reply.id, `the row keeps the node's id as ${a.id}`);
-    check(a.block?.number === sent.reply.block.number && a.block?.id === sent.reply.block.id, `the row's block is ${JSON.stringify(a.block)}; the node said ${JSON.stringify(sent.reply.block)}`);
+    // (The row keeps an id in small letters, in whichever case the node wrote it.)
+    check(a.id === low(sent.reply.id), `the row keeps the node's id as ${a.id}`);
+    check(a.block?.number === sent.reply.block.number && a.block?.id === low(sent.reply.block.id), `the row's block is ${JSON.stringify(a.block)}; the node said ${JSON.stringify(sent.reply.block)}`);
     check(["in-block", "final"].includes(stateOfRow(row)), `the row's state is ${stateOfRow(row)}`);
     check(receipt?.block === a.block.number, `the wallet's receipt names block ${receipt?.block}; the row ${a.block.number}`);
     return `${acts.join(", ")} for ${row.app}, by the path "${row.path}", ${row.size} bytes, ${sequenced ? "sequence" : "good until"} ${row.tapos.expiration}, ${stateOfRow(row)} ${a.block.number} (${a.block.id.slice(0, 16)}…)`;
+});
+
+/** What the transfer's row said was proven, as the first tab read it: the new tab must read the same. */
+let proven;
+await step("PROVEN TO THE SENDER: the node's answer carries its proof; this program's own reader of it comes to the block the node named; and the row says proven in that block", async () => {
+    const proof = sent.reply.proof;
+    check(proof && typeof proof === "object", `the node's answer at level ${sent.reply.level} carries no proof (its members: ${Object.keys(sent.reply).join(", ")}): this node gives none with its answer to a push`);
+    // THIS PROGRAM'S OWN READING (proof-reader.mjs), from the id it took of the bytes that left the browser.
+    const mine = blockOf(proof, sent.id);
+    check(!mine.refused, `this program's reader does not take the node's proof: at "${mine.refused}", ${mine.why}`);
+    check(mine.blockId === low(sent.reply.block.id) && mine.blockNum === sent.reply.block.number, `this program reads the proof as one of block ${mine.blockNum} ${mine.blockId}; the node named ${sent.reply.block.number} ${low(sent.reply.block.id)}`);
+    // THE ROW.
+    row = (await rowsOf(A)).find((r) => r.id === sent.id);
+    check(row?.proven, `the row says nothing of a proof (it says unchecked: ${JSON.stringify(row?.unchecked)})`);
+    check(row.proven.is === "proven", `the row says the node's proof DID NOT HOLD: at "${row.proven.step}", ${row.proven.why}`);
+    check(row.proven.block?.number === sent.reply.block.number && row.proven.block.id === mine.blockId, `the row says proven in block ${JSON.stringify(row.proven.block)}; the node named, and this program read, ${sent.reply.block.number} ${mine.blockId}`);
+    check(row.proven.at >= pressedAt && row.proven.at <= Date.now(), `the row says its proof was checked at ${row.proven.at}; the transfer was pressed at ${pressedAt}`);
+    check(row.unchecked === undefined && row.withdrawn === undefined && row.unplaced === undefined, `beside what is proven the row says ${JSON.stringify({ unchecked: row.unchecked, withdrawn: row.withdrawn, unplaced: row.unplaced })}`);
+    proven = row.proven;
+    return `place ${proof.place} of ${proof.leaves} leaves, ${mine.steps.length} node(s) over the leaf, a header of ${proof.header.length / 2} bytes: block ${mine.blockNum} (${mine.blockId.slice(0, 16)}…) by the node's word, by this program's reading and by the row${proven.final ? "; the node has also said that block is final" : ""}`;
+});
+
+await step("A PROOF CHANGED ON THE WAY: one bit of the proof in the node's answer is changed before the browser has it; the row says the proof did not hold and at which step, says nothing proven, and keeps the node's word", async () => {
+    const seen = { pushes: 0, asked: 0 };
+    // THE NODE'S ANSWER TO THE PUSH, with one bit of its proof changed: in the answer's own text, one hex digit for
+    // another, so that nothing else of it is touched. (The browser's own question before a request to another
+    // origin is not the push.)
+    const onPush = async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        const response = await route.fetch();
+        const text = await response.text();
+        seen.pushes += 1;
+        let reply;
+        try {
+            reply = JSON.parse(text);
+        } catch {
+            reply = undefined;
+        }
+        const change = reply?.proof && typeof reply.proof === "object" ? changedMember(reply.proof) : undefined;
+        let body = text;
+        if (!change) seen.why = `the node's answer carries no proof to change: ${text.slice(0, 200)}`;
+        else if (text.split(`"${change.was}"`).length !== 2) seen.why = `the member ${change.member} is not once in the answer's text`;
+        else {
+            body = text.replace(`"${change.was}"`, `"${change.now}"`);
+            seen.change = change;
+            seen.reply = reply;
+        }
+        // (The answer's own status and headers, but for what describes the body's bytes on the wire: this body is plain text.)
+        const headers = { ...response.headers() };
+        delete headers["content-encoding"];
+        delete headers["content-length"];
+        await route.fulfill({ status: response.status(), headers, body });
+    };
+    // A QUESTION TO THE NODE FOR THE PROOF, while this step looks, is not let through: asked again, the node gives the
+    // proof as it is, and the row would rightly say proven before this step has read it.
+    const onAsk = (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        seen.asked += 1;
+        return route.abort();
+    };
+    await context.route("**/push_transaction*", onPush);
+    await context.route("**/tx_proof*", onAsk);
+    try {
+        const made = await pushedBy(() => page.evaluate(() => window.plugin.call("send", { token: 1, to: "prod", amount: "0.5000", memo: "its proof changed on the way", require_ack: false })));
+        check(made.sent.length === 1 && seen.pushes === 1, `${made.sent.length} transactions were pushed for one transfer, and ${seen.pushes} passed this program's route`);
+        check(seen.change, `the answer went to the browser as the node gave it: ${seen.why}`);
+        const pushed = made.sent[0];
+        const { change, reply } = seen;
+        check(pushed.status === 200 && reply.outcome === "ok" && Number.isInteger(reply.block?.number), `the node answered ${pushed.status} ${JSON.stringify(reply).slice(0, 300)}`);
+        check(pushed.id === low(reply.id), `this program reads the id ${pushed.id} from the bytes; the node says ${reply.id}`);
+        check(pushed.reply?.proof?.[change.member] === change.now, `the browser had the member ${change.member} as ${String(pushed.reply?.proof?.[change.member]).slice(0, 40)}: this program's change did not reach it`);
+        // THIS PROGRAM'S OWN READING: as the node gave it, the proof is of the node's block; as the browser had it, of none.
+        const whole = blockOf(reply.proof, pushed.id);
+        check(!whole.refused && whole.blockId === low(reply.block.id), `this program reads the node's own proof as ${whole.refused ? `refused at "${whole.refused}"` : `one of block ${whole.blockId}`}; the node named ${low(reply.block.id)}`);
+        const broken = blockOf({ ...reply.proof, [change.member]: change.now }, pushed.id);
+        check(broken.refused === "trxHash", `this program reads the changed proof as ${broken.refused ? `refused at "${broken.refused}"` : `one of block ${broken.blockId}`}`);
+        // THE ROW.
+        const r = (await rowsOf(A)).find((each) => each.id === pushed.id);
+        check(r, `the push ${pushed.id.slice(0, 12)} has no row`);
+        check(r.proven?.is !== "proven", `the row says PROVEN in block ${JSON.stringify(r.proven?.block)}: a proof with a changed bit was taken`);
+        check(r.proven?.is === "refused", `the row says nothing of the changed proof (it says unchecked: ${JSON.stringify(r.unchecked)})`);
+        check(r.proven.step === "trxHash", `the row names the step "${r.proven.step}" (${r.proven.why}); the changed bit is in ${change.member}, which the fold to the header's trxHash refuses`);
+        check(typeof r.proven.why === "string" && r.proven.why.length > 0, "the row does not say why the proof did not hold");
+        check(r.answer?.block?.number === reply.block.number && r.answer.block.id === low(reply.block.id) && ["in-block", "final"].includes(stateOfRow(r)), `beside it the node's word is ${stateOfRow(r)} ${JSON.stringify(r.answer?.block)}; the node said ${JSON.stringify(reply.block)}`);
+        check(r.unchecked === undefined && r.withdrawn === undefined && r.unplaced === undefined, `beside it the row says ${JSON.stringify({ unchecked: r.unchecked, withdrawn: r.withdrawn, unplaced: r.unplaced })}`);
+        return `changed: ${change.says}; the row: the proof did not hold at "${r.proven.step}" ("${r.proven.why.slice(0, 90)}"), nothing proven; the node's word beside it: ${stateOfRow(r)} ${r.answer.block.number}${seen.asked ? `; ${seen.asked} question(s) to the node for a proof were not let through while this step looked` : ""}`;
+    } finally {
+        await context.unroute("**/push_transaction*", onPush).catch(() => {});
+        await context.unroute("**/tx_proof*", onAsk).catch(() => {});
+    }
 });
 
 await step("EVERY push the browser made since the first page: one a document of the supervisor's sent has a row with the node's id; one another page sent by itself has none", async () => {
@@ -310,7 +441,7 @@ await step("EVERY push the browser made since the first page: one a document of 
     check(missing.length === 0, `${missing.length} of the supervisor's ${mine.length} pushes have no row: ${missing.map((p) => `${p.id?.slice(0, 12)} to ${p.to}`).join(", ")}`);
     for (const p of mine) {
         const r = rows.find((each) => each.id === p.id);
-        check(r.answer?.id === p.reply?.id && r.answer?.block?.number === p.reply?.block?.number, `the row of ${p.id.slice(0, 12)} answers ${JSON.stringify(r.answer)?.slice(0, 200)}; the node said ${JSON.stringify(p.reply)?.slice(0, 200)}`);
+        check(low(r.answer?.id) === low(p.reply?.id) && r.answer?.block?.number === p.reply?.block?.number, `the row of ${p.id.slice(0, 12)} answers ${JSON.stringify(r.answer)?.slice(0, 200)}; the node said ${JSON.stringify(p.reply)?.slice(0, 200)}`);
     }
     const strays = rows.filter((r) => !pushes.some((p) => p.id === r.id));
     check(strays.length === 0, `the log has ${strays.length} row(s) of nothing this browser pushed: ${strays.map((r) => r.id.slice(0, 12)).join(", ")}`);
@@ -351,6 +482,16 @@ await step("THE LOG OUTLIVES THE PAGE: the first tab closed, a new one reads the
     return `${has.length} rows, each as it was`;
 });
 
+await step("WHAT IS PROVEN OUTLIVES THE PAGE TOO: in the new tab the transfer's row says proven in the same block, checked at the same time (it is read from the store: nothing was in the new document's memory)", async () => {
+    const now = (await rowsOf(A)).find((r) => r.id === sent.id);
+    check(now, `the new tab's rows do not have the transfer ${sent.id.slice(0, 12)}`);
+    check(now.proven?.is === "proven", `in the new tab the row says ${now.proven ? `the proof did not hold at "${now.proven.step}"` : `nothing of a proof (unchecked: ${JSON.stringify(now.unchecked)})`}; the first tab's row said proven in block ${proven.block.number}`);
+    check(now.proven.block.number === proven.block.number && now.proven.block.id === proven.block.id, `in the new tab the row says proven in block ${JSON.stringify(now.proven.block)}; the first tab's row said ${JSON.stringify(proven.block)}`);
+    // (The time is when the proof was checked. A row whose proof a node gave again would have a later one.)
+    check(now.proven.at === proven.at, `in the new tab the row says its proof was checked at ${now.proven.at}; the first tab's row said ${proven.at}: it is not the proof that was kept`);
+    return `block ${now.proven.block.number} (${now.proven.block.id.slice(0, 16)}…), checked at ${new Date(now.proven.at).toISOString().slice(11, 23)} by the first tab${now.proven.final ? "; the node has since said that block is final" : ""}`;
+});
+
 await step("NO APP READS IT WITHOUT LEAVE: the wallet's own page is refused (no-leave) and nobody is asked; another account's log is refused (another-account)", async () => {
     const said = await page.evaluate((who) => window.readLog(who), A);
     check(said.ok === false && said.code === "no-leave", `the wallet's page was answered ${JSON.stringify(said).slice(0, 300)}`);
@@ -367,10 +508,10 @@ await step("WITH LEAVE (written by this program in the supervisor's frame, stand
     await leave(A, WALLET, true);
     const said = await page.evaluate((who) => window.readLog(who), A);
     check(said.ok === true, `with leave, the wallet's page was answered ${JSON.stringify(said).slice(0, 300)}`);
-    const mine = said.rows.find((r) => r.id === sent.reply.id);
+    const mine = said.rows.find((r) => r.id === sent.id);
     check(mine, `the rows given to the page do not have the transfer: ${said.rows.map((r) => r.id.slice(0, 12)).join(", ")}`);
     check(["in-block", "final"].includes(mine.state) && mine.differs === false, `the page is told the state "${mine.state}", differs ${mine.differs}`);
-    check(mine.answer?.block?.number === sent.reply.block.number && mine.answer?.block?.id === sent.reply.block.id, `the page is told the block ${JSON.stringify(mine.answer?.block)}`);
+    check(mine.answer?.block?.number === sent.reply.block.number && mine.answer?.block?.id === low(sent.reply.block.id), `the page is told the block ${JSON.stringify(mine.answer?.block)}`);
     check(mine.bytes === undefined, "a list of rows carries a row's bytes");
     check(said.rows.every((r, i) => i === 0 || r.at <= said.rows[i - 1].at), "the rows are not newest first");
     const one = await page.evaluate(([who, r]) => window.readLog(who, { at: r.at, name: r.name }), [A, mine]);
@@ -384,6 +525,44 @@ await step("WITH LEAVE (written by this program in the supervisor's frame, stand
     const readers = await readersOf(A);
     check(readers.length === 1 && readers[0].app === WALLET && readers[0].allowed === false, `the list of apps that asked is ${JSON.stringify(readers)}`);
     return `${said.rows.length} rows to the page, the transfer ${mine.state} ${mine.answer.block.number}; the wallet stays on the list as an app without leave`;
+});
+
+await step("WITH LEAVE, THE APP IS TOLD WHAT IS PROVEN AND NEVER THE PROOF: the transfer's row says proven in the node's block; nothing the page is given, at any depth, in the list or in the one row with its bytes, holds the proof the node sent", async () => {
+    const proof = sent.reply.proof;
+    const sought = soughtOf(proof);
+    const size = packedLength(proof);
+    const own = hex(sent.body);
+    check(sought.length >= 2 && size > 0, `the node's proof has too little to look for: ${JSON.stringify(sought.map(([name]) => name))}, ${size} bytes packed`);
+    // THE SEARCH IS FIRST SEEN TO FIND a proof where one is put, in this page, in each form it looks for.
+    const put = await page.evaluate(
+        ([what, bytes]) => {
+            const made = window.planted(what, bytes);
+            return { wheres: made.wheres, looked: window.lookFor(made.answer, what, bytes, "") };
+        },
+        [sought, size],
+    );
+    const blind = put.wheres.filter((where) => !put.looked.found.some((line) => line.startsWith(`${where} `)));
+    check(put.wheres.length >= 7 && blind.length === 0, `this program's search does not find the proof it put at ${blind.join(", ") || "(nowhere was named)"}; it found ${JSON.stringify(put.looked.found).slice(0, 600)}`);
+    /** What a row is never given under its own name, whatever it holds. */
+    const never = (given) => ["proof", "packed", "proofRefused", "proofUnchecked", "asked"].filter((name) => name in given);
+    await leave(A, WALLET, true);
+    try {
+        const said = await page.evaluate(([who, what, bytes, mine]) => window.readLooking(who, null, what, bytes, mine), [A, sought, size, own]);
+        check(said.ok === true, `with leave, the wallet's page was answered ${JSON.stringify(said).slice(0, 300)}`);
+        const mine = said.rows.find((r) => r.id === sent.id);
+        check(mine, `the rows given to the page do not have the transfer: ${said.rows.map((r) => r.id.slice(0, 12)).join(", ")}`);
+        check(mine.proven?.is === "proven" && mine.proven.block?.number === sent.reply.block.number && mine.proven.block.id === low(sent.reply.block.id), `of the transfer the page is told ${JSON.stringify(mine.proven)}; the node named block ${sent.reply.block.number} ${low(sent.reply.block.id)}`);
+        check(said.looked.found.length === 0, `THE LIST GIVEN TO THE PAGE HOLDS THE PROOF: ${said.looked.found.join("; ").slice(0, 800)}`);
+        check(never(mine).length === 0, `the row given to the page has the member(s) ${never(mine).join(", ")}`);
+        const one = await page.evaluate(([who, r, what, bytes, tx]) => window.readLooking(who, r, what, bytes, tx), [A, { at: mine.at, name: mine.name }, sought, size, own]);
+        check(one.ok === true && one.rows.length === 1 && one.rows[0].id === sent.id && one.rows[0].bytes === own, `asked for the one row, the page was answered ${JSON.stringify(one).slice(0, 300)}`);
+        check(one.rows[0].proven?.is === "proven" && one.rows[0].proven.block.id === low(sent.reply.block.id), `of the one row the page is told ${JSON.stringify(one.rows[0].proven)}`);
+        check(one.looked.found.length === 0, `THE ONE ROW GIVEN TO THE PAGE HOLDS THE PROOF: ${one.looked.found.join("; ").slice(0, 800)}`);
+        check(never(one.rows[0]).length === 0, `the one row given to the page has the member(s) ${never(one.rows[0]).join(", ")}`);
+        return `the page is told: proven in block ${mine.proven.block.number}${mine.proven.final ? " (final, by the node's word)" : ""}. Looked through ${said.looked.members} members of the list (${said.rows.length} rows) and ${one.looked.members} of the one row for ${sought.map(([name, bytes]) => `${name} (${bytes.length / 2} bytes)`).join(", ")}, and for anything ${size} bytes long: nothing. (The search first found all ${put.wheres.length} forms of a proof this program put in an answer.)`;
+    } finally {
+        await leave(A, WALLET, false);
+    }
 });
 
 await step("AN APP SHOWN INSIDE HOME: Activity's address opens its page in the App Store, in Home; \"Add app\" is a row that names the App Store, shown in Home; Activity then says Home does not pass the log yet", async () => {
@@ -404,17 +583,17 @@ await step("AN APP SHOWN INSIDE HOME: Activity's address opens its page in the A
     const added = made.sent[0];
     check(added.status === 200 && added.reply?.outcome === "ok", `the node answered ${added.status} ${JSON.stringify(added.reply)?.slice(0, 300)}`);
     check(added.from === origin("supervisor"), `"Add app" was pushed by ${added.from}`);
-    const r = (await rowsOf(A)).find((each) => each.id === added.reply.id);
-    check(r, `the push of "Add app" (${added.reply.id.slice(0, 12)}) has no row`);
+    const r = (await rowsOf(A)).find((each) => each.id === low(added.reply.id));
+    check(r, `the push of "Add app" (${low(added.reply.id).slice(0, 12)}) has no row`);
     const acts = r.actions.map((a) => `${a.service}/${a.method}`);
     check(acts.includes("appstore/add"), `the row's actions are ${acts.join(", ")}`);
     check(r.app === "appstore" && r.shell === "home", `the row says it was sent for the app "${r.app}", shown in "${r.shell}"`);
-    check(r.answer?.block?.number === added.reply.block?.number && r.answer.block.id === added.reply.block.id, `the row's block is ${JSON.stringify(r.answer?.block)}; the node said ${JSON.stringify(added.reply.block)}`);
+    check(r.answer?.block?.number === added.reply.block?.number && r.answer.block.id === low(added.reply.block.id), `the row's block is ${JSON.stringify(r.answer?.block)}; the node said ${JSON.stringify(added.reply.block)}`);
     const activity = frameAt("activity");
     check(activity, `Activity did not open in Home after it was added; Home is at ${page.url()}`);
     await activity.locator("text=Home does not pass the log to apps yet.").waitFor({ state: "visible", timeout: 30000 });
     const says = (await activity.locator("body").innerText()).replace(/\s+/g, " ").trim();
-    check(!says.includes(added.reply.id.slice(0, 8)) && !/appstore|tokens/.test(says), `Activity shows something of the log: "${says.slice(0, 200)}"`);
+    check(!says.toLowerCase().includes(low(added.reply.id).slice(0, 8)) && !/appstore|tokens/.test(says), `Activity shows something of the log: "${says.slice(0, 200)}"`);
     if (shots) await page.screenshot({ path: `${shots}/activity-in-home.png` });
     return `${acts.join(", ")} for ${r.app}, shown in ${r.shell}, in block ${r.answer.block.number}; Activity: "${says.slice(0, 120)}"`;
 });

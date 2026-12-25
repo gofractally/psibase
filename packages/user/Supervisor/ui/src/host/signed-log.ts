@@ -326,7 +326,7 @@ const foldSoon = () => {
  * is lower case, and everything after this compares lower case.
  */
 const HEX64 = /^[0-9a-fA-F]{64}$/;
-const word =(value: unknown, most: number): string | undefined => (typeof value === "string" && value !== "" ? value.slice(0, most) : undefined);
+const word = (value: unknown, most: number): string | undefined => (typeof value === "string" && value !== "" ? value.slice(0, most) : undefined);
 
 /**
  * What an answer is noted as: the facts of the node's word (`NotedAnswer`), read tolerantly (what is not there or not

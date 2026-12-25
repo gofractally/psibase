@@ -273,3 +273,17 @@ transaction from the App Store's page inside Home names the App Store, shown in 
 out, nothing is read and the rows are kept. The leave is written by the walk in this
 origin's frame, standing in for Home. It was seen to fail on a supervisor with no log and on
 one that does not note the node's answer.
+
+THE PROOF, in the same walk (written; NOT YET RUN on a node, and so not yet seen to fail):
+the node's answer to the transfer carries its proof, the walk's OWN reader of it
+(`ui/e2e/proof-reader.mjs`: Node's SHA-256 and the rule as the vector file states it, nothing
+of `src/`) comes to the block the node named, and the row says proven in that block; a second
+transfer whose proof the walk changes by one bit on the way to the browser is a row that says
+the proof did not hold, at which step, nothing proven, with the node's word beside it; a new
+tab reads the first row as proven in the same block, checked at the same time; and an app
+with leave is told what is proven while nothing it is given, at any depth, holds the proof
+(the page itself looks through the answer for the header, `proofHash`, the path and what was
+billed, in every form, and for anything as long as the packed proof). The walk's reader and
+its search are held without a browser by `node --test ui/e2e/proof-reader.test.mjs`: every
+case of `doc/consensus/vectors/inclusion-proof.json`, proving and refused. The walk does not
+ask a node for a proof (`/tx_proof`), and shows neither a fork nor the node's word "final".
