@@ -111,6 +111,48 @@ fn config() -> SigningConfig {
         .get(&())
         .expect("Signing service not initialized")
 }
+/// THE REQUEST, SAID PROVABLY: a merkle event under this block's header,
+/// kept as long as the merkle service keeps one. A provider's daemon signs
+/// only what it is shown this event's proof for, in a block the producers
+/// made final: so a node that invents a request gets nothing signed. (A
+/// key request gets no event: what answers it is a public key, the same
+/// whoever asks.)
+///
+/// The event is made from the request's row and from nothing else, so a
+/// request said again (`sayAgain`) is said in the same bytes. `digest`:
+/// the 32 bytes the row's `hash` writes, which the caller has read.
+fn say(request: &HashRequest, digest: [u8; 32]) {
+    psibase::services::merkle::Wrapper::call().emit(
+        0,
+        signing_core::request_key(request.id).to_vec(),
+        signing_core::Requested {
+            id: request.id,
+            key: request.key,
+            provider: request.provider.value,
+            path: psio::pssz::BoundedList(request.path.clone()),
+            digest,
+            public_key: must(signing_core::public_bytes(&request.public_key)),
+        }
+        .packed(),
+        signing_core::REQUEST_DAYS,
+    );
+}
+/// The last block the chain says is final: what THE HEAD BLOCK's header
+/// says, never the block an action runs in.
+///
+/// A node first tries a transaction in a block it starts for the try and
+/// never makes, and a query runs in one too. With one producer such a
+/// block names the head as final; with more it names block 0. An action
+/// that read its own block's `commitNum` was therefore refused at that
+/// first try on every chain with two producers, and its transaction never
+/// reached a block. The head block is the same in a try, in a query and
+/// in the block that is made, so the snapshot (`query`) and these checks
+/// say one thing.
+fn last_final() -> BlockNum {
+    psibase::services::transact::Wrapper::call()
+        .headBlock()
+        .commitNum
+}
 #[psibase::service(name = "signhash", tables = "tables")]
 #[allow(non_snake_case)]
 pub mod service {
@@ -188,14 +230,15 @@ pub mod service {
             "Key publication requires designated provider"
         );
         assert!(k.public_root.is_empty(), "Public key is immutable");
-        let block = psibase::services::transact::Wrapper::call().currentBlock();
         assert!(
-            block.commitNum >= k.requested_block,
+            last_final() >= k.requested_block,
             "Key request is not final"
         );
         must(signing_core::child_public(&public_root, &[]));
         k.public_root = public_root;
-        k.published_block = block.blockNum;
+        k.published_block = psibase::services::transact::Wrapper::call()
+            .currentBlock()
+            .blockNum;
         KeyTable::read_write().put(&k).unwrap();
         if let Some(p) = PendingKeyTable::read().get_index_pk().get(&key) {
             PendingKeyTable::read_write().remove(&p);
@@ -213,7 +256,7 @@ pub mod service {
             "Only key owner may request signatures"
         );
         assert!(!k.public_root.is_empty(), "Public key is not ready");
-        must(signing_core::valid_hash(&hash));
+        let digest = must(signing_core::valid_hash(&hash));
         let public_key = must(signing_core::child_public(&k.public_root, &path));
         let mut c = config();
         let id = c.next_request;
@@ -221,23 +264,44 @@ pub mod service {
             .next_request
             .checked_add(1)
             .expect("Signing request IDs exhausted");
-        HashRequestTable::read_write()
-            .put(&HashRequest {
-                id,
-                key,
-                provider: k.provider,
-                path,
-                hash,
-                public_key,
-                requested_block: psibase::services::transact::Wrapper::call()
-                    .currentBlock()
-                    .blockNum,
-                signature: String::new(),
-                complete: false,
-            })
-            .unwrap();
+        let row = HashRequest {
+            id,
+            key,
+            provider: k.provider,
+            path,
+            hash,
+            public_key,
+            requested_block: psibase::services::transact::Wrapper::call()
+                .currentBlock()
+                .blockNum,
+            signature: String::new(),
+            complete: false,
+        };
+        say(&row, digest);
+        HashRequestTable::read_write().put(&row).unwrap();
         SigningConfigTable::read_write().put(&c).unwrap();
         id
+    }
+    /// SAYS A WAITING REQUEST AGAIN (gofractally/psibase#2732): the same
+    /// event, in this block. A request's proof is kept 30 days, and a
+    /// daemon proves a request from the producers it has followed to and
+    /// never from an earlier set. A request whose first event can no
+    /// longer be proven to its provider (the days passed; the producers
+    /// changed and no node kept the commits across the change) would wait
+    /// for ever: said again, it is in a block the producers of today make
+    /// final.
+    ///
+    /// Anyone may ask, and pays for the transaction as for any other.
+    /// Only a request that is still waiting: one that is answered is never
+    /// said again. Nothing is stored: the row stays as it was.
+    #[action]
+    fn sayAgain(request: u64) {
+        let r = HashRequestTable::read()
+            .get_index_pk()
+            .get(&request)
+            .expect("Unknown hash request");
+        assert!(!r.complete, "Signing request is not waiting");
+        say(&r, must(signing_core::valid_hash(&r.hash)));
     }
     #[action]
     fn publishSig(request: u64, signature: String) {
@@ -247,10 +311,7 @@ pub mod service {
             .expect("Unknown hash request");
         assert!(r.signature.is_empty(), "Signature already published");
         assert!(
-            psibase::services::transact::Wrapper::call()
-                .currentBlock()
-                .commitNum
-                >= r.requested_block,
+            last_final() >= r.requested_block,
             "Signing request is not final"
         );
         must(signing_core::verify(&r.public_key, &r.hash, &signature));

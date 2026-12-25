@@ -10,3 +10,6 @@ publish.workspace = true
 bip32 = { version = "0.5", default-features = false, features = ["secp256k1", "std"] }
 k256 = { version = "0.13", features = ["ecdsa"] }
 hex = "0.4"
+# The request's provable event is a packed record (PSSZ): the same bytes
+# on the chain and in the daemon.
+psio.workspace = true
