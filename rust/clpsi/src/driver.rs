@@ -881,6 +881,7 @@ fn outcome_of(
                     Ok(psio::to_pssz(&host::Applied {
                         id: txid,
                         block: Some(block.clone()),
+                        answers: None,
                     })),
                     Some(LastApplied { block }),
                 )

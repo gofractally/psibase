@@ -1093,6 +1093,7 @@ impl Host {
                 let done = Applied {
                     id: format!("{:04x}", self.applied.len()),
                     block: Some(self.stamp()),
+                    answers: None,
                 };
                 (OK, psio::to_pssz(&done))
             }

@@ -759,6 +759,7 @@ impl Host {
                         psio::to_pssz(&Applied {
                             id: "cd".repeat(32),
                             block: self.stamp(),
+                            answers: None,
                         })
                     }
                     "tx_open" => {
@@ -790,6 +791,7 @@ impl Host {
                         psio::to_pssz(&Applied {
                             id: "cd".repeat(32),
                             block: self.stamp(),
+                            answers: None,
                         })
                     }
                     "tx_drop" => {
@@ -875,6 +877,7 @@ impl Host {
                 psio::to_pssz(&Applied {
                     id: "cd".repeat(32),
                     block: self.stamp(),
+                    answers: None,
                 }),
             );
         }
@@ -897,6 +900,7 @@ impl Host {
                         number: block,
                         id: "ab".repeat(32),
                     }),
+                    answers: None,
                 }),
             );
         }
