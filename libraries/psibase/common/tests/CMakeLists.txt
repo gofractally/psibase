@@ -25,6 +25,7 @@ if(DEFINED IS_NATIVE)
         transaction_tree.cpp
         transaction_tree_vectors.cpp
         block_tree.cpp
+        inclusion_proof.cpp
         push_refusal.cpp
         zip.cpp
     )
@@ -37,11 +38,13 @@ if(DEFINED IS_NATIVE)
         PSIBASE_BLOCK_SECTIONS_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/block-sections.json"
         PSIBASE_DELTA_ATTEST_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/delta-attest.json"
         PSIBASE_TRANSACTION_TREE_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/transaction-tree.json"
+        PSIBASE_INCLUSION_PROOF_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/inclusion-proof.json"
         PSIBASE_STATE_CHECKSUM_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/vectors/state-checksum.json"
         PSIBASE_FILES_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../../packages/user/Ipfs/vectors"
         PSIBASE_HOST_API_TABLE="${CMAKE_CURRENT_SOURCE_DIR}/../../../../doc/consensus/host-api.json")
     # push_refusal.cpp makes the answer to a refused push with the maker
-    # RTransact answers with (a header that calls no host function).
+    # RTransact answers with (a header that calls no host function);
+    # inclusion_proof.cpp makes and checks the proof RTransact answers with.
     target_include_directories(psibase-common-tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../../packages/system/Transact/include
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../../packages/system/Accounts/include)

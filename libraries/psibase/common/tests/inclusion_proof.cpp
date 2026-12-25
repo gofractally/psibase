@@ -1,0 +1,512 @@
+// The proof that a transaction is in a block (gofractally/psibase#3278,
+// packages/system/Transact/include/services/system/InclusionProof.hpp):
+// the record, the one function that makes it and the one that checks it,
+// on blocks put together here by hand. What is expected is built here
+// from the issue's text: the leaves, the nodes and each step of the fold
+// are hashed in this file, the block's id is the node's own
+// (psibase::BlockInfo).
+//
+// The cases are also doc/consensus/vectors/inclusion-proof.json, which the
+// readers in other languages are held to: this test writes the file's
+// text and requires the file to be that text
+// (PSIBASE_WRITE_INCLUSION_PROOF_VECTORS=1 writes it again).
+
+#include <services/system/InclusionProof.hpp>
+
+#include <catch2/catch_all.hpp>
+
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace psibase;
+using SystemService::checkInclusionProof;
+using SystemService::InclusionProof;
+using SystemService::inclusionProofBlock;
+using SystemService::makeInclusionProof;
+
+namespace
+{
+   using Bytes = std::vector<unsigned char>;
+
+   std::string hex(std::span<const unsigned char> bytes)
+   {
+      static const char digits[] = "0123456789abcdef";
+      std::string       result;
+      for (auto b : bytes)
+      {
+         result += digits[b >> 4];
+         result += digits[b & 15];
+      }
+      return result;
+   }
+   std::string hex(std::span<const char> bytes)
+   {
+      return hex(std::span{reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size()});
+   }
+   std::string hex(const Checksum256& c)
+   {
+      return hex(std::span<const unsigned char>{c});
+   }
+   void put(Bytes& out, std::span<const unsigned char> bytes)
+   {
+      out.insert(out.end(), bytes.begin(), bytes.end());
+   }
+   void put32(Bytes& out, std::uint32_t v)
+   {
+      for (int i = 0; i < 4; ++i)
+         out.push_back(static_cast<unsigned char>(v >> (8 * i)));
+   }
+   Checksum256 hash(const Bytes& b)
+   {
+      return sha256(b.data(), b.size());
+   }
+   Checksum256 hashOf(const std::string& text)
+   {
+      return sha256(text.data(), text.size());
+   }
+
+   // The tree of the issue's text over the leaves [a, b), plainly
+   Bytes plainTree(const Checksum256&              previous,
+                   const std::vector<Checksum256>& leaves,
+                   std::uint32_t                   a,
+                   std::uint32_t                   b)
+   {
+      if (b - a == 1)
+         return Bytes(leaves[a].begin(), leaves[a].end());
+      std::uint32_t k = 1, level = 1;
+      while (k * 2 < b - a)
+      {
+         k *= 2;
+         ++level;
+      }
+      Bytes pre = {0x01};
+      put(pre, previous);
+      put32(pre, level);
+      put32(pre, a >> level);
+      put(pre, plainTree(previous, leaves, a, a + k));
+      put(pre, plainTree(previous, leaves, a + k, b));
+      auto full = hash(pre);
+      return Bytes(full.begin(), full.begin() + 16);
+   }
+
+   // One step of a fold, as a reader makes it: the node over what it has
+   struct FoldStep
+   {
+      std::uint32_t level;
+      std::uint32_t index;
+      bool          left;  // what the reader has is the node's left
+      Bytes         other;
+      Bytes         value;
+   };
+
+   // A block of `count` transactions, with or without the two sections,
+   // and everything about the transaction at `place`
+   struct Case
+   {
+      std::string   name;
+      std::uint32_t count;
+      std::uint32_t place;
+      bool          sections;
+
+      BlockHeader                    header;
+      std::vector<char>              headerBytes;
+      Checksum256                    blockId;
+      Checksum256                    transactionId;
+      std::vector<std::vector<char>> subjective;
+      Bytes                          subjectiveList;
+      Checksum256                    leaf;
+      std::vector<Checksum256>       leaves;
+      std::vector<FoldStep>          steps;
+      Bytes                          root;
+      Checksum256                    proofHash;
+      Bytes                          trxPreimage;
+      InclusionProof                 expected;
+   };
+
+   std::vector<char> transactionOf(std::uint32_t i)
+   {
+      // (any bytes do: the tree takes a transaction's id, not its form)
+      std::string text = "transaction " + std::to_string(i);
+      return {text.begin(), text.end()};
+   }
+   std::vector<std::vector<char>> subjectiveOf(std::uint32_t i)
+   {
+      // 20 bytes, as a billed transaction has, and for some another item
+      std::vector<char> billed(20);
+      for (std::size_t j = 0; j < billed.size(); ++j)
+         billed[j] = static_cast<char>(i * 7 + j);
+      std::vector<std::vector<char>> result = {billed};
+      if (i % 3 == 1)
+         result.push_back({'x', static_cast<char>(i)});
+      return result;
+   }
+
+   Case makeCase(std::string name, std::uint32_t count, std::uint32_t place, bool sections)
+   {
+      Case c{.name = std::move(name), .count = count, .place = place, .sections = sections};
+      c.header.previous       = hashOf("the block before " + c.name);
+      c.header.blockNum       = 0x01020304 + count;
+      c.header.time           = BlockTime{TimePointSec{std::chrono::seconds{1'900'000'000}}};
+      c.header.producer       = AccountNumber{"prod"};
+      c.header.term           = 7;
+      c.header.commitNum      = c.header.blockNum - 2;
+      c.header.consensusState = hashOf("consensus");
+      c.header.eventMerkleRoot = hashOf("events");
+      // (a member after authCode, so that the place of authCode is in
+      // the hashed bytes and holds nothing)
+      if (count % 2 == 1)
+         c.header.previousDelta = StateDeltaRef{hashOf("delta"), 4096};
+      c.proofHash = hashOf("proofs of " + c.name);
+
+      for (std::uint32_t i = 0; i < count; ++i)
+      {
+         const auto trx        = transactionOf(i);
+         const auto subjective = subjectiveOf(i);
+         Bytes      list;
+         put32(list, static_cast<std::uint32_t>(subjective.size()));
+         for (const auto& item : subjective)
+         {
+            put32(list, static_cast<std::uint32_t>(item.size()));
+            list.insert(list.end(), item.begin(), item.end());
+         }
+         Bytes pre = {0x00};
+         put(pre, sha256(trx.data(), trx.size()));
+         put(pre, hash(list));
+         c.leaves.push_back(hash(pre));
+         if (i == place)
+         {
+            c.transactionId  = sha256(trx.data(), trx.size());
+            c.subjective     = subjective;
+            c.subjectiveList = list;
+            c.leaf           = hash(pre);
+         }
+      }
+      if (sections)
+      {
+         c.leaves.push_back(hash(Bytes{0x02, 'f', 'a', 'i', 'l', 'e', 'd'}));
+         c.leaves.push_back(hash(Bytes{0x03, 'c', 'o', 'm', 'm', 'i', 't', 's'}));
+      }
+      const auto n = static_cast<std::uint32_t>(c.leaves.size());
+      c.root        = plainTree(c.header.previous, c.leaves, 0, n);
+
+      // The fold, from the leaf up: walk down to the leaf, then back
+      std::vector<FoldStep> down;
+      std::uint32_t         a = 0, b = n;
+      while (b - a > 1)
+      {
+         std::uint32_t k = 1, level = 1;
+         while (k * 2 < b - a)
+         {
+            k *= 2;
+            ++level;
+         }
+         const bool left = place < a + k;
+         down.push_back({level, a >> level, left,
+                         left ? plainTree(c.header.previous, c.leaves, a + k, b)
+                              : plainTree(c.header.previous, c.leaves, a, a + k),
+                         plainTree(c.header.previous, c.leaves, a, b)});
+         if (left)
+            b = a + k;
+         else
+            a += k;
+      }
+      c.steps.assign(down.rbegin(), down.rend());
+
+      c.trxPreimage = c.root;
+      put(c.trxPreimage, c.proofHash);
+      c.header.trxHash = hash(c.trxPreimage);
+      c.headerBytes    = psio::to_pssz(c.header);
+      c.blockId        = BlockInfo{c.header}.blockId;
+
+      c.expected.place      = place;
+      c.expected.leaves     = n;
+      c.expected.subjective = c.subjective;
+      for (const auto& step : c.steps)
+         c.expected.siblings.insert(c.expected.siblings.end(), step.other.begin(),
+                                    step.other.end());
+      c.expected.proofHash = c.proofHash;
+      c.expected.header    = c.headerBytes;
+      return c;
+   }
+
+   std::vector<Case> cases()
+   {
+      return {
+          makeCase("the only transaction of its block", 1, 0, false),
+          makeCase("the second of two", 2, 1, false),
+          makeCase("the middle of five (an odd number of leaves)", 5, 2, false),
+          makeCase("the last of seven", 7, 6, false),
+          makeCase("the first of nine (the longest path)", 9, 0, false),
+          makeCase("the last of nine (a path of one hash)", 9, 8, false),
+          makeCase("the only transaction, with both sections after it", 1, 0, true),
+          makeCase("the fourth of six, with both sections after them", 6, 3, true),
+      };
+   }
+
+   // A record that must not prove its transaction to be in its block
+   struct Refused
+   {
+      std::string    name;
+      Checksum256    transactionId;
+      Checksum256    blockId;
+      InclusionProof proof;
+   };
+   std::vector<Refused> refusedCases()
+   {
+      const auto           c = makeCase("the middle of five (an odd number of leaves)", 5, 2, false);
+      std::vector<Refused> result;
+      auto                 add = [&](std::string name, auto change)
+      {
+         Refused r{std::move(name), c.transactionId, c.blockId, c.expected};
+         change(r);
+         result.push_back(std::move(r));
+      };
+      add("one bit of the path changed", [](Refused& r) { r.proof.siblings[40] ^= 1; });
+      add("another place", [](Refused& r) { r.proof.place = 3; });
+      add("what it was billed changed", [](Refused& r) { r.proof.subjective[0][0] ^= 1; });
+      add("another number of leaves", [](Refused& r) { r.proof.leaves = 6; });
+      add("another transaction's id", [](Refused& r) { r.transactionId[31] ^= 1; });
+      add("another hash of the proofs", [](Refused& r) { r.proof.proofHash[0] ^= 1; });
+      add("one bit of the header changed", [](Refused& r) { r.proof.header[41] ^= 1; });
+      add("a byte too few in the path", [](Refused& r) { r.proof.siblings.pop_back(); });
+      add("the id of another block", [](Refused& r) { r.blockId[31] ^= 1; });
+      return result;
+   }
+
+   std::string vectorsText()
+   {
+      std::ostringstream out;
+      auto               str = [](const std::string& s) { return "\"" + s + "\""; };
+      out << "{\n";
+      out << " \"about\": \"The proof that a transaction is in a block (gofractally/psibase#3278). "
+             "Written by libraries/psibase/common/tests/inclusion_proof.cpp, which builds every "
+             "value by hand. Hashes and bytes are lower-case hex. `packed` is the PSSZ of the "
+             "record { place: u32, leaves: u32, subjective: list of byte lists, siblings: bytes, "
+             "proofHash: 32 bytes, header: bytes }. A reader: leaf = SHA-256(00, transactionId, "
+             "SHA-256(subjectiveList)); for each step, value = the first 16 bytes of SHA-256(01, "
+             "previous, le32(level), le32(index), left, right), where what it has is on `side` and "
+             "`other` is the other one; the last value (or the leaf, with no step) is the root; "
+             "trxHash = SHA-256(trxPreimage) = SHA-256(root, proofHash) must be the header's; the "
+             "block's id is SHA-256(header) with the block's number, high byte first, over its "
+             "first four bytes.\",\n";
+      out << " \"proves\": [\n";
+      const auto all = cases();
+      for (std::size_t i = 0; i < all.size(); ++i)
+      {
+         const auto& c = all[i];
+         out << "  {\n";
+         out << "   \"name\": " << str(c.name) << ",\n";
+         out << "   \"transactionId\": " << str(hex(c.transactionId)) << ",\n";
+         out << "   \"blockId\": " << str(hex(c.blockId)) << ",\n";
+         out << "   \"packed\": " << str(hex(std::span<const char>{psio::to_pssz(c.expected)}))
+             << ",\n";
+         out << "   \"place\": " << c.expected.place << ",\n";
+         out << "   \"leaves\": " << c.expected.leaves << ",\n";
+         out << "   \"subjective\": [";
+         for (std::size_t j = 0; j < c.subjective.size(); ++j)
+            out << (j ? ", " : "") << str(hex(std::span<const char>{c.subjective[j]}));
+         out << "],\n";
+         out << "   \"siblings\": " << str(hex(std::span<const char>{c.expected.siblings})) << ",\n";
+         out << "   \"proofHash\": " << str(hex(c.proofHash)) << ",\n";
+         out << "   \"header\": " << str(hex(std::span<const char>{c.headerBytes})) << ",\n";
+         out << "   \"headerPrevious\": " << str(hex(c.header.previous)) << ",\n";
+         out << "   \"headerBlockNum\": " << c.header.blockNum << ",\n";
+         out << "   \"headerTrxHash\": " << str(hex(c.header.trxHash)) << ",\n";
+         out << "   \"subjectiveList\": " << str(hex(std::span<const unsigned char>{c.subjectiveList}))
+             << ",\n";
+         out << "   \"subjectiveHash\": " << str(hex(hash(c.subjectiveList))) << ",\n";
+         out << "   \"leaf\": " << str(hex(c.leaf)) << ",\n";
+         out << "   \"steps\": [";
+         for (std::size_t j = 0; j < c.steps.size(); ++j)
+         {
+            const auto& s = c.steps[j];
+            out << (j ? ",\n             " : "") << "{\"level\": " << s.level
+                << ", \"index\": " << s.index << ", \"side\": "
+                << str(s.left ? "left" : "right") << ", \"other\": "
+                << str(hex(std::span<const unsigned char>{s.other})) << ", \"value\": "
+                << str(hex(std::span<const unsigned char>{s.value})) << "}";
+         }
+         out << "],\n";
+         out << "   \"root\": " << str(hex(std::span<const unsigned char>{c.root})) << ",\n";
+         out << "   \"trxPreimage\": " << str(hex(std::span<const unsigned char>{c.trxPreimage}))
+             << "\n";
+         out << "  }" << (i + 1 < all.size() ? "," : "") << "\n";
+      }
+      out << " ],\n";
+      out << " \"refused\": [\n";
+      const auto refused = refusedCases();
+      for (std::size_t i = 0; i < refused.size(); ++i)
+      {
+         const auto& r = refused[i];
+         out << "  {\"name\": " << str(r.name) << ",\n   \"transactionId\": "
+             << str(hex(r.transactionId)) << ",\n   \"blockId\": " << str(hex(r.blockId))
+             << ",\n   \"packed\": " << str(hex(std::span<const char>{psio::to_pssz(r.proof)}))
+             << "}" << (i + 1 < refused.size() ? "," : "") << "\n";
+      }
+      out << " ]\n}\n";
+      return out.str();
+   }
+}  // namespace
+
+TEST_CASE("A proof made from a block's tree is the record built by hand, and proves its block",
+          "[inclusion-proof]")
+{
+   for (const auto& c : cases())
+   {
+      INFO(c.name);
+      const TransactionTreeLevels tree(c.header.previous, c.leaves);
+      const auto proof = makeInclusionProof(tree, c.place, c.subjective, c.proofHash, c.headerBytes);
+      CHECK(proof == c.expected);
+      // The bytes of the header are the bytes the block's id is the hash
+      // of: no code of auth services, and a header a reader can unpack
+      CHECK(headerWithoutAuthCode(c.headerBytes) == c.headerBytes);
+      CHECK(psio::from_pssz<BlockHeader>(c.expected.header).trxHash == c.header.trxHash);
+
+      const auto shown = inclusionProofBlock(c.transactionId, c.expected);
+      REQUIRE(shown.has_value());
+      CHECK(*shown == c.blockId);
+      CHECK(checkInclusionProof(c.transactionId, c.expected, c.blockId));
+      // The record packed and read again is the record
+      const auto packed = psio::to_pssz(c.expected);
+      CHECK(psio::from_pssz<InclusionProof>(packed) == c.expected);
+
+      // The steps of the fold are the issue's nodes: the last is the root
+      if (c.steps.empty())
+         CHECK(c.root == Bytes(c.leaf.begin(), c.leaf.end()));
+      else
+         CHECK(c.steps.back().value == c.root);
+      CHECK(c.trxPreimage.size() == (c.expected.leaves == 1 ? 64u : 48u));
+   }
+}
+
+TEST_CASE("A record that is changed anywhere proves nothing", "[inclusion-proof]")
+{
+   for (const auto& r : refusedCases())
+   {
+      INFO(r.name);
+      CHECK(!checkInclusionProof(r.transactionId, r.proof, r.blockId));
+   }
+   // One bit of each byte of each member, on the longest path
+   const auto c = makeCase("the first of nine (the longest path)", 9, 0, false);
+   REQUIRE(checkInclusionProof(c.transactionId, c.expected, c.blockId));
+   for (std::size_t i = 0; i < c.expected.siblings.size(); ++i)
+   {
+      auto changed = c.expected;
+      changed.siblings[i] ^= 0x10;
+      CHECK(!checkInclusionProof(c.transactionId, changed, c.blockId));
+   }
+   for (std::size_t i = 0; i < c.expected.header.size(); ++i)
+   {
+      auto changed = c.expected;
+      changed.header[i] ^= 0x10;
+      CHECK(!checkInclusionProof(c.transactionId, changed, c.blockId));
+   }
+   for (std::size_t i = 0; i < 32; ++i)
+   {
+      auto changed = c.expected;
+      changed.proofHash[i] ^= 0x10;
+      CHECK(!checkInclusionProof(c.transactionId, changed, c.blockId));
+      auto id = c.transactionId;
+      id[i] ^= 0x10;
+      CHECK(!checkInclusionProof(id, c.expected, c.blockId));
+   }
+   for (std::size_t item = 0; item < c.expected.subjective.size(); ++item)
+      for (std::size_t i = 0; i < c.expected.subjective[item].size(); ++i)
+      {
+         auto changed = c.expected;
+         changed.subjective[item][i] ^= 0x10;
+         CHECK(!checkInclusionProof(c.transactionId, changed, c.blockId));
+      }
+   // An item more, an item fewer
+   {
+      auto changed = c.expected;
+      changed.subjective.push_back({});
+      CHECK(!checkInclusionProof(c.transactionId, changed, c.blockId));
+      changed = c.expected;
+      changed.subjective.clear();
+      CHECK(!checkInclusionProof(c.transactionId, changed, c.blockId));
+   }
+   // Every other place, every other number of leaves
+   for (std::uint32_t place = 0; place < 12; ++place)
+      for (std::uint32_t leaves = 0; leaves < 12; ++leaves)
+         if (place != c.expected.place || leaves != c.expected.leaves)
+         {
+            auto changed   = c.expected;
+            changed.place  = place;
+            changed.leaves = leaves;
+            INFO(place << " of " << leaves);
+            CHECK(!checkInclusionProof(c.transactionId, changed, c.blockId));
+         }
+   // A header with the code of auth services is a header, and is not
+   // the bytes a block's id is the hash of
+   {
+      auto with = c.header;
+      with.authCode.emplace();
+      auto changed   = c.expected;
+      changed.header = psio::to_pssz(with);
+      CHECK(BlockInfo{with}.blockId == c.blockId);
+      CHECK(!inclusionProofBlock(c.transactionId, changed));
+   }
+   // A header a reader that skips would take: two places more at the
+   // end of its fixed part, which hold nothing (the form
+   // fivePlacesFourthAndFifthEmpty of block-header-v2.json, made here).
+   // Not the bytes a header is packed to, so not a header here (the rule
+   // of psibase/exactPssz.hpp); refused before its hash is asked.
+   {
+      REQUIRE(c.header.previousDelta);
+      auto          changed = c.expected;
+      auto&         h       = changed.header;
+      std::uint32_t fixed;
+      std::memcpy(&fixed, h.data(), 4);
+      REQUIRE(fixed == 152 + 12);
+      for (std::size_t at : {0u, 4u + 152u, 4u + 156u, 4u + 160u})
+      {
+         std::uint32_t v;
+         std::memcpy(&v, h.data() + at, 4);
+         v += 8;
+         std::memcpy(h.data() + at, &v, 4);
+      }
+      const auto    end = static_cast<std::uint32_t>(h.size() + 8 - 4);
+      const char*   e   = reinterpret_cast<const char*>(&end);
+      h.insert(h.begin() + 4 + fixed, e, e + 4);
+      h.insert(h.begin() + 4 + fixed, e, e + 4);
+      REQUIRE(psio::validate_pssz<BlockHeader>(std::span<const char>{h}).ok());
+      CHECK(psio::to_pssz(psio::from_pssz<BlockHeader>(std::span<const char>{h})) ==
+            c.headerBytes);
+      CHECK(!inclusionProofBlock(c.transactionId, changed));
+   }
+   // Bytes that are no header at all
+   {
+      auto changed = c.expected;
+      changed.header.resize(40);
+      CHECK(!inclusionProofBlock(c.transactionId, changed));
+      changed.header.clear();
+      CHECK(!inclusionProofBlock(c.transactionId, changed));
+      changed = c.expected;
+      changed.header.push_back(0);
+      CHECK(!inclusionProofBlock(c.transactionId, changed));
+   }
+}
+
+TEST_CASE("The vector file of inclusion proofs is what this test writes", "[inclusion-proof]")
+{
+   const std::string path = PSIBASE_INCLUSION_PROOF_VECTORS;
+   const auto        text = vectorsText();
+   if (std::getenv("PSIBASE_WRITE_INCLUSION_PROOF_VECTORS"))
+   {
+      std::ofstream out(path, std::ios::binary);
+      out << text;
+   }
+   std::ifstream in(path, std::ios::binary);
+   REQUIRE(in.good());
+   const std::string file{std::istreambuf_iterator<char>(in), {}};
+   CHECK(file == text);
+}
