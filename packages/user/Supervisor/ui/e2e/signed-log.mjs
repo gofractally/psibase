@@ -35,34 +35,60 @@
 //   8. THE LOG OUTLIVES THE PAGE: read from a new tab, after the first is closed, it has the same rows.
 //   9. WHAT IS PROVEN OUTLIVES IT TOO: in the new tab the transfer's row says proven in the same block, checked at the
 //      same time. It is read from the store; nothing was in the new document's memory.
-//  10. NO APP READS IT WITHOUT LEAVE. The wallet's own page asks (`clientPlugin().signedLog`) and is refused,
+//  10. ON THE WIRE (gofractally/psibase#3278). The browser asks the node ITSELF for the proof, by `POST /tx_proof`:
+//      once a push's answer is folded, and when a new document first knows who is signed in (src/host/
+//      signed-proofs.ts). THIS PROGRAM ONLY LISTENS: the browser's own events of a request, of its answer and of its
+//      failure, and nothing is routed for it. For every request to /tx_proof since the first page a line says the
+//      method, the body's length and which form of the question that length is, the content type, whether an
+//      `Authorization` header was there (yes or no, NEVER what it holds: it is the session's token), the status,
+//      and the answer's length (this program's reader reads a proof, not the packed answer: which answer it was is
+//      not read). And whether the browser's events show the browser's own question before a request to another
+//      origin (OPTIONS), or do not. HELD: the transfer's row comes to say that its block is FINAL, which only the
+//      node's answer to such a question says; a question about the transfer was answered 200 before the row first
+//      said so; and no question named a transaction before the node's answer to that transaction's push had come.
+//  11. NO APP READS IT WITHOUT LEAVE. The wallet's own page asks (`clientPlugin().signedLog`) and is refused,
 //      "no-leave", and nobody is asked anything (a page at its own address is not carried by Home, and only Home
 //      asks). Another account's log is refused as "another-account".
-//  11. WITH LEAVE the same call gives the rows: the transfer, with the node's id, its state and its block, and the
+//  12. WITH LEAVE the same call gives the rows: the transfer, with the node's id, its state and its block, and the
 //      bytes only when one row is asked for. Taken back, the call is refused again.
 //      THE LEAVE IS WRITTEN BY THIS PROGRAM, in the supervisor's own frame (`signedLog.setReader`, which no page of an
-//      app can reach), STANDING IN FOR HOME: the question and the switch are Home's to show, and no Home has them yet.
-//  12. WITH LEAVE, THE APP IS TOLD WHAT IS PROVEN AND NEVER THE PROOF. The transfer's row says proven in the node's
+//      app can reach), STANDING IN FOR HOME'S SWITCH: Home asks, and shows a switch, only for an app it carries, and
+//      this page is at its own address. Steps 14 and 15 press Home's own question and Home's own switch.
+//  13. WITH LEAVE, THE APP IS TOLD WHAT IS PROVEN AND NEVER THE PROOF. The transfer's row says proven in the node's
 //      block. And EVERY member of what the page was given, at every depth, in the list and in the one row with its
 //      bytes, is looked through IN THE PAGE for the proof the node sent: the header, `proofHash`, the path and each
 //      item of what was billed (16 bytes and more), as hex in either case, as bytes, as a list of numbers or as a
 //      string of characters; and for anything as long as the packed proof. The search is first seen to find each of
 //      those forms where this program puts them.
-//  13. AN APP SHOWN INSIDE HOME. Activity's own address takes the tab to Home, at Activity's page in the App Store
-//      (an app is used in Home, and Home opens only an app the person has added). "Add app" there is a transaction
-//      of the App Store's page, which Home shows: its row names THE APP STORE as the app, and Home as the page that
-//      showed it (not Home as the app). Activity then opens in Home and says, in its own words, that Home does not
-//      pass the log to apps yet: nothing of the log is shown to it.
-//  14. Signed out, the log is not read (a page with nobody signed in is refused), and it is still there: the rows are
+//  14. AN APP SHOWN INSIDE HOME, AND HOME'S QUESTION. Activity's own address takes the tab to Home, at Activity's page
+//      in the App Store (an app is used in Home, and Home opens only an app the person has added). "Add app" there is
+//      a transaction of the App Store's page, which Home shows: its row names THE APP STORE as the app, and Home as
+//      the page that showed it (not Home as the app). Activity then opens in Home and reads the log. It has no line
+//      yet, so HOME ASKS THE PERSON, in its own frame and its own words ("Let @activity see your activity?"), and
+//      says where the switch is (Home / Settings / Apps). "Not now" is pressed, once Home draws its two answers whole
+//      (it takes neither before). Activity then says it has not been given leave, and shows nothing of the log.
+//  15. THE SWITCH, WHERE THE QUESTION SAID IT IS. Home's account menu, "Settings", "Apps": Activity's switch "Can see
+//      your activity" is off; pressed, it is on. Back (the browser's own), Activity is in front again and lists what
+//      was sent: the "Add app" row and the transfer, each by what a person reads of it (the service and the method,
+//      the block). Where its page still says it has no leave (it reads again when its tab is shown again, or by a
+//      press), its own "Ask me again" is pressed, and the step's line says so. OF WHAT IS PROVEN ACTIVITY'S PAGE
+//      SHOWS NOTHING YET (its rows say the node's word): nothing is held of it here.
+//  16. Signed out, the log is not read (a page with nobody signed in is refused), and it is still there: the rows are
 //      the person's own and are kept.
 //
+// A PRESS IN HOME (steps 14 and 15) is made where the thing is drawn, once it is at rest, by the rules Home's own
+// walks press by (packages/system/MultiAuth/ui/e2e/press.mjs); a thing that is not in the window, or has something
+// drawn over it, fails the step.
+//
 // NOT COVERED HERE (unit tests hold them; ../../SIGNED-LOG.md says what each is):
-//   - the question Home puts, its one-a-minute bound, and the Settings switch (signed-ask.test.ts,
-//     frame-signed-ask.test.ts): no Home asks yet;
-//   - the Activity app reading the log in Home (packages/user/Activity): the Home of this tree does not pass the log
-//     to apps. Step 13 holds what it says until then, and is the step to change when Home does;
-//   - the browser ASKING a node for a proof (`POST /tx_proof`), the node's word that a proven block is final, and a
-//     fork (signed-proofs.test.ts): this walk reads the proof a node gives with its answer to a push, and no more;
+//   - of the question Home puts: "Allow", a question closed with nothing pressed, an answer pressed too soon, and its
+//     one-a-minute bound; of the switch: a press that comes too soon, and the switch turned off again
+//     (signed-ask.test.ts, frame-signed-ask.test.ts, and Home's own walks). Steps 14 and 15 press "Not now" once and
+//     the switch once;
+//   - what the Activity app shows of a row that is proven (packages/user/Activity): its page shows the node's word;
+//   - WHICH ANSWER a node gave to the browser's question (`proof`, `unchanged` and the others), and a fork
+//     (signed-proofs.test.ts, signed-kept-replies.test.ts): step 10 hears the question and the answer's status and
+//     length, and reads of the row that the node has said final;
 //   - every other way a proof is refused, and a header that is not exactly its own packing (inclusion-proof.test.ts,
 //     signed-proof.test.ts): step 5 changes one bit of the path;
 //   - a page that ends between the note and the answer, a store that refuses the note, more notes than are kept
@@ -94,6 +120,7 @@ import https from "node:https";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { menuDrawnForGood, press, reds } from "../../../../system/MultiAuth/ui/e2e/press.mjs";
 import { blockOf, changedMember, lookFor, packedLength, planted, soughtOf } from "./proof-reader.mjs";
 import { carryOn } from "./signup-steps.mjs";
 
@@ -160,8 +187,10 @@ const short = (url) => {
         return String(url).slice(0, 60);
     }
 };
+/** Where the browser says a console line is from (for "Failed to load resource": the resource), as host and path; "" where it says none. */
+const fromOf = (m) => (m.location()?.url ? ` <${short(m.location().url)}>` : "");
 const watch = (p) => {
-    p.on("console", (m) => (m.type() === "error" || m.type() === "warning") && log.push(`${at()} [console.${m.type()} at ${short(p.url())}] ${m.text().slice(0, 300)}`));
+    p.on("console", (m) => (m.type() === "error" || m.type() === "warning") && log.push(`${at()} [console.${m.type()} at ${short(p.url())}] ${m.text().slice(0, 300)}${fromOf(m)}`));
     p.on("pageerror", (e) => log.push(`${at()} [page error at ${short(p.url())}] ${String(e?.message ?? e).slice(0, 300)}`));
 };
 watch(page);
@@ -176,24 +205,34 @@ const idOf = (body) => {
     const u32 = (i) => body.readUInt32LE(i);
     return createHash("sha256").update(body.subarray(4 + u32(4), 4 + u32(8))).digest("hex");
 };
+/**
+ * THE ORDER THINGS WERE HEARD IN: one count over every push, every question to the node for a proof, and the answer
+ * to each, as the browser's events came to this program (`heard` of a request, `answered` of its answer).
+ */
+let heard = 0;
+/** The origin of the document that sent a request; "(a worker)" where no frame did. */
+const senderOf = (request) => {
+    try {
+        return new URL(request.frame().url()).origin;
+    } catch {
+        return "(a worker)";
+    }
+};
 /** Every transaction pushed by any page, frame or worker of this browser, in order. */
 const pushes = [];
+const pushOf = new Map();
 context.on("request", (request) => {
     if (request.method() !== "POST" || !new URL(request.url()).pathname.endsWith("/push_transaction")) return;
     const body = request.postDataBuffer();
-    let from = "(a worker)";
-    try {
-        from = new URL(request.frame().url()).origin;
-    } catch {
-        // No frame: a worker sent it.
-    }
-    const entry = { to: new URL(request.url()).origin, from, body, id: undefined, heardAt: Date.now(), status: undefined, reply: undefined };
+    const from = senderOf(request);
+    const entry = { to: new URL(request.url()).origin, from, body, id: undefined, heardAt: Date.now(), heard: ++heard, answered: undefined, status: undefined, reply: undefined };
     try {
         if (body) entry.id = idOf(body);
     } catch {
         // (Bytes this reader cannot read have no id here: the step that needs it says so.)
     }
     pushes.push(entry);
+    pushOf.set(request, entry);
     request
         .response()
         .then(async (response) => {
@@ -202,6 +241,55 @@ context.on("request", (request) => {
             entry.status = response?.status() ?? 0;
         })
         .catch(() => (entry.status = 0));
+});
+// EVERY QUESTION TO THE NODE FOR A PROOF (a request to `/tx_proof`, whatever its method), as the browser's own events
+// show it: the request, its answer, its failure. THIS PROGRAM ONLY LISTENS HERE, and routes nothing (step 5 alone
+// routes, for its own length; a question it stops is heard here as a request that failed). OF THE `Authorization`
+// HEADER ONLY WHETHER IT WAS THERE IS KEPT: what it holds is the session's token, and is looked at nowhere.
+const asks = [];
+const askOf = new Map();
+context.on("request", (request) => {
+    if (!new URL(request.url()).pathname.endsWith("/tx_proof")) return;
+    const headers = request.headers();
+    const entry = {
+        heard: ++heard,
+        method: request.method(),
+        to: new URL(request.url()).origin,
+        from: senderOf(request),
+        body: request.postDataBuffer(),
+        type: headers["content-type"],
+        authorized: "authorization" in headers,
+        answered: undefined,
+        status: undefined,
+        answerType: undefined,
+        bytes: undefined,
+        failed: undefined,
+    };
+    asks.push(entry);
+    askOf.set(request, entry);
+});
+context.on("response", (response) => {
+    const request = response.request();
+    const push = pushOf.get(request);
+    if (push) push.answered = ++heard;
+    const ask = askOf.get(request);
+    if (!ask) return;
+    ask.answered = ++heard;
+    ask.status = response.status();
+    ask.answerType = response.headers()["content-type"];
+    // (Every header the browser sent, once it says them: whether that one is among them, and no more.)
+    request.allHeaders().then(
+        (all) => (ask.authorized ||= "authorization" in all),
+        () => {},
+    );
+    response.body().then(
+        (bytes) => (ask.bytes = bytes.length),
+        () => {},
+    );
+});
+context.on("requestfailed", (request) => {
+    const ask = askOf.get(request);
+    if (ask) ask.failed = request.failure()?.errorText ?? "it failed";
 });
 /** The pushes made while `act` ran, once the node has answered each. */
 const pushedBy = async (act) => {
@@ -383,6 +471,14 @@ await step("THE LOG HAS IT: the row's id is the node's and this program's own, i
 
 /** What the transfer's row said was proven, as the first tab read it: the new tab must read the same. */
 let proven;
+/**
+ * WHEN THIS PROGRAM FIRST READ, OF THE TRANSFER'S ROW, THAT THE NODE HAS SAID ITS BLOCK IS FINAL: how much had been
+ * heard on the wire by then (`heard`), and where in the walk that was. Every reading of that row is handed here.
+ */
+let finalAt;
+const noteFinal = (read, where) => {
+    if (read?.proven?.final && !finalAt) finalAt = { heard, where };
+};
 await step("PROVEN TO THE SENDER: the node's answer carries its proof; this program's own reader of it comes to the block the node named; and the row says proven in that block", async () => {
     const proof = sent.reply.proof;
     check(proof && typeof proof === "object", `the node's answer at level ${sent.reply.level} carries no proof (its members: ${Object.keys(sent.reply).join(", ")}): this node gives none with its answer to a push`);
@@ -392,6 +488,7 @@ await step("PROVEN TO THE SENDER: the node's answer carries its proof; this prog
     check(mine.blockId === low(sent.reply.block.id) && mine.blockNum === sent.reply.block.number, `this program reads the proof as one of block ${mine.blockNum} ${mine.blockId}; the node named ${sent.reply.block.number} ${low(sent.reply.block.id)}`);
     // THE ROW.
     row = (await rowsOf(A)).find((r) => r.id === sent.id);
+    noteFinal(row, "in the first tab, as soon as the push was answered");
     check(row?.proven, `the row says nothing of a proof (it says unchecked: ${JSON.stringify(row?.unchecked)})`);
     check(row.proven.is === "proven", `the row says the node's proof DID NOT HOLD: at "${row.proven.step}", ${row.proven.why}`);
     check(row.proven.block?.number === sent.reply.block.number && row.proven.block.id === mine.blockId, `the row says proven in block ${JSON.stringify(row.proven.block)}; the node named, and this program read, ${sent.reply.block.number} ${mine.blockId}`);
@@ -539,12 +636,62 @@ await step("THE LOG OUTLIVES THE PAGE: the first tab closed, a new one reads the
 
 await step("WHAT IS PROVEN OUTLIVES THE PAGE TOO: in the new tab the transfer's row says proven in the same block, checked at the same time (it is read from the store: nothing was in the new document's memory)", async () => {
     const now = (await rowsOf(A)).find((r) => r.id === sent.id);
+    noteFinal(now, "in the new tab, at its first reading");
     check(now, `the new tab's rows do not have the transfer ${sent.id.slice(0, 12)}`);
     check(now.proven?.is === "proven", `in the new tab the row says ${now.proven ? `the proof did not hold at "${now.proven.step}"` : `nothing of a proof (unchecked: ${JSON.stringify(now.unchecked)})`}; the first tab's row said proven in block ${proven.block.number}`);
     check(now.proven.block.number === proven.block.number && now.proven.block.id === proven.block.id, `in the new tab the row says proven in block ${JSON.stringify(now.proven.block)}; the first tab's row said ${JSON.stringify(proven.block)}`);
     // (The time is when the proof was checked. A row whose proof a node gave again would have a later one.)
     check(now.proven.at === proven.at, `in the new tab the row says its proof was checked at ${now.proven.at}; the first tab's row said ${proven.at}: it is not the proof that was kept`);
     return `block ${now.proven.block.number} (${now.proven.block.id.slice(0, 16)}…), checked at ${new Date(now.proven.at).toISOString().slice(11, 23)} by the first tab${now.proven.final ? "; the node has since said that block is final" : ""}`;
+});
+
+/**
+ * WHAT A QUESTION'S LENGTH SAYS IT HOLDS. Its body is the packed `TxProofQuery` (src/host/signed-proofs.ts,
+ * `requestFor`): the transaction's id; then, each there or not, the number of the block the node named, and the id of
+ * the block whose proof the asker has (`have`). NOTHING OF THE BODY IS UNPACKED HERE: the four forms have four lengths.
+ */
+const FORM_OF = { 33: "id", 38: "id + block", 67: "id + have", 71: "id + block + have" };
+/** The pushed transactions a question names: those whose id is in its body, byte for byte. */
+const namedBy = (ask) => (ask.body ? pushes.filter((p) => p.id && ask.body.includes(Buffer.from(p.id, "hex"))) : []);
+/** Whose document sent it, in words. */
+const whose = (from) => {
+    try {
+        return from === origin("supervisor") ? "a document of the supervisor's" : `a document of ${new URL(from).host.split(".")[0]}`;
+    } catch {
+        return from;
+    }
+};
+/** One request to /tx_proof in a line, as the browser's events showed it. */
+const wireLine = (ask) => {
+    const named = namedBy(ask);
+    const about = named.length ? named.map((p) => `${p.id === sent.id ? "the transfer " : ""}${p.id.slice(0, 12)}…`).join(", ") : "no transaction this program heard pushed";
+    const form = ask.body ? `${ask.body.length} bytes (${FORM_OF[ask.body.length] ?? "no form this program knows"}), about ${about}` : "no body";
+    // (Of a question that says which block's proof the browser has: whether that block is the one the push's answer named.)
+    const block = low(named[0]?.reply?.block?.id);
+    const has = ask.body && [67, 71].includes(ask.body.length) && block ? `; the block it says it has the proof of is the one the push's answer named: ${ask.body.includes(Buffer.from(block, "hex")) ? "yes" : "NO"}` : "";
+    const answer = ask.failed ? `not answered (${ask.failed})` : ask.status === undefined ? "no answer heard" : `answered ${ask.status}${ask.bytes === undefined ? "" : ` with ${ask.bytes} bytes`}${ask.answerType ? ` of ${ask.answerType}` : ""}`;
+    return `[${ask.heard}] ${ask.method} from ${whose(ask.from)} to ${short(`${ask.to}/tx_proof`)}: ${form}${has}; content type ${ask.type ?? "none"}; Authorization: ${ask.authorized ? "yes" : "no"}; ${answer}`;
+};
+await step("ON THE WIRE: the browser asks the node itself for the proof (POST /tx_proof; this program only listens): the transfer's row comes to say that its block is final, a question about the transfer was answered 200 before it first said so, and no question named a transaction before the node had answered that transaction's push", async () => {
+    // THE ROW COMES TO SAY FINAL. Only the node's answer to such a question says so: its answer to a push does not.
+    for (const end = Date.now() + 30000; !finalAt && Date.now() < end; ) {
+        noteFinal((await rowsOf(A)).find((r) => r.id === sent.id), "while this step waited for it");
+        if (!finalAt) await page.waitForTimeout(250);
+    }
+    // EVERYTHING HEARD, each request in a line of its own, before anything is held of it.
+    console.log(`     requests to /tx_proof since the first page, as the browser's events showed them (in brackets: the order heard in, counted over every push, every such request, and the answer to each):${asks.length ? "" : " none"}`);
+    for (const ask of asks) console.log(`       ${wireLine(ask)}`);
+    const says = (await rowsOf(A)).find((r) => r.id === sent.id)?.proven;
+    check(finalAt, `30 s after this step began to wait, the transfer's row does not say that its block is final (of what is proven it says ${JSON.stringify(says)}); ${asks.length} request(s) to /tx_proof were heard, each in a line above`);
+    const posts = asks.filter((ask) => ask.method === "POST");
+    const mine = posts.filter((ask) => ask.status === 200 && namedBy(ask).some((p) => p.id === sent.id));
+    const before = mine.filter((ask) => ask.answered <= finalAt.heard);
+    check(before.length > 0, `the row said final (${finalAt.where}, when ${finalAt.heard} things had been heard), and no POST to /tx_proof about the transfer had been answered 200 by then: ${mine.length} were in all, of ${posts.length} POST(s) heard`);
+    const early = asks.filter((ask) => namedBy(ask).some((p) => p.answered === undefined || ask.heard < p.answered));
+    check(early.length === 0, `${early.length} question(s) left the browser before the node's answer to the push of the transaction they name had come: ${early.map((ask) => `[${ask.heard}]`).join(", ")}`);
+    const options = asks.filter((ask) => ask.method === "OPTIONS").length;
+    const stopped = asks.filter((ask) => ask.failed).length;
+    return `${asks.length} request(s) to /tx_proof heard, each in a line above: ${posts.length} POST, ${posts.filter((ask) => ask.status === 200).length} of them answered 200${stopped ? `, ${stopped} not answered` : ""}; the browser's own question before a request to another origin (OPTIONS): ${options ? `${options} heard` : "not shown by the browser's events"}. About the transfer: ${mine.length} answered 200, the first of them [${before[0].heard}], before its row first said final (${finalAt.where}, when ${finalAt.heard} things had been heard). Which answer each was is not read here`;
 });
 
 await step("NO APP READS IT WITHOUT LEAVE: the wallet's own page is refused (no-leave) and nobody is asked; another account's log is refused (another-account)", async () => {
@@ -620,10 +767,77 @@ await step("WITH LEAVE, THE APP IS TOLD WHAT IS PROVEN AND NEVER THE PROOF: the 
     }
 });
 
-await step("AN APP SHOWN INSIDE HOME: Activity's address opens its page in the App Store, in Home; \"Add app\" is a row that names the App Store, shown in Home; Activity then says Home does not pass the log yet", async () => {
+// ------------------------------------------------------------------ Home, as a person uses it
+/**
+ * A PRESS IN HOME, made where the thing is drawn, once it is at rest: the rules Home's own walks press by
+ * (packages/system/MultiAuth/ui/e2e/press.mjs). `scope`: the window's page, or an app's frame in Home. What those
+ * rules say of a press in a line of their own (the thing was not in the window, or something else was drawn over it)
+ * is the step's failure here. Answers what the thing says.
+ */
+const inHome = { tag: A, presses: 0 };
+const pressSeen = async (scope, selector, what) => {
+    const before = reds.length;
+    const label = await press(inHome, page, scope, selector, what);
+    check(reds.length === before, `a person could not have pressed it as it was drawn: ${reds.at(-1)}`);
+    return label;
+};
+const frameAt = (app) => page.frames().find((f) => f !== page.mainFrame() && f.url().startsWith(`${origin(app)}/`));
+/** What a page, a frame or one thing in it says, as a person reads it: its words, a space between them. */
+const wordsOf = async (scope, selector = "body") => (await scope.locator(selector).first().innerText()).replace(/\s+/g, " ").trim();
+/** A whole number as Activity's page writes one: 4812345 -> "4,812,345". */
+const counted = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+/**
+ * A LIST IN HOME IS SCROLLED AS A PERSON SCROLLS IT (a wheel, over the middle of what Home shows under its bar) until
+ * the thing is whole inside it: the way of Home's own walks (packages/user/Home/ui/e2e/background.mjs). Nothing is
+ * held of it here: a thing that did not come into sight is said by the press that follows.
+ */
+const intoSight = async (selector) => {
+    for (let n = 0; n < 12; n += 1) {
+        const at = await page.evaluate((one) => {
+            const box = document.querySelector(one)?.getBoundingClientRect();
+            const stage = document.getElementById("stage").getBoundingClientRect();
+            const [top, bottom] = [Math.max(stage.top, 0), Math.min(stage.bottom, innerHeight)];
+            return box ? { whole: box.top >= top && box.bottom <= bottom, by: (box.top + box.bottom) / 2 - (top + bottom) / 2, x: innerWidth / 2, y: (top + bottom) / 2 } : null;
+        }, selector);
+        if (!at || at.whole) return;
+        await page.mouse.move(at.x, at.y);
+        await page.mouse.wheel(0, at.by);
+        await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
+    }
+};
+/** How long Home takes no press on what has only just appeared, in ms (Home's signed-core.ts, `SIGNED_HOLD_MS`). */
+const HOLD_MS = 1200;
+/**
+ * THE THING HAS STOOD WHOLE IN THE WINDOW, AT ONE PLACE, FOR `ms`: counted in the page by its own drawn frames, from
+ * the first one it is seen so (a condition of what the page shows, as press.mjs's menu drawn for good is; not a pause
+ * of this program's). False: it had not by `most` ms.
+ */
+const stoodFor = (selector, ms, most = 20000) =>
+    page.evaluate(
+        ([one, long, last]) =>
+            new Promise((done) => {
+                const end = performance.now() + last;
+                let was, since; // prettier-ignore
+                const frame = () => {
+                    const box = document.querySelector(one)?.getBoundingClientRect();
+                    const at = box && box.width > 0 && box.top >= 0 && box.bottom <= innerHeight ? `${box.x} ${box.y}` : undefined;
+                    if (at === undefined || at !== was) since = at === undefined ? undefined : performance.now();
+                    was = at;
+                    if (since !== undefined && performance.now() - since >= long) done(true);
+                    else if (performance.now() >= end) done(false);
+                    else requestAnimationFrame(frame);
+                };
+                requestAnimationFrame(frame);
+            }),
+        [selector, ms, most],
+    );
+
+/** The row of "Add app", as the supervisor's frame reads it: the step after looks for it in Activity's list. */
+let addedRow;
+await step("AN APP SHOWN INSIDE HOME, AND HOME'S QUESTION: Activity's address opens its page in the App Store, in Home; \"Add app\" is a row that names the App Store, shown in Home; Activity then reads the log, Home asks the person in its own frame, and after \"Not now\" Activity shows nothing of the log", async () => {
+    const consoleFrom = log.length;
     await page.goto(`${origin("activity")}/`);
     await page.waitForURL((u) => u.host === `home.${root}`, { timeout: 60000 });
-    const frameAt = (app) => page.frames().find((f) => f !== page.mainFrame() && f.url().startsWith(`${origin(app)}/`));
     const store = await (async () => {
         for (const end = Date.now() + 60000; Date.now() < end; await page.waitForTimeout(200)) if (frameAt("appstore")) return frameAt("appstore");
         throw new Error(`Home did not show the App Store for Activity's address; it is at ${page.url()} (is the Activity package installed on this chain?)`);
@@ -644,13 +858,112 @@ await step("AN APP SHOWN INSIDE HOME: Activity's address opens its page in the A
     check(acts.includes("appstore/add"), `the row's actions are ${acts.join(", ")}`);
     check(r.app === "appstore" && r.shell === "home", `the row says it was sent for the app "${r.app}", shown in "${r.shell}"`);
     check(r.answer?.block?.number === added.reply.block?.number && r.answer.block.id === low(added.reply.block.id), `the row's block is ${JSON.stringify(r.answer?.block)}; the node said ${JSON.stringify(added.reply.block)}`);
+    addedRow = r;
     const activity = frameAt("activity");
     check(activity, `Activity did not open in Home after it was added; Home is at ${page.url()}`);
-    await activity.locator("text=Home does not pass the log to apps yet.").waitFor({ state: "visible", timeout: 30000 });
-    const says = (await activity.locator("body").innerText()).replace(/\s+/g, " ").trim();
-    check(!says.toLowerCase().includes(low(added.reply.id).slice(0, 8)) && !/appstore|tokens/.test(says), `Activity shows something of the log: "${says.slice(0, 200)}"`);
-    if (shots) await page.screenshot({ path: `${shots}/activity-in-home.png` });
-    return `${acts.join(", ")} for ${r.app}, shown in ${r.shell}, in block ${r.answer.block.number}; Activity: "${says.slice(0, 120)}"`;
+    // HOME'S QUESTION, in Home's own document (the app's frame has no part in it) and in Home's own words.
+    await page.locator("#signed-ask-title").waitFor({ state: "visible", timeout: 30000 });
+    const asked = { title: await wordsOf(page, "#signed-ask-title"), body: await wordsOf(page, "#signed-ask-body") };
+    check(asked.title === "Let @activity see your activity?", `Home's question is titled "${asked.title}"`);
+    check(asked.body.includes("Home / Settings / Apps"), `Home's question does not say where its switch is: "${asked.body.slice(0, 400)}"`);
+    // (Something of the log: the first letters of the id of either transaction, or the name of an app that sent one.)
+    const ids = [low(added.reply.id), sent.id];
+    const ofTheLog = (text) => ids.some((id) => text.toLowerCase().includes(id.slice(0, 8))) || /appstore|tokens/.test(text);
+    const meanwhile = await wordsOf(activity);
+    check(!ofTheLog(meanwhile), `while Home asks, Activity shows something of the log: "${meanwhile.slice(0, 200)}"`);
+    // HOME TAKES NEITHER ANSWER UNTIL IT DRAWS BOTH WHOLE (they are dim for the moment it takes no press: Home's
+    // signed-core.ts, `SIGNED_HOLD_MS`). A person waits for that, and so does this.
+    await page.waitForFunction(() => ["signed-ask-allow", "signed-ask-not-now"].every((id) => document.getElementById(id) && getComputedStyle(document.getElementById(id)).opacity === "1"), null, { timeout: 20000 });
+    const answer = await wordsOf(page, "#signed-ask-not-now");
+    check(answer === "Not now", `the second answer of Home's question says "${answer}"`);
+    await pressSeen(page, "#signed-ask-not-now", 'Home\'s question: "Not now"');
+    await page
+        .locator("#signed-ask")
+        .waitFor({ state: "hidden", timeout: 20000 })
+        .catch(async () => {
+            throw new Error(`"Not now" was pressed, and 20 s later Home's question is still up: "${(await wordsOf(page, "#signed-ask").catch(() => "")).slice(0, 400)}"`);
+        });
+    // ACTIVITY, WITHOUT LEAVE: it says so in its own words, and shows nothing of the log.
+    await activity.locator("h1", { hasText: "Activity has not been given leave to read what you sent." }).waitFor({ state: "visible", timeout: 30000 });
+    const says = await wordsOf(activity);
+    check(!ofTheLog(says), `after "Not now", Activity shows something of the log: "${says.slice(0, 200)}"`);
+    if (shots) await page.screenshot({ path: `${shots}/activity-not-now.png` });
+    // (What the browser's console said was not loaded while this step ran, and from where: said, and nothing is held of it.)
+    const unloaded = log.slice(consoleFrom).filter((line) => line.includes("Failed to load resource"));
+    const notLoaded = unloaded.length ? `; the browser's console in this step: ${unloaded.length} resource(s) not loaded (${unloaded.map((line) => line.replace(/^.*Failed to load resource: (the server responded with a status of )?/, "")).join("; ")})` : "";
+    return `${acts.join(", ")} for ${r.app}, shown in ${r.shell}, in block ${r.answer.block.number}; Home asked "${asked.title}" and said where the switch is (Home / Settings / Apps); while it asked, Activity said "${meanwhile.slice(0, 120)}"; after "Not now", Activity: "${says.slice(0, 240)}"${notLoaded}`;
+});
+
+await step("THE SWITCH, WHERE THE QUESTION SAID IT IS (Home / Settings / Apps): Activity's \"Can see your activity\" is off; pressed, it is on; back in Activity, its page lists what was sent: the \"Add app\" row and the transfer, each by what a person reads of it", async () => {
+    // HOME'S ACCOUNT MENU, drawn for good (Home draws its rows anew whenever what they say changes), then "Settings".
+    if (!(await page.locator("#panel-me.open").count())) await pressSeen(page, "#me", "Home's bar: the account's button");
+    await page.waitForSelector("#panel-me.open", { timeout: 30000 });
+    await menuDrawnForGood(page, "#panel-me.open", "Home's account menu");
+    const way = [await pressSeen(page, '#panel-me.open [data-do="me-settings"]:visible', 'the account menu: "Settings"')];
+    await page.waitForSelector("#settings:not([hidden])", { timeout: 30000 });
+    const pane = page.locator('#settings .st-pane[data-section="apps"]');
+    if (!(await pane.isVisible().catch(() => false))) way.push(await pressSeen(page, '#settings [data-settings-go="apps"]:visible', 'Settings: the section "Apps"'));
+    await pane.waitFor({ state: "visible", timeout: 30000 });
+    // (The account menu goes with a fade: what is pressed next is Settings with the menu gone.)
+    await page.waitForFunction(() => getComputedStyle(document.getElementById("panel-me")).visibility === "hidden", null, { timeout: 20000 });
+    check(way[0].includes("Settings") && (way.length === 1 || way[1].includes("Apps")), `the way to the switch was pressed as ${JSON.stringify(way)}; Home's question said Home / Settings / Apps`);
+    // THE SWITCH. An app with no line has none: that Activity has one, and that it is off, is what "Not now" wrote.
+    const ROW = '#settings .signed-row[data-app="activity"]';
+    const rowNow = () =>
+        page.evaluate((one) => {
+            const made = document.querySelector(one);
+            return made ? { on: made.getAttribute("aria-checked"), says: made.innerText.replace(/\s+/g, " ").trim() } : null;
+        }, ROW);
+    await page.locator(ROW).waitFor({ state: "visible", timeout: 20000 });
+    await intoSight(ROW);
+    const off = await rowNow();
+    check(off?.on === "false" && off.says.includes("Can see your activity"), `in Settings, Apps, Activity's switch says ${JSON.stringify(off)}`);
+    // HOME TAKES NO PRESS ON A SWITCH THAT HAS ONLY JUST APPEARED (the supervisor refuses leave given sooner than
+    // `SIGNED_HOLD_MS` after its row came into view), and nothing that is drawn says when that moment is over: a person
+    // has read the row by then. So the row is seen to stand in the window for that long before it is pressed.
+    check(await stoodFor(ROW, HOLD_MS + 100), "Activity's switch did not stand whole in the window, at one place, for the moment Home takes no press on it");
+    await pressSeen(page, ROW, 'Settings, Apps: Activity\'s switch "Can see your activity"');
+    await page.waitForFunction((one) => document.querySelector(one)?.getAttribute("aria-checked") === "true" || !!document.getElementById("signed-refused"), ROW, { timeout: 20000 });
+    const on = await rowNow();
+    const notKept = await page.evaluate(() => document.getElementById("signed-refused")?.textContent ?? "");
+    check(on?.on === "true", `pressed, Activity's switch says ${JSON.stringify(on)}${notKept ? `, and Home says: "${notKept}"` : ""}`);
+    if (shots) await page.screenshot({ path: `${shots}/settings-switch-on.png` });
+    // BACK TO THE APP, by the browser's own Back (Settings is at an address of Home's own).
+    await page.goBack({ waitUntil: "commit" });
+    await page.waitForFunction(() => window.__home?.active === "activity", null, { timeout: 30000 });
+    // ACTIVITY IN FRONT AGAIN. Its page reads the log again when its tab is shown again, or by a press: where it still
+    // says it has no leave, its own "Ask me again" is pressed (once), and the line says so.
+    const listed = () => frameAt("activity")?.locator("h1", { hasText: "Sent from this browser" });
+    let again = false;
+    for (const end = Date.now() + 30000; !(await listed()?.isVisible().catch(() => false)); await page.waitForTimeout(200)) {
+        if (Date.now() >= end) {
+            const saying = frameAt("activity") ? await wordsOf(frameAt("activity")).catch(() => "") : "(Home shows no frame of Activity)";
+            throw new Error(`back in front with leave, Activity does not list what was sent in 30 s${again ? ', its "Ask me again" pressed' : ""}: "${saying.slice(0, 300)}"`);
+        }
+        if (!again && (await frameAt("activity")?.locator("button", { hasText: "Ask me again" }).isVisible().catch(() => false))) {
+            await pressSeen(frameAt("activity"), 'button:has-text("Ask me again")', 'Activity: "Ask me again"');
+            again = true;
+        }
+    }
+    // WHAT ACTIVITY'S PAGE SHOWS, read as a person reads it: its heading, whose it says the rows are, and each line's
+    // title (the first action's service and method), the line under it (the block) and what stands at its right.
+    const shown = await frameAt("activity").evaluate(() => {
+        const text = (node) => (node?.textContent ?? "").replace(/\s+/g, " ").trim();
+        return {
+            head: text(document.querySelector("#app h1")),
+            as: text(document.querySelector("#app .sub")),
+            lines: [...document.querySelectorAll("#app .list a.li")].map((a) => ({ title: text(a.querySelector(".what .w")), under: text(a.querySelector(".what .s")), right: text(a.querySelector(".r")) })),
+        };
+    });
+    const lineOf = (of) => shown.lines.find((each) => new RegExp(`^${of.actions[0].service}\\W+${of.actions[0].method}(\\W|$)`).test(each.title) && new RegExp(`^block ${counted(of.answer.block.number)}(\\D|$)`).test(each.under));
+    const reads = (of) => `${of.actions[0].service} · ${of.actions[0].method}, block ${counted(of.answer.block.number)}`;
+    const addLine = lineOf(addedRow);
+    check(addLine, `Activity's list has no line that reads ${reads(addedRow)} (the "Add app" row); its lines: ${JSON.stringify(shown.lines).slice(0, 800)}`);
+    const sentLine = lineOf(row);
+    check(sentLine, `Activity's list has no line that reads ${reads(row)} (the transfer); its lines: ${JSON.stringify(shown.lines).slice(0, 800)}`);
+    if (shots) await page.screenshot({ path: `${shots}/activity-with-leave.png` });
+    const line = (each) => `"${each.title}, ${each.under}, ${each.right}"`;
+    return `pressed: ${way.map((each) => `"${each}"`).join(", ")}; the switch said "${off.says}", off; pressed, on; back in front, Activity ${again ? 'still said it had no leave, and its "Ask me again" was pressed' : "listed what was sent with nothing pressed"}; its page: "${shown.head}", "${shown.as}", ${shown.lines.length} lines, among them ${line(addLine)} and ${line(sentLine)}; of what is proven its lines say ${/proven/i.test(JSON.stringify(shown.lines)) ? "something" : "nothing"}; ${inHome.presses} presses in Home, each where the thing was drawn`;
 });
 
 await step("SIGNED OUT, the log is not read, and it is kept: the wallet's page is refused, and the rows are all there for the account", async () => {
