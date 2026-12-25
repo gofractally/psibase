@@ -26,6 +26,7 @@ mod graph_ql;
 mod history_event;
 mod http;
 pub mod image_content_type;
+mod inclusion_proof;
 mod index_event;
 mod ip_text;
 mod kv_merkle;
@@ -81,6 +82,7 @@ pub use flags::*;
 pub use graph_ql::*;
 pub use history_event::*;
 pub use http::*;
+pub use inclusion_proof::*;
 pub use index_event::*;
 pub use kv_merkle::*;
 #[cfg(not(target_family = "wasm"))]
