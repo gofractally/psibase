@@ -10,6 +10,7 @@ import { test } from "node:test";
 const {
     BUDGET_REACH,
     BUDGET_TOP,
+    SIGNATURE_CHECK_GAS,
     bindCode,
     budgetGas,
     budgetOutcome,
@@ -233,6 +234,18 @@ test("a signer states the smallest budget that covers a setup and the need of ea
     assert.equal(claimBudgetFor(limit, setup, [0n, 0n]), 105);
     assert.equal(claimBudgetFor(limit, setup, [350_567n]), 420);
     assert.equal(claimBudgetFor(limit, setup, [limit]), null);
+});
+
+test("what one signature check needs is the document's provisional number, and a signer's budget follows from it and the head's pair", () => {
+    // doc/consensus/claims-build.md, 2.6: "what one signature check needs, for every standard checker, 50,000,000".
+    assert.equal(SIGNATURE_CHECK_GAS, 50_000_000n);
+    // A head's pair (the node's default pair of the same paragraph; a signer reads it from the head, never from here).
+    const limit = 4_294_967_296n;
+    const setup = 100_000n;
+    // One key: 50,100,000 of 4,294,967,296 is 12,230.7 parts of 1,048,512, so the value 12,231, which is the pattern 12231.
+    assert.equal(claimBudgetFor(limit, setup, [SIGNATURE_CHECK_GAS]), 12231);
+    // Two keys: 100,200,000 is 24,461.4 parts; values there go by twos, so 24,462 = (8192 + 4039) << 1: the pattern 0x4000 + 4039.
+    assert.equal(claimBudgetFor(limit, setup, [SIGNATURE_CHECK_GAS, SIGNATURE_CHECK_GAS]), 0x4000 + 4039);
 });
 
 // ---- code-id.json ----

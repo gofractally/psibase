@@ -241,6 +241,14 @@ export const smallestBudget = (limit: bigint, needed: bigint): number | null => 
 };
 
 /**
+ * What one signature check needs beyond its setup, for every standard
+ * checker: a provisional number until it is measured, and the one place it
+ * is written. The chain's pair (limit and setup) is never a constant: a
+ * signer reads it from the head it signs for.
+ */
+export const SIGNATURE_CHECK_GAS = 50_000_000n;
+
+/**
  * The budget a signer states (section 8, step 3): the smallest whose gas
  * covers `setup` and the proof's need for each claim (`needs`, one for each
  * claim, in gas beyond the setup); with no claim that is 0, and the chain
@@ -283,7 +291,7 @@ export const budgetOutcome = (limit: bigint, setup: bigint, pattern: number, use
 
 // ---- the id of verify code (section 5) ----
 
-/** The hash of code: SHA-256 of its bytes as they are stored. */
+/** The hash of code: SHA-256 of its bytes as they are stored, which is the module COMPRESSED (the id does not look inside). */
 export const codeHash = (code: Uint8Array): Promise<Uint8Array> => sha256(code);
 
 /** The id of code: the first 8 bytes of its hash, in order. A claim's `verifier` is one. Never build one into a program: it changes whenever the code is rebuilt. */
