@@ -23,6 +23,7 @@ function(add suffix)
         common/src/SocketInfo.cpp
         common/src/schema.cpp
         common/src/trace.cpp
+        common/src/TransactionTree.cpp
         common/src/jwt.cpp
         common/src/serviceEntry.cpp
         common/src/package.cpp
