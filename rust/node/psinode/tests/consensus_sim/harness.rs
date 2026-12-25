@@ -370,12 +370,11 @@ pub fn invalid_trx() -> Transaction {
 }
 
 fn tapos_after(info: &BlockInfo) -> Tapos {
-    let id: &[u8] = info.blockId.as_ref();
     Tapos {
         expiration: TimePointSec::from_ticks(i64::from(info.header.time.ticks()) + 2),
-        refBlockSuffix: u32::from_le_bytes(id[id.len() - 4..].try_into().unwrap()),
         flags: 0,
-        refBlockIndex: (info.header.blockNum & 0x7f) as u8,
+        refBlockIndex: psibase::recent_block_slots(info.header.blockNum).0,
+        claimBudget: 0,
     }
 }
 
@@ -1748,14 +1747,11 @@ impl Sim {
             .clone();
         let tapos = {
             let current = bc.current.borrow();
-            let previous: &[u8] = current.header.previous.as_ref();
             Tapos {
                 expiration: TimePointSec::from_ticks(i64::from(current.header.time.ticks()) + 1),
-                refBlockSuffix: u32::from_le_bytes(
-                    previous[previous.len() - 4..].try_into().unwrap(),
-                ),
                 flags: 0,
-                refBlockIndex: ((current.header.blockNum - 1) & 0x7f) as u8,
+                refBlockIndex: psibase::recent_block_slots(current.header.blockNum - 1).0,
+                claimBudget: 0,
             }
         };
         let trx = sign_trx(&Transaction {

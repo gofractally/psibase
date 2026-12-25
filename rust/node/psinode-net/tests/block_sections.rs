@@ -50,9 +50,9 @@ fn transaction(n: u8, claims: usize) -> Vec<u8> {
     psio::to_pssz(&Transaction {
         tapos: Tapos {
             expiration: psibase::TimePointSec::from_ticks(1_800_000_000 + i64::from(n)),
-            refBlockSuffix: 0x0403_0201,
             flags: 0,
             refBlockIndex: 4,
+            claimBudget: 0x0201,
         },
         actions: vec![Action {
             sender: account("alice"),

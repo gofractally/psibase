@@ -1410,6 +1410,20 @@ impl BlockContext {
 
         self.db.kv_put(StatusRow::DB, &nt::status_key(), &status)?;
 
+        // The record of recent blocks (doc/consensus/claims-build.md, 2.2):
+        // the new head's id in each slot its number writes. A transaction
+        // of a later block names it by its slot (`Tapos::refBlockIndex`).
+        if let Some(head) = &status.head {
+            let (recent, old) = psibase::recent_block_slots(head.header.blockNum);
+            for slot in std::iter::once(recent).chain(old) {
+                let row = nt::RecentBlockRow {
+                    slot,
+                    blockId: head.blockId,
+                };
+                self.db.kv_put(nt::RecentBlockRow::DB, &row.key(), &row)?;
+            }
+        }
+
         // The block log holds the block in its stored form, written here
         // with every part as it is: this thread does not compress. The
         // worker does, afterwards, and rows it has finished are replaced
@@ -1694,10 +1708,31 @@ impl BlockContext {
         )
     }
 
+    /// What the keys of the packed `transaction` signed (C++
+    /// `BlockContext::signedHashOf`): not its id but the hash over the id
+    /// of the block it names and its id ([`psibase::signed_hash`]). The
+    /// block's id is the row of the record of recent blocks at the slot
+    /// `tapos.refBlockIndex`, read from the state this check runs on. No
+    /// row there: the transaction names no block of this chain.
+    pub fn signed_hash_of(&self, transaction: &[u8], id: &Checksum256) -> Result<Checksum256> {
+        let slot = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(transaction)
+            .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?
+            .tapos
+            .refBlockIndex;
+        let Some(row) = self
+            .db
+            .kv_get::<nt::RecentBlockRow, _>(nt::RecentBlockRow::DB, &nt::recent_block_key(slot))?
+        else {
+            return Err(Error::msg(psibase::NAMES_NO_BLOCK));
+        };
+        Ok(psibase::signed_hash(&row.blockId, id))
+    }
+
     /// The same for a transaction that is in a block's sections: the
     /// packed transaction and its entry of the proofs section, borrowed.
-    /// The verify service is given the claim and the proof in its action;
-    /// nothing else of the transaction reaches it.
+    /// The verify service is given what the keys signed
+    /// ([`signed_hash_of`](Self::signed_hash_of)), the claim and the proof
+    /// in its action; nothing else of the transaction reaches it.
     pub fn verify_proof_of(
         &self,
         transaction: &[u8],
@@ -1715,7 +1750,8 @@ impl BlockContext {
         };
         let result = (|| -> Result<()> {
             self.check_active()?;
-            let Some(act) = psibase::make_verify_of(transaction, proofs, &id, i) else {
+            let signed = self.signed_hash_of(transaction, &id)?;
+            let Some(act) = psibase::make_verify_of(transaction, proofs, &signed, i) else {
                 return Err(Error::msg("proofs and claims must have same size"));
             };
             if *token != [0u8; 32] {
