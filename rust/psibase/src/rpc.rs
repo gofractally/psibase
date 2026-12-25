@@ -1,8 +1,9 @@
 use crate::{
-    next_sequence,
+    check_inclusion_proof, get_block_num, inclusion_proof_block, next_sequence,
     services::{packages, transact},
-    AccountNumber, Action, ActionFormatter, BlockTime, Checksum256, SchemaFetcher, ServiceSchema,
-    SignedTransaction, Tapos, TimePointSec, Transaction, TransactionTrace,
+    transaction_id, AccountNumber, Action, ActionFormatter, BlockTime, Checksum256, InclusionProof,
+    SchemaFetcher, ServiceSchema, SignedTransaction, Tapos, TimePointSec, Transaction,
+    TransactionTrace,
 };
 use anyhow::Context;
 use async_trait::async_trait;
@@ -592,6 +593,13 @@ pub struct PushReply {
     /// (doc/consensus/host-api.md, section 16).
     #[serde(default)]
     pub refusal: Option<PushRefusal>,
+    /// `block`, `final`, outcome `"ok"`: the proof that the transaction is
+    /// in `block` ([`InclusionProof`]; gofractally/psibase#3278). Absent
+    /// where the node could not make it, and in the reply of a node of
+    /// before the proof; the reply is the same without. In JSON its bytes
+    /// are hex, read in either case and written as psio writes bytes.
+    #[serde(default)]
+    pub proof: Option<InclusionProof>,
 }
 
 /// The answer to a refused push (doc/consensus/host-api.md, section 16):
@@ -623,6 +631,68 @@ pub struct PushRefusalError {
     pub bytes: String,
 }
 
+/// The id of the transaction a push sends, from the bytes that are sent
+/// (a packed [`SignedTransaction`]): the SHA-256 of the transaction's
+/// packed bytes inside them, as a block holds them. It is what a proof in
+/// the reply is checked against ([`check_push_reply_proof`]).
+pub fn sent_transaction_id(sent: &[u8]) -> Result<Checksum256, anyhow::Error> {
+    let signed: SignedTransaction = psio::from_pssz(sent)
+        .map_err(|e| anyhow::anyhow!("what was sent is not a packed signed transaction: {e}"))?;
+    Ok(transaction_id(&signed))
+}
+
+/// Holds the proof a reply carries to the transaction that was sent and
+/// to the block the same reply names: the proof must show the transaction
+/// `id` ([`sent_transaction_id`] of what was sent, never the reply's own
+/// `id` word) to be in that block ([`check_inclusion_proof`]). A proof
+/// that does not is an error that names the block.
+///
+/// A reply without a proof is not an error: a node gives none for a block
+/// past its limits, at a level before `block`, or for an outcome that is
+/// not `"ok"`, and a node of before the proof gives none at all.
+///
+/// The proof shows the transaction to be in the block with that id. That
+/// the block is the chain's stays the node's word (`level`).
+pub fn check_push_reply_proof(id: &Checksum256, reply: &PushReply) -> Result<(), anyhow::Error> {
+    let Some(proof) = &reply.proof else {
+        return Ok(());
+    };
+    let refused = |message: String| Err(anyhow::Error::new(Error::Message { message }));
+    let Some(block) = &reply.block else {
+        return refused("the node's reply has a proof and names no block for it".to_string());
+    };
+    let number = block.number;
+    let Ok(block_id) = psio::from_hex_array::<32>(&block.id) else {
+        return refused(format!(
+            "the node's reply names block {number} by an id that is not 64 hex digits, \
+             so its proof shows the transaction in no block that is named"
+        ));
+    };
+    if get_block_num(&block_id) != number {
+        return refused(format!(
+            "the node's reply names block {number} by the id of block {}, \
+             so its proof shows the transaction in no block that is named",
+            get_block_num(&block_id)
+        ));
+    }
+    if check_inclusion_proof(id, proof, &block_id) {
+        return Ok(());
+    }
+    let shown = match inclusion_proof_block(id, proof) {
+        Some(other) => format!(
+            "it is a proof of block {} ({})",
+            get_block_num(&other),
+            psio::to_hex_lower(other)
+        ),
+        None => "it shows the transaction in no block".to_string(),
+    };
+    refused(format!(
+        "the node's proof does not show the transaction {} in block {number} ({}): {shown}",
+        psio::to_hex_lower(id),
+        psio::to_hex_lower(block_id),
+    ))
+}
+
 /// Answered when a block containing the transaction is published: a query
 /// or a push sent after the answer sees it.
 pub const PUSH_LEVEL_BLOCK: &str = "block";
@@ -640,6 +710,9 @@ async fn push_transaction_impl<'a, F: SchemaFetcher>(
     afmt: &ActionFormatter<'a, F>,
 ) -> Result<(), anyhow::Error> {
     let wait_for = format!("?wait_for={wait_for}");
+    // The id of the transaction, from the bytes that are sent: what a
+    // proof in the reply is held to, whatever id the reply names.
+    let sent_id = sent_transaction_id(&packed);
 
     // A node that ends the wait itself (503, `lost` or `wait_ended`) is an
     // error here with the node's words: nothing is known of the
@@ -662,6 +735,12 @@ async fn push_transaction_impl<'a, F: SchemaFetcher>(
             println!("{}", serde_json::to_string_pretty(&reply)?);
             Ok(std::io::stdout().flush()?)
         })?;
+    }
+    // A reply that carries a proof is believed only if the proof shows
+    // what was sent to be in the block the reply names; a reply without
+    // one is taken as before.
+    if reply.proof.is_some() {
+        check_push_reply_proof(&sent_id?, &reply)?;
     }
     let failed = reply.outcome != "ok";
     let why = || {

@@ -357,6 +357,74 @@ pub fn fold_transaction_tree_path(
     (last == 0).then_some(tree)
 }
 
+/// The lengths of the hashes of the path of the leaf at `place` of a tree
+/// of `number_of_leaves`, from the leaf up: 32 where the other side is a
+/// lone leaf, 16 ([`TREE_NODE_LENGTH`]) where it is a node. `None`: there
+/// is no such place.
+///
+/// It is the form [`fold_transaction_tree_path`] holds a path to, from
+/// the same two numbers and by the same walk, exact for any two 32-bit
+/// numbers.
+pub fn transaction_tree_path_lengths(place: u32, number_of_leaves: u32) -> Option<Vec<usize>> {
+    if place >= number_of_leaves {
+        return None;
+    }
+    // In 64 bits, as the fold: the tree the walk is at is number `at` of
+    // its row, the row of trees over each `2^level` leaves, whose last is
+    // number `last`.
+    let leaves = u64::from(number_of_leaves);
+    let mut at = u64::from(place);
+    let mut last = leaves - 1;
+    let mut level = 0u32;
+    let mut lengths = Vec::new();
+    while last != 0 {
+        let lone = if at & 1 == 1 || at == last {
+            // A right side. Where it is the last of its row and has
+            // nothing to its left there, it goes up as it is until it
+            // has; the other side is then a full tree of `2^level`
+            // leaves.
+            let up = at.trailing_zeros();
+            at >>= up;
+            last >>= up;
+            level += up;
+            level == 0
+        } else {
+            // A full left side. The other side is the tree over the
+            // leaves that follow, up to as many again.
+            (leaves - ((at + 1) << level)).min(1u64 << level) == 1
+        };
+        lengths.push(if lone { 32 } else { TREE_NODE_LENGTH });
+        level += 1;
+        at >>= 1;
+        last >>= 1;
+    }
+    Some(lengths)
+}
+
+/// A path whose hashes lie one after the other, cut into its hashes: the
+/// form a proof carries a path in ([`crate::InclusionProof`]). `None` if
+/// there is no such place, or the bytes are not exactly as long as the
+/// path of that place is ([`transaction_tree_path_lengths`]).
+pub fn split_transaction_tree_path(
+    place: u32,
+    number_of_leaves: u32,
+    bytes: &[u8],
+) -> Option<Vec<TreeHash>> {
+    let lengths = transaction_tree_path_lengths(place, number_of_leaves)?;
+    if bytes.len() != lengths.iter().sum::<usize>() {
+        return None;
+    }
+    let mut rest = bytes;
+    lengths
+        .into_iter()
+        .map(|length| {
+            let (hash, after) = rest.split_at(length);
+            rest = after;
+            TreeHash::from_bytes(hash)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
