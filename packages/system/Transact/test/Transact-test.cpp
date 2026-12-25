@@ -1735,6 +1735,12 @@ namespace
       return std::move(*row);
    }
 
+   // The header of block `num`, from the chain's block log
+   BlockHeader headerOf(TestChain& t, BlockNum num)
+   {
+      return fromStored(loggedRow(t, num)).header;
+   }
+
    Checksum256 idBytesOf(const SignedTransaction& trx)
    {
       return sha256(trx.transaction.data(), trx.transaction.size());
@@ -1793,6 +1799,10 @@ TEST_CASE("push_transaction at `block`: the reply carries the proof that the tra
    const int        count = GENERATE(1, 2, 3, 5, 9);
    DefaultTestChain t;
    const auto       trxs = accountMakers(t, count);
+   // One block for all of them: left to itself the tester ends the open
+   // block at every request, which would give each transaction its own
+   t.setAutoBlockStart(false);
+   t.startBlock();
    std::vector<AsyncHttpReply> replies;
    for (const auto& trx : trxs)
       replies.push_back(pushAt(t, "block", PsszBody{trx}));
@@ -1833,7 +1843,16 @@ TEST_CASE("push_transaction at `block`: the reply carries the proof that the tra
          return checkInclusionProof(id, other, blockId);
       };
       CHECK(!changed([](InclusionProof& p) { p.place ^= 1; }));
-      CHECK(!changed([](InclusionProof& p) { p.leaves += 1; }));
+      // (The number of leaves is proven only where it changes the form
+      // of the path, PUSH-LEVELS.md: with 6 leaves or 7 the path from
+      // place 1 is the same. The place is proven under any number.)
+      for (std::uint32_t leaves = 0; leaves < 2 * proof.leaves + 3; ++leaves)
+         CHECK(!changed(
+             [leaves](InclusionProof& p)
+             {
+                p.leaves = leaves;
+                p.place ^= 1;
+             }));
       CHECK(!changed([](InclusionProof& p) { p.proofHash[7] ^= 1; }));
       CHECK(!changed([](InclusionProof& p) { p.header[p.header.size() / 2] ^= 1; }));
       if (!proof.siblings.empty())
@@ -1916,52 +1935,13 @@ TEST_CASE("push_transaction: no proof where there is none to give")
       CHECK(answer.outcome != "ok");
       CHECK(!answer.proof);
    }
-   SECTION("a block's row that is not a stored block: the answer without the proof, and no trap")
-   {
-      const auto trxs       = accountMakers(t, 2);
-      auto       blockReply = pushAt(t, "block", PsszBody{trxs[0]});
-      auto       finalReply = pushAt(t, "final", PsszBody{trxs[0]});
-      t.finishBlock();
-      const auto in = headOf(t);
-      REQUIRE(!!blockReply.get<PushReply>().proof);
-      // The row is spoiled where its parts lie (after the header): the
-      // tree made from it is not the header's
-      auto row = loggedRow(t, in.number);
-      row[row.size() - 40] ^= 0x55;
-      t.kvPutRaw(DbId::blockLog, blockLogKey(in.number), row);
-      // Answered from the record: the block, the trace, no proof
-      auto again = pushAt(t, "block", PsszBody{trxs[0]}).get<PushReply>();
-      CHECK(again.outcome == "ok");
-      REQUIRE(!!again.block);
-      CHECK(*again.block == in);
-      CHECK(!!again.trace);
-      CHECK(!again.proof);
-      // Cut short, and no row at all: the same
-      row.resize(row.size() / 2);
-      t.kvPutRaw(DbId::blockLog, blockLogKey(in.number), row);
-      CHECK(!pushAt(t, "block", PsszBody{trxs[0]}).get<PushReply>().proof);
-      // The blocks after it end as blocks do (onBlock reads the row for
-      // the answer at `final`), and that answer comes, without a proof
-      std::optional<PushReply> answer;
-      for (int i = 0; i < 8 && !answer; ++i)
-      {
-         t.startBlock();
-         t.finishBlock();
-         answer = finalReply.poll<PushReply>();
-      }
-      REQUIRE(!!answer);
-      CHECK(answer->level == "final");
-      CHECK(answer->outcome == "ok");
-      CHECK(!answer->proof);
-      // And the chain goes on: another transaction is applied and proven
-      auto later = pushAt(t, "block", PsszBody{trxs[1]});
-      t.finishBlock();
-      auto laterAnswer = later.get<PushReply>();
-      CHECK(laterAnswer.outcome == "ok");
-      REQUIRE(!!laterAnswer.block);
-      REQUIRE(!!laterAnswer.proof);
-      requireProves(t, trxs[1], *laterAnswer.block, *laterAnswer.proof);
-   }
+   // NOT HELD HERE: a block's row that is not a stored block (spoiled, cut
+   // short, absent) must give the answer without the proof, and no trap
+   // in onBlock. A test cannot show it at the service: a row this test
+   // writes to the block log is read back by the test, and the service's
+   // next request still reads the row as the node wrote it (both
+   // testers). What reads the row is held to such rows natively
+   // (libraries/psibase/common/tests/inclusion_proof.cpp).
 }
 
 // ---------------------------------------------------------------------
@@ -2062,7 +2042,13 @@ TEST_CASE("/tx_proof: a sender is given the proof; anyone else learns nothing")
       auto got = askProof(t, aliceSession, TxProofQuery{.id = id});
       CHECK(got.outcome == "proof");
       CHECK(got.block == std::optional{block});
-      CHECK(got.final == std::optional{false});
+      // (The record is still there: it is dropped a block after the
+      // block is final. And the block IS final by the chain's rule, its
+      // number is not above the head's commitNum: the tester's chain has
+      // one producer and every block commits itself, as its header says.
+      // The answer `final: false` is not shown by this test.)
+      REQUIRE(headerOf(t, in).commitNum == in);
+      CHECK(got.final == std::optional{true});
       REQUIRE(!!got.proof);
       CHECK(*got.proof == *answer.proof);
       requireProves(t, trx, *answer.block, *got.proof);
@@ -2071,7 +2057,7 @@ TEST_CASE("/tx_proof: a sender is given the proof; anyone else learns nothing")
       auto same = askProof(t, aliceSession, TxProofQuery{.id = id, .have = blockId});
       CHECK(same.outcome == "unchanged");
       CHECK(same.block == std::optional{block});
-      CHECK(same.final == std::optional{false});
+      CHECK(same.final == std::optional{true});
       CHECK(!same.proof);
       // With the id of another block (hers was undone): the proof
       auto other = blockId;
@@ -2278,7 +2264,7 @@ TEST_CASE("push_transaction: a failed trial's reply says who refused it and with
          CHECK(json.ends_with(
              ",\"refusal\":{\"cause\":\"service\",\"error\":{\"trxId\":\"" + idOf(trx) +
              "\",\"actionIndex\":1,\"service\":\"accounts\",\"method\":\"newaccount\",\"bytes\":\"" +
-             hexOfBytes(*answer.error) + "\"},\"text\":\"" + *answer.error + "\"}}"));
+             hexOfBytes(*answer.error) + "\"},\"text\":\"" + *answer.error + "\"},\"proof\":null}"));
       }
    }
    SECTION("the node's cause: the code, and the node's text")
@@ -2315,7 +2301,7 @@ TEST_CASE("push_transaction: a failed trial's reply says who refused it and with
          CHECK(json.ends_with(
              ",\"refusal\":{\"cause\":\"node\",\"error\":{\"trxId\":\"" + idOf(trx) +
              "\",\"actionIndex\":1,\"service\":\"alice\",\"method\":\"nop\",\"bytes\":\"" +
-             hexOfBytes({packed, 4}) + "\"},\"text\":\"" + *answer.error + "\"}}"));
+             hexOfBytes({packed, 4}) + "\"},\"text\":\"" + *answer.error + "\"},\"proof\":null}"));
       }
    }
    SECTION("a trial that passed has none")
@@ -2329,7 +2315,7 @@ TEST_CASE("push_transaction: a failed trial's reply says who refused it and with
       if (!binary)
       {
          INFO(json);
-         CHECK(json.ends_with(",\"error\":null,\"refusal\":null}"));
+         CHECK(json.ends_with(",\"error\":null,\"refusal\":null,\"proof\":null}"));
       }
    }
 }
@@ -2538,6 +2524,11 @@ TEST_CASE("push_transaction: the largest transactions a chain accepts")
       CHECK(*answer.block == headOf(t));
       REQUIRE(!!answer.proof);
       requireProves(t, trx, *answer.block, *answer.proof);
+      // The block holds the node's own first transaction before it, and
+      // its transactions are longer than the most that can be pushed
+      const auto block = fromStored(loggedRow(t, answer.block->number));
+      CHECK(block.transactions.size() == 2);
+      CHECK(psio::to_pssz(block.transactions).size() > SystemService::maxProofRowPushed);
    }
    SECTION("large, passes its trial and fails in the block: `failed` at once, with the error")
    {
