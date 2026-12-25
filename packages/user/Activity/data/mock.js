@@ -21,7 +21,7 @@
                 id: hex(32, i + 7),
                 actions: actions.map(([service, method, size]) => ({ sender: "alice", service, method, size })),
                 actionCount: actions.length,
-                tapos: { expiration: Math.floor((now - ago) / 1000) + 8, refBlockIndex: (i * 37) & 0xff, refBlockSuffix: 0x9a3c0000 + i, flags: 0 },
+                tapos: { expiration: Math.floor((now - ago) / 1000) + 8, flags: 0, refBlockIndex: (i * 37) & 0xff, claimBudget: 8192 },
                 claims: 1,
                 proofs: 1,
                 size: 180 + actions.length * 60,

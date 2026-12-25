@@ -16,6 +16,7 @@ from collections import namedtuple
 import json
 import psio
 from psibase import Action, Claim, Transaction, SignedTransaction, ServiceSchema
+import psibase
 
 class _LocalConnection(urllib3.connection.HTTPConnection):
     def __init__(self, *args, **kwargs):
@@ -621,9 +622,23 @@ class API:
         if isinstance(trx, Transaction):
             if keys is not None:
                 trx.claims += [Claim(**key.claim()) for key in keys]
+            if trx.claims:
+                # The budget for its proofs: one check of a signature for
+                # each claim, in the pair of the head it was built from
+                head = self._head_named(trx.tapos)
+                budget = psibase.claim_budget(head['claimGasLimit'], head['claimGasSetup'],
+                                              [psibase.SIGNATURE_CHECK_GAS] * len(trx.claims))
+                if budget is None:
+                    raise Exception("the chain's limit for proofs does not cover %d claims" % len(trx.claims))
+                trx.tapos.claimBudget = budget
+            named = self._block_id_named(trx.tapos) if keys else None
             trx = self.pack_transaction(trx)
-            digest = sha256(trx).digest()
-            signatures = [key.sign_prehashed(digest) for key in keys]
+            signatures = []
+            if keys:
+                # What a key signs: the hash over the transaction's id and
+                # the whole id of the block it names
+                digest = psibase.signed_hash(named, sha256(trx).digest())
+                signatures = [key.sign_prehashed(digest) for key in keys]
             return SignedTransaction(trx, signatures)
         else:
             if len(keys) != 0:
@@ -748,21 +763,45 @@ class API:
     _last_sequence = {}
 
     def head_tapos(self):
-        '''What /common/tapos/head gives of this node's head block:
-        refBlockIndex, refBlockSuffix, blockNum and time, all of one block.
-        An error if the node does not give the head's time there (no block
-        yet, or services that do not have it): nothing else is asked.'''
-        no_time = "the node's /common/tapos/head does not give the head's time"
+        '''What a signer reads before it signs (GET /common/tapos/head, one
+        packed record, all of one state): headNum, headTime (whole
+        seconds), the block to name (refBlockIndex, refBlockNum and its
+        whole id refBlockId, bytes), isFinal, and the pair a budget is
+        counted in (claimGasLimit, claimGasSetup). An error if the node
+        does not answer so (no block yet, or services that do not have
+        it): nothing else is asked.
+
+        The answer is remembered by its index: sign_transaction signs for
+        the block a transaction's header was built from.'''
+        no_head = "the node's /common/tapos/head does not give the head a signer reads"
         with  self.get('/common/tapos/head') as result:
             if result.status_code != 200:
-                raise RuntimeError('%s (HTTP %d: %s)' % (no_time, result.status_code, result.text.strip()))
+                raise RuntimeError('%s (HTTP %d: %s)' % (no_head, result.status_code, result.text.strip()))
             try:
-                head = result.json()
-            except ValueError:
-                head = None
-            if not isinstance(head, dict) or 'time' not in head or 'blockNum' not in head:
-                raise RuntimeError('%s (no `time` or no `blockNum` in its reply): %s' % (no_time, result.text.strip()))
-            return head
+                head = psibase.unpack_signing_head(result.content)
+            except ValueError as e:
+                raise RuntimeError('%s (%s)' % (no_head, e))
+        self.__dict__.setdefault('_signing_heads', {})[head['refBlockIndex']] = head
+        return head
+
+    def _head_named(self, tapos):
+        '''The head a transaction's header was built from: the last answer
+        of this node that named the block of its index. One is asked for if
+        none is remembered (a header a script wrote itself).'''
+        head = self.__dict__.get('_signing_heads', {}).get(tapos.refBlockIndex)
+        if head is None:
+            head = self.head_tapos()
+        return head
+
+    def _block_id_named(self, tapos):
+        '''The whole id of the block a transaction names, for signedHash. A
+        sign-in (do-not-broadcast) names no block: 32 zero bytes.'''
+        if tapos.flags & API.DO_NOT_BROADCAST:
+            return psibase.NO_BLOCK_ID
+        head = self._head_named(tapos)
+        if head['refBlockIndex'] != tapos.refBlockIndex:
+            raise Exception('the transaction names the block of index %d, and this node last named index %d: its id is not known here' % (tapos.refBlockIndex, head['refBlockIndex']))
+        return head['refBlockId']
 
     @staticmethod
     def _seconds(timestamp):
@@ -773,7 +812,7 @@ class API:
 
     def head_time(self):
         '''The time of this node's head block, in whole seconds since the epoch (rounded down)'''
-        return API._seconds(self.head_tapos()['time'])
+        return self.head_tapos()['headTime']
 
     def get_tapos(self, timeout=None, flags=0):
         '''Returns TaPoS for the current head block, in HASH mode: the
@@ -787,9 +826,10 @@ class API:
         transaction) the expiration is `timeout` seconds (10 unless given)
         after this computer's clock, as /login reads it.'''
         if flags & API.DO_NOT_BROADCAST:
-            with  self.get('/common/tapos/head') as result:
-                result.raise_for_status()
-                head = result.json()
+            # (a sign-in names no block: index 0, and its keys sign the
+            # hash with 32 zero bytes. The head is read for the pair.)
+            self.head_tapos()
+            index = 0
             expiration = time.time_ns() // 1000000000 + (10 if timeout is None else timeout)
         else:
             if timeout is None:
@@ -797,9 +837,11 @@ class API:
             if timeout > API.HASH_SIGN_AHEAD:
                 raise ValueError('a transaction may expire at most %d seconds after the head block (asked: %d): use get_sequenced_tapos for one that lives longer' % (API.HASH_SIGN_AHEAD, timeout))
             head = self.head_tapos()
-            expiration = API._seconds(head['time']) + timeout
-        return {'refBlockIndex': head['refBlockIndex'], 'refBlockSuffix': head['refBlockSuffix'],
-                'expiration': time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(expiration)), 'flags': flags}
+            index = head['refBlockIndex']
+            expiration = head['headTime'] + timeout
+        # (the budget is stated when the transaction is signed: 0 with no claim)
+        return {'expiration': time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(expiration)), 'flags': flags,
+                'refBlockIndex': index, 'claimBudget': 0}
 
     def get_sequenced_tapos(self, account, flags=0):
         '''Returns TaPoS for a SEQUENCED transaction whose first action
@@ -808,10 +850,10 @@ class API:
         process signed for the account, whichever is higher; it travels in
         the expiration field.'''
         head = self.head_tapos()
-        sequence = max(API._seconds(head['time']), API._last_sequence.get(account, 0) + 1)
+        sequence = max(head['headTime'], API._last_sequence.get(account, 0) + 1)
         API._last_sequence[account] = sequence
-        return {'refBlockIndex': head['refBlockIndex'], 'refBlockSuffix': head['refBlockSuffix'],
-                'expiration': time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(sequence)), 'flags': flags | API.SEQUENCED}
+        return {'expiration': time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(sequence)), 'flags': flags | API.SEQUENCED,
+                'refBlockIndex': head['refBlockIndex'], 'claimBudget': 0}
 
     def get_producers(self):
         '''Returns a tuple of (current producers, next producers). The next producers are empty except when the chain is in the process of changing block producers.'''

@@ -1,0 +1,752 @@
+// The rules of doc/consensus/claims.md (gofractally/psibase#3275), held to
+// the three vector files a generator wrote that imports neither node's
+// code: signed-transaction.json, claim-gas.json, code-id.json
+// (doc/consensus/vectors/claim_vectors.py). The Rust reader of the same
+// files is rust/psibase/tests/claims_vectors.rs; this is the C++ twin
+// (psibase/claims.hpp) held to the same bytes.
+//
+// Read here beyond what the Rust reader has today: the `header` cases of
+// signed-transaction.json (the 13 packed bytes, each way) and every packed
+// transaction, unpacked and packed back to the same bytes.
+
+#include <psibase/block.hpp>
+#include <psibase/claims.hpp>
+
+#include <catch2/catch_all.hpp>
+#include <rapidjson/document.h>
+
+#include <charconv>
+#include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+using namespace psibase;
+
+namespace
+{
+   using Json = rapidjson::Value;
+
+   rapidjson::Document load(const std::string& name)
+   {
+      const std::string path = std::string{PSIBASE_CLAIMS_VECTORS_DIR} + "/" + name;
+      INFO(path);
+      std::ifstream in{path, std::ios::binary};
+      REQUIRE(in.good());
+      std::string text{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+      rapidjson::Document doc;
+      doc.Parse(text.data(), text.size());
+      REQUIRE(!doc.HasParseError());
+      REQUIRE(doc.IsObject());
+      return doc;
+   }
+
+   std::string_view text(const Json& v)
+   {
+      REQUIRE(v.IsString());
+      return {v.GetString(), v.GetStringLength()};
+   }
+
+   // Lower-case hex, an even number of digits, and nothing else
+   std::vector<char> unhex(const Json& v)
+   {
+      const auto s = text(v);
+      REQUIRE(s.size() % 2 == 0);
+      auto nibble = [](char ch) -> unsigned
+      {
+         const bool digit = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+         REQUIRE(digit);
+         return ch <= '9' ? ch - '0' : ch - 'a' + 10;
+      };
+      std::vector<char> result;
+      for (std::size_t i = 0; i + 1 < s.size(); i += 2)
+         result.push_back(static_cast<char>(nibble(s[i]) * 16 + nibble(s[i + 1])));
+      return result;
+   }
+
+   Checksum256 hash(const Json& v)
+   {
+      const auto  bytes = unhex(v);
+      Checksum256 result;
+      REQUIRE(bytes.size() == result.size());
+      std::memcpy(result.data(), bytes.data(), result.size());
+      return result;
+   }
+
+   // A 64-bit integer, which the files write as decimal text
+   std::uint64_t n64(const Json& v)
+   {
+      const auto    s     = text(v);
+      std::uint64_t value = 0;
+      const auto    end   = std::from_chars(s.data(), s.data() + s.size(), value);
+      REQUIRE(end.ec == std::errc{});
+      REQUIRE(end.ptr == s.data() + s.size());
+      return value;
+   }
+
+   std::uint32_t n32(const Json& v)
+   {
+      REQUIRE(v.IsUint());
+      return v.GetUint();
+   }
+
+   std::uint16_t pattern16(const Json& v)
+   {
+      const auto n = n32(v);
+      REQUIRE(n <= 0xffff);
+      return static_cast<std::uint16_t>(n);
+   }
+
+   const Json& member(const Json& object, const char* name)
+   {
+      REQUIRE(object.IsObject());
+      INFO("member `" << name << "`");
+      REQUIRE(object.HasMember(name));
+      return object[name];
+   }
+
+   // The list `name` of the file, which is not empty
+   const Json& cases(const Json& file, const char* name)
+   {
+      const Json& list = member(file, name);
+      REQUIRE(list.IsArray());
+      REQUIRE(!list.Empty());
+      return list;
+   }
+
+   std::string nameOf(const Json& c)
+   {
+      return std::string{text(member(c, "name"))};
+   }
+
+   claim_gas::Record record(const Json& c)
+   {
+      return claim_gas::Record{
+          .current     = {.limit = n64(member(c, "limit")), .setup = n64(member(c, "setup"))},
+          .previous    = {.limit = n64(member(c, "previousLimit")),
+                          .setup = n64(member(c, "previousSetup"))},
+          .changeBlock = n32(member(c, "changeBlock")),
+      };
+   }
+}  // namespace
+
+TEST_CASE("claims: what a key signs is as the vectors say")
+{
+   const auto file = load("signed-transaction.json");
+   CHECK(text(member(file, "tag")) == transactionTag);
+   CHECK(transactionTag.size() == 22);
+   int                                              signIns = 0;
+   std::map<Checksum256, std::vector<Checksum256>> ids;
+   for (const auto& c : cases(file, "transactions").GetArray())
+   {
+      INFO(nameOf(c));
+      const auto packed = unhex(member(c, "transaction"));
+      const auto id     = sha256(packed.data(), packed.size());
+      CHECK(id == hash(member(c, "id")));
+      const auto blockId = hash(member(c, "blockId"));
+      if (member(c, "namedBlock").IsNull())
+      {
+         // no block is 32 zero bytes
+         CHECK(blockId == noBlockId);
+         ++signIns;
+      }
+      else
+      {
+         // An id begins with its block's number, most significant byte
+         // first
+         const auto number = n32(member(c, "namedBlock"));
+         for (int i = 0; i < 4; ++i)
+            CHECK(blockId[i] == static_cast<std::uint8_t>(number >> (24 - 8 * i)));
+      }
+      const auto preimage = signedHashPreimage(blockId, id);
+      CHECK(std::vector<char>(preimage.begin(), preimage.end()) == unhex(member(c, "preimage")));
+      CHECK(preimage.size() == 86);
+      CHECK(signedHash(blockId, id) == hash(member(c, "signedHash")));
+      // (the hash of the file's own 86 bytes, whatever this library made)
+      const auto written = unhex(member(c, "preimage"));
+      CHECK(sha256(written.data(), written.size()) == hash(member(c, "signedHash")));
+      ids[id].push_back(signedHash(blockId, id));
+   }
+   // one case names no block
+   CHECK(signIns == 1);
+   // The file holds one transaction on two forks: one id, two things to
+   // sign
+   bool twoForks = false;
+   for (const auto& [id, signedHashes] : ids)
+      if (signedHashes.size() == 2 && signedHashes[0] != signedHashes[1])
+         twoForks = true;
+   CHECK(twoForks);
+}
+
+namespace
+{
+   // The header a case states, member by member
+   Tapos stated(const Json& c)
+   {
+      // A signed 64-bit number of seconds, as decimal text
+      const auto   written = text(member(c, "expiration"));
+      std::int64_t seconds = 0;
+      const auto   end = std::from_chars(written.data(), written.data() + written.size(), seconds);
+      REQUIRE(end.ec == std::errc{});
+      REQUIRE(end.ptr == written.data() + written.size());
+      const auto flags   = n32(member(c, "flags"));
+      const auto index   = n32(member(c, "refBlockIndex"));
+      REQUIRE(flags <= 0xffff);
+      REQUIRE(index <= 0xff);
+      return Tapos{.expiration    = TimePointSec{Seconds{seconds}},
+                   .flags         = static_cast<std::uint16_t>(flags),
+                   .refBlockIndex = static_cast<std::uint8_t>(index),
+                   .claimBudget   = pattern16(member(c, "claimBudget"))};
+   }
+
+   bool same(const Tapos& a, const Tapos& b)
+   {
+      return a.expiration == b.expiration && a.flags == b.flags &&
+             a.refBlockIndex == b.refBlockIndex && a.claimBudget == b.claimBudget;
+   }
+}  // namespace
+
+TEST_CASE("claims: the header packs to the 13 bytes of the vectors, each way")
+{
+   const auto file = load("signed-transaction.json");
+   for (const auto& c : cases(file, "header").GetArray())
+   {
+      const auto packed = unhex(member(c, "packed"));
+      INFO(text(member(c, "packed")));
+      CHECK(packed.size() == 13);
+      const Tapos tapos = stated(c);
+      CHECK(psio::to_pssz(tapos) == packed);
+      REQUIRE(psio::validate_pssz<Tapos>(packed).ok());
+      CHECK(same(psio::from_pssz<Tapos>(packed), tapos));
+   }
+   // 13 bytes and no other number: one byte less or more is not a header.
+   const auto        one = unhex(member(cases(file, "header")[0], "packed"));
+   std::vector<char> shorter(one.begin(), one.end() - 1);
+   std::vector<char> longer = one;
+   longer.push_back(0);
+   CHECK(!psio::validate_pssz<Tapos>(shorter).ok());
+   CHECK(!psio::validate_pssz<Tapos>(longer).ok());
+}
+
+TEST_CASE("claims: the head a signer reads packs to the 67 bytes of the vectors, each way")
+{
+   const auto     file = load("signed-transaction.json");
+   std::set<bool> finals;
+   for (const auto& c : cases(file, "signingHead").GetArray())
+   {
+      INFO(nameOf(c));
+      const auto   written = text(member(c, "headTime"));
+      std::int64_t seconds = 0;
+      const auto   end = std::from_chars(written.data(), written.data() + written.size(), seconds);
+      REQUIRE(end.ec == std::errc{});
+      REQUIRE(end.ptr == written.data() + written.size());
+      const auto index = n32(member(c, "refBlockIndex"));
+      REQUIRE(index <= 0xff);
+      REQUIRE(member(c, "isFinal").IsBool());
+      const SigningHead head{.headNum       = n32(member(c, "headNum")),
+                             .headTime      = TimePointSec{Seconds{seconds}},
+                             .refBlockIndex = static_cast<std::uint8_t>(index),
+                             .refBlockNum   = n32(member(c, "refBlockNum")),
+                             .refBlockId    = hash(member(c, "refBlockId")),
+                             .isFinal       = member(c, "isFinal").GetBool(),
+                             .claimGasLimit = n64(member(c, "claimGasLimit")),
+                             .claimGasSetup = n64(member(c, "claimGasSetup"))};
+      const auto packed = unhex(member(c, "packed"));
+      CHECK(packed.size() == 67);
+      CHECK(psio::to_pssz(head) == packed);
+      REQUIRE(psio::validate_pssz<SigningHead>(packed).ok());
+      CHECK(psio::from_pssz<SigningHead>(packed) == head);
+      // The index it gives names the block it gives
+      CHECK(namedBlock(head.headNum, head.refBlockIndex) == std::optional{head.refBlockNum});
+      for (int i = 0; i < 4; ++i)
+         CHECK(head.refBlockId[i] == static_cast<std::uint8_t>(head.refBlockNum >> (24 - 8 * i)));
+      // It holds together, and with its index, its number or one of the
+      // id's first four bytes changed it does not
+      CHECK(head.namesItsBlock());
+      {
+         auto other = head;
+         other.refBlockIndex ^= 1;
+         CHECK(!other.namesItsBlock());
+         other = head;
+         other.refBlockNum ^= 1;
+         CHECK(!other.namesItsBlock());
+         for (int i = 0; i < 4; ++i)
+         {
+            other = head;
+            other.refBlockId[i] ^= 1;
+            CHECK(!other.namesItsBlock());
+         }
+         // (the rest of the id is not the signer's to judge)
+         other = head;
+         other.refBlockId[4] ^= 1;
+         CHECK(other.namesItsBlock());
+      }
+      finals.insert(head.isFinal);
+   }
+   // one head names a final block, one does not
+   CHECK(finals.size() == 2);
+}
+
+// What a sign-in's one action carries (LoginData) and the action's name
+TEST_CASE("claims: a sign-in's own data packs to the bytes of the vectors, each way")
+{
+   const auto  file = load("signed-transaction.json");
+   const auto& list = cases(file, "loginData");
+   REQUIRE(list.Size() >= 4);
+   std::set<std::vector<char>> distinct;
+   for (const auto& c : list.GetArray())
+   {
+      const std::string host{text(member(c, "rootHost"))};
+      INFO(host << " " << n32(member(c, "nonce")));
+      const LoginData data{.rootHost = host, .nonce = n32(member(c, "nonce"))};
+      const auto      packed = unhex(member(c, "packed"));
+      CHECK(psio::to_pssz(data) == packed);
+      REQUIRE(psio::validate_pssz<LoginData>(packed).ok());
+      const auto read = psio::from_pssz<LoginData>(packed);
+      CHECK(read.rootHost == data.rootHost);
+      CHECK(read.nonce == data.nonce);
+      CHECK(psio::to_pssz(MethodNumber{"loginSys"}) == unhex(member(c, "method")));
+      distinct.insert(packed);
+   }
+   CHECK(distinct.size() == list.Size());
+   // The sign-in among the transactions is that action whole, with the
+   // first case's data, and its header names no block
+   bool found = false;
+   for (const auto& c : cases(file, "transactions").GetArray())
+   {
+      if (!member(c, "namedBlock").IsNull())
+         continue;
+      const auto packed = unhex(member(c, "transaction"));
+      const auto trx    = psio::from_pssz<Transaction>(packed);
+      REQUIRE(trx.actions.size() == 1);
+      CHECK(trx.actions[0].method == MethodNumber{"loginSys"});
+      CHECK(trx.actions[0].rawData == unhex(member(list[0], "packed")));
+      CHECK(trx.tapos.refBlockIndex == 0);
+      CHECK((trx.tapos.flags & Tapos::do_not_broadcast_flag) != 0);
+      found = true;
+   }
+   CHECK(found);
+}
+
+// A transaction with its proofs, as it is sent: no subjectiveData
+TEST_CASE("claims: a signed transaction packs to the bytes of the vectors, each way")
+{
+   const auto  file = load("signed-transaction.json");
+   const auto& list = cases(file, "signedTransaction");
+   REQUIRE(list.Size() >= 5);
+   std::set<std::size_t> counts;
+   bool                  emptyProof = false;
+   for (const auto& c : list.GetArray())
+   {
+      INFO(nameOf(c));
+      const auto transaction = unhex(member(c, "transaction"));
+      REQUIRE(psio::validate_pssz<Transaction>(transaction).ok());
+      SignedTransaction trx;
+      trx.transaction = psio::shared_pssz<Transaction>{psio::from_pssz<Transaction>(transaction)};
+      REQUIRE(std::vector<char>(trx.transaction.data(),
+                                trx.transaction.data() + trx.transaction.size()) == transaction);
+      REQUIRE(member(c, "proofs").IsArray());
+      for (const auto& proof : member(c, "proofs").GetArray())
+      {
+         trx.proofs.push_back(unhex(proof));
+         emptyProof = emptyProof || trx.proofs.back().empty();
+      }
+      const auto packed = unhex(member(c, "packed"));
+      CHECK(psio::to_pssz(trx) == packed);
+      REQUIRE(psio::validate_pssz<SignedTransaction>(packed).ok());
+      const auto read = psio::from_pssz<SignedTransaction>(packed);
+      CHECK(std::vector<char>(read.transaction.data(),
+                              read.transaction.data() + read.transaction.size()) == transaction);
+      CHECK(read.proofs == trx.proofs);
+      CHECK(!read.subjectiveData.has_value());
+      counts.insert(trx.proofs.size());
+   }
+   // none, one and two proofs, and an empty one among them
+   CHECK(counts == std::set<std::size_t>{0, 1, 2});
+   CHECK(emptyProof);
+}
+
+// The block a node names for a signer (doc/consensus/claims.md, section
+// 8): the newest final block while the record still holds it (the head is
+// less than 128 blocks past it), otherwise the head, not final.
+TEST_CASE("claims: a node names the newest final block while its record holds it")
+{
+   auto idOf = [](std::uint32_t num)
+   {
+      Checksum256 id;
+      id.fill(0xc3);
+      for (int i = 0; i < 4; ++i)
+         id[i] = static_cast<std::uint8_t>(num >> (24 - 8 * i));
+      return id;
+   };
+   const TimePointSec    time{Seconds{1'800'000'000}};
+   const claim_gas::Pair pair{.limit = 77, .setup = 5};
+   // A record that holds every block from `from` to the head, as a node's
+   // does, and says which slot it was asked for
+   std::optional<std::uint8_t> asked;
+   auto headFor = [&](std::uint32_t head, std::uint32_t final, std::uint32_t from = 2)
+   {
+      asked.reset();
+      return signingHead(head, idOf(head), time, final, pair,
+                         [&](std::uint8_t slot) -> std::optional<Checksum256>
+                         {
+                            asked = slot;
+                            const auto named = namedBlock(head, slot);
+                            if (!named || *named < from)
+                               return std::nullopt;
+                            return idOf(*named);
+                         });
+   };
+   // The cases are the vectors' (one list for both languages)
+   const auto  file = load("signed-transaction.json");
+   const auto& list = cases(file, "headNamed");
+   REQUIRE(list.Size() >= 14);
+   std::set<bool> finals;
+   for (const auto& c : list.GetArray())
+   {
+      INFO(nameOf(c));
+      const auto head  = n32(member(c, "headNum"));
+      const auto final = n32(member(c, "finalNum"));
+      const auto from  = n32(member(c, "heldFrom"));
+      const auto index = n32(member(c, "refBlockIndex"));
+      const auto names = n32(member(c, "refBlockNum"));
+      REQUIRE(index <= 0xff);
+      REQUIRE(member(c, "isFinal").IsBool());
+      const auto got = headFor(head, final, from);
+      CHECK(got == SigningHead{.headNum       = head,
+                               .headTime      = time,
+                               .refBlockIndex = static_cast<std::uint8_t>(index),
+                               .refBlockNum   = names,
+                               .refBlockId    = idOf(names),
+                               .isFinal       = member(c, "isFinal").GetBool(),
+                               .claimGasLimit = 77,
+                               .claimGasSetup = 5});
+      CHECK(got.pair() == pair);
+      // The record is asked for one slot at most: the final block's
+      if (asked)
+         CHECK(*asked == (final & 0x7f));
+      // What it names is what its index names on that chain
+      CHECK(namedBlock(head, got.refBlockIndex) == std::optional{got.refBlockNum});
+      finals.insert(got.isFinal);
+   }
+   CHECK(finals.size() == 2);
+   // What a key signs for it is the hash with the named block's id
+   const auto  head = headFor(390, 387);
+   Checksum256 id;
+   id.fill(7);
+   CHECK(head.signedHash(id) == signedHash(idOf(387), id));
+
+   // The provisional numbers, and the pattern for one and two signatures
+   // under them: the smallest whose gas covers the setups and the checks
+   CHECK(claim_gas::defaultPair == claim_gas::Pair{.limit = 4'294'967'296, .setup = 100'000});
+   CHECK(claim_gas::signatureCheck == 50'000'000);
+   for (std::uint64_t signatures : {1u, 2u, 85u})
+   {
+      const std::vector<std::uint64_t> needs(signatures, claim_gas::signatureCheck);
+      const auto pattern = claim_gas::budget(claim_gas::defaultPair, needs);
+      REQUIRE(pattern.has_value());
+      const std::uint64_t needed = signatures * (100'000 + 50'000'000);
+      CHECK(claim_gas::gas(4'294'967'296, *pattern) >= needed);
+      CHECK(claim_gas::gas(4'294'967'296, static_cast<std::uint16_t>(*pattern - 1)) < needed);
+      // (and the transaction is then within its budget when each check
+      // uses all it may)
+      CHECK(claim_gas::settle(claim_gas::defaultPair, *pattern, needs));
+   }
+   // (86 signatures need more than the whole limit)
+   CHECK(claim_gas::budget(claim_gas::defaultPair,
+                           std::vector<std::uint64_t>(86, claim_gas::signatureCheck)) ==
+         std::nullopt);
+   CHECK(claim_gas::budget(claim_gas::defaultPair, {}) == std::optional{std::uint16_t{0}});
+}
+
+TEST_CASE("claims: each transaction of the vectors unpacks and packs back to its bytes")
+{
+   const auto file = load("signed-transaction.json");
+   for (const auto& c : cases(file, "transactions").GetArray())
+   {
+      INFO(nameOf(c));
+      const auto packed = unhex(member(c, "transaction"));
+      REQUIRE(psio::validate_pssz<Transaction>(packed).ok());
+      const auto trx = psio::from_pssz<Transaction>(packed);
+      CHECK(psio::to_pssz(trx) == packed);
+      // Its header is the one the case states.
+      CHECK(same(trx.tapos, stated(member(c, "tapos"))));
+   }
+}
+
+TEST_CASE("claims: the block an index names is as the vectors say")
+{
+   const auto file    = load("signed-transaction.json");
+   int        named   = 0;
+   int        nothing = 0;
+   for (const auto& c : cases(file, "namedBlock").GetArray())
+   {
+      const auto head  = n32(member(c, "head"));
+      const auto index = n32(member(c, "refBlockIndex"));
+      REQUIRE(index <= 0xff);
+      std::optional<std::uint32_t> expected;
+      if (!member(c, "names").IsNull())
+         expected = n32(member(c, "names"));
+      INFO("head " << head << ", index " << index);
+      CHECK(namedBlock(head, static_cast<std::uint8_t>(index)) == expected);
+      ++(expected ? named : nothing);
+   }
+   CHECK(named > 0);
+   CHECK(nothing > 0);
+}
+
+// The rule against a record kept slot by slot, as a node keeps it: after
+// each block becomes the head, every index names what its slot holds.
+TEST_CASE("claims: the block an index names is what the record holds")
+{
+   std::array<std::optional<std::uint32_t>, 256> held{};
+   const std::uint32_t                          last = 3 * 8192 + 300;
+   for (std::uint32_t head = firstBlock; head <= last; ++head)
+   {
+      const auto slots  = recentBlockSlots(head);
+      held[slots.recent] = head;
+      if (slots.old)
+         held[*slots.old] = head;
+      if (head < 400 || head % 8192 < 3 || head % 8192 > 8189 || head == last)
+      {
+         bool same = true;
+         for (std::uint32_t index = 0; index < 256; ++index)
+            if (namedBlock(head, static_cast<std::uint8_t>(index)) != held[index])
+            {
+               same = false;
+               INFO("head " << head << ", index " << index);
+               CHECK(namedBlock(head, static_cast<std::uint8_t>(index)) == held[index]);
+            }
+         CHECK(same);
+      }
+   }
+   // The slots a block writes
+   CHECK(recentBlockSlots(firstBlock) == RecentBlockSlots{2, std::uint8_t{0x80}});
+   CHECK(recentBlockSlots(3) == RecentBlockSlots{3, std::nullopt});
+   CHECK(recentBlockSlots(8192) == RecentBlockSlots{0, std::uint8_t{0x81}});
+   CHECK(recentBlockSlots(8193) == RecentBlockSlots{1, std::nullopt});
+   CHECK(recentBlockSlots(128 * 8192) == RecentBlockSlots{0, std::uint8_t{0x80}});
+   // A young chain has an old block to name: its first.
+   CHECK(namedBlock(firstBlock, 0x80) == std::optional<std::uint32_t>{firstBlock});
+   CHECK(namedBlock(8191, 0x80) == std::optional<std::uint32_t>{firstBlock});
+   CHECK(namedBlock((1u << 20) - 1, 0x80) == std::optional<std::uint32_t>{firstBlock});
+   CHECK(namedBlock(8191, 0x81) == std::nullopt);
+   CHECK(namedBlock(1, 0x80) == std::nullopt);
+   CHECK(namedBlock(1, 1) == std::nullopt);
+   // And far along, where the slots of old blocks have come round: the
+   // newest multiple of 8,192 whose quotient has the index's low 7 bits.
+   const std::uint32_t head = (1u << 20) + 5 * 8192 + 17;
+   CHECK(namedBlock(head, 0x80) == std::optional<std::uint32_t>{1u << 20});
+   CHECK(namedBlock(head, 0x85) == std::optional<std::uint32_t>{(1u << 20) + 5 * 8192});
+   CHECK(namedBlock(head, 0x86) == std::optional<std::uint32_t>{6 * 8192});
+   CHECK(namedBlock(head, 17) == std::optional<std::uint32_t>{head});
+   CHECK(namedBlock(head, 18) == std::optional<std::uint32_t>{head - 127});
+}
+
+TEST_CASE("claims: the budget pattern is as the vectors say")
+{
+   const auto file = load("claim-gas.json");
+   CHECK(member(file, "top").GetUint64() == claim_gas::top);
+   CHECK(n32(member(file, "reach")) == claim_gas::reach);
+   CHECK(claim_gas::value(0xffff) == claim_gas::top);
+   for (const auto& c : cases(file, "value").GetArray())
+   {
+      const auto pattern = pattern16(member(c, "pattern"));
+      INFO("pattern " << pattern);
+      REQUIRE(member(c, "value").IsUint64());
+      CHECK(claim_gas::value(pattern) == member(c, "value").GetUint64());
+   }
+   for (const auto& c : cases(file, "gas").GetArray())
+   {
+      const auto pattern = pattern16(member(c, "pattern"));
+      const auto limit   = n64(member(c, "limit"));
+      INFO("limit " << limit << ", pattern " << pattern);
+      CHECK(claim_gas::gas(limit, pattern) == n64(member(c, "gas")));
+   }
+   for (const auto& c : cases(file, "smallest").GetArray())
+   {
+      const auto limit  = n64(member(c, "limit"));
+      const auto needed = n64(member(c, "needed"));
+      std::optional<std::uint16_t> expected;
+      if (!member(c, "pattern").IsNull())
+         expected = pattern16(member(c, "pattern"));
+      INFO("limit " << limit << ", needed " << needed);
+      CHECK(claim_gas::smallest(limit, needed) == expected);
+   }
+}
+
+// Every pattern is a larger value than the one before it, and `smallest`
+// gives the one pattern that is enough while the one before it is not.
+TEST_CASE("claims: a larger pattern is never less gas and the smallest is the smallest")
+{
+   bool rising = true;
+   for (std::uint32_t pattern = 0; pattern < 0xffff; ++pattern)
+      if (!(claim_gas::value(static_cast<std::uint16_t>(pattern)) <
+            claim_gas::value(static_cast<std::uint16_t>(pattern + 1))))
+      {
+         rising = false;
+         INFO("pattern " << pattern);
+         CHECK(false);
+      }
+   CHECK(rising);
+   const std::uint64_t most = ~std::uint64_t{0};
+   for (const std::uint64_t limit :
+        {std::uint64_t{1}, std::uint64_t{953}, claim_gas::top, std::uint64_t{1'000'000'000}, most})
+   {
+      CHECK(claim_gas::gas(limit, 0xffff) == limit);
+      CHECK(claim_gas::gas(limit, 0) == 0);
+      for (const std::uint64_t needed : {std::uint64_t{0}, std::uint64_t{1}, limit / 3, limit - 1, limit})
+      {
+         INFO("limit " << limit << ", needed " << needed);
+         const auto pattern = claim_gas::smallest(limit, needed);
+         REQUIRE(pattern.has_value());
+         CHECK(claim_gas::gas(limit, *pattern) >= needed);
+         if (*pattern > 0)
+            CHECK(claim_gas::gas(limit, static_cast<std::uint16_t>(*pattern - 1)) < needed);
+      }
+      if (limit < most)
+         CHECK(claim_gas::smallest(limit, limit + 1) == std::nullopt);
+   }
+}
+
+TEST_CASE("claims: the limit in force and when it may change are as the vectors say")
+{
+   const auto file     = load("claim-gas.json");
+   int        current  = 0;
+   int        previous = 0;
+   for (const auto& c : cases(file, "inForce").GetArray())
+   {
+      const auto rec = record(c);
+      std::optional<std::uint32_t> named;
+      if (!member(c, "namedBlock").IsNull())
+         named = n32(member(c, "namedBlock"));
+      const auto            pair = claim_gas::inForce(rec, named);
+      const claim_gas::Pair expected{.limit = n64(member(c, "limitInForce")),
+                                     .setup = n64(member(c, "setupInForce"))};
+      INFO(text(member(c, "record")));
+      CHECK(pair == expected);
+      if (rec.current != rec.previous)
+         ++(pair == rec.current ? current : previous);
+   }
+   // both pairs are in force in some case
+   CHECK(current > 0);
+   CHECK(previous > 0);
+   int accepted = 0;
+   int refused  = 0;
+   for (const auto& c : cases(file, "change").GetArray())
+   {
+      INFO(nameOf(c));
+      const bool may     = claim_gas::mayChange(record(c), n32(member(c, "block")));
+      const auto outcome = text(member(c, "outcome"));
+      REQUIRE((outcome == "accepted" || outcome == "refused"));
+      CHECK(may == (outcome == "accepted"));
+      ++(outcome == "accepted" ? accepted : refused);
+   }
+   CHECK(accepted > 0);
+   CHECK(refused > 0);
+   // A change keeps what was in force as the previous pair.
+   const claim_gas::Record first{.current = {10, 1}, .previous = {10, 1}, .changeBlock = 0};
+   const auto              second = claim_gas::changed(first, 700, {20, 2});
+   CHECK(claim_gas::inForce(second, 699) == first.current);
+   CHECK(claim_gas::inForce(second, 700) == claim_gas::Pair{20, 2});
+   CHECK(claim_gas::inForce(second, std::nullopt) == claim_gas::Pair{20, 2});
+   // (a block before the last change is no time for another)
+   CHECK(!claim_gas::mayChange(second, 699));
+}
+
+TEST_CASE("claims: the sum over a transaction's claims is as the vectors say")
+{
+   const auto            file = load("claim-gas.json");
+   std::set<std::string> outcomes;
+   for (const auto& c : cases(file, "budget").GetArray())
+   {
+      INFO(nameOf(c));
+      const claim_gas::Pair pair{.limit = n64(member(c, "limit")), .setup = n64(member(c, "setup"))};
+      const auto            pattern = pattern16(member(c, "claimBudget"));
+      std::vector<std::uint64_t> used;
+      REQUIRE(member(c, "used").IsArray());
+      for (const auto& u : member(c, "used").GetArray())
+         used.push_back(n64(u));
+      CHECK(claim_gas::gas(pair.limit, pattern) == n64(member(c, "gas")));
+      const auto  settled = claim_gas::settle(pair, pattern, used);
+      std::string outcome;
+      if (settled)
+      {
+         CHECK(settled.gas == n64(member(c, "billed")));
+         outcome = "accepted";
+      }
+      else
+      {
+         CHECK(member(c, "billed").IsNull());
+         outcome = "refused: " + std::string{to_string(*settled.refusal)};
+      }
+      CHECK(outcome == text(member(c, "outcome")));
+      outcomes.insert(outcome);
+   }
+   // accepted and each of the four refusals
+   CHECK(outcomes.size() == 5);
+   // A budget that is exactly the setup of its claims is enough, and leaves
+   // the runs nothing. (The file has no such case.) Under the limit `top`
+   // the pattern 100 states 100.
+   const claim_gas::Pair     exact{.limit = claim_gas::top, .setup = 50};
+   const std::uint64_t       none[]  = {0, 0};
+   const std::uint64_t       one[]   = {1, 0};
+   const std::uint64_t       three[] = {0, 0, 0};
+   CHECK(claim_gas::runLimit(exact, 100, 2) == claim_gas::Outcome{.gas = 0});
+   CHECK(claim_gas::settle(exact, 100, none) == claim_gas::Outcome{.gas = 100});
+   CHECK(claim_gas::settle(exact, 100, one).refusal ==
+         std::optional{claim_gas::Refusal::runOver});
+   CHECK(claim_gas::settle(exact, 100, three).refusal ==
+         std::optional{claim_gas::Refusal::underSetup});
+}
+
+TEST_CASE("claims: the id of code and its binding are as the vectors say")
+{
+   const auto file = load("code-id.json");
+   for (const auto& c : cases(file, "ids").GetArray())
+   {
+      INFO(nameOf(c));
+      const auto code     = unhex(member(c, "code"));
+      const auto codeHash = sha256(code.data(), code.size());
+      CHECK(codeHash == hash(member(c, "codeHash")));
+      const auto id      = codeId(codeHash);
+      const auto written = unhex(member(c, "codeId"));
+      REQUIRE(written.size() == id.size());
+      CHECK(std::memcmp(written.data(), id.data(), id.size()) == 0);
+   }
+   std::set<std::string> outcomes;
+   for (const auto& c : cases(file, "binding").GetArray())
+   {
+      INFO(nameOf(c));
+      const auto                 put = hash(member(c, "put"));
+      std::optional<Checksum256> bound;
+      if (!member(c, "bound").IsNull())
+      {
+         // The case is about ONE id: what is bound has the id of what is
+         // put.
+         const auto id      = codeId(put);
+         const auto written = unhex(member(member(c, "bound"), "codeId"));
+         REQUIRE(written.size() == id.size());
+         CHECK(std::memcmp(written.data(), id.data(), id.size()) == 0);
+         bound = hash(member(member(c, "bound"), "codeHash"));
+      }
+      const auto refusal = bindCodeId(bound ? &*bound : nullptr, put);
+      CHECK(std::string_view{refusal ? "refused" : "accepted"} == text(member(c, "outcome")));
+      // What the id is bound to afterwards: the code put where it was
+      // accepted, what it was before where it was refused.
+      const auto after = refusal ? bound : std::optional<Checksum256>{put};
+      if (after)
+         CHECK(hash(member(member(c, "after"), "codeHash")) == *after);
+      else
+         CHECK(member(c, "after").IsNull());
+      outcomes.insert(refusal ? std::string{to_string(*refusal)} : std::string{"accepted"});
+   }
+   // accepted, taken and zero
+   CHECK(outcomes.size() == 3);
+}

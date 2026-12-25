@@ -138,7 +138,7 @@
         // (A sequenced transaction carries its sequence where the expiration is: common-lib tapos.ts `SEQUENCED_FLAG`.)
         const sequenced = (t.flags & 2) !== 0;
         return [
-            ["Names block", `slot ${t.refBlockIndex}, ending ${(t.refBlockSuffix >>> 0).toString(16).padStart(8, "0")}`],
+            ["Names block", `slot ${t.refBlockIndex}`],
             sequenced ? ["Sequence", count(t.expiration)] : ["Good until", new Date(t.expiration * 1000).toISOString().replace(".000Z", "Z")],
         ];
     };

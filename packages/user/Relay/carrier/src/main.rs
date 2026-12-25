@@ -35,7 +35,9 @@
 
 use anyhow::{anyhow, bail, Context};
 use clap::Parser;
-use psibase::{AccountNumber, Action, ServiceWrapper, SignedTransaction, Tapos, Transaction};
+use psibase::{
+    AccountNumber, Action, ServiceWrapper, SignedTransaction, SigningHead, Transaction,
+};
 use relay_core::{
     hex, message_key, unhex, unhex32, ChainId, ClaimProof, Record, RelayClaim, RelayProof, Voided,
 };
@@ -159,10 +161,11 @@ impl Node {
     /// The header of a transaction signed now: HASH mode
     /// (gofractally/psibase#2512). The carrier is software that signs and
     /// sends at once: the transaction expires eight seconds after the
-    /// receiving chain's HEAD BLOCK'S time, read with the reference block
-    /// in one answer of its node. This computer's clock is not read.
-    async fn tapos(&self) -> anyhow::Result<Tapos> {
-        psibase::get_hash_tapos(&self.root, self.client.clone()).await
+    /// receiving chain's HEAD BLOCK'S time, read with the block it names
+    /// and signs for in one answer of its node (gofractally/psibase#3275).
+    /// This computer's clock is not read.
+    async fn head(&self) -> anyhow::Result<SigningHead> {
+        psibase::get_signing_head(&self.root, self.client.clone()).await
     }
 }
 
@@ -234,15 +237,28 @@ impl Carrier<'_> {
         // signed again, once, if that chain says the expiration is outside
         // its window (its head moved on between the reading and the push).
         psibase::with_one_resign(|| async {
+            let head = self.to.head().await?;
+            // One budget for all its claims: the carried proofs' and the
+            // carrier's own signature.
+            let tapos = head.hash_tapos_for(claims.len()).ok_or_else(|| {
+                anyhow!(
+                    "the receiving chain's limit does not cover the checks of {} claims",
+                    claims.len()
+                )
+            })?;
             let trx = Transaction {
-                tapos: self.to.tapos().await?,
+                tapos,
                 actions: actions.clone(),
                 claims: claims.clone(),
             };
             let packed = psio::to_pssz(&trx);
             let mut proofs = carried.clone();
             if let Some(key) = &self.key {
-                proofs.push(key.sign(&packed));
+                // The key signs for the block the header names
+                let to_sign = head
+                    .bytes_to_sign(&packed)
+                    .ok_or_else(|| anyhow!(psibase::NOT_THE_HEADS_BLOCK))?;
+                proofs.push(key.sign(&to_sign));
             }
             let signed = SignedTransaction {
                 transaction: psio::pssz::Nested::unchecked(packed),

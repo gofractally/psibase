@@ -117,9 +117,11 @@ namespace psibase
    // * Reference block's number must be either:
    //    * One of the most-recent 128 blocks. For this case, refBlockIndex = blockNum & 0x7f
    //    * A multiple of 8192. For this case, refBlockIndex = (blockNum >> 13) | 0x80
-   // * refBlockSuffix = last 4 bytes of the block ID, bit-casted to uint32_t.
+   // * The whole id of that block is part of what the transaction's keys
+   //   sign (psibase/claims.hpp, signedHash): a transaction signed for a
+   //   block verifies on no chain without that block.
    //
-   // Transact maintains block suffixes for:
+   // The node keeps the whole ids (its record of recent blocks) of:
    // * The most-recent 128 blocks. This allows transactions to depend on other recent transactions.
    // * The most-recent 128 blocks which have block numbers which are a multiple of 8192. This gives
    //   users which sign transactions offline plenty of time to do so.
@@ -151,15 +153,21 @@ namespace psibase
       static constexpr uint16_t valid_flags    = 0x0003;
 
       TimePointSec expiration;
-      uint32_t     refBlockSuffix = 0;
-      uint16_t     flags          = 0;
-      uint8_t      refBlockIndex  = 0;
+      uint16_t     flags = 0;
+      // The block the transaction names: a slot of the record of recent
+      // blocks (psibase/claims.hpp, namedBlock). The block's whole id is
+      // part of what a key signs (signedHash), so no part of it is here.
+      uint8_t refBlockIndex = 0;
+      // The budget for the transaction's proofs: a pattern of the chain's
+      // limit (psibase/claims.hpp, claim_gas). 0 where it has no claim.
+      uint16_t claimBudget = 0;
+      // 13 bytes packed (doc/consensus/claims.md)
       PSIO_REFLECT(Tapos,
                    definitionWillNotChange(),
                    expiration,
-                   refBlockSuffix,
                    flags,
-                   refBlockIndex)
+                   refBlockIndex,
+                   claimBudget)
    };
 
    // TODO: separate native-defined fields from service-defined fields

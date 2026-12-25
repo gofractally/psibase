@@ -1,86 +1,177 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import type { HeadTapos } from "../../../CommonApi/common/packages/common-lib/src/tapos";
-import { type Bytes, NOT_IN_TIME, type Node, OUT_OF_FUEL, type Sent, type Unsigned, isFuelRefusal, isTimeRefusal, refusalOf, sendFresh } from "./create";
+import { methodToNumber } from "../../../../../external/psio/js/src/compress-name";
+import { accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
+import { SIGNATURE_CHECK_GAS, type SigningHead, budgetOutcome } from "../../../CommonApi/common/packages/common-lib/src/transaction-bytes";
+import { type Bytes, LIMIT_TOO_SMALL, NOT_IN_TIME, type Node, OUT_OF_FUEL, type Sent, askHead, failedReply, isFuelRefusal, isTimeRefusal, refusalOf, sendFresh } from "./create";
+import { make, open, sign } from "./link";
+import { FILE_HEAD, FILE_HEADS, type Read, fromHex, headOfCase, preimageOf, readSigned, toHex, wireOf } from "./new-form.testkit";
 
-const ACTION = { sender: "cred-sys", service: "invite", method: "newAccount", rawData: "00" };
-const CLAIM = { service: "verify-r1", rawData: "aa" };
+const ACTION = { sender: "cred-sys", service: "invite", method: "newAccount", rawData: "0401000000ff" };
 const TOO_EARLY = "transaction was submitted too early: it may expire at most 10 seconds after the block's time";
 const EXPIRED = "transaction has expired";
+/** What a chain says of a transaction that names a block it does not hold: the node's words, and Transact's. */
+const OTHER_BLOCK = ["the transaction names a block this chain does not hold", "transaction references non-existing block"];
+/** The chain's time in the tests: 2027-01-15T08:00:00Z, in seconds. */
+const S = 1_800_000_000;
 
-const headAt = (time: string, blockNum = 135): HeadTapos => ({ refBlockIndex: blockNum & 0x7f, refBlockSuffix: 3141592653, blockNum, time });
+// THE INVITE'S KEY: a real one, opened as the accept page opens it (link.ts), so that the proof in what is sent
+// is checked as a signature and not as a word a double returned.
+let KEY: { sign: CryptoKey; publicKey: Bytes };
+let VERIFY: CryptoKey;
+beforeAll(async () => {
+    const made = await make();
+    KEY = (await open(made.sealed, made.secret))!;
+    VERIFY = await crypto.subtle.importKey("spki", KEY.publicKey, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+});
+const claim = () => ({ service: "verify-r1", rawData: toHex(KEY.publicKey) });
 
-/** A node whose chain's time is `clock.time`, and which answers each sending with the next of `answers`. */
-const nodeOf = (clock: { time: string; blockNum?: number }, answers: Sent[]) => {
+type Clock = { seconds: number; index?: number; limit?: bigint };
+/** The whole id of the block a head names at `index`: one no other index has. */
+const blockIdOf = (index: number) => Uint8Array.from({ length: 32 }, (_, i) => (index + i + 1) & 0xff);
+/** The head of a chain whose time is `seconds`, naming the block at `index`, under the pair of the file's first head unless `limit` says otherwise. */
+const headAt = ({ seconds, index = 7, limit = FILE_HEAD.claimGasLimit }: Clock): SigningHead => ({ ...FILE_HEAD, headTime: BigInt(seconds), refBlockIndex: index, refBlockId: blockIdOf(index), claimGasLimit: limit });
+const headerOf = ({ tapos }: Read) => ({ expiration: tapos.expiration, flags: tapos.flags, refBlockIndex: tapos.refBlockIndex });
+
+/**
+ * A node whose chain is at `clock`, and which answers each sending with the next of `answers`. `log`: every asking
+ * of the node and of the key, in order; `heads`: each head it answered; `handed`: what the key was handed to sign;
+ * `sent`: each sending, read back with psio's records (new-form.testkit.ts), not with the module that packed it.
+ */
+const nodeOf = (clock: Clock, answers: Sent[]) => {
     const log: string[] = [];
-    const signed: Unsigned[] = [];
+    const heads: SigningHead[] = [];
+    const handed: Bytes[] = [];
+    const sent: Read[] = [];
     const node: Node = {
         head: async () => {
             log.push("head");
-            return headAt(clock.time, clock.blockNum);
+            heads.push(headAt(clock));
+            return heads[heads.length - 1];
         },
-        pack: async (transaction) => {
-            log.push("pack");
-            return new TextEncoder().encode(JSON.stringify(transaction)) as Bytes;
-        },
-        sign: async (packed) => {
+        sign: async (bytes) => {
             log.push("sign");
-            signed.push(JSON.parse(new TextDecoder().decode(packed)));
-            return `proof-${signed.length}`;
+            handed.push(bytes);
+            return sign(KEY.sign, bytes);
         },
-        packSigned: async (whole) => {
-            log.push("packSigned");
-            return new TextEncoder().encode(JSON.stringify(whole)) as Bytes;
-        },
-        send: async () => {
+        send: async (bytes) => {
             log.push("send");
+            sent.push(readSigned(bytes));
             return answers.shift() ?? { ok: false, why: "no answer left" };
         },
     };
-    return { node, log, signed };
+    return { node, log, heads, handed, sent };
 };
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+});
 
-describe("the creating transaction's header", () => {
-    it("is hash mode, 8 seconds after the HEAD's time, with the head's reference block", async () => {
-        const { node, signed } = nodeOf({ time: "2027-01-15T08:00:00.750000Z", blockNum: 135 }, [{ ok: true }]);
-        expect(await sendFresh(node, ACTION, CLAIM)).toEqual({ ok: true });
-        expect(signed).toEqual([
-            {
-                tapos: { refBlockIndex: 7, refBlockSuffix: 3141592653, flags: 0, expiration: "2027-01-15T08:00:08Z" },
-                actions: [ACTION],
-                claims: [CLAIM],
-            },
+// THE CREATING TRANSACTION, as doc/consensus/claims.md has it (sections 2, 3 and 8): packed by the page itself,
+// with the 13-byte header, a budget counted in the head's pair, and signed for the whole id of the block it names.
+describe("the creating transaction", () => {
+    it("is hash mode: it ends 8 seconds after the HEAD's time, carries no flag, and names the block the head gives", async () => {
+        const { node, sent } = nodeOf({ seconds: S, index: 7 }, [{ ok: true }]);
+        await sendFresh(node, ACTION, claim());
+        expect(sent.map(headerOf)).toEqual([{ expiration: BigInt(S + 8), flags: 0, refBlockIndex: 7 }]);
+    });
+
+    for (const limit of [FILE_HEAD.claimGasLimit, FILE_HEAD.claimGasLimit * 2n])
+        it(`states the smallest budget that covers one setup and one signature check under the head's pair (limit ${limit})`, async () => {
+            const { node, sent } = nodeOf({ seconds: S, limit }, [{ ok: true }]);
+            await sendFresh(node, ACTION, claim());
+            expect(budgetOutcome(limit, FILE_HEAD.claimGasSetup, sent[0].tapos.claimBudget, [SIGNATURE_CHECK_GAS]).refused).toBeNull();
+            expect(budgetOutcome(limit, FILE_HEAD.claimGasSetup, sent[0].tapos.claimBudget - 1, [SIGNATURE_CHECK_GAS]).refused).toBe("a run is over the budget");
+        });
+
+    it("has the one action, by the numbers of its names, with its bytes as they were given", async () => {
+        const { node, sent } = nodeOf({ seconds: S }, [{ ok: true }]);
+        await sendFresh(node, ACTION, claim());
+        expect(sent[0].actions.map((a) => [a.sender, a.service, a.method, toHex(a.rawData)])).toEqual([
+            [accountNumber("cred-sys"), accountNumber("invite"), methodToNumber("newAccount"), "0401000000ff"],
         ]);
+    });
+
+    it("has one claim: the invite's key, checked by the service the page names (its account number, least significant byte first)", async () => {
+        const { node, sent } = nodeOf({ seconds: S }, [{ ok: true }]);
+        await sendFresh(node, ACTION, claim());
+        expect(sent[0].claims.map((c) => [toHex(c.verifier), toHex(c.rawData)])).toEqual([[wireOf(accountNumber("verify-r1")), toHex(KEY.publicKey)]]);
+    });
+
+    it("hands the key the 86 bytes whose hash it signs: the tag, the WHOLE id of the block it names, the transaction's id", async () => {
+        const { node, heads, handed, sent } = nodeOf({ seconds: S }, [{ ok: true }]);
+        await sendFresh(node, ACTION, claim());
+        expect(handed.map(toHex)).toEqual([toHex(preimageOf(sent[0].transaction, heads[0].refBlockId))]);
+    });
+
+    it("carries one proof: the key's signature for the block it names", async () => {
+        const { node, heads, sent } = nodeOf({ seconds: S }, [{ ok: true }]);
+        await sendFresh(node, ACTION, claim());
+        expect(sent[0].proofs.map((proof) => proof.length)).toEqual([64]);
+        expect(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, VERIFY, sent[0].proofs[0], preimageOf(sent[0].transaction, heads[0].refBlockId))).toBe(true);
     });
 
     it("never reads this computer's clock", async () => {
         // The computer believes it is 2031; the chain is in 2027.
         const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2031-06-01T00:00:00Z"));
-        const { node, signed } = nodeOf({ time: "2027-01-15T08:00:00.000000Z" }, [{ ok: true }]);
-        await sendFresh(node, ACTION, CLAIM);
-        expect(signed[0].tapos.expiration).toBe("2027-01-15T08:00:08Z");
+        const { node, sent } = nodeOf({ seconds: S }, [{ ok: true }]);
+        await sendFresh(node, ACTION, claim());
+        expect(sent[0].tapos.expiration).toBe(BigInt(S + 8));
         expect(now).not.toHaveBeenCalled();
     });
 
-    it("is built after the prompt: from the head when the keys arrive, not when the page was opened", async () => {
-        const clock = { time: "2027-01-15T08:00:00.000000Z", blockNum: 100 };
-        const { node, log, signed } = nodeOf(clock, [{ ok: true }]);
-        // The person presses; the vault's window shows the passkey's prompt.
-        let answerPrompt!: () => void;
-        const prompt = new Promise<void>((resolve) => (answerPrompt = resolve));
-        const created = prompt.then(() => sendFresh(node, ACTION, CLAIM));
-        await Promise.resolve();
-        // While the prompt is open nothing is read, made or signed.
-        expect(log).toEqual([]);
-        // The person takes 45 seconds over it; the chain goes on.
-        clock.time = "2027-01-15T08:00:45.000000Z";
-        clock.blockNum = 145;
-        answerPrompt();
-        expect(await created).toEqual({ ok: true });
-        expect(log).toEqual(["head", "pack", "sign", "packSigned", "send"]);
-        expect(signed[0].tapos).toEqual({ refBlockIndex: 145 & 0x7f, refBlockSuffix: 3141592653, flags: 0, expiration: "2027-01-15T08:00:53Z" });
+    it("reads the head when it is called, once, and asks the node nothing else before it sends: no head of an earlier press is kept", async () => {
+        const clock = { seconds: S, index: 100 };
+        const { node, log, sent } = nodeOf(clock, [{ ok: false, why: "account already exists" }, { ok: true }]);
+        // An earlier press (the name was taken a moment before): it read the head of its own moment.
+        await sendFresh(node, ACTION, claim());
+        // The person chooses another name and takes 45 seconds over the passkey; the chain goes on.
+        clock.seconds = S + 45;
+        clock.index = 17;
+        log.length = 0;
+        await sendFresh(node, ACTION, claim());
+        expect(log).toEqual(["head", "sign", "send"]);
+        expect(headerOf(sent[1])).toEqual({ expiration: BigInt(S + 53), flags: 0, refBlockIndex: 17 });
+    });
+});
+
+// THE SIGNING HEAD AS THE PAGE ASKS FOR IT (section 8): `GET /common/tapos/head` answers packed bytes; the cases
+// are those of doc/consensus/vectors/signed-transaction.json, read from the file.
+describe("the node's signing head, asked by the page", () => {
+    /** A node that answers `bytes` with `status`; `asked`: what each asking was made with. */
+    const answering = (bytes: Uint8Array, status = 200, asked: unknown[][] = []) =>
+        vi.stubGlobal("fetch", async (...args: unknown[]) => {
+            asked.push(args);
+            return { ok: status >= 200 && status < 300, status, arrayBuffer: async () => Uint8Array.from(bytes).buffer };
+        });
+
+    for (const c of FILE_HEADS)
+        it(`reads ${c.name} from the bytes the node answers`, async () => {
+            answering(fromHex(c.packed));
+            expect(await askHead()).toEqual(headOfCase(c));
+        });
+
+    it("asks this page's own host, once, and never a cache", async () => {
+        const asked: unknown[][] = [];
+        answering(fromHex(FILE_HEADS[0].packed), 200, asked);
+        await askHead();
+        expect(asked).toEqual([["/common/tapos/head", { cache: "no-store" }]]);
+    });
+
+    it("says in its own words that the network did not answer, with the status", async () => {
+        answering(new TextEncoder().encode("Not Found"), 404);
+        await expect(askHead()).rejects.toThrow("the network did not say where its chain is (404)");
+    });
+
+    it("takes no answer that is a byte short of a head", async () => {
+        answering(fromHex(FILE_HEADS[0].packed).slice(0, 66));
+        await expect(askHead()).rejects.toThrow("not a packed signing head");
+    });
+
+    it("takes no answer that has a byte after the head", async () => {
+        answering(Uint8Array.of(...fromHex(FILE_HEADS[0].packed), 0));
+        await expect(askHead()).rejects.toThrow("not a packed signing head");
     });
 });
 
@@ -116,54 +207,116 @@ describe("a refusal of the header's time", () => {
         expect(refusalOf(403, "")).toBe("closed");
     });
 
+    /** Two signings: the first refused with `refusal`, by which time the chain is 20 seconds and 20 blocks on. */
+    const twice = async (refusal: string) => {
+        const clock = { seconds: S, index: 100 };
+        const made = nodeOf(clock, [{ ok: false, why: refusal }, { ok: true }]);
+        const send = made.node.send;
+        made.node.send = async (bytes) => {
+            const said = await send(bytes);
+            // (By the time the refusal is back the chain is elsewhere.)
+            clock.seconds = S + 20;
+            clock.index = 120;
+            return said;
+        };
+        return { ...made, result: await sendFresh(made.node, ACTION, claim()) };
+    };
+
     for (const refusal of [TOO_EARLY, EXPIRED]) {
         it(`reads the head again and signs again once: "${refusal.slice(0, 60)}"`, async () => {
-            const clock = { time: "2027-01-15T08:00:00.000000Z", blockNum: 100 };
-            const { node, log, signed } = nodeOf(clock, [{ ok: false, why: refusal }, { ok: true }]);
-            const send = node.send;
-            node.send = async (bytes) => {
-                const said = await send(bytes);
-                // (By the time the refusal is back the chain is elsewhere.)
-                clock.time = "2027-01-15T08:00:20.000000Z";
-                clock.blockNum = 120;
-                return said;
-            };
-            expect(await sendFresh(node, ACTION, CLAIM)).toEqual({ ok: true });
-            expect(log).toEqual(["head", "pack", "sign", "packSigned", "send", "head", "pack", "sign", "packSigned", "send"]);
-            expect(signed.map((t) => t.tapos.expiration)).toEqual(["2027-01-15T08:00:08Z", "2027-01-15T08:00:28Z"]);
-            expect(signed.map((t) => t.tapos.refBlockIndex)).toEqual([100, 120]);
-            expect(signed[1].actions).toEqual([ACTION]);
+            const { result, log } = await twice(refusal);
+            expect(result).toEqual({ ok: true });
+            expect(log).toEqual(["head", "sign", "send", "head", "sign", "send"]);
         });
     }
 
+    it("gives each signing the header of its own head", async () => {
+        const { sent } = await twice(TOO_EARLY);
+        expect(sent.map(headerOf)).toEqual([
+            { expiration: BigInt(S + 8), flags: 0, refBlockIndex: 100 },
+            { expiration: BigInt(S + 28), flags: 0, refBlockIndex: 120 },
+        ]);
+    });
+
+    it("signs each time for the block of its own head", async () => {
+        const { heads, handed, sent } = await twice(TOO_EARLY);
+        expect(handed.map(toHex)).toEqual([toHex(preimageOf(sent[0].transaction, heads[0].refBlockId)), toHex(preimageOf(sent[1].transaction, heads[1].refBlockId))]);
+    });
+
+    it("sends the same action and claim the second time", async () => {
+        const { sent } = await twice(TOO_EARLY);
+        expect([sent[1].actions, sent[1].claims]).toEqual([sent[0].actions, sent[0].claims]);
+    });
+
     it("is not tried a third time: two refusals are told as not in time", async () => {
-        const { node, log } = nodeOf({ time: "2027-01-15T08:00:00.000000Z" }, [{ ok: false, why: TOO_EARLY }, { ok: false, why: EXPIRED }, { ok: true }]);
-        expect(await sendFresh(node, ACTION, CLAIM)).toEqual({ ok: false, why: NOT_IN_TIME });
+        const { node, log } = nodeOf({ seconds: S }, [{ ok: false, why: TOO_EARLY }, { ok: false, why: EXPIRED }, { ok: true }]);
+        expect(await sendFresh(node, ACTION, claim())).toEqual({ ok: false, why: NOT_IN_TIME });
         expect(log.filter((step) => step === "send")).toHaveLength(2);
         expect(log.filter((step) => step === "sign")).toHaveLength(2);
     });
 
     it("any other refusal is returned as it is, with no second signing", async () => {
         for (const why of ["account already exists", "This invite has expired", "unreachable", "closed", "refused"]) {
-            const { node, log } = nodeOf({ time: "2027-01-15T08:00:00.000000Z" }, [{ ok: false, why }, { ok: true }]);
-            expect(await sendFresh(node, ACTION, CLAIM)).toEqual({ ok: false, why });
+            const { node, log } = nodeOf({ seconds: S }, [{ ok: false, why }, { ok: true }]);
+            expect(await sendFresh(node, ACTION, claim())).toEqual({ ok: false, why });
             expect(log.filter((step) => step === "send")).toHaveLength(1);
         }
     });
 
+    for (const why of OTHER_BLOCK)
+        it(`a refusal that names another block than was signed is not one of the time, and nothing signs again by itself: "${why}"`, async () => {
+            expect(isTimeRefusal(why)).toBe(false);
+            const { node, log } = nodeOf({ seconds: S }, [{ ok: false, why }, { ok: true }]);
+            expect(await sendFresh(node, ACTION, claim())).toEqual({ ok: false, why });
+            expect(log).toEqual(["head", "sign", "send"]);
+        });
+
     it("the second refusal, if of another kind, is the one told", async () => {
-        const { node } = nodeOf({ time: "2027-01-15T08:00:00.000000Z" }, [{ ok: false, why: TOO_EARLY }, { ok: false, why: "account already exists" }]);
-        expect(await sendFresh(node, ACTION, CLAIM)).toEqual({ ok: false, why: "account already exists" });
+        const { node } = nodeOf({ seconds: S }, [{ ok: false, why: TOO_EARLY }, { ok: false, why: "account already exists" }]);
+        expect(await sendFresh(node, ACTION, claim())).toEqual({ ok: false, why: "account already exists" });
     });
 
     it("a head that cannot be read is an error, not a guess from the clock", async () => {
-        const { node, log } = nodeOf({ time: "2027-01-15T08:00:00.000000Z" }, [{ ok: true }]);
+        const { node, log } = nodeOf({ seconds: S }, [{ ok: true }]);
         node.head = async () => {
             throw new Error("the network did not say where its chain is");
         };
-        await expect(sendFresh(node, ACTION, CLAIM)).rejects.toThrow("did not say where its chain is");
+        await expect(sendFresh(node, ACTION, claim())).rejects.toThrow("did not say where its chain is");
         expect(log).toEqual([]);
     });
+});
+
+describe("what is not signed", () => {
+    it("is a transaction the chain's limit does not cover one signature of: the page says so, and the key is asked nothing", async () => {
+        const { node, log } = nodeOf({ seconds: S, limit: SIGNATURE_CHECK_GAS }, [{ ok: true }]);
+        expect(await sendFresh(node, ACTION, claim())).toEqual({ ok: false, why: "the chain's limit for proofs does not cover one signature", detail: "the chain's limit for proofs does not cover one signature" });
+        expect(log).toEqual(["head"]);
+    });
+
+    it("the vault's window is told that as a refusal, with the sentence for whoever is asked to help", () => {
+        expect(failedReply({ why: LIMIT_TOO_SMALL, detail: LIMIT_TOO_SMALL })).toEqual({ created: false, code: "refused", detail: "the chain's limit for proofs does not cover one signature" });
+    });
+
+    for (const [what, action, service] of [
+        ["the sender", { ...ACTION, sender: "Cred Sys" }, "verify-r1"],
+        ["the service", { ...ACTION, service: "Cred Sys" }, "verify-r1"],
+        ["the claim's service", ACTION, "Cred Sys"],
+    ] as const)
+        it(`is a transaction in which ${what} is no account's name: the node and the key are asked nothing`, async () => {
+            const { node, log } = nodeOf({ seconds: S }, [{ ok: true }]);
+            await expect(sendFresh(node, action, { ...claim(), service })).rejects.toThrow("Cred Sys is not an account's name");
+            expect(log).toEqual([]);
+        });
+
+    for (const [what, action, key] of [
+        ["the action's", { ...ACTION, rawData: "040g" }, "aa"],
+        ["the claim's", ACTION, "abc"],
+    ] as const)
+        it(`is a transaction in which ${what} bytes are not written as bytes: the node and the key are asked nothing`, async () => {
+            const { node, log } = nodeOf({ seconds: S }, [{ ok: true }]);
+            await expect(sendFresh(node, action, { service: "verify-r1", rawData: key })).rejects.toThrow("is not bytes in hex");
+            expect(log).toEqual([]);
+        });
 });
 
 describe("a refusal for the invitation's prepaid fuel", () => {
@@ -182,36 +335,36 @@ describe("a refusal for the invitation's prepaid fuel", () => {
     });
 
     it("is tried once more by itself, after a short wait, from a head read again", async () => {
-        const { node, log, signed } = nodeOf({ time: "2027-01-15T08:00:00.000000Z" }, [{ ok: false, why: SHORT }, { ok: true }]);
+        const { node, log } = nodeOf({ seconds: S }, [{ ok: false, why: SHORT }, { ok: true }]);
         const waited: number[] = [];
         node.pause = async (ms) => {
             log.push("pause");
             waited.push(ms);
         };
-        expect(await sendFresh(node, ACTION, CLAIM)).toEqual({ ok: true });
-        expect(log).toEqual(["head", "pack", "sign", "packSigned", "send", "pause", "head", "pack", "sign", "packSigned", "send"]);
+        expect(await sendFresh(node, ACTION, claim())).toEqual({ ok: true });
+        // (Two sendings, each from a head of its own: the log says both.)
+        expect(log).toEqual(["head", "sign", "send", "pause", "head", "sign", "send"]);
         expect(waited.length).toBe(1);
         expect(waited[0]).toBeGreaterThanOrEqual(1000);
-        expect(signed.length).toBe(2);
     });
 
     it("is not tried a third time: the second is told as the invitation's fuel not covering the account", async () => {
-        const { node, log } = nodeOf({ time: "2027-01-15T08:00:00.000000Z" }, [{ ok: false, why: SHORT }, { ok: false, why: SHORT }, { ok: true }]);
+        const { node, log } = nodeOf({ seconds: S }, [{ ok: false, why: SHORT }, { ok: false, why: SHORT }, { ok: true }]);
         node.pause = async () => undefined;
-        expect(await sendFresh(node, ACTION, CLAIM)).toEqual({ ok: false, why: OUT_OF_FUEL });
+        expect(await sendFresh(node, ACTION, claim())).toEqual({ ok: false, why: OUT_OF_FUEL });
         expect(log.filter((l) => l === "send").length).toBe(2);
     });
 
     it("has its own one more try: a refusal of the time before it does not use it up, and the last refusal is the one told", async () => {
-        const first = nodeOf({ time: "2027-01-15T08:00:00.000000Z" }, [{ ok: false, why: TOO_EARLY }, { ok: false, why: SHORT }, { ok: true }]);
+        const first = nodeOf({ seconds: S }, [{ ok: false, why: TOO_EARLY }, { ok: false, why: SHORT }, { ok: true }]);
         first.node.pause = async () => undefined;
-        expect(await sendFresh(first.node, ACTION, CLAIM)).toEqual({ ok: true });
-        const second = nodeOf({ time: "2027-01-15T08:00:00.000000Z" }, [{ ok: false, why: SHORT }, { ok: false, why: "account already exists" }]);
+        expect(await sendFresh(first.node, ACTION, claim())).toEqual({ ok: true });
+        const second = nodeOf({ seconds: S }, [{ ok: false, why: SHORT }, { ok: false, why: "account already exists" }]);
         second.node.pause = async () => undefined;
-        expect(await sendFresh(second.node, ACTION, CLAIM)).toEqual({ ok: false, why: "account already exists" });
+        expect(await sendFresh(second.node, ACTION, claim())).toEqual({ ok: false, why: "account already exists" });
         // Never more than four sendings, whatever is answered.
-        const many = nodeOf({ time: "2027-01-15T08:00:00.000000Z" }, [{ ok: false, why: SHORT }, { ok: false, why: TOO_EARLY }, { ok: false, why: TOO_EARLY }, { ok: true }]);
+        const many = nodeOf({ seconds: S }, [{ ok: false, why: SHORT }, { ok: false, why: TOO_EARLY }, { ok: false, why: TOO_EARLY }, { ok: true }]);
         many.node.pause = async () => undefined;
-        expect(await sendFresh(many.node, ACTION, CLAIM)).toEqual({ ok: false, why: NOT_IN_TIME });
+        expect(await sendFresh(many.node, ACTION, claim())).toEqual({ ok: false, why: NOT_IN_TIME });
     });
 });

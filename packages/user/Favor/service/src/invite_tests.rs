@@ -338,8 +338,10 @@ impl World {
                 .collect(),
         };
         self.chain.fill_tapos(&mut trx, 2);
+        trx.tapos.claimBudget = self.chain.signature_budget(keys.len());
         let packed = psio::to_pssz(&trx);
-        let digest = psibase::sha256(&packed);
+        // The keys sign for the block the header names (the head)
+        let digest = self.chain.signed_hash(&packed);
         let proofs = keys
             .iter()
             .map(|key| {
@@ -1792,11 +1794,11 @@ impl World {
         let trx = Transaction {
             tapos: Tapos {
                 expiration: TimePointSec::epoch() + Seconds::from_ticks(now + 10 + n as i64),
-                refBlockSuffix: 0,
                 flags: Tapos::DO_NOT_BROADCAST_FLAG,
                 refBlockIndex: 0,
+                claimBudget: self.chain.signature_budget(key.iter().count()),
             },
-            actions: vec![psibase::login_action(account, app, "psibase.io")],
+            actions: vec![psibase::login_action(account, app, "psibase.io", n)],
             claims: key
                 .iter()
                 .map(|key| Claim {
@@ -1806,7 +1808,8 @@ impl World {
                 .collect(),
         };
         let packed = psio::to_pssz(&trx);
-        let digest = psibase::sha256(&packed);
+        // A sign-in names no block: 32 zero bytes stand in the block's place
+        let digest = psibase::signed_hash(&psibase::NO_BLOCK_ID, &psibase::sha256(&packed));
         let proofs = key
             .iter()
             .map(|key| {

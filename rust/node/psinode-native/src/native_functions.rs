@@ -571,13 +571,19 @@ pub const DELTA_COMMIT_ROW_FORMAT: &str = "DeltaCommitRow has invalid format";
 pub const DELTA_COMMIT_ROW_KEY: &str = "DeltaCommitRow has incorrect key";
 pub const DELTA_ATTEST_ROW_FORMAT: &str = "DeltaAttestRow has invalid format";
 pub const DELTA_ATTEST_ROW_KEY: &str = "DeltaAttestRow has incorrect key";
+/// The same for the record of recent blocks (table 30).
+pub const RECENT_BLOCK_ROW_FORMAT: &str = "RecentBlockRow has invalid format";
+pub const RECENT_BLOCK_ROW_KEY: &str = "RecentBlockRow has incorrect key";
+pub const RECENT_BLOCK_ROW_SLOT: &str = "RecentBlockRow's block does not write its slot";
 
 /// A row of `native` in a state delta or a delta set a joiner applies
 /// (`value`: the row as it is after the record; `None`: a removal). It is
 /// held to what a write in a block gets ([`verify_write_constrained`]),
 /// without what needs the block (the row before, the sender), and for
-/// the tables the node alone writes (25, 26) to the row's own form and
-/// key: no block could have left any other row in `native`. Code is not
+/// the tables the node alone writes (25, 26, 30) to the row's own form and
+/// key: no block could have left any other row in `native`. A row of the
+/// record of recent blocks (30) is also held to its slot (the block its
+/// id names is one that writes it) and is never removed. Code is not
 /// admitted or compiled here: a node that joined admits a code when it
 /// first runs it, as a node that was started on a snapshot does.
 ///
@@ -649,6 +655,23 @@ pub fn verify_native_row_of_delta(key: &[u8], value: Option<&[u8]>) -> Result<()
                 key == psio::to_key(&nt::delta_attest_key()).as_slice(),
                 Cause::Argument,
                 DELTA_ATTEST_ROW_KEY,
+            )
+        } else if table == nt::RECENT_BLOCK_TABLE {
+            check_as(
+                strict::<nt::RecentBlockRow>(value),
+                Cause::Argument,
+                RECENT_BLOCK_ROW_FORMAT,
+            )?;
+            let row: nt::RecentBlockRow = psio::from_pssz_trusted(value);
+            check_as(
+                key == psio::to_key(&row.key()).as_slice(),
+                Cause::Argument,
+                RECENT_BLOCK_ROW_KEY,
+            )?;
+            check_as(
+                row.block_writes_its_slot(),
+                Cause::Argument,
+                RECENT_BLOCK_ROW_SLOT,
             )
         } else {
             Err(Error::caused(
@@ -942,8 +965,9 @@ fn verify_write_session(
 
 /// The tables of `native` a service writes: the ones
 /// [`verify_write_constrained`] has a check for. Every other table is the
-/// node's alone (the rows of the commits to delta sets, 25 and 26) or is
-/// not a table of this database: a service neither puts nor removes there.
+/// node's alone (the rows of the commits to delta sets, 25 and 26, and the
+/// record of recent blocks, 30) or is not a table of this database: a
+/// service neither puts nor removes there.
 fn service_written_native_table(table: nt::NativeTable) -> bool {
     table == nt::STATUS_TABLE
         || table == nt::CODE_TABLE

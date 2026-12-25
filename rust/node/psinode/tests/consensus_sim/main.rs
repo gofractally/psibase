@@ -49,5 +49,6 @@ mod harness;
 mod joint;
 mod joint_view_change;
 mod marked;
+mod named_block;
 mod regressions;
 mod routing;

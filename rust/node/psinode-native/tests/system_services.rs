@@ -213,6 +213,21 @@ impl Chain {
         bc
     }
 
+    /// A block whose header says that block `final_num` is final (it
+    /// says so where the chain has more than one producer; with one, every
+    /// block is final when it is written).
+    fn block_final(&self, final_num: u32) -> Rc<BlockContext> {
+        let bc = BlockContext::new(
+            &self.system_context,
+            self.revision.clone(),
+            self.writer.clone(),
+            true,
+        )
+        .unwrap();
+        bc.start(None, AccountNumber::default(), 0, final_num).unwrap();
+        bc
+    }
+
     /// A block at this time (seconds)
     fn block_at(&self, seconds: i64) -> Rc<BlockContext> {
         let bc = BlockContext::new(
@@ -248,6 +263,39 @@ impl Chain {
     /// [`Self::act`] with the action's arguments exactly as given
     fn act_as_given(&mut self, mode: DbMode, action: Action) -> Result<Vec<u8>, String> {
         let bc = self.block();
+        self.act_in(bc, mode, action)
+    }
+
+    /// [`Self::call`] in a block in which `startBlock` ran first: for a
+    /// chain whose Transact holds every block to that.
+    fn call_started(
+        &mut self,
+        sender: &str,
+        service: &str,
+        method: &str,
+        args: Vec<u8>,
+    ) -> Result<Vec<u8>, String> {
+        let bc = self.block();
+        bc.call_start_block().unwrap();
+        self.act_in(
+            bc,
+            DbMode::transaction(),
+            packed_empty(Action {
+                sender: account(sender),
+                service: account(service),
+                method: MethodNumber::from(method),
+                rawData: args.into(),
+            }),
+        )
+    }
+
+    /// One action by itself in this block, which is then finished
+    fn act_in(
+        &mut self,
+        bc: Rc<BlockContext>,
+        mode: DbMode,
+        action: Action,
+    ) -> Result<Vec<u8>, String> {
         let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), mode);
         let session = bc.db.start_write(self.writer.clone()).unwrap();
         let result = tc.exec_non_trx_action(0, action);
@@ -2372,13 +2420,30 @@ fn seconds(time: psibase::BlockTime) -> i64 {
 /// head: the head named, expiring `ahead` seconds after the block's time
 fn tapos_of(chain: &Chain, ahead: i64) -> Tapos {
     let head = status(chain).head.unwrap();
-    let id = &head.blockId;
     Tapos {
         expiration: TimePointSec::from_ticks(seconds(head.header.time) + 1 + ahead),
-        refBlockSuffix: u32::from_le_bytes([id[28], id[29], id[30], id[31]]),
         flags: 0,
-        refBlockIndex: (head.header.blockNum & 0x7f) as u8,
+        refBlockIndex: psibase::recent_block_slots(head.header.blockNum).0,
+        claimBudget: 0,
     }
+}
+
+/// The record of recent blocks as the chain's state holds it (native
+/// table 30): the id under each slot that has a row.
+fn recent_blocks(chain: &Chain) -> std::collections::BTreeMap<u8, psibase::Checksum256> {
+    let bc = chain.block();
+    (0..=255u8)
+        .filter_map(|slot| {
+            let row: Option<psibase::RecentBlockRow> = bc
+                .db
+                .kv_get(DbId::Native, &psibase::recent_block_key(slot))
+                .unwrap();
+            row.map(|row| {
+                assert_eq!(row.slot, slot, "the row is under its own slot's key");
+                (slot, row.blockId)
+            })
+        })
+        .collect()
 }
 
 fn transact_refused(result: Result<Vec<Vec<u8>>, String>, text: &str) {
@@ -2412,10 +2477,10 @@ fn transact_runs_the_transactions_of_blocks() {
             ..Default::default()
         };
         let mut named = boot.clone();
-        named.refBlockSuffix = 1;
+        named.refBlockIndex = 1;
         transact_refused(
             push(bc, named, vec![get_auth("alice")]),
-            "transaction references non-existing block",
+            psibase::NAMES_NO_BLOCK,
         );
         let answer = push(
             bc,
@@ -2528,17 +2593,14 @@ fn transact_runs_the_transactions_of_blocks() {
         push(&bc, tapos_of(&chain, 11), vec![get_auth("alice")]),
         "transaction was submitted too early: it may expire at most 10 seconds after the block's time",
     );
-    let mut wrong = tapos_of(&chain, 5);
-    wrong.refBlockSuffix ^= 1;
-    transact_refused(
-        push(&bc, wrong, vec![get_auth("alice")]),
-        "transaction references non-existing block",
-    );
+    // (WHICH block the index names is not this service's to check: the
+    // node holds each proof to the named block's whole id,
+    // `a_proof_is_checked_against_the_block_the_transaction_names`.)
     let mut wrong = tapos_of(&chain, 5);
     wrong.refBlockIndex = wrong.refBlockIndex.wrapping_add(1);
     transact_refused(
         push(&bc, wrong, vec![get_auth("alice")]),
-        "transaction references non-existing block",
+        psibase::NAMES_NO_BLOCK,
     );
     let mut wrong = tapos_of(&chain, 5);
     wrong.flags = 4;
@@ -2742,21 +2804,123 @@ fn transact_runs_the_transactions_of_blocks() {
         push(&bc, tapos_of(&chain, 5), vec![get_auth("alice")]),
         Ok(vec![psio::to_pssz(&account("auth-any"))])
     );
-    let (tapos_index, suffix): (u8, u32) = psio::from_pssz(
+    // The index a transaction names the head with is the slot the node
+    // keeps the head's id under.
+    let head = status(&chain).head.unwrap();
+    assert_eq!(
+        recent_blocks(&chain).get(&tapos_of(&chain, 0).refBlockIndex),
+        Some(&head.blockId)
+    );
+    chain.finish(bc);
+
+    // WHAT A SIGNER READS (`signingHead`). One producer: every head is
+    // final when it is written, so the head is named, and is final.
+    let (answered, expected) = signing_head_answered(&mut chain, 0);
+    assert_eq!(answered, expected);
+    assert_eq!(
+        (answered.refBlockNum, answered.isFinal),
+        (answered.headNum, true)
+    );
+    // More than one producer: a header says which block is final. The
+    // newest final block is named while the record holds it, with the id
+    // the record has, three blocks behind the head here.
+    assert_eq!(
+        chain.call_started(
+            "producers",
+            "producers",
+            "setProducers",
+            psio::to_pssz(&(vec![producer("alice"), producer("bob")],))
+        ),
+        Ok(Vec::new())
+    );
+    let last_final = status(&chain).head.unwrap();
+    let final_num = last_final.header.blockNum;
+    for _ in 0..3 {
+        let bc = chain.block_final(final_num);
+        bc.call_start_block().unwrap();
+        chain.finish(bc);
+    }
+    let (answered, expected) = signing_head_answered(&mut chain, final_num);
+    assert_eq!(answered, expected);
+    assert_eq!(
+        (
+            answered.headNum,
+            answered.refBlockNum,
+            answered.refBlockId,
+            answered.isFinal
+        ),
+        (final_num + 3, final_num, last_final.blockId, true)
+    );
+    assert_eq!(
+        answered.refBlockIndex,
+        psibase::recent_block_slots(final_num).0
+    );
+    // 127 blocks past the final block is the last head whose record still
+    // holds it; one block later its slot holds the head, and the head is
+    // named, which is not final.
+    while status(&chain).head.unwrap().header.blockNum < final_num + 127 {
+        let bc = chain.block_final(final_num);
+        bc.call_start_block().unwrap();
+        chain.finish(bc);
+    }
+    let (answered, expected) = signing_head_answered(&mut chain, final_num);
+    assert_eq!(answered, expected);
+    assert_eq!(
+        (
+            answered.headNum,
+            answered.refBlockNum,
+            answered.refBlockId,
+            answered.isFinal
+        ),
+        (final_num + 127, final_num, last_final.blockId, true)
+    );
+    let (answered, expected) = signing_head_answered(&mut chain, final_num);
+    assert_eq!(answered, expected);
+    assert_eq!(
+        (answered.headNum, answered.refBlockNum, answered.isFinal),
+        (final_num + 128, final_num + 128, false)
+    );
+    // (the slot that held the final block is the one the head was written
+    // to, 128 blocks later)
+    assert_eq!(
+        answered.refBlockIndex,
+        psibase::recent_block_slots(final_num).0
+    );
+    assert_ne!(answered.refBlockId, last_final.blockId);
+}
+
+/// What Transact answers a signer (its action `signingHead`) in the block
+/// after the head, and what the library's rule gives for that head and the
+/// node's record of recent blocks. `final_num`: what the header of that
+/// next block says is final (read only where the chain has more than one
+/// producer).
+fn signing_head_answered(
+    chain: &mut Chain,
+    final_num: u32,
+) -> (psibase::SigningHead, psibase::SigningHead) {
+    let head = status(chain).head.unwrap();
+    let record = recent_blocks(chain);
+    let bc = chain.block_final(final_num);
+    bc.call_start_block().unwrap();
+    let answered: psibase::SigningHead = psio::from_pssz(
         &push(
             &bc,
-            tapos_of(&chain, 4),
-            vec![action("alice", "transact", "headTapos", Vec::new())],
+            tapos_of(chain, 4),
+            vec![action("alice", "transact", "signingHead", Vec::new())],
         )
         .unwrap()[0],
     )
     .unwrap();
-    let expected = tapos_of(&chain, 0);
-    assert_eq!(
-        (tapos_index, suffix),
-        (expected.refBlockIndex, expected.refBlockSuffix)
-    );
     chain.finish(bc);
+    let expected = psibase::SigningHead::of_chain(
+        head.header.blockNum,
+        &head.blockId,
+        psibase::seconds_of(head.header.time),
+        head.header.commitNum,
+        psibase::claim_gas::DEFAULT_PAIR,
+        |slot| record.get(&slot).copied(),
+    );
+    (answered, expected)
 }
 
 // EVERY ACCOUNT A TRANSACTION IS APPLIED AS IS TOLD
@@ -3217,8 +3381,15 @@ impl Key {
     }
 }
 
-/// A transaction with a claim and a proof for each key
-fn signed_by(tapos: Tapos, actions: Vec<Action>, keys: &[&Key]) -> SignedTransaction {
+/// A transaction with a claim and a proof for each key, signed for the
+/// block of this id (`psibase::signed_hash`): the block its header names,
+/// if the node is to accept it.
+fn signed_by(
+    block_id: &psibase::Checksum256,
+    tapos: Tapos,
+    actions: Vec<Action>,
+    keys: &[&Key],
+) -> SignedTransaction {
     use k256::ecdsa::signature::hazmat::PrehashSigner;
     let claims = keys
         .iter()
@@ -3234,11 +3405,11 @@ fn signed_by(tapos: Tapos, actions: Vec<Action>, keys: &[&Key]) -> SignedTransac
         claims,
     })
     .unwrap();
-    let id = psibase::sha256(transaction.bytes());
+    let signed = psibase::signed_hash(block_id, &psibase::sha256(transaction.bytes()));
     let proofs = keys
         .iter()
         .map(|key| {
-            let signature: k256::ecdsa::Signature = key.signing.sign_prehash(&id).unwrap();
+            let signature: k256::ecdsa::Signature = key.signing.sign_prehash(&signed).unwrap();
             signature
                 .normalize_s()
                 .unwrap_or(signature)
@@ -3319,14 +3490,13 @@ fn auth_sig_keys_and_the_states_of_an_account() {
             let bc = chain.block_at(*now);
             bc.call_start_block().unwrap();
             let head = status(chain).head.unwrap();
-            let id = &head.blockId;
             let tapos = Tapos {
                 expiration: TimePointSec::from_ticks(*now + 1 + (nonce % 8) as i64),
-                refBlockSuffix: u32::from_le_bytes([id[28], id[29], id[30], id[31]]),
                 flags: 0,
-                refBlockIndex: (head.header.blockNum & 0x7f) as u8,
+                refBlockIndex: psibase::recent_block_slots(head.header.blockNum).0,
+                claimBudget: 0,
             };
-            let trx = Rc::new(signed_by(tapos, vec![act], keys));
+            let trx = Rc::new(signed_by(&head.blockId, tapos, vec![act], keys));
             // The node's check of each proof: the claim's verify service
             for i in 0..keys.len() {
                 let (_, verified) = bc.verify_proof(&trx, i, None, &[0; 32]);
@@ -4991,3 +5161,148 @@ fn the_sdks_agree() {
         println!("(no tests/data/sdkconform-cpp.wasm: the Rust service alone)");
     }
 }
+
+// THE RECORD OF RECENT BLOCKS (doc/consensus/claims-build.md, 2.2;
+// gofractally/psibase#3275). At the end of every block the node writes the
+// new head's id to each slot its number writes: the number's low 7 bits,
+// and for the chain's first block the first old slot too. Nothing else of
+// the record changes, and no row is removed.
+#[test]
+fn the_node_keeps_each_new_heads_id_under_the_slots_its_number_writes() {
+    let mut chain = Chain::new("recent-blocks");
+    let mut model = std::collections::BTreeMap::new();
+    let mut first = None;
+    for _ in 0..140 {
+        let head = status(&chain).head.unwrap();
+        let number = head.header.blockNum;
+        first.get_or_insert((number, head.blockId));
+        assert_eq!(head.blockId[..4], number.to_be_bytes(), "an id begins with its number");
+        let (recent, old) = psibase::recent_block_slots(number);
+        model.insert(recent, head.blockId);
+        if let Some(old) = old {
+            model.insert(old, head.blockId);
+        }
+        assert_eq!(recent_blocks(&chain), model, "the whole record after block {number}");
+        let bc = chain.block();
+        chain.finish(bc);
+    }
+    let (first_number, first_id) = first.unwrap();
+    assert_eq!(first_number, psibase::FIRST_BLOCK);
+    let record = recent_blocks(&chain);
+    let head = status(&chain).head.unwrap().header.blockNum;
+    assert_eq!(head, 142);
+    // The first block's own slot was written again by block 130; the old
+    // slot it stands in still holds it.
+    assert_ne!(record[&2], first_id);
+    assert_eq!(record[&0x80], first_id);
+    assert_eq!(record.len(), 129, "128 recent slots and one old one");
+    // Each index names, by the rule, the block whose id its slot holds.
+    for (slot, id) in &record {
+        let named = psibase::named_block(head, *slot).expect("a written slot names a block");
+        assert_eq!(id[..4], named.to_be_bytes(), "slot {slot}");
+    }
+    for slot in 0..=255u8 {
+        assert_eq!(
+            psibase::named_block(head, slot).is_some(),
+            record.contains_key(&slot),
+            "slot {slot}"
+        );
+    }
+}
+
+// WHAT A KEY SIGNS (doc/consensus/claims.md, section 3; claims-build.md,
+// 2.3): the node hands verify code the hash over the WHOLE id of the block
+// the transaction names and the transaction's id, the block's id read from
+// its own record. FAULT (before this change): verify code was given the
+// transaction's id, and the header carried 4 bytes of the block's id: a
+// signature was good on every fork whose block of that number ended in
+// the same 4 bytes, and a signature made for no block at all was good.
+#[test]
+fn a_proof_is_checked_against_the_block_the_transaction_names() {
+    let key = k1_key(7);
+    let mut chain = Chain::with_transact(
+        "signed-for-a-block",
+        wat::parse_str(TRANSACT_WAT).unwrap(),
+        true,
+        |_| {},
+    );
+    for _ in 0..3 {
+        let bc = chain.block();
+        chain.finish(bc);
+    }
+    let head = status(&chain).head.unwrap();
+    let index = psibase::recent_block_slots(head.header.blockNum).0;
+    let tapos = |index: u8| Tapos {
+        expiration: TimePointSec::from_ticks(seconds(head.header.time) + 5),
+        flags: 0,
+        refBlockIndex: index,
+        claimBudget: 0x2000,
+    };
+    let act = || action("alice", "accounts", "getAuthOf", psio::to_pssz(&(account("alice"),)));
+    let bc = chain.block();
+    let check = |trx: SignedTransaction| -> Result<(), String> {
+        let (_, verified) = bc.verify_proof(&Rc::new(trx), 0, None, &[0; 32]);
+        verified.map_err(|e| e.what())
+    };
+    let wrong_signature = |result: Result<(), String>| {
+        let text = result.expect_err("accepted");
+        assert_ne!(text, psibase::NAMES_NO_BLOCK, "refused for the slot, not the signature");
+        text
+    };
+
+    // Signed for the block its header names: accepted.
+    assert_eq!(check(signed_by(&head.blockId, tapos(index), vec![act()], &[&key])), Ok(()));
+
+    // Signed for another block of the same number whose id ends in the
+    // same 4 bytes (a block of another fork, as far as the old header
+    // could tell): refused.
+    let mut other = head.blockId;
+    other[10] ^= 1;
+    assert_eq!(other[28..], head.blockId[28..]);
+    let refusal = wrong_signature(check(signed_by(&other, tapos(index), vec![act()], &[&key])));
+
+    // Signed as before this change (the transaction's id alone is what
+    // `signed_hash` is NOT): refused, with the same words a bad signature
+    // always had.
+    let old_form = {
+        use k256::ecdsa::signature::hazmat::PrehashSigner;
+        let mut trx = signed_by(&head.blockId, tapos(index), vec![act()], &[&key]);
+        let id = psibase::sha256(trx.transaction.bytes());
+        let signature: k256::ecdsa::Signature = key.signing.sign_prehash(&id).unwrap();
+        trx.proofs = vec![signature.normalize_s().unwrap_or(signature).to_bytes().to_vec().into()];
+        trx
+    };
+    assert_eq!(wrong_signature(check(old_form)), refusal);
+
+    // Signed for no block (a sign-in's form) but naming one: refused.
+    assert_eq!(
+        wrong_signature(check(signed_by(&psibase::NO_BLOCK_ID, tapos(index), vec![act()], &[&key]))),
+        refusal
+    );
+
+    // An earlier block of this chain, named by its own index and signed
+    // for its id: accepted. Named by the head's index: refused.
+    let record = recent_blocks(&chain);
+    let earlier = index - 1;
+    let earlier_id = record[&earlier];
+    assert_ne!(earlier_id, head.blockId);
+    assert_eq!(check(signed_by(&earlier_id, tapos(earlier), vec![act()], &[&key])), Ok(()));
+    assert_eq!(
+        wrong_signature(check(signed_by(&earlier_id, tapos(index), vec![act()], &[&key]))),
+        refusal
+    );
+
+    // An index whose slot was never written names no block: refused with
+    // the node's own words, whatever it was signed for.
+    let empty = index + 1;
+    assert!(!record.contains_key(&empty));
+    assert_eq!(
+        check(signed_by(&head.blockId, tapos(empty), vec![act()], &[&key])),
+        Err(psibase::NAMES_NO_BLOCK.to_string())
+    );
+    assert_eq!(
+        check(signed_by(&psibase::NO_BLOCK_ID, tapos(0), vec![act()], &[&key])),
+        Err(psibase::NAMES_NO_BLOCK.to_string())
+    );
+}
+

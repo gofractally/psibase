@@ -148,7 +148,7 @@ key.
 ### The compressed form
 
 All code, of services and of checkers alike, is uploaded and stored compressed. A node
-inflates it when it compiles it.
+inflates it when it is stored, to check it, and when it compiles it.
 
 - `code` is exactly one complete Brotli stream as RFC 7932 defines it. Any encoder and any
   quality; any window the RFC allows (up to 16 MiB). Not accepted: bytes after the end of the
@@ -158,10 +158,61 @@ inflates it when it compiles it.
   was uploaded; compressing again may give another id.
 - The inflated module may be at most a size the chain sets.
 - `setCode` is charged for 4 times the INFLATED size (the compiled form a node keeps is about
-  4 times the module). The uploader states the inflated size in one more claim of the same
-  transaction, with the empty proof; a standard checker reads the code from the transaction,
-  inflates it and checks the size, off the main thread, paid from the transaction's budget.
-  `setCode` only checks that this claim is there for the code it was given.
+  4 times the module). The uploader states that size; the node checks it (below).
+- To compare deployed code with a build, inflate and compare the modules, never the ids: two
+  encoders, or two versions of one, may write different streams for the same module.
+
+### What an upload states, and who checks it
+
+```
+setCode   ( service, vmType, vmVersion, inflatedSize, code )
+stageCode ( service, id, vmType, vmVersion, inflatedSize, code )
+
+code          the module, compressed: the one Brotli stream
+inflatedSize  u32: the number of bytes it inflates to
+```
+
+- Whoever gives code to `setcode` states what it inflates to. `setcode` charges 4 times that
+  number, refuses a number above the chain's limit, and stores the number with the code (the
+  code's row holds `inflatedSize` after `vmVersion`).
+- THE NODE checks it, in the same place and at the same moment at which it already checks
+  every module that is stored: when the code's row is written. The row is refused, and with
+  it the transaction, unless
+  1. `codeHash` is the SHA-256 of `code` (the compressed bytes),
+  2. `code` is one Brotli stream (above) that inflates to exactly `inflatedSize` bytes, and
+  3. the inflated module passes the chain's admission rule, as before.
+  The node never inflates past the stated size, so the work is bounded by what was paid for.
+- It does not matter which service writes the row or where the bytes came from: an action's
+  own data, an action inside a proposal that runs days later, or a file the file store kept
+  (an app deployed from its folder: the file IS the compressed code, and `authCode` names the
+  hash of those compressed bytes).
+- A stated size that is wrong fails the transaction as any failed action does: nothing is
+  stored and nothing of the 4 times charge is kept; what the attempt itself used is spent.
+- Removing an account's code is `setCode` with `code` of no bytes and `inflatedSize` 0 (any
+  other number is refused). No row is written, so nothing is inflated or checked. (No bytes
+  are not a stream: as CODE they are refused, which is the case "no bytes at all" of the
+  vector file.)
+- An action that names code already stored by its hash (`setCodeStaged`) is given no bytes
+  and states no size.
+- A package holds each service's code compressed, with its size, from the moment it is
+  built. Whoever boots a chain or installs a package hands on what the package holds and
+  compresses nothing; only a module that was just built is compressed, once, by its builder.
+- The code a chain begins with is given to the first block compressed, each with its size,
+  and is held to the same three checks.
+
+Measured on three service modules of 207 to 284 KB (one core, optimized): the admission check
+a node already runs at the write costs 3.2 ms per MB of module; inflating costs 3.0 ms per MB
+of module. A usual upload therefore gains under 1 ms on the main thread, beside a check of
+the same size that is there today.
+
+An earlier draft had the size checked off the main thread, by a standard checker reading the
+code out of the transaction through a claim. It is withdrawn: a checker sees only the
+transaction it runs for, so it cannot check code that a later transaction, a proposal or the
+file store brings; and the node needs the inflated module at the write in any case, for
+admission. Verify code reading its transaction is therefore not part of this set.
+
+(`vectors/stored-code.json`: streams that are code and that are not; stated sizes that are
+accepted and refused; the data of a `setCode`.)
 
 ### Uploading verify code
 
@@ -308,21 +359,20 @@ It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` on
 - the form of the head's answer in step 2, and the names of the node's new calls (how a
   service asks for a checker to be run, the numbers of the node's three new tables);
 - the member names in section 2 (`claimBudget`, `verifier`, `signedHash`), if review asks;
-- the limit on a module's inflated size, and the gas the claim of a `setCode` needs;
+- the limit on a module's inflated size (16 MiB until the chain sets another);
 - how a wallet learns what a proof needs (constants now, data on the chain later);
 - how the bytes a stored key depends on are kept: a rule of each release now; later the auth
   service holds a reference to the code of every key it stores, so that no replacement of
   code by anyone can remove bytes a key depends on.
 
-**To come, bytes not written down yet** (each is added here when its member is on the
-branch):
+**Written down, not on the branch yet** (section 5 and `vectors/stored-code.json`; the
+library has the inflater, the compressor and the rule; no node or service acts on them until
+step 3 of the build):
 
-- the claim that states a module's inflated size: its bytes and the account of the standard
-  checker (#2480). Until then assume: `setCode` takes the compressed bytes, and the same
-  transaction carries one more claim for each `setCode`;
-- the call by which verify code reads the transaction it is checking a claim of.
+- what an upload states (`inflatedSize`) and the node's three checks when code is stored.
 
-**Not in this set:** the producers' own signatures change only in that a producer's claim
+**Not in this set:** a call by which verify code reads the transaction its claim is of
+(nothing needs it). The producers' own signatures change only in that a producer's claim
 names its checker by `codeId`, which must be code of an account that carries the flag
 `isVerify`; that list stays in the consensus record, and it is the only verify code a header
 ever carries. Checks of producers' signatures are not metered.
@@ -334,6 +384,7 @@ ever carries. Checks of producers' signatures are not metered.
 | `vectors/signed-transaction.json` | header; ids; sign-in data; pushed record; named block; head |
 | `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the sums |
 | `vectors/code-id.json` | the id of code; the binding rule |
+| `vectors/stored-code.json` | code as one Brotli stream; the size its uploader states |
 
 They are written by `vectors/claim_vectors.py`, which packs by itself and imports neither
 node's code: a third reading of the rules. Both nodes' tests and the browser library read the

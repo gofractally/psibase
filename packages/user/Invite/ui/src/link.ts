@@ -87,9 +87,13 @@ export const lowS = (signature: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer
     return out;
 };
 
-/** The signature of `packed` (a packed transaction) with the invite's key: over its SHA-256, as the chain checks it. */
-export const sign = async (key: CryptoKey, packed: Uint8Array<ArrayBuffer>): Promise<string> =>
-    toHex(lowS(new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, packed))));
+/**
+ * The signature of `bytes` with the invite's key: over their SHA-256, as the chain checks it. For a transaction,
+ * `bytes` are the 86 bytes whose hash a key signs (the tag, the named block's whole id, the transaction's id:
+ * doc/consensus/claims.md, section 3), which create.ts hands it.
+ */
+export const sign = async (key: CryptoKey, bytes: Uint8Array<ArrayBuffer>): Promise<string> =>
+    toHex(lowS(new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, bytes))));
 
 /** The id as a link has it. */
 export const address = (id: number) => id.toString(36);

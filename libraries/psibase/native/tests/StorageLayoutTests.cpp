@@ -142,7 +142,9 @@ TEST_CASE("storage layout: the reference of a block's state delta, as state-delt
    const auto value = deltaRefValue(deltaId, size);
    CHECK(hex(blockPartKey(head, BlockPart::deltaRef)) == str(doc["referenceKey"]));
    CHECK(hex(value) == str(doc["referenceValue"]));
-   CHECK(hex(value) == str(doc["headDelta"]["id"]) + "2301000000000000");
+   // (331 bytes: 0x014b)
+   CHECK(size == 331);
+   CHECK(hex(value) == str(doc["headDelta"]["id"]) + "4b01000000000000");
    CHECK(deltaRefSizeOf(value) == size);
    CHECK(deltaRefSizeOf(deltaRefValue(deltaId, 0x0102030405060708ull)) == 0x0102030405060708ull);
    CHECK(hex(deltaRefValue(deltaId, 0x0102030405060708ull)).substr(64) == "0807060504030201");

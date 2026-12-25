@@ -141,7 +141,7 @@ fn script(n: u32, ops: &[Op]) -> SignedTransaction {
     data.push(0);
     signed(Transaction {
         tapos: Tapos {
-            refBlockSuffix: n,
+            expiration: psibase::TimePointSec::from_ticks(i64::from(n)),
             ..Default::default()
         },
         actions: vec![Action {
@@ -1710,6 +1710,7 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
         (nt::SCHEDULED_SNAPSHOT_TABLE, "ScheduledSnapshotRow"),
         (nt::INDEX_CONFIG_TABLE, "IndexConfigRow"),
         (nt::DELTA_COMMIT_TABLE, "DeltaCommitRow"),
+        (nt::RECENT_BLOCK_TABLE, "RecentBlockRow"),
         (nt::DELTA_ATTEST_TABLE, "DeltaAttestRow"),
     ] {
         assert_eq!(
@@ -1740,6 +1741,65 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
             psio::to_pssz(&nt::DeltaAttestRow::default())
         ),
         "state delta: native table 26: DeltaAttestRow has incorrect key"
+    );
+    // The record of recent blocks (table 30,
+    // doc/consensus/claims-build.md 2.2), which the node alone writes at
+    // the end of a block: the row under its slot's key, and the block its
+    // id names (the id's first 4 bytes, most significant first) one that
+    // writes that slot. FAULT: a delta that plants the id of a block of
+    // another fork, or of no block, under a slot transactions then name.
+    let recent = |slot: u8, block: u32| {
+        let mut id = [7u8; 32];
+        id[..4].copy_from_slice(&block.to_be_bytes());
+        nt::RecentBlockRow { slot, blockId: id }
+    };
+    let row = recent(3, 387);
+    assert_eq!(
+        psio::to_key(&row.key()),
+        [0, 30, 0, 3],
+        "the key: table, index, slot"
+    );
+    assert_eq!(psio::to_pssz(&row).len(), 33);
+    assert_eq!(
+        refused(psio::to_key(&row.key()), psio::to_pssz(&row)[..32].to_vec()),
+        "state delta: native table 30: RecentBlockRow has invalid format"
+    );
+    assert_eq!(
+        refused(psio::to_key(&nt::recent_block_key(4)), psio::to_pssz(&row)),
+        "state delta: native table 30: RecentBlockRow has incorrect key"
+    );
+    for (slot, block) in [
+        // another slot than the block's number has
+        (4u8, 387u32),
+        // the old slot, for a block that is no multiple of 8,192
+        (128, 387),
+        // the recent slot of the multiple, for the old slot's row
+        (129, 8192 + 1),
+        // no block has the numbers 0 and 1
+        (0, 0),
+        (128, 0),
+        (1, 1),
+        // the first block stands in the first old slot, the third does not
+        (128, 3),
+    ] {
+        let row = recent(slot, block);
+        assert_eq!(
+            refused(psio::to_key(&row.key()), psio::to_pssz(&row)),
+            "state delta: native table 30: RecentBlockRow's block does not write its slot",
+            "slot {slot}, block {block}"
+        );
+    }
+    for (slot, block) in [(3u8, 387u32), (2, 2), (128, 2), (0, 8192), (129, 8192), (127, 255)] {
+        let row = recent(slot, block);
+        assert!(
+            put(psio::to_key(&row.key()), psio::to_pssz(&row)).is_ok(),
+            "slot {slot}, block {block}"
+        );
+    }
+    // A row of the record is never removed.
+    assert_eq!(
+        apply(&|delta| delta.remove(state_delta::NATIVE, &[0, 30, 0, 3])).unwrap_err(),
+        "state delta: native table 30: Unrecognized key in nativeConstrained"
     );
     // A limit of the write check.
     config.maxKeySize = 129;

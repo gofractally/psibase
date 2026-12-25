@@ -242,18 +242,7 @@ fn head_of_reply(
             content_type.unwrap_or("of no stated type")
         );
     }
-    let head = psio::from_pssz::<SigningHead>(body).map_err(|e| {
-        anyhow::anyhow!("{NO_HEAD} (its {} bytes are not the record: {e:?})", body.len())
-    })?;
-    if !head.names_its_block() {
-        anyhow::bail!(
-            "{NO_HEAD} (with head {} its index {} does not name block {}, or the id is not that block's)",
-            head.headNum,
-            head.refBlockIndex,
-            head.refBlockNum
-        );
-    }
-    Ok(head)
+    SigningHead::of_packed(body).map_err(|why| anyhow::anyhow!("{NO_HEAD} ({why})"))
 }
 
 /// Reads what a signer needs from the node the transaction is then sent
@@ -893,6 +882,10 @@ mod tapos_tests {
         says(head_of_reply(200, Some(PACKED), &packed[..packed.len() - 1]));
         says(head_of_reply(200, Some(PACKED), b"<html>502</html>"));
         says(head_of_reply(500, Some("text/plain"), b"service unavailable"));
+        // Bytes after the record are not a head
+        let mut longer = packed.clone();
+        longer.push(0);
+        says(head_of_reply(200, Some(PACKED), &longer));
         // A record that does not name what it says: the index of another
         // block, a block above the head, an id of another number
         let good = a_head();
@@ -1068,7 +1061,7 @@ mod tapos_tests {
             "duplicate transaction",
             "The transaction expired before it was in a block.",
             "transaction sequence 5 is not above the last of alice",
-            "transaction references non-existing block",
+            crate::NAMES_NO_BLOCK,
             "Login expired",
             "",
         ] {

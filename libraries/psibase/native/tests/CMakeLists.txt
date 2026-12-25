@@ -136,6 +136,14 @@ target_link_libraries(ServeRefusalTests PRIVATE psibase Catch2::Catch2WithMain T
 add_test(NAME ServeRefusalTests COMMAND ServeRefusalTests)
 set_tests_properties(ServeRefusalTests PROPERTIES TIMEOUT 120)
 
+# The record of recent blocks as a node writes it, block by block
+# (doc/consensus/claims-build.md, 2.2).
+add_executable(RecentBlocksTests RecentBlocksTests.cpp)
+target_link_directories(RecentBlocksTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(RecentBlocksTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+add_test(NAME RecentBlocksTests COMMAND RecentBlocksTests)
+set_tests_properties(RecentBlocksTests PROPERTIES TIMEOUT 120)
+
 add_executable(PsitriDatabaseTests PsitriDatabaseTests.cpp)
 target_compile_definitions(PsitriDatabaseTests PRIVATE
     PSIBASE_STATE_DELTA_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/state-deltas.json"
