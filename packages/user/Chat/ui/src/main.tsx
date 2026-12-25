@@ -1,7 +1,8 @@
 // Chat's page: a view of the chat app's client plugin (./plugin.ts) and of
-// nothing else. What is wired here, once: the plugin, where the account's
-// chat seed is kept (the vault's seal and the account's Files:
-// ./identity.ts), the carriers' module (./rtc), and the addresses.
+// nothing else. What is wired here, once: the plugin, the live queries the
+// page shows of it (./reads-live.ts), where the account's chat seed is kept
+// (the vault's seal and the account's Files: ./identity.ts), the carriers'
+// module (./rtc), and the addresses.
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter } from "react-router-dom";
@@ -12,6 +13,7 @@ import { App, routes } from "@/app";
 import { vaultSeedStore } from "@/identity";
 import type { Events, Methods } from "@/plugin";
 import { startPeer } from "@/peer";
+import { liveReads } from "@/reads-live";
 import { liveRtc } from "@/rtc/live";
 import { noRtc } from "@/rtc/none";
 import type { Rtc } from "@/rtc/types";
@@ -32,6 +34,8 @@ const start = () => {
 
     // This page's own app's client plugin: nothing here names a service.
     const plugin = clientPlugin<Methods, Events>();
+    // What the page shows of it: prepared queries the plugin answers for as long as each is open.
+    const reads = liveReads(plugin);
 
     // THE CARRIERS (WebRTC data channels, a call's media): the ONE place the module is chosen. The data channels where
     // the browser has them; where it has not, everything goes by the mailbox.
@@ -59,6 +63,7 @@ const start = () => {
         <StrictMode>
             <App
                 plugin={plugin}
+                reads={reads}
                 rtc={rtc}
                 router={router}
                 seeds={seeds}

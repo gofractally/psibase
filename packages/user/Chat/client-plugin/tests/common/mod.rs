@@ -19,7 +19,10 @@
 #![allow(dead_code, unused_imports)]
 
 use chat_client_plugin::__dispatcher as plugin;
-pub use chat_client_plugin::api::{ConvInfo, ConvLine, MessageLine, OutAttachment, Person, Status};
+pub use chat_client_plugin::api::{
+    AttachmentLine, ConvInfo, ConvLine, Member, MessageLine, OutAttachment, Person, Reaction,
+    Status,
+};
 use chat_wire::events::{self, Event};
 use chat_wire::limits::*;
 use psibase_client_plugin::envelope::{Envelope, CANCEL, ERROR, HOST, NEXT, OK, VIEWS};
@@ -1233,15 +1236,102 @@ impl Peer {
     pub fn conv(&self, conv: &str) -> Option<ConvLine> {
         self.convs().into_iter().find(|line| line.conv == conv)
     }
-    pub fn info(&self, conv: &str) -> ConvInfo {
-        self.call("conversation", (conv.to_string(),))
+    /// Chat's own view opens the live query `text`.
+    pub fn ask(&self, text: &str) -> Asked {
+        let query = Prepared::new(text);
+        let bytes = query.request("{}");
+        let request = self.on(move |host| host.open("chat", VIEW, bytes));
+        Asked { request, query }
     }
-    pub fn lines(&self, conv: &str) -> Vec<MessageLine> {
-        self.call::<_, Connection<MessageLine>>("messages", (conv.to_string(), Page::last(100)))
-            .edges
-            .into_iter()
-            .map(|edge| edge.node)
+    /// What the items say that came for an open query since this was last asked, in order.
+    pub fn said(&self, asked: &Asked) -> Vec<serde_json::Value> {
+        let request = asked.request;
+        self.on(move |host| host.items(request))
+            .iter()
+            .map(|item| asked.query.read(&item.answer))
             .collect()
+    }
+    /// WHAT THE PLUGIN ANSWERS THE QUERY `text` NOW: the view opens it, takes its one answer and lets
+    /// go of it. (A query asks nobody and starts nothing.)
+    #[track_caller]
+    pub fn answer(&self, text: &str) -> serde_json::Value {
+        let asked = self.ask(text);
+        let mut said = self.said(&asked);
+        let request = asked.request;
+        let ended = self.on(move |host| {
+            host.withdraw(request);
+            host.ended.get(&request).cloned()
+        });
+        assert_eq!(
+            said.len(),
+            1,
+            "{}: one answer to {text}: {said:?}; the query ended: {ended:?}",
+            self.user
+        );
+        said.remove(0)
+    }
+    /// THE VIEW OPENS `conv` (the intent `opened`: the work that starts), and what the query
+    /// `conversation` says of it then.
+    #[track_caller]
+    pub fn info(&self, conv: &str) -> ConvInfo {
+        self.done("opened", (conv.to_string(),));
+        let says = self.answer(&format!(
+            "{{ conversation(conv: \"{conv}\") {{ conv group title admin members {{ account name nickname \
+             avatar online }} request safetyChanged draft left picture direct }} }}"
+        ));
+        let info = &says["data"]["conversation"];
+        assert!(info.is_object(), "{}: {conv}: {says}", self.user);
+        ConvInfo {
+            conv: text_of(&info["conv"]),
+            group: flag_of(&info["group"]),
+            title: text_of(&info["title"]),
+            admin: info["admin"].as_str().map(str::to_string),
+            members: each_of(&info["members"], |member| Member {
+                account: text_of(&member["account"]),
+                name: text_of(&member["name"]),
+                nickname: text_of(&member["nickname"]),
+                avatar: text_of(&member["avatar"]),
+                online: flag_of(&member["online"]),
+            }),
+            request: flag_of(&info["request"]),
+            safety_changed: flag_of(&info["safetyChanged"]),
+            draft: text_of(&info["draft"]),
+            left: flag_of(&info["left"]),
+            picture: info["picture"].as_str().map(str::to_string),
+            direct: flag_of(&info["direct"]),
+        }
+    }
+    /// The lines of `conv` as the query `messages` says them: its hundred newest, the oldest first.
+    #[track_caller]
+    pub fn lines(&self, conv: &str) -> Vec<MessageLine> {
+        let says = self.answer(&format!(
+            "{{ messages(conv: \"{conv}\", last: 100) {{ nodes {{ id from mine sentMs kind text replyTo \
+             replyPreview reactions {{ emoji by }} attachments {{ index name mime size }} state note }} }} }}"
+        ));
+        let lines = &says["data"]["messages"]["nodes"];
+        assert!(lines.is_array(), "{}: {conv}: {says}", self.user);
+        each_of(lines, |line| MessageLine {
+            id: text_of(&line["id"]),
+            from: text_of(&line["from"]),
+            mine: flag_of(&line["mine"]),
+            sent_ms: number_of(&line["sentMs"]),
+            kind: text_of(&line["kind"]),
+            text: text_of(&line["text"]),
+            reply_to: line["replyTo"].as_str().map(str::to_string),
+            reply_preview: line["replyPreview"].as_str().map(str::to_string),
+            reactions: each_of(&line["reactions"], |reaction| Reaction {
+                emoji: text_of(&reaction["emoji"]),
+                by: each_of(&reaction["by"], text_of),
+            }),
+            attachments: each_of(&line["attachments"], |file| AttachmentLine {
+                index: number_of(&file["index"]) as u32,
+                name: text_of(&file["name"]),
+                mime: text_of(&file["mime"]),
+                size: number_of(&file["size"]) as u32,
+            }),
+            state: text_of(&line["state"]),
+            note: text_of(&line["note"]),
+        })
     }
     /// The texts of a conversation's text lines, oldest first.
     pub fn texts(&self, conv: &str) -> Vec<String> {
@@ -1335,6 +1425,40 @@ impl World {
     pub fn chain<R>(&self, read: impl FnOnce(&mut Chain) -> R) -> R {
         read(&mut self.chain.lock().unwrap())
     }
+}
+
+// ------------------------------------------------------- a view's queries
+
+/// A live query that Chat's own view has open on a device ([`Peer::ask`]).
+pub struct Asked {
+    request: u64,
+    query: Prepared,
+}
+
+// What an answer says, as the test's own types. (Each panics on what is not of the type: the schema
+// says what a field is, and an answer that is not so is a failure of the test.)
+#[track_caller]
+fn text_of(says: &serde_json::Value) -> String {
+    says.as_str()
+        .unwrap_or_else(|| panic!("a text: {says}"))
+        .to_string()
+}
+#[track_caller]
+fn flag_of(says: &serde_json::Value) -> bool {
+    says.as_bool()
+        .unwrap_or_else(|| panic!("yes or no: {says}"))
+}
+#[track_caller]
+fn number_of(says: &serde_json::Value) -> u64 {
+    says.as_u64().unwrap_or_else(|| panic!("a number: {says}"))
+}
+#[track_caller]
+fn each_of<T>(says: &serde_json::Value, one: impl Fn(&serde_json::Value) -> T) -> Vec<T> {
+    says.as_array()
+        .unwrap_or_else(|| panic!("a list: {says}"))
+        .iter()
+        .map(one)
+        .collect()
 }
 
 // ------------------------------------------------------- a prepared query

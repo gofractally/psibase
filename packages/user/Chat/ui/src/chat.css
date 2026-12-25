@@ -90,11 +90,35 @@ body {
 .grow {
     flex: 1;
 }
-.behind {
-    padding: 6px 14px;
-    font-size: 13px;
-    color: var(--warn);
+/* THE "NOT LIVE" MARK: a dot and two words. (It takes no room for a moment after it is drawn: at the page's start
+   the plugin is not yet sent the node's events, and says so once.) */
+.not-live {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    padding: 4px 14px;
+    font-size: 12px;
+    color: var(--muted-foreground);
     border-bottom: 1px solid var(--border);
+    overflow: hidden;
+    animation: not-live-held 0s 1.5s backwards;
+}
+.not-live .dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--warn);
+}
+@keyframes not-live-held {
+    from {
+        max-height: 0;
+        padding-top: 0;
+        padding-bottom: 0;
+        border-bottom-width: 0;
+        opacity: 0;
+    }
 }
 .tabs {
     flex: none;
@@ -338,6 +362,11 @@ body {
     gap: 11px;
     padding: 9px 12px;
     min-height: 64px;
+}
+/* A row that cannot be drawn: its words, where the row would be. */
+.unshown {
+    padding: 9px 12px;
+    font-size: 13px;
 }
 .row:hover,
 .row[aria-current="page"] {

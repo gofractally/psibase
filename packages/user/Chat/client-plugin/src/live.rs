@@ -5,7 +5,7 @@
 //! library sends an item only where the answer is another
 //! (`psibase_client_plugin::live::serve`). It is notified:
 //!
-//! - wherever a view is told to read a conversation again
+//! - wherever something of a conversation is another than it was
 //!   (`engine::changed`, [`touched`]), which also notes the conversation
 //!   for the lists' order;
 //! - wherever a view is told that the status is another

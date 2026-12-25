@@ -61,7 +61,7 @@ fn a_text_arrives_is_acked_in_one_transaction_and_the_receipts_move_the_senders_
         world.chain(|chain| chain.inbox("bob").is_empty()),
         "the mail is gone from the chain"
     );
-    assert!(bob.heard("sync_wanted") > 0 && bob.heard("changed") > 0);
+    assert!(bob.heard("sync_wanted") > 0);
 
     // Alice's device hears the receipt, and acknowledges that mail: one more of hers.
     world.settle(&[&alice]);

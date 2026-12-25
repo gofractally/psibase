@@ -6,11 +6,13 @@
         "dev": "vite",
         "build": "node ../../../if-build-needed.mjs 'tsc -b --noEmit && yarn lint && vite build'",
         "lint": "eslint .",
+        "mock": "vite build --config vite.mock.config.mts",
         "preview": "vite preview",
         "test": "vitest run"
     },
     "dependencies": {
         "lucide-react": "^0.475.0",
+        "psio": "workspace:*",
         "react": "^19.1.0",
         "react-dom": "^19.1.0",
         "react-router-dom": "^6.26.1"

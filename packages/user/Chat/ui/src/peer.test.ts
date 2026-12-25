@@ -3,18 +3,24 @@ import { describe, expect, it } from "vitest";
 
 import { startPeer } from "@/peer";
 import type { ChatPlugin } from "@/plugin";
+import { unanswered } from "@/test/unanswered";
 
 const settle = async () => {
     for (let i = 0; i < 10; ++i) await Promise.resolve();
 };
 
-const made = (more: { inDock?: boolean; sendFails?: string } = {}) => {
+/** What the plugin refused and nobody heard, since the test began. */
+const left = unanswered();
+
+/** `locked`: the plugin answers as while the seed that is open is another account's (it takes what arrives, and fails everything else with `locked`). */
+const made = (more: { inDock?: boolean; sendFails?: string; locked?: boolean } = {}) => {
     const calls: { method: string; args: unknown }[] = [];
     const handlers = new Map<string, ((args: never) => void)[]>();
     let knocks = [{ to: "dave", instance: "", bytes: "0a0b" }];
     const plugin = {
         call: async (method: string, args: unknown) => {
             calls.push({ method, args });
+            if (more.locked && method !== "peer_in") throw new Error("locked");
             if (method === "knocks_out") return knocks;
             if (method === "knock_sent") knocks = [];
             return null;
@@ -99,6 +105,23 @@ describe("Chat and the peer introducer", () => {
         t.emit("knock_wanted", {});
         await settle();
         expect(t.called).toHaveLength(1);
+    });
+
+    it("takes it quietly when the plugin answers `locked` to what is asked here without a press: no knock goes out, and no refusal is left unheard", async () => {
+        const t = made({ locked: true, sendFails: "unreachable" });
+        await settle();
+        // (The knocks to send are asked for at the start, and whenever the plugin says they or its status changed.)
+        t.emit("knock_wanted", {});
+        t.emit("status", {});
+        // (The dock could not reach an account: the plugin is told that it is not here, and refuses that too.)
+        t.emit("peer_send", { to: "alice", instance: "", bytes: "0d" });
+        await settle();
+        expect(await left()).toEqual([]);
+        expect(t.calls.map((c) => c.method)).toEqual(["knocks_out", "knocks_out", "knocks_out", "presence"]);
+        expect(t.called).toEqual([]);
+        // (What arrives is still handed to the plugin: a knock at this account is noted.)
+        t.arrive("dave", "00000000000000a1", [7]);
+        expect(t.calls.at(-1)).toEqual({ method: "peer_in", args: { from: "dave", instance: "00000000000000a1", bytes: "07" } });
     });
 
     it("outside the dock nothing is sent and the knock stays wanted", async () => {

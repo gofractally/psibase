@@ -22,8 +22,8 @@
 //!   not the signed-in account's (none is, or another account's), nothing:
 //!   0 and no notices.
 //!
-//! THE KEEPER (`badge::say`) is handed the value WHEREVER A VIEW IS TOLD TO
-//! READ AGAIN (`engine::changed`: something came, something was read, a
+//! THE KEEPER (`badge::say`) is handed the value WHEREVER SOMETHING OF A
+//! CONVERSATION IS ANOTHER (`engine::changed`: something came, something was read, a
 //! request was accepted or declined, the seed was opened), and when an
 //! account is signed in. Nothing here reads a clock or starts a timer: the
 //! value is as of what the plugin was last handed.

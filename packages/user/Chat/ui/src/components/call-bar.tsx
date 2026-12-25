@@ -9,6 +9,7 @@ import { Mic, MicOff, Phone, PhoneOff, ShieldCheck, Video, VideoOff, X } from "l
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { Account } from "@/components/account";
+import { Drawn } from "@/components/drawn";
 import { useChat } from "@/hooks/use-chat";
 import { type CallLine, why } from "@/plugin";
 
@@ -20,8 +21,15 @@ const SAID: Record<CallLine["state"], (video: boolean) => string> = {
     ended: () => "Call ended",
 };
 
+/**
+ * Whether the page has words for a call. The event's `state` is text, and the plugin may come to say a word this
+ * page does not know (the event's other fields are typed: a call with no `peers` is not an event at all). Such a
+ * call is not drawn.
+ */
+const known = (call: CallLine) => Object.prototype.hasOwnProperty.call(SAID, call.state);
+
 const Call = ({ call }: { call: CallLine }) => {
-    const { rtc, user, dismissCall } = useChat();
+    const { rtc, me, dismissCall } = useChat();
     // (A change of any call's media draws this one again: a number that moves is all the store is asked for.)
     const stamp = useRef(0);
     useSyncExternalStore(
@@ -40,7 +48,8 @@ const Call = ({ call }: { call: CallLine }) => {
         setError("");
         run().catch((e) => setError(why(e)));
     };
-    const others = [call.from, ...call.peers.map((p) => p.account)].filter((a, i, all) => a !== user && all.indexOf(a) === i);
+    // (Who else is in it: the person's own account is known by its number, however the plugin words it.)
+    const others = [call.from, ...call.peers.map((p) => p.account)].filter((a, i, all) => !me(a) && all.indexOf(a) === i);
     const live = call.state === "ringing-out" || call.state === "connecting" || call.state === "active";
     return (
         <section className="call" data-testid="call" data-call={call.call} data-state={call.state} aria-label="Call">
@@ -107,11 +116,22 @@ const Call = ({ call }: { call: CallLine }) => {
 
 export const CallBar = () => {
     const { calls } = useChat();
-    if (!calls.length) return null;
+    const drawn = calls.filter(known);
+    if (!drawn.length) return null;
     return (
         <div className="calls">
-            {calls.map((call) => (
-                <Call key={call.call} call={call} />
+            {drawn.map((call) => (
+                <Drawn
+                    key={call.call}
+                    of={call}
+                    instead={
+                        <section className="call" data-testid="unshown" aria-label="Call">
+                            <span className="muted">This call cannot be shown.</span>
+                        </section>
+                    }
+                >
+                    <Call call={call} />
+                </Drawn>
             ))}
         </div>
     );

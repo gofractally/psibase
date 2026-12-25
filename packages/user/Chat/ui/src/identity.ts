@@ -16,12 +16,14 @@
 // vault opens the file at each start of the plugin (it asks nobody), and a
 // locked vault means no messages, which is said on a screen of its own.
 //
-// The steps are in `bootstrap`, over two small interfaces (the plugin's
-// four calls and `SeedStore`), so that the tests play every path without a
-// vault, a file or a chain.
+// The steps are in `bootstrap`, over how the account stands (the page's
+// live query of it, ./reads.ts `Standing`) and two small interfaces (the
+// plugin's three calls and `SeedStore`), so that the tests play every path
+// without a vault, a file or a chain.
 import { type SettingsFile, type SettingsSeal, openSettings } from "@psibase/common-lib";
 
-import { type ChatPlugin, type Hex, type Status, fromHex, toHex, why } from "@/plugin";
+import { type ChatPlugin, type Hex, fromHex, toHex, why } from "@/plugin";
+import type { Stand } from "@/reads";
 
 /** The app's name in the account's files, and the file's: `@<account>/apps/chat/identity`. */
 export const APP = "chat";
@@ -81,12 +83,10 @@ export type Identity =
 
 type Calls = Pick<ChatPlugin, "call">;
 
-const status = (plugin: Calls) => plugin.call("status", {});
-
 /**
  * What one page remembers between two runs of `bootstrap` for an account: the seed it last handed to the plugin, and
- * for which seed and key version it already read the file again. (The plugin says its status changed when it is
- * unlocked, and the page then asks again: without this each run would read the file and unlock once more.)
+ * for which seed and key version it already read the file again. (The plugin's standing is another when it is
+ * unlocked, and the page then runs again: without this each run would read the file and unlock once more.)
  */
 export type Memo = {
     handed?: Hex;
@@ -111,16 +111,17 @@ const made = async (store: SeedStore, random: Random): Promise<{ seed: Hex } | I
     }
 };
 
-const unlock = async (plugin: Calls, memo: Memo, seed: Hex): Promise<Status> => {
+const unlock = async (plugin: Calls, memo: Memo, seed: Hex): Promise<Stand> => {
     const now = await plugin.call("unlock", { seed });
     memo.handed = seed;
     return now;
 };
 
 /**
- * FROM NOTHING TO READY, asked at each start of the page and whenever the plugin says its status changed.
+ * FROM NOTHING TO READY, run at each start of the page and whenever the account stands otherwise.
  *
- *   1. `status()`. Nobody signed in: said. Unlocked already (the plugin's host outlives a reload): step 3.
+ *   1. `stands`: how the account stands now, as the page's live query of it last said (the page asks nothing
+ *      for it). Nobody signed in: said. Unlocked already (the plugin's host outlives a reload): step 3.
  *   2. The seed: the file's. Where there is no file: if the chain has NO keys for the account
  *      (`make_seed_needed`), 32 random bytes, SAVED FIRST, then `unlock(seed)`; if the chain HAS keys, the seed
  *      is on another device or lost, and the page says so (`mismatch`, `lost`) and makes nothing.
@@ -134,9 +135,9 @@ const unlock = async (plugin: Calls, memo: Memo, seed: Hex): Promise<Status> => 
  *      differ the page says so. Nothing is ever published over other keys without the one press
  *      (`publishThisDevice`).
  */
-export const bootstrap = async (plugin: Calls, store: SeedStore, memo: Memo = {}, random: Random = fresh): Promise<Identity> => {
+export const bootstrap = async (plugin: Calls, stands: Stand, store: SeedStore, memo: Memo = {}, random: Random = fresh): Promise<Identity> => {
     try {
-        let now = await status(plugin);
+        let now = stands;
         if (!now.user) return { kind: "signed-out" };
         if (!now.unlocked) {
             const file = await store.read();
@@ -185,9 +186,9 @@ export const bootstrap = async (plugin: Calls, store: SeedStore, memo: Memo = {}
  * THE ONE PRESS of the mismatch screen: this device's chat key becomes the account's (`publish_keys`). Where the
  * device has none (`lost`), one is made and saved first.
  */
-export const publishThisDevice = async (plugin: Calls, store: SeedStore, memo: Memo = {}, random: Random = fresh): Promise<Identity> => {
+export const publishThisDevice = async (plugin: Calls, stands: Stand, store: SeedStore, memo: Memo = {}, random: Random = fresh): Promise<Identity> => {
     try {
-        if (!(await status(plugin)).unlocked) {
+        if (!stands.unlocked) {
             const saved = await made(store, random);
             if (!("seed" in saved)) return saved;
             await unlock(plugin, memo, saved.seed);

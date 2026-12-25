@@ -10,26 +10,45 @@
 //
 // NO BAR IS DRAWN HERE: the one bar is the dock's (the network, which app,
 // the account). Chat is used in Home and nowhere else (main.tsx).
+//
+// NOT LIVE: where what is shown is not being kept current (the plugin's
+// state says so, or the lists' answers say the node sends the plugin no
+// events now), ONE MARK says it, on every screen. Why is the mark's title;
+// no sentence is drawn. What came meanwhile is looked for when the person
+// does something: opens Chat, comes back to the list (`refresh`, here),
+// opens a conversation (`opened`, pages/conversation.tsx). NEVER BY A TIMER.
 import { MessageCircle, MessageSquarePlus, UsersRound } from "lucide-react";
+import { useEffect, useRef } from "react";
 import { Link, Outlet, useLocation } from "react-router-dom";
 
 import { CallBar } from "@/components/call-bar";
 import { useChat, useConversations } from "@/hooks/use-chat";
 import { ConversationList } from "@/pages/list";
 
+/** The mark's title where the plugin itself is current and the node sends it no events. */
+const UNFOLLOWED = "What others send does not arrive by itself right now.";
+
 export const Shell = () => {
-    const { narrow, behind } = useChat();
+    const { narrow, behind, reads } = useChat();
     const { pathname } = useLocation();
     const list = useConversations();
     const atList = pathname === "/";
+    // THE PERSON OPENED CHAT, OR CAME BACK TO THE LIST: said to the plugin then, and at no other time (../reads.ts `refresh`).
+    const came = useRef(false);
+    useEffect(() => {
+        if (atList || !came.current) reads.refresh();
+        came.current = true;
+    }, [reads, atList]);
     const inConversation = pathname.startsWith("/c/");
-    const unread = list.lines.reduce((n, line) => n + (line.request ? 0 : line.unread), 0);
-    const requests = list.lines.filter((line) => line.request).length;
+    const unread = list.lines.reduce((n, line) => n + line.unread, 0);
+    const requests = list.requests.length;
+    const notLive = behind || (list.unfollowed ? UNFOLLOWED : "");
     return (
         <div className="chat" data-testid="shell" data-narrow={narrow ? "1" : "0"}>
-            {behind && (
-                <p role="status" className="behind">
-                    {behind}
+            {notLive && (
+                <p role="status" className="not-live" data-testid="not-live" title={notLive}>
+                    <span className="dot" aria-hidden />
+                    Not live
                 </p>
             )}
             <CallBar />
@@ -77,6 +96,19 @@ export const Shell = () => {
         </div>
     );
 };
+
+/**
+ * WHAT IS DRAWN WHERE DRAWING A ROUTE THREW outside a row (the routes' `errorElement`, ../app.tsx): this page's own
+ * words with the one way on, never the router's screen. Where one pane threw, the rest of the page stays.
+ */
+export const Broken = () => (
+    <div className="nothing" data-testid="broken">
+        <p role="alert">Something went wrong.</p>
+        <Link to="/" className="btn">
+            Back to Chats
+        </Link>
+    </div>
+);
 
 /** What the side of the list shows when no conversation is open (a wide frame only). */
 export const Nothing = () => (
