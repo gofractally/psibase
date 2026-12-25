@@ -53,7 +53,7 @@ pub struct Device {
     pub user: String,
     pub id: Vec<u8>,
 }
-table!(Device, persistent, String, |row| row.user.clone());
+table!(Device, local, String, |row| row.user.clone());
 
 /// A table of sealed rows.
 pub trait Sealed: Row<Key = Vec<u8>> {
@@ -69,7 +69,7 @@ macro_rules! sealed_table {
             pub key: Vec<u8>,
             pub value: Vec<u8>,
         }
-        table!($row, persistent, Vec<u8>, |row| row.key.clone());
+        table!($row, local, Vec<u8>, |row| row.key.clone());
         impl Sealed for $row {
             fn make(key: Vec<u8>, value: Vec<u8>) -> Self {
                 $row { key, value }

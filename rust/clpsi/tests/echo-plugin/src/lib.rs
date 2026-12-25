@@ -22,7 +22,7 @@ pub struct Counter {
     pub name: String,
     pub count: u64,
 }
-table!(Counter, persistent, String, |row| row.name.clone());
+table!(Counter, local, String, |row| row.name.clone());
 
 interface! {
     pub trait Api = "echo" {

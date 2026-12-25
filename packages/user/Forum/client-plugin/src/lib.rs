@@ -57,7 +57,7 @@ pub struct ReadMark {
     pub topic: u32,
     pub post: u16,
 }
-table!(ReadMark, persistent, (String, u32, u32), |row| (
+table!(ReadMark, local, (String, u32, u32), |row| (
     row.user.clone(),
     row.community,
     row.topic
@@ -70,7 +70,7 @@ pub struct Seen {
     pub community: u32,
     pub seq: u32,
 }
-table!(Seen, persistent, (String, u32), |row| (
+table!(Seen, local, (String, u32), |row| (
     row.user.clone(),
     row.community
 ));
@@ -86,7 +86,7 @@ pub struct Draft {
     /// When it was saved: seconds since 1970.
     pub saved: u64,
 }
-table!(Draft, persistent, (String, u32, u32), |row| (
+table!(Draft, local, (String, u32, u32), |row| (
     row.user.clone(),
     row.community,
     row.topic

@@ -59,7 +59,7 @@ pub struct Permission {
     pub what: String,
     pub since: u64,
 }
-table!(Permission, persistent, String, |row| row.app.clone());
+table!(Permission, shared, String, |row| row.app.clone());
 
 /// A request that waits for the user's decision. Kept by the host, so
 /// that it is still there if the program (or a browser's page) is not the
@@ -76,7 +76,7 @@ pub struct Asked {
     /// optional, added later: a row written before has none.
     pub why: Option<String>,
 }
-table!(Asked, persistent, String, |row| row.id.clone());
+table!(Asked, local, String, |row| row.id.clone());
 
 /// An app the user said NO to. Kept by the host, as a permission is: the
 /// app is not asked about again on this device, after a reload, signing
@@ -88,7 +88,7 @@ pub struct Declined {
     pub what: String,
     pub since: u64,
 }
-table!(Declined, persistent, String, |row| row.app.clone());
+table!(Declined, shared, String, |row| row.app.clone());
 
 /// When Profiles last brought its question about an app in front of the
 /// user (ms). Kept by the host, so that a question the user put off ("Not
@@ -101,7 +101,7 @@ pub struct Raised {
     pub app: String,
     pub at: u64,
 }
-table!(Raised, persistent, String, |row| row.app.clone());
+table!(Raised, shared, String, |row| row.app.clone());
 
 /// A question that was put off is not raised again sooner than this.
 pub const RAISE_AGAIN_MS: u64 = 24 * 60 * 60 * 1000;

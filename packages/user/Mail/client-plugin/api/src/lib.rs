@@ -101,7 +101,7 @@ pub struct ReadState {
     pub user: String,
     pub ids: Vec<Vec<u8>>,
 }
-psibase_client_plugin::table!(ReadState as "Read", persistent, String, |row| row.user.clone());
+psibase_client_plugin::table!(ReadState as "Read", local, String, |row| row.user.clone());
 
 /// The most ids a device remembers as read: past it the oldest are forgotten.
 pub const MAX_READ: usize = 4096;
