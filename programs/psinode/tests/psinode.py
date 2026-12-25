@@ -1087,6 +1087,8 @@ class Node(API):
         if self.producer is not None:
             self.started_producers.add(self.producer)
         env = dict(os.environ)
+        # Only enable development login when the test explicitly requests it.
+        env.pop('PSIBASE_DEV_ADMIN_PASSWORD', None)
         # Each test node has a new database directory, and with it a new, empty
         # cache of compiled services. Share the user's cache so a service is
         # compiled once, not once per node per test.
