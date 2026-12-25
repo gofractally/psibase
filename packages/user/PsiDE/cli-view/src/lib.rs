@@ -1,5 +1,8 @@
 //! The interactive clpsi view asks the same command as "clpsi pside new".
 //! The host picks the output location and the plugin writes the ZIP.
+#[path = "../../starter_names.rs"]
+mod starter_names;
+
 use pcp::term::{self, view::ApiHandler as ViewHandler, Key, Mouse, Screen};
 use psibase_client_plugin::{self as pcp, command::Progress, envelope, Error, Remote, Result};
 use ratatui::{
@@ -11,16 +14,8 @@ use std::cell::RefCell;
 
 const STARTERS: [(&str, &str, &str); 3] = [
     ("react", "React    TypeScript and CSS", ""),
-    (
-        "rust",
-        "Rust     Freestanding Wasm module with React",
-        "src/check.rs",
-    ),
-    (
-        "cpp",
-        "C++      Freestanding Wasm module with React",
-        "src/check.cpp",
-    ),
+    ("rust", "Rust     Freestanding Wasm module with React", "rs"),
+    ("cpp", "C++      Freestanding Wasm module with React", "cpp"),
 ];
 
 #[derive(Default)]
@@ -75,25 +70,36 @@ fn draw() {
                 rows.push(Line::from(format!(" Enter to save {}.zip", w.name)));
             }
             rows.push(Line::from(""));
+            let example = if envelope::valid_app(&w.name) {
+                w.name.as_str()
+            } else {
+                "myapp"
+            };
             if w.details {
+                rows.push(Line::styled(" Starter files", title));
+                if module.is_empty() {
+                    rows.extend([
+                        Line::from(" src/main.tsx           React interface"),
+                        Line::from(" src/style.css          Colors and layout"),
+                        Line::from(" release/               Site policy and store listing"),
+                        Line::from(" test/project.test.mjs  Starter checks"),
+                    ]);
+                } else {
+                    let (stem, ui) = starter_names::names(example);
+                    rows.extend([
+                        Line::from(format!(" services/{stem}.{module}    Wasm module source")),
+                        Line::from(format!(" ui/{ui}.tsx    React interface")),
+                        Line::from(" ui/style.css           Colors and layout"),
+                        Line::from(" psibase.json           Site settings"),
+                        Line::from(" appstore/              Listing and artwork"),
+                        Line::from(" tests/ui.json          Browser checks"),
+                    ]);
+                }
                 rows.extend([
-                    Line::styled(" Starter files", title),
-                    Line::from(" src/main.tsx           React interface"),
-                    Line::from(" src/style.css          Colors and layout"),
                     Line::from(" pside.json             Project settings"),
                     Line::from(" pside.lock             SDK digest"),
-                    Line::from(" release/               Site policy and store listing"),
-                    Line::from(" test/project.test.mjs  Starter checks"),
                 ]);
-                if !module.is_empty() {
-                    rows.push(Line::from(format!(" {module:22} Wasm module source")));
-                }
             } else {
-                let example = if envelope::valid_app(&w.name) {
-                    w.name.as_str()
-                } else {
-                    "myapp"
-                };
                 rows.extend([
                     Line::from(" The ZIP contains an editable source folder with a locked SDK."),
                     Line::from(" Open the extracted folder in PsiDE to edit and build."),

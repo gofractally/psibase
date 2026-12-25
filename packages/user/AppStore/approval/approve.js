@@ -20,7 +20,7 @@ function failed(error) {
 
 async function openRequest() {
     if (!id || !/^[0-9a-f]{32}$/.test(id)) throw new Error("No pending release request.");
-    const row = await plugin.call("release_request", { id });
+    const { release: row, listing } = await plugin.call("publication_request", { id });
     if (!active) return;
     if (row.id !== id || (user && row.account !== user))
         throw new Error("Open this request with the account that started it.");
@@ -28,12 +28,21 @@ async function openRequest() {
     el("account").textContent = "@" + row.account;
     el("folder").textContent = row.folder;
     el("expected").textContent = row.expected;
+    if (listing) {
+        el("question").textContent = "Publish and list this app?";
+        el("scope").textContent = "This changes the public site and its client software, and creates or updates the App Store listing using this card and the files above.";
+        el("card-title").textContent = listing.title;
+        el("card-summary").textContent = listing.summary || "(No summary)";
+        el("card-category").textContent = listing.category;
+        el("listing").hidden = false;
+        el("allow").textContent = "Publish and list";
+    }
 
     async function decide(allow) {
         if (!active || el("allow").disabled) return;
         el("allow").disabled = el("deny").disabled = true;
         el("status").textContent = "Saving your decision…";
-        await plugin.callAs(row.account, "answer_release", { id, allow });
+        await plugin.callAs(row.account, listing ? "answer_listing" : "answer_release", { id, allow });
         if (active) finish(allow ? "Approved once. Return to the requesting app to check publication." : "Declined.");
     }
     el("deny").onclick = () => decide(false).catch(failed);

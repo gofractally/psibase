@@ -5,7 +5,7 @@ mod db;
 mod kit;
 #[cfg(feature = "live")]
 mod live;
-#[path = "../../../Tickets/client-plugin/src/pass.rs"]
+#[path = "../../../Tickets/client/tickets_pass.rs"]
 mod pass;
 mod query;
 mod vm;

@@ -44,4 +44,10 @@ pside build . --release --out ../release-build
 pside verify ../release-build
 ```
 
-Version history is optional. For a clean Git checkout with a matching SDK lock, `--release` also creates a detached build record. Use `pside verify . --record ../release-build.pside.json` to check the record. Stage the reviewed folder through Files, then approve the exact release in the App Store. Creating a first listing is a separate action.
+Version history is optional. For a clean Git checkout with a matching SDK lock, `--release` also creates a detached build record. Use `pside verify . --record ../release-build.pside.json` to check the record.
+
+## Publish from Home
+
+Open PsiDE in Home, select **Deploy** and confirm the app account. The first time, Files suggests enough storage for about three similar releases. You can adjust the amount. PsiDE keeps earlier releases in your Files folder. To increase the allowance later, open **Files → Apps → PsiDE**.
+
+Check the folder, content ID, app name, summary and category on the App Store approval page. **Publish and list** activates the site and creates or updates its public listing in one transaction. The site includes the complete source snapshot. Remove secrets before publishing.

@@ -17,7 +17,7 @@
                 App Store
             </header>
             <section id="request" hidden>
-                <h1>Publish this site?</h1>
+                <h1 id="question">Publish this site?</h1>
                 <p><strong id="app"></strong> asks to replace the public site of <strong id="account"></strong>.</p>
                 <dl>
                     <dt>Folder in Files</dt>
@@ -25,8 +25,16 @@
                     <dt>Content ID</dt>
                     <dd id="expected"></dd>
                 </dl>
-                <p>This release can change the pages and client software visitors use and update an existing listing. It cannot install server code or create a listing.</p>
-                <p class="note">Only approve a release you trust. Approval covers this folder and content ID once.</p>
+                <dl id="listing" hidden>
+                    <dt>Public app name</dt>
+                    <dd id="card-title" dir="auto"></dd>
+                    <dt>Summary</dt>
+                    <dd id="card-summary" dir="auto"></dd>
+                    <dt>Category</dt>
+                    <dd id="card-category"></dd>
+                </dl>
+                <p id="scope">This changes the public site and its client software. It preserves a current site listing and cannot create a new one.</p>
+                <p class="note">Approval applies once to this folder and content ID. It cannot install server code.</p>
                 <div class="actions">
                     <button id="deny" type="button">Decline</button>
                     <button id="allow" type="button">Publish once</button>

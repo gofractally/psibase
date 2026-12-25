@@ -50,7 +50,7 @@ import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, ope
 import { askUntilAnswered, unreachedWords, nextWait } from "./reach";
 import { type AskedFrom, type Carried, accountControl, knownWho, welcomeShown, askRuling, askedFrom, askedOnce, stillWhereAsked, helloTo, askingWords, atListing, blockWords, carriedWords, unpublishedWords, holdsPresses, keptPlace, mayFrame, isNetworksOwn, asksStandingFirst, unframedGets, mayGoOn, mutedWords, namedApp, mayBeAccount, strayKindOf, type StrayKind, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, sendingWords, visitorRound, forgetSent, signInAsksTab, pageAsksSignIn, pageAskGets, waitsForStore, STORE_ASKS, strayWords } from "./arrive";
 import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, saysUnread, cantConfirmWords, readThrough, askTillAnswered, oneAnswer, rolesAsked, rolesDrawn, ROLES_AGAIN, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, roleRowLabel, rowsListed, MORE_WORDS, enteredFrom, mustApprove, approvalOf, keysAfterApproval, relayAnswerAsked, type ApprovalSheet } from "./roles-core";
-import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, menuOffers, roles, tellRole } from "./roles-hooks";
+import { type Action, type Role, type Standing, connectRoles, connectRolesSend, makeAccountWays, menuOffers, NEW_ACCOUNT_PATH, OWNED_AUTH, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { CONTACTS_APP, FUEL_APP, HOSTS_APP, INVITE_APP, KEY_ROOTS_APP, PROFILE_APP, REGISTRY_APP, WALLET_APP, mayAskApps, throughHome } from "./asks";
 // (What the dock shows of another app's state, and what it does there: asked of the one hooks module, whichever the build has.)
@@ -94,7 +94,7 @@ import { HOST_NO, HOST_YES, type RoleRefusal, approvalBody, hostQuestion, layerW
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
-import { ENTER_ACCOUNT, enterAsked, enterHeard, listedRow, makeLoadNotes } from "./enter-ask";
+import { ENTER_ACCOUNT, enterAsked, enterHeard, listedRow, makeLoadNotes, startCreation } from "./enter-ask";
 import { type OutsideLine, allowStep, domainOf, hasLine, hostOf, linesOf, ownHosts, pressedNow, questionStep, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
@@ -452,8 +452,10 @@ const frameFor = (app: string, path: string, camera = false): HTMLIFrameElement 
     frame.dataset.waiting = "1";
     frame.toggleAttribute("inert", true);
     frame.title = appOf(app)?.name ?? app;
-    if (who) loadNotes.made(nextPage, inUse(who, rolePath), listedNow());
-    pages.set(nextPage++, { app, frame });
+    const id = nextPage++;
+    const creator = app === OWNED_AUTH && path.split(/[?#]/, 1)[0] === NEW_ACCOUNT_PATH ? who : null;
+    if (who && !creator) loadNotes.made(id, inUse(who, rolePath), listedNow());
+    pages.set(id, { app, frame });
     // THE DOCK STARTS THIS LOAD (slot.ts): a fresh word for it, and the path it starts, as the document there will
     // read its own. ("ACCOUNT & KEYS": a second word, for the dock's `keys-open`, to the slot the dock opened as
     // that, posted when its hello is taken.)
@@ -474,7 +476,23 @@ const frameFor = (app: string, path: string, camera = false): HTMLIFrameElement 
         started = true;
         frame.src = `${own}${at}`;
     };
-    if (known !== undefined) start(known);
+    if (creator) {
+        // An app may open the creation page directly, without ever opening the account menu.
+        // Read the registry before this document can create an account. Keep the answer
+        // specific to this frame, even if a concurrent menu read finishes first.
+        const of = inUse(creator, rolePath);
+        const current = () => pages.get(id)?.frame === frame && who === creator && inUse(creator, rolePath) === of;
+        whenRoleKnown(() => {
+            void startCreation(
+                () => readThrough(() => roles.rolesOf(of), current),
+                current,
+                (listed) => {
+                    if (listed) loadNotes.made(id, of, listed);
+                    start(path);
+                },
+            );
+        });
+    } else if (known !== undefined) start(known);
     else {
         const asked = canonicalPath(app, path);
         /** The node had not answered in time and the path was started as written. */

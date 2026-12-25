@@ -15,7 +15,7 @@ import tempfile
 
 SOURCE = Path(__file__).resolve().parent
 KIT = Path("packages/user/PsiDE/test-chain/kit")
-TESTS = Path("packages/user/Tickets/service/src/tests.rs")
+TESTS = Path("packages/user/Tickets/tests/tickets.rs")
 
 
 def capture(header=None):
@@ -28,7 +28,7 @@ def capture(header=None):
     if b"mod pside_export;" in old:
         raise ValueError("The test module is already attached. Check for another export.")
     cmd = ["cargo", "psibase", "test", "--manifest-path",
-           str(TESTS.parent.parent / "Cargo.toml"),
+           str(TESTS.parent.parent / "service/Cargo.toml"),
            "--target-dir", os.environ.get("CARGO_TARGET_DIR", "build/target"),
            "--psitest", os.environ.get("PSITEST", "psitest-rs"),
            "-p", "tickets", "pside_scenario"]

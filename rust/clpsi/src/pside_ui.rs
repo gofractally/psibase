@@ -12,7 +12,7 @@ use std::{
 #[derive(Parser)]
 #[command(
     name = "clpsi pside test-ui",
-    about = "Run Tickets test/home.json in a fresh local Home preview (Node 22+, Playwright Core and a browser)"
+    about = "Run tests/ui.json or Tickets tests/home.json in a local preview (Node 22.13+, Playwright Core and a browser)"
 )]
 struct Args {
     /// Local source directory. Defaults to the SDK's Tickets example.
@@ -24,6 +24,21 @@ struct Args {
     browser: String,
     #[arg(long, default_value = "text", value_parser = ["text", "json"])]
     report: String,
+}
+
+// Legacy checkouts use release/psibase.json and test/. The SDK reads
+// the manifest to select the same UI scenario as the interactive editor.
+fn has_ui_inputs(has: impl Fn(&str) -> bool) -> bool {
+    has("pside.json")
+        && (has("psibase.json") || has("release/psibase.json"))
+        && [
+            "tests/home.json",
+            "tests/ui.json",
+            "test/home.json",
+            "test/ui.json",
+        ]
+        .into_iter()
+        .any(has)
 }
 
 fn command(args: Args) -> Result<Command> {
@@ -39,8 +54,11 @@ fn command(args: Args) -> Result<Command> {
         .unwrap_or_else(|| sdk.join("examples/tickets"))
         .canonicalize()
         .context("locating the project directory")?;
-    if !project.is_dir() || sdk.starts_with(&project) || !project.join("test/home.json").is_file() {
-        bail!("choose a Tickets project with test/home.json separate from the trusted SDK root");
+    if !project.is_dir()
+        || sdk.starts_with(&project)
+        || !has_ui_inputs(|path| project.join(path).is_file())
+    {
+        bail!("choose a PsiDE project with tests/ui.json or tests/home.json separate from the trusted SDK root");
     }
     let runner = sdk
         .join("test-ui.mjs")
@@ -87,7 +105,7 @@ pub(super) fn run(words: &[String]) -> Result<()> {
         .context("starting the local browser test")?
         .success()
     {
-        bail!("Home UI test did not pass");
+        bail!("UI test did not pass");
     }
     Ok(())
 }
@@ -95,6 +113,22 @@ pub(super) fn run(words: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn accepts_application_and_legacy_ui_scripts() {
+        for (manifest, tests) in [("psibase.json", "tests"), ("release/psibase.json", "test")] {
+            for scenario in ["ui.json", "home.json"] {
+                let script = format!("{tests}/{scenario}");
+                let files = ["pside.json", manifest, &script];
+                assert!(has_ui_inputs(|path| files.contains(&path)));
+                for absent in files {
+                    assert!(!has_ui_inputs(
+                        |path| path != absent && files.contains(&path)
+                    ));
+                }
+            }
+        }
+    }
+
     #[test]
     fn ui_tests_only_take_local_inputs() {
         for option in [

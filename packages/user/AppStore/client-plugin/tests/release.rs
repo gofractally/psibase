@@ -1,6 +1,9 @@
 //! Exercise the published interface through broker envelopes, including
 //! conditional persistence and the precise action admitted by the host.
-use appstore_client_plugin::{__dispatcher as plugin, api::ReleaseRequest};
+use appstore_client_plugin::{
+    __dispatcher as plugin,
+    api::{Listing, Publication, ReleaseRequest},
+};
 use psibase::{files_format::Cid, ServiceWrapper};
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
 use psibase_client_plugin::host::{api::args, Action, Allowed};
@@ -28,6 +31,7 @@ struct Host {
     next: u64,
     presented: Vec<String>,
     added: Vec<Action>,
+    batches: usize,
     fail_tx: bool,
     lose_write: bool,
 }
@@ -105,7 +109,14 @@ impl Host {
                         let a: args::tx_add_allowed = psio::from_pssz(&e.body).unwrap();
                         assert_eq!(a.handle, TX);
                         assert_eq!(a.how, Allowed::Once as u8);
-                        assert_eq!(a.actions.len(), 1);
+                        self.batches += 1;
+                        assert!((1..=2).contains(&a.actions.len()));
+                        if a.actions.len() == 2 {
+                            assert_eq!(
+                                (a.actions[0].method.as_str(), a.actions[1].method.as_str()),
+                                ("release", "list")
+                            );
+                        }
                         if self.fail_tx {
                             status = ERROR;
                             psio::to_pssz(&"refused: bad transaction".to_string())
@@ -297,4 +308,147 @@ fn lost_writes_admit_nothing_and_a_failed_add_consumes_approval() {
     h.fail_tx = false;
     assert_ne!(h.prompt(), id);
     assert!(h.added.is_empty());
+}
+
+fn card() -> Listing {
+    Listing {
+        title: "Dinner Planner".into(),
+        summary: "Count seats".into(),
+        category: "tools".into(),
+    }
+}
+
+impl Host {
+    fn ask_listing(&mut self, card: Listing) -> Reply {
+        self.call(
+            APP,
+            APP,
+            "request_listing",
+            psio::to_pssz(&(TX, NAME.to_string(), cid(), card)),
+        )
+    }
+
+    fn approve_listing(&mut self, id: &str, allow: bool) -> Reply {
+        self.call(
+            "appstore",
+            VIEW,
+            "answer_listing",
+            psio::to_pssz(&(id.to_string(), allow)),
+        )
+    }
+}
+
+#[test]
+fn approved_card_and_release_are_added_in_one_broker_call() {
+    let mut h = Host::new();
+    assert!(h
+        .ask_listing(card())
+        .unwrap_err()
+        .starts_with("needs-user:"));
+    let id = h.presented.last().unwrap().clone();
+    assert!(h.view(&id).is_err());
+    assert!(h.decide(&id, true).is_err());
+    let row: Publication = psio::from_pssz(
+        &h.call(
+            "appstore",
+            VIEW,
+            "publication_request",
+            psio::to_pssz(&(id.clone(),)),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(row.release.account, "alice");
+    assert_eq!(row.release.expected, cid());
+    assert_eq!(row.listing, Some(card()));
+    h.approve_listing(&id, true).unwrap();
+    h.ask_listing(card()).unwrap();
+    assert_eq!(h.added.len(), 2);
+    assert_eq!(h.batches, 1);
+    let action = appstore::Wrapper::pack();
+    assert_eq!(
+        h.added[0].data,
+        action.release(row.release.folder, cid()).rawData
+    );
+    assert_eq!(
+        h.added[1].data,
+        action
+            .list(
+                "/site".into(),
+                card().title,
+                card().summary,
+                card().category
+            )
+            .rawData
+    );
+    assert!(h
+        .ask_listing(card())
+        .unwrap_err()
+        .starts_with("needs-user:"));
+    assert_eq!(h.added.len(), 2);
+}
+
+#[test]
+fn changed_card_or_scope_needs_a_fresh_approval() {
+    for change in [
+        Some(Listing {
+            title: "Other".into(),
+            ..card()
+        }),
+        Some(Listing {
+            summary: "Other".into(),
+            ..card()
+        }),
+        Some(Listing {
+            category: "social".into(),
+            ..card()
+        }),
+        None,
+    ] {
+        let mut h = Host::new();
+        h.ask_listing(card()).unwrap_err();
+        let id = h.presented.last().unwrap().clone();
+        h.approve_listing(&id, true).unwrap();
+        let answer = match change {
+            Some(next) => h.ask_listing(next),
+            None => h.ask(),
+        };
+        assert!(answer.unwrap_err().starts_with("needs-user:"));
+        assert_ne!(h.presented.last().unwrap(), &id);
+        assert!(h.added.is_empty());
+    }
+    let mut h = Host::new();
+    let id = h.prompt();
+    assert!(h.approve_listing(&id, true).is_err());
+    h.decide(&id, true).unwrap();
+    assert!(h
+        .ask_listing(card())
+        .unwrap_err()
+        .starts_with("needs-user:"));
+    let newer = h.presented.last().unwrap().clone();
+    h.approve_listing(&newer, false).unwrap();
+    assert!(h.ask_listing(card()).unwrap_err().starts_with("declined:"));
+    assert!(h.added.is_empty());
+}
+
+#[test]
+fn invalid_listing_is_never_presented() {
+    let mut h = Host::new();
+    for bad in [
+        Listing {
+            title: String::new(),
+            ..card()
+        },
+        Listing {
+            summary: "🦀".repeat(26),
+            ..card()
+        },
+        Listing {
+            category: "invalid".into(),
+            ..card()
+        },
+    ] {
+        assert!(h.ask_listing(bad).is_err());
+    }
+    assert!(h.presented.is_empty() && h.added.is_empty());
 }

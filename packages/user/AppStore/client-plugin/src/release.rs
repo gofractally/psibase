@@ -1,6 +1,9 @@
 //! The broker delivers the asking plugin's call again after the owner
 //! decides. Only the exact request may use the decision, and only once.
-use crate::{api::ReleaseRequest, Service};
+use crate::{
+    api::{Listing, ReleaseRequest},
+    Service,
+};
 use psibase::{files_format::Cid, services::ipfs, ServiceWrapper};
 use psibase_client_plugin::{self as pcp, envelope, host, kind, table, Error, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -13,16 +16,25 @@ const LIFETIME_MS: u64 = 5 * 60 * 1000;
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Approval {
     pub request: ReleaseRequest,
+    pub listing: Option<Listing>,
     chain: String,
     created: u64,
     choice: Option<bool>,
 }
-table!(Approval, persistent, String, |row| row
+// Old pending approvals carried no listing fields. Re-prompt after an upgrade.
+table!(Approval as "PublicationApproval", persistent, String, |row| row
     .request
     .account
     .clone());
 
 impl Approval {
+    pub fn check_scope(&self, listing: bool) -> Result<()> {
+        if self.listing.is_some() != listing {
+            return Err(unavailable());
+        }
+        Ok(())
+    }
+
     fn current(&self) -> bool {
         let now = pcp::now_ms();
         self.chain == pcp::rt::chain()
@@ -61,8 +73,9 @@ pub async fn pending(id: &str) -> Result<Approval> {
         .ok_or_else(unavailable)
 }
 
-pub async fn answer(id: String, allow: bool) -> Result<()> {
+pub async fn answer(id: String, allow: bool, listing: bool) -> Result<()> {
     let old = pending(&id).await?;
+    old.check_scope(listing)?;
     let next = Approval {
         choice: Some(allow),
         ..old.clone()
@@ -86,7 +99,12 @@ async fn present(request: &ReleaseRequest) -> Result<()> {
     ))
 }
 
-pub async fn request_release(tx: u64, name: String, expected: String) -> Result<()> {
+pub async fn request_release(
+    tx: u64,
+    name: String,
+    expected: String,
+    listing: Option<Listing>,
+) -> Result<()> {
     let app = host::sender();
     if host::service() != STORE
         || !envelope::valid_app(&app)
@@ -109,6 +127,16 @@ pub async fn request_release(tx: u64, name: String, expected: String) -> Result<
         ));
     }
 
+    if let Some(card) = &listing {
+        if !appstore::text_ok(&card.title, appstore::MAX_NAME)
+            || !(card.summary.is_empty() || appstore::text_ok(&card.summary, appstore::MAX_LINE))
+            || appstore::category_of(&card.category).is_none()
+        {
+            return Err(Error::new(
+                "Check the App Store name, summary and category in profile.json.",
+            ));
+        }
+    }
     let table = Table::<Approval>::new();
     let previous = table.get(&account).await?;
     let mut request = ReleaseRequest {
@@ -120,7 +148,7 @@ pub async fn request_release(tx: u64, name: String, expected: String) -> Result<
     };
     if let Some(row) = previous.as_ref() {
         request.id.clone_from(&row.request.id);
-        if row.current() && row.request == request {
+        if row.current() && row.request == request && row.listing == listing {
             let Some(allow) = row.choice else {
                 return present(&request).await;
             };
@@ -132,19 +160,30 @@ pub async fn request_release(tx: u64, name: String, expected: String) -> Result<
             if !allow {
                 return Err(Error::of(kind::DECLINED, "You declined this site release."));
             }
-            let action = Service::pack().release(request.folder, request.expected);
-            return host::join_transaction(tx)
-                .add_allowed(
-                    action.method.to_string(),
-                    action.rawData,
-                    host::Allowed::Once,
-                )
+            // One broker append is all-or-nothing. The caller cannot separate
+            // an approved first listing (or card update) from its site change.
+            let release = Service::pack().release(request.folder, request.expected);
+            let mut actions = vec![host::Action {
+                method: release.method.to_string(),
+                data: release.rawData,
+            }];
+            if let Some(card) = listing {
+                let list =
+                    Service::pack().list("/site".into(), card.title, card.summary, card.category);
+                actions.push(host::Action {
+                    method: list.method.to_string(),
+                    data: list.rawData,
+                });
+            }
+            return host::proxy()
+                .tx_add_allowed(tx, actions, host::Allowed::Once as u8)
                 .await;
         }
     }
     request.id = request_id()?;
     let next = Approval {
         request,
+        listing,
         chain: pcp::rt::chain(),
         created: pcp::now_ms(),
         choice: None,

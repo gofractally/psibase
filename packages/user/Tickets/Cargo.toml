@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "tickets-pkg"
 description = "Tickets for events, resale and admission"
 version.workspace = true
@@ -23,6 +24,7 @@ AppStore = "0.29.0"
 VerifyR1 = "0.29.0"
 
 [lib]
+path = "tickets_package.rs"
 crate-type = ["rlib"]
 
 [dependencies]

@@ -1,10 +1,10 @@
 // "Switch to it": when the dock goes on as an account a page asks for (enter-ask.ts). Each condition alone refuses.
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { accountName, accountNumber } from "../../../CommonApi/common/packages/common-lib/src/account-number";
-import { enterAsked, enterHeard, listedRow, makeLoadNotes } from "./enter-ask";
+import { enterAsked, enterHeard, listedRow, makeLoadNotes, startCreation } from "./enter-ask";
 
 const FRAME = { inFront: true, approval: false, left: false };
 const heard = (over: Partial<Parameters<typeof enterHeard>[0]> = {}) => enterHeard({ frame: FRAME, pressed: true, account: "ourteam12", ...over });
@@ -213,7 +213,60 @@ describe("the dock's wiring of the ask (main.ts, by its text)", () => {
         const step = main.slice(main.indexOf("const enterListed = "), main.indexOf("const enterAskedBy = "));
         expect(step).toContain("const fresh = listedRow(now, account);");
         expect(step).not.toContain("r.account === account");
-        // (A frame's note is taken as it is made, from what the dock holds then.)
-        expect(main).toContain("if (who) loadNotes.made(nextPage, inUse(who, rolePath), listedNow());\n    pages.set(nextPage++, { app, frame });");
+        // Only the account creation frame waits for a fresh note. Record it before navigation starts.
+        expect(main).toContain("if (who && !creator) loadNotes.made(id, inUse(who, rolePath), listedNow());");
+        expect(main).toContain("app === OWNED_AUTH");
+        expect(main).toContain("if (listed) loadNotes.made(id, of, listed);\n                    start(path);");
+    });
+});
+
+describe("an app opens the owned-account creation page before the menu has been read", () => {
+    it("waits for a full baseline and preserves the original list through later registry reads", async () => {
+        const notes = makeLoadNotes<number>();
+        let answer!: (rows: { account: string }[]) => void;
+        const opened = vi.fn((listed: string[] | undefined) => notes.made(7, "alice", listed));
+        const pending = startCreation(() => new Promise((resolve) => { answer = resolve; }), () => true, opened);
+        notes.known("alice", []);
+        expect(opened).not.toHaveBeenCalled();
+        answer([{ account: "already" }]);
+        await pending;
+        expect(opened).toHaveBeenCalledOnce();
+        notes.known("alice", ["already", "newshop"]);
+        const check = (account: string) => enterAsked({ app: "auth-delg", account, authService: "auth-delg", listed: ["already", "newshop"], listedAtLoad: notes.of(7, "alice") });
+        expect(check("already")).toBe("not-made-here");
+        expect(check("newshop")).toBe("enter");
+    });
+
+    it("does not start a page for an old frame or an account no longer in use", async () => {
+        const opened = vi.fn();
+        let current = true;
+        const pending = startCreation(async () => [], () => current, opened);
+        current = false;
+        await pending;
+        expect(opened).not.toHaveBeenCalled();
+    });
+
+    it("distinguishes a known empty baseline from an unavailable or incomplete one", async () => {
+        const opened = vi.fn();
+        await startCreation(async () => [], () => true, opened);
+        await startCreation(async () => { throw Error("offline"); }, () => true, opened);
+        await startCreation(async () => [{ account: "already", more: true }], () => true, opened);
+        expect(opened.mock.calls).toEqual([[[]], [undefined], [undefined]]);
+    });
+
+    it("a timed-out read never supplies a late baseline", async () => {
+        vi.useFakeTimers();
+        try {
+            let answer!: () => void;
+            const opened = vi.fn();
+            const pending = startCreation(() => new Promise((resolve) => { answer = () => resolve([]); }), () => true, opened);
+            await vi.advanceTimersByTimeAsync(10000);
+            await pending;
+            answer();
+            await vi.runAllTimersAsync();
+            expect(opened.mock.calls).toEqual([[undefined]]);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

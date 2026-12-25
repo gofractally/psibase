@@ -31,6 +31,27 @@ Open **Check in**, pick the event and select **Start camera**. Allow camera acce
 - The Usher's plugin reconstructs the public key matching the commitment and attaches the claim and proof to the Usher's transaction. The verifier checks the proof. The service checks the current binding, eligibility, appointment, event and entry window and atomically marks one admission. The issue time may be up to five seconds ahead of chain time. A code exactly 60 seconds old is expired.
 - With `psibase.json` at the root of the installed app folder, the file service reads the page, assets and content policy from `site/`. The client, CLI and App Store files remain at the folder root. Keep the manifest's policy in sync with `site-settings/_csp`.
 
+## Compare the Rust and C++ ledgers
+
+Open **Tickets** in PsiDE and choose **Application**. Select **Rust** or **C++** under **Service implementation**. Build each version and use **Test UI** to run the same checkout and admission flow. The project keeps both implementations together. Each build installs one ledger on the `tickets` account.
+
+| Source | Role |
+| --- | --- |
+| `services/tickets.rs`, `services/tickets.cpp` | Alternative implementations of event sales, NFT transfers, resale and admission |
+| `services/tickets_tables.rs` | Shared table records and indexes |
+| `services/tickets.hpp`, `services/tickets_bridge.rs`, `services/tickets_host.rs` | C++ bindings to the Rust SDK for dispatch, serialization, database operations, service calls and cryptography |
+| `services/tickets_query.rs`, `services/verify_tkt.rs` | Query and admission proof services |
+| `shared/`, `client/`, `cli/`, `tests/` | Types and API, client plugin, terminal UI and tests |
+
+The native Cargo manifests select the Rust service. Keep the manifest directories in place so Cargo package names and dependencies remain stable. PsiDE's Tickets project adds a locked compiler environment and the C++ link step. From the PsiDE SDK directory, set `implementation` in `examples/tickets/pside.json` to `rust` or `cpp` and run the following commands with a separate output directory for each version.
+
+```sh
+./bin/clpsi pside build examples/tickets --out ../tickets-build --sdk "$PWD"
+./bin/clpsi pside verify ../tickets-build --sdk "$PWD"
+```
+
+Use `node test/tickets-parity.mjs ../rust-build ../cpp-build` from the SDK directory to compare the two release directories. The check installs each set of services into a fresh browser test chain and compares published schemas, transactions, visibility and events.
+
 ## Build and test
 
 Use the Psibase checkout's normal configured build with the Home, Nft and Tickets targets. CMake prepares the page queries from the client schema and builds the client and CLI modules before packing. Deploy the matching Home and Nft packages alongside Tickets. Home supplies offline access and the camera permission prompt. Nft supplies the per-purchase approval.

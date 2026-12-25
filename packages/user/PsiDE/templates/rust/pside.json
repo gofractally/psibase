@@ -1,12 +1,28 @@
 {
   "name": "__ACCOUNT__",
-  "entry": "src/main.tsx",
-  "rust": "src/check.rs",
+  "entry": "ui/__APP__.tsx",
+  "rust": "services/__MODULE__.rs",
   "artifacts": [
     {
       "kind": "rust",
-      "source": "src/check.rs",
+      "source": "services/__MODULE__.rs",
       "path": "site/tables.wasm"
+    }
+  ],
+  "components": [
+    {
+      "role": "module",
+      "account": "__ACCOUNT__",
+      "language": "rust",
+      "source": "services/__MODULE__.rs",
+      "dependencies": []
+    },
+    {
+      "role": "ui",
+      "account": "__ACCOUNT__",
+      "language": "tsx",
+      "source": "ui/__APP__.tsx",
+      "dependencies": []
     }
   ]
 }

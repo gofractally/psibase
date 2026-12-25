@@ -15,7 +15,7 @@ python3 packages/user/PsiDE/test-chain/prepare.py "$PSIBASE_DATADIR/packages"
 python3 packages/user/PsiDE/test-chain/native/export.py
 ```
 
-The first command verifies the service lock against the package mirror and prepares the compressed service modules. The exporter temporarily includes `generate.rs` as a child of the Tickets service test module, runs the selected native case, removes the include and compares the result with the fixture. Avoid concurrent edits to `packages/user/Tickets/service/src/tests.rs` while it runs. An interrupted process may leave an include named `pside_export` at the end of that file.
+The first command verifies the service lock against the package mirror and prepares the compressed service modules. The exporter temporarily includes `generate.rs` as a child of the Tickets service test module, runs the selected native case, removes the include and compares the result with the fixture. Avoid concurrent edits to `packages/user/Tickets/tests/tickets.rs` while it runs. An interrupted process may leave an include named `pside_export` at the end of that file.
 
 When adopting a new network kit, run the two Python commands in order with `--update` on both. Review the resulting lock, service hashes, fixture and scenario changes together. Rebuild the test runner and its browser and clpsi consumers. An incompatible service or a changed query schema may require changes to the scenario first. Use `--output path` with the exporter for a separate candidate fixture.
 

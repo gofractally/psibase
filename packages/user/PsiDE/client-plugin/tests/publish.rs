@@ -24,6 +24,8 @@ struct Host {
     quota: Vec<u64>,
     folder: Option<Folder>,
     approvals: Vec<(u64, String, String)>,
+    cards: Vec<(u64, String, String, appstore_client_api::Listing)>,
+    profile: Option<Vec<u8>>,
     denied: bool,
     store_error: Option<String>,
     conflict: bool,
@@ -122,6 +124,11 @@ impl Host {
                         self.writes.push(from_pssz(&e.body).unwrap());
                         vec![]
                     }
+                    ("ipfs", "app_read") => {
+                        let (path,): (String,) = from_pssz(&e.body).unwrap();
+                        assert_eq!(path, format!("{NAME}/profile.json"));
+                        to_pssz(&self.profile)
+                    }
                     ("ipfs", "app_folder") => {
                         let (name,): (String,) = from_pssz(&e.body).unwrap();
                         assert_eq!(name, NAME);
@@ -131,8 +138,12 @@ impl Host {
                         self.opened += 1;
                         to_pssz(&44u64)
                     }
-                    ("appstore", "request_release") => {
-                        self.approvals.push(from_pssz(&e.body).unwrap());
+                    ("appstore", method @ ("request_release" | "request_listing")) => {
+                        if method == "request_listing" {
+                            self.cards.push(from_pssz(&e.body).unwrap());
+                        } else {
+                            self.approvals.push(from_pssz(&e.body).unwrap());
+                        }
                         if let Some(why) = &self.store_error {
                             status = ERROR;
                             to_pssz(why)
@@ -223,7 +234,7 @@ fn stage(user: &str, name: &str, path: &str, bytes: &[u8], total: u64) -> Vec<u8
 fn files_grant_and_app_store_release_use_the_exact_snapshot() {
     let mut h = Host::new();
     let cid = h.assemble().to_string();
-    assert_eq!(h.quota, [TOTAL + 64 * 1024, TOTAL + 64 * 1024]);
+    assert_eq!(h.quota, [3 * (TOTAL + 64 * 1024); 2]);
     assert_eq!(
         h.writes,
         [
@@ -385,10 +396,15 @@ fn the_cli_starter_matches_every_web_template_file_and_is_reproducible() {
                 } else {
                     fs::read_to_string(file)
                         .unwrap()
-                        .replace("__ACCOUNT__", "myapp")
+                        .replace("__ACCOUNT__", "my-7-app")
+                        .replace("__MODULE__", "my_7_app")
+                        .replace("__APP__", "My7App")
                         .into_bytes()
                 };
-                files.insert(format!("myapp/{path}"), bytes);
+                let path = path
+                    .replace("__MODULE__", "my_7_app")
+                    .replace("__APP__", "My7App");
+                files.insert(format!("my-7-app/{path}"), bytes);
             }
         }
     }
@@ -406,12 +422,17 @@ fn the_cli_starter_matches_every_web_template_file_and_is_reproducible() {
         Host::login("");
         let chosen = (template != "react").then_some(template);
         let done: Progress = from_pssz(
-            &h.call(VIEW, "pside", "cmd_new", project_request("myapp", chosen))
-                .unwrap(),
+            &h.call(
+                VIEW,
+                "pside",
+                "cmd_new",
+                project_request("my-7-app", chosen),
+            )
+            .unwrap(),
         )
         .unwrap();
         assert!(done.done && done.lines[0].contains("chosen.zip"));
-        assert_eq!(h.suggested, ["myapp.zip"]);
+        assert_eq!(h.suggested, ["my-7-app.zip"]);
         assert!(h.finished && h.writes.is_empty() && h.quota.is_empty());
         assert_eq!(h.opened, 0);
 
@@ -421,7 +442,7 @@ fn the_cli_starter_matches_every_web_template_file_and_is_reproducible() {
                 VIEW,
                 "pside",
                 "cmd_new",
-                project_request("myapp", Some(template)),
+                project_request("my-7-app", Some(template)),
             )
             .unwrap();
         assert_eq!(other.saved, h.saved);
@@ -502,4 +523,81 @@ fn unpatched_hosts_cannot_claim_verification_or_open_the_bundle() {
     assert!(h.call("other/view", "other", "cmd_verify", opts).is_err());
     assert_eq!(h.opened, 0);
     assert!(h.suggested.is_empty() && h.writes.is_empty());
+}
+
+#[test]
+fn publication_matches_the_profile_in_the_exact_staged_release() {
+    let mut h = Host::new();
+    let profile = br#"{"name":"Seats","summary":"Dinner planner","category":"tools"}"#;
+    let total = TOTAL + profile.len() as u64;
+    let mut files = vec![];
+    for (path, data) in [
+        ("psibase.json", META),
+        ("profile.json", profile.as_slice()),
+        ("site/index.html", INDEX),
+    ] {
+        h.call(
+            VIEW,
+            "pside",
+            "stage",
+            stage("alice", NAME, path, data, total),
+        )
+        .unwrap();
+        files.push((path.into(), Cid::of_chunk(data), data.len() as u64));
+    }
+    let cid = ipfs_core::build_folders(&files, &[])
+        .unwrap()
+        .pop()
+        .unwrap()
+        .cid;
+    h.folder = Some(Folder {
+        id: cid.to_bytes(),
+        entries: vec![],
+    });
+    let publish = |h: &mut Host, title: &str| {
+        h.call(
+            VIEW,
+            "pside",
+            "publishListing",
+            to_pssz(&(
+                "alice".to_string(),
+                NAME.to_string(),
+                title.to_string(),
+                "Dinner planner".to_string(),
+                "tools".to_string(),
+            )),
+        )
+    };
+    h.profile = Some(b"changed".to_vec());
+    assert!(publish(&mut h, "Seats")
+        .unwrap_err()
+        .contains("profile changed"));
+    h.profile = Some(profile.to_vec());
+    assert!(publish(&mut h, "Other").unwrap_err().contains("differ"));
+    assert_eq!(h.opened, 0);
+    h.store_error = Some("declined: owner refused".into());
+    assert!(publish(&mut h, "Seats")
+        .unwrap_err()
+        .contains("owner refused"));
+    assert_eq!((h.opened, h.submitted, h.dropped), (1, 0, 1));
+    h.store_error = None;
+    assert_eq!(
+        from_pssz::<String>(&publish(&mut h, "Seats").unwrap()).unwrap(),
+        cid.to_string()
+    );
+    assert_eq!((h.opened, h.submitted, h.dropped), (2, 1, 1));
+    assert!(h.approvals.is_empty());
+    assert_eq!(
+        h.cards[1],
+        (
+            44,
+            NAME.to_string(),
+            cid.to_string(),
+            appstore_client_api::Listing {
+                title: "Seats".into(),
+                summary: "Dinner planner".into(),
+                category: "tools".into()
+            }
+        )
+    );
 }

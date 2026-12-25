@@ -1,4 +1,8 @@
 //! PsiDE has no service. Files owns staging, and App Store owns publication.
+#[path = "../../starter_names.rs"]
+mod starter_names;
+
+use appstore_client_api::Listing;
 use ipfs_client_api::apps as files;
 use ipfs_core::Cid;
 use psibase_client_plugin::command::Progress;
@@ -8,25 +12,34 @@ use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 mod templates;
 mod testing;
 
-interface! {
-    pub trait Api = "pside" {
-        fn login(user: String, service: String, chain: String);
-        /// List templates available without a network request.
-        fn cmd_templates() -> Progress;
-        /// Generate the source folder as one ZIP in a user-selected location.
-        fn cmd_new(name: String, template: Option<String>) -> Progress;
-        /// Run the pinned Tickets tests, or a JSON test file supplied by the caller.
-        fn cmd_test(suite: String, report: Option<String>) -> Progress;
-        /// Verification runs only in a local host with an explicit trusted SDK.
-        fn cmd_verify(sdk: Option<String>, report: Option<String>) -> Progress;
-        fn cmd_help() -> Progress;
-        /// Store one assembled file, relative to the release root. Total is
-        /// the byte count for the complete build. Stage the files in sequence.
-        fn stage(account: String, name: String, path: String, bytes: Vec<u8>, total: u64);
-        /// Ask App Store to activate this exact build. Answer its CID on receipt.
-        fn publish(account: String, name: String) -> String;
+// Keep the browser's public publishListing spelling in the generated proxy.
+#[allow(non_snake_case)]
+mod commands {
+    use super::*;
+    interface! {
+        pub trait Api = "pside" {
+            fn login(user: String, service: String, chain: String);
+            /// List templates available without a network request.
+            fn cmd_templates() -> Progress;
+            /// Generate the source folder as one ZIP in a user-selected location.
+            fn cmd_new(name: String, template: Option<String>) -> Progress;
+            /// Run the pinned Tickets tests, or a JSON test file supplied by the caller.
+            fn cmd_test(suite: String, report: Option<String>) -> Progress;
+            /// Verification runs only in a local host with an explicit trusted SDK.
+            fn cmd_verify(sdk: Option<String>, report: Option<String>) -> Progress;
+            fn cmd_help() -> Progress;
+            /// Store one assembled file, relative to the release root. Total is
+            /// the byte count for the complete build. Stage the files in sequence.
+            fn stage(account: String, name: String, path: String, bytes: Vec<u8>, total: u64);
+            /// Ask App Store to activate this exact build. Answer its CID on receipt.
+            fn publish(account: String, name: String) -> String;
+            /// Ask App Store to publish a site and create or refresh its public card.
+            #[allow(non_snake_case)]
+            fn publishListing(account: String, name: String, title: String, summary: String, category: String) -> String;
+        }
     }
 }
+pub use commands::*;
 
 struct PsiDE;
 
@@ -233,12 +246,10 @@ impl ApiHandler for PsiDE {
         let destination = format!("{}/{path}", next.name);
         next.record(path, &bytes)?;
         let files = files();
-        // The grant covers the encoded folder tree as well as its files.
-        // Suggest 64 KiB for names and CID links. The user chooses the quota
-        // and can raise it in Files if keeping more than one release.
-        let usage = files
-            .app_request(files::tier::FILES, total.saturating_add(64 * 1024))
-            .await?;
+        // Suggest room for the first release and two revisions, including
+        // directory links. Only the user may set or change the Files quota.
+        let suggested = total.saturating_add(64 * 1024).saturating_mul(3);
+        let usage = files.app_request(files::tier::FILES, suggested).await?;
         if !usage.granted {
             return Err(Error::of(kind::DECLINED, "Files access was declined."));
         }
@@ -252,33 +263,91 @@ impl ApiHandler for PsiDE {
     }
 
     async fn publish(&self, account: String, name: String) -> Result<String> {
-        check_target(&account, &name)?;
-        let build = Table::<Build>::new()
-            .get(&account)
+        activate(account, name, None).await
+    }
+
+    #[allow(non_snake_case)]
+    async fn publishListing(
+        &self,
+        account: String,
+        name: String,
+        title: String,
+        summary: String,
+        category: String,
+    ) -> Result<String> {
+        activate(
+            account,
+            name,
+            Some(Listing {
+                title,
+                summary,
+                category,
+            }),
+        )
+        .await
+    }
+}
+
+async fn activate(account: String, name: String, listing: Option<Listing>) -> Result<String> {
+    check_target(&account, &name)?;
+    let build = Table::<Build>::new()
+        .get(&account)
+        .await?
+        .filter(|build| build.name == name)
+        .ok_or_else(|| Error::new("Stage the release on this device first."))?;
+    let expected = build.cid()?;
+    let staged = files()
+        .app_folder(name.clone())
+        .await?
+        .ok_or_else(|| Error::new("The release folder is missing from Files."))?;
+    if staged.id != expected.to_bytes() {
+        return Err(Error::new(
+            "The staged folder differs from this build. Check Files before publishing.",
+        ));
+    }
+
+    if let Some(card) = &listing {
+        // Do not let a page substitute card text for the profile we staged.
+        // The digest also ties this second read to the approved folder.
+        let profile = build
+            .files
+            .iter()
+            .find(|file| file.path == "profile.json")
+            .ok_or_else(|| Error::new("Add profile.json to the release."))?;
+        let bytes = files()
+            .app_read(format!("{name}/profile.json"))
             .await?
-            .filter(|build| build.name == name)
-            .ok_or_else(|| Error::new("Stage the release on this device first."))?;
-        let expected = build.cid()?;
-        let staged = files()
-            .app_folder(name.clone())
-            .await?
-            .ok_or_else(|| Error::new("The release folder is missing from Files."))?;
-        if staged.id != expected.to_bytes() {
+            .filter(|data| ipfs_core::sha256(data) == profile.digest)
+            .ok_or_else(|| Error::new("The staged profile changed. Stage this build again."))?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| Error::new("Invalid profile.json."))?;
+        let actual =
+            psibase::app_profile::AppProfile::parse(text).map_err(|e| Error::new(e.to_string()))?;
+        if actual.name != card.title
+            || actual.summary != card.summary
+            || actual.category != card.category
+        {
             return Err(Error::new(
-                "The staged folder differs from this build. Check Files before publishing.",
+                "Listing details differ from the staged profile.json.",
             ));
         }
-
-        let cid = expected.to_string();
-        let tx = host::open_transaction().await?;
-        let store = appstore_client_api::api::Proxy(Remote::new("appstore"));
-        if let Err(error) = store.request_release(tx.handle(), name, cid.clone()).await {
-            let _ = tx.drop().await;
-            return Err(error);
-        }
-        tx.submit().await?;
-        Ok(cid)
     }
+    let cid = expected.to_string();
+    let tx = host::open_transaction().await?;
+    let store = appstore_client_api::api::Proxy(Remote::new("appstore"));
+    let decision = match listing {
+        Some(card) => {
+            store
+                .request_listing(tx.handle(), name, cid.clone(), card)
+                .await
+        }
+        None => store.request_release(tx.handle(), name, cid.clone()).await,
+    };
+    if let Err(error) = decision {
+        let _ = tx.drop().await;
+        return Err(error);
+    }
+    tx.submit().await?;
+    Ok(cid)
 }
 
 psibase_client_plugin::export! {

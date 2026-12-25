@@ -18,7 +18,8 @@ use std::{
 struct Args {
     /// The downloaded app with its source/ snapshot, or @account on --network.
     bundle: String,
-    /// Network origin to read when the selected app is @account.
+    /// Network origin to read for @account. For a private issuer set
+    /// CLPSI_PSIDE_CA to the absolute path of a trusted PEM certificate.
     #[arg(long)]
     network: Option<String>,
     /// Absolute path to your trusted local PsiDE installation.
@@ -60,6 +61,23 @@ fn remote(args: &Args) -> Result<Option<&str>> {
         bail!("use an HTTPS network origin without credentials, query or path (HTTP allowed for localhost)");
     }
     Ok(Some(network))
+}
+
+// Trust an extra issuer only for a requested network read. Keep the Node
+// environment empty except for this explicit, single-file allowance.
+fn attach_ca(child: &mut Command, pem: &Path) -> Result<()> {
+    if !pem.is_absolute() {
+        bail!("CLPSI_PSIDE_CA must be an absolute path to a trusted PEM file");
+    }
+    let path = pem.canonicalize().context("locating CLPSI_PSIDE_CA")?;
+    let name = path.to_str().context("CLPSI_PSIDE_CA must be UTF-8")?;
+    if !path.is_file() || name.contains('*') {
+        bail!("CLPSI_PSIDE_CA must identify one regular file without wildcards");
+    }
+    child
+        .env("NODE_EXTRA_CA_CERTS", name)
+        .arg(format!("--allow-fs-read={name}"));
+    Ok(())
 }
 
 fn command(args: &Args, executable: &Path) -> Result<Command> {
@@ -112,6 +130,9 @@ fn command(args: &Args, executable: &Path) -> Result<Command> {
         child.arg(format!("--allow-fs-read={name}"));
     }
     if network.is_some() {
+        if let Some(pem) = env::var_os("CLPSI_PSIDE_CA") {
+            attach_ca(&mut child, Path::new(&pem))?;
+        }
         // Later Node releases control outbound traffic separately. Grant it
         // only to the explicit remote mode on runtimes supporting the flag.
         let help = Command::new(executable)
@@ -279,6 +300,30 @@ mod tests {
             args.bundle = name.to_string();
             assert!(remote(&args).is_err());
         }
+    }
+
+    #[test]
+    fn extra_issuer_grants_read_access_to_one_canonical_file() {
+        let mut cmd = Command::new("node");
+        cmd.env_clear();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(attach_ca(&mut cmd, Path::new("issuer.pem")).is_err());
+        assert!(attach_ca(&mut cmd, root).is_err());
+        assert!(attach_ca(&mut cmd, &root.join("missing-issuer.pem")).is_err());
+        let sample = root.join("src/../Cargo.toml");
+        attach_ca(&mut cmd, &sample).unwrap();
+        let path = sample.canonicalize().unwrap();
+        assert_eq!(
+            cmd.get_envs().collect::<Vec<_>>(),
+            vec![("NODE_EXTRA_CA_CERTS".as_ref(), Some(path.as_os_str()))]
+        );
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            vec![std::ffi::OsString::from(format!(
+                "--allow-fs-read={}",
+                path.display()
+            ))]
+        );
     }
 
     #[test]

@@ -46,7 +46,8 @@ fn selection_and_account_reach_the_project_command_only_on_enter() {
     let empty = press(&["Enter"]);
     assert!(!empty.iter().any(|e| e.method == "cmd_new"));
     let chosen = press(&["Down", "Tab", "a", "p", "q", "Backspace", "p"]);
-    assert!(screen(&chosen).contains("src/check.rs"));
+    assert!(screen(&chosen).contains("services/app.rs"));
+    assert!(screen(&chosen).contains("ui/App.tsx"));
     assert!(!chosen.iter().any(|e| e.method == "cmd_new"));
 
     for (template, keys) in [("rust", vec!["Enter"]), ("cpp", vec!["Down", "Enter"])] {

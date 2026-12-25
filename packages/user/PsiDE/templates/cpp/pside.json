@@ -1,12 +1,28 @@
 {
   "name": "__ACCOUNT__",
-  "entry": "src/main.tsx",
-  "cpp": "src/check.cpp",
+  "entry": "ui/__APP__.tsx",
+  "cpp": "services/__MODULE__.cpp",
   "artifacts": [
     {
       "kind": "cpp",
-      "source": "src/check.cpp",
+      "source": "services/__MODULE__.cpp",
       "path": "site/tables.wasm"
+    }
+  ],
+  "components": [
+    {
+      "role": "module",
+      "account": "__ACCOUNT__",
+      "language": "cpp",
+      "source": "services/__MODULE__.cpp",
+      "dependencies": []
+    },
+    {
+      "role": "ui",
+      "account": "__ACCOUNT__",
+      "language": "tsx",
+      "source": "ui/__APP__.tsx",
+      "dependencies": []
     }
   ]
 }

@@ -140,6 +140,17 @@ release's words. A folder with no such `profile.json` is deployed all the
 same, the app is then not in the store, and the command says so. `files
 list` is the first listing only.
 
+**Publishing from PsiDE inside Home.** The app account grants PsiDE space in
+Files for `/apps/pside/<release>`. PsiDE stages the package and its source
+snapshot, checks the resulting CID, and compares the card with the staged
+`profile.json`. The App Store asks the signed-in owner to approve that folder,
+CID, app name, summary and category. On approval the store plugin adds
+`release` and `list("/site", name, summary, category)` to the same transaction.
+The listing appears or updates only when the whole transaction succeeds.
+This publishes site and client files. Server modules require separate
+installation. The site-only API still preserves an existing site listing
+without creating a new one.
+
 **A package that lists itself** carries the listing in its site
 (`profile.json` and `appstore/` among the site's files) and names
 `appstore.listIfReady` (the arguments of `list`, sent by the app's own
