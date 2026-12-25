@@ -902,6 +902,68 @@ pub struct Requested {
     /// ASKER's own origin (it begins with `/`), or empty where the host
     /// returns by itself.
     pub back: Option<String>,
+    /// (THE LAST MEMBER, and a member added after it goes after it: a
+    /// compiled query names a member by its place.)
+    ///
+    /// For `what::PAYMENTS`: the transfers the asker asked for under this
+    /// ONE question, in the order they are added to its transaction. The
+    /// user approves all of them or none. Empty for every other kind
+    /// (one payment is `token`, `amount`, `from`, `to` and `memo` above,
+    /// which are empty for a set).
+    pub payments: Vec<RequestedPayment>,
+}
+
+/// One transfer of a set asked for under one question
+/// ([`Requested::payments`]), as the wallet's own view shows it.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct RequestedPayment {
+    pub token: u32,
+    /// What is to move, as decimal text with the token's places.
+    pub amount: String,
+    /// The same in the token's smallest unit, as digits.
+    pub units: String,
+    /// The address the tokens leave: the user's.
+    pub from: Address,
+    /// The address they go to.
+    pub to: Address,
+    pub memo: String,
+}
+
+/// One transfer of a set an app asks for under one question
+/// (`request_payments`): the arguments of `request_payment` for it,
+/// without a standing permission.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct Payment {
+    pub token: u32,
+    /// Decimal text with at most the token's places.
+    pub amount: String,
+    /// The user's: an address whose beneficiary is the user; all empty:
+    /// the user's own balance.
+    pub from: Address,
+    pub to: Address,
+    pub memo: String,
 }
 
 /// Where a request another app made stands, as `request(id)` says it
@@ -968,6 +1030,18 @@ pub const PAYMENT_WITHIN: u64 = 900;
 pub const MAX_WAITING: usize = 8;
 /// The longest return path a request records, in bytes.
 pub const MAX_BACK: usize = 512;
+/// The most transfers one question carries (`request_payments`); the
+/// fewest is 2 (one transfer is `request_payment`).
+pub const MAX_TOGETHER: usize = 4;
+
+/// Several things named in one sentence: "a", "a and b", "a, b and c". The
+/// amounts of a set of transfers are said so, by the plugin and by a view.
+pub fn listed(items: &[String]) -> String {
+    match items.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => items.concat(),
+    }
+}
 
 /// What a token's issuer has recorded for an account, in advance of its
 /// accepting the token.
@@ -1119,6 +1193,69 @@ pub struct Activity {
     /// its edge (there as decimal digits), and where the movement sent a
     /// transfer that waits, that transfer's tag.
     pub seq: u64,
+}
+
+/// ONE TRANSFER AN APP TOOK PART IN, as that app's own plugin is told it
+/// (`transfers_with_app`, a live query's `transfersWith`): the entry of
+/// the signed-in person's history as the token service's log holds it,
+/// with nothing worked out from it. The asking app is a party of it: the
+/// trustee or the beneficiary of `from` or of `to`.
+///
+/// A transfer that waits is two entries, as in the person's own list: the
+/// one that sent it (`to.kind` 1, `to.tag` its own number) and the one
+/// that ended it (`from` is that address).
+///
+/// ITS ACCOUNTS ARE TEXT (the two of each address, and `by`): compare
+/// them by NUMBER ([`same_account`]), never as text. In a call's answer
+/// an account is the text of its number; in a live answer a hashed
+/// account is written by its spelling where the host has one.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+    GraphqlObject,
+)]
+pub struct AppTransfer {
+    /// THE TRANSFER'S NUMBER (the service's `Seq`): its id, its cursor and
+    /// its place in the person's history; a later transfer has a larger
+    /// one.
+    pub seq: u64,
+    /// The time of the block it was made in: whole seconds since 1970
+    /// (the high half of `seq`).
+    pub time: u32,
+    /// The number of the token that moved.
+    pub token_id: u32,
+    /// The address the funds left (its `name` is empty here).
+    pub from: Address,
+    /// The address the funds are at after the movement (its `name` is
+    /// empty here).
+    pub to: Address,
+    /// What moved, in the token's smallest unit.
+    pub units: u64,
+    /// The same as decimal text with the token's places.
+    pub amount: String,
+    /// The transfer's flags, as the service's bits: 1, a merkle event was
+    /// asked for; 2, it was asked to wait for the receiver; 128, it is
+    /// the token's issuer's own account of a movement in books it keeps.
+    pub flags: u8,
+    /// The account whose act it was.
+    pub by: String,
+    /// What whoever made the transfer said; at most 80 bytes.
+    pub memo: String,
+    /// The bytes the transfer carried (pjson); at most 256, empty for
+    /// none.
+    pub data: Vec<u8>,
+    /// For an entry that ended a transfer that waited: what its sender
+    /// said when it was sent, WHERE THE ASKING APP IS A PARTY OF THE
+    /// ADDRESS IT WAITED AT (`from`). Empty otherwise: an app is not told
+    /// the words of a transfer it was no party of.
+    pub sent_memo: String,
 }
 
 /// Where a command is.
@@ -1362,6 +1499,9 @@ pub mod what {
     /// The user's acceptance of a token they do not hold yet, into a
     /// transaction the asking app is building (`accept_into`).
     pub const ACCEPT: &str = "accept";
+    /// The several movements of ONE action of the asking app, under one
+    /// question: all of them or none (`request_payments`).
+    pub const PAYMENTS: &str = "payments";
 }
 
 /// What `accept_into` answers.
@@ -3839,6 +3979,32 @@ interface! {
         /// knows which; a plugin passes it on. Another app's plugin,
         /// signed in.
         fn request_payment(tx: u64, token: u32, amount: String, from: Address, to: Address, memo: String, standing: Option<Limits>, back: String) -> bool;
+        /// THE SEVERAL TRANSFERS OF ONE ACTION, UNDER ONE QUESTION
+        /// (gofractally/psibase#3230): the calling app asks the wallet to
+        /// make every transfer of `payments` (2 to [`MAX_TOGETHER`]) as
+        /// part of the transaction `tx` the caller opened. The user is
+        /// asked ONCE, in the wallet's own view, which lists each
+        /// transfer; the answer is for all of them or for none.
+        ///
+        /// Each transfer is held to the rules of `request_payment` (the
+        /// user's own tokens; out of what an app holds for the user only
+        /// that app, into the user's own balance), and who asks is the
+        /// broker's word. True: the user approved EXACTLY THIS SET (the
+        /// same transfers in the same order), once; the wallet has added
+        /// its own `transfer` actions to `tx` in that order, and the
+        /// approval is used up. False: the user declined, for this request
+        /// only. Otherwise ONE request is recorded, the wallet's own view
+        /// is asked for, and the answer is the failure `needs-user` with
+        /// the request's id: ask again, the same, when the user is back.
+        /// The bounds of `request_payment` hold ([`PAYMENT_WITHIN`],
+        /// [`MAX_WAITING`]: a set waits as one request).
+        ///
+        /// A set is approved as asked, once: no standing permission is
+        /// asked for with it, and none answers for it (a standing
+        /// permission is for one token and one destination:
+        /// `request_payment`). `back`: as there. Another app's plugin,
+        /// signed in.
+        fn request_payments(tx: u64, payments: Vec<Payment>, back: String) -> bool;
         /// `amount` (decimal text; zero is an amount here) of `token` in
         /// the token's smallest unit. Anyone may call.
         fn to_units(token: u32, amount: String) -> u64;
@@ -3912,6 +4078,38 @@ interface! {
         /// and nothing is answered for it. Fails `not-signed-in` with
         /// nobody signed in.
         fn held_by_app(token: u32, page: Page) -> Connection<Held>;
+        /// THE SIGNED-IN ACCOUNT'S TRANSFERS THE ASKING APP TOOK PART IN:
+        /// the entries of the account's own history that are transfers in
+        /// which the app whose plugin asks is the trustee or the
+        /// beneficiary of the address the funds left or of the one they
+        /// went to (a deposit with an exchange, a take-out, a payout, a
+        /// move between two of the app's rows), newest first, each as the
+        /// log holds it ([`AppTransfer`]). Nothing of the account's other
+        /// transfers, and no entry that is not a transfer.
+        ///
+        /// For another app's plugin, WITH NO GRANT AND NO QUESTION, and
+        /// whichever page began the chain of calls, as `held_by_app`:
+        /// WHICH app is not an argument, it is the sender the broker
+        /// stamps on the call. The token service answers every transfer
+        /// to each of its parties' own accounts (`transfersOf`), so the
+        /// app's plugin is told nothing its own account cannot read. So
+        /// there is no way to ask this about another app, or about the
+        /// person's other transfers: those are the wallet's own view's
+        /// (`history`).
+        ///
+        /// Read from the account's history at the node, a page at a time,
+        /// forward only: of the `page.first` entries (at most 100) after
+        /// `page.after` (none: from the newest). THE SERVICE'S LIST TAKES
+        /// NO FILTER: the app's transfers are kept from the page read, so
+        /// an answer can hold fewer than `page.first` entries, or none,
+        /// with `page_info.has_next_page` true where older entries were
+        /// not read. An entry's cursor is its number in the account's
+        /// history, as decimal digits (the cursors of `history`);
+        /// `page_info.end_cursor` is the last entry READ, which can be
+        /// past the last one answered: give it as the next `page.after`.
+        /// `token` 0 is every token. The log keeps an entry 18 months.
+        /// Fails `not-signed-in` with nobody signed in.
+        fn transfers_with_app(token: u32, page: Page) -> Connection<AppTransfer>;
 
         // ---- the person's own list: on this device, no transaction ----
         // (gofractally/psibase#2848. What these keep is one row of the
@@ -4032,6 +4230,15 @@ pub mod events {
 #[cfg(test)]
 mod tag_tests {
     use super::*;
+
+    #[test]
+    fn several_things_are_named_with_commas_and_one_and() {
+        let of = |items: &[&str]| listed(&items.iter().map(|i| i.to_string()).collect::<Vec<_>>());
+        assert_eq!(of(&[]), "");
+        assert_eq!(of(&["a"]), "a");
+        assert_eq!(of(&["a", "b"]), "a and b");
+        assert_eq!(of(&["a", "b", "c", "d"]), "a, b, c and d");
+    }
 
     #[test]
     fn a_name_that_is_a_tag_is_the_names_64_bit_code_and_reads_back() {

@@ -612,6 +612,11 @@ fn permissions(frame: &mut Frame, area: Rect, w: &Wallet) {
                         )
                     ]
                 }
+                api::what::PAYMENTS => says![
+                    "  ",
+                    name(&ask.origin),
+                    " asks to move several amounts together   (r: decide)"
+                ],
                 _ => says![
                     "  ",
                     name(&ask.app),
@@ -629,6 +634,39 @@ fn permissions(frame: &mut Frame, area: Rect, w: &Wallet) {
         "No app may take payments without asking. a lets one.",
         table(&header, rows, &widths),
     );
+}
+
+/// One transfer as it was recorded: how much of what, out of where, into
+/// where, and its memo if it has one. `me` is the account asked.
+fn moved(
+    me: &str,
+    amount: &str,
+    from: &api::Address,
+    to: &api::Address,
+    memo: &str,
+) -> Vec<Line<'static>> {
+    let mut lines = vec![says![
+        "  Pay     ",
+        Span::styled(
+            amount.to_string(),
+            Style::new().add_modifier(Modifier::BOLD)
+        )
+    ]];
+    let mut out = vec![Span::raw("  From    ")];
+    if from.is_own() && api::same_account(&from.trustee, &me) {
+        out.extend([Span::raw("your balance ("), name(me), Span::raw(")")]);
+    } else {
+        out.extend(place(from));
+    }
+    lines.push(Line::from(out));
+    let mut into = vec![Span::raw("  To      ")];
+    into.extend(place(to));
+    lines.push(Line::from(into));
+    if !memo.is_empty() {
+        // As it was written: not a place where a name is marked.
+        lines.push(Line::from(format!("  Memo    {memo}")));
+    }
+    lines
 }
 
 /// The approval screen. WHO ASKS is the largest thing on it and is on the
@@ -692,21 +730,13 @@ fn asking(frame: &mut Frame, area: Rect, approval: &crate::Approval, w: &Wallet)
                 Span::styled(" asks the wallet to move your tokens", HEAD),
             ]));
             lines.push(Line::from(""));
-            lines.push(says!["  Pay     ", key(format!("{} {token}", ask.amount))]);
-            let mut from = vec![Span::raw("  From    ")];
-            if ask.from.is_own() && api::same_account(&ask.from.trustee, &me) {
-                from.extend([Span::raw("your balance ("), name(me), Span::raw(")")]);
-            } else {
-                from.extend(place(&ask.from));
-            }
-            lines.push(Line::from(from));
-            let mut to = vec![Span::raw("  To      ")];
-            to.extend(place(&ask.to));
-            lines.push(Line::from(to));
-            if !ask.memo.is_empty() {
-                // As it was written: not a place where a name is marked.
-                lines.push(Line::from(format!("  Memo    {}", ask.memo)));
-            }
+            lines.extend(moved(
+                me,
+                &format!("{} {token}", ask.amount),
+                &ask.from,
+                &ask.to,
+                &ask.memo,
+            ));
             lines.push(says![
                 "  It is one step of a transaction ",
                 name(asker),
@@ -784,6 +814,41 @@ fn asking(frame: &mut Frame, area: Rect, approval: &crate::Approval, w: &Wallet)
                     ]);
                 }
             }
+        }
+        // The several transfers of ONE action: each as the payment it is,
+        // one decision for all of them, and no "in future".
+        api::what::PAYMENTS => {
+            lines.push(Line::from(vec![
+                name(asker),
+                Span::styled(" asks the wallet to move your tokens", HEAD),
+            ]));
+            lines.push(Line::from(format!(
+                "  {} transfers, together: all of them or none.",
+                ask.payments.len()
+            )));
+            for (part, amount) in ask.payments.iter().zip(approval.amounts()) {
+                lines.push(Line::from(""));
+                lines.extend(moved(
+                    ask.user.as_str(),
+                    &amount,
+                    &part.from,
+                    &part.to,
+                    &part.memo,
+                ));
+            }
+            lines.push(Line::from(""));
+            lines.push(says![
+                "  They are steps of a transaction ",
+                name(asker),
+                " is building: all of it happens, or none."
+            ]);
+            lines.push(Line::from(""));
+            lines.push(first);
+            lines.push(Line::from(""));
+            lines.push(says![
+                key(format!("  a   Approve {} for ", approval.all_amounts())),
+                name(asker)
+            ]);
         }
         api::what::BALANCES => {
             lines.push(Line::from(vec![

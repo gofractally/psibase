@@ -514,6 +514,21 @@ fn an_app_asks_for_its_own_page_and_not_on_a_chain_another_app_began() {
         ("acceptance", psio::to_pssz(&(1u32,))),
         ("issued_by_user", psio::to_pssz(&(page(),))),
         ("request_payment", payment("carol")),
+        (
+            "request_payments",
+            psio::to_pssz(&(
+                9u64,
+                ["carol", "bob"]
+                    .map(|to| api::Payment {
+                        token: 1,
+                        amount: "1".into(),
+                        to: api::Address::own(to),
+                        ..Default::default()
+                    })
+                    .to_vec(),
+                String::new(),
+            )),
+        ),
         ("accept_into", psio::to_pssz(&(9u64, 7u32, String::new()))),
         (
             "request_permission",
@@ -961,6 +976,503 @@ fn an_app_is_told_what_it_holds_itself_and_nobody_elses_under_any_origin() {
     }
 }
 
+/// The number of a transfer made at `TRANSFERS_AT` (seconds), the `n`th
+/// of its block: a transfer's number has its block's time as its high half.
+fn transfer_number(n: u64) -> u64 {
+    (TRANSFERS_AT << 32) | n
+}
+
+const TRANSFERS_AT: u64 = 1_797_000_000;
+
+/// A page of alice's history as the node answers it, newest first: seven
+/// entries of token 1, of which the shop is a party of three and the bank
+/// of two.
+/// - 9: alice deposits 2.5 with the shop (the shop is the trustee of the
+///   address the funds went to), with data;
+/// - 8: alice takes 99 out of what the bank holds for her;
+/// - 7: alice pays bob (no app is a party);
+/// - 6: an entry that is no transfer;
+/// - 5: alice accepts what bob sent her, which had waited, INTO what the
+///   shop holds for her: bob's words to alice are beside it;
+/// - 4: alice accepts a payout the shop sent her, which had waited: the
+///   shop's own words are beside it;
+/// - 3: alice sends the bank 4, and it waits for the bank to accept (the
+///   bank is the BENEFICIARY of the address the funds went to).
+///
+/// `more`: older entries remain; the service read as far as entry 3.
+fn a_page_of_alices_history(more: bool) -> Vec<u8> {
+    let place = |trustee: &str, beneficiary: &str, kind: u8, tag: u64| {
+        format!(
+            r#"{{"trustee":"{trustee}","beneficiary":"{beneficiary}","kind":{kind},"tag":"{tag}"}}"#
+        )
+    };
+    let own = |account: &str| place(account, account, 0, 0);
+    #[allow(clippy::too_many_arguments)]
+    let entry = |n: u64,
+                 from: String,
+                 to: String,
+                 amount: u64,
+                 flags: u8,
+                 memo: &str,
+                 by: &str,
+                 data: &[u8],
+                 waited: &str| {
+        let seq = transfer_number(n);
+        // (The data as the node's text door writes it: the list of the
+        // bytes' numbers.)
+        let data = serde_json::json!(data);
+        format!(
+            r#"{{"cursor":"{seq}","node":{{"seq":"{seq}","transfer":{{"time":"2026-12-11T00:00:00Z","tokenId":1,"from":{from},"to":{to},"amount":"{amount}","flags":{flags},"memo":"{memo}","by":"{by}","data":{data},"waited":{waited}}}}}}}"#
+        )
+    };
+    let no_transfer = format!(
+        r#"{{"cursor":"{0}","node":{{"seq":"{0}","transfer":null}}}}"#,
+        transfer_number(6)
+    );
+    let edges = [
+        entry(
+            9,
+            own("alice"),
+            place("shop", "alice", 16, 5),
+            25_000,
+            1,
+            "deposit",
+            "alice",
+            &[0x0a, 0x1f],
+            "null",
+        ),
+        entry(
+            8,
+            place("bank", "alice", 16, 0),
+            own("alice"),
+            990_000,
+            0,
+            "take-out",
+            "bank",
+            &[],
+            "null",
+        ),
+        entry(
+            7,
+            own("alice"),
+            own("bob"),
+            30_000,
+            0,
+            "lunch",
+            "alice",
+            &[],
+            "null",
+        ),
+        no_transfer,
+        entry(
+            5,
+            place("bob", "alice", 1, transfer_number(1)),
+            place("shop", "alice", 16, 5),
+            10_000,
+            0,
+            "",
+            "alice",
+            &[],
+            r#"{"memo":"for the cat"}"#,
+        ),
+        entry(
+            4,
+            place("shop", "alice", 1, transfer_number(0)),
+            own("alice"),
+            70_000,
+            0,
+            "",
+            "alice",
+            &[],
+            r#"{"memo":"payout 7"}"#,
+        ),
+        entry(
+            3,
+            own("alice"),
+            place("alice", "bank", 1, transfer_number(3)),
+            40_000,
+            2,
+            "to the bank",
+            "alice",
+            &[0xff],
+            "null",
+        ),
+    ];
+    psio::to_pssz(
+        &format!(
+            r#"{{"data":{{"history":{{"edges":[{}],"pageInfo":{{"hasPreviousPage":{more},"endCursor":"{}"}}}},"headBlock":77}}}}"#,
+            edges.join(","),
+            transfer_number(3)
+        )
+        .into_bytes(),
+    )
+}
+
+fn at(trustee: &str, beneficiary: &str, kind: u8, tag: u64) -> api::Address {
+    api::Address {
+        trustee: trustee.to_string(),
+        beneficiary: beneficiary.to_string(),
+        kind,
+        tag,
+        name: String::new(),
+    }
+}
+
+/// What each of the two apps is told of [`a_page_of_alices_history`]:
+/// its own transfers, each as the log holds it.
+fn its_transfers(app: &str) -> Vec<api::AppTransfer> {
+    let own = |account: &str| at(account, account, 0, 0);
+    let line =
+        |n: u64, from: api::Address, to: api::Address, units: u64, amount: &str| api::AppTransfer {
+            seq: transfer_number(n),
+            time: TRANSFERS_AT as u32,
+            token_id: 1,
+            from,
+            to,
+            units,
+            amount: amount.to_string(),
+            by: "alice".to_string(),
+            ..api::AppTransfer::default()
+        };
+    match app {
+        "shop" => vec![
+            api::AppTransfer {
+                flags: 1,
+                memo: "deposit".to_string(),
+                data: vec![0x0a, 0x1f],
+                ..line(
+                    9,
+                    own("alice"),
+                    at("shop", "alice", 16, 5),
+                    25_000,
+                    "2.5000",
+                )
+            },
+            // (What bob said to alice is not the shop's to be told: the
+            // shop is no party of the address the funds waited at.)
+            line(
+                5,
+                at("bob", "alice", 1, transfer_number(1)),
+                at("shop", "alice", 16, 5),
+                10_000,
+                "1.0000",
+            ),
+            api::AppTransfer {
+                sent_memo: "payout 7".to_string(),
+                ..line(
+                    4,
+                    at("shop", "alice", 1, transfer_number(0)),
+                    own("alice"),
+                    70_000,
+                    "7.0000",
+                )
+            },
+        ],
+        "bank" => vec![
+            api::AppTransfer {
+                memo: "take-out".to_string(),
+                by: "bank".to_string(),
+                ..line(
+                    8,
+                    at("bank", "alice", 16, 0),
+                    own("alice"),
+                    990_000,
+                    "99.0000",
+                )
+            },
+            api::AppTransfer {
+                flags: 2,
+                memo: "to the bank".to_string(),
+                data: vec![0xff],
+                ..line(
+                    3,
+                    own("alice"),
+                    at("alice", "bank", 1, transfer_number(3)),
+                    40_000,
+                    "4.0000",
+                )
+            },
+        ],
+        _ => vec![],
+    }
+}
+
+/// (c2) AN APP'S OWN TRANSFERS: an app's plugin is told the signed-in
+/// account's transfers that app took part in, with no grant and no
+/// question, under any origin. The call takes a token and a page and no
+/// account: whose transfers they are is the broker's stamp. The node is
+/// asked for a page of the account's history, and of it the app is told
+/// exactly the transfers its own account is a party of (the trustee or
+/// the beneficiary of either address), each as the log holds it: nothing
+/// of the account's transfers with anybody else, no entry that is no
+/// transfer, and the words of a transfer that waited only where the app
+/// is a party of the address it waited at.
+///
+/// The faults this catches: the app taken from anything but the stamp; a
+/// transfer of the person's with somebody else told to an app; a party
+/// matched on the trustee alone; a sender's words told to an app that
+/// only received what had waited; the data's bytes lost or left as text;
+/// the page going on from the last entry TOLD where the service read
+/// further (entries between would be read twice, or the list would never
+/// end); a grant written or the person asked.
+#[test]
+fn an_app_is_told_the_transfers_it_took_part_in_and_nobody_elses_under_any_origin() {
+    for (origin, from) in [
+        ("shop", "shop"),
+        ("www", "shop"),
+        ("tokens", "shop"),
+        ("bank", "shop"),
+        ("shop", "bank"),
+    ] {
+        for more in [true, false] {
+            fresh(move || {
+                let mut store = wallet_of_alice();
+                let before = store.clone();
+                let (outcome, out) = stamped(
+                    &mut store,
+                    origin,
+                    from,
+                    "transfers_with_app",
+                    psio::to_pssz(&(0u32, page())),
+                );
+                assert_eq!(outcome, Outcome::Working, "{from} on {origin}");
+                assert!(
+                    !out.iter().any(|e| e.method == "present"),
+                    "nobody is asked"
+                );
+                let asked = asked_the_node(&out, "query").clone();
+                let text = query_of(&asked);
+                assert!(
+                    // (The account's history, newest first, with the data
+                    // each transfer carried; the app is no part of what
+                    // is asked: the service's list takes no filter.)
+                    text.contains(r#"history(user: "alice", last: 10)"#)
+                        && text.contains(" data ")
+                        && !text.contains(from),
+                    "{from} on {origin}: {text}"
+                );
+                let Outcome::Ok(body) =
+                    the_node_answers(&mut store, &asked, a_page_of_alices_history(more))
+                else {
+                    panic!("{from} on {origin}")
+                };
+                let told: psibase_client_plugin::Connection<api::AppTransfer> =
+                    psio::from_pssz(&body).unwrap();
+                let its_own = its_transfers(from);
+                assert_eq!(
+                    told.edges
+                        .iter()
+                        .map(|e| e.node.clone())
+                        .collect::<Vec<_>>(),
+                    its_own,
+                    "{from} on {origin}"
+                );
+                // An entry's cursor is its number, in decimal digits.
+                for edge in &told.edges {
+                    assert_eq!(edge.cursor, edge.node.seq.to_string());
+                }
+                // Where older entries remain the page goes on from the
+                // last entry the service READ (entry 3, which is not the
+                // shop's); where none do, it ends with its own last entry.
+                let last_read = transfer_number(3).to_string();
+                let last_told = its_own.last().unwrap().seq.to_string();
+                assert_eq!(
+                    (
+                        told.page_info.has_next_page,
+                        told.page_info.end_cursor.as_str(),
+                        told.page_info.has_previous_page,
+                    ),
+                    (
+                        more,
+                        if more { &last_read } else { &last_told }.as_str(),
+                        false
+                    ),
+                    "{from} on {origin}"
+                );
+                assert_eq!(told.block, 77, "the block the page was read at");
+                assert_eq!(store, before, "no grant is written, none was needed");
+            });
+        }
+    }
+    // Not a view, not the broker, not the wallet's own plugin: there is
+    // no app's account behind those to be a party of anything.
+    let mut store = wallet_of_alice();
+    for (origin, from) in [
+        ("shop", "shop/view"),
+        ("tokens", VIEW),
+        ("tokens", "tokens"),
+        ("shop", HOST),
+        ("", ""),
+    ] {
+        let (outcome, out) = stamped(
+            &mut store,
+            origin,
+            from,
+            "transfers_with_app",
+            psio::to_pssz(&(0u32, page())),
+        );
+        assert!(outcome.refused(), "{from} on {origin}: {outcome:?}");
+        assert_eq!(left(&out), [""; 0], "{from} on {origin}");
+    }
+}
+
+/// THE PAGE AN APP ASKS: of one token where it names one, after an entry
+/// where it gives that entry's number (the number an earlier answer ended
+/// with), and from the newest back only. An app that is a party of
+/// nothing on a page is told an empty page that still says where the
+/// history goes on.
+///
+/// The faults this catches: the token or the cursor not reaching the
+/// node's query; a cursor that is not a number put into a query; a page
+/// asked backward answered as if it were the first; an empty page that
+/// ends the list though older entries remain.
+#[test]
+fn an_apps_page_of_transfers_is_of_the_token_and_after_the_entry_it_names() {
+    let after = transfer_number(3).to_string();
+    fresh({
+        let after = after.clone();
+        move || {
+            let mut store = wallet_of_alice();
+            let (outcome, out) = stamped(
+                &mut store,
+                "www",
+                "exchange",
+                "transfers_with_app",
+                psio::to_pssz(&(1u32, Page::after(25, after.clone()))),
+            );
+            assert_eq!(outcome, Outcome::Working);
+            let asked = asked_the_node(&out, "query").clone();
+            let text = query_of(&asked);
+            assert!(
+                text.contains(&format!(
+                    r#"history(user: "alice", last: 25, tokenId: 1, before: "{after}")"#
+                )),
+                "{text}"
+            );
+            // The exchange is a party of nothing on this page.
+            let Outcome::Ok(body) =
+                the_node_answers(&mut store, &asked, a_page_of_alices_history(true))
+            else {
+                panic!("answered")
+            };
+            let told: psibase_client_plugin::Connection<api::AppTransfer> =
+                psio::from_pssz(&body).unwrap();
+            assert_eq!(told.edges.len(), 0);
+            assert_eq!(
+                (
+                    told.page_info.has_next_page,
+                    told.page_info.end_cursor.as_str(),
+                    told.page_info.has_previous_page,
+                ),
+                (true, transfer_number(3).to_string().as_str(), true)
+            );
+        }
+    });
+    // Nothing is asked of the node for a page it cannot be asked.
+    for (page, why) in [
+        (Page::last(10), "from the newest back"),
+        (Page::before(10, after.clone()), "from the newest back"),
+        (Page::after(10, "shop"), "shop"),
+        (Page::after(10, "1; DROP"), "1; DROP"),
+    ] {
+        let mut store = wallet_of_alice();
+        let (outcome, out) = stamped(
+            &mut store,
+            "shop",
+            "shop",
+            "transfers_with_app",
+            psio::to_pssz(&(0u32, page.clone())),
+        );
+        assert!(
+            matches!(&outcome, Outcome::Failed(said) if said.contains(why)),
+            "{page:?}: {outcome:?}"
+        );
+        assert_eq!(left(&out), [""; 0], "{page:?}");
+    }
+}
+
+/// A TOKEN THE WALLET DOES NOT HOLD: the decimal text of an amount needs
+/// the token's places, which the wallet's tables have only for the tokens
+/// they mention. For a transfer of the app's in another token the node is
+/// asked that token's details, once; for a transfer that is not the
+/// app's, nothing is asked.
+///
+/// The faults this catches: the amount of such a transfer written with no
+/// places (25.00 told as 2500); the details of every token of the page
+/// read, whoever's the transfers are.
+#[test]
+fn the_places_of_a_token_the_wallet_does_not_hold_are_read_for_the_apps_own_transfers_alone() {
+    let gold_to = |trustee: &str| {
+        let seq = transfer_number(2);
+        psio::to_pssz(
+            &format!(
+                r#"{{"data":{{"history":{{"edges":[{{"cursor":"{seq}","node":{{"seq":"{seq}","transfer":{{"time":"2026-12-11T00:00:00Z","tokenId":9,"from":{{"trustee":"alice","beneficiary":"alice","kind":0,"tag":"0"}},"to":{{"trustee":"{trustee}","beneficiary":"alice","kind":16,"tag":"0"}},"amount":"2500","flags":0,"memo":"gold","by":"alice","data":[],"waited":null}}}}}}],"pageInfo":{{"hasPreviousPage":false,"endCursor":"{seq}"}}}},"headBlock":77}}}}"#
+            )
+            .into_bytes(),
+        )
+    };
+    // The shop's own transfer of token 9: its details are asked.
+    fresh(move || {
+        let mut store = wallet_of_alice();
+        let (_, out) = stamped(
+            &mut store,
+            "shop",
+            "shop",
+            "transfers_with_app",
+            psio::to_pssz(&(0u32, page())),
+        );
+        let asked = asked_the_node(&out, "query").clone();
+        broker::reply(plugin, asked.request, OK, gold_to("shop"));
+        let out = serve(&mut store);
+        assert_eq!(outcome_in(&out), Outcome::Working);
+        let details = asked_the_node(&out, "query").clone();
+        assert!(
+            query_of(&details).contains("token(tokenId: 9)"),
+            "{}",
+            query_of(&details)
+        );
+        let gold = r#"{"data":{"token":{"id":9,"precision":2,"flags":0,"issuer":"carol","issued":"0","retired":"0","maxIssued":"100000","icon":null,"name":"gold"}}}"#;
+        let Outcome::Ok(body) = the_node_answers(
+            &mut store,
+            &details,
+            psio::to_pssz(&gold.as_bytes().to_vec()),
+        ) else {
+            panic!("answered")
+        };
+        let told: psibase_client_plugin::Connection<api::AppTransfer> =
+            psio::from_pssz(&body).unwrap();
+        assert_eq!(
+            told.edges
+                .iter()
+                .map(|e| (e.node.token_id, e.node.units, e.node.amount.as_str()))
+                .collect::<Vec<_>>(),
+            [(9, 2500, "25.00")]
+        );
+    });
+    // The bank's transfer of token 9 is not the shop's: answered at once,
+    // empty, with nothing more read.
+    fresh(move || {
+        let mut store = wallet_of_alice();
+        let (_, out) = stamped(
+            &mut store,
+            "shop",
+            "shop",
+            "transfers_with_app",
+            psio::to_pssz(&(0u32, page())),
+        );
+        let asked = asked_the_node(&out, "query").clone();
+        broker::reply(plugin, asked.request, OK, gold_to("bank"));
+        let out = serve(&mut store);
+        let Outcome::Ok(body) = outcome_in(&out) else {
+            panic!("answered at once: {:?}", left(&out))
+        };
+        assert_eq!(left(&out), [""; 0]);
+        let told: psibase_client_plugin::Connection<api::AppTransfer> =
+            psio::from_pssz(&body).unwrap();
+        assert_eq!(told.edges.len(), 0);
+    });
+}
+
 /// (d) WHAT IS THE PERSON'S OWN IS NOT AN APP'S OWN DATA. An app's plugin
 /// on a chain another app's page began is still refused every read of the
 /// person's balances, accepted tokens and created tokens, with the
@@ -1035,12 +1547,13 @@ const FOR_OTHER_APPS: &[&str] = &[
     "give_up",
     "request_permission",
     "request_payment",
+    "request_payments",
     "accept_into",
     "refuel",
 ];
 /// An app's own data: answered to that app's plugin whatever page began
 /// the chain.
-const FOR_AN_APPS_OWN_DATA: &[&str] = &["first_fuel", "held_by_app"];
+const FOR_AN_APPS_OWN_DATA: &[&str] = &["first_fuel", "held_by_app", "transfers_with_app"];
 const FOR_ANYONE: &[&str] = &[
     "token",
     "token_stats",

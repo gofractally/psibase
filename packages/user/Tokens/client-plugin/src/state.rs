@@ -210,11 +210,41 @@ pub struct Asked {
     /// (`each` / `total` / `days` above, `payment.standing`), which stays
     /// as asked because the asker's retry is matched against it.
     pub given: Option<api::Limits>,
-    /// For a request that is no payment (`what::ACCEPT`): where the user
-    /// returns after deciding (a payment keeps its own).
+    /// For a request that is no payment (`what::ACCEPT`, and a set,
+    /// `what::PAYMENTS`): where the user returns after deciding (one
+    /// payment keeps its own).
     pub back: Option<String>,
+    /// For `what::PAYMENTS`: the transfers asked for under this one
+    /// question, in the order asked: exactly what was asked, what an
+    /// approval covers and what the wallet's actions will carry.
+    pub payments: Option<Vec<PaymentOf>>,
 }
 table!(Asked, persistent, String, |row| row.id.clone());
+
+impl Asked {
+    /// Whether the request moves the user's tokens once approved: one
+    /// payment or a set. (Such a request is of one account, and its time
+    /// holds for its approval too.)
+    pub fn pays(&self) -> bool {
+        self.payment.is_some() || self.payments.is_some()
+    }
+
+    /// Whether the request is about no ONE token: the read grant, and a
+    /// set of transfers (each has its own). Its `token_id` is 0, which is
+    /// no token to name or to read.
+    pub fn of_no_token(&self) -> bool {
+        self.what == api::what::BALANCES || self.what == api::what::PAYMENTS
+    }
+}
+
+/// One transfer of a set asked for under one question: its token, and
+/// what a payment records (with no standing permission and no return
+/// path of its own).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct PaymentOf {
+    pub token_id: u32,
+    pub payment: PaymentAsked,
+}
 
 /// An address as a row keeps it: the chain's text for each part.
 #[derive(Debug, Clone, Default, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]

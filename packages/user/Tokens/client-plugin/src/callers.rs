@@ -193,6 +193,7 @@ pub const CALLERS: &[(&str, Caller)] = &[
     ("request_permission", OtherApp),
     // An action of the wallet's in the asking app's transaction.
     ("request_payment", OtherApp),
+    ("request_payments", OtherApp),
     ("to_units", Anyone),
     ("to_decimal", Anyone),
     ("accept_into", OtherApp),
@@ -206,6 +207,10 @@ pub const CALLERS: &[(&str, Caller)] = &[
     // What the asking app holds for the account in one token: the node
     // is asked for the sender's rows alone.
     ("held_by_app", OwnData),
+    // The account's transfers the asking app took part in: kept from the
+    // account's history by the sender's own number, and nothing else of
+    // that history.
+    ("transfers_with_app", OwnData),
     // ---- the person's own list, on this device ----
     ("name_token", OwnView),
     ("move_token", OwnView),
