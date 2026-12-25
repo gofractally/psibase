@@ -1,0 +1,1 @@
+One Seat simulates a reservation in the current tab. It makes no real booking, submits no transactions and asks for no account access. It keeps the current guest in memory only. Reloading the page clears the reservation.

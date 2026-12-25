@@ -1,0 +1,22 @@
+[package]
+name = "give-client-plugin"
+description = "Common Good"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "../client/give_plugin.rs"
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
+give-client-api = { path = "api", version = "0.29.0" }
+event-wire = { path = "../../EventWire", version = "0.29.0" }
+give-core = { path = "../core", version = "0.29.0" }
+tokens-client-api = { path = "../../Tokens/client-plugin/api", version = "0.29.0" }
+psio-pql-macros = { path = "../../../../external/psio/rust/psio-pql-macros" }

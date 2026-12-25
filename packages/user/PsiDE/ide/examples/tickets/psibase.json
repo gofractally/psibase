@@ -1,0 +1,13 @@
+{
+    "account": "tickets",
+    "site": {
+        "single-page": false,
+        "content-policy": "default-src 'self';script-src 'self' 'wasm-unsafe-eval';worker-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ tokens.{{root}}/icon/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}} tokens.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';"
+    },
+    "dependencies": {
+        "tokens": { "reason": "Choose a payment token and approve the exact price in Wallet." },
+        "nft": { "reason": "Receive, transfer and offer tickets for resale." },
+        "home": { "reason": "Open saved passes and generate entry codes offline." },
+        "verify-tkt": { "reason": "Check each signed admission against the current ticket." }
+    }
+}

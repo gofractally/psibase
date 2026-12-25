@@ -1,0 +1,627 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>PsiDE · Psi Development Environment</title>
+    <link rel="icon" href="mark.svg" />
+    <link rel="stylesheet" href="desk.css" />
+    <link rel="stylesheet" href="dependencies.css" />
+    <link rel="stylesheet" href="pass.css" />
+  </head>
+  <body>
+    <header>
+      <div class="word"><img alt="" src="mark.svg" />PsiDE</div>
+      <label class="project"
+        ><select id="project" aria-label="Choose project"></select
+      ></label>
+      <button id="new-project" class="plain" title="Create a new app">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>New
+      </button>
+      <button
+        id="lab"
+        class="plain"
+        title="Create a test app with a chat prompt"
+      >
+        Prompt lab
+      </button>
+      <button
+        id="chain"
+        class="plain"
+        title="Run local service tests with simulated accounts"
+        aria-haspopup="dialog"
+        aria-controls="chain-dialog"
+      >
+        <svg viewBox="0 0 24 24">
+          <rect x="3" y="3" width="7" height="7" rx="2" />
+          <rect x="14" y="14" width="7" height="7" rx="2" />
+          <path d="M10 6.5h5a2.5 2.5 0 0 1 2.5 2.5v5M14 17.5H9A2.5 2.5 0 0 1 6.5 15v-5" />
+        </svg>
+        Test chain
+      </button>
+      <span class="quiet" id="saved"></span>
+      <span class="spacer"></span>
+      <button id="open" class="plain" title="Open a project folder">
+        <svg viewBox="0 0 24 24">
+          <path d="M3 19V5h7l2 3h9v3m-18 8 3-8h16l-3 8H3Z" /></svg
+        >Open
+      </button>
+      <input type="file" hidden id="directory" multiple webkitdirectory />
+      <button id="save" class="plain" title="Download this project as a ZIP">
+        <svg viewBox="0 0 24 24">
+          <path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" /></svg
+        >Source
+      </button>
+      <button
+        id="build"
+        class="primary"
+        title="Build and preview (⌘/Ctrl + Enter)"
+      >
+        <svg viewBox="0 0 24 24"><path d="M6 4v16l13-8Z" /></svg>Build
+      </button>
+      <button id="deploy" title="Build and review for the App Store" disabled>
+        <svg viewBox="0 0 24 24">
+          <path d="M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6" /></svg
+        >Deploy
+      </button>
+    </header>
+    <nav id="mobile">
+      <button data-pane="files">Files</button
+      ><button data-pane="code">Editor</button
+      ><button data-pane="preview">Preview</button
+      ><button id="mobile-chain" aria-haspopup="dialog" aria-controls="chain-dialog">Test chain</button>
+    </nav>
+    <main data-pane="code">
+      <aside>
+        <div class="bar">
+          <b>Explorer</b><span class="spacer"></span
+          ><button class="icon" id="add" title="Add file" aria-label="Add file">
+            ＋
+          </button>
+        </div>
+        <div class="views" role="group" aria-label="Explorer view">
+          <button id="app-view" aria-label="Application View" aria-pressed="true"
+            title="Application View · Group by role">Application</button>
+          <button id="file-view" aria-label="Filesystem View" aria-pressed="false"
+            title="Filesystem View · Browse source folders">Files</button>
+        </div>
+        <label id="service-picker" hidden>
+          <span>Service</span>
+          <select id="implementation" aria-label="Service implementation"
+            title="Choose the service to build. This updates pside.json.">
+            <option value="rust">Rust</option>
+            <option value="cpp">C++</option>
+          </select>
+        </label>
+        <div id="tree"></div>
+        <button id="restore" class="plain">Restore example</button>
+      </aside>
+      <article>
+        <div class="bar tab">
+          <span class="type" id="badge"></span><b id="filename"></b
+          ><span id="read-only" hidden>Generated</span
+          ><span class="spacer"></span
+          ><button class="plain" id="ai-open" aria-haspopup="dialog" aria-controls="ai-dialog" title="Edit a separate draft with the AI assistant"><svg viewBox="0 0 24 24"><path d="M10 3q0 8-8 8 8 0 8 9 0-9 8-9-8 0-8-8Zm9 10q0 5-4 5 4 0 4 5 0-5 4-5-4 0-4-5Z"/></svg>AI</button
+          ><button
+            class="plain"
+            id="vim"
+            aria-label="Vim mode"
+            aria-pressed="false"
+            title="Toggle Vim mode · i to insert · Esc for Normal · :w to save · :build to preview"
+          >Vim</button
+          ><button
+            class="icon"
+            id="settings" aria-label="Editor settings" title="Editor settings"
+          ><svg viewBox="0 0 24 24"><path d="M3 6h4m4 0h10M3 18h10m4 0h4M3 12h10m4 0h4"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="15" cy="18" r="2"/></svg></button
+          ><button class="icon"
+            id="rename"
+            title="Rename file"
+            aria-label="Rename file"
+          >
+            ✎</button
+          ><button class="plain" id="remove">Delete</button>
+        </div>
+        <section id="account-api" hidden aria-label="Account API"></section>
+        <section class="editor">
+          <div id="vim-editor" hidden></div>
+          <pre id="numbers" aria-hidden="true"></pre>
+          <pre id="paint" aria-hidden="true"></pre>
+          <textarea
+            spellcheck="false"
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="off"
+            id="source"
+            aria-label="Source code"
+            wrap="off"
+          ></textarea>
+        </section>
+        <section class="output">
+          <div class="bar">
+            <b>Build output</b><span id="state"></span
+            ><span class="spacer"></span
+            ><button id="clear" class="plain">Clear</button>
+          </div>
+          <pre id="log" aria-live="polite"></pre>
+        </section>
+      </article>
+      <section id="preview">
+        <div class="bar">
+          <b>Preview</b><button hidden class="plain" id="widen">Expand</button><button id="ui-test" hidden>Test UI</button
+          ><span class="spacer"></span
+          ><button
+            class="icon"
+            id="rerun"
+            title="Restart preview"
+            aria-label="Restart preview"
+            disabled
+          >
+            ↻
+          </button>
+          <button id="export" disabled class="plain">Release ZIP ↓</button>
+        </div>
+        <div id="sandbox-tools" hidden>
+          <select id="test-user" aria-label="Test account"></select>
+          <button id="wallet" title="Home · saved test passes">Passes</button>
+          <button id="reset-lab" title="Reset the test chain">Reset</button>
+        </div>
+        <div id="frame"></div>
+        <div id="lab-status-line" hidden></div>
+        <div id="stats"></div>
+      </section>
+    </main>
+    <footer>
+      <button id="git" class="plain" title="Git history and build records">
+        <svg viewBox="0 0 24 24">
+          <circle cx="6" cy="5" r="2.6" />
+          <circle cx="6" cy="19" r="2.6" />
+          <circle cx="18" cy="6" r="2.6" />
+          <path d="M6 8v8m12-7c0 5-12 1-12 7" /></svg
+        ><span id="branch">Git</span></button
+      ><button class="plain" id="github-view" title="Browse GitHub branches and revision history">GitHub</button
+      ><button class="plain" id="verify" title="Rebuild a release from source">Verify</button><span class="spacer"></span><span id="cursor"></span
+      ><span id="target"></span>
+    </footer>
+    <dialog id="verification" aria-labelledby="verify-title">
+      <button id="verify-close" class="plain" aria-label="Close verification">×</button>
+      <h2 id="verify-title">Verify a release</h2>
+      <div class="verify-controls">
+        <select id="verify-mode" aria-label="Release source">
+          <option value="local">Current build</option>
+          <option value="zip">Release ZIP</option>
+          <option value="network">App Store</option>
+        </select>
+        <button id="verify-run" class="primary">Verify</button>
+      </div>
+      <p id="verify-note"></p>
+      <div id="network-fields" hidden>
+        <input id="verify-network" aria-label="Network" placeholder="network.tld" />
+        <input id="verify-account" aria-label="App account or CID" placeholder="@tickets or folder CID" />
+      </div>
+      <input id="verify-input" aria-label="Release ZIP" hidden type="file" accept=".zip" />
+      <strong id="verify-status" role="status"></strong>
+      <div id="check-result"></div>
+      <button id="verify-download" hidden>Save report</button>
+      <button id="verify-open" hidden>Open source copy</button>
+    </dialog>
+    <dialog id="editor-settings" aria-labelledby="setting-title">
+      <button class="plain dismiss" aria-label="Close editor settings" id="close-settings">×</button>
+      <h2 id="setting-title">Editor settings</h2>
+      <label class="setting-row">Key bindings
+        <select id="binding"><option value="standard">Standard</option><option value="vim">Vim</option></select>
+      </label>
+      <p id="settings-status" role="status">Applies to all projects in this browser.</p>
+      <p>In Vim mode, press <kbd>i</kbd> to insert and <kbd>Esc</kbd> to return to Normal mode. Use <kbd>:w</kbd> to save and <kbd>:build</kbd> to preview.</p>
+    </dialog>
+    <dialog id="chain-dialog" aria-labelledby="chain-title">
+      <div class="chain-head">
+        <h2 id="chain-title">Test chain</h2>
+        <span class="chain-local">Local only</span>
+        <span class="spacer"></span>
+        <button class="icon dismiss" aria-label="Close test chain">×</button>
+      </div>
+      <p class="chain-description">
+        Run pinned service Wasm offline with simulated accounts. Each test run
+        starts fresh in this browser. No wallet is needed and nothing is published.
+      </p>
+      <div class="chain-actions">
+        <div class="chain-scenario">
+          <strong id="chain-project"></strong>
+          <code id="chain-path"></code>
+          <select id="chain-source" hidden aria-label="Test scenario"></select>
+        </div>
+        <button id="chain-edit">Edit in Tickets</button>
+        <button id="chain-run" class="primary" autofocus>Run tests</button>
+      </div>
+      <div class="chain-result-line">
+        <span id="chain-status" role="status" aria-live="polite"></span>
+        <button id="chain-download" class="plain" hidden>Report JSON ↓</button>
+      </div>
+      <div id="chain-result" hidden>
+        <div id="chain-counts"></div>
+        <details id="chain-manifest">
+          <summary id="chain-manifest-title"></summary>
+          <div id="chain-manifest-data"></div>
+        </details>
+        <div class="chain-trace-title">
+          <h3>Execution trace</h3>
+          <label for="chain-filter">Show</label>
+          <select id="chain-filter">
+            <option value="all">All steps</option>
+            <option value="refused">Expected refusals</option>
+            <option value="failed">Failures</option>
+          </select>
+        </div>
+        <div id="chain-steps"></div>
+        <p id="chain-empty" hidden>No steps match this filter.</p>
+      </div>
+      <div class="chain-command">
+        <span>Run in clpsi</span>
+        <code id="chain-command"></code>
+      </div>
+    </dialog>
+    <dialog id="ai-dialog" aria-labelledby="ai-title">
+      <div class="a-head">
+        <b id="ai-title">AI assistant</b><span id="ai-project"></span>
+        <div class="spacer"></div>
+        <button id="ai-reset" class="plain">Reset chat</button>
+        <button class="dismiss icon" aria-label="Close assistant">×</button>
+      </div>
+      <div class="a-line" id="ai-confirm" hidden>
+        <b>Discard this chat and its draft?</b><div class="spacer"></div>
+        <button id="ai-keep">Keep editing</button>
+        <button id="ai-discard">Discard</button>
+      </div>
+      <div class="a-grid">
+        <div class="a-left">
+          <div class="a-model">
+            <label for="ai-mode" class="a-kicker">Assistant</label>
+            <select id="ai-mode" aria-label="Assistant provider"></select>
+            <div id="ai-privacy"></div>
+            <button id="ai-connect" hidden>Connect OpenAI…</button>
+            <button id="ai-refresh" class="plain" hidden>Reconnect to this Mac</button>
+          </div>
+          <div class="a-sources">
+            <div class="a-kicker">Workspace <span id="ai-count"></span></div>
+            <div id="ai-context"></div>
+            <details id="ai-tools" hidden>
+              <summary>Agent settings</summary>
+              <label id="ai-budget-row">Local calls per task
+                <select id="ai-budget"><option value="12">12</option><option value="36" selected>36</option><option value="72">72</option></select>
+              </label>
+              <p>Optional source folder · read only</p>
+              <p id="ai-folder-help">The selected model can receive excerpts from files it reads. Choose only code you can share.</p>
+              <button id="ai-folder" type="button" aria-describedby="ai-folder-help">Attach source folder…</button>
+              <p id="ai-folder-name"></p>
+            </details>
+            <div id="ai-files"></div>
+          </div>
+          <div class="a-guard">Builds run locally. The agent cannot push, sign or publish.</div>
+        </div>
+        <div class="a-right">
+          <div id="ai-thread" aria-label="Conversation"></div>
+          <div id="ai-draft" hidden>
+            <button id="ai-check">Build &amp; test draft</button>
+            <button id="ai-apply" class="primary">Open as new project</button>
+          </div>
+          <div class="a-compose">
+            <textarea id="ai-task" rows="3" maxlength="4096" aria-label="Request" placeholder="Describe an edit or ask a question…" spellcheck="false"></textarea>
+            <div class="a-line">
+              <span>⌘ / Ctrl + Enter</span><div class="spacer"></div><button id="ai-inspect" class="plain">Review context</button><button class="primary" id="ai-ask">Send</button>
+            </div>
+          </div>
+          <div id="ai-review" hidden>
+            <div class="a-line"><b>Review request</b><span id="ai-bytes"></span>
+              <div class="spacer"></div><button id="ai-copy">Copy</button></div>
+            <textarea id="ai-raw" readonly spellcheck="false" aria-label="Exact request"></textarea>
+            <label id="ai-paste">JSON reply
+              <textarea id="ai-reply" aria-label="Assistant reply" spellcheck="false" maxlength="120000" placeholder='{"message":"…","edits":[…]}'></textarea>
+            </label>
+            <div class="a-line"><button id="ai-back">Back</button><div class="spacer"></div><button class="primary" id="ai-submit">Review reply</button></div>
+          </div>
+          <div class="a-line a-foot"><span id="ai-status" role="status"></span>
+            <button id="ai-stop" hidden>Stop</button></div>
+        </div>
+      </div>
+    </dialog>
+    <dialog id="lab-dialog">
+      <button class="icon dismiss" aria-label="Close">×</button>
+      <h2>Prompt lab</h2>
+      <p>
+        Build One Seat, a workshop booking demo. Two simulated guests compete
+        for the last place. Build the example, then open <b>AI</b> in the editor to chat and revise it.
+      </p>
+      <div class="lab-actions">
+        <button class="primary" id="try-sample">Build example</button
+        >
+      </div>
+      <details>
+        <summary>Advanced · Import a reply from another chat</summary>
+        <button id="copy-prompt">Copy prompt</button>
+        <textarea
+          spellcheck="false"
+          readonly
+          id="prompt-body"
+          aria-label="Test prompt"
+        ></textarea>
+      <label for="lab-response">JSON reply from ChatGPT or Claude</label>
+      <textarea
+        id="lab-response"
+        spellcheck="false"
+        maxlength="120000"
+        placeholder='{"main":"…","css":"…"}'
+      ></textarea>
+      <p>
+        Review the reply first. Build runs the two source files in a fresh local
+        project. Never paste API keys. This import runs locally. Use AI in the editor for project chat.
+      </p>
+      <button id="use-reply">Build from reply</button>
+      </details>
+      <p id="lab-status" role="status"></p>
+      <p>
+        Choose <b>Test UI</b> above the preview to run eight checks. These
+        exercise the page only. No chain or real account is involved.
+      </p>
+    </dialog>
+    <dialog id="starter">
+      <button class="icon dismiss" aria-label="Close">×</button>
+      <h2>New project</h2>
+      <p>Get editable source, a pinned SDK, tests and App Store files.</p>
+      <form id="create">
+        <label for="starter-type">Project type</label>
+        <select id="starter-type">
+          <option value="react">React · Checklist</option>
+          <option value="rust">Rust · Table planner</option>
+          <option value="cpp">C++ · Table planner</option>
+        </select>
+        <p id="starter-info"></p>
+        <label for="app-name">App account</label>
+        <input
+          id="app-name"
+          placeholder="myapp"
+          required
+          maxlength="24"
+          autocomplete="off"
+        />
+        <p>
+          Saved in this browser. Creating a project does not register an
+          account.
+        </p>
+        <button class="primary">Create project</button>
+      </form>
+      <p id="new-error" role="status"></p>
+    </dialog>
+    <dialog id="repository" aria-labelledby="git-title">
+      <button class="icon dismiss" aria-label="Close">×</button>
+      <h2 id="git-title">Git history</h2>
+      <p id="branch-detail"></p>
+      <div class="git-views" role="group" aria-label="Git views">
+        <button id="git-local" aria-pressed="true" aria-controls="git-here">This browser</button>
+        <button id="git-remote" aria-pressed="false" aria-controls="github">GitHub</button>
+      </div>
+      <section id="git-here">
+        <div id="git-branches" hidden>
+          <div class="git-tool">
+            <label>Current branch<select id="git-ref"></select></label>
+            <button id="git-new">New branch…</button>
+            <button id="git-publish" title="Review full history sync with GitHub">Push / fetch</button>
+          </div>
+          <div class="git-tool" id="git-integrate">
+            <label>Compare with<select id="git-base"></select></label>
+            <button id="git-merge">Merge…</button>
+            <button id="git-rebase">Rebase…</button>
+          </div>
+          <div id="git-comparison"><p id="git-distance"></p><button class="plain" id="git-compare">Compare files</button></div>
+        </div>
+      <form id="commit">
+        <label
+          >Author<input id="author" value="PsiDE User" required maxlength="120"
+        /></label>
+        <label
+          >Commit message<input
+            id="message"
+            required
+            maxlength="180"
+            autocomplete="off"
+            placeholder="Describe your change"
+        /></label>
+        <button id="commit-btn" class="primary">Commit all files</button>
+        <button id="pin" type="button" hidden>Add SDK lock</button>
+      </form>
+      <p id="git-status" role="status"></p>
+      <div id="git-log-label" hidden><strong>Revisions</strong><span id="git-total"></span></div>
+      <div id="commits"></div>
+      <div class="actions">
+        <button id="git-changes">Working changes</button>
+        <button id="bundle">Git bundle ↓</button
+        ><button id="receipt">Build record ↓</button>
+      </div>
+      <p id="git-help">
+        A bundle includes full committed history, including deleted files. The
+        build record links the last commit to a matching locked build.
+      </p>
+      </section>
+      <section id="github" hidden aria-label="GitHub repository">
+        <fieldset id="gh-controls">
+          <div id="gh-connection">
+          <div class="gh-fields">
+            <label>Repository<input id="gh-repo" placeholder="owner/repository or GitHub URL" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="150" /></label>
+            <label>Branch<input id="gh-branch" placeholder="Default" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200" /></label>
+          </div>
+          <label>Fine-grained token<input id="gh-token" type="password" placeholder="Optional for public reads" autocomplete="off" spellcheck="false" maxlength="300" /></label>
+          <div id="gh-vault" hidden>
+            <div class="gh-vault-row">
+              <label><input id="gh-remember" type="checkbox" checked /> Use Vault for <strong id="gh-owner"></strong> on this device</label>
+              <button id="gh-forget" class="plain" hidden>Forget token</button>
+            </div>
+            <span id="gh-vault-note" role="status"></span>
+          </div>
+          <p>Public reads can work without a token. Vault saves an encrypted copy per repository after a successful request. Without Vault the token clears when you close Git.</p>
+          <details id="gh-access"><summary>Connect your own GitHub repository</summary>
+            <ol>
+              <li>Sign in to GitHub and <a id="gh-new-token" href="https://github.com/settings/personal-access-tokens/new?name=PsiDE&amp;expires_in=7&amp;contents=write" rel="noreferrer noopener" target="_blank">create a GitHub token ↗</a>.</li>
+              <li>Check the resource owner. Choose <strong>Only select repositories</strong> and pick <strong id="gh-target">your repository</strong>.</li>
+              <li>Under <strong>Contents</strong>, choose <strong>Read and write</strong> to push or <strong>Read-only</strong> to fetch. Review the 7-day expiry and generate the token.</li>
+              <li>Paste the token above and fetch the branch. Review it before linking or pushing. To use it just once, turn off Vault first.</li>
+            </ol>
+            <p>If the link is blocked, open GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token.</p>
+          </details>
+          <div class="gh-buttons">
+            <button id="gh-browse" class="primary">Browse history</button>
+            <button id="gh-full-fetch">Fetch full history</button>
+            <button id="gh-full-open">Open with history</button>
+          </div>
+          <div id="gh-publish" hidden>
+            <div class="git-tool">
+              <label>Push <bdi id="gh-local-ref"></bdi> to GitHub branch<input id="gh-publish-name" placeholder="Branch name" autocomplete="off" spellcheck="false" /></label>
+              <button id="gh-full-push" class="primary">Push branch…</button>
+            </div>
+            <p id="gh-transfer-note"></p>
+          </div>
+          <div class="gh-buttons gh-legacy">
+            <button id="gh-fetch">Fetch snapshot</button>
+            <button id="gh-unlink" hidden>Unlink</button>
+            <button id="gh-mode" hidden></button>
+          </div>
+          </div>
+          <p id="gh-status" role="status"></p>
+          <section id="gh-history" hidden aria-label="GitHub revision history">
+            <div class="gh-topline">
+              <strong id="gh-name" dir="auto"></strong>
+              <button id="gh-refresh" title="Refresh branches and commits">Refresh</button>
+              <button id="gh-settings">Sync &amp; access</button>
+            </div>
+            <div class="gh-split">
+              <section class="gh-sidebar" aria-label="Repository branches">
+                <div class="gh-caption">Branches <span id="gh-count"></span></div>
+                <input id="gh-search" type="search" placeholder="Filter branches" aria-label="Filter loaded branches" autocomplete="off" spellcheck="false" />
+                <div class="gh-branch-scroll">
+                  <div id="gh-branches"></div>
+                  <button id="gh-more-branches" class="plain" hidden>Load more branches</button>
+                </div>
+              </section>
+              <section class="gh-log" aria-label="Commits">
+                <div class="gh-toolbar">
+                  <strong id="gh-active" dir="auto"></strong>
+                  <select id="gh-compare" aria-label="Show a second branch in the graph"></select>
+                  <button id="gh-track" hidden>Fetch branch</button>
+                  <button id="gh-use">Use for sync</button>
+                </div>
+                <div id="gh-timeline" role="region" aria-label="Revision graph" tabindex="0">
+                  <div id="gh-rows"></div>
+                  <button id="gh-older" class="plain" hidden>Load older commits</button>
+                </div>
+                <section id="gh-inspect" aria-label="Selected revision" hidden>
+                  <div class="gh-info">
+                    <strong id="gh-subject" dir="auto"></strong>
+                    <span id="gh-by"></span>
+                    <div id="gh-body" dir="auto"></div>
+                    <div id="gh-parents"></div>
+                  </div>
+                  <div class="gh-commit-actions">
+                    <a id="gh-on-github" rel="noreferrer noopener" target="_blank">View on GitHub ↗</a>
+                    <button id="gh-copy">Copy SHA</button>
+                    <button id="gh-import">Open snapshot</button>
+                    <button id="gh-new-branch" class="primary">Branch here…</button>
+                  </div>
+                </section>
+              </section>
+            </div>
+            <div id="gh-foot"></div>
+          </section>
+          <div id="gh-review" hidden>
+            <strong id="gh-result"></strong>
+            <p id="gh-summary"></p>
+            <div id="gh-files" tabindex="0" role="region" aria-label="Changes if pushed"></div>
+            <div class="gh-buttons">
+              <button id="gh-update" class="primary" hidden>Update this project</button>
+              <button id="gh-open">Open as new project</button>
+              <button id="gh-link">Link this project</button>
+            </div>
+            <p id="gh-guide"></p>
+            <div id="gh-send" hidden>
+              <label>GitHub commit message<input id="gh-message" autocomplete="off" maxlength="180" /></label>
+              <label id="gh-delete-row" hidden><input type="checkbox" id="gh-delete" /> <span id="gh-remove-note"></span></label>
+              <button id="gh-push" class="primary">Push one snapshot</button>
+              <p>Your latest local commit becomes one GitHub commit. Earlier local history stays in this browser. Review files for secrets before pushing.</p>
+            </div>
+          </div>
+        </fieldset>
+      </section>
+    </dialog>
+    <dialog id="git-diff" aria-labelledby="git-diff-title">
+      <button class="icon dismiss" aria-label="Close diff">×</button>
+      <h2 id="git-diff-title">Changes</h2>
+      <p id="git-diff-detail"></p>
+      <label id="git-path-label">Changed files<select id="git-path"></select></label>
+      <pre id="git-patch" tabindex="0" aria-label="Unified diff"></pre>
+      <button id="git-more" hidden>Show more lines</button>
+    </dialog>
+    <dialog id="git-operation" aria-labelledby="git-op-title">
+      <form id="git-op-form" method="dialog">
+        <h2 id="git-op-title"></h2>
+        <p id="git-op-description"></p>
+        <label id="git-op-start">Start at<select id="git-start"></select></label>
+        <label id="git-op-name">New branch name<input id="git-name" placeholder="feature/checkout" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="255"/></label>
+        <div id="git-conflicts" hidden></div>
+        <p id="git-op-error" role="alert"></p>
+        <div class="actions"><button type="button" id="git-op-cancel">Cancel</button>
+          <button id="git-op-ok" class="primary" type="submit"></button></div>
+      </form>
+    </dialog>
+    <dialog id="gh-approval" aria-labelledby="gh-question" aria-describedby="gh-detail">
+      <h2 id="gh-question"></h2>
+      <p id="gh-detail"></p>
+      <div class="actions">
+        <button id="gh-cancel" autofocus>Cancel</button>
+        <button id="gh-confirm" class="primary"></button>
+      </div>
+    </dialog>
+    <dialog id="review" aria-labelledby="review-title">
+      <div class="release-heading">
+        <h2 id="review-title">Deploy to the App Store</h2>
+        <button id="close" class="icon" aria-label="Close deployment">×</button>
+      </div>
+      <div class="release-body">
+        <section class="store-card" aria-label="App Store listing preview">
+          <div class="release-heading">
+            <h3>Listing preview</h3>
+            <button id="edit-listing" class="plain">Edit listing</button>
+          </div>
+          <div id="listing" tabindex="0"></div>
+        </section>
+        <section class="release-options" aria-label="Deployment settings">
+          <div class="release-heading">
+            <h3>Deployment account</h3>
+            <button class="plain" id="check-accounts" title="Reload available accounts">Refresh</button>
+          </div>
+          <p id="release-network"></p>
+          <div id="account-options" hidden>
+            <select id="deploy-account" aria-label="Deployment account"></select>
+            <div class="account-actions">
+              <button id="manage-accounts" hidden>Choose in Home</button>
+              <button id="new-account" hidden>New primary account</button>
+            </div>
+            <p id="owned-help" hidden>Use a primary account with its own sign-in. In Invite, review the fuel, gift and fee, then choose Create for this device.</p>
+          </div>
+          <details id="build-details">
+            <summary id="build-summary"></summary>
+            <div id="summary"></div>
+          </details>
+          <p id="instruction"></p>
+          <button id="switch-account" class="primary" hidden>Switch account</button>
+          <button id="rebind" class="primary" hidden>Change account and rebuild</button>
+          <form id="confirm" hidden>
+            <label id="confirmLabel" hidden>Type the account name to confirm
+              <input id="match" autocomplete="off" spellcheck="false" />
+            </label>
+            <button class="primary" id="apply">Deploy</button>
+          </form>
+          <p id="outcome" role="status"></p>
+        </section>
+      </div>
+    </dialog>
+    <script src="sdk/jszip.js"></script>
+    <script type="module" src="desk.mjs"></script>
+  </body>
+</html>

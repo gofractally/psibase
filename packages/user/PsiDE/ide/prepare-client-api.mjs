@@ -1,0 +1,316 @@
+// SDK maintenance only. Run from the trusted SDK checkout, with a local
+// Psibase source + package build. The browser never invokes a plugin to
+// discover its interface. Updating a plugin requires reviewing its digest
+// in prepare-client-api.lock.json first, independently of the package index.
+import {
+  readFileSync as read,
+  writeFileSync,
+  existsSync,
+  readdirSync,
+} from "node:fs";
+import { execFileSync } from "node:child_process";
+import { brotliDecompressSync } from "node:zlib";
+import { createHash } from "node:crypto";
+import { resolve, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  PsszSchema,
+  loadSchema,
+  describeSchema,
+  parseGraphqlSchema,
+  toSdl,
+} from "./sdk/pql/index.js";
+
+const root = fileURLToPath(new URL(".", import.meta.url));
+const repo = resolve(process.argv[2] || "../psibase");
+const packages = join(repo, "build/share/psibase/packages");
+const index = JSON.parse(read(join(packages, "index.json")));
+const trusted = JSON.parse(read(join(root, "prepare-client-api.lock.json")));
+const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const match = (ok, what) => {
+  if (!ok) throw Error(what);
+};
+const entries = {};
+
+function installed(account, name) {
+  if (account === "pside")
+    return {
+      version: JSON.parse(read(join(root, "package.json"))).version,
+      wasm: read(join(root, "client/client-plugin.wasm")),
+    };
+  const record = index.find((x) => x.name === name);
+  match(record?.file === name + ".psi", "Expected " + name + ".psi");
+  const file = join(packages, record.file);
+  match(hash(read(file)) === record.sha256, "Package mismatch for " + name);
+  const unzip = (...args) =>
+    execFileSync("/usr/bin/unzip", args, { maxBuffer: 24 << 20 });
+  const suffix =
+    account === "transact" ? "plugin.wasm" : "client/client-plugin.wasm";
+  const path = unzip("-Z1", file)
+    .toString()
+    .split("\n")
+    .find((path) =>
+      ["site", "data"].some((dir) =>
+        [
+          dir + "/" + account + "/" + suffix,
+          dir + "/" + account + "/" + suffix + ".br",
+        ].includes(path),
+      ),
+    );
+  match(path, "Missing client in " + name);
+  const bytes = unzip("-p", file, path);
+  const wasm = path.endsWith(".br")
+    ? brotliDecompressSync(bytes, { maxOutputLength: 24 << 20 })
+    : bytes;
+  return { version: record.version, wasm };
+}
+
+// Only a digest-pinned, locally reviewed client reaches this function.
+// All imports fail closed except deterministic entropy for Rust's map seed.
+function pluginSchema(bytes) {
+  const mod = new WebAssembly.Module(bytes),
+    imports = Object.create(null);
+  let plugin;
+  for (const { module, name, kind } of WebAssembly.Module.imports(mod)) {
+    match(kind === "function", "Unexpected " + kind + " import");
+    (imports[module] ??= Object.create(null))[name] =
+      module === "wasi_snapshot_preview1" && name === "random_get"
+        ? (p, n) => {
+            new Uint8Array(plugin.memory.buffer, p, n).fill(0);
+            return 0;
+          }
+        : () => {
+            throw Error("Unexpected schema host call " + name);
+          };
+  }
+  plugin = new WebAssembly.Instance(mod, imports).exports;
+  const n = plugin.schema(0);
+  match(n > 0 && n <= 8 << 20, "Invalid client schema size");
+  const ptr = plugin.alloc(n);
+  plugin.schema(ptr);
+  return JSON.parse(
+    PsszSchema.decode(new Uint8Array(plugin.memory.buffer, ptr, n)).toJson(),
+  );
+}
+
+// Rust docs supplement the compiled signatures. They never introduce a
+// method or change its arguments. Unavailable comments are simply omitted.
+function comments(files, wit = false) {
+  const docs = new Map();
+  for (const file of files) {
+    let iface = "",
+      lines = [];
+    for (const line of read(file, "utf8").split(/\r?\n/)) {
+      const scope = wit
+        ? line.match(/^interface ([\w-]+)/)
+        : line.match(/\btrait \w+\s*=\s*"([^"]+)"/);
+      if (scope) iface = scope[1];
+      const comment = line.match(/^\s*\/\/\/ ?(.*)$/);
+      if (comment) {
+        lines.push(comment[1]);
+        continue;
+      }
+      const method = wit
+        ? line.match(/^\s*([\w-]+): func\(/)
+        : line.match(/^\s*fn (\w+)\s*\(/);
+      if (method && iface && lines.length)
+        docs.set(iface + "/" + method[1], lines.join(" ").trim());
+      if (!/^\s*#\[/.test(line)) lines = [];
+    }
+  }
+  return docs;
+}
+function sources(name, account) {
+  const base = ["user", "system"]
+    .map((dir) => join(repo, "packages", dir, name))
+    .find(existsSync);
+  if (!base) return { docs: new Map() };
+  if (account === "transact")
+    return {
+      docs: comments([join(base, "plugin/transact/wit/world.wit")], true),
+    };
+  const client = join(base, "client-plugin");
+  const api = existsSync(join(client, "api")) ? join(client, "api") : client;
+  const src = join(api, "src");
+  const files = existsSync(src)
+    ? readdirSync(src, { recursive: true })
+        .filter((x) => x.endsWith(".rs"))
+        .sort()
+        .map((x) => join(src, x))
+    : [];
+  if (account === "tickets") files.push(join(base, "shared/tickets_api.rs"));
+  if (name === "KeyNotes") files.push(join(base, "plugin-core/src/lib.rs"));
+  return { api, docs: comments(files) };
+}
+
+const compact = (name) => name.replace(/\b(?:\w+::)+/g, "");
+function pssz(schema, docs) {
+  const methods = [],
+    combined = new Map(schema.types.map((t) => [t.name, t.type]));
+  const types = new Map();
+  function format(t) {
+    if (!t) return "()";
+    const [[kind, node]] = Object.entries(t.value);
+    const fields = (sep) =>
+      node.members.map((f) => f.name + ": " + format(f.type)).join(sep);
+    switch (kind) {
+      case "Type": {
+        const key = node.type;
+        if (key.startsWith("@")) return format(combined.get(key));
+        const name = compact(key);
+        // Only types reachable through a method are part of the API.
+        if (!types.has(name)) {
+          types.set(name, "");
+          types.set(name, format(combined.get(key)));
+        }
+        return name;
+      }
+      case "Int":
+        return (node.isSigned ? "i" : "u") + node.bits;
+      case "List":
+        return "Vec<" + format(node.type) + ">";
+      case "Option":
+        return "Option<" + format(node.type) + ">";
+      case "Object":
+        return "{ " + fields(", ") + " }";
+      case "Variant":
+        return fields(" | ");
+      case "Tuple":
+        return "(" + node.members.map(format).join(", ") + ")";
+      case "Custom":
+        return (
+          { bool: "bool", utf8: "String", string: "String", hex: "Vec<u8>" }[
+            node.id
+          ] || node.id
+        );
+      default:
+        throw Error("Unknown client schema type " + kind);
+    }
+  }
+  for (const { name: iface, funcs } of schema.interfaces)
+    for (const f of funcs) {
+      if (f.name === "login") continue;
+      methods.push({
+        interface: iface,
+        name: f.name,
+        args: f.params.map((p) => ({ name: p.name, type: format(p.type) })),
+        result: format(f.result),
+        description: docs.get(iface + "/" + f.name) || "",
+      });
+    }
+  return { methods, types: typeEntries(types) };
+}
+function typeEntries(types) {
+  return [...types]
+    .sort(([a], [b]) => compare(a, b))
+    .map(([name, signature]) => ({ name, signature }));
+}
+
+// Transact still exports a WIT component. Decode its exports statically.
+// Imported host APIs are not methods of the Transact plugin.
+function wit(bytes, docs) {
+  const { worlds, interfaces, types } = JSON.parse(
+    execFileSync("wasm-tools", ["component", "wit", "--json"], {
+      input: bytes,
+    }),
+  );
+  const methods = [],
+    records = new Map();
+  function render(id) {
+    if (id == null) return "()";
+    if (typeof id === "string") return id;
+    const { name, kind } = types[id];
+    if (kind.type !== undefined) return render(kind.type);
+    if (kind.list !== undefined) return "list<" + render(kind.list) + ">";
+    if (kind.option !== undefined) return "option<" + render(kind.option) + ">";
+    if (kind.result)
+      return (
+        "result<" +
+        render(kind.result.ok) +
+        ", " +
+        render(kind.result.err) +
+        ">"
+      );
+    if (kind.record) {
+      if (!records.has(name)) {
+        records.set(name, "");
+        records.set(
+          name,
+          "{ " +
+            kind.record.fields
+              .map((f) => f.name + ": " + render(f.type))
+              .join(", ") +
+            " }",
+        );
+      }
+      return name;
+    }
+    throw Error("Unsupported WIT type " + JSON.stringify(kind));
+  }
+  for (const { interface: ref } of Object.values(worlds[0].exports)) {
+    const api = interfaces[ref.id];
+    for (const id of Object.values(api.types)) render(id);
+    for (const f of Object.values(api.functions))
+      methods.push({
+        interface: "transact:plugin/" + api.name,
+        name: f.name,
+        args: f.params.map((p) => ({ name: p.name, type: render(p.type) })),
+        result: render(f.result),
+        description: docs.get(api.name + "/" + f.name) || "",
+      });
+  }
+  return { methods, types: typeEntries(records) };
+}
+
+function gql(t) {
+  if (t.kind === "Named") return t.name;
+  if (t.kind === "List") return "[" + gql(t.type) + "]";
+  if (t.kind === "NonNull") return gql(t.type) + "!";
+  throw Error("Unknown field type " + t.kind);
+}
+function liveQuery(dir, methods) {
+  if (!methods.some((f) => f.name === "live")) return { live: [], sdl: "" };
+  // Each SDK client publishes a schema.bin paired with the text gated by
+  // its Rust schema test. Render the compiled fields, adding descriptions.
+  const binary = read(join(dir, "schema.bin"));
+  const schema = loadSchema(binary);
+  const source = read(join(dir, "schema.graphql"), "utf8");
+  describeSchema(schema, source);
+  const sdl = toSdl(schema);
+  match(sdl.trim() === source.trim(), "Stale live schema: " + dir);
+  const query = parseGraphqlSchema(sdl).definitions.find(
+    (d) => d.kind === "type" && d.name === "Query",
+  );
+  match(query, "Missing live root: " + dir);
+  const live = query.fields.map((f) => ({
+    name: f.name,
+    args: f.arguments.map((p) => ({ name: p.name, type: gql(p.type) })),
+    result: gql(f.type),
+    description: f.description || "",
+  }));
+  return { live, sdl, liveSha256: hash(binary) };
+}
+
+for (const [account, [name, sha256]] of Object.entries(trusted)) {
+  const { wasm, version } = installed(account, name);
+  match(hash(wasm) === sha256, "Unreviewed client for @" + account);
+  const { api, docs } = sources(name, account);
+  const kind = account === "transact" ? "wit" : "pssz";
+  const exported =
+    kind === "wit" ? wit(wasm, docs) : pssz(pluginSchema(wasm), docs);
+  entries[account] = {
+    account,
+    package: name,
+    version,
+    kind,
+    sha256,
+    ...exported,
+    ...liveQuery(api, exported.methods),
+  };
+}
+writeFileSync(
+  join(root, "sdk/client-api.json"),
+  JSON.stringify({ format: 1, accounts: entries }) + "\n",
+);
+console.log("Catalogued", Object.keys(entries).length, "client plugins.");

@@ -1,0 +1,17 @@
+[package]
+name = "give-core"
+description = "Crowdfunding protocol and public data"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "../shared/give_types.rs"
+crate-type = ["rlib"]
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+serde.workspace = true
+psibase-user-workspace-hack.workspace = true

@@ -1,0 +1,100 @@
+{
+  "name": "Tickets",
+  "entry": "ui/main.tsx",
+  "queries": "ui/queries",
+  "schema": "schema/schema.bin",
+  "sdl": "schema/schema.graphql",
+  "generated": "ui/generated",
+  "cargo": "tickets-v2",
+  "implementation": "rust",
+  "components": [
+    {
+      "role": "service",
+      "account": "tickets",
+      "language": "rust",
+      "source": "services/tickets.rs",
+      "dependencies": [
+        "nft",
+        "tokens",
+        "verify-tkt"
+      ]
+    },
+    {
+      "role": "service",
+      "account": "tickets",
+      "language": "cpp",
+      "source": "services/tickets.cpp",
+      "dependencies": [
+        "nft",
+        "tokens",
+        "verify-tkt"
+      ]
+    },
+    {
+      "role": "query",
+      "account": "tickets+1",
+      "language": "rust",
+      "source": "services/tickets_query.rs",
+      "dependencies": [
+        "tickets"
+      ]
+    },
+    {
+      "role": "verify",
+      "account": "verify-tkt",
+      "language": "rust",
+      "source": "services/verify_tkt.rs",
+      "dependencies": [
+        "verify-r1"
+      ]
+    },
+    {
+      "role": "types",
+      "account": "tickets",
+      "language": "rust",
+      "source": "shared/tickets_types.rs",
+      "dependencies": []
+    },
+    {
+      "role": "api",
+      "account": "tickets",
+      "language": "rust",
+      "source": "shared/tickets_api.rs",
+      "dependencies": [
+        "tickets+1"
+      ]
+    },
+    {
+      "role": "plugin",
+      "account": "tickets",
+      "language": "rust",
+      "source": "client/tickets_plugin.rs",
+      "dependencies": [
+        "tickets",
+        "tickets+1",
+        "nft",
+        "tokens",
+        "home"
+      ]
+    },
+    {
+      "role": "cli",
+      "account": "tickets",
+      "language": "rust",
+      "source": "cli/tickets_cli.rs",
+      "dependencies": [
+        "tickets"
+      ]
+    },
+    {
+      "role": "ui",
+      "account": "tickets",
+      "language": "tsx",
+      "source": "ui/main.tsx",
+      "dependencies": [
+        "home",
+        "tickets"
+      ]
+    }
+  ]
+}

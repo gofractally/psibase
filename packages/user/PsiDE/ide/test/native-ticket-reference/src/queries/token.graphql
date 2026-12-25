@@ -1,0 +1,1 @@
+query($id: Int!) { token(id: $id) { id label precision } }

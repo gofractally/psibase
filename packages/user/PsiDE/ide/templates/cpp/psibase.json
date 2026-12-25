@@ -1,0 +1,7 @@
+{
+  "account": "__ACCOUNT__",
+  "site": {
+    "single-page": false,
+    "content-policy": "default-src 'self';script-src 'self' 'wasm-unsafe-eval';style-src 'self';frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'none';object-src 'none';"
+  }
+}

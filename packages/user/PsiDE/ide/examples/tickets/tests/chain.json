@@ -1,0 +1,708 @@
+{
+  "suite": "tickets",
+  "kit": "afe4b1afbc97c761f1ab765f24cf0cdb01b1782db6dbccf87249681acb78f4bc",
+  "steps": [
+    {
+      "run": "Create a one-seat event",
+      "as": "alice",
+      "expect": "ok",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "create",
+          "args": {
+            "title": "Winter market",
+            "venue": "Clocktower",
+            "zone": "UTC",
+            "starts": 1700000043,
+            "ends": 1700086443,
+            "sale": 1700000042,
+            "capacity": 1,
+            "prices": [
+              {
+                "token": 1,
+                "amount": 100
+              }
+            ],
+            "brochure": "# Main hall"
+          }
+        }
+      ]
+    },
+    {
+      "run": "Assign an usher",
+      "as": "alice",
+      "expect": "ok",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "assign",
+          "args": {
+            "event": 1,
+            "account": "door",
+            "active": true
+          }
+        }
+      ]
+    },
+    {
+      "run": "Reject self-appointment",
+      "as": "other",
+      "expect": "only the organizer",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "assign",
+          "args": {
+            "event": 1,
+            "account": "other",
+            "active": true
+          }
+        }
+      ]
+    },
+    {
+      "run": "Roll back a checkout missing NFT acceptance",
+      "as": "bob",
+      "expect": "NFT acceptance",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "open",
+          "args": {
+            "token": 1
+          }
+        },
+        {
+          "service": "tokens",
+          "method": "transfer",
+          "args": {
+            "token_id": 1,
+            "from": {
+              "trustee": "bob",
+              "beneficiary": "bob",
+              "kind": 0,
+              "tag": "0"
+            },
+            "to": {
+              "trustee": "tickets",
+              "beneficiary": "bob",
+              "kind": 16,
+              "tag": "0"
+            },
+            "amount": {
+              "value": 100
+            },
+            "memo": "",
+            "data": "",
+            "flags": 0,
+            "terms": 0
+          }
+        },
+        {
+          "service": "tickets",
+          "method": "buy",
+          "args": {
+            "event": 1,
+            "id": 98655463,
+            "revision": 1,
+            "resale": false,
+            "token": 1,
+            "amount": 100
+          }
+        },
+        {
+          "service": "tickets",
+          "method": "bind",
+          "args": {
+            "id": 98655463,
+            "revision": 0,
+            "key": "05E9807CB40CDC61DEE60A85EC98A97F5F1F2F45176AA6E03BB1C5B270F8B3E4"
+          }
+        }
+      ]
+    },
+    {
+      "run": "Roll back underpayment",
+      "as": "bob",
+      "expect": "sale terms changed",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "open",
+          "args": {
+            "token": 1
+          }
+        },
+        {
+          "service": "tokens",
+          "method": "transfer",
+          "args": {
+            "token_id": 1,
+            "from": {
+              "trustee": "bob",
+              "beneficiary": "bob",
+              "kind": 0,
+              "tag": "0"
+            },
+            "to": {
+              "trustee": "tickets",
+              "beneficiary": "bob",
+              "kind": 16,
+              "tag": "0"
+            },
+            "amount": {
+              "value": 90
+            },
+            "memo": "",
+            "data": "",
+            "flags": 0,
+            "terms": 0
+          }
+        },
+        {
+          "service": "tickets",
+          "method": "buy",
+          "args": {
+            "event": 1,
+            "id": 98655463,
+            "revision": 1,
+            "resale": false,
+            "token": 1,
+            "amount": 90
+          }
+        },
+        {
+          "service": "nft",
+          "method": "debit",
+          "args": {
+            "nftId": 98655463,
+            "memo": ""
+          }
+        },
+        {
+          "service": "tickets",
+          "method": "bind",
+          "args": {
+            "id": 98655463,
+            "revision": 0,
+            "key": "05E9807CB40CDC61DEE60A85EC98A97F5F1F2F45176AA6E03BB1C5B270F8B3E4"
+          }
+        }
+      ]
+    },
+    {
+      "run": "Buy the final seat",
+      "as": "bob",
+      "expect": "ok",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "open",
+          "args": {
+            "token": 1
+          }
+        },
+        {
+          "service": "tokens",
+          "method": "transfer",
+          "args": {
+            "token_id": 1,
+            "from": {
+              "trustee": "bob",
+              "beneficiary": "bob",
+              "kind": 0,
+              "tag": "0"
+            },
+            "to": {
+              "trustee": "tickets",
+              "beneficiary": "bob",
+              "kind": 16,
+              "tag": "0"
+            },
+            "amount": {
+              "value": 100
+            },
+            "memo": "",
+            "data": "",
+            "flags": 0,
+            "terms": 0
+          }
+        },
+        {
+          "service": "tickets",
+          "method": "buy",
+          "args": {
+            "event": 1,
+            "id": 98655463,
+            "revision": 1,
+            "resale": false,
+            "token": 1,
+            "amount": 100
+          }
+        },
+        {
+          "service": "nft",
+          "method": "debit",
+          "args": {
+            "nftId": 98655463,
+            "memo": ""
+          }
+        },
+        {
+          "service": "tickets",
+          "method": "bind",
+          "args": {
+            "id": 98655463,
+            "revision": 0,
+            "key": "05E9807CB40CDC61DEE60A85EC98A97F5F1F2F45176AA6E03BB1C5B270F8B3E4"
+          }
+        }
+      ]
+    },
+    {
+      "run": "Reject overselling and refund the deposit",
+      "as": "carol",
+      "expect": "sold out",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "open",
+          "args": {
+            "token": 1
+          }
+        },
+        {
+          "service": "tokens",
+          "method": "transfer",
+          "args": {
+            "token_id": 1,
+            "from": {
+              "trustee": "carol",
+              "beneficiary": "carol",
+              "kind": 0,
+              "tag": "0"
+            },
+            "to": {
+              "trustee": "tickets",
+              "beneficiary": "carol",
+              "kind": 16,
+              "tag": "0"
+            },
+            "amount": {
+              "value": 100
+            },
+            "memo": "",
+            "data": "",
+            "flags": 0,
+            "terms": 0
+          }
+        },
+        {
+          "service": "tickets",
+          "method": "buy",
+          "args": {
+            "event": 1,
+            "id": 98655464,
+            "revision": 1,
+            "resale": false,
+            "token": 1,
+            "amount": 100
+          }
+        },
+        {
+          "service": "nft",
+          "method": "debit",
+          "args": {
+            "nftId": 98655464,
+            "memo": ""
+          }
+        },
+        {
+          "service": "tickets",
+          "method": "bind",
+          "args": {
+            "id": 98655464,
+            "revision": 0,
+            "key": "05E9807CB40CDC61DEE60A85EC98A97F5F1F2F45176AA6E03BB1C5B270F8B3E4"
+          }
+        }
+      ]
+    },
+    {
+      "run": "Offer the NFT for resale",
+      "as": "bob",
+      "expect": "ok",
+      "actions": [
+        {
+          "service": "nft",
+          "method": "credit",
+          "args": {
+            "nft_id": 98655463,
+            "debitor": "tickets",
+            "memo": ""
+          }
+        },
+        {
+          "service": "tickets",
+          "method": "list",
+          "args": {
+            "id": 98655463,
+            "prices": [
+              {
+                "token": 1,
+                "amount": 173
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "run": "Reject an outdated listing price revision",
+      "as": "carol",
+      "expect": "resale terms changed",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "open",
+          "args": {
+            "token": 1
+          }
+        },
+        {
+          "service": "tokens",
+          "method": "transfer",
+          "args": {
+            "token_id": 1,
+            "from": {
+              "trustee": "carol",
+              "beneficiary": "carol",
+              "kind": 0,
+              "tag": "0"
+            },
+            "to": {
+              "trustee": "tickets",
+              "beneficiary": "carol",
+              "kind": 16,
+              "tag": "0"
+            },
+            "amount": {
+              "value": 173
+            },
+            "memo": "",
+            "data": "",
+            "flags": 0,
+            "terms": 0
+          }
+        },
+        {
+          "service": "tickets",
+          "method": "buy",
+          "args": {
+            "event": 1,
+            "id": 98655463,
+            "revision": 5,
+            "resale": true,
+            "token": 1,
+            "amount": 173
+          }
+        },
+        {
+          "service": "nft",
+          "method": "debit",
+          "args": {
+            "nftId": 98655463,
+            "memo": ""
+          }
+        },
+        {
+          "service": "tickets",
+          "method": "bind",
+          "args": {
+            "id": 98655463,
+            "revision": 0,
+            "key": "05E9807CB40CDC61DEE60A85EC98A97F5F1F2F45176AA6E03BB1C5B270F8B3E4"
+          }
+        }
+      ]
+    },
+    {
+      "run": "Settle the resale and rebind the ticket",
+      "as": "carol",
+      "expect": "ok",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "open",
+          "args": {
+            "token": 1
+          }
+        },
+        {
+          "service": "tokens",
+          "method": "transfer",
+          "args": {
+            "token_id": 1,
+            "from": {
+              "trustee": "carol",
+              "beneficiary": "carol",
+              "kind": 0,
+              "tag": "0"
+            },
+            "to": {
+              "trustee": "tickets",
+              "beneficiary": "carol",
+              "kind": 16,
+              "tag": "0"
+            },
+            "amount": {
+              "value": 173
+            },
+            "memo": "",
+            "data": "",
+            "flags": 0,
+            "terms": 0
+          }
+        },
+        {
+          "service": "tickets",
+          "method": "buy",
+          "args": {
+            "event": 1,
+            "id": 98655463,
+            "revision": 6,
+            "resale": true,
+            "token": 1,
+            "amount": 173
+          }
+        },
+        {
+          "service": "nft",
+          "method": "debit",
+          "args": {
+            "nftId": 98655463,
+            "memo": ""
+          }
+        },
+        {
+          "service": "tickets",
+          "method": "bind",
+          "args": {
+            "id": 98655463,
+            "revision": 0,
+            "key": "05E9807CB40CDC61DEE60A85EC98A97F5F1F2F45176AA6E03BB1C5B270F8B3E4"
+          }
+        }
+      ]
+    },
+    {
+      "run": "Offer the NFT back to Bob",
+      "as": "carol",
+      "expect": "ok",
+      "actions": [
+        {
+          "service": "nft",
+          "method": "credit",
+          "args": {
+            "nft_id": 98655463,
+            "debitor": "bob",
+            "memo": ""
+          }
+        }
+      ]
+    },
+    {
+      "run": "Accept the transfer and bind a fresh pass",
+      "as": "bob",
+      "expect": "ok",
+      "actions": [
+        {
+          "service": "nft",
+          "method": "debit",
+          "args": {
+            "nftId": 98655463,
+            "memo": ""
+          }
+        },
+        {
+          "service": "tickets",
+          "method": "bind",
+          "args": {
+            "id": 98655463,
+            "revision": 0,
+            "key": "05E9807CB40CDC61DEE60A85EC98A97F5F1F2F45176AA6E03BB1C5B270F8B3E4"
+          }
+        }
+      ]
+    },
+    {
+      "run": "Deny a previous owner access",
+      "as": "carol",
+      "expect": "not the ticket owner",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "bind",
+          "args": {
+            "id": 98655463,
+            "revision": 13,
+            "key": "05E9807CB40CDC61DEE60A85EC98A97F5F1F2F45176AA6E03BB1C5B270F8B3E4"
+          }
+        }
+      ]
+    },
+    {
+      "run": "Reject a scan without a proof",
+      "as": "door",
+      "expect": "invalid entry code",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "consume",
+          "args": {
+            "event": 1,
+            "id": 98655463,
+            "issued": 1700000043,
+            "scan": 1
+          }
+        }
+      ]
+    },
+    {
+      "run": "Reject a pass from the old binding",
+      "as": "door",
+      "expect": "invalid entry code",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "consume",
+          "args": {
+            "event": 1,
+            "id": 98655463,
+            "issued": 1700000043,
+            "scan": 2
+          }
+        }
+      ]
+    },
+    {
+      "run": "Reject an unassigned usher",
+      "as": "other",
+      "expect": "usher not assigned",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "consume",
+          "args": {
+            "event": 1,
+            "id": 98655463,
+            "issued": 1700000043,
+            "scan": 3
+          }
+        }
+      ]
+    },
+    {
+      "run": "Reject a pass at its 60 second expiry",
+      "as": "door",
+      "expect": "expired",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "consume",
+          "args": {
+            "event": 1,
+            "id": 98655463,
+            "issued": 1699999983,
+            "scan": 4
+          }
+        }
+      ]
+    },
+    {
+      "run": "Reject an altered signature",
+      "as": "door",
+      "expect": "signature invalid",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "consume",
+          "args": {
+            "event": 1,
+            "id": 98655463,
+            "issued": 1700000043,
+            "scan": 5
+          }
+        }
+      ]
+    },
+    {
+      "run": "Reject a changed timestamp",
+      "as": "door",
+      "expect": "invalid entry code",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "consume",
+          "args": {
+            "event": 1,
+            "id": 98655463,
+            "issued": 1700000044,
+            "scan": 6
+          }
+        }
+      ]
+    },
+    {
+      "run": "Admit once with the 72-byte pass",
+      "as": "door",
+      "expect": "ok",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "consume",
+          "args": {
+            "event": 1,
+            "id": 98655463,
+            "issued": 1700000043,
+            "scan": 7
+          }
+        }
+      ]
+    },
+    {
+      "run": "Refuse a replay",
+      "as": "door",
+      "expect": "already used",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "consume",
+          "args": {
+            "event": 1,
+            "id": 98655463,
+            "issued": 1700000043,
+            "scan": 8
+          }
+        }
+      ]
+    },
+    {
+      "run": "Prevent transfer after admission",
+      "as": "bob",
+      "expect": "used tickets cannot move",
+      "actions": [
+        {
+          "service": "nft",
+          "method": "transfer",
+          "args": {
+            "nft_id": 98655463,
+            "debitor": "carol",
+            "memo": ""
+          }
+        }
+      ]
+    }
+  ]
+}

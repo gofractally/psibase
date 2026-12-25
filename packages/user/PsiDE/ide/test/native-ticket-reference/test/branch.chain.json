@@ -1,0 +1,163 @@
+{
+  "suite": "tickets",
+  "steps": [
+    {
+      "name": "Create a one-seat event",
+      "as": "alice",
+      "expect": "ok",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "create",
+          "args": {
+            "title": "Winter market",
+            "venue": "Clocktower",
+            "zone": "UTC",
+            "starts": 1700000043,
+            "ends": 1700086443,
+            "sale": 1700000042,
+            "capacity": 1,
+            "prices": [
+              {
+                "token": 1,
+                "amount": 100
+              }
+            ],
+            "brochure": "# Main hall"
+          }
+        }
+      ],
+      "returns": [
+        "0100000000000000"
+      ]
+    },
+    {
+      "save": "open"
+    },
+    {
+      "name": "Assign an usher",
+      "as": "alice",
+      "expect": "ok",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "assign",
+          "args": {
+            "event": 1,
+            "account": "door",
+            "active": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "Reject self-appointment",
+      "as": "other",
+      "expect": "only the organizer",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "assign",
+          "args": {
+            "event": 1,
+            "account": "other",
+            "active": true
+          }
+        }
+      ]
+    },
+    {
+      "query": "{ roster(event:1) { account } }",
+      "as": "alice",
+      "equals": {
+        "roster": [
+          {
+            "account": "door"
+          }
+        ]
+      }
+    },
+    {
+      "restore": "open"
+    },
+    {
+      "query": "{ roster(event:1) { account } }",
+      "as": "alice",
+      "equals": {
+        "roster": []
+      }
+    },
+    {
+      "advance": 90000
+    },
+    {
+      "name": "Reject a sale after closing time",
+      "as": "bob",
+      "expect": "sales are closed",
+      "actions": [
+        {
+          "service": "tickets",
+          "method": "open",
+          "args": {
+            "token": 1
+          }
+        },
+        {
+          "service": "tokens",
+          "method": "transfer",
+          "args": {
+            "token_id": 1,
+            "from": {
+              "trustee": "bob",
+              "beneficiary": "bob",
+              "kind": 0,
+              "tag": "0"
+            },
+            "to": {
+              "trustee": "tickets",
+              "beneficiary": "bob",
+              "kind": 16,
+              "tag": "0"
+            },
+            "amount": {
+              "value": 100
+            },
+            "memo": "",
+            "data": "",
+            "flags": 0,
+            "terms": 0
+          }
+        },
+        {
+          "service": "tickets",
+          "method": "buy",
+          "args": {
+            "event": 1,
+            "id": 98655463,
+            "revision": 1,
+            "resale": false,
+            "token": 1,
+            "amount": 100
+          }
+        },
+        {
+          "service": "nft",
+          "method": "debit",
+          "args": {
+            "nftId": 98655463,
+            "memo": ""
+          }
+        },
+        {
+          "service": "tickets",
+          "method": "bind",
+          "args": {
+            "id": 98655463,
+            "revision": 0,
+            "key": "05E9807CB40CDC61DEE60A85EC98A97F5F1F2F45176AA6E03BB1C5B270F8B3E4"
+          }
+        }
+      ]
+    }
+  ]
+}

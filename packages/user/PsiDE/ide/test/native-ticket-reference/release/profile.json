@@ -1,0 +1,8 @@
+{
+    "name": "Tickets",
+    "summary": "Create events, sell tickets in your choice of tokens, and check guests in with a scan.",
+    "category": "social",
+    "links": {
+        "source": "https://github.com/gofractally/psibase"
+    }
+}

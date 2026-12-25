@@ -1,0 +1,1 @@
+default-src 'self';script-src 'self' 'wasm-unsafe-eval';style-src 'self' 'unsafe-inline';frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'none';object-src 'none';

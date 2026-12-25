@@ -1,0 +1,155 @@
+// Clean two-pass build of pinned app packages. The first API rlib breaks
+// the include_bytes! cycle. Only regenerated schemas feed the shipped code.
+import { optimizeService } from "./cargo-opt.mjs";
+import { cargoDriver, fundingProfile } from "./cargo-driver.mjs";
+import {
+  schemaExterns,
+  schemaPaths,
+  schemaGenerator,
+  generateTicketSchemas,
+  generateFundingSchemas,
+  fundingGenerator,
+  fundingPaths,
+} from "./cargo-schema.mjs";
+import { embedSchemas, verifySchemas } from "./schema.mjs";
+
+export const cargoProfile = "tickets-v2";
+function profile(funding) {
+  const account = funding ? "give" : "tickets";
+  const modules = {
+    [account]: "server/" + account + ".wasm",
+    ["r-" + account]: "server/" + account + "+1.wasm",
+    ...(funding ? {} : { "verify-tkt": "server/verify-tkt.wasm" }),
+    [account + "-client-plugin"]: "client/client-plugin.wasm",
+    ...(funding ? {} : { "tickets-cli-view": "cli/cli.wasm" }),
+  };
+  const interfaces = {
+    [account]: {
+      "service.schema.json": "schema/" + account + ".json",
+      "ui-events.json": "schema/" + account + ".ui-events.json",
+    },
+    ["r-" + account]: {
+      "service.schema.json": "schema/" + account + "-rpc.json",
+      "node.graphql": "schema/node.graphql",
+      "node.bin": "client-plugin/api/node.bin",
+    },
+    "verify-tkt": { "service.schema.json": "schema/verify-tkt.json" },
+    [account + "-client-plugin"]: {
+      "node.bin": "client-plugin/api/node.bin",
+      "node.graphql": "schema/node.graphql",
+      "schema.bin": "schema/schema.bin",
+      "schema.graphql": "schema/schema.graphql",
+    },
+    "tickets-cli-view": {
+      "schema.bin": "client-plugin/api/schema.bin",
+      "schema.graphql": "client-plugin/api/schema.graphql",
+    },
+  };
+  return {
+    account, modules, interfaces,
+    paths: funding ? fundingPaths : schemaPaths,
+    generator: funding ? fundingGenerator : schemaGenerator,
+    generate: funding ? generateFundingSchemas : generateTicketSchemas,
+    externs: funding
+      ? ["psio", "give_core", "give_client_api", "give", "r_give"]
+      : schemaExterns,
+  };
+}
+export function validateCargo(project, m, app) {
+  const funding = m.cargo === fundingProfile;
+  const { account, modules, paths } = profile(funding);
+  const languages = funding ? ["rust"] : ["rust", "cpp"];
+  if (
+    (!funding && m.cargo !== cargoProfile) ||
+    !languages.includes(m.implementation) ||
+    !languages.every((language) =>
+      m.components?.some(
+        (p) =>
+          p.role === "service" &&
+          p.language === language &&
+          p.account === app.account &&
+          p.source ===
+            "services/" + account + (language === "cpp" ? ".cpp" : ".rs") &&
+          project.has(p.source),
+      ),
+    ) ||
+    (!funding && !project.has("services/tickets_bridge.rs")) ||
+    app.account !== account ||
+    (funding && (m.entry !== "ui/main.tsx" || m.queries !== "ui/queries" ||
+      m.generated !== "ui/generated" ||
+      ![...project.keys()].some((p) => /^ui\/queries\/.+\.graphql$/.test(p)))) ||
+    m.schema !== "schema/schema.bin" ||
+    m.sdl !== "schema/schema.graphql" ||
+    m.rust ||
+    m.cpp ||
+    m.artifacts ||
+    !m.queries
+  )
+    throw Error("Unsupported Cargo build profile or schema layout.");
+  for (const name of [...paths, ...Object.values(modules)]) {
+    if (project.has(name) || project.has("release/" + name))
+      throw Error(
+        "Remove generated input " + name + " before building from source.",
+      );
+  }
+  for (const path of project.keys()) {
+    if (
+      /\.(?:rlib|rmeta|wasm|o|so|dylib|dll|bin|a)$/i.test(path) ||
+      path.endsWith("/build.rs") ||
+      path === "build.rs"
+    )
+      throw Error(
+        "Unexpected build input in the locked Cargo profile: " + path,
+      );
+  }
+}
+export async function buildCargo(project, log = () => {}) {
+  const driver = await cargoDriver(project, log);
+  const { root } = driver;
+  const { account, modules, interfaces, paths, generator, generate, externs } =
+    profile(driver.units.has("give"));
+  const files = new Map();
+  driver.fs.writeFile(root + "/client-plugin/api/schema.bin", new Uint8Array());
+  for (const [name, unit] of driver.units) {
+    if (!unit.types.includes("cdylib")) driver.compile(name);
+  }
+  driver.package();
+  const deps = Object.fromEntries(
+    externs.map((name) => [
+      name,
+      name === "psio"
+        ? driver.units.get(account).externs.psio
+        : "@" + name.replaceAll("_", "-"),
+    ]),
+  );
+  const generated = driver.helper("schema_generator", generator, deps);
+  const schemas = await generate(driver.tools.schema(generated));
+  for (const path of paths) {
+    const data = schemas.get(path);
+    if (!data?.length) throw Error("Missing generated " + path);
+    driver.fs.writeFile(root + "/" + path, data);
+    files.set(path, data);
+  }
+  log("Schema  " + schemas.size + " records from Rust types");
+  await driver.nextPass();
+  driver.compile(account + "-client-api");
+  for (const [name, path] of Object.entries(modules)) {
+    let code;
+    if (path.startsWith("server/")) {
+      const linked = driver.service(name);
+      log("wasm-opt  " + name + " · Binaryen 133");
+      code = driver.tools.finish(await optimizeService(linked));
+    } else code = driver.tools.client(driver.compile(name, "cdylib"));
+    const records = new Map(
+      Object.entries(interfaces[name]).map(([key, input]) => [
+        key,
+        schemas.get(input),
+      ]),
+    );
+    const wasm = embedSchemas(code, records);
+    verifySchemas(wasm, records);
+    files.set(path, wasm);
+    log("Wasm  " + path + " · " + wasm.length + " bytes");
+  }
+  return { files, schemas };
+}

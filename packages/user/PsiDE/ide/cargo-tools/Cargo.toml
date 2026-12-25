@@ -1,0 +1,15 @@
+[package]
+name = "pside-cargo-tools"
+version = "0.1.0"
+edition = "2021"
+publish = false
+[dependencies]
+anyhow = "1"
+wasmparser = "=0.245.1"
+walrus = "=0.28.0"
+toml = "0.8.19"
+serde_json = "1"
+[profile.release]
+opt-level = "s"
+panic = "abort"
+strip = true

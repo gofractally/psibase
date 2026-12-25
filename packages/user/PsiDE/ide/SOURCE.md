@@ -1,0 +1,95 @@
+# Run PsiDE from a Git checkout
+
+Use Node 22.13 or newer. Start in `packages/user/PsiDE/ide` on the Psibase revision you want to test. A standalone copy of this directory works too.
+
+Git carries the IDE sources and [the input manifest](source-setup.json). A complete setup needs about 710 MiB of prepared files. The installer uses Node built-ins, reads no wallet or account credentials, and executes no code from the donor. There is no npm install step.
+
+## Restore from a trusted kit
+
+Use a prepared PsiDE directory or an unpacked source kit from the same release. Pass the directory containing `sdk`, `client`, `cli` and `test`.
+
+```sh
+cd packages/user/PsiDE/ide
+node source-setup.mjs --from /path/to/prepared/PsiDE
+node source-setup.mjs --check
+node pside.mjs web
+```
+
+Open the loopback URL printed by the last command. Stop it with Ctrl+C. To try a build and the local application chain, choose a new output directory.
+
+```sh
+node pside.mjs build examples/headcount --out /path/to/new/headcount-release
+node --test test/project.test.mjs test/chain.test.mjs test/example-sources.test.mjs
+```
+
+The default check covers 420 files. There are 416 SDK inputs, two PsiDE command and client modules, and two native Tickets reference modules used by tests. The script checks each file's length and SHA-256, then recomputes the Web, Rust, C++ and Cargo profile locks including Git-tracked build drivers. The check works offline.
+
+An assembled Files release has `site/sdk`, `client` and `cli`. The installer recognizes this layout too. Use a release assembled with `--with-tools` and supply the separate native Tickets references.
+
+```sh
+node source-setup.mjs --from /path/to/pside-release \
+  --tickets-from /path/to/prepared/PsiDE/test/native-ticket-reference/release
+```
+
+## Restore from a chain
+
+Supply the **PsiDE app origin** on a network serving the matching full SDK. Replace the example hosts with your own trusted origins. A hosted PsiDE site provides `/sdk/…`, `/cli/cli.wasm` and `/client/client-plugin.wasm`. It omits the native Tickets test references.
+
+```sh
+node source-setup.mjs --site https://pside.network.example --runtime-only
+node source-setup.mjs --check --runtime-only
+```
+
+This installs all 418 runtime files. The two excluded fixtures belong to a particular historical Tickets build. For the complete tests, add the local `--tickets-from` directory shown above or use a Tickets site that still serves **exactly that build**. A more recent Tickets deployment can have different Wasm. Rerunning setup reuses every matching file.
+
+```sh
+node source-setup.mjs --site https://pside.network.example \
+  --tickets-site https://tickets.network.example
+node source-setup.mjs --check
+```
+
+Only the requested app origins receive file requests. Redirects and embedded credentials are rejected. HTTP is available only on loopback. For a private CA, use Node's `NODE_EXTRA_CA_CERTS` with the trusted CA file. Check that the network permits direct downloads of large Wasm modules. The largest input is approximately 160 MiB.
+
+## Terminal checks
+
+The platform-specific `clpsi` executable is optional. Use a matching local build on your PATH. On Apple silicon, a kit containing the pinned macOS binary also supports the following commands.
+
+```sh
+node source-setup.mjs --from /path/to/prepared/PsiDE --with-clpsi
+node source-setup.mjs --check --with-clpsi
+PATH="$PWD/bin:$PATH" ./test-chain.sh tickets
+```
+
+Only a local kit can supply this executable. The terminal script uses a temporary unsigned profile and a disconnected transport. Browser automation separately needs Playwright and the requested browsers. See [the project README](README.md) for the test matrix.
+
+## Integrity and recovery
+
+Trust the Git revision containing the script and manifest. File checks establish equality with those reviewed inputs. They cannot establish who built the original compilers or whether the compilers are trustworthy. Review the kit's provenance separately.
+
+Setup stages missing files on the same filesystem and verifies the entire selection before installing complete files through hard links. It refuses links, special files, conflicting contents and unexpected files under the managed SDK and module directories. It leaves existing files in place. If the operation is interrupted, rerun it. For a version mismatch, use a clean checkout and a matching donor. Keep your edits and avoid replacing the manifest to bypass an error. Keep prepared directories and any interrupted `.source-setup-*` staging directory out of Git.
+
+## Paths for maintainers
+
+A few preparation tools default to `../psibase` for the standalone layout. Inside the monorepo that path would point to a sibling of `ide`. Instead pass the root explicitly, four levels up. Hydration itself needs no Psibase build tree.
+
+```sh
+# Run inside packages/user/PsiDE/ide.
+export PSIBASE_SRC="$(cd ../../../.. && pwd -P)"
+export PSIBASE_PACKAGE_DIR="$PSIBASE_SRC/build/share/psibase/packages"
+node prepare-home.mjs "$PSIBASE_SRC" --check
+```
+
+Use the same root argument with `prepare-deps.mjs`, `prepare-live.mjs`, `prepare-accounts.mjs`, `prepare-client-api.mjs`, `import-tickets.mjs` and `pack-browser.mjs`. The Python tool `prepare-sdk.py` reads `PSIBASE_SRC`. These tools need their own prepared checkout, package mirror or build caches and can replace generated files. Run them in a dedicated maintenance copy. The [Cargo preparation guide](prepare-cargo-sdk.md) covers the separate compiler and library inputs. The sibling `../client-plugin`, `../cli-view` and `../test-chain` directories contain the platform-side sources.
+
+### Pin a new kit or native clpsi
+
+Only maintainers updating a reviewed release should regenerate the manifest. In a fully prepared directory containing all SDK files, modules, fixtures and the intended `bin/clpsi`, run the following. The script emits deterministic JSON on stdout and verifies the profile locks before producing output.
+
+```sh
+node source-setup.mjs --print-manifest > source-setup.json.new &&
+  mv source-setup.json.new source-setup.json &&
+  node source-setup.mjs --check --with-clpsi
+git diff -- source-setup.json
+```
+
+For a native-only refresh, expect only the `bin/clpsi` length and digest to change. Review any other differences before including the manifest in the release. Keep native tools and development SDKs containing absolute build paths private.

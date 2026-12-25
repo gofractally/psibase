@@ -1,0 +1,13 @@
+[
+  ["", "#mode", "Local preview"],
+  ["", "#account", "bob"],
+  ["#give-1", "#action-heading", "Your donation"],
+  ["#review", "#total", "5 PSI"],
+  ["#cancel", "#account", "bob"],
+  ["#give-1", "#action-heading", "Your donation"],
+  ["#review", "#action-heading", "Review donation"],
+  ["#confirm", "#success", "Donation submitted"],
+  ["#done", "#account", "bob"],
+  ["#switch-alice", "#account", "alice"],
+  ["#switch-bob", "#account", "bob"]
+]

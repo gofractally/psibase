@@ -1,0 +1,17 @@
+* {box-sizing:border-box}
+body {margin:0;background:#edeae2;color:#172a22;font:16px/1.35 -apple-system,system-ui,sans-serif}
+#root {min-height:100vh;display:grid;align-items:center;padding:clamp(12px,4vw,24px)}
+main {width:100%;max-width:375px;margin:auto;border-radius:20px;background:#fffaf1;overflow:hidden;position:relative;box-shadow:0 6px 22px #322d1b0c}
+.sun {height:116px;background:radial-gradient(ellipse 110% 80% at 16% 124%,#143f36 65%,transparent 66%),radial-gradient(ellipse 100% 83% at 105% 119%,#26715d 76%,transparent 77%),radial-gradient(circle at 68% 62%,#ffecac 16%,transparent 16.4%),linear-gradient(165deg,#f88662,#ffc66d)}
+header {display:flex;align-items:center;gap:8px;font-size:10px;letter-spacing:2px;font-weight:800;margin:22px 22px 6px}
+i {color:#209964;font-style:normal}
+h1 {font-size:36px;letter-spacing:-1.8px;line-height:1.12;margin:0 22px}
+p {font-size:14px;color:#59675e;margin:5px 22px 16px}
+section {border-top:1px dashed #bbc2b8;padding:12px 22px 19px;color:#64746a;font-size:15px}
+strong {font-size:54px;letter-spacing:-3px;color:#143f36;font-variant-numeric:tabular-nums}
+progress {width:100%;height:9px;border:none;display:block;background:#dfeae3;border-radius:20px;overflow:hidden;margin:4px 0 8px}
+progress::-webkit-progress-bar {background:#dfeae3}
+progress::-webkit-progress-value {background:#21765c}
+footer {display:flex;gap:10px;padding:0 22px 22px}
+button {cursor:pointer;flex:1;color:#143f36;background:#e1eae0;border:0;border-radius:12px;padding:14px 3px;font:600 16px system-ui}
+button+button {background:#143f36;color:#fff}button:disabled {opacity:0.45;cursor:auto}

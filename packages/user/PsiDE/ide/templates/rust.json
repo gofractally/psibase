@@ -1,0 +1,21 @@
+[
+  "AGENTS.md",
+  "README.md",
+  "appstore/banner.svg",
+  "appstore/icon.svg",
+  "appstore/listing.md",
+  "appstore/profile.json",
+  "appstore/screenshots/screenshot-1.jpg",
+  "appstore/terms.md",
+  "psibase.json",
+  "pside.json",
+  "pside.lock",
+  "services/__MODULE__.rs",
+  "tests/listing.test.mjs",
+  "tests/project.test.mjs",
+  "tests/ui.json",
+  "ui/__APP__.tsx",
+  "ui/_csp",
+  "ui/index.html",
+  "ui/style.css"
+]

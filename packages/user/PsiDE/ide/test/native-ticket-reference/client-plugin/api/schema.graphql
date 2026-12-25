@@ -1,0 +1,136 @@
+scalar UInt64
+
+type Query {
+  "Events and tickets, with up to 64 entries of each kind in key order."
+  desk(after: UInt64, first: Int): Desk!
+  "The organizer's published Markdown for one event revision."
+  brochure(id: UInt64!, revision: UInt64!): String
+  "Markdown for up to 32 events, missing entries remain null."
+  brochures(ids: [UInt64!]!, revision: UInt64!): [String]
+  "Wallet information for a token."
+  token(id: Int!): Token
+  "Wallet information for up to 32 token IDs in order, including missing entries."
+  tokens(ids: [Int!]!): [Token]
+  "The organizer's appointments for one event in account-number order."
+  roster(event: UInt64!, after: UInt64): [Usher!]!
+}
+
+"One page of the event desk. All private rows belong to the signed-in reader."
+type Desk {
+  "Account currently signed in, empty when signed out."
+  me: String!
+  "Public event offers."
+  events: [Event!]!
+  "My tickets and incoming gifts."
+  tickets: [Ticket!]!
+  "Public resale offers."
+  listings: [Listing!]!
+  "My usher assignments and the ushers I appointed."
+  ushers: [Usher!]!
+  "My admission totals as an organizer."
+  stats: [Stats!]!
+}
+
+"Published event information and inventory."
+type Event {
+  "Event ID."
+  id: UInt64!
+  "Publishing account's spelling."
+  organizer: String!
+  "Public title."
+  title: String!
+  "Public venue and address."
+  venue: String!
+  "Zone selected for display."
+  zone: String!
+  "Entry opens, in Unix seconds."
+  starts: Int!
+  "Entry closes, in Unix seconds."
+  ends: Int!
+  "First sale, in Unix seconds."
+  sale: Int!
+  "Maximum number of tickets."
+  capacity: Int!
+  "Number of original issues including used stubs."
+  issued: Int!
+  "Version of the offer."
+  revision: UInt64!
+  "Each quote is a complete alternative payment."
+  prices: [Quote!]!
+}
+
+"Exact quote enriched with Wallet's denomination."
+type Quote {
+  "Token protocol ID."
+  token: Int!
+  "Number of the smallest units to pay."
+  amount: UInt64!
+  "Token name from Wallet."
+  label: String!
+  "Token decimal places from Wallet."
+  precision: Int!
+}
+
+"A ticket owned by or offered to this account."
+type Ticket {
+  "NFT ID."
+  id: Int!
+  "Event ID."
+  event: UInt64!
+  "Number printed on this ticket."
+  serial: Int!
+  "Current owner."
+  owner: String!
+  "Account offered this ticket, empty if none."
+  offered: String!
+  "Admission revision."
+  revision: UInt64!
+  "SHA-256 commitment to the device's public key, or empty."
+  key: [Int!]!
+  "Digest for this admission revision, or empty."
+  context: [Int!]!
+  "Unix seconds of the winning admission, zero if unused."
+  used: Int!
+}
+
+"A public resale."
+type Listing {
+  "NFT ID."
+  id: Int!
+  "Event ID."
+  event: UInt64!
+  "Current seller."
+  seller: String!
+  "Offer version."
+  revision: UInt64!
+  "Each quote is an alternative payment."
+  prices: [Quote!]!
+}
+
+"Appointment visible to its organizer and usher."
+type Usher {
+  "Stable numeric account value for pagination."
+  number: UInt64!
+  "Event ID."
+  event: UInt64!
+  "Appointed account."
+  account: String!
+}
+
+"Organizer's admission totals."
+type Stats {
+  "Event ID."
+  event: UInt64!
+  "Number of successful check-ins."
+  admitted: Int!
+}
+
+"The token's current name and decimal places from Wallet."
+type Token {
+  "Token ID."
+  id: Int!
+  "Wallet label."
+  label: String!
+  "Number of decimal places."
+  precision: Int!
+}

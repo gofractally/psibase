@@ -1,0 +1,10 @@
+query($after: UInt64) {
+  desk(after: $after) {
+    me
+    events { id organizer title venue zone starts ends sale capacity issued revision prices { token amount label precision } }
+    tickets { id event serial owner offered revision key context used }
+    listings { id event seller revision prices { token amount label precision } }
+    ushers { event account }
+    stats { event admitted }
+  }
+}

@@ -1,0 +1,20 @@
+[
+  "AGENTS.md",
+  "README.md",
+  "index.html",
+  "pside.json",
+  "pside.lock",
+  "release/appstore/img/banner.svg",
+  "release/appstore/img/icon.svg",
+  "release/appstore/img/screenshot-1.jpg",
+  "release/appstore/listing.md",
+  "release/profile.json",
+  "release/psibase.json",
+  "release/site/_csp",
+  "release/terms-of-service.md",
+  "src/main.tsx",
+  "src/style.css",
+  "test/listing.test.mjs",
+  "test/project.test.mjs",
+  "test/ui.json"
+]

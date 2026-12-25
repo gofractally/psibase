@@ -1,0 +1,218 @@
+#dependencies {
+  width: min(710px, 95vw);
+  padding: 0;
+  overflow: hidden;
+  max-height: 94dvh;
+  color: var(--text);
+  background: #151e26;
+  border: 1px solid #3b4b58;
+  border-radius: 15px;
+  box-shadow: 0 24px 90px #0009;
+}
+#dependencies[open] {
+  display: flex;
+  flex-direction: column;
+}
+#dependencies .dep-head,
+#dependencies .dep-tools,
+#dependencies .dep-footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-inline: 20px;
+}
+#dependencies .dep-head {
+  padding-block: 15px 10px;
+  justify-content: space-between;
+}
+#dependencies h2 {
+  font-size: 18px;
+  font-weight: 650;
+}
+#dependencies .dep-head button {
+  width: 30px;
+  height: 30px;
+  font-size: 22px;
+  font-weight: 400;
+}
+#dependencies .dep-tools {
+  padding-bottom: 16px;
+}
+#dependencies input {
+  margin: 0;
+  padding: 10px 12px;
+  min-width: 0;
+  font: 13px system-ui;
+}
+#dependencies input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+#dependencies .dep-tools button {
+  flex-shrink: 0;
+  min-height: 39px;
+  font-size: 12px;
+}
+#dependencies .dep-tools button[aria-pressed="true"] {
+  color: var(--accent);
+  background: #203c36;
+  border-color: #407766;
+}
+#dependencies .dep-body {
+  display: grid;
+  grid-template-columns: 41% minmax(0, 1fr);
+  min-height: 0;
+  height: min(370px, 58dvh);
+  border-block: 1px solid #31404d;
+}
+#dependencies .dep-list,
+#dependencies .dep-detail {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #40505e transparent;
+}
+#dependencies .dep-list {
+  background: var(--bg);
+  padding: 8px;
+  border-right: 1px solid #31404d;
+}
+#dependencies .dep-row {
+  width: 100%;
+  padding: 11px 10px;
+  margin: 1px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  text-align: left;
+  border: 1px solid transparent;
+  background: none;
+  color: #cbd7e2;
+}
+#dependencies .dep-row strong {
+  font:
+    13px/1.35 ui-monospace,
+    Menlo,
+    monospace;
+  overflow-wrap: anywhere;
+}
+#dependencies .dep-row small {
+  font: 11px system-ui;
+  color: #a2b3c3;
+}
+#dependencies .dep-row:hover {
+  background: #202c38;
+}
+#dependencies .dep-row[aria-pressed="true"] {
+  background: #1e3835;
+  border-color: #31584e;
+  color: var(--accent);
+}
+#dependencies .dep-row[aria-pressed="true"] small {
+  color: #aedccb;
+}
+#dependencies .dep-detail {
+  padding: 20px 22px;
+}
+#dependencies .dep-label {
+  color: var(--muted);
+  font: 600 12px/1.45 system-ui;
+}
+#dependencies h3 {
+  margin: 2px 0 8px;
+  font-size: 21px;
+  letter-spacing: -0.4px;
+}
+#dependencies p {
+  margin: 0;
+}
+#dependencies .dep-about {
+  font-size: 14px;
+  color: #c2d1df;
+}
+#dependencies .dep-link {
+  color: var(--accent);
+  padding-left: 0;
+  margin-top: 3px;
+  font-weight: 550;
+}
+#dependencies .dep-refs {
+  display: grid;
+  gap: 3px;
+  margin-top: 10px;
+}
+#dependencies code {
+  font:
+    12px/1.4 ui-monospace,
+    Menlo,
+    monospace;
+}
+#dependencies .dep-purpose {
+  display: block;
+  margin-top: 16px;
+  font-size: 13px;
+  color: var(--text);
+}
+#dependencies .dep-purpose input {
+  margin-top: 6px;
+}
+#dependencies .dep-muted {
+  font: 12px/1.55 system-ui;
+  color: #a1b3c5;
+}
+#dependencies p.dep-muted {
+  margin-top: 7px;
+}
+#dependencies .dep-list p {
+  padding: 8px;
+}
+#dependencies .dep-footer {
+  padding-block: 15px;
+  justify-content: flex-end;
+}
+#dependencies .dep-footer code {
+  color: var(--muted);
+  margin-right: auto;
+}
+#dependencies .dep-remove {
+  color: #ffbaae;
+  border-color: #805754;
+  background: #37272a;
+}
+#dependencies .dep-remove:hover {
+  background: #523336;
+}
+#dependencies .dep-error:not(:empty) {
+  padding: 14px 20px;
+  color: #ffb6aa;
+  background: #392626;
+  font-size: 13px;
+}
+@media (max-width: 610px) {
+  #dependencies .dep-head,
+  #dependencies .dep-tools,
+  #dependencies .dep-footer {
+    padding-inline: 14px;
+  }
+  #dependencies .dep-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: min(20dvh, 145px) minmax(0, 1fr);
+    height: 65dvh;
+  }
+  #dependencies .dep-list {
+    border-right: 0;
+    border-bottom: 1px solid #31404d;
+  }
+  #dependencies .dep-row {
+    padding-block: 8px;
+  }
+  #dependencies .dep-detail {
+    padding: 14px;
+  }
+  #dependencies .dep-footer code {
+    display: none;
+  }
+  #dependencies .dep-tools button {
+    padding: 6px 9px;
+  }
+}
