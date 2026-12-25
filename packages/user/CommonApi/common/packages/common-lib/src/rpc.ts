@@ -573,10 +573,10 @@ export async function signAndPushTransactionToBlock(
     head: SigningHead,
 ) {
     try {
+        // (A KEY NEVER GOES TO A LOG: the transaction is said, the keys are not.)
         console.log("Signing transaction...", {
             baseUrl,
             transaction,
-            privateKeys,
         });
         const signedTransaction = await signTransaction(
             baseUrl,

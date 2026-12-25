@@ -1942,6 +1942,8 @@ describe("Supervisor.hostSubmit: the head a transaction is signed for", () => {
                 open(...args: unknown[]) {
                     opened.push(args);
                 }
+                // (What the request says of the browser's cache is host/signing-head.test.ts's.)
+                setRequestHeader() {}
                 overrideMimeType() {}
                 send() {
                     this.status = 404;

@@ -25,16 +25,24 @@ This example works directly in the browser without bundling, transpiling, etc.
 <!-- prettier-ignore -->
 ```js
 // Use these if your script is NOT hosted by psinode:
-import { getTaposForHeadBlock, signAndPushTransactionToBlock }
+import { fetchHead, hashTapos, signAndPushTransactionToBlock }
     from 'http://psibase.localhost:8080/common/common-lib.js';
 const baseUrl = 'http://psibase.localhost:8080';
 
 try {
+    const privateKeys = [
+        // A secp256k1 private key in WIF
+        'KwdMAjGmerYanjeui5SHS7JkmpZvVipYvB2LJGU1ZxJwYvP98617',
+    ];
+
+    // The node's head, read once for this signing.
+    const head = await fetchHead(baseUrl);
     const transaction = {
-        // The whole header: the head as the reference block, and an
-        // expiration 8 seconds after the HEAD BLOCK'S time (not this
-        // computer's clock). Sign and push at once.
-        tapos: await getTaposForHeadBlock(baseUrl),
+        // The whole header: the block the head names, an expiration
+        // 8 seconds after the HEAD BLOCK'S time (not this computer's
+        // clock), and the budget for one signature for each key.
+        // Sign and push at once.
+        tapos: hashTapos(head, privateKeys.length),
         actions: [
             {
                 sender: "sue",          // account requesting action
@@ -47,13 +55,9 @@ try {
             }
         ],
     };
-    const privateKeys = [
-        // A secp256k1 private key in WIF
-        'KwdMAjGmerYanjeui5SHS7JkmpZvVipYvB2LJGU1ZxJwYvP98617',
-    ];
 
-    // Don't forget the await!
-    const reply = await signAndPushTransactionToBlock(baseUrl, transaction, privateKeys);
+    // Don't forget the await! (Signed for the same head.)
+    const reply = await signAndPushTransactionToBlock(baseUrl, transaction, privateKeys, head);
 
     console.log("Transaction is in block", reply.block.number);
     console.log("\ntrace:", JSON.stringify(reply.trace, null, 4));

@@ -76,3 +76,62 @@ test("a transaction signed with no key states the budget 0 and carries no proof"
     const signed = await rpc.signTransaction("https://net.example/", ASKED, [], { ...HEAD, refBlockIndex: file.transactions.find((c) => c.name === "no claim").tapos.refBlockIndex });
     assert.deepEqual([seen[0][1].tapos.claimBudget, seen[0][1].claims, signed.proofs], [0, [], []]);
 });
+
+// ---- a key never goes to a log (src/rpc.ts `signAndPushTransactionToBlock`) ----
+
+const { wifEncode } = await import("../src/wif.ts");
+// A second key, given as text (WIF), as a page that keeps a key file gives it.
+const TEXT_SECRET = Uint8Array.from(hashJs.sha256().update("a signer's key, as text").digest());
+const TEXT_KEY = wifEncode(TEXT_SECRET);
+/** What must be nowhere in a log: the key's text, and each key's private number (hex, as a big number says it). */
+const SECRETS = [TEXT_KEY, Buffer.from(TEXT_SECRET).toString("hex").replace(/^0+/, ""), key.keyPair.getPrivate("hex").replace(/^0+/, "")];
+const IN_BLOCK = { level: "block", outcome: "ok", block: { number: 391, id: "ab".repeat(32) } };
+
+/** Everything that can be reached from what was written to the console: each object once, and every text (bytes and big numbers as hex). */
+const reached = (roots) => {
+    const objects = new Set();
+    const texts = [];
+    const visit = (value) => {
+        if (typeof value === "string") texts.push(value);
+        else if (typeof value === "bigint") texts.push(value.toString(16));
+        else if (value !== null && typeof value === "object" && !objects.has(value)) {
+            objects.add(value);
+            if (value instanceof Error) texts.push(String(value.message), String(value.stack));
+            if (ArrayBuffer.isView(value)) return void texts.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString("hex"));
+            // (A big number of the curve library, which is how it keeps a private key.)
+            if (Array.isArray(value.words) && typeof value.toString === "function") texts.push(value.toString(16));
+            for (const name of Object.keys(value)) visit(value[name]);
+        }
+    };
+    roots.forEach(visit);
+    return { objects, texts };
+};
+
+test("a key never goes to a log: nothing written to the console while a transaction is signed and pushed holds a private key, as text, as a number or as a key pair", async () => {
+    globalThis.fetch = async (url) => {
+        const at = new URL(String(url)).pathname;
+        if (at === "/common/pack/Transaction") return new Response(unhex(ONE.transaction), { status: 200 });
+        if (at === "/common/pack/SignedTransaction") return new Response(Uint8Array.of(1, 2, 3), { status: 200 });
+        if (at === "/push_transaction") return new Response(JSON.stringify(IN_BLOCK), { status: 200 });
+        throw new Error(`the node was asked ${at}`);
+    };
+    const said = [];
+    const real = {};
+    for (const name of ["log", "info", "warn", "error", "debug"]) {
+        real[name] = console[name];
+        console[name] = (...args) => void said.push(...args);
+    }
+    let reply;
+    try {
+        reply = await rpc.signAndPushTransactionToBlock("https://net.example/", ASKED, [TEXT_KEY, key], HEAD);
+    } finally {
+        Object.assign(console, real);
+    }
+    const logged = reached(said);
+    // (It was signed and pushed, and the log still says which transaction.)
+    assert.deepEqual([reply, logged.objects.has(ASKED)], [IN_BLOCK, true]);
+    assert.deepEqual(
+        [logged.texts.filter((text) => SECRETS.some((secret) => text.includes(secret))), [...logged.objects].filter((o) => o === key || (typeof o.getPrivate === "function" && o.priv)).length],
+        [[], 0],
+    );
+});
