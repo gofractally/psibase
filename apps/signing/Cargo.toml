@@ -55,6 +55,8 @@ services = ["signing"]
 
 [package.metadata.psibase.dependencies]
 HttpServer = "0.29.0"
+# A signing request is said as a merkle event (`merkle.emit`).
+Merkle = "0.29.0"
 Transact = "0.29.0"
 
 [lib]
