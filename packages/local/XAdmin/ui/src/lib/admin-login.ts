@@ -12,6 +12,10 @@
 //   POST /admin-login/finish        {challenge, credentialId, clientDataJSON, authenticatorData, signature, box?}
 //                                               -> {signedIn, vault}
 //   POST /admin-login/out
+//   POST /admin-login/key/enroll/begin   {password} -> {challenge, rpId, vault}
+//   POST /admin-login/key/enroll/finish  {challenge, publicKey, signature, box?} -> {signedIn, vault}
+//   POST /admin-login/key/begin          {}         -> {challenge, rpId, vault}
+//   POST /admin-login/key/finish         {challenge, signature, box?} -> {signedIn, vault}
 //
 // THE NODE'S VAULT (rust/node/psinode/VAULT.md, section 2). A sign-in is
 // also what unlocks the node's keys. The passkey is asked for a secret of
@@ -29,9 +33,13 @@
 // writes them). Everything after that point is the passkey's own code
 // (`boxFor`): the vault is shown the same unlock secret in the same box
 // and cannot tell the two apart. The state says which the node has
-// (`keyAdmin`). What the page asks of the node for a key is `KeyRoute`;
-// the requests themselves are not built yet (they wait for the service's
-// design), and until they are each of them refuses in words.
+// (`keyAdmin`, and nothing made from the key). What the page asks of the
+// node for a key is `KeyRoute`, and src/lib/admin-key-route.ts makes its
+// requests: where a passkey answers the node's challenge with an
+// assertion, a key answers it with a signature by a key of its own, made
+// from the 32 bytes under another label than the unlock secret's
+// (src/lib/admin-key-proof.ts). The node checks that signature, with the
+// public half it keeps, before its vault is asked anything.
 //
 // A node that does not have the routes answers 404 for the first of them,
 // and the admin pages are then shown as they were before there was a
@@ -482,7 +490,7 @@ export const KEY_REMOVED = "This secret key was removed from this node's admins.
 export const KEY_WAITING =
     "This secret key is waiting for another admin to approve it before it can unlock this node.";
 export const KEY_NOT_SEALED =
-    "This page could not seal the secret key for the node, so nothing was sent. Try again.";
+    "This page could not seal the secret key for the node, so nothing was changed. Try again.";
 
 /**
  * A sentence of the node's about what it was shown, said of a secret key.
@@ -492,6 +500,8 @@ export const KEY_NOT_SEALED =
  */
 export const keyWords = (said: string): string => {
     const sentence = said.replace(/\.$/, "").toLowerCase();
+    // (The node's own refusal of a proof that is not the admin's key's, which it says before its vault is asked.)
+    if (sentence === "this is not the secret key of this node's admin") return KEY_WRONG;
     if (sentence === "this passkey cannot unlock the node's vault") return KEY_WRONG;
     if (sentence === "this passkey was removed from the node's vault") return KEY_REMOVED;
     if (said === WAITING) return KEY_WAITING;
@@ -657,7 +667,7 @@ export interface Passkeys {
     }): Promise<unknown>;
 }
 
-type Fetch = (address: string, init?: RequestInit) => Promise<Response>;
+export type Fetch = (address: string, init?: RequestInit) => Promise<Response>;
 
 /**
  * THE KEY'S WAY IN: what the page asks of the node for an admin who has a
@@ -683,33 +693,12 @@ export interface KeyRoute {
     enrollKey(password: string, key: Uint8Array): Promise<VaultOutcome | undefined>;
     /**
      * Signs in with the admin's key, which unlocks the node's vault. What
-     * the vault said, in the key's words (`keyOutcome`): a key that is not
-     * the admin's is `refused` with `KEY_WRONG`.
+     * the vault said, in the key's words (`keyOutcome`). A key that is not
+     * the admin's signs nobody in: the node refuses it before its vault is
+     * asked, and that is thrown, with `KEY_WRONG`.
      */
     signInKey(key: Uint8Array): Promise<VaultOutcome | undefined>;
 }
-
-export const KEY_ROUTE_WAITING =
-    "Signing in with a secret key is not built into this node's admin page yet: nothing was sent.";
-
-/**
- * `KeyRoute` until its requests are built (gofractally/psibase#3019, the
- * service's side): each method says so, sends nothing, and wipes the key
- * it was handed.
- */
-const keyRouteWaiting = (): KeyRoute => ({
-    keyPassword: async () => {
-        throw new AdminLoginError(0, KEY_ROUTE_WAITING);
-    },
-    enrollKey: async (_password, key) => {
-        key.fill(0);
-        throw new AdminLoginError(0, KEY_ROUTE_WAITING);
-    },
-    signInKey: async (key) => {
-        key.fill(0);
-        throw new AdminLoginError(0, KEY_ROUTE_WAITING);
-    },
-});
 
 /**
  * The node's own words for a request it refused: its own error
@@ -737,13 +726,14 @@ const refusal = async (reply: Response): Promise<AdminLoginError> => {
 };
 
 /**
- * The node's routes, asked of this page's own host with its cookies and no
- * other's (`fetch` is the browser's unless a test gives another).
+ * A POST to one of the node's routes on this page's own host, with its
+ * cookies and no other's: the node's answer, or its refusal thrown in its
+ * own words (`AdminLoginError`). `fetch` is the browser's unless a test
+ * gives another.
  */
-export const adminLogin = (
-    ask: Fetch = (address, init) => fetch(address, init),
-) => {
-    const post = async (path: string, body: object): Promise<Response> => {
+export const postTo =
+    (ask: Fetch = (address, init) => fetch(address, init)) =>
+    async (path: string, body: object): Promise<Response> => {
         const reply = await ask(path, {
             method: "POST",
             credentials: "same-origin",
@@ -754,6 +744,17 @@ export const adminLogin = (
         if (!reply.ok) throw await refusal(reply);
         return reply;
     };
+
+/**
+ * The node's routes, asked of this page's own host with its cookies and no
+ * other's (`fetch` is the browser's unless a test gives another). The
+ * routes of an admin who is a secret key are `keyRoute`
+ * (src/lib/admin-key-route.ts).
+ */
+export const adminLogin = (
+    ask: Fetch = (address, init) => fetch(address, init),
+) => {
+    const post = postTo(ask);
     const signIn = async (
         passkeys: Passkeys,
     ): Promise<VaultOutcome | undefined> => {
@@ -792,8 +793,6 @@ export const adminLogin = (
         devPassword: async (password: string): Promise<void> => {
             await post("/admin-login/dev-password", { password });
         },
-        // The key's way in (`KeyRoute`): `keyPassword`, `enrollKey`, `signInKey`.
-        ...keyRouteWaiting(),
         /**
          * The one-time password for a passkey: the node keeps the new
          * passkey's public key, and signs the visitor in. ONE TOUCH where

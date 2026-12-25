@@ -345,7 +345,17 @@ export const OtherOptionsScreen = ({
                             spellCheck={false}
                             className="font-mono"
                             disabled={busy}
+                            aria-describedby="admin-key-own-advice"
                         />
+                        <p
+                            id="admin-key-own-advice"
+                            data-testid="admin-key-own-advice"
+                            className="text-muted-foreground text-xs leading-relaxed"
+                        >
+                            Use a key that was made at random. A key made from
+                            a phrase can be guessed by someone who copies the
+                            node’s disk.
+                        </p>
                     </div>
                 ) : null}
                 {failure ? <Failure>{failure}</Failure> : null}

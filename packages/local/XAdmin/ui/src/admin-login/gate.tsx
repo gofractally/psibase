@@ -90,6 +90,8 @@ import {
     forgetAdminTokens,
     setAdminSignedIn,
 } from "../lib/admin-fetch";
+import { pageCurve } from "../lib/admin-key-curve";
+import { keyRoute } from "../lib/admin-key-route";
 import { oneAtATime } from "../lib/admin-watch";
 import { signOutForgetting } from "../lib/handover-return";
 import {
@@ -125,6 +127,8 @@ const tabStore = () => {
 };
 
 const node = adminLogin();
+/** The requests of an admin who is a secret key (src/lib/admin-key-route.ts): the key's screens are handed these, the passkey's the others. */
+const keys = keyRoute(undefined, pageCurve);
 
 /** What the admin pages know of the sign-in. */
 interface AdminLoginContext {
@@ -169,7 +173,7 @@ const SetUp = ({
     return other ? (
         <OtherOptionsScreen
             state={state}
-            node={node}
+            node={keys}
             onDone={onDone}
             onBack={() => setOther(false)}
         />
@@ -386,7 +390,7 @@ export const AdminLoginGate = ({ children }: { children: ReactNode }) => {
         return state.keyAdmin ? (
             <KeySignInScreen
                 state={state}
-                node={node}
+                node={keys}
                 onDone={signedIn}
                 locked={lockedWords(state, outcome)}
             />
