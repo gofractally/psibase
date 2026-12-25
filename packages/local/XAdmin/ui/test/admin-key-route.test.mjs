@@ -199,7 +199,8 @@ test("the key and the unlock secret are in no request", async () => {
     const vault = vaultAdmin(n.fetch);
     await vault.change("set-secret", "x-signup.github", { key: person().ask, development: false, value: "v" });
     await vault.touchByKey(person().ask);
-    assert.ok(n.requests.length >= 4);
+    // (A change is two requests, the challenge and the change; a touch by itself is the challenge.)
+    assert.equal(n.requests.length, 3);
     assert.equal(sentAnywhere(n.requests, BYTES), false, "the key was sent");
     assert.equal(sentAnywhere(n.requests, Buffer.from(VECTOR_U, "hex")), false, "the unlock secret was sent in the clear");
     assert.equal(n.requests.some((r) => `${r.address} ${r.text}`.includes(KEY_TEXT)), false, "the key's text was sent");

@@ -66,7 +66,10 @@ for (const name of ["localStorage", "sessionStorage", "indexedDB", "caches", "co
     Object.defineProperty(globalThis, name, { configurable: true, get: () => (touched.push(name), trap(name)), set: () => touched.push(`${name} =`) });
 for (const name of ["fetch", "setTimeout", "setInterval"]) mock.method(globalThis, name, () => (touched.push(`${name}()`), undefined));
 const logged = [];
-for (const method of ["log", "info", "warn", "error", "debug", "trace", "dir", "table"]) mock.method(console, method, (...said) => logged.push([method, ...said]));
+/** The runner's own warnings as it loads a file (that TypeScript is read, that the package names no module type): not the page's. */
+const ofTheRunner = (said) => typeof said[0] === "string" && /^\(node:\d+\) (\[\w+\] )?\w*Warning: /.test(said[0]);
+for (const method of ["log", "info", "warn", "error", "debug", "trace", "dir", "table"])
+    mock.method(console, method, (...said) => void (ofTheRunner(said) || logged.push([method, ...said])));
 
 // The page's own code, loaded after the traps: what a module does as it loads is caught too.
 const key = await import("../src/lib/admin-key.ts");
@@ -152,6 +155,11 @@ const everything = async () => {
     await vault.touchByKey(ask);
     await vault.change("set-secret", "x-signup.github", { key: ask, development: false, value: "v" });
     await vault.change("remove-secret", "x-signup.github", { key: ask, development: false });
+    // The key this test knows is the LAST one written, as it is the last one read: what would keep "the last key" or
+    // "the last text" keeps one that the walk through the exports can tell.
+    const known = hold("writeKey", new Uint8Array(Buffer.from(BYTES, "hex")));
+    assert.equal(await key.writeKey(known), TEXT);
+    known.fill(0);
 
     for (const bytes of wiped) assert.equal(hex(bytes), "00".repeat(32), "a key was not wiped when it was done with");
     return { held, sent: n.sent };
@@ -235,7 +243,7 @@ test("the array that held a key is not reachable once it was used: the collector
 
     // Every array that held a key, from each way a key comes to the page. (The fault: a module, a closure or a cache
     // that still holds one. `let last = key` at the top of a file is enough to fail this.)
-    assert.equal(held.length, 11);
+    assert.equal(held.length, 12);
     for (const [name, ref, length] of held) {
         assert.equal(length, 32, name);
         assert.equal(ref.deref(), undefined, `${name}: the array that held the key is still reachable from the page`);

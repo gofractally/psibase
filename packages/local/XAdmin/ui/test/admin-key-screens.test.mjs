@@ -199,11 +199,15 @@ test("every field of a key is a password to a browser, so that a password manage
         // Each is in a form, after a field that says whose password it is: without one a manager takes the nearest
         // text field for the user's name (on the set-up screen that is the one-time password).
         const form = formAround(screens, screens.indexOf(`data-testid="${id}"`));
-        const who = form.indexOf('autoComplete="username"');
+        const who = form.indexOf("<Who />");
         assert.ok(who > 0 && who < form.indexOf(`data-testid="${id}"`), `${id}: no user-name field before it in its form`);
+        assert.equal(form.split("<Who />").length - 1, 1, `${id}: more than one user-name field in its form`);
         assert.equal(form.split(/\bname="password"/).length - 1, 1, `${id}: its form has more than one password`);
     }
-    // The name a manager files the key under is the node's own name for its admin.
+    // That field (`Who`) is a text field a manager reads as the user's name, and the name is the node's own for its admin.
+    const who = screens.slice(screens.indexOf("const Who = () => ("), screens.indexOf("/>", screens.indexOf("const Who = () => (")));
+    assert.match(who, /<input\s+type="text"\s+name="username"\s+autoComplete="username"\s+value=\{ADMIN_NAME\}\s+readOnly/);
+    assert.doesNotMatch(who, /type="hidden"|display:\s*none|\shidden[\s=>]/);
     assert.match(screens, /const ADMIN_NAME = "admin";/);
 });
 
@@ -212,7 +216,9 @@ test("the one-time password is not a password to a browser: a manager must not k
         ["key-screens.tsx", "admin-key-password"],
         ["screens.tsx", "admin-login-password"],
     ]) {
-        const source = code(file);
+        // (Of screens.tsx, the set-up screen: the screen before it there is not the one-time password's.)
+        const whole = code(file);
+        const source = file === "screens.tsx" ? whole.slice(whole.indexOf("export const EnrollScreen")) : whole;
         const at = source.indexOf(`id="${id}"`);
         assert.ok(at > 0, id);
         const input = source.slice(source.lastIndexOf("<Input", at), source.indexOf("/>", at));
