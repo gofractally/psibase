@@ -2,14 +2,21 @@
 // WHAT A PLUGIN IS HANDED OF ITS OWN ACTIONS' ANSWERS (answers.ts): what the node's reply to a push says each action
 // of the transaction answered, and which of those the submitting plugin is handed.
 //
-// THE REPLIES HERE ARE MADE BY HAND, in the JSON form the push service writes a reply in (PUSH-LEVELS.md; RTransact.cpp
-// `PushReplyRef`, `refs::TransactionTrace`): the tree keeps no real reply of a transaction applied in a block. The
-// root's return value is packed here by psio's `list(bytes)`, the type `SignedTransaction.proofs` is, which
-// transaction-vectors.test.ts holds to the bytes Rust packed. No node answered any of this.
+// THE REPLIES OF THE FIRST GROUP ARE MADE BY HAND, in the JSON form the push service writes a reply in
+// (PUSH-LEVELS.md; RTransact.cpp `PushReplyRef`, `refs::TransactionTrace`). The root's return value is packed there
+// by psio's `list(bytes)`, the type `SignedTransaction.proofs` is, which transaction-vectors.test.ts holds to the
+// bytes Rust packed. No node answered any of those.
+//
+// THE LAST GROUP STANDS ON TWO ANSWERS A NODE SENT (answers.applied.fixture.json, answers.refused.fixture.json): the
+// Rust node's answers to two pushes of the walk e2e/signed-log.mjs (its REPLIES), on a chain started in production
+// mode, 25 December 2026. Each is whole, as the walk read it, WITH ONE CHANGE: the walk's account is named `alice`
+// wherever its name stood as text (three places and one). What is packed, in hex, is as the node sent it.
 import { describe, expect, it } from "vitest";
 
 import * as psio from "../../../../../../external/psio/js/src/index";
 import { answersOfPushReply, ownAnswers } from "./answers";
+import nodeApplied from "./answers.applied.fixture.json";
+import nodeRefused from "./answers.refused.fixture.json";
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const NOTHING = new Uint8Array(0);
@@ -168,5 +175,15 @@ describe("the entries the submitting plugin is handed (`ownAnswers`): those at t
         ["named twice", [1, 1]],
     ])("A PLACE THAT NAMES NO ACTION, or one named twice: none for the whole (%s)", (_what, own) => {
         expect(ownAnswers([A, B, C], own, 3, 3)).toBeUndefined();
+    });
+});
+
+describe("ON ANSWERS A NODE SENT (the two fixture files; the file's head says where they are from)", () => {
+    it("THE WALLET'S SEND, APPLIED IN A BLOCK (level block): its three actions (tokens/transfer, key-roots/set, key-roots/publishaccount) answered 8 bytes, nothing and nothing, which is what each action's own trace says it returned", () => {
+        expect(answersOfPushReply(JSON.stringify(nodeApplied), 3)?.map(hex)).toEqual(["000000002dd52e6b", "", ""]);
+    });
+
+    it("A SEND THE NODE REFUSED (trial_failed, level speculative): nothing; the one trace at its top is the trial's, the push service's call of transact (`transact+1`, exectrx), and not the root of a transaction in a block", () => {
+        expect(answersOfPushReply(JSON.stringify(nodeRefused), 1)).toBeUndefined();
     });
 });
