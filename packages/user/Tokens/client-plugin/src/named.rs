@@ -187,6 +187,11 @@ named! {
         // (`name`: a sub-account's name.)
         text: [name],
     }
+    AppTransfer {
+        accounts: [by],
+        inside: [from, to],
+        text: [amount, memo, sent_memo],
+    }
     Mark {
         accounts: [],
         inside: [],
