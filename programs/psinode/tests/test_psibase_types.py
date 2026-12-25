@@ -50,6 +50,40 @@ class TestPsibaseTypes(unittest.TestCase):
                 trx = psio.from_pssz(Transaction, signed.transaction)
                 self.assertEqual(psio.to_pssz(trx), signed.transaction)
                 self.assertEqual(json.loads(psio.to_ijson(trx)), json.loads(expected['ijson'])['transaction'])
+    def test_signer_helpers(self):
+        '''What a key signs, the block an index names and the head a signer reads are as the vectors say; a head whose index, number and id do not agree is refused'''
+        import psibase
+        with open(pathlib.Path(__file__).parent / '../../../doc/consensus/vectors/signed-transaction.json') as f:
+            vectors = json.load(f)
+        self.assertGreaterEqual(len(vectors['transactions']), 6)
+        for c in vectors['transactions']:
+            with self.subTest(c['name']):
+                self.assertEqual(psibase.signed_hash(bytes.fromhex(c['blockId']), bytes.fromhex(c['id'])).hex(), c['signedHash'])
+        self.assertGreaterEqual(len(vectors['namedBlock']), 100)
+        for c in vectors['namedBlock']:
+            with self.subTest(head=c['head'], index=c['refBlockIndex']):
+                self.assertEqual(psibase.named_block(c['head'], c['refBlockIndex']), c['names'])
+        self.assertGreaterEqual(len(vectors['signingHead']), 2)
+        for c in vectors['signingHead']:
+            with self.subTest(c['name']):
+                packed = bytes.fromhex(c['packed'])
+                head = psibase.unpack_signing_head(packed)
+                for member in ('headNum', 'refBlockIndex', 'refBlockNum', 'isFinal'):
+                    self.assertEqual(head[member], c[member])
+                self.assertEqual(head['headTime'], int(c['headTime']))
+                self.assertEqual(head['refBlockId'].hex(), c['refBlockId'])
+                self.assertEqual(head['claimGasLimit'], int(c['claimGasLimit']))
+                self.assertEqual(head['claimGasSetup'], int(c['claimGasSetup']))
+                # (byte 13 is the index, 14 the number's lowest byte, 18 to 21 the id's first four)
+                for at in (13, 14, 18, 21):
+                    changed = bytearray(packed)
+                    changed[at] ^= 1
+                    with self.assertRaises(ValueError):
+                        psibase.unpack_signing_head(bytes(changed))
+                # (a byte of the id past its number is not the signer's to judge)
+                changed = bytearray(packed)
+                changed[22] ^= 1
+                self.assertEqual(psibase.unpack_signing_head(bytes(changed))['refBlockNum'], c['refBlockNum'])
     def test_action_arguments(self):
         '''Arguments are packed with the schema of the service: by name, by position, names as text'''
         document = {

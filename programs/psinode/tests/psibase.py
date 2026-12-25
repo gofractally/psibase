@@ -116,14 +116,44 @@ def signed_hash(block_id, transaction_id):
         raise ValueError('a block id and a transaction id are 32 bytes each')
     return hashlib.sha256(TRANSACTION_TAG + bytes(block_id) + bytes(transaction_id)).digest()
 
+FIRST_BLOCK = 2
+
+def named_block(head, index):
+    '''The number of the block a header's refBlockIndex names when the
+    head is `head`, or None where the slot was never written. Under 128:
+    the newest block whose number has those low 7 bits. 128 or more: the
+    newest multiple of 8,192 whose number / 8,192 has those low 7 bits,
+    the chain's first block standing for the multiple 0.'''
+    if index < 0x80:
+        back = (head - index) & 0x7f
+        if back > head or head - back < FIRST_BLOCK:
+            return None
+        return head - back
+    m = head >> 13
+    back = (m - (index & 0x7f)) & 0x7f
+    if back > m:
+        return None
+    q = m - back
+    if q == 0:
+        return FIRST_BLOCK if head >= FIRST_BLOCK else None
+    return q << 13
+
 def unpack_signing_head(packed):
     '''The answer of GET /common/tapos/head, 67 packed bytes, as a dict:
     headNum, headTime (whole seconds), refBlockIndex, refBlockNum,
-    refBlockId (bytes), isFinal, claimGasLimit, claimGasSetup'''
+    refBlockId (bytes), isFinal, claimGasLimit, claimGasSetup. An answer
+    whose index, number and id do not agree is a ValueError.'''
     packed = bytes(packed)
     if len(packed) < 67 or packed[0] < 66 or len(packed) != 1 + packed[0]:
         raise ValueError('not a packed SigningHead: %d bytes' % len(packed))
     num, seconds, index, ref_num, ref_id, final, limit, setup = struct.unpack_from('<IqBI32sBQQ', packed, 1)
+    # A signer does not sign for an answer that does not hold together:
+    # the index names the number on a chain with that head, and a block's
+    # id begins with its number
+    if named_block(num, index) != ref_num:
+        raise ValueError('the head %d and index %d do not name block %d' % (num, index, ref_num))
+    if ref_id[:4] != struct.pack('>I', ref_num):
+        raise ValueError('the id given for block %d does not begin with that number' % ref_num)
     return {'headNum': num, 'headTime': seconds, 'refBlockIndex': index, 'refBlockNum': ref_num,
             'refBlockId': ref_id, 'isFinal': final != 0, 'claimGasLimit': limit, 'claimGasSetup': setup}
 
