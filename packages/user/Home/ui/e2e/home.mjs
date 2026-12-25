@@ -51,9 +51,32 @@ import path from "node:path";
 
 import { chainTool } from "./chain-tool.mjs";
 import { leaveSettings, openSettingsAt } from "./settings-steps.mjs";
-import { HOME, SHIM, T, carryOn, check, done, dockState, frameOf, needsNewAccounts, originOf, person, pressSignInAtWww, rand, root, shots, step } from "./lib.mjs";
+import { HOME, SHIM, T, carryOn, check, done, dockState, frameOf, needsNewAccounts, originOf, person, pressSignInAtWww, root, shots, step } from "./lib.mjs";
+import { accountNumberFromString } from "../../../../shared-ui/lib/account-codec.ts";
+import { hashedName, kindOf, readableName } from "../../../Tokens/ui/e2e/names.mjs";
 
-const A = `dk${rand()}`;
+// THE WALK'S PEOPLE, AND WHICH KIND OF NAME EACH HAS: COMPUTED, NEVER LEFT TO THE DRAW (gofractally/psibase#3157).
+// An account is a number. Most names are spelled by their number. A name with NO SHORT NUMBER has a hash for one,
+// and the text of that number is `#` and thirteen letters, never the name (Tokens ui/e2e/names.mjs, which asks the
+// tree's own codec). About one name in seven of this walk's shape (two letters and six drawn ones) is of the second
+// kind, and while all five were drawn the walk was red or green by the draw: a run drew the inviter `dnwuocfp`, the
+// invite service said who invited as `#kykzmmw5q5pia`, and the newcomer was started no welcome. So:
+//   - D, WHO MAKES AN INVITE, ALWAYS HAS A NAME WITH NO SHORT NUMBER. Whoever a person invites is told who invited
+//     them BY NAME, whatever the name is: that is the case every run walks, not one run in seven.
+//   - A, B, C AND E ALWAYS HAVE A NAME THEIR NUMBER SPELLS. Their steps are about the dock and its welcome, and no
+//     step of theirs changes colour with a draw. (The dock as an account with no short number has walks of its own:
+//     open-apps.mjs and safari-walk.mjs, with HASHED_USER=1.)
+// Each is two letters and six drawn ones, as before: drawn again until it is of the kind asked for.
+// WHAT A PERSON IS SHOWN IS HELD BY NAME ("@name" on a page, the name in an address). WHETHER TWO ACCOUNTS ARE ONE
+// IS HELD BY NUMBER (`sameAccount`) and never by comparing two texts: a record may say an account by its name or by
+// the text of its number, and both are that account.
+const A = readableName("dk");
+const B = readableName("dl");
+const C = readableName("dm");
+const D = hashedName("dn");
+const E = readableName("do");
+/** Whether two texts are ONE ACCOUNT: each a name or the text of a number (`#...`), compared as the numbers they are. What is no account's text is the same as nothing. */
+const sameAccount = (one, other) => typeof one === "string" && typeof other === "string" && accountNumberFromString(one) !== 0n && accountNumberFromString(one) === accountNumberFromString(other);
 // THE ASKING APP STANDS AT AN ACCOUNT OF ITS OWN, WHICH NO PACKAGE HAS (a name with a digit in it, as a free name
 // has): the walk makes the account, puts a service that takes any action there, stores its site in the account's
 // files as an app folder (a front page, the test plugin (clpsi's), and a listing), LISTS IT IN THE APP STORE as the
@@ -69,6 +92,7 @@ const HARNESS = "/common/chainid";
 const OTHER = "https://bridge.other-network.example";
 
 await needsNewAccounts("home.mjs");
+console.log(`the walk's people: ${[A, B, C, D, E].map(kindOf).join("; ")}`);
 /**
  * PROFILE'S WELCOME PAGE ASKS WHO YOU ARE AND NOTHING ELSE (a name, a picture). It says nothing of the invite that
  * made the account: nobody it is "From", no amount, no gift or fuel, and no favor. And it did not ask for the invite's
@@ -414,8 +438,9 @@ await step(p, `${A} signs up and ARRIVES IN THE WELCOME: the sign-up ends in Hom
     check(await page.evaluate(() => !!window.__home?.welcome?.step), `arrived at ${arrived.search}, the dock started no welcome: ${JSON.stringify(await seen(page).then((x) => ({ welcome: x.welcome ?? null, active: x.active, desktop: x.desktop })))}`);
     // WHO INVITED, AS THE CHAIN SAYS IT: read here apart from the dock, so that "From @x" below is held to the record
     // and not to the address (which anybody can write).
+    // (ONE ACCOUNT, BY NUMBER: the account this host signs people up as is the node's to name, and may be of either kind.)
     const record = await inviteRecord(page, invite, A, inviter);
-    check(record?.state === "used" && record.inviter === inviter, `the invite ${invite} on the chain: ${JSON.stringify(record)}; the address named ${inviter}`);
+    check(record?.state === "used" && sameAccount(record.inviter, inviter), `the invite ${invite} on the chain: ${JSON.stringify(record)}; the address named ${inviter}`);
     // A HOST'S SIGN-UP MADE IT (the record's own word), and the invite's page said so on the way in.
     check(record.fromHost === true, `the invite ${invite} of the node's sign-up is not marked a host's: ${JSON.stringify(record)}`);
     const gives = await saidByAHost(context, p.inviteSaid, A);
@@ -509,7 +534,7 @@ await step(p, `AFTER A HOST'S SIGN-UP THE WELCOME IS PROFILE'S PAGE ALONE (no Co
 
 await step(p, `NO WELCOME WHERE NONE IS DUE: an address that names an inviter who did NOT invite ${A} (with ${A}'s real invite) starts nothing and names nobody, after the dock read the invite's record; and a device that holds no desk of ${A}'s starts none either`, async () => {
     const forged = "prod";
-    check(forged !== inviter, `the walk's forged inviter is the real one (${inviter})`);
+    check(!sameAccount(forged, inviter), `the walk's forged inviter is the real one (${inviter})`);
     // (The dock's own reading of the record is waited for: what is claimed is its verdict, not a look that came too soon.)
     const [asked] = await Promise.all([page.waitForResponse((r) => new URL(r.url()).host === `home.${root}` && new URL(r.url()).pathname === "/proxy/invite/graphql", { timeout: T }), page.goto(`${HOME}/?welcome=${forged}&invite=${invite}`)]);
     check(asked.status() === 200, `the invite's record was answered ${asked.status()} to the dock`);
@@ -1990,7 +2015,7 @@ for (const each of LISTED)
 // SWITCHING ACCOUNTS. A second account of the same person in the SAME browser. When the dock's account changes,
 // every app's frame goes with it: none goes on showing or acting as the account that was left. THE SECOND ACCOUNT IS
 // NEW, so it arrives in a welcome of its own, and leaves it the other way: by going somewhere itself.
-const C = `dm${rand()}`;
+// (C: named in the walk's first lines.)
 const toAccounts = () => page.goto(`${originOf("supervisor")}/sign-in.html?${new URLSearchParams({ step: "account", app: "home", path: "/", asked: "1" })}`);
 const noTrace = async (of, where) => {
     for (const f of page.frames().filter((x) => x.parentFrame() === page.mainFrame())) {
@@ -2040,7 +2065,7 @@ await step(p, `a second account (${C}) made in the same browser ARRIVES IN A WEL
     // the invite service whether it did (`made`), is told no, and starts nothing.
     // (Where the vault's window sent the tab, from its navigations: `signUp` says why.)
     const own = new URL(p.navigations.slice(navigated).find((n) => n.top && n.url.startsWith(`${HOME}/`) && new URL(n.url).searchParams.has("welcome"))?.url ?? HOME);
-    check(own.searchParams.get("welcome") === inviter && own.searchParams.get("invite") !== invite, `${C} arrived at ${own.search}; ${A} at welcome=${inviter}&invite=${invite}`);
+    check(sameAccount(own.searchParams.get("welcome"), inviter) && own.searchParams.get("invite") !== invite, `${C} arrived at ${own.search}; ${A} at welcome=${inviter}&invite=${invite}`);
     const [answer] = await Promise.all([page.waitForResponse((r) => new URL(r.url()).host === `home.${root}` && new URL(r.url()).pathname === "/proxy/invite/graphql", { timeout: T }), page.goto(`${HOME}/?welcome=${inviter}&invite=${invite}`)]);
     check(answer.status() === 200, `the invite's record was answered ${answer.status()} to the dock`);
     await carryOn(p, C, atHome(C), 60000);
@@ -2102,7 +2127,7 @@ await step(p, `back to ${A}, who comes by the accounts page and NOT from an invi
 // after it; here the Terminal is the first app the account opens, and the Wallet the second. AND THE THIRD WAY OUT OF
 // A WELCOME: this account opens an app themselves while the welcome's first page is in front (`pressApp`: the bar's
 // Home, then the app's icon on the home screen; the network's panel lists only the apps that are open).
-const B = `dl${rand()}`;
+// (B: named in the walk's first lines.)
 await step(p, `somebody else (${B}), in the welcome, opens the Terminal from the bar FIRST: the welcome is over and its page gone, the terminal is ${B}'s; the Wallet opens beside it second, and back at the terminal it is still ${B}'s`, async () => {
     const q = await person();
     hearProfilesAskingInvite(q.context);
@@ -2154,7 +2179,7 @@ await step(p, `somebody else (${B}), in the welcome, opens the Terminal from the
     return `${asked}; the terminal's first line: ${landing.split("\n")[0].trim().replace(/\s+/g, " ").slice(0, 60)}; ${wallet}`;
 }, false);
 
-const D = `dn${rand()}`;
+// (D: named in the walk's first lines, and ALWAYS BY A NAME WITH NO SHORT NUMBER: why is said there.)
 /** The invite D makes, for the step after: its link as the Invite app gave it. */
 let madeByD;
 await step(p, `${D} signs up at the host: its welcome is Profile's page alone; then AN INVITER'S OWN INVITES, in the Invite app under the dock: ${D} makes an invite, paying on the wallet's own page, and the app lists it as ${D}'s, open, with what it carries, when the dock is loaded anew; and the invite service refuses ${D} the list of ANOTHER inviter's invites (which account an invite made is its inviter's alone to read, gofractally/psibase#2532)`, async () => {
@@ -2225,7 +2250,7 @@ await step(p, `${D} signs up at the host: its welcome is Profile's page alone; t
 
 // A PERSON'S INVITE, TAKEN: the acceptance page names the person who invites and the favor that comes of it, and the
 // welcome it ends in has all three pages, Contacts and Favor about that person. (A host's sign-up has neither: above.)
-const E = `do${rand()}`;
+// (E: named in the walk's first lines.)
 await step(p, `A PERSON'S INVITE, TAKEN: a visitor opens the link ${D} made; the invite's page names @${D}, lists the fuel, the gift and "Favor from @${D}", and says nothing of the host; they take it as ${E} and ARRIVE IN THE WELCOME OF ALL THREE PAGES: Profile asks only who they are; Contacts and Favor name @${D}; and in Favor, which now has @${D} to show, the press for names brings Profile's own question up over it`, async () => {
     check(madeByD, `${D} made no invite in the step before`);
     const q = await person();
@@ -2251,7 +2276,12 @@ await step(p, `A PERSON'S INVITE, TAKEN: a visitor opens the link ${D} made; the
     check(arrived.searchParams.get("welcome") === D && arrived.searchParams.get("invite") === madeByD.id, `${E} arrived at ${arrived.search}`);
     await tab.waitForFunction(() => !!window.__home?.welcome?.step && window.__home.frames.length > 0, null, { timeout: 20000 }).catch(() => undefined);
     const record = await inviteRecord(tab, madeByD.id, E, D);
-    check(record?.state === "used" && record.inviter === D && record.fromHost === false, `${D}'s invite on the chain: ${JSON.stringify(record)}`);
+    // (ONE ACCOUNT, BY NUMBER: the record's inviter is ${D}, however the record says it.)
+    check(record?.state === "used" && sameAccount(record.inviter, D) && record.fromHost === false, `${D}'s invite on the chain: ${JSON.stringify(record)}`);
+    // AND THE INVITE SERVICE SAYS WHO INVITED BY NAME, of a name with no short number too (${D}'s never has one): the
+    // registered spelling, and not the text of the account's number, which is nobody's name and which the pages of
+    // the welcome below could neither show nor hold against the name they are given.
+    check(record.inviter === D, `the invite service says who made ${D}'s invite as "${record.inviter}": not by name`);
     let s = await seen(tab);
     check(s.account === E && s.welcome?.inviter === D && s.welcome.invite === madeByD.id && s.welcome.at === 0, `the dock's welcome: ${JSON.stringify(s.welcome)}`);
     // ALL THREE PAGES. Contacts and Favor each ask the invite service for themselves whether the invite made THIS

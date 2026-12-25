@@ -1,6 +1,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { accountName, accountNumber } from "../../../../shared-ui/lib/account-codec.ts";
 import { amountOf, bornOut, invitedBy } from "./invited";
+
+// TWO KINDS OF NAME, EACH SAID BY THE CODEC HERE AND NOT TAKEN ON ITS LOOK (gofractally/psibase#3157). An account is a
+// number. Most names are spelled by their number, whose text is then the name. A name with no short number has a hash
+// for its number, and the text of THAT is `#` and thirteen letters: `LONG` is one (the name a walk drew, whose
+// invited newcomer was started no welcome), `OTHER_LONG` another. The invite service says who made an invite by the
+// REGISTERED SPELLING for both kinds, and the page holds the address to exactly that text: the text of a number is
+// no name on either side. Nothing below passes because a name happened to be of the first kind.
+const SHORT = "dan";
+const LONG = "dnwuocfp";
+const OTHER_LONG = "abcdefghijklmnopqrstuvwx";
+/** The text of the account's number: the name itself, or `#...`. */
+const numberText = (name: string) => accountName(accountNumber(name));
+const hashed = (name: string) => accountNumber(name) >> 63n === 1n && /^#[a-z2-7]{13}$/.test(numberText(name));
+// (No test of the page: the file does not run with names of another kind than it says.)
+if (hashed(SHORT) || numberText(SHORT) !== SHORT || !hashed(LONG) || !hashed(OTHER_LONG) || numberText(LONG) === numberText(OTHER_LONG)) throw new Error("invited.test.ts: its names are not of the kinds they are used as");
 
 describe("who invited an account", () => {
     afterEach(() => vi.unstubAllGlobals());
@@ -86,6 +102,31 @@ describe("who invited an account", () => {
         expect(bornOut({ ...record, state: "used" }, true, "dan", "")).toBe(false);
         expect(bornOut(null, true, "dan", "sat")).toBe(false);
         expect(bornOut({ ...record, inviter: "sat" }, true, "sat", "sat")).toBe(false);
+    });
+    it("bears out an inviter of either kind where the record says the registered name the address gave (fault caught: the record's name turned into its number's text before the two are compared, which is the name only where the number is short)", () => {
+        expect([LONG, OTHER_LONG, SHORT].map((name) => bornOut({ ...record, inviter: name }, true, name, "sat"))).toEqual([true, true, true]);
+    });
+    it("does not bear out a record that says the TEXT OF THE NUMBER of the inviter the address named (fault caught: the two compared as numbers, or the number's text taken for the record's name)", () => {
+        expect(bornOut({ ...record, inviter: numberText(LONG) }, true, LONG, "sat")).toBe(false);
+    });
+    it("does not bear out an address that gives the text of the right number in the name's place (fault caught: the two compared as numbers, or the number's text taken for the address's name)", () => {
+        expect(bornOut({ ...record, inviter: LONG }, true, numberText(LONG), "sat")).toBe(false);
+    });
+    it("is nobody where the record's inviter is no text, a list of the one name included (fault caught: the two compared loosely)", () => {
+        expect([undefined, null, 7, {}, [SHORT], ""].map((said) => bornOut({ ...record, inviter: said as unknown as string }, true, SHORT, "sat"))).toEqual([false, false, false, false, false, false]);
+    });
+    it("names a long-named inviter by the registered name, and nobody where the record says the text of the number (fault caught: the text of a number passed on as a name, or the two compared as numbers)", async () => {
+        const named = [];
+        for (const said of [LONG, numberText(LONG)]) {
+            answering({ giftInvite: { ...record, inviter: said } });
+            named.push(await invitedBy(LONG, "7", "sat", plugin(true).made));
+        }
+        expect(named).toEqual([{ inviter: LONG, fuel: "100 psi", gift: "100 psi", favor: "200 PSI", fromHost: false }, undefined]);
+    });
+    it("asks nothing for an address that gives the text of a number, though the record says the same text (fault caught: the text of a number let through as a name, which such a record then bears out)", async () => {
+        const asked = answering({ giftInvite: { ...record, inviter: numberText(LONG) } });
+        const { ids, made } = plugin(true);
+        expect([await invitedBy(numberText(LONG), "7", "sat", made), asked.length, ids]).toEqual([undefined, 0, []]);
     });
     it("writes an amount without the zeros after it", () => {
         expect(amountOf("100.0000", "psi")).toBe("100 psi");
