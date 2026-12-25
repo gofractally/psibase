@@ -39,10 +39,14 @@ namespace SystemService
    /// A header longer than this is not read
    inline constexpr std::uint32_t maxProofRowHeader = 1024 * 1024;
    /// A part that is longer than this, as it is stored or inflated, is
-   /// not read: the block has no proofs from this service. (A block's
-   /// transactions and its subjective data are each well under it: the
-   /// two together are held twice while the tree is made.)
-   inline constexpr std::uint32_t maxProofRowPart = 8 * 1024 * 1024;
+   /// not read: the block has no proofs from this service. The limit is
+   /// what keeps the callback inside a service's memory, which is 32 MiB
+   /// unless the chain says otherwise (VMOptions::max_pages) and where
+   /// running out is a trap: the transactions and the subjective data are
+   /// each held as bytes and again unpacked while the tree is made. A
+   /// block of 1,360 transfers has 0.4 MB of transactions
+   /// (doc/consensus/block-sections.md, section 11, "Measured").
+   inline constexpr std::uint32_t maxProofRowPart = 2 * 1024 * 1024;
 
    namespace proof_row_detail
    {
