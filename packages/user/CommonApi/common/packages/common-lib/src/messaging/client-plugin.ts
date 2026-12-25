@@ -58,8 +58,8 @@ export type SignedLogRow = {
     id: string;
     actions: { sender: string; service: string; method: string; size: number }[];
     actionCount: number;
-    /** What it was signed with: the reference block and the expiration (seconds; a sequenced one's sequence). */
-    tapos?: { expiration: number; refBlockIndex: number; refBlockSuffix: number; flags: number };
+    /** Its header: the expiration (seconds; a sequenced one's sequence), the flags, the index of the block it names, and the 16-bit pattern of its budget for proofs. */
+    tapos?: { expiration: number; flags: number; refBlockIndex: number; claimBudget: number };
     claims: number;
     proofs: number;
     /** The size of what was sent, in bytes. */

@@ -126,8 +126,8 @@ test("bytes that are not one transaction in its one form are refused", () => {
         nothing: new Uint8Array(0),
         "cut inside its fixed part": tx.subarray(0, 20),
         "cut inside its action": tx.subarray(0, 40),
-        // The present form: a 15-byte header (4 bytes of the named block's id, no budget), so a fixed part of 23.
-        "the present form": Uint8Array.from([...u32(23), ...tx.subarray(4, 12), 1, 2, 3, 4, ...tx.subarray(12, 15), ...u32(23), ...u32(64), ...tx.subarray(25)]),
+        // The form that left: a 15-byte header (4 bytes of the named block's id, no budget), so a fixed part of 23.
+        "the form that left": Uint8Array.from([...u32(23), ...tx.subarray(4, 12), 1, 2, 3, 4, ...tx.subarray(12, 15), ...u32(23), ...u32(64), ...tx.subarray(25)]),
         // A fixed part of 25: the three members, then 4 bytes of a member this reader does not know (a record may grow at its end).
         "a member this reader does not know": Uint8Array.from([...u32(25), ...tx.subarray(4, 17), ...u32(25), ...u32(66), ...u32(0), ...tx.subarray(25)]),
         // The same members, found by the same offsets, with one byte nobody reads between the fixed part and the actions.
@@ -186,7 +186,8 @@ test("a sign-in is signed only if it carries flag 1 and names no block; bytes th
 test("a transaction is signed only for the head its header names: a header built from one head is not signed with another's id", async () => {
     const first = signed.transactions[0];
     const other = { refBlockIndex: first.tapos.refBlockIndex + 1, refBlockId: bytes(first.blockId) };
-    await assert.rejects(whatAKeySigns(bytes(first.transaction), other), /names another block than the head it is signed for/);
+    // (The one sentence of both libraries: the Rust library's `NOT_THE_HEADS_BLOCK`.)
+    await assert.rejects(whatAKeySigns(bytes(first.transaction), other), /^Error: the transaction's header does not name the block it would be signed for$/);
 });
 
 test("a sign-in's data packs to the file's bytes: the host's text and the nonce", () => {

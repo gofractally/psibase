@@ -54,13 +54,16 @@ export const headOf = (answer: HeadAnswer): HeadRead => {
     }
 };
 
-/** A reading that gave no head, in words for whoever asked. Each says that nothing was signed. */
-export const whyNoHead = (read: Exclude<HeadRead, { is: "head" }>): string =>
+/**
+ * A reading that gave no head, in words for whoever asked. Each says what did not happen for it: that nothing was
+ * signed, or, where no key would have signed (a transaction that carries no claim), `ending`.
+ */
+export const whyNoHead = (read: Exclude<HeadRead, { is: "head" }>, ending = "nothing was signed"): string =>
     read.is === "no-head"
-        ? "the chain has no head block yet: nothing was signed"
+        ? `the chain has no head block yet: ${ending}`
         : read.is === "failed"
-          ? `the chain's head could not be read (${read.why}): nothing was signed`
-          : `the node's answer for the chain's head does not hold together (${read.why}): nothing was signed`;
+          ? `the chain's head could not be read (${read.why}): ${ending}`
+          : `the node's answer for the chain's head does not hold together (${read.why}): ${ending}`;
 
 /**
  * ONE SIGNING: its one reading of the head, and the host's clock at the moment that reading came. `ask` is asked the
@@ -115,6 +118,8 @@ export const askNode = (uri: string): HeadAnswer => {
 export const TOO_LATE = "the signature came later than this transaction can live; nothing was sent. Try again.";
 /** How every other refusal of `whyNotForHead` begins. */
 export const NOT_FOR_HEAD = "the transaction about to be sent is not signed for the head that was read";
+/** A client plugin's transaction whose signing read no head: its signer never asked for it. Nothing holds it to a block, and it does not leave. */
+export const NO_HEAD_READ = "the transaction about to be sent is signed for no head: its signing read none";
 
 const same = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((byte, i) => byte === b[i]);
 
@@ -160,7 +165,7 @@ export const whyNotForHead = (packedSigned: Uint8Array, made: readonly KeyStoreS
     } catch (e) {
         return `${NOT_FOR_HEAD}: ${wordsOf(e)}`;
     }
-    if (read.tapos.refBlockIndex !== head.refBlockIndex) return `${NOT_FOR_HEAD}: the transaction's header does not name the block it would be signed for`;
+    if (read.tapos.refBlockIndex !== head.refBlockIndex) return `${NOT_FOR_HEAD}: ${transactionBytes.NOT_THE_HEADS_BLOCK}`;
     if (read.claims.length > 0 && read.tapos.claimBudget === 0) return `${NOT_FOR_HEAD}: it carries claims and states no budget for their proofs`;
     const signs = sha256(transactionBytes.signedPreimage(head.refBlockId, sha256(transaction)));
     if (made.some((one) => one.digest === undefined || !same(one.digest, signs))) return `${NOT_FOR_HEAD}: what the key store signed is not this transaction for the block its header names`;

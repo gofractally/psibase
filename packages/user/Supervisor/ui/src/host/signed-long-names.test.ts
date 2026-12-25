@@ -17,7 +17,7 @@ const CHAIN = "c0ffee";
 const LONG = "a-very-long-account-name";
 const OTHER = "another-long-account-nam";
 const signed = (sender: string, data: number) => {
-    const tx = packTransaction([{ sender, service: "tokens", method: "transfer", data: Uint8Array.of(data) }], { expiration: 1_800_000_000n, refBlockSuffix: 0xdeadbeef, flags: 0, refBlockIndex: 7 }, []);
+    const tx = packTransaction([{ sender, service: "tokens", method: "transfer", data: Uint8Array.of(data) }], { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 7, claimBudget: 0 }, []);
     return packSignedTransaction(tx, [Uint8Array.of(4, 5, 6)]);
 };
 const noteOf = (sent: Uint8Array, at: number, person?: string): Note => ({ v: 1, at, to: "https://transact.net.example", size: sent.length, path: "plugin", app: "wallet", bytes: toBase64(sent), ...(person ? { person } : {}) });
@@ -85,7 +85,7 @@ describe("an account whose name is too long to be spelled in its number", () => 
                 { sender: OTHER, service: "tokens", method: "transfer", data: Uint8Array.of(2) },
                 { sender: "alice", service: "tokens", method: "transfer", data: Uint8Array.of(3) },
             ],
-            { expiration: 1_800_000_000n, refBlockSuffix: 0xdeadbeef, flags: 0, refBlockIndex: 7 },
+            { expiration: 1_800_000_000n, flags: 0, refBlockIndex: 7, claimBudget: 0 },
             [],
         );
         const sent = packSignedTransaction(tx, [Uint8Array.of(4, 5, 6)]);

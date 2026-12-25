@@ -19,8 +19,11 @@
 // held to the three vector files under doc/consensus/vectors
 // (test/transaction-bytes.test.mjs).
 //
-// NO NODE SPEAKS THESE BYTES YET, and nothing calls this: the helpers of
-// rpc.ts and tapos.ts still build the present form.
+// THIS IS THE ONE FORM. The helpers that ask a node build on it: tapos.ts
+// (the head, and a header for it) and rpc.ts (a signer of a transaction
+// written in JSON). The form before it (a 15-byte header that carried 4
+// bytes of the named block's id, and a signature over the bare id) is read
+// and written nowhere.
 
 // ---- the records (claims.md, section 2) ----
 
@@ -152,7 +155,7 @@ const readAction = (bytes: Uint8Array): Action => {
 };
 const readClaim = (bytes: Uint8Array): Claim => ({ verifier: bytes.slice(4, 12), rawData: bytes.slice(4 + viewOf(bytes).getUint32(12, true)) });
 
-/** A packed `Transaction`, read strictly. Throws on bytes that are not exactly one in its one form (the present form's are not). */
+/** A packed `Transaction`, read strictly. Throws on bytes that are not exactly one in its one form (those of the form that left, with its 15-byte header, are not). */
 export const readTransaction = (packed: Uint8Array): Transaction => {
     const NOT_ONE = "not a packed transaction";
     let transaction: Transaction;
@@ -217,6 +220,9 @@ export const signedPreimage = (blockId: Uint8Array | null, id: Uint8Array): Uint
 /** What a key signs: SHA-256 of `signedPreimage`. A proof for a signature is the signature of this under the claim's key. (As `signedPreimage`: for readers and tests; a signer goes by `whatAKeySigns`.) */
 export const signedHash = async (blockId: Uint8Array | null, id: Uint8Array): Promise<Uint8Array> => sha256(signedPreimage(blockId, id));
 
+/** What both libraries say of a header that is not the head's (the Rust library's `NOT_THE_HEADS_BLOCK`). */
+export const NOT_THE_HEADS_BLOCK = "the transaction's header does not name the block it would be signed for";
+
 /**
  * What a key signs for a PACKED transaction (section 8, step 4): its id,
  * the 86 bytes, and their hash. A signer that hashes what it is given (as
@@ -240,7 +246,7 @@ export const whatAKeySigns = async (
     if (head === null) {
         if (!(tapos.flags & DO_NOT_BROADCAST_FLAG)) throw new Error("a sign-in carries flag 1 (do not broadcast)");
         if (tapos.refBlockIndex !== 0) throw new Error("a sign-in names no block: its index is 0");
-    } else if (tapos.refBlockIndex !== head.refBlockIndex) throw new Error("the transaction names another block than the head it is signed for");
+    } else if (tapos.refBlockIndex !== head.refBlockIndex) throw new Error(NOT_THE_HEADS_BLOCK);
     const id = await transactionId(packed);
     const preimage = signedPreimage(head === null ? null : head.refBlockId, id);
     return { id, preimage, signedHash: await sha256(preimage) };

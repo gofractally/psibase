@@ -18,11 +18,11 @@ import {
 import { guestBearerFor, isNetworkUrl } from "../guest-session";
 import { Supervisor } from "../supervisor";
 import { siblingUrl } from "@psibase/common-lib";
-import { type Head, carried, packUnsigned, whyNotAccepted } from "./roles-push";
+import { carried, packUnsigned, whyNotAccepted } from "./roles-push";
 import { chainId } from "../utils";
 import { REFUSED_PUSH, RecoverableErrorPayload, isPush } from "./errors";
 import { BLOCK_STAMP, keptServes, readAtLeast } from "../host/read-at-least";
-import { HEAD_PATH } from "../host/signing-head";
+import { HEAD_PATH, Signing, askNode, whyNoHead } from "../host/signing-head";
 
 /** The block an answer says it is of (0: it does not say). */
 const stampOf = (answer: HttpResponse): number => Number(answer.headers.find((h) => h.key.toLowerCase() === BLOCK_STAMP.toLowerCase())?.value ?? 0);
@@ -573,9 +573,12 @@ export class PluginHost implements HostInterface {
                     };
                     let packed: Uint8Array;
                     try {
-                        const head = got(siblingUrl(null, "transact", "/common/tapos/head"));
-                        if (head.status !== 200) throw new Error("the chain's head could not be read");
-                        packed = packUnsigned({ sender, service: caller, method, data: packedArgs }, JSON.parse(head.text) as Head);
+                        // THE CHAIN'S HEAD, READ NOW (doc/consensus/claims.md, section 8): after every bound above
+                        // has passed, by a request of its own, out of nothing remembered; and the transaction is
+                        // built for that one reading. Where it gave no head, nothing is sent.
+                        const read = new Signing(() => askNode(siblingUrl(null, "transact", HEAD_PATH)), Date.now).head();
+                        if (read.is !== "head") throw new Error(whyNoHead(read, "nothing was sent"));
+                        packed = packUnsigned({ sender, service: caller, method, data: packedArgs }, read.head);
                     } catch (e) {
                         throw refusal(REFUSED.node, String((e as Error)?.message ?? e).slice(0, 200));
                     }

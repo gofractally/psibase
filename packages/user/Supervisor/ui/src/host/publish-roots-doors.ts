@@ -2,6 +2,7 @@
 // storage. Loaded only for the dock's `key-rows` request (host-entry.ts).
 import { siblingUrl } from "@psibase/common-lib/rpc";
 
+import { fetchHead } from "../../../../CommonApi/common/packages/common-lib/src/tapos";
 import { failure } from "./failure";
 import { GRAPHQL, createPql } from "./pql";
 import { ACCOUNT_MARK, MARKS_TABLE, ROOTS_MARK_KEY, appOfMarkKey, isOtherMark, isRemovedMark, markKey, removedMark, rootsQuery, rootsRowOf } from "./publications";
@@ -63,11 +64,11 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
             if (typeof active?.key !== "string") throw new Error(failure("host", "the account's key could not be read"));
             return { verifier: typeof active.verifier === "string" && active.verifier ? active.verifier : VERIFIER, der: derHex(active.key) };
         },
-        head: async () => {
-            const res = await fetch("/common/tapos/head", { cache: "no-store" });
-            if (!res.ok) throw new Error(failure("host", "the chain's head could not be read"));
-            return (await res.json()) as { refBlockIndex: number; refBlockSuffix: number; time: string };
-        },
+        // (The node's packed head, asked now and never out of a cache; its three ways of giving none are the reader's own sentences.)
+        head: () =>
+            fetchHead().catch((e: unknown) => {
+                throw new Error(failure("host", `${String((e as Error)?.message ?? e)}: nothing was signed`));
+            }),
         push: async (signed) => {
             const sent = noteSending(signed, { path: "key-roots" }, siblingUrl(null, "transact", "/push_transaction"));
             const res = await fetch(siblingUrl(null, "transact", "/push_transaction?wait_for=block"), {
@@ -126,7 +127,6 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
             if (typeof own?.enc !== "string" || typeof own.sig !== "string") return undefined;
             return own.enc.toLowerCase() === row.enc && own.sig.toLowerCase() === row.sig;
         },
-        sha256: async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource)),
         now: () => Date.now(),
     };
 };

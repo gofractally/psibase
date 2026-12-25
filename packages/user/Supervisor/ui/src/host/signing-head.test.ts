@@ -48,7 +48,7 @@ describe("what a reading of the chain's head comes to", () => {
             ["no body", undefined, /not a packed signing head/],
             ["one byte short", PACKED.subarray(0, 66), /not a packed signing head/],
             ["a byte after the 67", Uint8Array.from([...PACKED, 0]), /not a packed signing head/],
-            ["the present form's answer, a JSON text", new TextEncoder().encode('{"refBlockIndex":3,"refBlockSuffix":1,"time":"2027-01-15T08:00:00Z"}'), /not a packed signing head/],
+            ["a JSON text, as the head was answered in the form that left", new TextEncoder().encode('{"refBlockIndex":3,"refBlockSuffix":1,"time":"2027-01-15T08:00:00Z"}'), /not a packed signing head/],
             // Under the head 390 the index 4 names block 388, and the head says 387 (the index is the byte at 1 + 4 + 8 = 13).
             ["an index that does not name its block", Uint8Array.from([...PACKED.subarray(0, 13), 4, ...PACKED.subarray(14)]), /index does not name its block/],
         ];
@@ -63,6 +63,14 @@ describe("what a reading of the chain's head comes to", () => {
         expect(whyNoHead({ is: "unsound", why: "not a packed signing head" })).toBe(
             "the node's answer for the chain's head does not hold together (not a packed signing head): nothing was signed",
         );
+    });
+    it("where no key would have signed (a transaction that carries no claim), each says instead what its caller has it say", () => {
+        const reads = [{ is: "no-head" }, { is: "failed", why: "the node answered 503" }, { is: "unsound", why: "not a packed signing head" }] as const;
+        expect(reads.map((read) => whyNoHead(read, "nothing was sent"))).toEqual([
+            "the chain has no head block yet: nothing was sent",
+            "the chain's head could not be read (the node answered 503): nothing was sent",
+            "the node's answer for the chain's head does not hold together (not a packed signing head): nothing was sent",
+        ]);
     });
 });
 
@@ -195,7 +203,7 @@ describe("what the door holds a signed transaction to for the head it was signed
     });
     it("what the key store signed must be the hash for THAT block and THIS transaction: the bare id, the hash for a fork's block and the hash of another transaction are refused", () => {
         const rows: Record<string, string> = {
-            "the bare id (what the present form signs)": ONE.id,
+            "the bare id (what the form that left signed)": ONE.id,
             "the hash for a fork's block 387": TX["the same transaction on a fork with another block 387"].signedHash,
             "the hash of another transaction for this block": TX["two actions, two claims"].signedHash,
         };
@@ -225,7 +233,7 @@ describe("what the door holds a signed transaction to for the head it was signed
         expect(whyNotForHead(signedOf(sequenced), made(sequenced.signedHash), head, 1_000_000_000)).toBeUndefined();
         expect(whyTooLate(signedOf(sequenced), head, 1_000_000_000)).toBeUndefined();
     });
-    it("bytes that are no signed transaction of the new form do not pass the host's door; a page's door, which only looks for too late, leaves them to the node", () => {
+    it("bytes that are no signed transaction in its one form do not pass the host's door; a page's door, which only looks for too late, leaves them to the node", () => {
         expect(whyNotForHead(Uint8Array.of(1, 2, 3), [], HEAD, 0)).toMatch(new RegExp(`^${NOT_FOR_HEAD}: `));
         expect(whyTooLate(Uint8Array.of(1, 2, 3), HEAD, 1_000_000_000)).toBeUndefined();
     });

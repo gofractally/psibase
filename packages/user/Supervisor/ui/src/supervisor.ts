@@ -72,7 +72,7 @@ import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
 import { asksVault, signed, signedButApart, takenUpKey } from "./signed-mark";
 import { DOCK_APP, underDock } from "./host/origin";
 import { MAY_ONLY_READ, markSent } from "./host/failure";
-import { type HeadAnswer, Signing, whyNoHead, whyNotForHead, whyTooLate } from "./host/signing-head";
+import { HEAD_PATH, type HeadAnswer, NO_HEAD_READ, Signing, askNode, whyNoHead, whyNotForHead, whyTooLate } from "./host/signing-head";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
@@ -1555,17 +1555,16 @@ export class Supervisor implements AppInterface {
     // the chain's head answered by the signing's head (`headForSigning`; plugin/plugin-host.ts). Anywhere else
     // that GET is the ordinary query it was (a plugin may read the head to show a time).
     //
-    // `readHead`: what asks the node for its head. NOT SET, AND SO NO SIGNING BEGINS, UNTIL THE NODE AND THE
-    // SIGNERS SPEAK THE NEXT FORM: until then only a test gives one, and the plugins read the head as they did.
-    // `signingClock`: the host's own clock, in ms, that a transaction's life is counted on.
-    readHead: (() => HeadAnswer) | undefined;
+    // `readHead`: what asks the node for its head: this origin's own node, by one request of the host's own
+    // (a test gives another). `signingClock`: the host's own clock, in ms, that a transaction's life is counted on.
+    readHead: () => HeadAnswer = () => askNode(HEAD_PATH);
     signingClock: () => number = () => Date.now();
     private signing: Signing | undefined;
     private finishing = false;
 
     /** A signing begins: its head is not read yet (it is read where the signer first asks for it, inside `finish-tx`). */
     private beginSigning(): void {
-        this.signing = this.readHead ? new Signing(this.readHead, this.signingClock) : undefined;
+        this.signing = new Signing(this.readHead, this.signingClock);
     }
 
     /** A sentence of the host's own as its reader gets it: with the kind `host` for a client plugin's transaction, as a plain sentence for a page's call. */
@@ -1899,7 +1898,7 @@ export class Supervisor implements AppInterface {
                 // what needs the user's confirmation (nothing here asks).
                 if (actions.length === 0) throw new Error("host: a transaction with no action");
                 if (transaction.confirm) throw new Error("declined: this needs your confirmation, which this client cannot ask for yet");
-                const { whyNotSigned, signerOutOfBounds, NEXT_FORM } = await import("./host/consent");
+                const { whyNotSigned, signerOutOfBounds } = await import("./host/consent");
                 // (Before the rounds and outside their lock: see `checkHostSubmit`.)
                 const own = await this.ownKeysOfSubmit(app, user, transaction);
                 await this.preload([pluginId("transact", "plugin")]);
@@ -1927,14 +1926,14 @@ export class Supervisor implements AppInterface {
                         // (Nothing passes before a round's check has answered.)
                         if (checked === undefined) return NOT_CHECKED;
                         try {
-                            // A TRANSACTION WHOSE SIGNING READ THE HEAD (host/signing-head.ts) is one of the next
-                            // form: it is what was checked, read in that form, AND it is signed for that head (its
-                            // header names the head's block, its claims have a budget, what the key store signed
-                            // is the hash for that block and this transaction, and its signature did not come
-                            // later than it can live). One whose signing read no head is of the present form.
+                            // What leaves is what was checked, AND it is signed for the head this signing read
+                            // (host/signing-head.ts): its header names the head's block, its claims have a budget,
+                            // what the key store signed is the hash for that block and this transaction, and its
+                            // signature did not come later than it can live. A transaction whose signing read no
+                            // head (its signer never asked for it inside `finish-tx`) is signed for none, and
+                            // does not leave.
                             const held = this.signing?.held();
-                            if (!held) return whyNotSigned(signed, checked, made);
-                            return whyNotSigned(signed, checked, made, NEXT_FORM) ?? whyNotForHead(signed, made, held.head, held.sinceMs);
+                            return whyNotSigned(signed, checked, made) ?? (held ? whyNotForHead(signed, made, held.head, held.sinceMs) : NO_HEAD_READ);
                         } catch {
                             return NOT_CHECKED;
                         }
