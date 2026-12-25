@@ -148,6 +148,83 @@ namespace psibase
       return top;
    }
 
+   TransactionTreeLevels::TransactionTreeLevels(const Checksum256&       previous,
+                                                std::vector<Checksum256> leaves)
+       : count(static_cast<std::uint32_t>(leaves.size()))
+   {
+      if (count == 0)
+         return;
+      whole.emplace_back(leaves.begin(), leaves.end());
+      for (std::uint32_t level = 1; indexAt(count, level) != 0; ++level)
+      {
+         const auto&           below = whole.back();
+         std::vector<TreeHash> row;
+         row.reserve(indexAt(count, level));
+         for (std::uint32_t j = 0; j < indexAt(count, level); ++j)
+            row.push_back(treeNode(previous, level, j, below[2 * j], below[2 * j + 1]));
+         whole.push_back(std::move(row));
+      }
+      // The trees that are not whole: [first, count) for each place the
+      // top's right side, and its right side, and so on, begins at. From
+      // the bottom up, so that each finds its right side made.
+      std::vector<std::uint32_t> firsts;
+      for (std::uint32_t a = 0; !std::has_single_bit(count - a);)
+      {
+         firsts.push_back(a);
+         a += std::uint32_t{1} << splitOf(count - a);
+      }
+      ragged.resize(firsts.size());
+      for (std::size_t i = firsts.size(); i-- > 0;)
+      {
+         const auto a   = firsts[i];
+         const auto log = splitOf(count - a);
+         const auto k   = std::uint32_t{1} << log;
+         ragged[i]      = {a, treeNode(previous, log + 1, indexAt(a, log + 1), over(a, a + k),
+                                       over(a + k, count))};
+      }
+   }
+
+   TreeHash TransactionTreeLevels::over(std::uint32_t a, std::uint32_t b) const
+   {
+      if (std::has_single_bit(b - a))
+      {
+         const auto log = static_cast<std::uint32_t>(std::bit_width(b - a)) - 1;
+         return whole[log][a >> log];
+      }
+      for (const auto& tree : ragged)
+         if (tree.first == a)
+            return tree.hash;
+      return {};
+   }
+
+   TreeHash TransactionTreeLevels::root() const
+   {
+      return count == 0 ? TreeHash{} : over(0, count);
+   }
+
+   std::vector<TreeHash> TransactionTreeLevels::path(std::uint32_t index) const
+   {
+      std::vector<TreeHash> path;
+      if (index >= count)
+         return path;
+      std::uint32_t a = 0, b = count;
+      while (b - a > 1)
+      {
+         const auto k = std::uint32_t{1} << splitOf(b - a);
+         if (index < a + k)
+         {
+            path.push_back(over(a + k, b));
+            b = a + k;
+         }
+         else
+         {
+            path.push_back(over(a, a + k));
+            a += k;
+         }
+      }
+      return {path.rbegin(), path.rend()};
+   }
+
    Checksum256 trxHashOf(const TreeHash& executionRoot, const Checksum256& proofHash)
    {
       Sha256Stream hash;
@@ -158,17 +235,17 @@ namespace psibase
 
    std::optional<std::vector<TreeHash>> transactionTreePath(const Checksum256&           previous,
                                                             std::span<const Checksum256> leaves,
-                                                            std::uint32_t                place)
+                                                            std::uint32_t                index)
    {
       std::vector<TreeHash> path;
       std::uint32_t         a = 0, b = static_cast<std::uint32_t>(leaves.size());
-      if (place >= b)
+      if (index >= b)
          return std::nullopt;
       // From the top down; the path is from the leaf up
       while (b - a > 1)
       {
          const auto k = std::uint32_t{1} << splitOf(b - a);
-         if (place < a + k)
+         if (index < a + k)
          {
             path.push_back(treeOver(previous, leaves, a + k, b));
             b = a + k;
@@ -182,16 +259,10 @@ namespace psibase
       return std::vector<TreeHash>{path.rbegin(), path.rend()};
    }
 
-   std::optional<TreeHash> foldTransactionTreePath(const Checksum256&        previous,
-                                                   const Checksum256&        leaf,
-                                                   std::uint32_t             place,
-                                                   std::uint32_t             numberOfLeaves,
-                                                   std::span<const TreeHash> path)
+   namespace
    {
-      if (place >= numberOfLeaves)
-         return std::nullopt;
-      // The nodes over the leaf, from the top down: where each is, and
-      // on which side of it the leaf lies
+      // A node over a leaf: where it is, and on which side of it the
+      // leaf lies
       struct Step
       {
          std::uint32_t level;
@@ -199,26 +270,79 @@ namespace psibase
          bool          left;   // the leaf is under the node's left
          std::uint8_t  other;  // the length of the other side
       };
-      std::vector<Step> steps;
-      std::uint32_t     a = 0, b = numberOfLeaves;
-      while (b - a > 1)
+
+      // The nodes over leaf `index` of `count` leaves, from the top down
+      std::optional<std::vector<Step>> stepsTo(std::uint32_t index, std::uint32_t count)
       {
-         const auto log  = splitOf(b - a);
-         const auto k    = std::uint32_t{1} << log;
-         const bool left = place < a + k;
-         steps.push_back(
-             {log + 1, indexAt(a, log + 1), left, left ? lengthOf(b - (a + k)) : lengthOf(k)});
-         if (left)
-            b = a + k;
-         else
-            a += k;
+         if (index >= count)
+            return std::nullopt;
+         std::vector<Step> steps;
+         std::uint32_t     a = 0, b = count;
+         while (b - a > 1)
+         {
+            const auto log  = splitOf(b - a);
+            const auto k    = std::uint32_t{1} << log;
+            const bool left = index < a + k;
+            steps.push_back(
+                {log + 1, indexAt(a, log + 1), left, left ? lengthOf(b - (a + k)) : lengthOf(k)});
+            if (left)
+               b = a + k;
+            else
+               a += k;
+         }
+         return steps;
       }
-      if (path.size() != steps.size())
+   }  // namespace
+
+   std::optional<std::vector<std::uint8_t>> transactionTreePathLengths(std::uint32_t index,
+                                                                       std::uint32_t count)
+   {
+      const auto steps = stepsTo(index, count);
+      if (!steps)
+         return std::nullopt;
+      std::vector<std::uint8_t> lengths;
+      for (auto step = steps->rbegin(); step != steps->rend(); ++step)
+         lengths.push_back(step->other);
+      return lengths;
+   }
+
+   std::optional<std::vector<TreeHash>> splitTransactionTreePath(std::uint32_t         index,
+                                                                 std::uint32_t         count,
+                                                                 std::span<const char> bytes)
+   {
+      const auto lengths = transactionTreePathLengths(index, count);
+      if (!lengths)
+         return std::nullopt;
+      std::vector<TreeHash> path;
+      std::size_t           pos = 0;
+      for (const auto length : *lengths)
+      {
+         if (bytes.size() - pos < length)
+            return std::nullopt;
+         TreeHash hash;
+         hash.size = length;
+         std::memcpy(hash.bytes.data(), bytes.data() + pos, length);
+         path.push_back(hash);
+         pos += length;
+      }
+      if (pos != bytes.size())
+         return std::nullopt;
+      return path;
+   }
+
+   std::optional<TreeHash> foldTransactionTreePath(const Checksum256&        previous,
+                                                   const Checksum256&        leaf,
+                                                   std::uint32_t             index,
+                                                   std::uint32_t             count,
+                                                   std::span<const TreeHash> path)
+   {
+      const auto steps = stepsTo(index, count);
+      if (!steps || path.size() != steps->size())
          return std::nullopt;
       TreeHash top = leaf;
       for (std::size_t i = 0; i < path.size(); ++i)
       {
-         const auto& step = steps[steps.size() - 1 - i];
+         const auto& step = (*steps)[steps->size() - 1 - i];
          if (path[i].size != step.other)
             return std::nullopt;
          top = step.left ? treeNode(previous, step.level, step.index, top, path[i])

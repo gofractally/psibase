@@ -430,6 +430,69 @@ TEST_CASE("A path proves its leaf and the leaf's place, and nothing folds a wron
    }
 }
 
+TEST_CASE("The tree made once from all its leaves has the growing tree's root and every path",
+          "[transaction-tree]")
+{
+   const auto previous = previousOf(0x33);
+   CHECK(TransactionTreeLevels(previous, {}).root().size == 0);
+   CHECK(TransactionTreeLevels(previous, {}).path(0).empty());
+   for (std::uint32_t count = 1; count <= 70; ++count)
+   {
+      const auto                  leaves = leavesOf(count);
+      const TransactionTreeLevels levels(previous, leaves);
+      CHECK(levels.size() == count);
+      // (the plain tree of the text, not the growing one)
+      CHECK(bytesOf(levels.root()) == plainRoot(previous, leaves));
+      for (std::uint32_t i = 0; i < count; ++i)
+      {
+         INFO("leaf " << i << " of " << count);
+         const auto path = levels.path(i);
+         const auto top  = foldTransactionTreePath(previous, leaves[i], i, count, path);
+         REQUIRE(top.has_value());
+         CHECK(bytesOf(*top) == plainRoot(previous, leaves));
+         CHECK(path == transactionTreePath(previous, leaves, i));
+      }
+      CHECK(levels.path(count).empty());
+   }
+}
+
+TEST_CASE("A path's hashes lie one after the other and are cut by the lengths its place gives",
+          "[transaction-tree]")
+{
+   const auto previous = previousOf(0x33);
+   // The lengths of the text: leaf 0 of 5 has a leaf, a node, and the
+   // lone leaf 4 beside it; leaf 4 of 5 only the node over the first four
+   CHECK(transactionTreePathLengths(0, 5) == std::vector<std::uint8_t>{32, 16, 32});
+   CHECK(transactionTreePathLengths(4, 5) == std::vector<std::uint8_t>{16});
+   CHECK(transactionTreePathLengths(0, 6) == std::vector<std::uint8_t>{32, 16, 16});
+   CHECK(transactionTreePathLengths(6, 7) == std::vector<std::uint8_t>{16, 16});
+   CHECK(transactionTreePathLengths(0, 1) == std::vector<std::uint8_t>{});
+   CHECK(!transactionTreePathLengths(0, 0));
+   CHECK(!transactionTreePathLengths(5, 5));
+   for (std::uint32_t count : {1u, 2u, 3u, 5u, 6u, 7u, 9u, 33u})
+   {
+      const auto leaves = leavesOf(count);
+      for (std::uint32_t i = 0; i < count; ++i)
+      {
+         INFO("leaf " << i << " of " << count);
+         const auto        path = transactionTreePath(previous, leaves, i);
+         std::vector<char> bytes;
+         for (const auto& hash : path)
+            bytes.insert(bytes.end(), hash.bytes.begin(), hash.bytes.begin() + hash.size);
+         const auto cut = splitTransactionTreePath(i, count, bytes);
+         REQUIRE(cut.has_value());
+         CHECK(*cut == path);
+         // a byte more, a byte fewer, no such leaf
+         auto longer = bytes;
+         longer.push_back(0);
+         CHECK(!splitTransactionTreePath(i, count, longer));
+         if (!bytes.empty())
+            CHECK(!splitTransactionTreePath(i, count, {bytes.data(), bytes.size() - 1}));
+         CHECK(!splitTransactionTreePath(count, count, bytes));
+      }
+   }
+}
+
 // A proof says its own number of leaves, and whoever checks one is handed
 // it by somebody else: every place and number that fit in 32 bits are
 // folded as the definition says, or refused. Above 2^31 leaves the top
