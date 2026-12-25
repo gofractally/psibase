@@ -4,5 +4,5 @@
         "tsBuildInfoFile": ".tmp/tsconfig.node.tsbuildinfo",
         "baseUrl": "./"
     },
-    "include": ["vite.config.mts", "vite.mock.config.mts", "pql-prepared.vite.ts"]
+    "include": ["vite.config.mts", "vite.mock.config.mts", "vite.played.config.mts", "pql-prepared.vite.ts"]
 }

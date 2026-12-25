@@ -123,9 +123,11 @@ describe("where Home's own sources open a tab or move the tab", () => {
         expect(lines("main.ts").join("\n")).toContain('const ownTab = (href: string) => {\nconst to = tabAddress(href, here);\nif (to) window.open(to, "_blank", "noopener,noreferrer");\n};');
     });
     it("THE TAB IS MOVED in two places, each behind its rule: an app that keeps its own address, and Account & keys", () => {
-        expect(found(/location\.(assign|replace)\(|location\.href\s*=[^=]|location\s*=[^=]/)).toEqual([
-            "main.ts: if (appMayLeave(app, m.href, here)) return void location.assign(m.href);",
-            'main.ts: if (m.want === "go") return void (app === KEYS_APP && keysMayGo(m.href, here) && location.assign(m.href));',
+        // (The one line that moves the tab is place.ts's `leave`, the page's one writer of where the tab is; who asks it, and behind what:)
+        expect(found(/location\.(assign|replace)\(|location\.href\s*=[^=]|location\s*=[^=]/)).toEqual(["place.ts: leave: (href: string) => win.location.assign(href),"]);
+        expect(found(/place\.leave\(/)).toEqual([
+            "main.ts: if (appMayLeave(app, m.href, here)) return void place.leave(m.href);",
+            'main.ts: if (m.want === "go") return void (app === KEYS_APP && keysMayGo(m.href, here) && place.leave(m.href));',
         ]);
     });
     it("ONE link of the dock's is written at an account's own host: the line for an address that names AN ACCOUNT THAT IS NOT AN APP; and one tab, for a host that keeps its own address", () => {

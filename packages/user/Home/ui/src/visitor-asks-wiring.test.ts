@@ -15,7 +15,7 @@ const body = (name: string) => {
     return main.slice(from, main.indexOf("\n};", from));
 };
 /** The one place a frame's message is taken: from its comment to the listener after it. */
-const heard = main.slice(main.indexOf("// What a frame may say. Anything else is ignored."), main.indexOf('window.addEventListener("popstate"'));
+const heard = main.slice(main.indexOf("// What a frame may say. Anything else is ignored."), main.indexOf("place.stepped(() => {"));
 /** What the listener does with `{ type: "account" }`: from its case to the next. */
 const accountCase = heard.slice(heard.indexOf('        case "account":'), heard.indexOf('        case "host":'));
 /** Of that, what is done for the library's asking for sign-in: from its test to the line that closes it. */
@@ -86,7 +86,7 @@ describe("the round an app's page asks for is the sign-in page's: the bar's own,
         expect(body("sendVisitor")).toContain("if (sending !== undefined || app !== active || !frame || !atSignIn.has(frame) || knownWho(answered, who) !== null) return;");
     });
     it("ONCE FOR A PLACE, and the place is the tab's own address without its fragment: the dock's, nothing a page said", () => {
-        expect(body("sendVisitor")).toContain('if (visitorRound(tabKeeper(), withoutFragment(hereNow()).place, Date.now()) !== "round") return;');
+        expect(body("sendVisitor")).toContain('if (visitorRound(tabKeeper(), withoutFragment(place.here()).place, Date.now()) !== "round") return;');
     });
     it("an app that asked behind another, or behind the welcome, is ruled when it comes to the front", () => {
         expect(body("showVisitor").trimEnd().endsWith("sendVisitor(app);")).toBe(true);

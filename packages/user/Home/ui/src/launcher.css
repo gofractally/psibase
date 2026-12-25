@@ -110,15 +110,6 @@ body[data-width="narrow"] #launcher #dots { height: 44px; }
     #launcher #folder-panel { animation: none; }
 }
 
-/* ---- THE LANDING PAGE holds the launcher, which fills the stage; the App Store's list is a screen of its own behind
-   the store's icon, with the way back. ---- */
+/* ---- THE LANDING PAGE holds the launcher, which fills the stage. ---- */
 #launcher-root { position: relative; flex: 1; min-height: 0; }
 :is(#launcher, .lx-air) img.mark { -webkit-user-drag: none; pointer-events: none; }
-#store-screen { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-/* (The way back stays where it is; the list scrolls under it.) */
-#store-screen .st-back { flex: none; display: flex; align-items: center; gap: 4px; width: fit-content; min-height: 44px; min-width: 44px; margin: 8px auto 4px max(18px, calc(50% - 326px)); padding: 0 10px 0 6px; border: 0; border-radius: 8px; background: none; color: var(--acc); font: inherit; }
-#store-screen .st-back:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
-body[data-width="narrow"] #store-screen .st-back { margin-left: 10px; }
-#store-screen #store { flex: 1; min-height: 0; overflow: auto; margin-top: 0; padding: 4px 24px 32px; }
-body[data-width="narrow"] #store-screen #store { padding: 4px 16px 24px; }
-#store-screen #store > * { max-width: 640px; margin-left: auto; margin-right: auto; }

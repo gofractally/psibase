@@ -62,6 +62,21 @@ export const placeInDock = (path: unknown): Place | undefined => {
 /** The dock's address for an app's route. */
 export const address = (app: string, path = "/") => `/@${app}${isRoute(path) ? path : "/"}`;
 
+/**
+ * WHETHER `path`, WRITTEN UNDER `app`'S ADDRESS, IS STILL A PLACE OF THAT APP WHEN A BROWSER READS IT. A browser folds
+ * `..` (and `%2e%2e`) out of an address as it takes it, so `/@tokens/../@chat/send` would be read as a place of Chat.
+ * WHAT AN APP'S PAGE SAYS OF ITS OWN PLACE (the library's "route" and "pushed", a `go`) is written to the tab's
+ * address only where this holds: nothing a page says can name another app's place, or the dock's own page.
+ */
+export const staysOwn = (app: string, path: unknown): path is string => {
+    if (!isRoute(path)) return false;
+    try {
+        return parse(new URL(address(app, path), "https://dock.invalid").pathname)?.app === app;
+    } catch {
+        return false;
+    }
+};
+
 /** `https://<app>.<network host>`: the network's host is this page's own host less its first label, port and all. */
 export const originOf = (app: string, where: { protocol: string; host: string }) =>
     `${where.protocol}//${app}.${where.host.slice(where.host.indexOf(".") + 1)}`;

@@ -7,6 +7,7 @@
         "build": "node ../../../if-build-needed.mjs ../../../../external/psio/js/src ../site-settings ../../Profiles/client-plugin/api/schema.bin ../../Tokens/client-plugin/api/schema.bin ../../../system/VirtualServer/client-plugin/schema.bin ../../AppStore/client-plugin/api/schema.bin 'tsc -b --noEmit && yarn lint && vite build'",
         "lint": "eslint .",
         "mock": "vite build --config vite.mock.config.mts",
+        "played": "vite build --config vite.played.config.mts",
         "preview": "vite preview",
         "test": "vitest run"
     },

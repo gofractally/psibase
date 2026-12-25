@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain } from "./desk";
+import { HOME_SETTINGS, accountWays, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, fuelPercent, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeBorneOut, welcomeSteps, STORE_KEY, isShown, makeFront, leftTheList, welcomeOnStart, ownPagePaints, waitsPlain, staysOwn } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -46,6 +46,24 @@ describe("a route a frame reports", () => {
         expect(said("  Send\ntokens ")).toBe("Send tokens");
         expect(said("x".repeat(200))).toHaveLength(60);
         expect(said({})).toBe("");
+    });
+});
+
+describe("a place an app's page says it is at, under the app's own address (`staysOwn`)", () => {
+    it("a path of the app, with its query and its fragment, is its own place", () => {
+        for (const path of ["/", "/send", "/send?to=bob2#memo", "/@walker7/", "/a/b/c", "/a/../b", "/%E2%9C%93"]) expect(staysOwn("tokens", path), path).toBe(true);
+    });
+    it("a path that a browser reads as ANOTHER APP'S place once it stands under this app's address is not", () => {
+        for (const path of ["/../@chat/send", "/a/../../@chat/", "/%2e%2e/@chat/send", "/.%2E/@chat/", "/x/%2E./../@chat/?a=1#b"]) expect(staysOwn("tokens", path), path).toBe(false);
+    });
+    it("nor is one that a browser reads as the dock's own page, or as no app's place", () => {
+        for (const path of ["/..", "/../", "/../#settings", "/../../", "/../x"]) expect(staysOwn("tokens", path), path).toBe(false);
+    });
+    it("what is no route at all is nobody's place", () => {
+        for (const path of ["", "send", "//chat.net.test/", "/a\\b", "/a\u0000b", 7, null, undefined]) expect(staysOwn("tokens", path), String(path)).toBe(false);
+    });
+    it("a path that folds back into the app's own address is its own", () => {
+        expect(staysOwn("tokens", "/../@tokens/send")).toBe(true);
     });
 });
 

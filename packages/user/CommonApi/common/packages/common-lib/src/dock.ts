@@ -67,13 +67,65 @@
 // not answered. A document the frame loaded by itself is given no word by
 // the dock, asked or not, and is never greeted.
 //
+// THE DOCK'S CHALLENGE. A browser can fire the frame's `load` again with
+// this same document still in it (seen when the tab steps back over a
+// place the page pushed into its history), and the dock cannot tell that
+// from a document that came into the frame by itself. So at a load after
+// the first it asks, `{ dock: 1, type: "challenge", challenge }` addressed
+// to the app's origin, and until it is answered it takes nothing the frame
+// says and gives it no press and no key. THE DOCUMENT THAT HOLDS THE WORD
+// ANSWERS AT ONCE: `{ dock: 1, type: "proof", word, challenge }`, to the
+// dock's origin only, the challenge as it came. A document that was given
+// no word says nothing, and the dock covers it when its short wait is over.
+// THE WORD IS KEPT IN THIS DOCUMENT'S OWN MEMORY AND NOWHERE ELSE: not in
+// storage, a cookie, the address or the window's name, where a later
+// document of this origin could read it and answer in this one's place.
+//
 // WHO LOADS A PAGE IN THE FRAME: THE DOCK. A framed page does not load
 // another address in its frame by itself. Where it would (a route the dock
 // names on a page that does not move within itself, a press on a plain
 // link to another page of the app, `dock.go`), it asks the dock:
 // `{ dock: 1, type: "go", path }`, and the dock loads that path of the
 // app in the frame, or answers `{ dock: 1, type: "refused", path, why }`,
-// which the page shows in words (`refusedSentence`).
+// which the page shows in words (`refusedSentence`). A PRESS ON A PLAIN LINK
+// says so (`pressed: true`): the dock then adds an entry to the tab's
+// history, so that Back returns to the page the link was on. `dock.go` and
+// a route the dock named say nothing of the kind, and the page that asked
+// is replaced in the entry it had.
+//
+// THE TAB'S HISTORY IS THE DOCK'S. A frame's own entries are entries of
+// the tab, but they die with the frame's document: after a reload of the
+// tab, or of the frame, the browser's Back steps over them and nothing
+// happens. So IN A FRAME OF THE DOCK THIS FILE GIVES THE PAGE NO ENTRIES OF
+// ITS OWN, and the dock makes every entry:
+//   - `history.pushState(state, "", url)` writes the address IN PLACE (the
+//     browser's `replaceState`), numbers the place (0 is the place the
+//     document loaded at), keeps `state` IN THIS DOCUMENT'S MEMORY by that
+//     number, and says `{ dock: 1, type: "pushed", path, title, entry }`.
+//     The dock adds ONE entry to the tab's history for it, at the app's own
+//     address for that path, which carries the number and nothing of the
+//     page's own.
+//   - `history.replaceState` is what it was: the address is written in
+//     place, `state` is kept for the place the page is at, and the dock is
+//     told where the page is (`route`, how: "moved"): no entry.
+//   - BACK AND FORWARD come to the dock, which reads the app and the place
+//     from its own entry. For the frame that made the entry it says
+//     `{ dock: 1, type: "place", path, entry }`, and THE PAGE IS NOT LOADED
+//     AGAIN: a page that told how it goes to a route (`dock.onRoute`) has
+//     that handler called, and nothing else; for any other page the address
+//     is written in place with the state kept for that number and a
+//     `popstate` event is dispatched on the window, which is what a router
+//     listens to. For a frame that was made anew since (the tab was loaded
+//     again) the dock loads the place by its address instead: the document
+//     there starts with no state, as any document does.
+//   - WHILE THE PAGE IS BEING TOLD A PLACE (inside the `onRoute` handler,
+//     or inside its `popstate` listeners, in the same turn) a `pushState`
+//     is NOT a move: it is written in place and said as `route`, so that a
+//     handler which pushes (a page's own "go to") adds no entry.
+// A page that is not framed by the dock keeps the browser's own history.
+// WHAT THIS DOES NOT COVER: a move to a fragment of the same page (a link to
+// `#part`, `location.hash`) is the browser's own and still makes an entry
+// of the frame's.
 //
 // This file imports only preferences.ts (the user's preferences, which import
 // nothing), so that the account module (`account.ts`, also served by itself)
@@ -452,6 +504,23 @@ interface Known {
     visibility?: Visibility;
     /** What this page asked the dock about hosts outside the network, by this page's own number for each (`dock.hosts`). */
     hosts?: HostsState;
+    /** The places this document has been at, in the dock (the header, "The tab's history is the dock's"): made as the page enters the dock. */
+    places?: Places;
+}
+/** For how many places of a document what the page kept is held: the last of them. */
+const KEPT_PLACES = 256;
+/**
+ * THE PLACES OF THIS DOCUMENT, numbered as the page moved to them: `at`, the number of the place it is at (0: where it
+ * loaded); `kept`, the `state` the page gave for each, IN THIS DOCUMENT'S MEMORY ONLY (a document made anew has none:
+ * a place told to it then comes with no state); `told`, while the dock's word of a place is being carried out;
+ * `write`, the browser's own `replaceState`.
+ */
+interface Places {
+    at: number;
+    next: number;
+    kept: Map<number, unknown>;
+    told: boolean;
+    write(state: unknown, url: string | URL | null | undefined): void;
 }
 const known = (): Known => {
     const held = window as Window & { __psibaseDock?: Known };
@@ -496,7 +565,8 @@ const ownIcon = (): string | undefined => {
 
 const reportRoute = (how: "load" | "moved") => {
     const icon = how === "load" ? ownIcon() : undefined;
-    post({ type: "route", path: here(), title: document.title, how, ...(icon ? { icon } : {}) });
+    const places = known().places;
+    post({ type: "route", path: here(), title: document.title, how, ...(icon ? { icon } : {}), ...(places ? { entry: places.at } : {}) });
 };
 
 const reportHeight = () => {
@@ -570,7 +640,7 @@ const ownPath = (href: string): { path: string; samePage: boolean } | undefined 
  * ANOTHER PAGE OF THIS APP, IN THIS FRAME: asked of the dock, which loads it (this document is then gone, and the
  * promise with it). Rejects with a `DockRefused` when the dock refuses, or says nothing in `GO_WAIT_MS`.
  */
-const askGo = (path: string): Promise<void> =>
+const askGo = (path: string, pressed = false): Promise<void> =>
     new Promise<void>((_resolve, reject) => {
         const state = known();
         const going: NonNullable<Known["going"]> = (state.going ??= new Map());
@@ -587,12 +657,27 @@ const askGo = (path: string): Promise<void> =>
         // NOT BEFORE THE HELLO: until the page has greeted, the dock does not take it for the page of its slot and
         // refuses (a page that sends the visitor on as it starts would be refused every time). Asked right after
         // the hello, which the dock therefore hears first.
+        // (A PRESS ON A LINK says so: the dock adds an entry for it. Before the hello no page is shown, and nothing is pressed.)
         if (state.word === undefined) (state.goAfterHello ??= []).push(path);
-        else post({ type: "go", path });
+        else post({ type: "go", path, ...(pressed ? { pressed: true } : {}) });
     });
 
-/** The same, for what nobody awaits (a link, the dock's own route): a refusal is shown. */
-const goShown = (path: string) => void askGo(path).catch((refusal: DockRefused) => showRefused(refusal));
+/** The same, for what nobody awaits (a link, the dock's own route): a refusal is shown. `pressed`: a person's press on a link. */
+const goShown = (path: string, pressed = false) => void askGo(path, pressed).catch((refusal: DockRefused) => showRefused(refusal));
+
+/**
+ * THE DOCK'S WORD OF A PLACE IS CARRIED OUT (`place`: Back or Forward came to an entry this document made; `route`: the
+ * dock made an entry for a place and names it). `work` runs with `told` set: a `pushState` the page makes meanwhile is
+ * no move of the person's (the header).
+ */
+const whileTold = (places: Places, work: () => void) => {
+    places.told = true;
+    try {
+        work();
+    } finally {
+        places.told = false;
+    }
+};
 
 /** Everything the page does differently in the dock, once it is known to be there. */
 const enter = () => {
@@ -621,15 +706,28 @@ const enter = () => {
     window.addEventListener("load", measure);
     measure();
     // (a) Route and title: told now, and whenever the page moves within itself.
+    // THE TAB'S HISTORY IS THE DOCK'S (the header): this document gets no entries of its own. Its `pushState` writes
+    // the address in place and tells the dock, which makes the entry; its `replaceState` is what it was.
+    const real = window.history.replaceState.bind(window.history);
+    const places: Places = (known().places = { at: 0, next: 1, kept: new Map(), told: false, write: (state, url) => real(state, "", url) });
     reportRoute("load");
     const moved = () => queueMicrotask(() => reportRoute("moved"));
-    for (const name of ["pushState", "replaceState"] as const) {
-        const original = window.history[name].bind(window.history);
-        window.history[name] = (...args: Parameters<History["pushState"]>) => {
-            original(...args);
-            moved();
-        };
-    }
+    window.history.pushState = (state: unknown, _unused: string, url?: string | URL | null) => {
+        // (What the browser refuses here it refuses as it would a `pushState`: thrown to the page, and nothing is said.)
+        places.write(state, url);
+        // (While the page is told a place, its push is where it was told to be: the place it is at, written again.)
+        if (!places.told) places.at = places.next++;
+        places.kept.set(places.at, state);
+        // (No more than the last `KEPT_PLACES` are kept: a place from before them is told with no state.)
+        if (places.kept.size > KEPT_PLACES) for (const oldest of places.kept.keys()) if (places.kept.size > KEPT_PLACES) places.kept.delete(oldest);
+        if (places.told) return moved();
+        post({ type: "pushed", path: here(), title: document.title, entry: places.at });
+    };
+    window.history.replaceState = (state: unknown, _unused: string, url?: string | URL | null) => {
+        places.write(state, url);
+        places.kept.set(places.at, state);
+        moved();
+    };
     window.addEventListener("popstate", moved);
     window.addEventListener("hashchange", moved);
     const title = document.querySelector("title");
@@ -678,7 +776,8 @@ const enter = () => {
         const to = ownPath(link.href);
         if (!to || to.samePage) return;
         event.preventDefault();
-        goShown(to.path);
+        // (A PERSON'S PRESS, as the browser says it: the dock adds an entry. A script's own `click()` is none.)
+        goShown(to.path, event.isTrusted);
     });
 };
 
@@ -740,6 +839,15 @@ const start = (): Promise<DockHello | null> => {
                 for (const path of state.goAfterHello?.splice(0) ?? []) post({ type: "go", path });
                 return;
             }
+            if (said.type === "challenge") {
+                // THE DOCK ASKS WHETHER THE DOCUMENT IT GAVE THE WORD TO IS STILL THE ONE IN THE FRAME (the header,
+                // "The dock's challenge"): answered with the word and the challenge as it came, to the dock's origin
+                // only. A document that was given no word has nothing to answer with, and says nothing.
+                const challenge = (said as { challenge?: unknown }).challenge;
+                if (state.word === undefined || typeof challenge !== "string" || !challenge || challenge.length > MAX_WORD) return;
+                post({ type: "proof", word: state.word, challenge });
+                return;
+            }
             // The dock did not load what this page asked it to.
             if (said.type === "refused") return void (state.inDock && typeof said.path === "string" && refusedHeard(said.path, said.why));
             if (said.type === "hello") {
@@ -763,11 +871,34 @@ const start = (): Promise<DockHello | null> => {
                 // The person chose in the dock's Settings: this page takes it now (preferences.ts tells its listeners).
                 dockSaidPreferences(said.preferences);
             } else if (said.type === "route" && state.inDock && typeof said.path === "string" && said.path.startsWith("/") && !said.path.startsWith("//")) {
-                if (said.path === here()) return;
+                const path = said.path;
+                if (path === here()) return;
                 // A page that moves within itself says how (`onRoute`). For any other the page at that address is
                 // another document: the dock loads it in this frame (`go`); this page does not.
-                if (state.routeHandler) state.routeHandler(said.path);
-                else goShown(said.path);
+                // (THE DOCK MADE AN ENTRY FOR THIS PLACE: it is a new place of this document, and what the handler
+                // pushes on its way there is that place, no entry more. The header, "The tab's history is the dock's".)
+                const handler = state.routeHandler;
+                const places = state.places;
+                if (!handler) return goShown(path);
+                if (!places) return handler(path);
+                places.at = places.next++;
+                whileTold(places, () => handler(path));
+            } else if (said.type === "place" && state.inDock && state.places && typeof said.path === "string" && said.path.startsWith("/") && !said.path.startsWith("//")) {
+                // BACK OR FORWARD CAME TO AN ENTRY THIS DOCUMENT MADE (the header): the page goes to that place
+                // WITHOUT BEING LOADED AGAIN. By the way it gave (`onRoute`), and by nothing else; or, for any other
+                // page, the address is written in place with what the page kept for that place, and the browser's own
+                // `popstate` is dispatched, which is what a router hears.
+                const path = said.path;
+                const places = state.places;
+                const entry = (said as { entry?: unknown }).entry;
+                if (typeof entry === "number" && Number.isInteger(entry) && entry >= 0 && entry < places.next) places.at = entry;
+                const handler = state.routeHandler;
+                whileTold(places, () => {
+                    if (handler) return void (path !== here() && handler(path));
+                    const kept = places.kept.get(places.at) ?? null;
+                    places.write(kept, path);
+                    window.dispatchEvent(new PopStateEvent("popstate", { state: kept }));
+                });
             }
         });
         // The browser said so: in the dock now, before anything is drawn twice.

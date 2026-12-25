@@ -127,7 +127,7 @@ const STARRED_FAULTS = [
     ["the stars are taken out of what was handed in", `export const withoutStars = <T extends object>(values: T): Omit<T, "favourites"> =>\n    `, `export const withoutStars = <T extends object>(values: T): Omit<T, "favourites"> =>\n    (delete (values as { favourites?: unknown }).favourites, values) &&\n    `],
 ];
 
-const GO_HOME = "    storeUp = false;\n    drawDesktop();\n    showDesktop(true);\n";
+const GO_HOME = "    if (active) dropWelcomePage(active);\n    save();\n    drawDesktop();\n    showDesktop(true);\n";
 const WIRING_FAULTS = [
     ["the list is made of a copy of the dock's frames, taken once", "books: { frames, titles, heights, greeted, silent, slots, left },", "books: { frames: new Map(frames), titles, heights, greeted, silent, slots, left },"],
     ["a closed app's page keeps what it had open through the dock", "    forget: (frame) => forget(frame),\n", "    forget: () => undefined,\n"],
@@ -149,8 +149,7 @@ const WIRING_FAULTS = [
     ["the app's question about another site stays up when the app goes", "    if (hostWanted && gone(hostWanted.app)) dropHost();\n", ""],
     ["the desk keeps where a closed app was (it opens there again)", "    unkept: (app) => {\n        closed(desk, app);\n        save();", "    unkept: () => {\n        save();"],
     ["the app in front closed: the stage is left empty", "    home: () => goHome(),\n", "    home: () => draw(),\n"],
-    ["the way home leaves the app in front", GO_HOME, "    storeUp = false;\n    drawDesktop();\n"],
-    ["the way home leaves the store's list up", GO_HOME, "    drawDesktop();\n    showDesktop(true);\n"],
+    ["the way home leaves the app in front", GO_HOME, "    if (active) dropWelcomePage(active);\n    save();\n    drawDesktop();\n"],
     ["the panel's Home has a way of its own (not the one a close uses)", "            return goHome();", "            return showDesktop(true);"],
     ["an app behind closed: nothing is drawn again", "    draw: () => draw(),\n});", "    draw: () => undefined,\n});"],
     ["an app that left the list is taken away by a copy that forgets less", "    for (const app of gone) opens.drop(app);\n", "    for (const app of gone) {\n        frames.get(app)?.remove();\n        frames.delete(app);\n    }\n"],

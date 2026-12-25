@@ -34,12 +34,30 @@ const pkg = path.join(here, "..");
  * `faults`: each `{ name, file, find, put }` (`find` stands exactly once in `file`; `put` takes its place), and
  * `unseen` where it is said that the walk cannot see it: the reason, or `{ <engine>: the reason }` where that is so
  * in one engine only. Such a fault is planted all the same, and what it did is said. `also`: the same fault's lines
- * in OTHER files, each `{ file, find, put }` (where two lines each hold what the check looks at, and the fault is
- * that neither does). `walk`: the walk's file in this folder, run as
+ * elsewhere (another file, or another line of the same), each `{ file, find, put }` (where two lines each hold what
+ * the check looks at, and the fault is that neither does). `walk`: the walk's file in this folder, run as
  * `node <walk> <engine> <page> none`. `me`: the file that was started, for the usage line. `scratchName`: the
- * scratch folder's name begins with it.
+ * scratch folder's name begins with it. `parts`, on a fault: the parts of the walk it is walked on ("3,4", the walk's
+ * WALK_PARTS), where the walk is long and the fault is in what only those parts go through; the whole walk without it.
+ *
+ * ANOTHER PAGE THAN THE LAUNCHER'S MOCK (Home's own page on the dummy hooks, address-faults.mjs) says what it is built
+ * from: `documents`, the page's documents that are copied beside `src`; `config`, the vite config that builds it;
+ * `env`, the two names that config reads the copy's folder and the page's folder from.
+ *
+ * A FAULT IN WHAT THE WALK'S PAGES CARRY BESIDE THE PAGE ITSELF (the shared library's account module, which the made-up
+ * apps' pages of address-views.mjs load): the fault (or one of its `also`) says `library: true`, and its `file` is
+ * then in `library.folder`. `library`: `{ folder, files, config, built, env }`: the package's folder, what is copied
+ * beside its `src` (its build's own config), the vite config that builds the module, where that leaves it under the
+ * copy, and the name the walk reads its file from. Such a fault is planted in a COPY of that package's sources too,
+ * built from the copy, and walked on the page with no fault in it.
+ *
+ * A WALK THAT DID NOT RUN TO ITS END AND SAID NO RED LINE (it was not allowed to start, it could not find its page) is
+ * neither red nor green: "NOT WALKED", and the run is not whole.
+ *
+ * FAULTS_MAY_RUN: a command that is run, and waited for however long it takes, before each fault is planted (where a
+ * machine has rules of its own for when a build or a walk may start). What it says is not read.
  */
-export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName }) {
+export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName, documents = ["launcher-mock.html"], config = "vite.mock.config.mts", env: named = { root: "HOME_MOCK_ROOT", out: "HOME_MOCK_OUT" }, library }) {
     const args = process.argv.slice(2);
     const flag = (name) => args.find((arg) => arg === `--${name}` || arg.startsWith(`--${name}=`));
     const [engine, only] = args.filter((arg) => !arg.startsWith("--"));
@@ -102,17 +120,31 @@ export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName }) 
     const copy = (n) => {
         const root = path.join(scratch, `case-${n}`);
         const page = path.join(scratch, `page-${n}`, "index.html");
-        cpSync(path.join(pkg, "launcher-mock.html"), path.join(root, "launcher-mock.html"));
+        for (const document of documents) cpSync(path.join(pkg, document), path.join(root, document));
         cpSync(path.join(pkg, "src"), path.join(root, "src"), { recursive: true });
         return { root, page };
     };
     const build = async ({ root, page }) => {
-        const made = await run("yarn", ["vite", "build", "--config", "vite.mock.config.mts", "--logLevel", "error"], { HOME_MOCK_ROOT: root, HOME_MOCK_OUT: path.dirname(page) }, 180_000);
+        const made = await run("yarn", ["vite", "build", "--config", config, "--logLevel", "error"], { [named.root]: root, [named.out]: path.dirname(page) }, 180_000);
         return made.status === 0 ? null : made.out.trim().split("\n").slice(-6).join(" | ");
     };
+    /** One copy of the library's sources (the header), made when a fault first needs it. */
+    const libraryOf = (made) => {
+        if (made.lib) return made.lib;
+        const root = path.join(scratch, `library-${path.basename(made.root)}`);
+        cpSync(path.join(library.folder, "src"), path.join(root, "src"), { recursive: true });
+        for (const file of library.files) cpSync(path.join(library.folder, file), path.join(root, file));
+        return (made.lib = { root, built: path.join(root, library.built) });
+    };
+    const buildLibrary = async ({ root, built }) => {
+        // (The copy is the build's own root: what the build names its file by is the copy's package file, as in the library's folder.)
+        const made = await run("yarn", ["vite", "build", root, "--config", path.join(root, library.config), "--outDir", path.dirname(built), "--logLevel", "error"], {}, 180_000);
+        if (made.status === 0 && existsSync(built)) return null;
+        return made.out.trim().split("\n").slice(-6).join(" | ") || `the build ended with ${made.status} and left no ${path.relative(root, built)}`;
+    };
     /** The walk on a copy's page: its green checks, and its reds in order (`first`: the first red of its part of the walk). */
-    const walk = async ({ page }) => {
-        const ran = await run(process.execPath, [path.join(here, WALK), engine, page, "none"], STOP ? { WALK_STOP: "1" } : { WALK_STOP: "" }, 330_000);
+    const walk = async ({ page }, more = {}) => {
+        const ran = await run(process.execPath, [path.join(here, WALK), engine, page, "none"], { ...(STOP ? { WALK_STOP: "1" } : { WALK_STOP: "" }), ...more }, 900_000);
         const ok = [];
         const red = [];
         let clean = true;
@@ -124,7 +156,7 @@ export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName }) 
                 clean = false;
             }
         }
-        return { ok, red, status: ran.status };
+        return { ok, red, status: ran.status, last: ran.out.trim().split("\n").slice(-2).join(" | ").slice(0, 300) };
     };
 
     let wrong = 0;
@@ -134,6 +166,12 @@ export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName }) 
         const unbuilt = await build(first);
         if (unbuilt) throw new Error(`the page could not be built from the copy: ${unbuilt}`);
         const whole = await walk(first);
+        // (A page with no fault in it, for a fault that is in the library alone: `first` is built again for every fault of the page.)
+        const plain = FAULTS.some((fault) => [fault, ...(fault.also ?? [])].some((change) => change.library)) ? copy("plain") : undefined;
+        if (plain) {
+            const not = await build(plain);
+            if (not) throw new Error(`the page could not be built from the copy: ${not}`);
+        }
         console.log(whole.red.length || whole.status !== 0 ? `no fault planted: NOT GREEN\n   ${whole.red.map((red) => red.words).join("\n   ")}` : `no fault planted: every check green (${whole.ok.length})`);
         if (whole.red.length || whole.status !== 0) throw new Error("the walk is not green with no fault planted: nothing below would say anything");
         const twice = whole.ok.filter((check, n) => whole.ok.indexOf(check) !== n);
@@ -147,9 +185,10 @@ export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName }) 
         const said = new Map();
         const one = async (made) => {
             for (let fault = todo.shift(); fault; fault = todo.shift()) {
+                if (process.env.FAULTS_MAY_RUN) await run(process.env.FAULTS_MAY_RUN, [], {}, 24 * 3_600_000);
                 // (The copy's own text: what is worked on in the package meanwhile is not in this run.)
                 const changes = [fault, ...(fault.also ?? [])].map((change) => {
-                    const at = path.join(made.root, change.file);
+                    const at = path.join(change.library ? libraryOf(made).root : made.root, change.file);
                     const text = readFileSync(at, "utf8");
                     return { ...change, at, text, times: text.split(change.find).length - 1 };
                 });
@@ -159,20 +198,27 @@ export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName }) 
                     said.set(fault, `CANNOT PLANT  ${fault.name}: its line stands ${off.times} times in ${off.file}`);
                     continue;
                 }
-                for (const change of changes) writeFileSync(change.at, change.text.replace(change.find, () => change.put));
+                // (Each into the file as the one before left it: two lines of one fault may stand in the same file.)
+                for (const change of changes) writeFileSync(change.at, readFileSync(change.at, "utf8").replace(change.find, () => change.put));
                 try {
-                    const failed = await build(made);
+                    const inPage = changes.some((change) => !change.library);
+                    const inLibrary = changes.some((change) => change.library);
+                    const failed = (inPage ? await build(made) : null) ?? (inLibrary ? await buildLibrary(libraryOf(made)) : null);
                     if (failed) {
                         wrong++;
                         said.set(fault, `NOT BUILT     ${fault.name}: ${failed}`);
                         continue;
                     }
-                    const got = await walk(made);
+                    const got = await walk(inPage ? made : plain, { ...(inLibrary ? { [library.env]: libraryOf(made).built } : {}), ...(fault.parts ? { WALK_PARTS: fault.parts } : {}) });
                     const reds = got.red.map((red) => ({ ...red, check: checkOf(red.words) }));
                     const checks = reds.filter((red) => red.check);
                     for (const red of checks) if (!proof.get(red.check).some((had) => had.fault === fault.name)) proof.get(red.check).push({ fault: fault.name, first: red.first, unseen: Boolean(unseenOf(fault)) });
                     const lines = reds.map((red) => `   ${red.first ? "*" : " "} ${red.check ?? `(${red.words})`}`).join("\n");
-                    if (unseenOf(fault)) said.set(fault, `${reds.length ? "RED          " : "NOT SEEN     "} ${fault.name} (said to be unseen here: ${unseenOf(fault)})${reds.length ? `\n${lines}` : ""}`);
+                    // (A WALK THAT DID NOT RUN TO ITS END AND SAID NO RED shows nothing of the fault: it is neither red nor green.)
+                    if (!reds.length && got.status !== 0) {
+                        wrong++;
+                        said.set(fault, `NOT WALKED    ${fault.name}: the walk ended with ${got.status} and no red line: ${got.last}`);
+                    } else if (unseenOf(fault)) said.set(fault, `${reds.length ? "RED          " : "NOT SEEN     "} ${fault.name} (said to be unseen here: ${unseenOf(fault)})${reds.length ? `\n${lines}` : ""}`);
                     else if (!reds.length) {
                         wrong++;
                         said.set(fault, `GREEN         ${fault.name}`);
@@ -210,7 +256,7 @@ export async function faultRun({ faults: FAULTS, walk: WALK, me, scratchName }) 
             if (jsonFile) writeFileSync(jsonFile, JSON.stringify({ engine, planted: chosen.map((fault) => fault.name), checks: table }, null, 1));
         }
         const unseen = chosen.filter((fault) => !unseenOf(fault)).length;
-        console.log(wrong ? `\nNOT ALL: see GREEN, CANNOT PLANT, NOT BUILT and the checks no fault turned red, above` : `\nevery planted fault turned a check red (${unseen})`);
+        console.log(wrong ? `\nNOT ALL: see GREEN, NOT WALKED, CANNOT PLANT, NOT BUILT and the checks no fault turned red, above` : `\nevery planted fault turned a check red (${unseen})`);
     } catch (error) {
         wrong++;
         console.log(`\nFAIL ${String(error?.message ?? error)}`);

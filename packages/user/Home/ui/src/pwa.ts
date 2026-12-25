@@ -27,6 +27,7 @@ import { account, preferences } from "@psibase/common-lib/account";
 import { brand } from "./brand";
 import { downloadBlock, downloads } from "./downloads";
 import { deviceNow, howTo, installing, shellKept, standalone } from "./how";
+import { place } from "./place";
 import { type Level, IMPROVE, LAST_KEY, PWA_NOTE, SESSION_KEY, WAYS_BUILD, canInstall, fitBar, improveAt, installTitle, installedGains, keepsOf, lastOf, levelOf, onComputer, resumeAt, sheetStays, takesOverNow } from "./pwa-core";
 import "./pwa.css";
 import { APP, MODES, NOT_BUILT, hereOf, networkOf, say } from "./ways-core";
@@ -65,11 +66,13 @@ const startedAt = Date.now();
 const firstOfSession = store.get(SESSION_KEY, sessionStorage) === null;
 store.set(SESSION_KEY, "1", sessionStorage);
 {
-    const to = resumeAt({ standalone: standalone(), first: firstOfSession, path: location.pathname, search: location.search, hash: location.hash, last: store.get(LAST_KEY) });
-    if (to) history.replaceState(null, "", to);
+    const now = place.at();
+    const to = resumeAt({ standalone: standalone(), first: firstOfSession, path: now.pathname, search: now.search, hash: now.hash, last: store.get(LAST_KEY) });
+    // (The same launch at the place it was put away at: this entry's address, and no entry more. place.ts.)
+    if (to) place.corrected(to, null);
 }
 // (`at.active`: the app the dock has in front, as it last drew itself; an address the dock frames nothing for has none.)
-const putAway = () => store.set(LAST_KEY, lastOf(`${location.pathname}${location.search}${location.hash}`, at.active));
+const putAway = () => store.set(LAST_KEY, lastOf(place.here(), at.active));
 document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") putAway();
 });
@@ -442,7 +445,7 @@ const takeOver = (worker: ServiceWorker) => {
     }, TAKE_OVER_WAIT_MS);
 };
 const ready = (worker: ServiceWorker, atStart: boolean) => {
-    if (atStart || takesOverNow({ sinceStart: Date.now() - startedAt, touched, search: location.search, busy: busy() })) return takeOver(worker);
+    if (atStart || takesOverNow({ sinceStart: Date.now() - startedAt, touched, search: place.at().search, busy: busy() })) return takeOver(worker);
     update = worker;
     changed();
 };
@@ -488,7 +491,7 @@ if (import.meta.env.PROD && WORKER && "serviceWorker" in navigator) {
         // itself between two pages (a waiting worker takes over when no page is left, which a reload passes
         // through). This page is then the old build's under the new worker. While the launch is young and nobody has
         // touched anything it is loaded again at once; otherwise when the person says ("Update").
-        if (takesOverNow({ sinceStart: Date.now() - startedAt, touched, search: location.search, busy: busy() })) return location.reload();
+        if (takesOverNow({ sinceStart: Date.now() - startedAt, touched, search: place.at().search, busy: busy() })) return location.reload();
         update = "elsewhere";
         changed();
     });
@@ -507,7 +510,7 @@ if (import.meta.env.PROD && WORKER && "serviceWorker" in navigator) {
             workers.controller?.postMessage({ type: "ahead" });
             // A build that was fetched during the last visit: it takes over before anything else happens. (Not while an
             // address carries something to be read once: then at the next launch, or on "Update".)
-            if (made.waiting && workers.controller) ready(made.waiting, !location.search);
+            if (made.waiting && workers.controller) ready(made.waiting, !place.at().search);
             made.addEventListener("updatefound", () => {
                 const next = made.installing;
                 next?.addEventListener("statechange", () => {

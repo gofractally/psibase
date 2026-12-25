@@ -332,6 +332,28 @@ Each with the alternative that was not taken.
     take the keyboard whenever it liked; here the dock decides, and only
     for the app the person is looking at. (Until 12-10 the Terminal's page
     asked for the focus itself and the browser logged a refusal each load.)
+    AND THE DOCK TAKES THE KEYBOARD BACK FROM A FRAME IT STOPS SHOWING
+    (`keys-back.ts`, `main.ts notShown`; gofractally/psibase#3025): a frame
+    that is no longer the one in front, or that is taken out of the page,
+    does not keep it. It comes to the dock's own page and is left with
+    nothing there (the stage takes it and lets it go), as a browser leaves
+    it at a press on something that takes none; the app that comes to the
+    front is handed it as before. What is not in such a frame is not moved
+    (a control the person pressed keeps the keyboard), and the page is sent
+    nothing: its browser tells it that its window and its field lost the
+    focus, as at any press outside it. ALTERNATIVES NOT TAKEN: leaving it
+    to the browser (each engine walked took the keyboard out of the frame
+    by itself once the page was drawn again, and Playwright's WebKit left
+    the caret in the field of the page that was no longer shown); asking
+    the frame to let go, `blur()` (in Playwright's WebKit its field lost
+    the caret and the frame kept the keyboard); the stage keeping the
+    keyboard (the home screen takes its keys while nothing has it, or
+    something of its own, `launcher.tsx onKey`); the stage able to take
+    the keyboard for good (with it so, the mock walks of the home screen
+    and of the record's sheet were red in Playwright's WebKit: the home
+    screen's Escape and arrow keys did nothing, and after the sheet the
+    keyboard was at the stage). It is able to only while the dock moves
+    the keyboard.
 
 21. **The welcome of a new account is an itinerary the dock holds; each
     step is one app's own page; a page says "done" by asking for Home**
@@ -841,9 +863,10 @@ Each with the alternative that was not taken.
     `unseal` go to the one supervisor on that page's channel (the dock's
     hello says `carries: ["seal"]`).
 
-36. **Which apps are in a dock is the app store's answer, and the landing
-    page is the store's front** (2026-12-11; the owner: "the app store is
-    what puts an app in a dock"). `ui/src/store.ts` (the rules, tested
+36. **Which apps are in a dock is the app store's answer; the store
+    itself is the store's own page** (2026-12-11; the owner: "the app
+    store is what puts an app in a dock"; 2026-12-21, the owner, of the
+    store's icon: "this is the page I expected to see: /@appstore/"). `ui/src/store.ts` (the rules, tested
     apart) and the "store" part of `main.ts`. THE DOCK'S LIST is
     `appstore`'s `my_apps` for the account: the apps the network pre-adds
     plus the ones the account added, in the account's order, each with the
@@ -853,12 +876,18 @@ Each with the alternative that was not taken.
     and no app is opened to learn it. The last answer is kept on the
     device per account (`home.dock.v1`) and is the first picture of the
     next load; the store's answer replaces it.
-    THE LANDING PAGE under the account's own apps is discovery: the
-    store's categories, its featured apps and its list, each row with
-    "Add" (one call, `add`, on the same channel; the dock redraws on the
-    store's `changed`) or "Open". A row's name opens the store's page of
-    that app in the frame. "Get more apps" in the network's panel opens
-    the store. PICTURES are the
+    THE DOCK DRAWS NO LIST OF THE STORE'S (2026-12-21). Until then the
+    landing page had one of its own behind the store's icon (categories,
+    featured apps, a list with "Add"): a view with no address, which the
+    tab's Back and a reload could not return to. THE STORE'S ICON on the
+    home screen is an app's icon like any other: the store's own page, in
+    its frame, at `/@appstore/`, one entry of the tab's history; finding,
+    reading about and adding an app are that page's. "Get more apps" in
+    the network's panel opens the same page. What the dock still asks of
+    the store is what it must know: the account's apps, and which apps
+    the store names (its list and its featured apps, watched and drawn
+    nowhere: `noteCards`), so that a row of the dock's own is offered
+    only for an app this network has. PICTURES are the
     store's own door for a listing's picture, asked through the dock
     (`/proxy/appstore/listing/<app>/icon`): the dock's session serves it,
     so a gated network needs no exception. A picture that fails is the
@@ -871,9 +900,7 @@ Each with the alternative that was not taken.
     AN ADDRESS THAT NAMES A LISTED APP OPENS IT whether or not the account
     added it (the store is asked about that one account, once); it is in
     no list until it is added. An account the store does not list gets
-    the line and the link to a tab of its own, as before. The search
-    field looks in both parts and says `No app matches "..."` once, when
-    neither has it.
+    the line and the link to a tab of its own, as before.
     The worker (decision 29) keeps none of this: `/proxy/...` and the
     store's queries are never cached.
     ALTERNATIVES NOT TAKEN: (a) the dock reading the store's query
@@ -1300,6 +1327,60 @@ Not answered alike, as before: a place no site can have as a path (with
 the app's name more than 16 names, a name of over 255 bytes, an encoded
 control character) is the node's "Not found" loaded by itself, and the
 dock's page from the worker.
+
+## The address decides the view (the owner, 2026-12-21)
+
+Every view a person can be at has its own address, and loading that address
+shows that view. A person's move adds ONE entry to the tab's history, so
+Back returns to where they were; only a correction of the same place (the
+path as the node serves it, a redirect, a page that tidied its own address)
+takes the entry's address without adding one. A menu, a sheet and a dialog
+are no places and have no address.
+
+- **One reader, one writer** (`ui/src/place.ts`). The tab's address is read
+  and its history written in that file only: `moved` (a person's move),
+  `corrected` (the same place), `followed` (what an app's page said of its
+  place), `stepped` (Back or Forward came to another entry). The package's
+  `eslint.config.mjs` refuses `history.pushState`, `replaceState`, `back`,
+  `state` and the parts of `location` that say where the tab is in every
+  other source of the page, so the build fails on a second writer.
+- **Every entry of the tab's history is the dock's.** A framed page gets no
+  entries of its own (they died when the tab was loaded again, and Back then
+  did nothing). Its library says each move within itself (`pushed`,
+  common-lib `dock.ts`, "The tab's history is the dock's") and the dock
+  makes the entry, at the app's own address for that place (`desk.ts`
+  `staysOwn`: a path a browser would read as another app's place, or the
+  dock's own page, is not taken). Back and Forward come to the dock, which
+  reads the app and the place from the address: another app, or one with no
+  frame, is shown there as a typed address is; the frame that made the
+  entry is told the place and its page is not loaded again; a frame made
+  since (the tab was loaded again) has the place loaded.
+- **A page that floods.** A browser refuses too many writes of the history
+  in a short time. Every write is in a `try`; what is written for apps'
+  pages has a budget of its own (sixty in thirty seconds), so the dock
+  keeps what it needs for the person's own moves; a write the browser
+  refused is tried again until it is taken. In a browser that counts the
+  whole tab together (WebKit) a page can still use the tab's writes up by
+  writing its own frame's history: the view changes at once and the
+  address follows some seconds later.
+- **The App Store** is the store's own page at `/@appstore/`, opened by its
+  icon as every app is; the dock draws no list of its own (decision 36).
+- **Settings**: `/#settings` and `/#settings/<section>`; choosing a section
+  is an entry, wide and on a phone.
+- **A page built with an older library** keeps entries of its own under this
+  dock, as before, with the fault after a reload: every page in the tree is
+  rebuilt with the library in the same landing.
+
+Held by `ui/src/place.test.ts`, `ui/e2e/address-views.mjs` (the dock's
+real page on the dummy hooks and three kinds of made-up app page in real
+frames; `address-faults.mjs` plants a fault for every check, in the page
+and in the library) and, on a node, `ui/e2e/address-node.mjs`. The round
+trip of a view (the press, a reload, Back, Forward) is `ui/e2e/round-trip.mjs`,
+which knows nothing of Home: any app's walk can hold its own views to it.
+
+NOT ADDRESS-DECIDED, AND LEFT SO: a new account's welcome (which step is
+shown is kept for the account on the device; the step stands at its app's
+own address), and the role a person acts in (who they are, not where).
 
 ## Ways to use the network (`/ways.html`)
 
@@ -1751,12 +1832,33 @@ it, each with what it needs.
   - *The word is for that load only.* Counting the frame's `load` events:
     at the first the dock posts `{type:"word", word}` to the frame's
     window for the app's origin only (the browser hands it to no document
-    of another origin). At any later one (the frame moved itself, loaded
-    itself again, or the browser moved it) nothing is posted, W is dead,
-    and the slot is covered at once: "<App>'s page left for another page."
-    with "Reload <App>", which makes a new frame at the last place the dock
-    loaded. Such a page has no say: its `route`, title and requests to open
-    things are not taken.
+    of another origin). At any later one the word is not posted again.
+  - *A later load puts a shown slot in doubt.* A browser fires the frame's
+    `load` again for a new document, and also with the same document still
+    in the frame (when the tab steps back over a place the page pushed).
+    The dock cannot read which, so it asks, once: it posts
+    `{type:"challenge", challenge}` (fresh and random, as long as a word)
+    to the frame's window for the app's origin only. The page that holds W
+    answers `{type:"proof", word, challenge}` (the library does), from the
+    frame's own window at the app's origin, and the slot is as it was, the
+    load counted.
+    - *In doubt* the frame stays drawn and takes no press and no key, and
+      nothing it says is taken. What it says at the app's origin is kept,
+      up to 64 things, and taken in order when the answer comes; the 65th
+      ends the doubt.
+    - *No answer within 400 ms* (`PROOF_WAIT_MS`: one wait, nothing asked
+      twice), or the challenge with another word: W is dead and the slot is
+      covered, "<App>'s page left for another page." with "Reload <App>",
+      which makes a new frame at the last place the dock loaded. Such a
+      page has no say: its `route`, title and requests to open things are
+      not taken.
+    - *Any other answer changes nothing:* another challenge, another
+      origin, a window inside the frame, a second answer.
+    - *A slot that is not shown* (no hello yet, covered, in doubt already)
+      is dead at a later load at once.
+    - *A page that cannot answer* is covered when the wait runs out: one
+      whose library is from before the challenge, and "Account & keys",
+      which keeps its own few words with the dock.
   - *A page may ask for it:* `{type:"ask-word"}` (the library asks once as
     it starts, so its hello is as early as before the word; one that starts
     after the load never heard the post). Answered only to the frame's own
@@ -1839,11 +1941,15 @@ it, each with what it needs.
   - *The approval window's frame* is under the same rule (a word, the
     path of the owning app's `approve.html`, one load; `slot.ts`
     `askPage`): nothing of its page is drawn, and it takes no press, until
-    its hello is taken. A page there that brings neither, or moves itself,
-    is never shown, and the window says nothing can be answered here.
-  - One limit: the cover comes at the frame's `load`, the first thing the
-    browser tells the dock, so a page that takes its frame elsewhere can be
-    on screen from the other page's first paint until its `load`.
+    its hello is taken. A page there that brings neither, or moves itself
+    before its hello, is never shown, and the window says nothing can be
+    answered here. A later load of a page that was shown puts it in doubt
+    as above: drawn, no press, until it answers; with no answer the window
+    says nothing can be answered here.
+  - One limit: the dock hears of a new document only at the frame's `load`,
+    so a page that takes its frame elsewhere is on screen from the other
+    page's first paint until its `load`, and then, drawn but with no press
+    and no key, for the 400 ms of the doubt.
 
 ## Somebody who is not signed in
 
