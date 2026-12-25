@@ -320,7 +320,12 @@ fn a_win_is_checked_by_calling_the_rounds_program_and_paid_from_the_pot(
     let program = program_account(MINE, window);
     assert_eq!(round.window, window);
     assert_eq!(round.difficulty, MIN_DIFFICULTY);
-    assert_eq!(round.program, psibase::sha256(&generate(&round.seed)));
+    // The program is stored as it is made, not compressed, and is known
+    // by the hash of the stored bytes.
+    assert_eq!(
+        round.program,
+        psibase::sha256(&psibase::code_not_compressed(&generate(&round.seed)))
+    );
     assert_eq!(t.code(program), Some(round.program));
     assert_eq!(t.code(program_account(MINE, window + 1)), None);
     assert!(!accounts::Wrapper::push_from(&chain, alice)
@@ -579,11 +584,13 @@ fn only_the_service_installs_a_rounds_program(chain: psibase::Chain) -> Result<(
 
     // A program that says every number wins is not hard to write: this
     // one is the program of another seed, which is as good a stand-in.
-    let other = generate(&[9; 32]);
+    let other_module = generate(&[9; 32]);
+    let other_size = other_module.len() as u32;
+    let other = psibase::code_not_compressed(&other_module);
     let other_hash = psibase::sha256(&other);
     let consent = |sender, hash| setcode::Wrapper::pack_from(sender).authCode(program, hash, 0, 0);
     let install = |sender, code: &Vec<u8>| {
-        setcode::Wrapper::pack_from(sender).setCode(program, 0, 0, code.clone())
+        setcode::Wrapper::pack_from(sender).setCode(program, 0, 0, other_size, code.clone())
     };
 
     // Bob cannot install it, cannot consent to it, and cannot use the

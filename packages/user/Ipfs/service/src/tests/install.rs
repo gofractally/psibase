@@ -345,7 +345,8 @@ fn the_pages_and_the_code_of_an_app_change_in_one_transaction_a_reader_never_see
     let (wasm1, info) = app_service();
     let wasm2 = other_build(&wasm1, b"two");
     let wasm3 = other_build(&wasm1, b"three");
-    let hash = |wasm: &[u8]| core::sha256(wasm);
+    // The chain's id of an app's code: the SHA-256 of the stream `deploy` sends of the module.
+    let hash = |wasm: &[u8]| core::sha256(&psibase::code_not_compressed(wasm));
     let (big1, big2) = (big(0), big(1));
     let site1: Vec<(&str, &[u8])> = vec![
         ("index.html", b"<p>pages 1</p>"),
@@ -565,7 +566,8 @@ fn a_site_carried_compressed_is_installed_served_and_upgraded_in_one_transaction
 ) -> Result<(), psibase::Error> {
     let (wasm1, info) = app_service();
     let wasm2 = other_build(&wasm1, b"two");
-    let hash = |wasm: &[u8]| core::sha256(wasm);
+    // The chain's id of an app's code: the SHA-256 of the stream `deploy` sends of the module.
+    let hash = |wasm: &[u8]| core::sha256(&psibase::code_not_compressed(wasm));
     let text = |mark: &str, lines: u32| -> Vec<u8> {
         (0..lines)
             .flat_map(|i| {
@@ -834,7 +836,7 @@ fn after_the_hand_over_the_producers_own_key_alone_upgrades_a_package_in_one_tra
         assert_eq!(signed(actions, &[&own]), None);
     }
     let one = Seen {
-        code: Some(core::sha256(&wasm1)),
+        code: Some(core::sha256(&psibase::code_not_compressed(&wasm1))),
         page: Some("<p>pages 1</p>".into()),
         version: id1.clone(),
         script_version: id1,
@@ -867,7 +869,7 @@ fn after_the_hand_over_the_producers_own_key_alone_upgrades_a_package_in_one_tra
     assert_eq!(
         look(chain),
         Seen {
-            code: Some(core::sha256(&wasm2)),
+            code: Some(core::sha256(&psibase::code_not_compressed(&wasm2))),
             page: Some("<p>pages 2</p>".into()),
             version: id2.clone(),
             script_version: id2,

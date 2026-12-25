@@ -151,6 +151,37 @@ fn compress_code_at(module: &[u8], quality: i32) -> Vec<u8> {
     code
 }
 
+/// A module as code WITHOUT compressing it: one Brotli stream whose
+/// meta-blocks hold the module's bytes as they are (3 bytes before every
+/// 64 KiB, and one at the end). For a service that makes a module, or
+/// hands one on, inside a transaction: running a compressor there costs
+/// more than it saves, and the code's row is counted as 4 times the
+/// module's size whichever way it is stored. It is code like any other,
+/// with OTHER bytes than the compressors give, so another hash and
+/// another id.
+pub fn code_not_compressed(module: &[u8]) -> Vec<u8> {
+    // Bits fill each byte from its least significant end (RFC 7932).
+    // The stream begins with the bit 0: a window of 2^16. A meta-block
+    // that is not compressed: the bit 0 (not the last), the bits 00 (its
+    // length is given in 16 bits), its length less one, the bit 1 (not
+    // compressed), zero bits to the end of the byte, then its bytes. The
+    // stream ends with an empty last meta-block: the bits 1 1.
+    const MOST: usize = 1 << 16;
+    if module.is_empty() {
+        return vec![0b110];
+    }
+    let mut code = Vec::with_capacity(module.len() + 3 * module.len().div_ceil(MOST) + 1);
+    for (at, piece) in module.chunks(MOST).enumerate() {
+        let less_one = (piece.len() - 1) as u32;
+        // The first meta-block comes after the stream's own first bit.
+        let head = if at == 0 { (less_one << 4) | (1 << 20) } else { (less_one << 3) | (1 << 19) };
+        code.extend_from_slice(&head.to_le_bytes()[..3]);
+        code.extend_from_slice(piece);
+    }
+    code.push(0b11);
+    code
+}
+
 /// The most a module may inflate to, on any chain: the ceiling of the
 /// engine's `maxModuleBytes` (15 MiB), the most a chain can allow a module
 /// it runs to be. A chain's own, lower setting is the admission rule's to
@@ -173,5 +204,40 @@ pub fn stored_module(code: &[u8], inflated_size: u32) -> Result<Vec<u8>, NotCode
         Ok(module) if module.len() == inflated_size as usize => Ok(module),
         Ok(_) | Err(NotCode::TooLarge) => Err(NotCode::OtherSize),
         Err(why) => Err(why),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A module kept as it is comes back, whatever its length around the
+    /// 64 KiB a meta-block holds; it is held to its own length and to no
+    /// other; and both compressors take the same module to other bytes.
+    #[test]
+    fn a_module_that_is_not_compressed_is_code_of_its_own_length() {
+        for len in [0usize, 1, 16, 65_535, 65_536, 65_537, 131_072, 131_073, 200_000] {
+            let module: Vec<u8> = (0..len).map(|i| (i * 7 + i / 251) as u8).collect();
+            let code = code_not_compressed(&module);
+            assert_eq!(code.len(), len + 3 * len.div_ceil(1 << 16) + 1, "{len}");
+            assert_eq!(stored_module(&code, len as u32).as_deref(), Ok(&module[..]), "{len}");
+            assert_eq!(inflated_size(&code, MAX_INFLATED_CODE as u64), Ok(len as u64), "{len}");
+            assert_eq!(stored_module(&code, len as u32 + 1), Err(NotCode::OtherSize), "{len}");
+            if len > 0 {
+                assert_eq!(stored_module(&code, len as u32 - 1), Err(NotCode::OtherSize));
+                assert_ne!(code, compress_code_quick(&module), "{len}");
+            }
+        }
+        // The two streams of the vector file that are made this way.
+        assert_eq!(code_not_compressed(&[]), [0x06]);
+        let service = [
+            0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x01, 0x60, 0x05, 0x7e,
+            0x7e, 0x7e, 0x7f, 0x7f, 0x00, 0x03, 0x02, 0x01, 0x00, 0x07, 0x0a, 0x01, 0x06, b'c',
+            b'a', b'l', b'l', b'e', b'd', 0x00, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b,
+        ];
+        let code = code_not_compressed(&service);
+        assert_eq!(code[..3], [0x80, 0x02, 0x10]);
+        assert_eq!(code[3..44], service);
+        assert_eq!(code[44..], [0x03]);
     }
 }

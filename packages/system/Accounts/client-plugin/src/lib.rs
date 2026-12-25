@@ -41,8 +41,11 @@ pub struct Asked {
     pub id: String,
     pub app: String,
     pub account: String,
-    /// The SHA-256 of the program, in hex: an approval is of these bytes.
+    /// The SHA-256 of the code as it was handed over (the chain's id of
+    /// it), in hex: an approval is of these bytes.
     pub code_hash: String,
+    /// What the code was stated to inflate to, in bytes: the chain holds
+    /// the code to it. An approval is of this size too.
     pub size: u32,
     /// One of [`decision`].
     pub status: String,
@@ -107,10 +110,11 @@ fn parsed(payload: wasmparser::Payload) -> wasmparser::Result<bool> {
     Ok(true)
 }
 
-/// Why `code` is not a program to send, in words for a person; `Ok`: it is
-/// a core WebAssembly module within the size that PARSES, every section and
-/// every function's body (wasmparser). It is read, not validated: whether
-/// its types hold, and what the chain admits, the chain decides itself.
+/// Why the module `code` (a file a person chose: plain, not compressed) is
+/// not a program to send, in words for a person; `Ok`: it is a core
+/// WebAssembly module within the size that PARSES, every section and every
+/// function's body (wasmparser). It is read, not validated: whether its
+/// types hold, and what the chain admits, the chain decides itself.
 pub fn check_code(code: &[u8]) -> std::result::Result<(), String> {
     if code.is_empty() {
         return Err("There is no program to send: the file is empty.".to_string());
@@ -378,6 +382,7 @@ async fn add_for_app(
     app: &str,
     account: &str,
     code: &[u8],
+    inflated_size: u32,
     method: String,
     data: Vec<u8>,
     tx: u64,
@@ -392,9 +397,10 @@ async fn add_for_app(
         .nodes()
         .filter(|row| row.app == app && row.account == account)
     {
-        // Past, or of other bytes (a newer request takes the older one's
-        // place: an approval is of the program that was shown, no other).
-        if past(row, now) || row.code_hash != code_hash {
+        // Past, or of other bytes or another stated size (a newer request
+        // takes the older one's place: an approval is of the program that
+        // was shown, no other).
+        if past(row, now) || row.code_hash != code_hash || row.size != inflated_size {
             erase_asked(&row.id).await?;
             continue;
         }
@@ -447,7 +453,7 @@ async fn add_for_app(
                 app: app.to_string(),
                 account: account.to_string(),
                 code_hash,
-                size: code.len() as u32,
+                size: inflated_size,
                 status: decision::WAITING.to_string(),
                 asked_at: now,
             })
@@ -495,27 +501,34 @@ fn may_replace(account: &str) -> Result<(AccountNumber, String)> {
     Ok((service, user))
 }
 
-/// `setcode::setCode`: its method's name and its packed arguments.
-fn set_code_action(service: AccountNumber, code: &[u8]) -> (&'static str, Vec<u8>) {
+/// `setcode::setCode`: its method's name and its packed arguments. `code`
+/// is the code as the chain stores it (one Brotli stream) and
+/// `inflated_size` what it is stated to inflate to: both go in as given.
+fn set_code_action(
+    service: AccountNumber,
+    inflated_size: u32,
+    code: &[u8],
+) -> (&'static str, Vec<u8>) {
     let data = psio::to_pssz(&setCode {
         service,
         vmType: 0,
         vmVersion: 0,
+        inflatedSize: inflated_size,
         code: code.to_vec().into(),
     });
     (<setCode as psio::interface::Method>::NAME, data)
 }
 
 /// Accounts' own transaction with the one action; its id.
-async fn send_own(service: AccountNumber, code: Vec<u8>) -> Result<String> {
-    let (name, data) = set_code_action(service, &code);
+async fn send_own(service: AccountNumber, inflated_size: u32, code: Vec<u8>) -> Result<String> {
+    let (name, data) = set_code_action(service, inflated_size, &code);
     let mut transaction = host::transaction();
     transaction.add_for(api::SETCODE, name, data);
     Ok(transaction.submit().await?.id)
 }
 
-/// The file of `handle`, whole, read in the host's pieces; never more
-/// than a program may be (one byte more is read, and tells).
+/// The file of `handle` (a plain module), whole, read in the host's pieces;
+/// never more than a program may be (one byte more is read, and tells).
 async fn read_chosen(handle: u64) -> Result<Vec<u8>> {
     let mut code = Vec::new();
     while code.len() <= api::MAX_CODE {
@@ -541,11 +554,14 @@ impl ApiHandler for Accounts {
     async fn set_code(
         &self,
         account: String,
+        inflated_size: u32,
         code: Vec<u8>,
         tx: Option<u64>,
     ) -> Result<Option<String>> {
         let (service, account) = may_replace(&account)?;
-        check_code(&code).map_err(|why| Error::of(kind::REFUSED, why))?;
+        // The code and its stated size are passed on as they were given:
+        // nothing here inflates, compresses or reads them. The chain holds
+        // the code to the size and to its own rules, or refuses the action.
 
         let (sender, origin) = (host::sender(), host::origin());
         let own = own_view();
@@ -560,7 +576,7 @@ impl ApiHandler for Accounts {
             ));
         }
         match (own, tx) {
-            (true, None) => Ok(Some(send_own(service, code).await?)),
+            (true, None) => Ok(Some(send_own(service, inflated_size, code).await?)),
             (true, Some(_)) => Err(Error::of(
                 kind::REFUSED,
                 "The Accounts app sends its own transaction: it joins none.",
@@ -570,9 +586,9 @@ impl ApiHandler for Accounts {
                 "Another app has an account's program replaced in a transaction its own plugin opened.",
             )),
             (false, Some(tx)) => {
-                let (name, data) = set_code_action(service, &code);
+                let (name, data) = set_code_action(service, inflated_size, &code);
                 let method = host::fronted_method(api::SETCODE, name);
-                add_for_app(&sender, &account, &code, method, data, tx).await?;
+                add_for_app(&sender, &account, &code, inflated_size, method, data, tx).await?;
                 Ok(None)
             }
         }
@@ -624,16 +640,19 @@ impl ApiHandler for Accounts {
     ) -> Result<String> {
         own_view_only()?;
         let (service, _) = may_replace(&account)?;
-        let code = read_chosen(handle).await?;
+        let module = read_chosen(handle).await?;
         // What is sent is what the person was shown, or nothing is.
-        if hex(psibase::sha256(&code).as_ref()) != code_hash {
+        if hex(psibase::sha256(&module).as_ref()) != code_hash {
             return Err(Error::of(
                 kind::REFUSED,
                 "The file changed after you chose it. Choose it again.",
             ));
         }
-        check_code(&code).map_err(|why| Error::of(kind::REFUSED, why))?;
-        send_own(service, code).await
+        check_code(&module).map_err(|why| Error::of(kind::REFUSED, why))?;
+        // The file is a plain module: it is sent as a stream that holds it
+        // not compressed, and its own length is the size stated.
+        let size = module.len() as u32;
+        send_own(service, size, psibase::code_not_compressed(&module)).await
     }
 
     async fn live(&self, query: Vec<u8>) -> Result<Live> {

@@ -453,11 +453,18 @@ pub mod service {
             }
         }
         let seed = round_seed(&now.chain, now.window, &now.head, &parent);
-        let code = generate(&seed);
+        // Code is stored as one Brotli stream whose uploader states what
+        // it inflates to (doc/consensus/claims.md, section 5). The module
+        // is kept as it is, not compressed: no compressor runs in the
+        // transaction. The hash the code service knows a program by, and
+        // the one kept in the round's row, is of the stored bytes.
+        let module = generate(&seed);
+        let size = module.len() as u32;
+        let code = psibase::code_not_compressed(&module);
         let program = sha256(&code);
         let account = program_account(get_service(), now.window);
         SetCode::call().authCode(account, program, 0, 0);
-        SetCode::call().setCode(account, 0, 0, code);
+        SetCode::call().setCode(account, 0, 0, size, code);
         rounds
             .put(&Round {
                 window: now.window,
