@@ -3709,45 +3709,63 @@ fn activity_is_sentences_and_a_movement_of_the_fuel_is_one_of_them() {
         )),
     );
     let asked = one(sent(), "read_at");
-    let query = String::from_utf8(
-        psio::from_pssz::<args::read_at>(&asked.body)
-            .unwrap()
-            .request
-            .body,
-    )
-    .unwrap();
+    let read = psio::from_pssz::<args::read_at>(&asked.body).unwrap();
+    let query = String::from_utf8(read.request.body).unwrap();
     assert!(
         query.contains(r#"history(user: "alice", last: 10, tokenId: 1)"#)
             && !query.contains("address"),
         "{query}"
     );
-    // WHAT THE SERVICE REFUSES IS REFUSED: no other query is made in its
-    // place.
-    let refusal = psibase_client_plugin::stamp::Stamped {
-        body: br#"{"errors":[{"message":"permission denied: 'alice' must authorize your app to make this query."}]}"#
-            .to_vec(),
-        block: None,
+    let at = |number: u32| {
+        Some(psibase_client_plugin::stamp::Stamp {
+            number,
+            id: String::new(),
+        })
     };
-    broker::reply(plugin, asked.request, OK, psio::to_pssz(&refusal));
-    let after = sent();
-    assert!(
-        after
-            .iter()
-            .all(|e| e.method != "read_at" && e.method != "query"),
-        "another query was made after the refusal"
+    // WHAT THE SERVICE REFUSES IS REFUSED: no other query is made in its
+    // place, and the refusal's own words come through. A refusal carries
+    // no rows, so it is the same with the block the node stamps it with
+    // and with none.
+    let refused = |asked: Envelope, call: u64, block| {
+        let refusal = psibase_client_plugin::stamp::Stamped {
+            body: br#"{"errors":[{"message":"permission denied: 'alice' must authorize your app to make this query."}]}"#
+                .to_vec(),
+            block,
+        };
+        broker::reply(plugin, asked.request, OK, psio::to_pssz(&refusal));
+        let after = sent();
+        assert!(
+            after
+                .iter()
+                .all(|e| e.method != "read_at" && e.method != "query"),
+            "another query was made after the refusal"
+        );
+        let reply = after
+            .into_iter()
+            .find(|e| e.in_reply_to == Some(call))
+            .unwrap();
+        assert_ne!(reply.method, OK);
+        assert!(
+            psio::from_pssz::<String>(&reply.body)
+                .unwrap_or_default()
+                .contains("permission denied"),
+            "{:?}",
+            psio::from_pssz::<String>(&reply.body)
+        );
+    };
+    refused(asked, 964, None);
+    broker::request(
+        plugin,
+        VIEW,
+        9641,
+        "activity",
+        psio::to_pssz(&(
+            1u32,
+            Some(api::Address::held("exchange", "alice", 16)),
+            Page::first(10),
+        )),
     );
-    let reply = after
-        .into_iter()
-        .find(|e| e.in_reply_to == Some(964))
-        .unwrap();
-    assert_ne!(reply.method, OK);
-    assert!(
-        psio::from_pssz::<String>(&reply.body)
-            .unwrap_or_default()
-            .contains("permission denied"),
-        "{:?}",
-        psio::from_pssz::<String>(&reply.body)
-    );
+    refused(one(sent(), "read_at"), 9641, at(read.at_least));
     // And answered, it is the address's own movements as the service
     // gave them.
     broker::request(
@@ -3764,7 +3782,9 @@ fn activity_is_sentences_and_a_movement_of_the_fuel_is_one_of_them() {
     let asked = one(sent(), "read_at");
     let answer = psibase_client_plugin::stamp::Stamped {
         body: history.as_bytes().to_vec(),
-        block: None,
+        block: at(psio::from_pssz::<args::read_at>(&asked.body)
+            .unwrap()
+            .at_least),
     };
     broker::reply(plugin, asked.request, OK, psio::to_pssz(&answer));
     let reply = sent()
