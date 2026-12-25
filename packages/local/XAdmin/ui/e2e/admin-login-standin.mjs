@@ -218,9 +218,9 @@ export const adminLoginStandIn = ({ host, rootHost, password }) => {
             const session = headers.origin === origin ? sessionOf(headers) : undefined;
             if (!session && !s.authorizedOtherwise) return refuse(401, "Not authorized");
             if (!session && !s.vaultDevelopment) return refuse(403, "Only a session of an admin passkey, from the admin page, administers the node's vault");
-            // WHO IS ASKED FOR A TOUCH (x-admin, AdminLogin.cpp, `serveVault`): a session that a passkey or a secret
-            // key made, on every node; an admin by other means on a test node is asked for none.
-            const touchAsked = !!session || !s.vaultDevelopment;
+            // WHO IS ASKED FOR A TOUCH (x-admin, AdminLogin.cpp, `serveVault`): nobody on a test node, whose vault
+            // asks for none; on any other node, the session that a passkey or a secret key made.
+            const touchAsked = !s.vaultDevelopment;
             const sets = path === "/vault/set-secret";
             let body;
             try {

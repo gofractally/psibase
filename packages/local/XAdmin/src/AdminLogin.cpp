@@ -1965,10 +1965,10 @@ namespace LocalService::AdminLogin
       // else: it is not kept, not logged and not in any reply (the view
       // that is answered lists the labels of the secrets, never a value).
       //
-      // `acting` is the session's passkey. On a test node
-      // (--insecure-test-mode) there is none and the vault asks for no
-      // touch: there the body has no "touch" and the request is the
-      // socket's.
+      // `acting` is the session's passkey or secret key (its identifier).
+      // On a test node (--insecure-test-mode) the vault asks for no touch
+      // and `acting` is nothing, whoever the admin is (`serveVault`):
+      // there the body has no "touch".
       HttpReply vaultLabelled(const HttpRequest&                      req,
                               std::string_view                        method,
                               const std::optional<std::vector<char>>& acting)
@@ -2383,15 +2383,27 @@ namespace LocalService::AdminLogin
    }
    std::optional<VaultActor> vaultActor(const HttpRequest& req)
    {
+      std::optional<VaultActor> actor;
       if (authorizes(req))
       {
          auto session = liveSession(req);
          if (session && !session->credential.empty())
-            return VaultActor{std::move(session->id), std::move(session->credential)};
+            actor = VaultActor{std::move(session->id), std::move(session->credential)};
       }
+      // A TEST NODE'S VAULT ASKS FOR NO TOUCH, OF ANYBODY (VAULT.md, section
+      // 9): it was opened by the node's test option, and a key or a passkey
+      // that was set up there waits in it and unlocks nothing, so no touch
+      // of it is one the vault would take. A session there keeps its id
+      // (what it begins is its own) and is asked for no touch. This is the
+      // vault's word and nothing about the request: WHO MAY ASK AT ALL is
+      // the caller's to have checked first (x-admin's admin check).
       if (development())
-         return VaultActor{};
-      return {};
+      {
+         if (!actor)
+            return VaultActor{};
+         actor->credential.reset();
+      }
+      return actor;
    }
 
    std::optional<HttpReply> grantSignature(const VaultActor&       actor,
@@ -2403,8 +2415,9 @@ namespace LocalService::AdminLogin
       NodeVault::Request request{.method = "grant-signature"};
       if (actor.credential.has_value() != (touch != nullptr))
          return fail(HttpStatus::badRequest,
-                     actor.credential ? "The passkey's touch is missing"
-                                      : "This node asks for no touch");
+                     !actor.credential ? "This node asks for no touch"
+                     : keyNode()       ? "The secret key's touch is missing"
+                                       : "The passkey's touch is missing");
       if (actor.credential)
       {
          if (!touch->as_object() || touch->as_object()->size() != 2)
@@ -2468,13 +2481,20 @@ namespace LocalService::AdminLogin
 
       // A chain account appointed as admin administers the node and never
       // the vault (VAULT.md section 3): everything but reading its state is
-      // for a session that a passkey made, from the admin host's own pages.
+      // for a session that a passkey or a secret key made, from the admin
+      // host's own pages.
       auto credential = passkeyOf(req);
-      // A test node (--insecure-test-mode) has no passkey and its vault
-      // asks for no touch (VAULT.md, section 9): there, what is done to a
-      // name in the vault is done for whoever is the node's admin, which
-      // is its socket.
-      if (!credential && !labelledMethod.empty() && development())
+      // BUT A TEST NODE'S VAULT (--insecure-test-mode; the vault's own word
+      // `development`) ASKS FOR NO TOUCH (VAULT.md, section 9), and there
+      // what is done to a name in the vault is done for whoever passed the
+      // admin check above: the node's socket, a chain account appointed as
+      // admin, and an admin who signed in with a passkey or a secret key.
+      // The last is asked for no touch either: what was set up on a test
+      // node waits in its vault and unlocks nothing, so a touch of it would
+      // be none the vault takes, and the admin who signed in from a browser
+      // could change nothing. On any other node the vault does not say
+      // `development`, and nothing here applies.
+      if (!labelledMethod.empty() && development())
          return vaultLabelled(req, labelledMethod, {});
       // POST /vault/account-key {"label": "node.account.<name>"}: the public
       // key of a key of the vault's that signs for a chain account (the

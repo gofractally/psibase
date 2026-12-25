@@ -95,21 +95,30 @@ namespace LocalService::AdminLogin
    /// The routes of the node's vault, /vault and under /vault/
    /// (rust/node/psinode/VAULT.md, section 6). `authorized` says whether
    /// the request passes x-admin's admin check: any admin reads the state;
-   /// everything else is a passkey session's, from the admin host's own
-   /// pages.
+   /// everything else is for a session that a passkey or a secret key made,
+   /// from the admin host's own pages, with a touch. On a test node, whose
+   /// vault says `development` and asks for no touch, a change to a name
+   /// in the vault is made for any request that passes the admin check,
+   /// with no touch.
    std::optional<psibase::HttpReply> serveVault(const psibase::HttpRequest&  req,
                                                 const std::function<bool()>& authorized);
 
    /// WHO HAS THE NODE'S VAULT ACT, for x-admin's own handlers that ask it
-   /// for an admin (the hand-over, Handover.cpp). On a node a passkey
-   /// unlocks: the passkey's session the request carries (`credential`,
-   /// and `session`, the session's id), from the admin host's own pages;
-   /// what it asks of the vault needs a touch. On a test node
-   /// (--insecure-test-mode) with no such session: no credential and an
-   /// empty `session`; the vault asks for no touch there and the request
-   /// is the node's socket's. Nothing for anybody else: a chain account
-   /// appointed as admin, a token, a socket of a node that is not a test
-   /// node.
+   /// for an admin (the hand-over, Handover.cpp). THE CALLER CHECKS FIRST
+   /// THAT THE REQUEST IS AN ADMIN'S (x-admin's admin check): this does
+   /// not.
+   ///
+   /// On a node a passkey or a secret key unlocks: the session the request
+   /// carries (`credential`, the admin's identifier, and `session`, the
+   /// session's id), from the admin host's own pages; what it asks of the
+   /// vault needs a touch. Nothing for anybody else there: a chain account
+   /// appointed as admin, a token, the node's socket.
+   ///
+   /// On a test node (--insecure-test-mode; the vault says `development`)
+   /// the vault asks for no touch of anybody: no `credential`, and
+   /// `session` is the id of the session the request carries, or empty
+   /// for an admin by other means (the node's socket, a chain account
+   /// appointed as admin).
    struct VaultActor
    {
       std::string                      session;

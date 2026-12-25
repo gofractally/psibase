@@ -30,9 +30,10 @@
 // A secret's value goes to the node in that one request and is kept
 // nowhere on the page: not in state, not in storage, not in an error.
 //
-// A TEST NODE (started with --insecure-test-mode; the view says
-// `development`) has no passkey and its vault asks for no touch: there the
-// change is sent without one.
+// A TEST NODE'S VAULT (the node was started with --insecure-test-mode; the
+// view says `development`) asks for no touch, whoever the admin is and
+// however they signed in: there the change is sent without one, and
+// nobody is asked for a passkey or a secret key.
 import {
     AdminLoginError,
     KEY_NOT_SEALED,

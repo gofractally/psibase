@@ -28,7 +28,7 @@ What is made from the key and how a sign-in is proved is in `rust/node/psinode/V
 
 To sign in to a test node from a browser without a passkey prompt, set its admin up as a secret key, as on any other node: start it with `PSIBASE_ADMIN_ENROLL_PASSWORD` set, open its `x-admin` page, choose "Other options" and give the one-time password. A test node has no password of its own.
 
-A test node's vault is already open, by the node's test option and not by the key. The key is recorded there as an admin that waits to be approved, as a passkey enrolled on a test node is: its session administers the node, and changes to what the vault holds are made over the socket.
+A test node's vault is already open, by the node's test option and not by the key. The key is recorded there as an admin that waits, as a passkey enrolled on a test node is, and unlocks nothing. A test node's vault asks for no touch, so the admin who signed in administers the node and changes what its vault holds from the admin page, without being asked for the key again; the page shows "Development vault" for as long as that is so. On a node that is not a test node every change to the vault asks for the key.
 
 ## Configuration Options
 

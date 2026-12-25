@@ -481,6 +481,17 @@ configuration is opened at the next start, and is refused there.
   checks catch the usual mistakes; they do not make the option safe (a
   proxy can give a node any name), which is why it is not for a node
   that is not a developer's own.
+- Who changes a test node's vault: any request that passes x-admin's
+  admin check, with no touch. That is the node's socket, a chain account
+  appointed as admin, and an admin who signed in from a browser with a
+  passkey or a secret key. A passkey or a key that is set up on a test
+  node is recorded by its vault and waits there (the vault was made by
+  the option, and nobody approves it), so a touch of it would be none the
+  vault takes: x-admin asks its session for none, and the admin page
+  sends none. It goes by the vault's word `development` and by nothing
+  about the request. On a node whose vault does not say it, nothing of
+  this applies: a session changes nothing without its touch, and a chain
+  account appointed as admin never administers the vault (section 3).
 - `PSINODE_DEV_VAULT_SECRET`, the variable that did this before the
   option, is refused by name: a node that finds it in its environment
   says so and stops.
