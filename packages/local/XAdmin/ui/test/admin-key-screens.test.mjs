@@ -19,6 +19,8 @@ import test, { mock } from "node:test";
 
 import { AdminKeyError, KEY_FAULTS } from "../src/lib/admin-key.ts";
 import { KEEP_FIRST, finishMadeKey, keyNotGiven, makeAdminKey, setUpOwnKey, signInByKey } from "../src/lib/admin-key-setup.ts";
+// (By name through the module: a step that is not there yet fails its own case and no other.)
+import * as steps from "../src/lib/admin-key-setup.ts";
 import { AdminLoginError, wasCancelled } from "../src/lib/admin-login.ts";
 
 const vectors = JSON.parse(readFileSync(new URL("../../../../../libraries/psibase/common/tests/wif-vectors.json", import.meta.url), "utf8"));
@@ -133,6 +135,88 @@ test("signing in with the key: only a well-formed key is sent, the node's answer
     assert.equal(hex(refusing.key), "00".repeat(32));
 });
 
+// ------------------------------------------------------------------ a typed key does not stay in its field
+
+/** A field as the steps use one: all they need of it is what it holds. */
+const fieldOf = (text) => ({ value: text });
+const OTHER = "KzemDKfhswSFieJS1XgU29YjknoABw1wW8BjeXVA3eAnkWMXJ7Di";
+const MISTYPED = `${TEXT.slice(0, 20)}${TEXT[20] === "x" ? "y" : "x"}${TEXT.slice(21)}`;
+
+test("a typed key is taken out of its field as it is read: the sign-in's field is empty whatever the node says", async () => {
+    // The fault: the key's text left in the document while the tab is open, after a sign-in that keeps the screen up.
+    const seen = [];
+    const watching = (field, n) => ({ signInKey: async (key) => (seen.push(field.value), n.signInKey(key)) });
+    // The right key: signed in, and the field was empty BEFORE the node was asked.
+    let field = fieldOf(TEXT);
+    let n = node();
+    assert.deepEqual(await steps.signInByKeyTyped(watching(field, n), field), { answer: "unlocked" });
+    assert.deepEqual(seen, [""], "the field still held the key while the node was asked");
+    assert.equal(field.value, "");
+    assert.deepEqual(n.asked, [["signInKey", BYTES]]);
+    // A well-formed key that is not the admin's: the node's answer keeps the screen up, and the field is empty.
+    field = fieldOf(OTHER);
+    assert.equal((await steps.signInByKeyTyped(n, field)).answer, "refused");
+    assert.equal(field.value, "");
+    // The vault's answers that keep the screen up after a sign-in (a key that waits, too many wrong tries).
+    for (const kept of [{ answer: "waiting", words: "This secret key is waiting." }, { answer: "refused", words: "Too many wrong tries; wait 4 seconds." }]) {
+        field = fieldOf(TEXT);
+        assert.deepEqual(await steps.signInByKeyTyped({ signInKey: async () => kept }, field), kept);
+        assert.equal(field.value, "", kept.words);
+    }
+    // The node refuses the request, or does not answer at all.
+    for (const thrown of [new AdminLoginError(429, "Too many wrong tries; wait 4 seconds."), new TypeError("Failed to fetch")]) {
+        field = fieldOf(TEXT);
+        await assert.rejects(steps.signInByKeyTyped({ signInKey: async () => Promise.reject(thrown) }, field), (e) => e === thrown);
+        assert.equal(field.value, "", thrown.message);
+    }
+    // A text that is no key (one character wrong: all but the key): refused on the page, nothing is sent, and it is not left there either.
+    n = node();
+    field = fieldOf(MISTYPED);
+    await assert.rejects(steps.signInByKeyTyped(n, field), AdminKeyError);
+    assert.equal(field.value, "");
+    assert.deepEqual(n.asked, []);
+    // Nothing typed: said so, and the node is asked nothing.
+    for (const empty of [fieldOf(""), fieldOf("  \n"), null, undefined]) {
+        await assert.rejects(steps.signInByKeyTyped(n, empty), (e) => e instanceof Error && e.message === steps.NO_KEY_TYPED);
+        if (empty) assert.equal(empty.value, "");
+    }
+    assert.deepEqual(n.asked, []);
+    assert.equal(steps.NO_KEY_TYPED, "Paste or type the secret key first.");
+});
+
+test("a typed key is taken out of its field as it is read: the field of a key of one's own, and the box at a change", async () => {
+    // A key of one's own, set up: the field was empty before the node was asked, and is afterwards.
+    const seen = [];
+    let field = fieldOf(` ${TEXT}\n`);
+    let n = node();
+    assert.deepEqual(await steps.setUpOwnKeyTyped({ enrollKey: async (password, key) => (seen.push(field.value), n.enrollKey(password, key)) }, PASSWORD, field), { answer: "made" });
+    assert.deepEqual(seen, [""]);
+    assert.equal(field.value, "");
+    assert.deepEqual(n.asked, [["enrollKey", PASSWORD, BYTES]]);
+    // A wrong one-time password with a good key: the screen stays up to have the password typed again, WITHOUT the key in it.
+    n = node();
+    field = fieldOf(TEXT);
+    await assert.rejects(steps.setUpOwnKeyTyped(n, "wrong", field), (e) => e instanceof AdminLoginError && e.message === "Wrong password.");
+    assert.equal(field.value, "");
+    assert.equal(n.spent, false);
+    // A text that is no key, and nothing typed.
+    field = fieldOf(MISTYPED);
+    await assert.rejects(steps.setUpOwnKeyTyped(n, PASSWORD, field), AdminKeyError);
+    assert.equal(field.value, "");
+    await assert.rejects(steps.setUpOwnKeyTyped(n, PASSWORD, fieldOf("")), (e) => e.message === steps.NO_KEY_TYPED);
+    assert.equal(n.asked.length, 1, "the node was asked something with a text that is no key");
+
+    // The box "Secret key to confirm": the key's 32 bytes for whoever asked, and the field empty; a text that is no key is not left in it.
+    field = fieldOf(TEXT);
+    const bytes = await steps.confirmKeyTyped(field);
+    assert.equal(hex(bytes), BYTES);
+    assert.equal(field.value, "");
+    field = fieldOf(MISTYPED);
+    await assert.rejects(steps.confirmKeyTyped(field), AdminKeyError);
+    assert.equal(field.value, "");
+    await assert.rejects(steps.confirmKeyTyped(fieldOf(" ")), (e) => e.message === steps.NO_KEY_TYPED);
+});
+
 test("the box that asks for the key at a change: closing it is a prompt that was closed, and nothing was changed", () => {
     const closed = keyNotGiven();
     assert.ok(closed instanceof Error);
@@ -233,7 +317,13 @@ test("the screens have no place to keep a key: no storage, no address, no log, n
     assert.doesNotMatch(screens, /localStorage|sessionStorage|indexedDB|cookie|console\.|history\.|location\.(href|hash|search|assign|replace)|URLSearchParams|pushState|setTimeout|setInterval|requestAnimationFrame|useQuery|queryClient/);
     // What goes to the node goes through the steps that were run above, and through nothing else.
     assert.doesNotMatch(screens, /\bfetch\(|\.enrollKey\(|\.signInKey\(|\.keyPassword\(/);
-    for (const step of ["makeAdminKey(", "finishMadeKey(", "setUpOwnKey(", "signInByKey("]) assert.ok(screens.includes(step), step);
+    for (const step of ["makeAdminKey(", "finishMadeKey(", "setUpOwnKeyTyped(", "signInByKeyTyped(", "confirmKeyTyped("]) assert.ok(screens.includes(step), step);
+    // A TYPED KEY IS READ ONLY BY THE STEPS THAT EMPTY ITS FIELD AS THEY READ IT (run above): the screens hand them the
+    // field, and never read what it holds themselves. All a screen does to a field's text is empty it.
+    assert.doesNotMatch(screens, /\bsetUpOwnKey\(|\bsignInByKey\(|\breadKey\(/);
+    const touched = screens.match(/\.current\??\.value[^\n]*/g) ?? [];
+    for (const use of touched) assert.match(use, /^\.current\.value = "";/, `a screen reads a key's field itself: ${use}`);
+    for (const handed of ["setUpOwnKeyTyped(node, password, own.current)", "signInByKeyTyped(node, field.current)", "confirmKeyTyped(field.current)"]) assert.ok(screens.replace(/\s+/g, " ").includes(handed), handed);
     // The key's text is in no state that outlives its screen: the file has nothing at module level that can change.
     for (const line of screens.split("\n")) assert.doesNotMatch(line, /^(export\s+)?(let|var)\b/, line);
     // A typed key is read from its field when the form is sent, and is not React state: no state is set from a key field's typing.
