@@ -494,9 +494,18 @@ async function stage1(context, narrow, scheme, tag) {
     // no amount yet: the button asks for one, and is off
     ok((await w.value("#amount")) === "", "an amount is typed already");
     await w.refused("Enter an amount");
-    // 63900.1234 USD a BTC is 6.39001234 quote atoms a base atom: back from it on the grid is 817 * 2^-7 = 6.3828125
+    // 63900.1234 USD a BTC is 6.39001234 quote atoms a base atom: back from it on the grid is 817 * 2^-7 = 6.3828125.
+    // WHILE THE FIGURE IS TYPED the list says where an order with it rests: the field does not show that price yet
     await w.until("rests at 63,828.125", async () => (await w.count("#rests")) > 0 && (await w.text("#rests")) === "63,828.125");
+    const linesHigh = () => page.evaluate(() => Math.round(document.querySelector("#lines").getBoundingClientRect().height * 10) / 10);
+    const whileTyped = await linesHigh();
+    // THE FIELD LEFT (here by the press into Amount) TAKES THAT GRID PRICE ITSELF, written as the book writes a price;
+    // the line that said it is gone, for it would say the field's own figure twice; and its room stays, empty, at the
+    // list's foot: the list is as high as it was, and nothing under it has moved
     await w.type("#amount", "0.01");
+    await w.until("the price's field, left, has the grid's price for a purchase: 63,828.13", async () => (await w.value("#price")) === "63,828.13");
+    ok((await w.count("#r-rests")) === 0, '"Rests at" is still said with the grid\'s price in the field: the field\'s own figure a second time');
+    ok((await linesHigh()) === whileTyped, `the list under the fields is ${await linesHigh()} px high with the grid's price in the field, and was ${whileTyped} while the figure was typed: what is under it moved`);
     await w.until("you pay 638.2813 USD", async () => (await w.text("#est")).startsWith("638.2813"));
     ok((await w.value("#total")) !== "", "the total does not follow the amount");
     await w.goes("0.01 BTC");

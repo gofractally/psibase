@@ -4,12 +4,12 @@
 // from what was typed), what is returned. Refusals are the service's own,
 // shown in a person's words: while an order would be refused now the button
 // is off and says why itself, before any press.
-import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type FocusEvent, Fragment, type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import type { Balance, Level, Market, Mode, OrderInput, OrderKind, Ppm, Price, Quantity, Quote, Ratio, Side } from "../hooks";
+import type { Balance, ExHooks, Level, Market, MarketId, Mode, OrderInput, OrderKind, ParsedPrice, Ppm, Price, Quantity, Quote, Ratio, Side } from "../hooks";
 import { clean, fieldText, parseAmount, pct, shortStamp, stamp, totalOf, totalText, typedStamp, typedTime } from "../lib/num";
 import { hold } from "../lib/held";
-import { quoteFloor, withinReach } from "../lib/price";
+import { gridRatio, onGrid, outsideGrid, quoteFloor, withinReach } from "../lib/price";
 import { first } from "../lib/history";
 import { unreadSaid } from "../lib/failure";
 import { useKept, useLive, useNarrow } from "../lib/use";
@@ -96,6 +96,106 @@ export function useMarketTotal(on: boolean, q: Quote | null | undefined, form: {
 }
 
 /**
+ * A price as a form reads it: the plugin's reading of the figure typed, or the form's own of a grid price it keeps.
+ * `off`: the figure in the field is not the grid price an order with it rests at.
+ */
+export type PriceRead = ParsedPrice & { off: boolean };
+/** What the button says of a limit order's figure that is outside the grid (the plugin reads no price of it). */
+export const BELOW_GRID = "Price is below the lowest here";
+export const ABOVE_GRID = "Price is above the highest here";
+/** Those words for a figure typed, or null: the figure is inside the grid, or is none. */
+export const outsideSays = (text: string, basePrecision: number, quotePrecision: number): string | null => {
+    const where = outsideGrid(text, basePrecision, quotePrecision);
+    return where === "below" ? BELOW_GRID : where === "above" ? ABOVE_GRID : null;
+};
+/**
+ * THE PRICE FIELD OF A LIMIT ORDER SHOWS THE PRICE THE ORDER RESTS AT (both forms'). An order rests on the market's
+ * grid of prices. A FIGURE THAT IS NOT ON THE GRID IS IN THE FIELD ONLY WHILE IT IS TYPED: when the field is left
+ * (another control pressed or reached, the window left, Enter) the field itself takes the grid price of the order's
+ * side, a sale the nearest at or above the figure, a purchase the nearest at or below it, as soon as the plugin has
+ * read the figure. Nobody is asked to correct anything, and nothing is refused for it.
+ * THE ORDER IS AT THAT GRID PRICE FROM THE FIRST KEY: what a form asks of an order, says of it and sends is the order
+ * at the price it rests at (`parsedAsked.limit`). So leaving the field changes the field's text and nothing else: no
+ * reading is asked anew, the button stays as it was, and the press that ends the typing is that press.
+ * THE FORM KEEPS THE GRID PRICE ITSELF, BESIDE THE TEXT (`exact`). The field writes a price as the book writes it,
+ * rounded to the places a price of the market is read with (`write`), and a grid price can need more places than
+ * that: read again as a figure typed, the rounded text rests one grid position off for one of the two sides (a sale
+ * above it where it was rounded up, a purchase below it where it was rounded down). While a price is kept the order
+ * goes at THAT price, for either side, whatever places its text has, and the plugin is not asked to read the text.
+ * KEPT: the grid price taken at leaving the field, and every price a form itself writes there, each of them a grid
+ * price (`take`: one pressed in the book, the one the form begins with, one a refusal offers). DROPPED BY ANY CHANGE
+ * OF THE TEXT BY THE PERSON (`typed`) and by nothing else: not by the side, the amount or the kind of order; another
+ * market has none.
+ * A FIGURE OUTSIDE THE GRID (`outside`: as typed it is below the grid's lowest price or above its highest) HAS NO
+ * PRICE THERE, for either side: the reading is none at once, the field takes nothing and the figure stays as it was
+ * typed. The plugin is not asked to read it: a figure too long for an order is brought back toward its side by what
+ * reads it, and a purchase would be read at a price far under the one typed.
+ * A STOP'S TRIGGER IS NO RESTING PRICE (`limit` false): it is read as it is typed and is never taken to the grid.
+ * `asks`: the field is read at all (a market order has none). `name`: the live query's (each form its own).
+ * `left`: as the form opens, the field holds a figure nobody is typing (the address gave it). `follow`: the field has
+ * taken a price at being left; the form's Total follows it.
+ */
+export function useGridPrice(o: {
+    hooks: Pick<ExHooks, "parse_price">; market: MarketId; side: Side; name: string; asks: boolean; limit: boolean; outside: boolean;
+    price: string; setPrice: (text: string) => void; write: (at: Price) => string; follow: (at: Price) => void; left?: boolean;
+}) {
+    const [kept, setKept] = useState<{ market: MarketId; at: Price } | null>(null);
+    /** The field was left (or its figure is not the person's) since its text last changed under their hand, and has not taken its grid price yet. */
+    const [left, setLeft] = useState(o.left ?? false);
+    const exact = o.limit && kept !== null && kept.market === o.market ? kept.at : null;
+    const limit = o.limit, outside = limit && o.outside && !exact; // prettier-ignore
+    const read = useLive(`${o.name}:${o.market}:${o.side}:${o.price}`, o.asks && o.price && !exact && !outside ? () => o.hooks.parse_price(o.market, o.side, o.price) : null);
+    // (the same reading is the same object from one drawing to the next: the forms keep the reading in hand by it)
+    const parsedAsked = useMemo((): PriceRead | null | undefined => {
+        if (exact) return { limit: gridRatio(exact), rests_at: exact, shown: "", off: false };
+        if (outside) return null;
+        if (!read) return read;
+        return limit ? { ...read, limit: gridRatio(read.rests_at), off: !onGrid(read.limit, read.rests_at) } : { ...read, off: false };
+    }, [exact, outside, read, limit]);
+    /** A grid price goes into the field and is kept: written as the field writes a price, or as `text`. */
+    const take = (at: Price, text: string = o.write(at)) => {
+        setKept({ market: o.market, at });
+        o.setPrice(text);
+    };
+    // THE FIELD WAS LEFT WITH A FIGURE OF THE PERSON'S OWN, AND THE PLUGIN HAS READ IT: the field takes the grid price.
+    // A figure that is on the grid stays as it was typed, and is kept like any grid price. ONCE: the leaving is done
+    // with. (Set while drawing: React draws the form again at once, before anything of this pass is shown.)
+    if (left && limit && !exact && read) {
+        take(read.rests_at, onGrid(read.limit, read.rests_at) ? o.price : undefined);
+        setLeft(false);
+        o.follow(read.rests_at);
+    }
+    const leave = () => setLeft(true);
+    // A PRESS ELSEWHERE LEAVES THE FIELD, whether or not the browser takes the focus from it: not every browser gives a
+    // pressed button the focus, and one that does not may leave it in the field. (`box`: the field, from when it last
+    // took the focus; a press on the field's own label is a press in the field.)
+    const box = useRef<HTMLInputElement | null>(null);
+    useEffect(() => {
+        const down = (e: Event) => {
+            const field = box.current;
+            if (field && e.target instanceof Node && !(field.closest("label") ?? field).contains(e.target)) setLeft(true);
+        };
+        document.addEventListener("pointerdown", down);
+        return () => document.removeEventListener("pointerdown", down);
+    }, []);
+    return {
+        exact,
+        parsedAsked,
+        take,
+        /** The person changed the field's text: the figure is theirs, and nothing is kept for it. */
+        typed: () => { setKept(null); setLeft(false); }, // prettier-ignore
+        /** The form wrote a figure that is no grid price (the last trade's, where the book has no order to begin from): nobody is typing it. */
+        given: (text: string) => { setKept(null); o.setPrice(text); setLeft(true); }, // prettier-ignore
+        /** For the field: it is left by losing the focus, by a press elsewhere (above), and by Enter (not the Enter that ends a word being composed). */
+        field: {
+            onFocus: (e: FocusEvent<HTMLInputElement>) => void (box.current = e.currentTarget),
+            onBlur: leave,
+            onKeyDown: (e: KeyboardEvent<HTMLInputElement>) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) leave(); }, // prettier-ignore
+        },
+    };
+}
+
+/**
  * The form's kept box: the ref the form gives to it (see `keep`). AND A CONTROL OF THE FORM THAT TAKES THE FOCUS IS
  * BROUGHT WHOLLY ABOVE THE BOX by the page itself (a browser brings what has the focus its own way: one of them only
  * the line that is typed in, leaving the field's edge under the box): at once where a key or the page gave the focus;
@@ -164,6 +264,7 @@ export function useKeptBox() {
  * `toWindow` false (this form's): the window holds nothing, and the form scrolls under its button as it did; only a
  * line more than the places have room for is scrolled to (below: the room is never more than the places').
  * HOW MANY WHOLE LINES THE HELD BOX SHOWS is said on it (`data-room`).
+ * A PLACE KEPT EMPTY at the list's foot (`.blank`) gives its room up before any line is held: see the measure.
  */
 export function useHeldLines(keeps: readonly (readonly string[])[], toWindow = true) {
     const lines = useRef<HTMLDivElement>(null);
@@ -188,6 +289,13 @@ export function useHeldLines(keeps: readonly (readonly string[])[], toWindow = t
             if (line.hasAttribute("data-unit")) line.style.scrollMarginTop = line.style.scrollMarginBottom = "";
             for (const mark of ["data-kept", "data-unit"]) line.removeAttribute(mark);
         }
+        // A PLACE KEPT EMPTY (`.blank`) IS ROOM, AND NO LINE TO SCROLL TO: where the window has not the room of the list
+        // as it stands, the empty place gives its room up first, before any line is held (it is then not drawn, and is
+        // none of the lines measured below). Tried anew at every measure, with the place drawn.
+        const blanks = rows.filter((line) => line.classList.contains("blank"));
+        for (const blank of blanks) blank.style.display = "";
+        // (to the half pixel a browser rounds by, as the lines themselves are held: lib/held.ts)
+        if (blanks.length && room() + 0.5 < el.getBoundingClientRect().height) for (const blank of blanks) blank.style.display = "none";
         const box = el.getBoundingClientRect(), style = getComputedStyle(el), under = (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0), gap = parseFloat(style.rowGap) || 0; // prettier-ignore
         const drawn = rows.map((line) => ({ line, box: line.getBoundingClientRect() })).filter((line) => line.box.height > 0);
         // (each line: how high it is, and the gap over it AS IT STANDS under the line before it: a surcharge's line stands closer under its fee than a line of its own)
@@ -336,8 +444,12 @@ export function useShown(id: string, shows: string) {
     }, [id, shows]);
 }
 
-/** THE SPOT FORM'S LINES THAT LEAVE LAST where its list is held: what is paid or got, then the fee with its surcharge right under it (`useHeldLines`). */
-const KEEPS = [["r-est"], ["r-fee", "r-surcharge"]];
+/**
+ * THE SPOT FORM'S LINES THAT LEAVE LAST where its list is held: what is paid or got, then the fee with its surcharge
+ * right under it, then where the order rests, which is on the list only while a figure off the grid is typed and is
+ * then the line that says why what is paid or got is not the amount at the figure in the field (`useHeldLines`).
+ */
+const KEEPS = [["r-est"], ["r-fee", "r-surcharge"], ["r-rests"]];
 
 export function OrderForm(props: {
     market: Market; book: Level[]; balances: Balance[]; orderCount: number;
@@ -394,6 +506,23 @@ export function OrderForm(props: {
     const priceField = (v: number) => (v ? String(+v.toFixed(Math.max(px.decimals, 2))) : "");
     const totalPlaces = Math.max(px.decimals, 2);
     const totalField = (amount: number, at: number) => totalOf(amount, at, px.qp, totalPlaces);
+    /**
+     * The amount at a grid price the form keeps: at THAT price exactly, cut at the token's unit as every total is.
+     * Never the amount at the figure the field writes the price with, which is rounded: the Total would then say
+     * another figure than what the order pays or gets.
+     */
+    const totalAt = (amountTyped: string, at: Price) => totalText(quoteFloor(parseAmount(amountTyped, px.bp), at), px.qp, totalPlaces);
+    // (A LIMIT ORDER'S FIGURE OUTSIDE THE GRID: the button says what is true of it, that it is below the lowest or above
+    // the highest price this market takes; it does not ask for a price that is there. Null: the figure is inside.)
+    const outside = type === "limit" ? outsideSays(price, px.bp, px.qp) : null;
+    // THE PRICE THE ORDER RESTS AT (`useGridPrice`): what the plugin reads of the figure typed, or the grid price the
+    // form keeps beside the field's text (`exact`); and what the field does when it is left.
+    const grid = useGridPrice({
+        hooks, market: market.id, side, name: "pp", asks: type !== "market", limit: type === "limit", outside: outside !== null, price, setPrice,
+        write: (at) => priceField(px.num(at)),
+        follow: (at) => { if (Number(amountText)) setTotal(totalAt(amountText, at)); },
+    }); // prettier-ignore
+    const exact = grid.exact;
     /** The person has typed a price: it is theirs, and is not replaced. */
     const typed = useRef(false);
     /** Which of the amount and the total the person gave last: the other is worked out from it. */
@@ -407,18 +536,20 @@ export function OrderForm(props: {
     }, [market.id]);
     useEffect(() => {
         if (typed.current) return;
+        // (a price of the book is a grid price, kept as it is; with no order to begin from, the last trade's price, which the field then takes to the grid)
         const p = bestOf(buy ? "BUY" : "SELL");
-        setPrice(p ? priceField(px.num(p)) : priceField(px.last));
+        if (p) grid.take(p);
+        else grid.given(priceField(px.last));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [market.id, known, buy]);
+    // A PRICE PRESSED IN THE BOOK IS THE ORDER'S PRICE, for either side: a sale at a pressed bid rests AT that bid, a
+    // purchase at a pressed ask AT that ask (the form keeps the price itself, whatever places the field writes it with).
     useEffect(() => {
         if (!props.picked) return;
-        const v = px.num(props.picked.price);
         if (type === "market") setType("limit");
         typed.current = true;
-        setPrice(priceField(v));
-        const a = Number(amountText) || 0;
-        if (a) setTotal(totalField(a, v));
+        grid.take(props.picked.price);
+        if (Number(amountText)) setTotal(totalAt(amountText, props.picked.price));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [props.picked?.n]);
     // The (i)'s note is closed by a press anywhere else. (Not every browser gives a pressed button the focus: that the
@@ -434,8 +565,10 @@ export function OrderForm(props: {
 
     // ---- what was typed, as the plugin reads it
     const amount = parseAmount(amountText, px.bp);
-    // (A reading of a price: undefined while the plugin has not answered; null: it answered that this is no price.)
-    const parsedAsked = useLive(`pp:${market.id}:${side}:${price}`, type !== "market" && price ? () => hooks.parse_price(market.id, side, price) : null);
+    // (A reading of a price: undefined while the plugin has not answered; null: it answered that this is no price. A
+    // limit order's is of the order AT THE GRID PRICE it rests at, from the first key; of a price the form keeps it is
+    // the form's own, at once: `useGridPrice`.)
+    const parsedAsked = grid.parsedAsked;
     // a market order's worst price: from what is offered now, unless the person typed one
     const autoWorst = useMemo(() => {
         const ref = bestNumber(buy ? "SELL" : "BUY") || px.last;
@@ -512,11 +645,18 @@ export function OrderForm(props: {
     }, [lendPrice]);
 
     // ---- the fields
-    const refPrice = () => (type === "market" ? bestNumber(buy ? "SELL" : "BUY") || px.last : Number(price) || 0);
+    const refPrice = () => (type === "market" ? bestNumber(buy ? "SELL" : "BUY") || px.last : exact ? px.num(exact) : Number(price) || 0);
+    /** A limit order's Total of an amount: at the grid price the form keeps, exactly; else the amount at the figure in the field. */
+    const totalNow = (amountTyped: string) => (exact ? totalAt(amountTyped, exact) : totalField(Number(amountTyped) || 0, refPrice()));
     const typePrice = (text: string) => {
         const v = clean(text, px.typed);
         typed.current = true;
-        setPrice(v); setMsg(""); // prettier-ignore
+        setMsg("");
+        // (a key that leaves the figure as it was changes nothing: not what the form keeps for it, and not the Total)
+        if (v === price) return;
+        // ANY CHANGE OF THE TEXT BY THE PERSON (a key, a paste, a cut, a drop) makes the figure theirs: the form keeps no price for it.
+        grid.typed();
+        setPrice(v);
         const a = Number(amountText) || 0;
         if (a) setTotal(totalField(a, Number(v) || 0));
     };
@@ -527,7 +667,7 @@ export function OrderForm(props: {
         const v = clean(text, px.bp);
         last.current = "amount";
         setAmount(v); setMsg(""); // prettier-ignore
-        if (type !== "market") setTotal(totalField(Number(v) || 0, refPrice()));
+        if (type !== "market") setTotal(totalNow(v));
         else if (!(Number(v) > 0)) setTotal("");
     };
     const typeTotal = (text: string) => {
@@ -545,7 +685,7 @@ export function OrderForm(props: {
         const a = Number(amountText) || 0;
         if (!a || type === "stop") return;
         last.current = "amount";
-        if (type === "limit") setTotal(totalField(a, Number(price) || 0));
+        if (type === "limit") setTotal(totalNow(amountText));
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [type]);
     useMarketTotal(type === "market", said, { last, amount, total, bp: px.bp, qp: px.qp, write: (atoms) => totalText(atoms, px.qp, totalPlaces), setAmount, setTotal });
@@ -576,7 +716,8 @@ export function OrderForm(props: {
             const v = Math.floor(most * (part / 100) * 1e6) / 1e6;
             last.current = "amount";
             setAmount(v ? String(v) : "");
-            if (type !== "market" || !v) setTotal(totalField(v, p));
+            // (at the grid price the form keeps, exactly; else at the figure in the field)
+            if (type !== "market" || !v) setTotal(exact && v ? totalAt(String(v), exact) : totalField(v, p));
             setMsg("");
         };
         let most = Math.floor(a * 1e6) / 1e6;
@@ -596,6 +737,18 @@ export function OrderForm(props: {
     const charged = (atoms: Quantity) => (buy ? <>{px.quote(atoms, px.qp)} <Tok t={market.quote} m={market} /></> : <>{px.base(atoms, px.bp)} <Tok t={market.base} m={market} /></>); // prettier-ignore
     // (a limit order: something of it trades now; something of it waits, or it is not known yet that nothing does)
     const fills = type === "limit" && amount > 0n && !!q && q.base > 0n, rests = type === "limit" && !!parsed && (!q || q.rests > 0n || amount === 0n); // prettier-ignore
+    // "FILLS TO" SAYS THE PRICE THE ORDER IS AT, the grid price of the reading in hand: as far as the order takes the
+    // market, and no further. WHILE A FIGURE THAT IS NO GRID PRICE IS TYPED IT IS NOT THAT FIGURE (a purchase typed at
+    // 64,100 goes at 64,062.50 and takes nothing above it): the line then says the order's price as "Rests at" writes
+    // the same price.
+    const fillsSays = !parsed ? "—" : parsed.off ? px.rests(parsed.shown) : px.grid(parsed.rests_at);
+    // "RESTS AT" IS SAID ONLY WHILE A FIGURE THAT IS NOT A GRID PRICE IS TYPED: it is then the line that says why what
+    // is paid or got is not the amount at the figure in the field. With a grid price in the field (one the form keeps,
+    // or one typed in full) the line would say the field's own figure a second time, and is not drawn; nor is it of
+    // an empty field, or of a figure the plugin reads no price of. Until the plugin has read a figure just typed the
+    // line stands, with what it said last or a dash.
+    const restsSaid = type === "limit" && !exact && !!price && (parsedAsked === undefined || !!parsedAsked?.off);
+    const restsDrawn = restsSaid && (!fills || rests), restsSays = parsed?.off && rests ? px.rests(parsed.shown) : null; // prettier-ignore
     // YOU PAY IS THE QUOTE'S: what the order takes, as the plugin says it (the trade, the fee and what is charged over
     // it, what waits): no sum of the page's. YOU GET, of a sale, is in the other token, which the quote says no one
     // figure of: what it trades for, and what the part that waits would bring at its price.
@@ -608,7 +761,9 @@ export function OrderForm(props: {
     const under = !!q && underMinimum(q);
     // THE ROOM OF A LINE THAT IS NOT SAID (how far one order reaches, at a book with no such end for one order) IS TAKEN
     // BY THE FIRST LINE THAT IS SELDOM THERE: a surcharge within the fee, else what the order hands back.
-    const spare = type === "market" && !reachText;
+    // (and so is the room of where a limit order goes, where neither "Fills to" nor "Rests at" is said: the list is
+    // as high, and the button stands where it stood, when the field takes its grid price and "Rests at" goes)
+    const spare = (type === "market" && !reachText) || (type === "limit" && !fills && !restsDrawn);
     const surcharged = amount > 0n && !!q && q.fee > 0n && q.surcharge > 0n;
     const handsBack = type !== "stop" && !!q && q.returned > 0n && amount > 0n && !under;
     const tooSmall = (does: Quote): string | null => {
@@ -666,7 +821,9 @@ export function OrderForm(props: {
     // (undefined: the page does not know what the order as typed does: no reading of it has come. A stop has a price to be read and no reading of what it would do.)
     // (With the words: whether their cause is inside the fold. A market order's price is its worst price, which is.)
     const priceAsked: [string, boolean] = [noPrice, type === "market"];
-    const says: [string | null, boolean] | undefined = !settled || read === undefined ? undefined : read === null ? priceAsked : type === "stop" ? [null, false] : !q || (q.refused === "filled too little" && !part) ? undefined : [whyNot(q, part ?? null), causeFolded(q)];
+    // (no price read: of a limit order's figure outside the grid the words that say where it is, `outside`)
+    const noRead: [string, boolean] = outside !== null ? [outside, false] : priceAsked;
+    const says: [string | null, boolean] | undefined = !settled || read === undefined ? undefined : read === null ? noRead : type === "stop" ? [null, false] : !q || (q.refused === "filled too little" && !part) ? undefined : [whyNot(q, part ?? null), causeFolded(q)];
     const scope = `${page.user}:${market.id}:${side}:${type}:${kind}:${amount === 0n}`;
     const verdict = useKept(scope, says?.[0]), verdictFolded = useKept(scope, says?.[1]); // prettier-ignore
     // A READING THAT COULD NOT BE HAD: the button says so in the page's words for that kind of failure (`whyNot`), and
@@ -771,7 +928,7 @@ export function OrderForm(props: {
             {type !== "market" && (
                 <label className="fld" id="f-price">
                     {!narrow && <PriceLabel says={type === "stop" ? "Trigger price" : "Price"} />}
-                    <div className="inp">{narrow && <PriceLabel says={type === "stop" ? "Trigger price" : "Price"} />}<Figure id="price" placeholder="0" value={price} set={typePrice} places={px.typed} /><em><Tok t={market.quote} m={market} /></em></div>
+                    <div className="inp">{narrow && <PriceLabel says={type === "stop" ? "Trigger price" : "Price"} />}<Figure id="price" placeholder="0" value={price} set={typePrice} places={px.typed} {...grid.field} /><em><Tok t={market.quote} m={market} /></em></div>
                 </label>
             )}
             <label className={halves ? "fld half" : "fld"} id="f-amount">
@@ -861,8 +1018,8 @@ export function OrderForm(props: {
                 {type === "limit" && expires !== "none" && expiry() !== null && <div className="note" id="exp-does">{expiryWords("ARMED", stamp(expiry() ?? 0)).says} {WHILE_ANY_DEVICE}</div>}
                 {type === "stop" && limit && <div className="note" id="stop-does">{stopWords(!buy, "ARMED", true, px.text(px.ratio(limit)))?.says} {WHILE_THIS_DEVICE}</div>}
                 <div id="r-avail"><span>Available</span><b id="avail">{page.user && !lost ? <>{buy ? px.quote(have, px.qp) : px.base(have, px.bp)} <Tok t={buy ? market.quote : market.base} m={market} /></> : "—"}</b></div>
-                {fills && <div id="r-fills"><span>Fills to</span><b id="fills">{px.text(Number(price) || 0)}</b></div>}
-                {type === "limit" && (!fills || rests) && <div id="r-rests" data-extra={fills ? "" : undefined}><span>Rests at</span><b id="rests" className={parsed && rests ? "rest" : undefined}>{parsed && rests ? px.rests(parsed.shown) : "—"}</b></div>}
+                {fills && <div id="r-fills"><span>Fills to</span><b id="fills">{fillsSays}</b></div>}
+                {restsDrawn && <div id="r-rests" data-extra={fills ? "" : undefined}><span>Rests at</span><b id="rests" className={restsSays !== null ? "rest" : undefined}>{restsSays ?? "—"}</b></div>}
                 {type === "market" && <div id="r-avg"><span>Avg. price</span><b id="avg">{q && q.base > 0n ? px.text(px.ratio(q)) : "—"}</b></div>}
                 {type === "market" && reachText && <div id="r-reach"><span>One order reaches to</span><b id="reach">{reachText} now</b></div>}
                 {type !== "stop" && (

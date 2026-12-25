@@ -45,6 +45,8 @@ const type = async (selector: string, value: string) => {
         input.dispatchEvent(new Event("input", { bubbles: true }));
     });
 };
+/** A field is left: it loses the focus (to another control, or with the window). */
+const leave = (selector: string) => act(async () => void document.querySelector(selector)!.dispatchEvent(new Event("focusout", { bubbles: true })));
 
 // The margin play's market (1: token 1 with 4 places against token 2 with 2), and the person's account in it.
 const market = { ...said<Market[]>("markets", "markets")[0] };
@@ -321,6 +323,9 @@ describe("the margin order form, on a network", () => {
         await mount("type=limit&side=sell&price=220.1&amount=40", LIVE, quoting("quote-off-grid"), form);
         expect([go().disabled, text("#go"), text("#o-below"), text("#o-above")]).toEqual([true, "This price has too many digits here", "218.75", "225.00"]);
         expect([off.below, off.above]).toEqual([{ m: 560, x: -8 }, { m: 576, x: -8 }]);
+        // (a press on either fills the field with that price: the lower one, and then the upper one over it)
+        await press("#o-below");
+        expect((document.querySelector("#price") as HTMLInputElement).value).toBe("218.75");
         await press("#o-above");
         expect((document.querySelector("#price") as HTMLInputElement).value).toBe("225");
 
@@ -328,6 +333,59 @@ describe("the margin order form, on a network", () => {
             await mount("type=limit&side=sell&price=225&amount=40", LIVE, quoting(name), form);
             expect([name, go().disabled, text("#go"), document.querySelector("#offers")]).toEqual([name, true, says, null]);
         }
+    });
+
+    // ---- THE PRICE FIELD SHOWS THE PRICE THE ORDER RESTS AT (form.tsx `useGridPrice`; the spot form's own tests of it,
+    // with Enter, a press elsewhere, a paste and the two sides, are in app.test.tsx). Here the reader of a typed price
+    // says of every figure that an order with it rests at 225 (576 × 2^-8 of the smallest units): 225 itself is that
+    // price, and any other figure is none of the grid's.
+    describe("the price field and the grid's price", () => {
+        const value = (selector: string) => (document.querySelector(selector) as HTMLInputElement).value;
+        /** The lines of what the order does, each by its name; the room of a line that is not said has none: its class. */
+        const places = () => [...document.querySelectorAll("#mlines > div")].map((line) => line.id || line.className);
+        const go = () => document.querySelector("#go") as HTMLButtonElement;
+        const KEPT = ["r-borrow", "r-owed", "r-after", "r-liq", "r-est", "r-fee", "blank"];
+        const sent = (calls: unknown[][]) => calls.map((c) => [c[0], (c[1] as OrderInput).side, (c[1] as OrderInput).limit]);
+
+        it("a figure typed that is no grid price: \"Rests at\" stands while it is typed; the field left, it takes the grid's price, Total follows, the line is gone and its room stays, empty, at the foot; the order goes at that price", async () => {
+            const calls = await mount("type=limit&side=sell&price=225&amount=40", LIVE, quoting("quote-margin-rests"), form);
+            // (the address's own figure is a grid price: it stays as it is, and Total is of it)
+            expect([value("#price"), value("#total"), places()]).toEqual(["225", "9,000", KEPT]);
+            await type("#price", "226");
+            await settle();
+            expect([value("#price"), value("#total"), places(), document.querySelector("#rests")?.className]).toEqual(["226", "9,040", ["r-borrow", "r-owed", "r-after", "r-liq", "r-rests", "r-est", "r-fee"], "rest"]);
+            await leave("#price");
+            expect([value("#price"), value("#total"), places()]).toEqual(["225", "9,000", KEPT]);
+            await press("#go");
+            await settle();
+            expect(sent(calls)).toEqual([["place_limit", "SELL", { quote: 576n, base: 256n }]]);
+        });
+
+        it("a price the address gave that is no grid price is nobody's typing: the field has the grid's price as the form opens, Total is of it, and no line says where the order rests", async () => {
+            await mount("type=limit&side=sell&price=220.1&amount=40", LIVE, quoting("quote-margin-rests"), form);
+            expect([value("#price"), value("#total"), document.querySelector("#r-rests"), places()]).toEqual(["225", "9,000", null, KEPT]);
+        });
+
+        it("a price a refusal offers is kept as the grid price it is: the order goes AT it, though the field's text read anew would rest elsewhere, and Total is of it", async () => {
+            const off = said<Quote>("quote-off-grid", "quote"), waits = said<Quote>("quote-margin-rests", "quote"); // prettier-ignore
+            // (the plugin's part here: every order is refused, with the two prices offered, but one at the lower of them, 218.75: 560 × 2^-8)
+            const quote = (order: OrderInput) => (h: (v: Quote) => void) => (h(order.limit.quote * 256n === 560n * order.limit.base ? waits : off), () => undefined);
+            const calls = await mount("type=limit&side=sell&price=220.1&amount=40", LIVE, { quote } as unknown as Partial<ExHooks>, form);
+            expect([value("#price"), go().disabled, text("#o-below")]).toEqual(["225", true, "218.75"]);
+            await press("#o-below");
+            await settle();
+            expect([value("#price"), value("#total"), go().disabled, text("#go"), document.querySelector("#r-rests")]).toEqual(["218.75", "8,750", false, "Sell issuer.#1", null]);
+            await press("#go");
+            await settle();
+            expect(sent(calls)).toEqual([["place_limit", "SELL", { quote: 560n, base: 256n }]]);
+        });
+
+        it("a figure above the highest price the market takes: the button is off and says so, and does not ask for a price", async () => {
+            await mount("type=limit&side=sell&price=225&amount=40", LIVE, quoting("quote-margin-rests"), form);
+            await type("#price", "2" + "0".repeat(24));
+            await settle();
+            expect([go().disabled, text("#go")]).toEqual([true, "Price is above the highest here"]);
+        });
     });
 
     it("what a failed press was answered with stands under the button of the market it was pressed in, and not under the button of another market", async () => {
@@ -2174,30 +2232,43 @@ describe("the margin form between asking the plugin and its answer", () => {
         expect([places(), lines().filter(([, says]) => says.endsWith("—")), [go().disabled, text("#go")]]).toEqual([MARKET, [], [false, "Buy issuer.#1"]]);
     });
 
-    it("the lines' places are those of the kind of order, whatever figures there are: of a market order and of a limit order, with nothing typed, with an order on a loan, with one the account pays itself, and with one the plugin refuses; a limit order's place of where it goes says where it fills to or where it rests", async () => {
+    it("the lines' places are those of the kind of order, whatever figures there are: of a market order and of a limit order, with nothing typed, with an order on a loan, with one the account pays itself, and with one the plugin refuses; a limit order's place of where it goes says where it fills to, or, while a figure that is no grid price is typed, where it rests; with a grid price in the field that place is kept empty at the foot", async () => {
         const own: Quote = { ...plain, margin: { ...plain.margin!, borrows: 0n, owes_token: null, owes_after: 0n, level_after: null, at_after: null, in_a_day_after: null } };
         const refused: Quote = { ...said<Quote>("quote-under-opening", "quote"), base: 0n, rests: 0n };
         // (a limit order that trades whole at once, and one that waits whole)
         const trades: Quote = { ...plain, rests: 0n, rests_at: null }, waits: Quote = { ...plain, base: 0n, quote: 0n, fee: 0n, rests: 1_000_000n, rests_at: { m: 576, x: -8 } }; // prettier-ignore
+        // (one that trades in part and waits with the rest)
+        const partly: Quote = { ...plain, rests: 4_000_000n, rests_at: { m: 576, x: -8 } };
         const LIMIT = (goes: string) => ["r-borrow", "r-owed", "r-after", "r-liq", goes, "r-est", "r-fee"];
+        // (a grid price in the field and nothing of the order trades now: no line of where it goes; its room, a place with no name, at the foot)
+        const KEPT = ["r-borrow", "r-owed", "r-after", "r-liq", "r-est", "r-fee", ""];
         const seen: [string, string[], string[]][] = [];
-        const CASES: [string, string, [string, string, Quote, string[]][]][] = [
-            ["market", "type=market&side=buy", [["nothing typed", "", plain, MARKET], ["on a loan", "&amount=0.1", plain, MARKET], ["paid by the account", "&amount=0.1", own, MARKET], ["refused", "&amount=0.1", refused, MARKET]]],
-            ["limit", "type=limit&side=buy&price=5.3", [["nothing typed", "", trades, LIMIT("r-rests")], ["trades whole", "&amount=0.1", trades, LIMIT("r-fills")], ["waits whole", "&amount=0.1", waits, LIMIT("r-rests")], ["paid by the account", "&amount=0.1", { ...own, rests: 0n }, LIMIT("r-fills")], ["refused", "&amount=0.1", refused, LIMIT("r-rests")]]],
+        // (`typed`: a figure typed into the price's field, and the field not left. The address's own figure, 5.3, is
+        // nobody's typing: the field has taken the grid's price for it as the form opened.)
+        const CASES: [string, string, string, [string, string, Quote, string[]][]][] = [
+            ["market", "type=market&side=buy", "", [["nothing typed", "", plain, MARKET], ["on a loan", "&amount=0.1", plain, MARKET], ["paid by the account", "&amount=0.1", own, MARKET], ["refused", "&amount=0.1", refused, MARKET]]],
+            ["limit, a grid price in the field", "type=limit&side=buy&price=5.3", "", [["nothing typed", "", trades, KEPT], ["trades whole", "&amount=0.1", trades, LIMIT("r-fills")], ["waits whole", "&amount=0.1", waits, KEPT], ["trades in part", "&amount=0.1", partly, LIMIT("r-fills")], ["paid by the account", "&amount=0.1", { ...own, rests: 0n }, LIMIT("r-fills")], ["refused", "&amount=0.1", refused, KEPT]]],
+            ["limit, a figure that is no grid price being typed", "type=limit&side=buy&price=5.3", "5.4", [["nothing typed", "", trades, LIMIT("r-rests")], ["trades whole", "&amount=0.1", trades, LIMIT("r-fills")], ["waits whole", "&amount=0.1", waits, LIMIT("r-rests")], ["refused", "&amount=0.1", refused, LIMIT("r-rests")]]],
         ]; // prettier-ignore
-        for (const [kind, query, cases] of CASES) {
+        for (const [kind, query, typed, cases] of CASES) {
             for (const [what, more, q] of cases) {
                 await mount(query + more, LIVE, answering(q), formAt(offer(691)), [coverMarket]);
+                if (typed) {
+                    await type("#price", typed);
+                    await settle();
+                }
                 seen.push([`${kind}, ${what}`, places(), [...document.querySelectorAll("#mlines > div[data-extra]")].map((line) => line.id)]);
                 await act(async () => root?.unmount());
                 root = null;
             }
         }
-        expect(seen).toEqual(CASES.flatMap(([kind, , cases]) => cases.map(([what, , , want]) => [`${kind}, ${what}`, want, []])));
-        // (the two kinds of order have as many places)
-        expect(LIMIT("r-rests").length).toBe(MARKET.length);
-        // (a limit order that trades in part and waits with the rest: where it rests is a line MORE, marked as one)
-        await mount("type=limit&side=buy&price=5.3&amount=0.1", LIVE, answering({ ...plain, rests: 4_000_000n, rests_at: { m: 576, x: -8 } }), formAt(offer(691)), [coverMarket]);
+        expect(seen).toEqual(CASES.flatMap(([kind, , , cases]) => cases.map(([what, , , want]) => [`${kind}, ${what}`, want, []])));
+        // (the two kinds of order have as many places, and a limit order as many with its room empty as with its line)
+        expect([LIMIT("r-rests").length, KEPT.length]).toEqual([MARKET.length, MARKET.length]);
+        // (a limit order that trades in part and waits with the rest, a figure that is no grid price being typed: where it rests is a line MORE, marked as one)
+        await mount("type=limit&side=buy&price=5.3&amount=0.1", LIVE, answering(partly), formAt(offer(691)), [coverMarket]);
+        await type("#price", "5.4");
+        await settle();
         expect([places(), [...document.querySelectorAll("#mlines > div[data-extra]")].map((line) => line.id), text("#r-fills")?.startsWith("Fills to"), text("#r-rests")?.startsWith("Rests at")]).toEqual([["r-borrow", "r-owed", "r-after", "r-liq", "r-fills", "r-rests", "r-est", "r-fee"], ["r-rests"], true, true]);
         await act(async () => root?.unmount());
         root = null;
@@ -2210,6 +2281,16 @@ describe("the margin form between asking the plugin and its answer", () => {
         // (... and a surcharge within the fee)
         await mount("type=market&side=buy&amount=0.1", LIVE, answering({ ...plain, fee: 500n, surcharge: 200n }), formAt(offer(691)), [coverMarket]);
         expect([places(), [...document.querySelectorAll("#mlines > div[data-extra]")].map((line) => line.id)]).toEqual([[...MARKET, "r-surcharge"], ["r-surcharge"]]);
+    });
+
+    it("where a limit order fills to is the price the order is at, as the plugin reads the figure typed, and never that figure: an order typed at 5.4 which the plugin reads at 5.25 fills to 5.25 and rests there, and both lines say so", async () => {
+        // (the order trades in part and waits with the rest; the plugin's own text of where 5.4 rests is "5.25")
+        const partly: Quote = { ...plain, rests: 4_000_000n, rests_at: { m: 576, x: -8 } };
+        const reads = { parse_price: (_m: number, _s: string, typed: string) => (h: (v: unknown) => void) => (h({ limit: { quote: BigInt(Math.round(Number(typed) * 1000)), base: 100_000n }, rests_at: { m: 576, x: -8 }, shown: typed === "5.4" ? "5.25" : typed }), () => undefined) }; // prettier-ignore
+        await mount("type=limit&side=buy&price=5.3&amount=0.1", LIVE, { ...answering(partly), ...reads } as unknown as Partial<ExHooks>, formAt(offer(691)), [coverMarket]);
+        await type("#price", "5.4");
+        await settle();
+        expect([text("#fills"), text("#rests")]).toEqual(["5.25", "5.25"]);
     });
 
     it("a button that is on has no reason, and a button with a reason is off: no amount, the order being checked, an order the plugin refuses, a worst price that is none, the order limit reached; and the order that would go", async () => {
@@ -2381,41 +2462,49 @@ describe("the spot form between asking the plugin and its answer", () => {
         expect([places(), text("#r-reach"), text("#r-est")?.endsWith("—"), [go().disabled, text("#go")]]).toEqual([REACH, said, false, [false, "Buy issuer.#1"]]);
     });
 
-    it("the lines' places are those of the kind of order, whatever figures there are: of a market order and of a limit order, with nothing typed, with an order that would go and with one the plugin refuses; a limit order's place of where it goes says where it fills to or where it rests; how far one order reaches has its line where the plugin says it and its room, empty, at the foot where it does not", async () => {
+    it("the lines' places are those of the kind of order, whatever figures there are: of a market order and of a limit order, with nothing typed, with an order that would go and with one the plugin refuses; a limit order's place of where it goes says where it fills to, or, while a figure that is no grid price is typed, where it rests; with a grid price in the field that place is room, empty, at the foot; how far one order reaches has its line where the plugin says it and its room, empty, at the foot where it does not", async () => {
         const refused: Quote = { ...plain, base: 0n, quote: 0n, fee: 0n, rests: 0n, refused: "insufficient funds" };
         // (a limit order that trades whole at once, and one that waits whole)
         const trades: Quote = { ...plain, rests: 0n, rests_at: null }, waits: Quote = { ...plain, base: 0n, quote: 0n, fee: 0n, rests: 1_000_000n, rests_at: { m: 576, x: -8 } }; // prettier-ignore
+        // (one that trades in part and waits with the rest)
+        const partly: Quote = { ...plain, rests: 4_000_000n, rests_at: { m: 576, x: -8 } };
         const reaches: Quote = { ...plain, reach: { m: 720, x: -7 } };
         const REACH = ["r-avail", "r-avg", "r-reach", "r-est", "r-fee"];
+        // (a grid price in the field and nothing of the order trades now: no line of where it goes; its room at the foot)
+        const KEPT = ["r-avail", "r-est", "r-fee", "blank"];
         const seen: [string, string[], string[]][] = [];
-        const CASES: [string, boolean, [string, string, Quote, string[]][]][] = [
-            ["market", true, [["nothing typed", "", plain, MARKET], ["would go", "0.1", plain, MARKET], ["refused", "0.1", refused, MARKET], ["nothing typed, a book with an end for one order", "", reaches, REACH], ["would go, a book with an end for one order", "0.1", reaches, REACH]]],
-            ["limit", false, [["nothing typed", "", trades, LIMIT("r-rests")], ["trades whole", "0.1", trades, LIMIT("r-fills")], ["waits whole", "0.1", waits, LIMIT("r-rests")], ["refused", "0.1", refused, LIMIT("r-rests")]]],
+        // (`price`: a figure typed into the price's field, and the field not left. With none typed the field holds the
+        // price the form began with, which it has taken to the grid.)
+        const CASES: [string, boolean, string, [string, string, Quote, string[]][]][] = [
+            ["market", true, "", [["nothing typed", "", plain, MARKET], ["would go", "0.1", plain, MARKET], ["refused", "0.1", refused, MARKET], ["nothing typed, a book with an end for one order", "", reaches, REACH], ["would go, a book with an end for one order", "0.1", reaches, REACH]]],
+            ["limit, a grid price in the field", false, "", [["nothing typed", "", trades, KEPT], ["trades whole", "0.1", trades, LIMIT("r-fills")], ["waits whole", "0.1", waits, KEPT], ["trades in part", "0.1", partly, LIMIT("r-fills")], ["refused", "0.1", refused, KEPT]]],
+            ["limit, a figure that is no grid price being typed", false, "5.4", [["nothing typed", "", trades, LIMIT("r-rests")], ["trades whole", "0.1", trades, LIMIT("r-fills")], ["waits whole", "0.1", waits, LIMIT("r-rests")], ["refused", "0.1", refused, LIMIT("r-rests")]]],
         ]; // prettier-ignore
-        const shown = async (taking: boolean, typed: string, q: Quote) => {
+        const shown = async (taking: boolean, typed: string, q: Quote, price = "") => {
             await mount("", LIVE, answering(q), formAt(offer(691)), [coverMarket]);
             if (taking) await market();
+            if (price) await type("#price", price);
             if (typed) await type("#amount", typed);
             await settle();
         };
-        for (const [kind, taking, cases] of CASES) {
+        for (const [kind, taking, price, cases] of CASES) {
             for (const [what, typed, q] of cases) {
-                await shown(taking, typed, q);
+                await shown(taking, typed, q, price);
                 seen.push([`${kind}, ${what}`, places(), extras()]);
                 await act(async () => root?.unmount());
                 root = null;
             }
         }
-        expect(seen).toEqual(CASES.flatMap(([kind, , cases]) => cases.map(([what, , , want]) => [`${kind}, ${what}`, want, []])));
-        // (as many places with the line of how far one order reaches as with its room alone)
-        expect(REACH.length).toBe(MARKET.length);
+        expect(seen).toEqual(CASES.flatMap(([kind, , , cases]) => cases.map(([what, , , want]) => [`${kind}, ${what}`, want, []])));
+        // (as many places with the line of how far one order reaches as with its room alone; and a limit order as many with its room empty as with its line)
+        expect([REACH.length, KEPT.length]).toEqual([MARKET.length, LIMIT("r-rests").length]);
         // (the fee's place says a dash where nothing is charged, and where an order waits)
-        await shown(false, "0.1", waits);
+        await shown(false, "0.1", waits, "5.4");
         expect([text("#r-fee"), text("#r-rests")?.startsWith("Rests at"), document.querySelector("#rests")?.className]).toEqual(["Fee 0.10%—", true, "rest"]);
         await act(async () => root?.unmount());
         root = null;
-        // (a limit order that trades in part and waits with the rest: where it rests is a line MORE, marked as one)
-        await shown(false, "0.1", { ...plain, rests: 4_000_000n, rests_at: { m: 576, x: -8 } });
+        // (a limit order that trades in part and waits with the rest, a figure that is no grid price being typed: where it rests is a line MORE, marked as one)
+        await shown(false, "0.1", partly, "5.4");
         expect([places(), extras(), text("#r-fills")?.startsWith("Fills to"), text("#r-rests")?.startsWith("Rests at")]).toEqual([["r-avail", "r-fills", "r-rests", "r-est", "r-fee"], ["r-rests"], true, true]);
         await act(async () => root?.unmount());
         root = null;
