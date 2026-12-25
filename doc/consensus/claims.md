@@ -60,11 +60,12 @@ the point: a signature cannot be moved to another fork or another chain.
 A sign-in is a transaction that is never put in a block. It names no block: `refBlockIndex` is
 0 and 32 zero bytes stand in place of `blockId`. No block has that id, so a sign-in can never
 be used as a transaction, nor a transaction as a sign-in. It carries flag 1 (do not
-broadcast); a node refuses a sign-in without it. Its one action, `loginSys`, carries
-`rootHost` (text) and `nonce` (u32), in that order: a sign-in is accepted once and expires on a
-whole second, so the signer puts in `nonce` any number two sign-ins of that second do not
-share (the fraction of the second, or a count). Packed, that data is
-`08000000 | 08000000 | nonce | the text's bytes`; the action's method is `loginSys`
+broadcast); a node refuses a sign-in without it, and one whose `refBlockIndex` is not 0
+(the hash does not depend on the index, so there is one spelling of a sign-in). Its one
+action, `loginSys`, carries `rootHost` (text) and `nonce` (u32), in that order: a sign-in is
+accepted once and expires on a whole second, so the signer puts in `nonce` any number two
+sign-ins of that second do not share (the fraction of the second, or a count). Packed, that
+data is `08000000 | 08000000 | nonce | the text's bytes`; the action's method is `loginSys`
 (`000000801be8b212`).
 
 A proof is what it was: for a signature, the signature of `signedHash` under the claim's key.
@@ -257,7 +258,8 @@ held to the current pair.
    each key (`verifier` and `rawData` as the auth service has them), and the smallest
    `claimBudget` whose gas covers `setup` plus the proof's need for each claim.
 4. `id`, then `signedHash` with the block's id, then one proof for each claim.
-5. Push the `SignedTransaction`. The call is unchanged.
+5. Push the `SignedTransaction` (the packed transaction, then the proofs; its bytes are the
+   cases `signedTransaction` of the vector file). The call is unchanged.
 6. On a refusal that names another block than was signed: do not sign again without the
    person. A program run with a key file may, once.
 
@@ -280,7 +282,9 @@ SigningHead   1 byte    66: the size of the members that follow (the record may 
 
 67 bytes, `application/octet-stream`. The node names the newest final block while its record
 still holds it (the head is less than 128 blocks past it), otherwise the head itself, with
-`isFinal` 0: a signature for a block that is not final is no signature on a fork without it.
+`isFinal` 0 unless the head is that final block: a signature for a block that is not final is
+no signature on a fork without it. The service Transact answers it (action `signingHead`) from
+the status row and the record; the cases `headNamed` of the vector file pin which block.
 It is not consensus: no node keeps it. A sign-in reads it for `L` and `setup` only.
 
 ## 9. Fixed, and what may still move
@@ -327,7 +331,7 @@ ever carries. Checks of producers' signatures are not metered.
 
 | File | What it pins |
 |---|---|
-| `vectors/signed-transaction.json` | the 13 bytes; ids; a sign-in's data; named block; head |
+| `vectors/signed-transaction.json` | header; ids; sign-in data; pushed record; named block; head |
 | `vectors/claim-gas.json` | the pattern; the pair in force; when it may change; the sums |
 | `vectors/code-id.json` | the id of code; the binding rule |
 
