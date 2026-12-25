@@ -72,6 +72,7 @@ import { type VaultAnswer, vaultPage, vaultRequest } from "./vault-client";
 import { asksVault, signed, signedButApart, takenUpKey } from "./signed-mark";
 import { DOCK_APP, underDock } from "./host/origin";
 import { MAY_ONLY_READ, markSent } from "./host/failure";
+import { answersOfPushReply } from "./host/answers";
 import { HEAD_PATH, type HeadAnswer, NO_HEAD_READ, Signing, askNode, whyNoHead, whyNotForHead, whyTooLate } from "./host/signing-head";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -1516,6 +1517,9 @@ export class Supervisor implements AppInterface {
     // `seen`: pushes that reached the door; `passed`: those let through.
     // `block`: the block the node said the pushed transaction is in (0: it did not say).
     // `floor`: the block below which the session then reads nothing (`block`, or the reply's stamp where no block is named).
+    // `actions`: how many actions the transaction has: what leaves is compared with exactly them (`why`).
+    // `answers`: what each of those actions answered IN THAT BLOCK, as the node's reply said it (host/answers.ts);
+    //            undefined: it did not say, or named no block.
     // `left`: a push of this submit passed the door, in any of its signings: the signed transaction LEFT FOR THE NODE.
     //         Never reset while the submit lasts (`seen` and `passed` begin again when it is signed again for its
     //         sequence). A submit that fails after it says so on its failure (`hostSubmit`: host/failure.ts `markSent`).
@@ -1529,6 +1533,8 @@ export class Supervisor implements AppInterface {
               passed: number;
               block: number;
               floor: number;
+              actions: number;
+              answers: Uint8Array[] | undefined;
               left: boolean;
               /**
                * The app it is for and, where that is not the page's own, the page that shows it (Home, the terminal); and,
@@ -1601,7 +1607,8 @@ export class Supervisor implements AppInterface {
     // The node's answer to a request a plugin made (plugin/plugin-host.ts),
     // for one thing only: while a client plugin's transaction is being
     // signed, the block its push is in, which the plugin that submitted is
-    // told (`Applied.block`) and below which the host then reads nothing.
+    // told (`Applied.block`) and below which the host then reads nothing,
+    // and what the transaction's actions answered in that block.
     // The block is the NODE'S OWN WORD or it is not said: the reply to a
     // push is a `PushReply` (packages/system/Transact/PUSH-LEVELS.md), and
     // the block is its `block.number` when its `outcome` is "ok" and its
@@ -1623,8 +1630,14 @@ export class Supervisor implements AppInterface {
             const block = blockOfPushReply(response.body?.val);
             guard.block = block;
             guard.floor = block;
+            // WHAT THE TRANSACTION'S ACTIONS ANSWERED IN THAT BLOCK (host/answers.ts), from the same reply and only
+            // with the block: an answer is of the execution in the block the receipt names, so a reply that names
+            // none says none. Every action's, or nothing; the plugin that submitted is handed its own (host.ts).
+            guard.answers = block ? answersOfPushReply(response.body?.val, guard.actions) : undefined;
             // (Said once per transaction, for whoever looks.)
-            console.debug(`client host: the pushed transaction's block is ${block || "not said by the node's reply"}`);
+            console.debug(
+                `client host: the pushed transaction's block is ${block || "not said by the node's reply"}; what its ${guard.actions} action(s) answered is ${guard.answers ? "read from the reply" : "not said"}`,
+            );
         } catch {
             // What cannot be read is not said: the transaction's outcome does not depend on it.
         }
@@ -1851,7 +1864,7 @@ export class Supervisor implements AppInterface {
         callerOrigin: string,
         user: string,
         given: HostTransaction,
-    ): Promise<{ block: number; floor: number }> {
+    ): Promise<{ block: number; floor: number; answers?: Uint8Array[] }> {
         // The transaction as it was handed over, and no other: every round
         // is checked on this one object and adds from it only. It is this
         // function's own copy (the caller keeps its bytes) and is frozen.
@@ -1871,7 +1884,8 @@ export class Supervisor implements AppInterface {
         const { actions } = transaction;
         const run = async () => {
             // The block the node said the transaction is in (0: it did not say), and the block the session reads from afterwards.
-            let applied = { block: 0, floor: 0 };
+            // `answers`: what each of its actions answered in that block, in the transaction's order; absent: the node did not say.
+            let applied: { block: number; floor: number; answers?: Uint8Array[] } = { block: 0, floor: 0 };
             try {
                 await networkNamePromise;
                 // The page this frame belongs to, as the browser says it
@@ -1915,6 +1929,8 @@ export class Supervisor implements AppInterface {
                     passed: 0,
                     block: 0,
                     floor: 0,
+                    actions: actions.length,
+                    answers: undefined as Uint8Array[] | undefined,
                     left: false,
                     sentFor: {
                         ...(shell !== undefined && shell !== app ? { app, shell } : { app }),
@@ -2039,7 +2055,7 @@ export class Supervisor implements AppInterface {
                                 // nothing, or sent it by a path the door does not see), or one that was refused there
                                 // and the refusal swallowed: this is not success, whatever the plugin answered.
                                 if (guard.seen !== 1 || guard.passed !== 1) throw new Error("host: the transaction was not sent through the checked door");
-                                applied = { block: guard.block, floor: guard.floor };
+                                applied = { block: guard.block, floor: guard.floor, answers: guard.answers };
                             } catch (e) {
                                 asking = e instanceof VaultSignal;
                                 throw e;
