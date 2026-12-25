@@ -5,7 +5,8 @@
 use psibase::claim_gas::{self, Pair, Record};
 use psibase::{
     bind_code_id, code_id, named_block, recent_block_slots, sha256, signed_hash,
-    signed_hash_preimage, Checksum256, SigningHead, Tapos, TimePointSec, Transaction,
+    signed_hash_preimage, Checksum256, NoSigningHead, SigningHead, Tapos, TimePointSec,
+    Transaction,
     FIRST_BLOCK, NO_BLOCK_ID, TRANSACTION_TAG,
 };
 use serde_json::Value;
@@ -131,13 +132,70 @@ fn the_head_a_signer_reads_is_the_67_bytes_the_vectors_say() {
         let packed = hex(&case["packed"]);
         assert_eq!(packed.len(), 67, "{name}");
         assert_eq!(psio::to_pssz(&head), packed, "{name}: packed");
-        assert_eq!(psio::from_pssz::<SigningHead>(&packed).unwrap(), head, "{name}: unpacked");
+        assert_eq!(SigningHead::of_packed(&packed), Ok(head), "{name}: unpacked");
         // The index it gives names the block it gives
         assert_eq!(named_block(head.headNum, head.refBlockIndex), Some(head.refBlockNum), "{name}");
         assert_eq!(head.refBlockId[..4], head.refBlockNum.to_be_bytes(), "{name}");
         finals.insert(head.isFinal);
     }
     assert_eq!(finals.len(), 2, "one head names a final block, one does not");
+}
+
+/// What a signer reads a head from is the whole record and nothing else,
+/// and the record names the block it says it names: the reader refuses
+/// every other body, and says which of the two it was.
+#[test]
+fn bytes_that_are_not_a_head_to_sign_for_are_refused() {
+    let file = vectors("signed-transaction.json");
+    let packed = hex(&cases(&file, "signingHead")[0]["packed"]);
+    let good = SigningHead::of_packed(&packed).unwrap();
+
+    // Not the record: nothing, one byte short, one byte more, other bytes
+    let mut longer = packed.clone();
+    longer.push(0);
+    for body in [&b""[..], &packed[..66], &longer[..], &b"<html>502</html>"[..]] {
+        assert_eq!(
+            SigningHead::of_packed(body),
+            Err(NoSigningHead::NotTheRecord { len: body.len() }),
+            "{} bytes",
+            body.len()
+        );
+    }
+    assert_eq!(
+        SigningHead::of_packed(&longer).unwrap_err().to_string(),
+        "its 68 bytes are not the record"
+    );
+
+    // The record, naming something else: the index of another block, a
+    // block of another number, a head below the block, another block's id
+    let mut other_id = good.refBlockId;
+    other_id[3] ^= 1;
+    for bad in [
+        SigningHead { refBlockIndex: good.refBlockIndex ^ 1, ..good },
+        SigningHead { refBlockNum: good.refBlockNum ^ 256, ..good },
+        SigningHead { headNum: good.refBlockNum - 1, ..good },
+        SigningHead { refBlockId: other_id, ..good },
+    ] {
+        assert_eq!(
+            SigningHead::of_packed(&psio::to_pssz(&bad)),
+            Err(NoSigningHead::NamesAnotherBlock {
+                headNum: bad.headNum,
+                refBlockIndex: bad.refBlockIndex,
+                refBlockNum: bad.refBlockNum,
+            }),
+            "{bad:?}"
+        );
+    }
+    let said = SigningHead::of_packed(&psio::to_pssz(&SigningHead { refBlockId: other_id, ..good }))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        said,
+        format!(
+            "with head {} its index {} does not name block {}, or the id is not that block's",
+            good.headNum, good.refBlockIndex, good.refBlockNum
+        )
+    );
 }
 
 /// The block a node names for a signer (doc/consensus/claims.md, section

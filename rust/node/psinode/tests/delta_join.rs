@@ -151,7 +151,7 @@ fn script(n: u32, ops: &[Op]) -> SignedTransaction {
     data.push(0);
     signed(Transaction {
         tapos: Tapos {
-            refBlockSuffix: n,
+            expiration: psibase::TimePointSec::from_ticks(i64::from(n)),
             ..Default::default()
         },
         actions: vec![Action {

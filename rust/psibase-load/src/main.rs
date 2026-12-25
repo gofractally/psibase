@@ -420,11 +420,9 @@ async fn sustained(
 ) -> Result<(Stats, Sustained), anyhow::Error> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let expire_seconds = args.expire_seconds;
-    // The header every signer uses, replaced every second from the head
+    // The head every signer signs for, replaced every second
     let head = Arc::new(std::sync::RwLock::new(
-        psibase::get_tapos_for_head(&args.api, client.clone())
-            .await?
-            .hash_tapos_expiring(expire_seconds),
+        psibase::get_signing_head(&args.api, client.clone()).await?,
     ));
     let stop = Arc::new(AtomicBool::new(false));
     let sequence = Arc::new(AtomicUsize::new(0));
@@ -458,12 +456,13 @@ async fn sustained(
                     psibase::services::tokens::TransferFlags::NONE,
                     psibase::services::tokens::Terms::NONE,
                 );
+                let head = *head.read().unwrap();
                 let trx = psibase::Transaction {
-                    tapos: head.read().unwrap().clone(),
+                    tapos: head.hash_tapos_expiring(expire_seconds),
                     actions: vec![action],
                     claims: vec![],
                 };
-                let packed = psio::to_pssz(&psibase::sign_transaction(trx, &keys)?);
+                let packed = psio::to_pssz(&psibase::sign_transaction(trx, &head, &keys)?);
                 if sender.blocking_send(packed).is_err() {
                     break;
                 }
@@ -479,8 +478,8 @@ async fn sustained(
         tokio::spawn(async move {
             while !stop.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                if let Ok(now) = psibase::get_tapos_for_head(&api, client.clone()).await {
-                    *head.write().unwrap() = now.hash_tapos_expiring(expire_seconds);
+                if let Ok(now) = psibase::get_signing_head(&api, client.clone()).await {
+                    *head.write().unwrap() = now;
                 }
             }
         })
@@ -643,9 +642,8 @@ async fn main() -> Result<(), anyhow::Error> {
             while sequence < args.count {
                 // Prepare a batch: nothing is sent while it is signed
                 let started = Instant::now();
-                let tapos = psibase::get_tapos_for_head(&args.api, client.clone())
-                    .await?
-                    .hash_tapos_expiring(args.expire_seconds);
+                let head = psibase::get_signing_head(&args.api, client.clone()).await?;
+                let tapos = head.hash_tapos_expiring(args.expire_seconds);
                 let n = std::cmp::min(args.batch.max(1), args.count - sequence);
                 let mut requests = Vec::with_capacity(n);
                 for k in 0..n {
@@ -667,7 +665,8 @@ async fn main() -> Result<(), anyhow::Error> {
                         actions: vec![action],
                         claims: vec![],
                     };
-                    let packed = psio::to_pssz(&psibase::sign_transaction(trx, &args.sign)?);
+                    let packed =
+                        psio::to_pssz(&psibase::sign_transaction(trx, &head, &args.sign)?);
                     requests.push(
                         client_for(k)
                             .post(push_url.clone())

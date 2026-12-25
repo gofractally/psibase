@@ -550,17 +550,16 @@ async fn push(client: &reqwest::Client, url: &url::Url, packed: Vec<u8>) -> Resu
     }
 }
 
-// Hash mode (gofractally/psibase#2512): the header of a transaction signed
-// now, which expires `expire_seconds` after the time of the node's head
-// block. Many clients send for the same accounts at once, so no sequence.
-async fn get_tapos(
+// The node's head as a signer reads it: the block a transaction names and
+// is signed for, and the time its expiration is counted from. Hash mode
+// (gofractally/psibase#2512): a transaction signed now expires
+// `expire_seconds` after that time. Many clients send for the same
+// accounts at once, so no sequence.
+async fn get_head(
     client: &reqwest::Client,
     api: &url::Url,
-    expire_seconds: i64,
-) -> Result<psibase::Tapos, anyhow::Error> {
-    Ok(psibase::get_tapos_for_head(api, client.clone())
-        .await?
-        .hash_tapos_expiring(expire_seconds))
+) -> Result<psibase::SigningHead, anyhow::Error> {
+    psibase::get_signing_head(api, client.clone()).await
 }
 
 fn wait_for_name(wait_for: WaitFor) -> &'static str {
@@ -596,20 +595,21 @@ async fn push_actions(
         if attempt > 0 {
             tokio::time::sleep(Duration::from_millis(500 * attempt)).await;
         }
-        let tapos = match get_tapos(client, api, expire_seconds).await {
-            Ok(tapos) => tapos,
+        let head = match get_head(client, api).await {
+            Ok(head) => head,
             Err(e) => {
-                last = format!("tapos: {e}");
+                last = format!("head: {e}");
                 continue;
             }
         };
         let trx = psibase::Transaction {
-            tapos,
+            tapos: head.hash_tapos_expiring(expire_seconds),
             actions: actions.clone(),
             claims: vec![],
         };
-        let packed =
-            psio::to_pssz(&psibase::sign_transaction(trx, keys).map_err(|e| e.to_string())?);
+        let packed = psio::to_pssz(
+            &psibase::sign_transaction(trx, &head, keys).map_err(|e| e.to_string())?,
+        );
         match push(client, push_url, packed).await {
             Ok(()) => return Ok(()),
             Err(e) => last = e,
@@ -839,9 +839,9 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
         ),
     )?;
     let expire_seconds = args.expire_seconds;
-    // The header every signer uses, replaced every second from the head
+    // The head every signer signs for, replaced every second
     let head = Arc::new(std::sync::RwLock::new(
-        get_tapos(&http, &args.node.api, expire_seconds).await?,
+        get_head(&http, &args.node.api).await?,
     ));
     let stop = Arc::new(AtomicBool::new(false));
     let sequence = Arc::new(AtomicU64::new(0));
@@ -877,12 +877,13 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
                 psibase::services::tokens::TransferFlags::NONE,
                 psibase::services::tokens::Terms::NONE,
             );
+            let head = *head.read().unwrap();
             let trx = psibase::Transaction {
-                tapos: head.read().unwrap().clone(),
+                tapos: head.hash_tapos_expiring(expire_seconds),
                 actions: vec![action],
                 claims: vec![],
             };
-            Ok(psio::to_pssz(&psibase::sign_transaction(trx, &keys)?))
+            Ok(psio::to_pssz(&psibase::sign_transaction(trx, &head, &keys)?))
         })
     };
 
@@ -916,8 +917,8 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
         tokio::spawn(async move {
             while !stop.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                if let Ok(tapos) = get_tapos(&http, &api, expire_seconds).await {
-                    *head.write().unwrap() = tapos;
+                if let Ok(now) = get_head(&http, &api).await {
+                    *head.write().unwrap() = now;
                 }
             }
         })

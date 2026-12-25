@@ -56,7 +56,10 @@ pub mod tables {
         fn pk(&self) {}
     }
 
-    // This table tracks block suffixes to verify TAPOS
+    // The number of the block startBlock last ran in: the header check
+    // reads it to know that startBlock ran in this block, and its absence
+    // that the chain is in its first block. (The block a transaction names
+    // is not kept here: the node keeps the record of recent blocks.)
     #[table(name = "BlockSummaryTable", index = 2)]
     #[derive(
         Debug,
@@ -69,7 +72,6 @@ pub mod tables {
         psio::Serde,
     )]
     pub struct BlockSummary {
-        pub blockSuffixes: [u32; 256],
         pub blockNum: u32,
     }
     impl BlockSummary {
@@ -262,8 +264,8 @@ pub mod service {
             events::Wrapper::call_to(indexer.service).startBlock();
         }
 
-        // Add head block to BlockSummaryTable; processTransaction uses it
-        // to verify TAPoS on transactions.
+        // This block's number: processTransaction reads it to know that
+        // startBlock ran.
         BlockSummaryTable::read_write()
             .put(block_summary())
             .unwrap();
@@ -727,9 +729,9 @@ pub mod service {
     }
 
     #[action]
-    fn headTapos() -> (u8, u32) {
+    fn signingHead() -> SigningHead {
         let _entered = enter();
-        head_tapos()
+        signing_head()
     }
 
     /// Emitted at the start of each block

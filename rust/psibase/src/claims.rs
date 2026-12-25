@@ -335,7 +335,60 @@ pub struct SigningHead {
     pub claimGasSetup: u64,
 }
 
+/// Why the bytes a node answered with give no head to sign for
+/// ([`SigningHead::of_packed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(non_snake_case)]
+pub enum NoSigningHead {
+    /// The bytes are not the packed record: too few, too many, or not its
+    /// form.
+    NotTheRecord { len: usize },
+    /// The record does not name the block it says it names
+    /// ([`SigningHead::names_its_block`]).
+    NamesAnotherBlock {
+        headNum: u32,
+        refBlockIndex: u8,
+        refBlockNum: u32,
+    },
+}
+
+impl core::fmt::Display for NoSigningHead {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            NoSigningHead::NotTheRecord { len } => {
+                write!(f, "its {len} bytes are not the record")
+            }
+            NoSigningHead::NamesAnotherBlock { headNum, refBlockIndex, refBlockNum } => write!(
+                f,
+                "with head {headNum} its index {refBlockIndex} does not name block \
+                 {refBlockNum}, or the id is not that block's"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for NoSigningHead {}
+
 impl SigningHead {
+    /// The head the body of a node's answer to `GET /common/tapos/head`
+    /// gives, or why it gives none. The one reader of those bytes, for a
+    /// tool, a plugin and a page's wasm alike: the whole body is the
+    /// record and nothing else, and the record names the block it says it
+    /// names. Nothing is signed for bytes this refuses, and nothing is
+    /// assumed in their place.
+    pub fn of_packed(body: &[u8]) -> Result<SigningHead, NoSigningHead> {
+        let head = psio::from_pssz::<SigningHead>(body)
+            .map_err(|_| NoSigningHead::NotTheRecord { len: body.len() })?;
+        if !head.names_its_block() {
+            return Err(NoSigningHead::NamesAnotherBlock {
+                headNum: head.headNum,
+                refBlockIndex: head.refBlockIndex,
+                refBlockNum: head.refBlockNum,
+            });
+        }
+        Ok(head)
+    }
+
     /// The head that names the head block itself, not known to be final.
     /// What a tester and a tool that holds the chain's state use.
     pub fn of_block(
@@ -420,7 +473,7 @@ impl SigningHead {
     /// Whether this head names what it says it names: its index names its
     /// block under its own head, and that block's id begins with the
     /// block's number (as every id does). A signer signs for no head that
-    /// does not ([`crate::get_signing_head`] refuses one).
+    /// does not ([`of_packed`](Self::of_packed) refuses one).
     pub fn names_its_block(&self) -> bool {
         named_block(self.headNum, self.refBlockIndex) == Some(self.refBlockNum)
             && self.refBlockId[..4] == self.refBlockNum.to_be_bytes()

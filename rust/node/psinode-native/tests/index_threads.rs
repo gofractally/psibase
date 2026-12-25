@@ -1262,7 +1262,7 @@ fn genesis(load: Load) -> SignedTransaction {
 fn failing_transaction(n: u32) -> SignedTransaction {
     signed(Transaction {
         tapos: Tapos {
-            refBlockSuffix: n,
+            expiration: psibase::TimePointSec::from_ticks(i64::from(n)),
             ..Default::default()
         },
         actions: vec![Action {
@@ -1278,7 +1278,7 @@ fn failing_transaction(n: u32) -> SignedTransaction {
 fn endless_transaction(n: u32) -> SignedTransaction {
     signed(Transaction {
         tapos: Tapos {
-            refBlockSuffix: n,
+            expiration: psibase::TimePointSec::from_ticks(i64::from(n)),
             ..Default::default()
         },
         actions: vec![Action {
@@ -1292,7 +1292,7 @@ fn endless_transaction(n: u32) -> SignedTransaction {
 fn transaction(n: u32) -> SignedTransaction {
     signed(Transaction {
         tapos: Tapos {
-            refBlockSuffix: n,
+            expiration: psibase::TimePointSec::from_ticks(i64::from(n)),
             ..Default::default()
         },
         actions: Vec::new(),
@@ -3499,8 +3499,13 @@ fn sha256_is_the_same_in_every_kind_of_run() {
     // the service named by the claim is run in verify mode
     let verify = |service: &str| {
         let bc = node.begin();
+        // (a proof is checked for the block its transaction names: the head)
+        let head_num = bc.current.borrow().header.blockNum - 1;
         let transaction = Transaction {
-            tapos: Default::default(),
+            tapos: psibase::Tapos {
+                refBlockIndex: psibase::recent_block_slots(head_num).0,
+                ..Default::default()
+            },
             actions: Vec::new(),
             claims: vec![Claim {
                 service: account(service),
@@ -4990,7 +4995,7 @@ fn sequenced(rows: &Map) -> Vec<[u64; 4]> {
 fn transaction_of(n: u32, action: usize) -> SignedTransaction {
     signed(Transaction {
         tapos: Tapos {
-            refBlockSuffix: n,
+            expiration: psibase::TimePointSec::from_ticks(i64::from(n)),
             ..Default::default()
         },
         actions: vec![Action {

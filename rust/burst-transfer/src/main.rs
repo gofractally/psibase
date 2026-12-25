@@ -137,7 +137,7 @@ fn account_names(accounts: &[psibase::AccountName]) -> String {
 // burst and the expiration is that head's time + 8 seconds.
 fn build_transaction(
     actions: Vec<psibase::Action>,
-    ref_block: &psibase::HeadTapos,
+    ref_block: &psibase::SigningHead,
 ) -> psibase::Transaction {
     psibase::Transaction {
         tapos: ref_block.hash_tapos(),
@@ -149,7 +149,7 @@ fn build_transaction(
 async fn push_setup(
     args: &Args,
     new_accounts: &[psibase::AccountName],
-    ref_block: &psibase::HeadTapos,
+    ref_block: &psibase::SigningHead,
     client: &reqwest::Client,
     afmt: &ActionFormatter<'_, HttpSchemaFetcher<'_>>,
 ) -> Result<(), anyhow::Error> {
@@ -166,7 +166,7 @@ async fn push_setup(
     psibase::push_transaction(
         &args.api,
         client.clone(),
-        psio::to_pssz(&psibase::sign_transaction(trx, &args.sign)?),
+        psio::to_pssz(&psibase::sign_transaction(trx, ref_block, &args.sign)?),
         args.trace,
         args.console,
         None,
@@ -198,7 +198,7 @@ async fn push_setup(
     psibase::push_transaction(
         &args.api,
         client.clone(),
-        psio::to_pssz(&psibase::sign_transaction(trx, &args.sign)?),
+        psio::to_pssz(&psibase::sign_transaction(trx, ref_block, &args.sign)?),
         args.trace,
         args.console,
         None,
@@ -212,7 +212,7 @@ async fn transfer_impl(
     accounts: &[psibase::AccountNumber],
     token_id: u32,
     counter: &AtomicI32,
-    ref_block: &psibase::HeadTapos,
+    ref_block: &psibase::SigningHead,
     client: &reqwest::Client,
     afmt: &ActionFormatter<'_, HttpSchemaFetcher<'_>>,
 ) -> Result<(), anyhow::Error> {
@@ -243,7 +243,7 @@ async fn transfer_impl(
     psibase::push_transaction_optimistic(
         &args.api,
         client.clone(),
-        psio::to_pssz(&psibase::sign_transaction(trx, &args.sign)?),
+        psio::to_pssz(&psibase::sign_transaction(trx, ref_block, &args.sign)?),
         args.trace,
         args.console,
         None,
@@ -258,7 +258,7 @@ async fn transfer(
     accounts: &[psibase::AccountNumber],
     token_id: u32,
     counter: &AtomicI32,
-    ref_block: &psibase::HeadTapos,
+    ref_block: &psibase::SigningHead,
     repeat: bool,
     client: &reqwest::Client,
     afmt: &ActionFormatter<'_, HttpSchemaFetcher<'_>>,
@@ -324,7 +324,7 @@ async fn main() -> Result<(), anyhow::Error> {
     let mut accounts: Vec<psibase::AccountNumber> = Vec::with_capacity(args.account_count);
 
     while accounts.len() < args.account_count {
-        let ref_block = psibase::get_tapos_for_head(&args.api, client.clone())
+        let ref_block = psibase::get_signing_head(&args.api, client.clone())
             .await
             .context("Failed to get tapos");
         match ref_block {
@@ -362,7 +362,7 @@ async fn main() -> Result<(), anyhow::Error> {
 
     loop {
         let batch_start = tokio::time::Instant::now();
-        let ref_block = psibase::get_tapos_for_head(&args.api, client.clone())
+        let ref_block = psibase::get_signing_head(&args.api, client.clone())
             .await
             .context("Failed to get tapos");
         match ref_block {
