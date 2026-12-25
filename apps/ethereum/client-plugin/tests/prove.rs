@@ -230,6 +230,7 @@ fn a_proof_is_one_transaction_of_the_bridges_action_with_the_evidence_the_relays
                 number: 45,
                 id: String::new(),
             }),
+            answers: None,
         }),
     );
     let out = sent();
@@ -337,6 +338,7 @@ fn a_proof_is_one_transaction_of_the_bridges_action_with_the_evidence_the_relays
                 number: 46,
                 id: String::new(),
             }),
+            answers: None,
         }),
     );
     let out = sent();
@@ -504,6 +506,7 @@ fn a_proof_sources_answer_is_published_a_step_at_a_time_each_after_the_one_befor
                 number: 45,
                 id: String::new(),
             }),
+            answers: None,
         }),
     );
     let second = step_sent(92);
@@ -548,6 +551,7 @@ fn a_proof_sources_answer_is_published_a_step_at_a_time_each_after_the_one_befor
                     number: block,
                     id: String::new(),
                 }),
+                answers: None,
             }),
         );
     }
@@ -774,6 +778,7 @@ fn a_coins_registration_is_published_as_register_only_where_the_event_is_the_vau
                 number: 46,
                 id: String::new(),
             }),
+            answers: None,
         }),
     );
     let out = sent();

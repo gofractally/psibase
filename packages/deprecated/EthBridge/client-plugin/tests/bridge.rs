@@ -168,7 +168,7 @@ fn a_command_is_one_transaction_of_this_service_and_then_one_read() {
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].method, "cancel");
     assert_eq!(actions[0].data, psio::to_pssz(&(3u64,)));
-    broker::reply(plugin, submit.request, OK, psio::to_pssz(&host::Applied { id: "ab".repeat(32), block: Some(Stamp { number: 45, id: String::new() }) }));
+    broker::reply(plugin, submit.request, OK, psio::to_pssz(&host::Applied { id: "ab".repeat(32), block: Some(Stamp { number: 45, id: String::new() }), answers: None }));
     // What it changed only the service can say: the state is read again, once.
     let out = sent();
     assert!(out.iter().all(|e| e.in_reply_to != Some(11)), "the receipt waits for the read");

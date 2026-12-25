@@ -456,6 +456,7 @@ pub fn applied_in(request: u64, id: &str, block: u32) {
             number: block,
             id: String::new(),
         }),
+        answers: None,
     };
     reply(request, OK, psio::to_pssz(&applied));
 }
