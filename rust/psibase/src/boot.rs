@@ -68,9 +68,9 @@ fn without_tapos(actions: Vec<Action>, expiration: TimePointSec) -> Transaction 
     Transaction {
         tapos: Tapos {
             expiration,
-            refBlockSuffix: 0,
             flags: 0,
             refBlockIndex: 0,
+            claimBudget: 0,
         },
         actions,
         claims: vec![],

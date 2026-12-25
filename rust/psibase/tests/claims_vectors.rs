@@ -1,15 +1,12 @@
 //! The rules of `doc/consensus/claims.md` (gofractally/psibase#3275), held
 //! to the three vector files a generator wrote that imports neither node's
 //! code: `signed-transaction.json`, `claim-gas.json`, `code-id.json`.
-//!
-//! Not read here yet: the `header` cases of `signed-transaction.json` (the
-//! 13 packed bytes) and the members of its packed transactions. They are
-//! read by the test that comes with the header's new type.
 
 use psibase::claim_gas::{self, Pair, Record};
 use psibase::{
     bind_code_id, code_id, named_block, recent_block_slots, sha256, signed_hash,
-    signed_hash_preimage, Checksum256, FIRST_BLOCK, NO_BLOCK_ID, TRANSACTION_TAG,
+    signed_hash_preimage, Checksum256, SigningHead, Tapos, TimePointSec, Transaction,
+    FIRST_BLOCK, NO_BLOCK_ID, TRANSACTION_TAG,
 };
 use serde_json::Value;
 
@@ -42,6 +39,95 @@ fn cases<'a>(file: &'a Value, member: &str) -> &'a Vec<Value> {
     let list = file[member].as_array().unwrap_or_else(|| panic!("no list `{member}`"));
     assert!(!list.is_empty(), "`{member}` is empty");
     list
+}
+
+fn n16(v: &Value) -> u16 {
+    u16::try_from(n32(v)).unwrap()
+}
+
+fn n8(v: &Value) -> u8 {
+    u8::try_from(n32(v)).unwrap()
+}
+
+/// The header a case describes member by member.
+fn tapos_of(case: &Value) -> Tapos {
+    Tapos {
+        expiration: TimePointSec::from_ticks(case["expiration"].as_str().unwrap().parse().unwrap()),
+        flags: n16(&case["flags"]),
+        refBlockIndex: n8(&case["refBlockIndex"]),
+        claimBudget: n16(&case["claimBudget"]),
+    }
+}
+
+#[test]
+fn the_header_is_the_13_bytes_the_vectors_say() {
+    let file = vectors("signed-transaction.json");
+    let mut budgets = std::collections::BTreeSet::new();
+    for case in cases(&file, "header") {
+        let packed = hex(&case["packed"]);
+        assert_eq!(packed.len(), 13, "{case}");
+        let tapos = tapos_of(case);
+        assert_eq!(psio::to_pssz(&tapos), packed, "{case}: packed");
+        assert_eq!(psio::from_pssz::<Tapos>(&packed).unwrap(), tapos, "{case}: unpacked");
+        budgets.insert(tapos.claimBudget);
+    }
+    assert!(budgets.len() > 3, "the cases do not vary the budget");
+    // No 14th byte, and none missing
+    let packed = hex(&cases(&file, "header")[0]["packed"]);
+    assert!(psio::from_pssz::<Tapos>(&packed[..12]).is_err());
+    assert!(psio::validate_pssz::<Tapos>(&[&packed[..], &[0]].concat()).is_err());
+}
+
+#[test]
+fn every_transaction_of_the_vectors_unpacks_and_packs_back() {
+    let file = vectors("signed-transaction.json");
+    let mut claims = 0;
+    for case in cases(&file, "transactions") {
+        let name = case["name"].as_str().unwrap();
+        let packed = hex(&case["transaction"]);
+        psio::validate_pssz::<Transaction>(&packed)
+            .unwrap_or_else(|e| panic!("{name}: refused: {e:?}"));
+        let transaction = psio::from_pssz::<Transaction>(&packed).unwrap();
+        assert_eq!(transaction.tapos, tapos_of(&case["tapos"]), "{name}: the header");
+        assert_eq!(packed[4..17], psio::to_pssz(&transaction.tapos)[..], "{name}: bytes 4 to 16");
+        assert!(!transaction.actions.is_empty(), "{name}");
+        claims += transaction.claims.len();
+        assert_eq!(psio::to_pssz(&transaction), packed, "{name}: packed back");
+        assert_eq!(sha256(&psio::to_pssz(&transaction)), hash(&case["id"]), "{name}: the id");
+        // A transaction with no claim states the budget 0
+        if transaction.claims.is_empty() {
+            assert_eq!(transaction.tapos.claimBudget, 0, "{name}");
+        }
+    }
+    assert!(claims >= 5, "the cases hold {claims} claims");
+}
+
+#[test]
+fn the_head_a_signer_reads_is_the_67_bytes_the_vectors_say() {
+    let file = vectors("signed-transaction.json");
+    let mut finals = std::collections::BTreeSet::new();
+    for case in cases(&file, "signingHead") {
+        let name = case["name"].as_str().unwrap();
+        let head = SigningHead {
+            headNum: n32(&case["headNum"]),
+            headTime: TimePointSec::from_ticks(case["headTime"].as_str().unwrap().parse().unwrap()),
+            refBlockIndex: n8(&case["refBlockIndex"]),
+            refBlockNum: n32(&case["refBlockNum"]),
+            refBlockId: hash(&case["refBlockId"]),
+            isFinal: case["isFinal"].as_bool().unwrap(),
+            claimGasLimit: n64(&case["claimGasLimit"]),
+            claimGasSetup: n64(&case["claimGasSetup"]),
+        };
+        let packed = hex(&case["packed"]);
+        assert_eq!(packed.len(), 67, "{name}");
+        assert_eq!(psio::to_pssz(&head), packed, "{name}: packed");
+        assert_eq!(psio::from_pssz::<SigningHead>(&packed).unwrap(), head, "{name}: unpacked");
+        // The index it gives names the block it gives
+        assert_eq!(named_block(head.headNum, head.refBlockIndex), Some(head.refBlockNum), "{name}");
+        assert_eq!(head.refBlockId[..4], head.refBlockNum.to_be_bytes(), "{name}");
+        finals.insert(head.isFinal);
+    }
+    assert_eq!(finals.len(), 2, "one head names a final block, one does not");
 }
 
 #[test]
