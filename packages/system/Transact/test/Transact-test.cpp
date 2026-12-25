@@ -2181,7 +2181,11 @@ TEST_CASE("/tx_proof: a sender is given the proof; anyone else learns nothing")
       REQUIRE(reply.status == HttpStatus::ok);
       REQUIRE(reply.contentType == "application/json");
       INFO(textOf(reply));
-      auto got = psio::from_json<TxProofAnswer>(textOf(reply));
+      // (the form the node writes is psio::ijson: a hash is a hex string,
+      // which the plain reader does not take)
+      const auto    json = textOf(reply);
+      TxProofAnswer got;
+      REQUIRE(psio::decode_json_checked(psio::ijson{}, std::span<const char>{json}, got).ok());
       CHECK(got.outcome == "proof");
       CHECK(got.block == std::optional{block});
       REQUIRE(!!got.proof);

@@ -259,7 +259,11 @@ The type is `SystemService::InclusionProof` in `InclusionProof.hpp` beside this
 service, with the one function that makes it and the one that checks it
 (`checkInclusionProof`). Cases with every value of every step, and records that
 must be refused: `doc/consensus/vectors/inclusion-proof.json`. In JSON a byte
-string is hex and a hash is 64 hex digits, as psio writes them.
+string is hex and a hash is 64 hex digits, as psio writes them: UPPER-case
+(`A`-`F`). That holds for every hash and byte string of the proof and for a
+`Block`'s `id`; the reply's own `id` is text the service writes, and is
+lower-case. A reader compares bytes, not text, or takes both cases. The vector
+files are lower-case throughout, except where they show the node's JSON.
 
 **The check a reader makes**, with the transaction's id (the SHA-256 of the
 packed transaction it signed):
@@ -506,6 +510,28 @@ TxProofAnswer {
   proof:   InclusionProof?
 }
 ```
+
+**The bytes.** `test/tx-proof-vectors.json` beside this file has the request
+in its four forms and one answer for each outcome (`final` both ways where the
+outcome has it), each with its members, its packing in hex and, for an answer,
+the JSON the node writes for it. The `proof` answers carry a record of
+`doc/consensus/vectors/inclusion-proof.json`. The file says the layout in
+words; `libraries/psibase/common/tests/tx_proof_vectors.cpp` writes it and
+packs each entry a second time by hand.
+
+* The request is 33 bytes (the id alone), 38 (with `block`), 71 (with `block`
+  and `have`) or 67 (with `have` alone). A member that is not there at the end
+  is not written at all.
+* A body that is not exactly such a packing is refused with status 400 and the
+  words `The body is not a packed TxProofQuery`: cut short, a byte after it, a
+  member of another length, a start that is out of order or past the end, a
+  member written as not there at the end. The file has 22 such bodies. One
+  thing more is read: a body with a member after `have` that this service does
+  not know, which is passed over (the record may grow).
+* The answer as JSON has all four members, `null` where one does not apply.
+  Hashes and bytes in it are upper-case hex (above). The reader for it in psio
+  is the one of the I-JSON form (`psio::ijson`); the plain one
+  (`psio::from_json`) does not read a hash written as a hex string.
 
 **Who is answered.** Only a signed-in account, and only where it is one of the
 accounts the transaction's top-level actions were sent as. The account is the
