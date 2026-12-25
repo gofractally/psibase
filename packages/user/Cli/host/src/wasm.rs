@@ -15,26 +15,14 @@
 //!     "cmds": [Cmd], "log": [string] }
 //! ```
 //!
-//! Every member of `In` is always given (those that do not apply: empty or
-//! zero); `t` says what happened:
-//!   start      user, network, chain, accounts, apps (those with a terminal view), cols, rows,
-//!              app (one to open first, or empty)
-//!   key        code, ctrl, alt        mouse    kind, x, y        resize   cols, rows
-//!   loaded     app, member, text (the plugin's packed schema, hex)
-//!   failed     app, text (why)
-//!   reply      id, ok, text           event    app, name, text (its arguments, JSON)
-//!   state      app, kind (the status), text (the reason), user
-//!   present    app, name (the route), text (the request)
-//!   pick       app, id, ok (more than one may be chosen): the client's own question before the
-//!              browser's chooser; `choose` or `chosen_none` comes out for `id`
-//!   picked     id: the question was answered in the page (files dropped onto the terminal)
-//!   file       id, ok, text (the bytes, hex; or why not): a view's `term.file`
+//! What `input` takes is [`crate::input::In`]; `start` is done here (it makes the
+//! shell), everything else by [`crate::input::apply`].
 
+use crate::input::{apply, In};
 use crate::paint::paint;
 use crate::screen::Grid;
 use crate::shell::{Cmd, Shell, ViewIo};
 use psibase_client_plugin::envelope::Envelope;
-use psibase_client_plugin::term::Key;
 use std::cell::RefCell;
 
 #[link(wasm_import_module = "host")]
@@ -69,30 +57,6 @@ impl ViewIo for Page {
 }
 
 #[derive(Default, psio::JsonText)]
-struct In {
-    t: String,
-    app: String,
-    id: u32,
-    ok: bool,
-    text: String,
-    name: String,
-    code: String,
-    ctrl: bool,
-    alt: bool,
-    kind: String,
-    x: u16,
-    y: u16,
-    cols: u16,
-    rows: u16,
-    member: u32,
-    user: String,
-    network: String,
-    chain: String,
-    apps: Vec<String>,
-    accounts: Vec<String>,
-}
-
-#[derive(Default, psio::JsonText)]
 struct Out {
     ansi: String,
     cmds: Vec<Cmd>,
@@ -106,16 +70,6 @@ fn give(out: &Out) -> u64 {
         let buffer = buffer.borrow();
         ((buffer.as_ptr() as u64) << 32) | buffer.len() as u64
     })
-}
-
-fn unhex(text: &str) -> Result<Vec<u8>, String> {
-    if text.len() % 2 != 0 {
-        return Err("not hex".to_string());
-    }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).map_err(|_| "not hex".to_string()))
-        .collect()
 }
 
 #[no_mangle]
@@ -170,44 +124,8 @@ pub unsafe extern "C" fn input(ptr: *const u8, len: usize) -> u64 {
                 ..Out::default()
             });
         };
-        match event.t.as_str() {
-            "start" => {}
-            "key" => shell.key(
-                io,
-                Key {
-                    code: event.code,
-                    ctrl: event.ctrl,
-                    alt: event.alt,
-                },
-            ),
-            "mouse" => shell.mouse(io, &event.kind, event.x, event.y),
-            "resize" => shell.resize(io, (event.cols, event.rows)),
-            "loaded" => match unhex(&event.text) {
-                Ok(schema) => shell.loaded(io, &event.app, event.member, &schema),
-                Err(why) => shell.failed(io, &event.app, &format!("its plugin's schema is {why}")),
-            },
-            "failed" => shell.failed(io, &event.app, &event.text),
-            "reply" => shell.reply(io, event.id, event.ok, &event.text),
-            "event" => shell.event(io, &event.app, &event.name, &event.text),
-            "state" => shell.state(&event.app, &event.kind, &event.text, &event.user),
-            "present" => shell.present(io, &event.app, &event.name, &event.text),
-            "pick" => {
-                if !shell.ask_for_files(&event.app, event.id, event.ok) {
-                    shell.refuse_files(event.id);
-                }
-            }
-            "picked" => shell.question_done(event.id),
-            "file" => {
-                let result = if event.ok {
-                    unhex(&event.text)
-                } else {
-                    Err(event.text)
-                };
-                shell.file(io, event.id, result);
-            }
-            other => shell
-                .log
-                .push(format!("an input of no known kind: {other}")),
+        if event.t != "start" {
+            apply(shell, io, event);
         }
         let grid = shell.grid();
         let ansi = paint(&grid, shown.as_ref());

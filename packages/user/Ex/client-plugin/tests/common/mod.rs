@@ -648,9 +648,11 @@ pub fn own_balances(
                 wallet::OneBalance {
                     units: one["units"].as_u64().unwrap(),
                     text: one["text"].as_str().unwrap().to_string(),
-                    // (Nothing waits for the person to accept in these plays.)
-                    waiting: Some(0),
-                    waiting_text: Some("0".to_string()),
+                    // The mock keeps no transfer that waits to be accepted and says nothing of what waits, and
+                    // the exchange asks for neither figure: null, the wallet's "cannot say" (the real wallet
+                    // says 0 where nothing waits).
+                    waiting: None,
+                    waiting_text: None,
                 },
             )
         })

@@ -75,7 +75,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { CHAIN, OUT, handOff, keeper, pushAsProducer } from "./chain-lib.mjs";
-import { ENGINE, T, check, closeBrowser, counts, frameOf, freeName, homeState, note, notes, openApp, person, press, red, reds, scrolled, shot, signUp, step, until, words } from "./walk-lib.mjs";
+import { ENGINE, STOP, T, check, closeBrowser, counts, frameOf, freeName, homeState, note, notes, openApp, person, press, red, reds, scrolled, shot, signUp, step, until, words } from "./walk-lib.mjs";
+import { verdict } from "./walk-rules.mjs";
 import { PB, PQ, PLACES, SCALE, SETUP, addFromStore, answerWallet, atoms, ex, gold, historyLines, inWallet, moved, movedAll, namedByHome, offers, own, sends, sent, sentence, sentences, silver, takeToken, tally, together, tokens, walletAsk } from "./ex-page.mjs"; // prettier-ignore
 
 const EX_VEC = process.env.EX_VEC;
@@ -83,8 +84,12 @@ if (!EX_VEC || !fs.existsSync(EX_VEC)) throw new Error("EX_VEC: the model's tool
 handOff();
 fs.mkdirSync(path.join(OUT, "walk"), { recursive: true });
 const WHO = (process.env.EX_WHO ?? "one,two").split(",");
-const stopHere = (name) => process.env.STOP === name;
+// (WHERE THE RUN IS TO STOP, if anywhere: one of THIS walk's places, held to its name before anything was asked of a
+// chain (walk-lib.mjs `STOP`, walk-rules.mjs `MARGIN_STOPS`). A run that stopped there is not the whole walk: `verdict`.)
+const stopHere = (name) => STOP === name;
 const stopped = () => Object.assign(new Error("stopped where asked"), { stopped: true });
+/** The place the run was stopped at as asked; none: it was walked to its end, or failed on the way. */
+let stoppedAt;
 
 // ------------------------------------------------------------------ how the page writes a figure
 const tight = (text) => String(text ?? "").replace(/\s/g, "");
@@ -1116,7 +1121,8 @@ try {
     // (the run's last act, by the last person: what it leaves standing is in nobody's way)
     await sells[two ? "two" : "one"]?.();
 } catch (e) {
-    if (!e?.stopped) {
+    if (e?.stopped) stoppedAt = STOP;
+    else {
         counts.fail += 1;
         console.log(`FAIL the walk itself: ${e?.stack ?? e}`);
     }
@@ -1129,6 +1135,8 @@ try {
     if (offers.length) console.log(`note Home offered to block the exchange for asking again at once, ${offers.length} time${offers.length > 1 ? "s" : ""}, answered Not now: ${offers.join("; ")}`);
     if (scrolled.size) console.log(`note reached by scrolling the page, as a long page is: ${[...scrolled].join("; ")}`);
     for (const r of reds) console.log(`red  ${r}`);
-    console.log(`ex margin node walk ${ENGINE}: ${counts.ok} passed, ${counts.fail + (reds.length ? 1 : 0)} failed (${reds.length} red), ${((Date.now() - from) / 1000).toFixed(0)} s`);
-    process.exitCode = counts.fail || reds.length ? 1 : 0;
+    // (HOW THE RUN ENDS is the rule every walk that can be stopped ends by: a stopped run says it is not the whole walk, and exits 3)
+    const end = verdict({ walk: "ex margin node walk", engine: ENGINE, ok: counts.ok, fail: counts.fail, reds: reds.length, seconds: ((Date.now() - from) / 1000).toFixed(0), stopped: stoppedAt });
+    console.log(end.line);
+    process.exitCode = end.code;
 }

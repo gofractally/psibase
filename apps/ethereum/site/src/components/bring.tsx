@@ -1,4 +1,4 @@
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, useId, useRef, useState } from "react";
 
 import { useSession } from "@/hooks/use-session";
 import { type EthCall, refusalOf, registerCall } from "@/lib/plugin";
@@ -18,12 +18,15 @@ export const Bring = ({ account, onClose }: { account: string; onClose: () => vo
     const id = useId();
     const [contract, setContract] = useState("");
     const [said, setSaid] = useState<{ call?: EthCall; refusal?: string; busy?: boolean }>({});
+    // Which address was asked last: the call of any other is shown under nothing on the screen.
+    const asking = useRef(0);
     const ask = (event: FormEvent) => {
         event.preventDefault();
+        const mine = ++asking.current;
         setSaid({ busy: true });
         registerCall(plugin, account, contract).then(
-            (call) => setSaid({ call }),
-            (error) => setSaid({ refusal: refusalOf(error) }),
+            (call) => asking.current === mine && setSaid({ call }),
+            (error) => asking.current === mine && setSaid({ refusal: refusalOf(error) }),
         );
     };
     return (
@@ -37,7 +40,8 @@ export const Bring = ({ account, onClose }: { account: string; onClose: () => vo
                 placeholder="0x…"
                 value={contract}
                 onChange={(event) => {
-                    // (Another address: what was shown is not its call any more.)
+                    // (Another address: what was shown is not its call any more, nor is one on its way.)
+                    asking.current++;
                     setContract(event.target.value);
                     setSaid({});
                 }}

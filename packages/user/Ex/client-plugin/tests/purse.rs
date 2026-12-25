@@ -782,8 +782,9 @@ fn the_wallets_answer_of_what_is_in_the_wallet_is_read_by_the_query_prepared_aga
     let one = |units: u64, text: &str| tokens_client_api::OneBalance {
         units,
         text: text.into(),
-        waiting: Some(0),
-        waiting_text: Some("0".into()),
+        // Not asked by the exchange's request: null, the wallet's "cannot say".
+        waiting: None,
+        waiting_text: None,
     };
     let own = BTreeMap::from([
         (BASE, one(1_000_000_077, "100000.0077")),

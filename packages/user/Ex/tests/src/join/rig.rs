@@ -719,9 +719,10 @@ impl Rig {
         Some(OneBalance {
             units,
             text: ex_mock_backends::tokens::decimal(units, precision as u8),
-            // (Nothing waits for the person to accept in the join's plays.)
-            waiting: Some(0),
-            waiting_text: Some("0".to_string()),
+            // What waits to be accepted is not read from the token service here, and the exchange asks for
+            // neither figure: null, the wallet's "cannot say" (the real wallet says 0 where nothing waits).
+            waiting: None,
+            waiting_text: None,
         })
     }
 

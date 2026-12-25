@@ -41,6 +41,8 @@ describe.skipIf(!live)("the host against a node", () => {
                     return undefined;
                 }
             },
+            // (A module read from this disk comes with no content id: the host never asks for such a file again.)
+            pluginAgain: () => Promise.reject(new Error("the modules of this test are not the node's files")),
             query: async (app, contentType, body) => {
                 const res = await fetch(sibling(app, "/graphql"), {
                     method: "POST",

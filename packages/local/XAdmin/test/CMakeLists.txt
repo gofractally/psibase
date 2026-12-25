@@ -8,6 +8,9 @@ foreach(suffix "" "-debug")
         target_include_directories(XAdmin-test${suffix} PRIVATE
             ${ROOT_BINARY_DIR}/wasm/deps/include/botan-3
             ${ROOT_BINARY_DIR}/wasm/deps/include/botan-3-internal)
+        # The internal headers include public ones that say, by #pragma
+        # message, that they will be made internal.
+        target_compile_options(XAdmin-test${suffix} PRIVATE "-Wno-#pragma-messages")
         # And it checks the proof that comes back with a person's keys as
         # the service does (src/HandoverProof.hpp), on libsecp256k1.
         target_include_directories(XAdmin-test${suffix} PRIVATE ${ROOT_BINARY_DIR}/wasm/deps/include)

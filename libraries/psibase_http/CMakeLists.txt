@@ -23,6 +23,10 @@ add_library(psibase_http
     websocket.cpp)
 target_include_directories(psibase_http PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(psibase_http PUBLIC psibase psibase_net)
+# A false positive of GCC 15 in Boost.Asio (basic_resolver_results): it copies
+# an address only after it has refused a length over 128.
+set_source_files_properties(delta_join.cpp send_request.cpp PROPERTIES
+    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Wno-stringop-overflow>")
 
 if(ENABLE_SSL)
     target_compile_definitions(psibase_http PUBLIC PSIBASE_ENABLE_SSL)

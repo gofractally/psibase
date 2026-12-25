@@ -6,18 +6,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { act as walletAct, heldFor } from "../../../Tokens/ui/e2e/groups.mjs";
 import { OUT, ROOT, handOff, pushAsProducer, cli } from "./chain-lib.mjs";
-import { T, check, frameOf, homeScreen, homeState, inWindow, note, openApp, press, red, scrolled, storeList, until, words } from "./walk-lib.mjs";
+import { T, askNode, check, choose, frameOf, homeScreen, homeState, inWindow, note, openApp, press, red, scrolled, storeList, type, until, words } from "./walk-lib.mjs";
 import { namesOf } from "./pooled.mjs";
+import { atoms, chainIdOf, noteOf, readHistory, walletMoves } from "./walk-rules.mjs";
 
+// (A figure a page shows, as atoms of a token of so many places: walk-rules.mjs, `atoms`. Handed on to the walks.)
+export { atoms };
 export const SETUP = path.join(OUT, "walk", "setup.json");
 const hand = handOff();
 // THE TWO TOKENS DIFFER IN PLACES: aurum has 4, argent 8. (A price in atoms is 10,000 times the price a person reads.)
 export const PB = 4, PQ = 8, SCALE = 10 ** (PQ - PB); // prettier-ignore
-/** A figure a page shows, as atoms of a token of so many places. */
-export const atoms = (text, places) => {
-    const [whole, part = ""] = String(text).replace(/[,\s]/g, "").split(".");
-    return BigInt(whole || "0") * 10n ** BigInt(places) + BigInt((part + "0".repeat(places)).slice(0, places) || "0");
-};
 export const gold = (units) => atoms(units, PB), silver = (units) => atoms(units, PQ); // prettier-ignore
 /** The places of each token the walk reads a figure of (a pool's shares have its base token's). */
 export const PLACES = new Map();
@@ -42,9 +40,27 @@ export const traced = async (actions) => {
     if (r.code !== 0) throw new Error(`the chain refused ${actions.map((a) => `${a.service}.${a.method}`).join(", ")}: ${words(r.said).slice(-600)}`);
     return r.said;
 };
-/** The walk's two tokens: made once a chain (names are the issuer's, once), with more than 2^53 atoms to be had. */
+/** WHICH CHAIN THIS IS, as the node says it to anybody (the id every transaction of the chain carries). */
+const chainId = async () => {
+    const said = [];
+    for (const app of ["supervisor", "transact"]) {
+        const reply = await askNode(app, "/common/chainid").catch((e) => ({ status: 0, text: String(e?.message ?? e) }));
+        try {
+            return chainIdOf(reply.status, reply.text);
+        } catch (e) {
+            said.push(`at ${app}: ${e.message}`);
+        }
+    }
+    throw new Error(`THE NODE DOES NOT SAY WHICH CHAIN IT IS, so the walk's note cannot be held to it: ${said.join("; ")}`);
+};
+/**
+ * The walk's two tokens: made once a chain (names are the issuer's, once), with more than 2^53 atoms to be had.
+ * THE NOTE OF THEM IS OF ONE CHAIN, and carries its id (walk-rules.mjs, `noteOf`): with another's chain the note lies
+ * in the walker's own folder and outlives the chain, and a note of another chain (its token numbers, its count of
+ * runs, its first market) is refused, said, and not used.
+ */
 export const tokens = async () => {
-    const kept = fs.existsSync(SETUP) ? JSON.parse(fs.readFileSync(SETUP, "utf8")) : { runs: 0 };
+    const kept = noteOf(fs.existsSync(SETUP) ? fs.readFileSync(SETUP, "utf8") : undefined, await chainId(), `${SETUP} (EX_WALK_OUT names the folder)`);
     for (const [key, name, precision] of [["base", "aurum", PB], ["quote", "argent", PQ]]) {
         if (kept[key]) continue;
         const said = await traced([{ sender: "prod", service: "tokens", method: "createNamed", data: { precision, max_issued: { value: "9000000000000000000" }, settings: 7, may_proxy: 0, name } }]);
@@ -130,20 +146,26 @@ export const historyLines = async (x) => {
 export const takeToken = async (p, token) => {
     const { page } = p;
     const frame = await openApp(p, "tokens");
+    // (SET-UP, IN THE WALLET, WHICH IS NOT WHAT THIS WALK WALKS: the presses of this function and of `inWallet` are the
+    // tool's own clicks, which scroll to the thing and wait for it by themselves, under none of the rules of a press.
+    // The wallet's pages have their own walk, Tokens ui/e2e.)
     await frame.locator('[data-testid="tabbar"]').getByRole("link", { name: "Activity", exact: true }).first().click();
     const row = frame.locator(`main [data-testid="waiting-for-you"] [data-testid="waiting"][data-token="${token}"]`);
     await row.first().waitFor({ timeout: T });
+    // (The tool's own click, as above.)
     await row.first().locator('[data-testid="review-token"]').click();
     const first = heldFor(frame.locator("main"), "prod", { what: "waiting" });
     await first.first().waitFor({ timeout: T });
     const label = (await first.first().getByRole("button").allInnerTexts()).find((t) => /terms to claim/.test(t));
     check(label, `the wallet's row offers ${JSON.stringify(await first.first().getByRole("button").allInnerTexts())}`);
+    // (The wallet's walk's own way through its sheet, Tokens ui/e2e/groups.mjs: the tool's own clicks, as above.)
     await walletAct(frame, first.first(), label.trim(), { submit: "Accept token and claim" });
     await frame.locator("[data-sonner-toast]").filter({ hasText: "It is in your balance" }).first().waitFor({ timeout: 90000 });
 };
 /** The wallet's own figure of a token, on its first screen, as atoms. */
 export const inWallet = async (p, token) => {
     const frame = await openApp(p, "tokens");
+    // (The tool's own click, as in `takeToken`: the wallet's own pages are not walked here.)
     await frame.locator('[data-testid="tabbar"]').getByRole("link", { name: "Wallet", exact: true }).first().click();
     const row = frame.locator(`main [data-testid="token-row"][data-token="${token}"]`);
     await row.waitFor({ timeout: T });
@@ -300,11 +322,8 @@ export const sends = async (p, x, done, approve = /^Approve /, sight = null) => 
     asked.offered = await notNow(p, x.page, `after "${done}"`);
     return asked;
 };
-/** The amount the wallet's page says it moves to the exchange, as atoms. */
-export const moved = (said, name, places) => {
-    const m = new RegExp(`Move ([\\d.,]+) prod\\.${name} from your balance to your account at @ex`).exec(said ?? "");
-    return m ? atoms(m[1], places) : null;
-};
+/** The amount the wallet's page says it moves to the exchange, as atoms (walk-rules.mjs, `walletMoves`: from the person's balance in). */
+export const moved = (said, name, places) => walletMoves(said, "in", name, places);
 /**
  * Every transfer to the exchange that a page of the wallet's names, in the order the page says them: the token's
  * name and the amount as the page writes it. (One question for the several transfers of one action lists each of
@@ -335,11 +354,8 @@ export const ex = (p, page, scope) => {
     const x = {
         p, page, scope, narrow,
         press: (selector, what) => press(p, page, x.scope, selector, what, { scroll: true }),
-        type: async (selector, text, what) => {
-            await press(p, page, x.scope, selector, what, { scroll: true });
-            await x.scope.locator(selector).first().fill("");
-            await page.keyboard.type(text, { delay: 10 });
-        },
+        // (Typed only into a field that took the press and has the keys: press.mjs, `type`.)
+        type: (selector, text, what) => type(p, page, x.scope, selector, text, what, { scroll: true }),
         text: async (selector) => ((await x.scope.locator(selector).count()) ? words(await x.scope.locator(selector).first().innerText().catch(() => "")) : ""),
         value: (selector) => x.scope.locator(selector).first().inputValue(),
         /** The market's name as the strip writes it once: its two tokens' handles, whole. */
@@ -356,10 +372,8 @@ export const ex = (p, page, scope) => {
             await x.section("account");
             if ((await x.scope.locator(`#atabs [data-atab="${name}"]`).getAttribute("aria-pressed")) !== "true") await x.press(`#atabs [data-atab="${name}"]`, `the account's tab: ${name}`);
         },
-        choose: async (selector, value, what) => {
-            await x.press(selector, what);
-            await x.scope.locator(selector).first().selectOption(value);
-        },
+        // (Chosen only from a list that took the press: press.mjs, `choose`.)
+        choose: (selector, value, what) => choose(p, page, x.scope, selector, value, what, { scroll: true }),
         toast: (text, ms = T) => until(`the page says "${text}"`, async () => (await x.text("#toast")).includes(text), ms),
         /**
          * A press that sends. (What the page said of the press before it has gone first: its words are not this one's.)
@@ -469,6 +483,8 @@ export const ex = (p, page, scope) => {
             await x.atab("balances");
             return x.rows();
         },
+        /** The History tab AS IT IS DRAWN NOW, looked at and nothing pressed: its lines, its resting orders, its mark (walk-rules.mjs, `readHistory`). */
+        history: () => x.scope.locator("#acct").evaluate(readHistory),
         available: async (token) => {
             const row = (await x.balances()).find((r) => r.token === token);
             return row ? atoms(row.available, PLACES.get(token) ?? PB) : null;

@@ -3,6 +3,7 @@
 #include <psibase/dispatch.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/serveGraphQL.hpp>
+#include <psibase/servePql.hpp>
 #include <psibase/serveSimpleUI.hpp>
 #include <psibase/serveSite.hpp>
 #include <services/system/Accounts.hpp>
@@ -162,6 +163,8 @@ namespace SystemService
    std::optional<HttpReply> RAccounts::serveSys(HttpRequest request)
    {
       if (auto result = psibase::serveSimpleUI<Accounts, false>(request))
+         return result;
+      if (auto result = psibase::servePql(request, AccountsQuery{}))
          return result;
       if (auto result = psibase::serveGraphQL(request, AccountsQuery{}))
          return result;

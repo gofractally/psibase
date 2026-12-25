@@ -3,16 +3,17 @@
 // favors done; favors should balance out. What a command answered and why
 // one was refused are NOT here: those sentences are the plugin's, shown as
 // they are.
-import { display, percent } from "./money.mjs";
-import type { Entry, Request, Tie } from "./plugin";
+import { UNIT, written } from "./goodwill.mjs";
+import { percent } from "./money.mjs";
+import type { Counted, Entry, Request, Tie } from "./record";
 
-/** The denomination an invite's favor is recorded in, and what a form opens on (the plugin's `INVITE_SYMBOL`). */
-export const DEFAULT_SYMBOL = "PSI";
+/** The unit an invite's favor is recorded in, and what a form opens on: PSI, by its code (the plugin's `INVITE_UNIT`). */
+export const DEFAULT_UNIT = UNIT;
 
-/** "1,200.5 PSI": the figure exactly as recorded, with its denomination as a label. */
-export const amountOf = (value: string, symbol: string): string => `${display(value || "0", 0)} ${symbol}`;
+/** "1,200.5 PSI": the figure exactly as recorded (whole steps of the unit, written with its places), with the unit's letters as a label. */
+export const amountOf = (steps: bigint, unit: Pick<Counted, "letters" | "places">): string => `${written(steps, unit.places)} ${unit.letters}`;
 
-export const isZero = (value: string | undefined | null): boolean => !value || /^0*(\.0*)?$/.test(value);
+export const isZero = (steps: bigint): boolean => steps === 0n;
 
 /** "1%" of 10000 millionths. */
 export const partKept = (ppm: number): string => `${percent(ppm)}%`;
@@ -25,12 +26,12 @@ export const flowToThemLabel = (tie: Pick<Tie, "peer" | "shown_to_you">): string
 
 /** The six figures of a tie, in the order they are shown, each with the name of the plugin's member it is. */
 export const figuresOf = (tie: Tie): { key: string; label: string; value: string }[] => [
-    { key: "shown_to_you", label: "Favors they have shown you", value: amountOf(tie.shown_to_you, tie.symbol) },
-    { key: "shown_by_you", label: "Favors you have shown them", value: amountOf(tie.shown_by_you, tie.symbol) },
-    { key: "you_extend", label: "Good will you extend", value: amountOf(tie.you_extend, tie.symbol) },
-    { key: "they_extend", label: "Good will they extend", value: amountOf(tie.they_extend, tie.symbol) },
-    { key: "can_flow_to_you", label: "Can flow to you", value: amountOf(tie.can_flow_to_you, tie.symbol) },
-    { key: "can_flow_to_them", label: flowToThemLabel(tie), value: amountOf(tie.can_flow_to_them, tie.symbol) },
+    { key: "shown_to_you", label: "Favors they have shown you", value: amountOf(tie.shown_to_you, tie) },
+    { key: "shown_by_you", label: "Favors you have shown them", value: amountOf(tie.shown_by_you, tie) },
+    { key: "you_extend", label: "Good will you extend", value: amountOf(tie.you_extend, tie) },
+    { key: "they_extend", label: "Good will they extend", value: amountOf(tie.they_extend, tie) },
+    { key: "can_flow_to_you", label: "Can flow to you", value: amountOf(tie.can_flow_to_you, tie) },
+    { key: "can_flow_to_them", label: flowToThemLabel(tie), value: amountOf(tie.can_flow_to_them, tie) },
 ];
 
 /** How favors between others pass through this tie, said for each side; nothing where the side extends no good will. */
@@ -53,9 +54,9 @@ export const passingOf = (tie: Tie): string[] => {
 
 /** Whether the balance stands even, in your favor or in theirs: one line under a person's name. */
 export const standingOf = (tie: Tie): string => {
-    if (!isZero(tie.shown_to_you)) return `@${tie.peer} has shown you ${amountOf(tie.shown_to_you, tie.symbol)} of favors: return the favor when you can.`;
-    if (!isZero(tie.shown_by_you)) return `You have shown @${tie.peer} ${amountOf(tie.shown_by_you, tie.symbol)} of favors.`;
-    return `Favors between you and @${tie.peer} are even in ${tie.symbol}.`;
+    if (!isZero(tie.shown_to_you)) return `@${tie.peer} has shown you ${amountOf(tie.shown_to_you, tie)} of favors: return the favor when you can.`;
+    if (!isZero(tie.shown_by_you)) return `You have shown @${tie.peer} ${amountOf(tie.shown_by_you, tie)} of favors.`;
+    return `Favors between you and @${tie.peer} are even in ${tie.letters}.`;
 };
 
 export type Told = {
@@ -68,39 +69,44 @@ export type Told = {
     mark: string;
 };
 
+/** The kinds of a history entry, by the numbers the plugin gives them (its `kind`): there are these seven. */
+export const KIND = { SHOWN_TO_YOU: 1, SHOWN_BY_YOU: 2, PASSED_ON: 3, RETURN_RECORDED: 4, RETURNED: 5, INVITE_SHOWN_TO_YOU: 6, INVITE_SHOWN_BY_YOU: 7 } as const;
+/** A kind's name, as the page marks an entry with it (`data-kind`); "OTHER" for a number that is none of the seven. */
+export const kindName = (kind: number): string => Object.entries(KIND).find(([, number]) => number === kind)?.[0] ?? "OTHER";
+
 /** A history entry in favor words. */
 export const tell = (entry: Entry): Told => {
-    const amount = amountOf(entry.amount, entry.symbol);
+    const amount = amountOf(entry.amount, entry);
     const at = (name: string) => `@${name}`;
     switch (entry.kind) {
-        case "SHOWN_TO_YOU":
+        case KIND.SHOWN_TO_YOU:
             return {
                 title: `Favor ${at(entry.peer)} showed you`,
                 detail: entry.to && entry.to !== entry.peer ? `Recorded by you, by way of ${at(entry.to)}` : "Recorded by you",
                 amount,
                 mark: "",
             };
-        case "SHOWN_BY_YOU":
+        case KIND.SHOWN_BY_YOU:
             return {
                 title: `Favor you showed ${at(entry.peer)}`,
                 detail: entry.from && entry.from !== entry.peer ? `Recorded by ${at(entry.peer)}, by way of ${at(entry.from)}` : `Recorded by ${at(entry.peer)}`,
                 amount,
                 mark: "",
             };
-        case "PASSED_ON":
+        case KIND.PASSED_ON:
             return {
                 title: `Favor passed on from ${at(entry.from)} to ${at(entry.to)}`,
-                detail: isZero(entry.earned) ? "It went by way of you; you kept nothing" : `It went by way of you; you kept ${amountOf(entry.earned, entry.symbol)}`,
+                detail: isZero(entry.earned) ? "It went by way of you; you kept nothing" : `It went by way of you; you kept ${amountOf(entry.earned, entry)}`,
                 amount,
                 mark: "",
             };
-        case "RETURN_RECORDED":
+        case KIND.RETURN_RECORDED:
             return { title: `${at(entry.peer)} returned a favor`, detail: "Recorded by you", amount, mark: "" };
-        case "RETURNED":
+        case KIND.RETURNED:
             return { title: `You returned a favor to ${at(entry.peer)}`, detail: `Recorded by ${at(entry.peer)}`, amount, mark: "" };
-        case "INVITE_SHOWN_TO_YOU":
+        case KIND.INVITE_SHOWN_TO_YOU:
             return { title: `Favor ${at(entry.peer)} showed you`, detail: "Your invitation: the fuel and the welcome gift your account began with", amount, mark: "Invite" };
-        case "INVITE_SHOWN_BY_YOU":
+        case KIND.INVITE_SHOWN_BY_YOU:
             return { title: `Favor you showed ${at(entry.peer)}`, detail: "Your invitation to them: the fuel and the welcome gift their account began with", amount, mark: "Invite" };
         default:
             return { title: entry.peer ? `Recorded with ${at(entry.peer)}` : "Recorded", detail: "", amount, mark: "" };
@@ -111,15 +117,17 @@ export const tell = (entry: Entry): Told => {
 export const whenOf = (seconds: number): string =>
     new Date(seconds * 1000).toLocaleString("en-GB", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
 
-/** What a request is now. `now`: the chain's time, seconds since 1970. */
-export const requestState = (request: Pick<Request, "used" | "revoked" | "expires_at">, now: number): "open" | "used" | "revoked" | "ended" =>
-    request.used ? "used" : request.revoked ? "revoked" : request.expires_at <= now ? "ended" : "open";
+/**
+ * What a request is now. `now`: the chain's time, seconds since 1970. (One that was used or withdrawn is on no
+ * list: the chain deletes it. What is listed can be used, or ran out and waits to be withdrawn.)
+ */
+export const requestState = (request: Pick<Request, "expires_at">, now: number): "open" | "ended" => (request.expires_at <= now ? "ended" : "open");
 
-export const REQUEST_STATE_WORDS = { open: "Open", used: "Used", revoked: "Revoked", ended: "Ran out" } as const;
+export const REQUEST_STATE_WORDS = { open: "Open", ended: "Ran out" } as const;
 
 /** "Any amount in PSI" or "5 PSI"; and for whom. */
-export const requestLine = (request: Pick<Request, "amount" | "symbol" | "from">): string =>
-    `${isZero(request.amount) ? `Any amount in ${request.symbol}` : amountOf(request.amount, request.symbol)} · ${request.from ? `for @${request.from}` : "for whoever holds its secret"}`;
+export const requestLine = (request: Pick<Request, "amount" | "letters" | "places" | "from">): string =>
+    `${isZero(request.amount) ? `Any amount in ${request.letters}` : amountOf(request.amount, request)} · ${request.from ? `for @${request.from}` : "for whoever holds its secret"}`;
 
 /** A call that gave no answer, in the words it came with. */
 export const why = (error: unknown): string => {

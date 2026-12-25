@@ -3,4 +3,6 @@ function(add suffix)
     add_system_service("${suffix}" RAccounts src/RAccounts.cpp)
 endfunction(add)
 
+add_subdirectory(test)
+
 conditional_add()

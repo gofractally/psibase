@@ -266,7 +266,13 @@ await step("the user's files: the terminal's own question first, the browser's c
     // A key that is not the question's goes to nobody. (`q` is the landing page's quit: had it reached the view, the page
     // would have left for the network's first page, and no chooser would come.)
     await page.keyboard.press("q");
-    const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 10000 }), page.keyboard.press("Enter")]);
+    // THE BROWSER HANDS ITS CHOOSER TO THE WALK ONLY ONCE THE PAGE'S OWN PROCESS HAS BEEN TOLD TO, and Playwright tells
+    // it when the wait below starts, without waiting to be answered. Enter sent in the same moment is at times taken
+    // there first (about one run in four, where it was counted: at a later version of this walk): the browser then
+    // raises its own chooser, which a headless browser closes at once with nothing chosen, the page answers the host
+    // "[]", and no event ever comes. So the terminal's document is asked one thing after the wait has started and
+    // before Enter: what a document is asked it takes in order, and when it has answered, it has been told.
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 10000 }), page.evaluate(() => undefined).then(() => page.keyboard.press("Enter"))]);
     check(chooser.isMultiple(), "the chooser takes one file only");
     await chooser.setFiles([{ name: "a.txt", mimeType: "text/plain", buffer: Buffer.from("hello world") }, { name: "b.bin", mimeType: "application/octet-stream", buffer: Buffer.from([0, 1, 2, 255]) }]);
     const picked = await answer(7);

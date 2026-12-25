@@ -1366,7 +1366,7 @@ fn a_take_under_the_chains_least_is_refused_as_it_is_typed_and_the_figure_follow
             .unwrap_or_else(|| panic!("a number: {v}"))
     };
     let mut host = Host::with_market();
-    let mut newest = |host: &mut Host, watch: u64| -> serde_json::Value {
+    let newest = |host: &mut Host, watch: u64| -> serde_json::Value {
         let item = host.watched(watch).pop().expect("a quote");
         prepared.read(&item.answer)["data"]["quote"].clone()
     };

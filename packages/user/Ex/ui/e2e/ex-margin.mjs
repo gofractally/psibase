@@ -109,8 +109,10 @@
 //     and back, moves neither the button nor the press of what the refusal offers, which stands in the room under
 //     the button; and the page's words of the last press keep their room there while an offer is shown in it.
 //   - "spot": THE SPOT FORM, BUILT THE SAME WAY, under the same reading at every frame: a market order's five places
-//     and a limit order's four (where it rests or where it fills to is one place; the fee says a dash where nothing
-//     is charged), whatever figures there are; the list keeps its figures until the new ones are there; the button
+//     and a limit order's four (where it fills to, or, while a figure that is no grid price is typed, where it rests,
+//     is one place, kept empty at the list's foot once the field holds a grid price; the fee says a dash where nothing
+//     is charged), whatever figures there are; THE PRICE'S FIELD, LEFT, TAKES THE GRID'S PRICE, and one press with a
+//     figure off the grid still in the field sends one order at that price; the list keeps its figures until the new ones are there; the button
 //     stands at one place, is on only over a list that says what the order does, and is off, saying the page is
 //     checking the order, from a key until the answer; a press sends the order with the worst price the fold showed;
 //     what an order hands back is a line more inside the list's own room, and stands in the room of how far one
@@ -1199,7 +1201,12 @@ for (const engine of ENGINES) {
             // are held, and the money lines are kept at the foot of the list: part "foot" holds that at 402x670 too.)
             // (ON A PHONE THE HEAD'S LAST TWO LINES SHARE ONE, 23 Dec: with a limit order's Advanced open there is room for a
             // whole line now, and the lines are held to it.)
-            const KINDS = narrow ? { [height]: ["fits", "fits", "fits", "held", "held"] } : { 756: ["fits", "fits", "held", "over", "held"], 800: ["fits", "fits", "held", "over", "held"], 900: ["fits", "fits", "held", "over", "held"] };
+            // (A LIMIT ORDER WITH A GRID PRICE IN ITS FIELD HAS SIX LINES AND AN EMPTY PLACE, 24 Dec: where it goes is said
+            // only while a figure off the grid is typed, and its place is kept empty at the list's foot. THE EMPTY PLACE
+            // GIVES ITS ROOM UP BEFORE ANY LINE IS HELD: in a window 900 high the six lines fit again, as they did before
+            // the fee's place was added, and nothing is held. NOT MEASURED YET: written from the rule and from the two
+            // notes above, on a day no browser could be run; the first run says whether the cell is as written.)
+            const KINDS = narrow ? { [height]: ["fits", "fits", "fits", "held", "held"] } : { 756: ["fits", "fits", "held", "over", "held"], 800: ["fits", "fits", "held", "over", "held"], 900: ["fits", "fits", "fits", "over", "held"] };
             // (the order the exchange would refuse, Advanced closed and open: measured likewise)
             const REFUSED = narrow ? { [height]: ["fits"] } : { 756: ["fits", "held"], 800: ["fits", "held"], 900: ["fits", "held"] };
             const measure = (page) =>
@@ -2972,27 +2979,63 @@ for (const engine of ENGINES) {
                 ok(back.high === empty.high && back.go === empty.go && back.scrolled === empty.scrolled && !back.held && Math.abs(back.under - deep.under) <= 0.5, "spot: what an order hands back, where the room of how far one order reaches is empty: the list is not as high, or is held to scroll, or the button moved, or the line does not stand in that room", { empty: [empty.high, empty.go, empty.under], back: [back.high, back.go, back.under, back.held] });
                 await page.close();
             }
-            // -- A LIMIT ORDER HAS ITS FOUR PLACES WHETHER IT WAITS OR TRADES AT ONCE: what is available; where it rests,
-            // or where it fills to; what is paid; the fee, which says a dash where nothing is charged (an order that
-            // only waits). The list is as high and the button stands at one place with nothing typed, with an order
-            // that waits and with one that trades.
-            // (NOT HELD HERE: that with nothing typed the one place says where the order rests even if the plugin
-            // answers that an order of nothing trades. The sample's plugin never answers so, and a fault planted for
-            // it passes this walk. It is held by the unit test of the list's places, src/margin-live.test.tsx.)
+            // -- A LIMIT ORDER HAS ITS FOUR PLACES: what is available; where it goes; what is paid; the fee, which says a
+            // dash where nothing is charged (an order that only waits). WHERE IT GOES is a line of an order that trades
+            // at once ("Fills to") and, of one that waits, ONLY WHILE A FIGURE THAT IS NO GRID PRICE IS TYPED ("Rests
+            // at": the price the order goes at, which the field does not show yet). With a grid price in the field (the
+            // one the form begins with, one typed in full, the one the field takes when it is left) that line would
+            // say the field's own figure a second time: it is not drawn, and its room is kept, empty, at the list's foot.
+            // THE FIELD LEFT TAKES THE GRID'S PRICE (here by the key that goes to the next field). The list is as high
+            // and the button stands at one place in all of them: nothing typed, an order that waits, a figure off the
+            // grid being typed, the field left, an order that trades.
             {
                 const page = await fresh("flags=network&form=spot");
                 await page.waitForSelector("#form #avail", { state: "attached" });
                 const empty = await list(page);
+                /** The amount typed, then the price, whose field keeps the caret. `goes`: the line of where the order goes that is waited for; none: what is paid. */
                 const typed = async (price, goes) => {
-                    await page.fill("#price", price);
                     await page.fill("#amount", "0.03");
-                    await page.waitForFunction(([goes]) => { const go = document.querySelector("#go"); return !go.disabled && /^Buy /.test(go.textContent) && !!document.getElementById(goes); }, [goes], { polling: "raf" });
+                    await page.fill("#price", price);
+                    await soon(page, ([goes]) => { const go = document.querySelector("#go"); return !go.disabled && /^Buy /.test(go.textContent) && (goes ? /\d/.test(document.querySelector(`#${goes} b`)?.textContent ?? "") : !document.querySelector("#r-rests, #r-fills") && /\d/.test(document.querySelector("#est")?.textContent ?? "")); }, [goes]);
                     return list(page);
                 };
-                const waits = await typed("60000", "r-rests"), trades = await typed("70000", "r-fills"); // prettier-ignore
-                ok(empty.places.join() === "r-avail,r-rests,r-est,r-fee" && waits.places.join() === "r-avail,r-rests,r-est,r-fee" && trades.places.join() === "r-avail,r-fills,r-est,r-fee" && [empty, waits, trades].every((s) => s.more.length === 0), "spot, a limit order: the list has not its four places with nothing typed, with an order that waits and with one that trades at once", { empty: empty.places, waits: waits.places, trades: trades.places });
-                ok(/—$/.test(empty.says["r-est"]) && /—$/.test(empty.says["r-fee"]) && !/—$/.test(waits.says["r-est"]) && /—$/.test(waits.says["r-fee"]) && !/—$/.test(waits.says["r-rests"]) && [trades.says["r-fills"], trades.says["r-est"], trades.says["r-fee"]].every((line) => !/—$/.test(line)), "spot, a limit order: a place does not say its figure where there is one, or a dash where there is none (the fee of an order that only waits is none)", { empty: empty.says, waits: waits.says, trades: trades.says });
-                ok(new Set([empty.go, waits.go, trades.go]).size === 1 && new Set([empty.high, waits.high, trades.high]).size === 1 && [empty, waits, trades].every((s) => !s.held), "spot, a limit order: the list is not as high, or the button does not stand at one place, with nothing typed, with an order that waits and with one that trades", { empty: [empty.go, empty.high], waits: [waits.go, waits.high], trades: [trades.go, trades.high] });
+                // (60,000 is a grid price, 768 × 2^-7 of the smallest units: typed in full, no line says where the order rests.
+                // 60,000.5 is none: a purchase with it rests at 60,000, and the line says so while the field is typed in.)
+                const waits = await typed("60000", null), typing = await typed("60000.5", "r-rests"); // prettier-ignore
+                await page.keyboard.press(TAB);
+                await soon(page, () => document.activeElement?.id !== "price" && !document.querySelector("#r-rests"));
+                const left = await list(page), took = await page.inputValue("#price"); // prettier-ignore
+                const trades = await typed("70000", "r-fills"), all = [empty, waits, typing, left, trades]; // prettier-ignore
+                ok([empty, waits, left].every((s) => s.places.join() === "r-avail,r-est,r-fee") && typing.places.join() === "r-avail,r-rests,r-est,r-fee" && trades.places.join() === "r-avail,r-fills,r-est,r-fee" && all.every((s) => s.more.length === 0), "spot, a limit order: the list has not its lines: with a grid price in the field (nothing typed, an order that waits, the field left) what is available, what is paid and the fee; while a figure off the grid is typed, where the order rests besides; of an order that trades at once, where it fills to", { empty: empty.places, waits: waits.places, typing: typing.places, left: left.places, trades: trades.places });
+                ok(/—$/.test(empty.says["r-est"]) && /—$/.test(empty.says["r-fee"]) && !/—$/.test(waits.says["r-est"]) && /—$/.test(waits.says["r-fee"]) && /^Rests at ?60,000\.00$/.test(typing.says["r-rests"] ?? "") && [trades.says["r-fills"], trades.says["r-est"], trades.says["r-fee"]].every((line) => !/—$/.test(line ?? "—")), "spot, a limit order: a place does not say its figure where there is one, or a dash where there is none (the fee of an order that only waits is none); or, while 60,000.5 is typed, the list does not say that the order rests at 60,000.00", { empty: empty.says, waits: waits.says, typing: typing.says, trades: trades.says });
+                ok(took === "60,000", "spot, a limit order: the price's field, left with 60,000.5 in it, has not taken the grid's price for a purchase, 60,000", took);
+                ok(new Set(all.map((s) => s.go)).size === 1 && new Set(all.map((s) => s.high)).size === 1 && all.every((s) => !s.held), "spot, a limit order: the list is not as high, or the button does not stand at one place, with nothing typed, with an order that waits, while a figure off the grid is typed, with the field left, and with an order that trades", all.map((s) => [s.go, s.high, s.held]));
+                await page.close();
+            }
+            // -- ONE PRESS SENDS THE ORDER, AT THE GRID'S PRICE, WHILE A FIGURE THAT IS NO GRID PRICE IS STILL IN THE FIELD. The
+            // order is at its grid price from the first key: the press that takes the caret out of the field changes the
+            // field's text and nothing else. THE PLUGIN IS SLOW HERE (each answer `SLOW` ms): were anything asked anew at
+            // that press, the button would be off under the finger and nothing would be sent. What the page sends is
+            // read where it is sent (the sample's own `place_limit`, as it was called): 64,010 typed for a purchase
+            // goes at 63,984.375, which is 819 × 2^-7 of the smallest units.
+            {
+                const page = await fresh(`flags=network&form=spot&slow=${SLOW}`);
+                await page.waitForSelector("#form #avail", { state: "attached" });
+                await page.evaluate(() => {
+                    const mock = window.exMock, place = mock.place_limit; // prettier-ignore
+                    window.__placed = [];
+                    mock.place_limit = (order) => (window.__placed.push(`${order.side} ${order.amount} at ${order.limit.quote}/${order.limit.base}`), place(order));
+                });
+                await page.fill("#amount", "0.03");
+                await page.fill("#price", "64010");
+                await soon(page, () => { const go = document.querySelector("#go"); return !go.disabled && /^Buy /.test(go.textContent) && /\d/.test(document.querySelector("#rests")?.textContent ?? ""); });
+                const before = await list(page), typed = await page.inputValue("#price"), caret = await page.evaluate(() => document.activeElement?.id ?? null); // prettier-ignore
+                ok(typed === "64,010" && caret === "price" && !before.off && /^Rests at ?63,984\.375$/.test(before.says["r-rests"] ?? ""), "spot, one press with a figure off the grid in the field: the walk's premise, 64,010 typed and the caret still in the field, the button on, the list saying that the order rests at 63,984.375", { typed, caret, off: before.off, says: before.says });
+                await tap(page, "#go");
+                await soon(page, () => window.__placed.length > 0 && document.querySelector("#amount").value === "");
+                const placed = await page.evaluate(() => window.__placed), after = await page.inputValue("#price"); // prettier-ignore
+                ok(placed.join("; ") === "BUY 3000000 at 819/128", "spot, one press with a figure off the grid in the field: the press did not send ONE order, of the amount typed, at the grid's price (0.03 at 819/128; nothing sent: the button was off under the press)", placed);
+                ok(after === "63,984.38", "spot, one press with a figure off the grid in the field: after the press the field does not show the grid's price as the book writes it, 63,984.38", after);
                 await page.close();
             }
             // -- NAMES LONGER THAN THEIR PLACE: every line is one line of text, as high as with short names; nothing of a
@@ -3073,8 +3116,11 @@ for (const engine of ENGINES) {
         if (part("foot") && narrow) {
             // (the least a margin cell has to spare, in px, over its four wanted lines)
             const SPARE = 8;
-            // (A LIMIT PURCHASE THAT FILLS IN PART AND RESTS at the sample's first market: its price and its amount)
-            const PART = ["64010", "0.3"];
+            // (A LIMIT SALE THAT FILLS IN PART AND RESTS at the sample's first market: its price and its amount. 63,980 is
+            // no grid price: a sale with it goes at the next one up, the best bid, 63,984.375. The pool and that bid take
+            // a part of 0.72 BTC, never all of it, and the rest waits there. A purchase typed between two grid prices no
+            // longer does both: it goes at the grid price under the figure, where nothing is for sale.)
+            const PART = ["63980", "0.72"];
             const stands = (page) =>
                 page.evaluate(() => {
                     const form = document.querySelector("#form"), lines = form.querySelector("#mlines, #lines"), tenth = (v) => Math.round(v * 10) / 10; // prettier-ignore
@@ -3258,29 +3304,33 @@ for (const engine of ENGINES) {
                 await page.close();
             }
             // THE SPOT FORM'S LIST DOES NOT GIVE WAY TO THE WINDOW (there the page scrolls under the button): it is held only
-            // to its own places, when a line that is seldom there stands. A LIMIT ORDER THAT FILLS IN PART AND RESTS has
-            // five lines in the room of four. WHAT IS PAID AND THE FEE ARE THE LAST TO LEAVE (the owner's, 23 Dec: "Spot:
-            // You pay last, then Fee"): the two stay at the list's foot, what is available and where the order fills to
-            // stand over them, and where the rest of it rests is the line a scroll away, under the kept lines. Every
-            // line is reached inside the list's own box and the page does not move; scrolled to its end the list shows
-            // its last four lines whole and goes no further. THE SIGN that a line is below is the two rows of points in
-            // the gap over the first kept line, over no line's box, and goes when the list is at its end; what says that
-            // a line is above stands in the box's own room over its first line.
+            // to its own places, when a line that is seldom there stands. A LIMIT ORDER THAT FILLS IN PART AND RESTS,
+            // WHILE A FIGURE THAT IS NO GRID PRICE IS TYPED, has five lines in the room of four ("Rests at" is said only
+            // then: the amount is typed first and the price last, and its field keeps the caret). WHAT IS PAID OR GOT
+            // AND THE FEE ARE THE LAST TO LEAVE (the owner's, 23 Dec: "Spot: You pay last, then Fee"), AND WHERE THE
+            // ORDER RESTS IS KEPT WITH THEM: it is the line that says why what is paid or got is not the amount at the
+            // figure in the field. The three stay at the list's foot, what is available stands over them, and where the
+            // order fills to is the line a scroll away, under the kept lines. Every line is reached inside the list's
+            // own box and the page does not move; scrolled to its end the list shows its last four lines whole and goes
+            // no further. THE SIGN that a line is below is the two rows of points in the gap over the first kept line,
+            // over no line's box, and goes when the list is at its end; what says that a line is above stands in the
+            // box's own room over its first line.
             for (const scheme of ["light", "dark"]) {
-                const cell = `on a phone, the spot form, ${scheme}, a limit order that fills in part and rests`;
+                const cell = `on a phone, the spot form, ${scheme}, a limit sale that fills in part and rests, its price still being typed`;
                 const page = await fresh(`scheme=${scheme}&flags=network&margin=none&form=spot`);
-                // (the price's field, pressed where it is drawn, is written anew: it holds the market's price to begin with)
-                await tap(page, "#form #price");
-                await page.fill("#form #price", PART[0]);
+                await tap(page, "#form .sides button.s");
                 await tap(page, "#form #amount");
                 await page.keyboard.type(PART[1]);
-                await page.waitForFunction(() => !!document.querySelector("#form #r-fills") && !!document.querySelector("#form #r-rests") && /\d/.test(document.querySelector("#form #fee")?.textContent ?? ""), null, { timeout: 10000 }).catch(() => null);
+                // (the price's field, pressed where it is drawn, is written anew: it holds the market's price to begin with. It is not left after.)
+                await tap(page, "#form #price");
+                await page.fill("#form #price", PART[0]);
+                await page.waitForFunction(() => !!document.querySelector("#form #r-fills") && /\d/.test(document.querySelector("#form #rests")?.textContent ?? "") && /\d/.test(document.querySelector("#form #fee")?.textContent ?? ""), null, { timeout: 10000 }).catch(() => null);
                 await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
                 const at = await stands(page), by = (id) => at.rows.find((r) => r.id === id) ?? { id, whole: false, says: "" }; // prettier-ignore
-                ok(sameAs(at.rows.map((r) => r.id), ["r-avail", "r-fills", "r-rests", "r-est", "r-fee"]) && at.held && at.room === 4 && at.scrolled === 0 && at.linesAt === 0 && at.wide <= 0, `${cell}: the walk's premise, the list's five lines (Available, Fills to, Rests at, You pay, Fee) held to the room of four, nothing scrolled`, { rows: at.rows.map((r) => r.id), held: at.held, room: at.room, scrolled: at.scrolled, lines: at.linesAt });
-                const wanted = ["r-avail", "r-fills", "r-est", "r-fee"], drawn = await drawnIn(page); // prettier-ignore
-                ok(sameAs(drawn, wanted) && wanted.every((id) => by(id).whole) && /^You pay ?[\d,.]+ USD$/.test(by("r-est").says) && /^Fee( [\d.]+%)? ?[\d,.]+ (USD|BTC)$/.test(by("r-fee").says), `${cell}: the lines whole in view above the button, nothing scrolled, are not Available, Fills to, You pay and Fee in that order, the last two saying their figures (what is paid and the fee are the last to leave: the line a scroll away is where the rest of the order rests)`, { drawn, whole: at.rows.filter((r) => r.whole).map((r) => r.id), est: by("r-est").says, fee: by("r-fee").says });
-                ok(sameAs(at.rows.filter((r) => r.kept).map((r) => r.id), ["r-est", "r-fee"]), `${cell}: the lines kept at the foot of the list are not what is paid and the fee`, at.rows.filter((r) => r.kept).map((r) => r.id));
+                ok(sameAs(at.rows.map((r) => r.id), ["r-avail", "r-fills", "r-rests", "r-est", "r-fee"]) && at.held && at.room === 4 && at.scrolled === 0 && at.linesAt === 0 && at.wide <= 0 && (await page.evaluate(() => document.activeElement?.id)) === "price", `${cell}: the walk's premise, the list's five lines (Available, Fills to, Rests at, You get, Fee) held to the room of four, nothing scrolled, the caret in the price's field`, { rows: at.rows.map((r) => r.id), held: at.held, room: at.room, scrolled: at.scrolled, lines: at.linesAt });
+                const wanted = ["r-avail", "r-rests", "r-est", "r-fee"], drawn = await drawnIn(page); // prettier-ignore
+                ok(sameAs(drawn, wanted) && wanted.every((id) => by(id).whole) && /^Rests at ?63,984\.375$/.test(by("r-rests").says) && /^You get ?[\d,.]+ USD$/.test(by("r-est").says) && /^Fee( [\d.]+%)? ?[\d,.]+ (USD|BTC)$/.test(by("r-fee").says), `${cell}: the lines whole in view above the button, nothing scrolled, are not Available, Rests at, You get and Fee in that order, the last three saying their figures (where the order rests, what is got and the fee are the last to leave: the line a scroll away is where it fills to)`, { drawn, whole: at.rows.filter((r) => r.whole).map((r) => r.id), rests: by("r-rests").says, est: by("r-est").says, fee: by("r-fee").says });
+                ok(sameAs(at.rows.filter((r) => r.kept).map((r) => r.id), ["r-rests", "r-est", "r-fee"]), `${cell}: the lines kept at the foot of the list are not where the order rests, what is got and the fee`, at.rows.filter((r) => r.kept).map((r) => r.id));
                 ok(at.rows.every((r) => r.cut.length === 0) && at.names.length === 0, `${cell}: a name or a figure of the list is cut`, { lines: at.rows.filter((r) => r.cut.length).map((r) => [r.id, r.cut]), names: at.names });
                 const all = await reached(page);
                 ok(all.length === at.rows.length && all.every((r) => r.whole && r.kept && r.page === 0), `${cell}: a line of the held list cannot be brought whole into view inside the list's own box (it stays under the lines kept at its foot), or a kept line leaves the view meanwhile, or the page moved`, all);
@@ -3289,12 +3339,12 @@ for (const engine of ENGINES) {
                 const first = await edges(page, "#lines"), low = await lineAt(page, "bottom", "#lines"); // prettier-ignore
                 await page.evaluate(() => { const lines = document.querySelector("#lines"); lines.scrollTop = lines.scrollHeight; }); // prettier-ignore
                 const last = await edges(page, "#lines"), up = await lineAt(page, "top", "#lines"), ended = await drawnIn(page); // prettier-ignore
-                ok(sameAs(ended, ["r-fills", "r-rests", "r-est", "r-fee"]) && Math.abs(last.at - at.pitch) <= 1 && last.at >= last.more - 1, `${cell}, the list scrolled to its end: it does not show its last four lines whole (Fills to, Rests at, You pay, Fee), or it scrolls further than its lines (one line with its gap, ${at.pitch} px)`, { ended, at: last.at, more: last.more, pitch: at.pitch });
+                ok(sameAs(ended, ["r-fills", "r-rests", "r-est", "r-fee"]) && Math.abs(last.at - at.pitch) <= 1 && last.at >= last.more - 1, `${cell}, the list scrolled to its end: it does not show its last four lines whole (Fills to, Rests at, You get, Fee), or it scrolls further than its lines (one line with its gap, ${at.pitch} px)`, { ended, at: last.at, more: last.more, pitch: at.pitch });
                 const read = [first.top, first.bottom, first.bottom2, last.top, last.bottom, last.bottom2].every((v) => v !== null), plain = (light) => light !== null && Math.abs(light - first.panel) <= 3; // prettier-ignore
                 ok(read && first.at === 0 && first.more > 8 && (scheme === "dark") === first.panel < 128, `${cell}: the walk's premise, a panel of that scheme and a list with more lines than are in view, read at its top and at its end`, { first, last });
                 ok(read && [first.bottom, first.bottom2].every((v) => v <= first.panel - 5 && v >= first.panel - 70) && last.top <= last.panel - 5 && last.top >= last.panel - 70, `${cell}: the sign that a line is below is not the two rows of points over the first kept line, a shade darker than the panel (or nothing says that a line is above once the list is scrolled to its end)`, { first, last });
                 ok(read && plain(first.top) && plain(last.bottom) && plain(last.bottom2), `${cell}: the edge where no more lines are is not painted as the panel is (the sign stays there)`, { first, last });
-                ok(!!low.at && low.at.kept === 2 && (low.rows?.length ?? 0) >= 16 && low.rows.every(plain), `${cell}: the sign that a line is below lies over the line above the kept lines (a row of that line's box, where it has no letters, is not painted as the panel is)`, { panel: first.panel, low });
+                ok(!!low.at && low.at.kept === 3 && (low.rows?.length ?? 0) >= 16 && low.rows.every(plain), `${cell}: the sign that a line is below lies over the line above the kept lines (a row of that line's box, where it has no letters, is not painted as the panel is)`, { panel: first.panel, low });
                 ok(!!up.at && (up.rows?.length ?? 0) >= 16 && up.rows.every(plain), `${cell}, the list scrolled to its end: what says that a line is above lies over the first line whole in view (a row of that line's box, where it has no letters, is not painted as the panel is), or there is no such line`, { panel: first.panel, up });
                 await page.close();
             }
@@ -3683,9 +3733,11 @@ for (const engine of ENGINES) {
                 const cell = `${narrow ? "on a phone" : "in a wide window"}, the ${form} form${says === "Price" ? "" : ", the mock-up's stop"}, the price's field`;
                 const page = await fresh(query);
                 await page.waitForSelector("#form #f-price #price");
-                // (a price of six digits before the point, typed by a person where the field is drawn)
+                // (a price of six digits before the point and two after it, typed by a person where the field is drawn. A GRID
+                // PRICE, 791 × 2^-6 of the smallest units: the field keeps it as it was typed when it is left below, and is
+                // measured with that figure in every narrower window)
                 await tap(page, "#form #price");
-                await page.fill("#form #price", "123456.78");
+                await page.fill("#form #price", "123593.75");
                 const at = await fieldOf(page);
                 if (!narrow) {
                     ok(at.labels === 1 && at.says === says && !at.label.inBox && at.label.bottom <= at.box.top + 0.5 && at.field.high > at.box.high + 10 && !at.label.cut && !at.figure.cut, `${cell}: the label does not stand once, over the field's box, as every label of the form`, at);
@@ -3694,7 +3746,7 @@ for (const engine of ENGINES) {
                 }
                 const wrong = inside(at, says);
                 results.push(`SAYS  ${where}: ${cell}: the field takes ${at.field.high} px, its box ${at.box.high}; "${at.says}" ${at.label.left} to ${at.label.right}, the figure "${at.figure.says}" ${at.figure.left} to ${at.figure.right}, ${at.token.name} ${at.token.left} to ${at.token.right}, in a box ${at.box.left} to ${at.box.right}`);
-                ok(at.figure.says === "123,456.78" && wrong.length === 0, `${cell}: ${wrong.join("; ") || "the walk's premise, a price of six digits before the point typed"}`, at);
+                ok(at.figure.says === "123,593.75" && wrong.length === 0, `${cell}: ${wrong.join("; ") || "the walk's premise, a price of six digits before the point typed"}`, at);
                 // A PRESS ON THE LABEL IS A PRESS IN THE FIELD
                 await page.evaluate(() => document.activeElement?.blur());
                 await tap(page, "#form #l-price");
