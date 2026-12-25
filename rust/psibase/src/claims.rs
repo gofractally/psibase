@@ -1,0 +1,262 @@
+//! Claims: what a key signs, the code that checks a claim, and the budget
+//! for a transaction's proofs (`doc/consensus/claims.md`;
+//! gofractally/psibase#3275).
+//!
+//! The rules of that document as functions of their arguments alone: none
+//! reads state. A node, a service and a signer all take them from here, and
+//! `rust/psibase/tests/claims_vectors.rs` holds them to the vector files
+//! both nodes read.
+
+use crate::{sha256, Checksum256};
+
+/// What begins the bytes a key signs for a transaction. ASCII, no
+/// terminator: 22 bytes.
+pub const TRANSACTION_TAG: &str = "psibase:transaction:v1";
+
+/// What stands in place of a block's id for a transaction that names no
+/// block: a sign-in, which is never put in a block. No block has this id.
+pub const NO_BLOCK_ID: Checksum256 = [0; 32];
+
+/// The bytes whose SHA-256 is [`signed_hash`]: the tag, the whole id of
+/// the block the transaction names, the transaction's id. 86 bytes.
+pub fn signed_hash_preimage(block_id: &Checksum256, transaction_id: &Checksum256) -> [u8; 86] {
+    let mut bytes = [0u8; 86];
+    bytes[..22].copy_from_slice(TRANSACTION_TAG.as_bytes());
+    bytes[22..54].copy_from_slice(block_id);
+    bytes[54..].copy_from_slice(transaction_id);
+    bytes
+}
+
+/// What a key signs for a transaction, and what the code that checks a
+/// claim is handed: `SHA-256( tag | block id | transaction id )`.
+///
+/// The transaction's id is the SHA-256 of its packed bytes and does not
+/// depend on the block; this does, so a signature made for one block
+/// verifies on no chain without that block.
+pub fn signed_hash(block_id: &Checksum256, transaction_id: &Checksum256) -> Checksum256 {
+    sha256(&signed_hash_preimage(block_id, transaction_id))
+}
+
+/// The number of a chain's first block.
+pub const FIRST_BLOCK: u32 = 2;
+
+/// The slots of the record of recent blocks that are written when block
+/// `block_num` becomes the head: its low 7 bits, and for a multiple of
+/// 8,192 also the slot of the old blocks. No block has the number 0: the
+/// chain's first block is written to that slot (128) in its place, so that
+/// a young chain has an old block to name.
+pub fn recent_block_slots(block_num: u32) -> (u8, Option<u8>) {
+    let recent = (block_num & 0x7f) as u8;
+    let old = if block_num == FIRST_BLOCK {
+        Some(0x80)
+    } else {
+        (block_num & 0x1fff == 0).then(|| (((block_num >> 13) & 0x7f) as u8) | 0x80)
+    };
+    (recent, old)
+}
+
+/// The block a transaction names with `ref_block_index` when the head is
+/// `head`, or `None` where the slot was never written.
+///
+/// Under 128: the newest block whose number has those low 7 bits. 128 or
+/// more: the newest multiple of 8,192 whose number / 8,192 has those low 7
+/// bits, the chain's first block standing for the multiple 0.
+pub fn named_block(head: u32, ref_block_index: u8) -> Option<u32> {
+    if ref_block_index < 0x80 {
+        let back = head.wrapping_sub(ref_block_index as u32) & 0x7f;
+        let n = head.checked_sub(back)?;
+        (n >= FIRST_BLOCK).then_some(n)
+    } else {
+        let k = (ref_block_index & 0x7f) as u32;
+        let m = head >> 13;
+        let back = m.wrapping_sub(k) & 0x7f;
+        match m.checked_sub(back)? {
+            0 => (head >= FIRST_BLOCK).then_some(FIRST_BLOCK),
+            q => Some(q << 13),
+        }
+    }
+}
+
+/// The id of verify code: the first 8 bytes of the hash of its code.
+pub type CodeId = [u8; 8];
+
+/// The id of the code whose hash is `code_hash`.
+pub fn code_id(code_hash: &Checksum256) -> CodeId {
+    let mut id = [0u8; 8];
+    id.copy_from_slice(&code_hash[..8]);
+    id
+}
+
+/// Why code may not be stored under its id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeIdRefusal {
+    /// The id is 8 zero bytes, which in a claim mean "no code".
+    Zero,
+    /// The id is bound to other code, for good.
+    Taken,
+}
+
+impl std::fmt::Display for CodeIdRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            CodeIdRefusal::Zero => "the code's id is zero, which names no code",
+            CodeIdRefusal::Taken => "the code's id is bound to other code",
+        })
+    }
+}
+
+/// May code with the hash `code_hash` be stored, when its id is bound to
+/// `bound` (`None`: not bound yet)? Where it may, the id is bound to
+/// `code_hash` afterwards, and stays so when the code's bytes are removed.
+pub fn bind_code_id(
+    bound: Option<&Checksum256>,
+    code_hash: &Checksum256,
+) -> Result<(), CodeIdRefusal> {
+    if code_id(code_hash) == [0u8; 8] {
+        return Err(CodeIdRefusal::Zero);
+    }
+    match bound {
+        Some(hash) if hash != code_hash => Err(CodeIdRefusal::Taken),
+        _ => Ok(()),
+    }
+}
+
+/// The budget for a transaction's proofs: the 16 bits of the header's
+/// `claimBudget` and the chain's limit.
+pub mod claim_gas {
+    /// The value of the pattern `0xffff`: the whole limit.
+    pub const TOP: u64 = 1_048_512;
+
+    /// No block a transaction may name is this far behind the head.
+    pub const REACH: u32 = 1 << 20;
+
+    /// The share a pattern stands for, of [`TOP`]: 3 bits of exponent, 13
+    /// of mantissa. Every pattern is valid, and a larger pattern is a
+    /// larger value.
+    pub fn value(pattern: u16) -> u64 {
+        let e = (pattern >> 13) as u32;
+        let m = (pattern & 0x1fff) as u64;
+        if e == 0 {
+            m
+        } else {
+            (8192 + m) << (e - 1)
+        }
+    }
+
+    /// The gas a pattern states under the limit `limit`, rounded down.
+    pub fn gas(limit: u64, pattern: u16) -> u64 {
+        (limit as u128 * value(pattern) as u128 / TOP as u128) as u64
+    }
+
+    /// The smallest pattern whose gas under `limit` is at least `needed`,
+    /// or `None` where the whole limit is not enough.
+    pub fn smallest(limit: u64, needed: u64) -> Option<u16> {
+        if gas(limit, 0xffff) < needed {
+            return None;
+        }
+        let (mut lo, mut hi) = (0u16, 0xffffu16);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if gas(limit, mid) >= needed {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        Some(lo)
+    }
+
+    /// The chain's limit for one transaction's proofs and its charge for
+    /// making one instance of verify code ready.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Pair {
+        pub limit: u64,
+        pub setup: u64,
+    }
+
+    /// What a node keeps of the pair: the one in force, the one before it,
+    /// and the number of the block in which it changed.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Record {
+        pub current: Pair,
+        pub previous: Pair,
+        pub change_block: u32,
+    }
+
+    /// The pair a transaction is held to: the one in force at the block it
+    /// names, which is the one its signer read. A transaction that names no
+    /// block is held to the current pair.
+    pub fn in_force(record: &Record, named_block: Option<u32>) -> Pair {
+        match named_block {
+            Some(n) if n < record.change_block => record.previous,
+            _ => record.current,
+        }
+    }
+
+    /// May the pair change in block `block`? Only if it never changed, or
+    /// the last change is so far back that no transaction can name a block
+    /// before it.
+    pub fn may_change(record: &Record, block: u32) -> bool {
+        record.current == record.previous
+            || block.checked_sub(record.change_block).is_some_and(|d| d >= REACH)
+    }
+
+    /// The record after the pair changes to `to` in block `block`.
+    pub fn changed(record: &Record, block: u32, to: Pair) -> Record {
+        Record { current: to, previous: record.current, change_block: block }
+    }
+
+    /// Why a transaction's proofs are not within its budget.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Refusal {
+        /// It has no claim and states a budget other than 0.
+        NoClaim,
+        /// The budget does not cover the setup of its claims.
+        UnderSetup,
+        /// One claim's run used more than the budget leaves.
+        RunOver,
+        /// The runs together used more than the budget leaves.
+        TogetherOver,
+    }
+
+    impl std::fmt::Display for Refusal {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(match self {
+                Refusal::NoClaim => "a transaction with no claim states the budget 0",
+                Refusal::UnderSetup => "the budget is under the setup of its claims",
+                Refusal::RunOver => "a run is over the budget",
+                Refusal::TogetherOver => "the runs together are over the budget",
+            })
+        }
+    }
+
+    /// What one claim's run may use at most beyond its setup, in a
+    /// transaction of `claims` claims that states `pattern`: the budget less
+    /// every claim's setup. The runs together may use no more than this
+    /// either, so a node may give each run this much and add up afterwards.
+    pub fn run_limit(pair: Pair, pattern: u16, claims: usize) -> Result<u64, Refusal> {
+        let stated = gas(pair.limit, pattern);
+        if claims == 0 {
+            return if pattern == 0 { Ok(0) } else { Err(Refusal::NoClaim) };
+        }
+        let setups = claims as u128 * pair.setup as u128;
+        if setups > stated as u128 {
+            return Err(Refusal::UnderSetup);
+        }
+        Ok(stated - setups as u64)
+    }
+
+    /// Whether a transaction's proofs are within its budget, given what
+    /// each claim's run used beyond its setup. Accepted: the gas the sender
+    /// is billed, which is all the transaction stated.
+    pub fn settle(pair: Pair, pattern: u16, used: &[u64]) -> Result<u64, Refusal> {
+        let limit = run_limit(pair, pattern, used.len())?;
+        if used.iter().any(|&u| u > limit) {
+            return Err(Refusal::RunOver);
+        }
+        if used.iter().map(|&u| u as u128).sum::<u128>() > limit as u128 {
+            return Err(Refusal::TogetherOver);
+        }
+        Ok(gas(pair.limit, pattern))
+    }
+}

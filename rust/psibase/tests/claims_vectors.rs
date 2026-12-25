@@ -1,0 +1,291 @@
+//! The rules of `doc/consensus/claims.md` (gofractally/psibase#3275), held
+//! to the three vector files a generator wrote that imports neither node's
+//! code: `signed-transaction.json`, `claim-gas.json`, `code-id.json`.
+//!
+//! Not read here yet: the `header` cases of `signed-transaction.json` (the
+//! 13 packed bytes) and the members of its packed transactions. They are
+//! read by the test that comes with the header's new type.
+
+use psibase::claim_gas::{self, Pair, Record};
+use psibase::{
+    bind_code_id, code_id, named_block, recent_block_slots, sha256, signed_hash,
+    signed_hash_preimage, Checksum256, FIRST_BLOCK, NO_BLOCK_ID, TRANSACTION_TAG,
+};
+use serde_json::Value;
+
+fn vectors(name: &str) -> Value {
+    let path = format!("{}/../../doc/consensus/vectors/{name}", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+fn hex(v: &Value) -> Vec<u8> {
+    let s = v.as_str().unwrap_or_else(|| panic!("not text: {v}"));
+    assert!(s.len() % 2 == 0 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "{s}");
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+}
+
+fn hash(v: &Value) -> Checksum256 {
+    hex(v).try_into().unwrap_or_else(|b: Vec<u8>| panic!("{} bytes, not 32", b.len()))
+}
+
+/// A 64-bit integer, which the files write as decimal text.
+fn n64(v: &Value) -> u64 {
+    v.as_str().unwrap_or_else(|| panic!("not text: {v}")).parse().unwrap()
+}
+
+fn n32(v: &Value) -> u32 {
+    u32::try_from(v.as_u64().unwrap_or_else(|| panic!("not a number: {v}"))).unwrap()
+}
+
+fn cases<'a>(file: &'a Value, member: &str) -> &'a Vec<Value> {
+    let list = file[member].as_array().unwrap_or_else(|| panic!("no list `{member}`"));
+    assert!(!list.is_empty(), "`{member}` is empty");
+    list
+}
+
+#[test]
+fn what_a_key_signs_is_as_the_vectors_say() {
+    let file = vectors("signed-transaction.json");
+    assert_eq!(file["tag"], TRANSACTION_TAG);
+    assert_eq!(TRANSACTION_TAG.len(), 22);
+    let mut sign_ins = 0;
+    let mut ids = std::collections::BTreeMap::new();
+    for case in cases(&file, "transactions") {
+        let name = case["name"].as_str().unwrap();
+        let id = sha256(&hex(&case["transaction"]));
+        assert_eq!(id, hash(&case["id"]), "{name}: the id");
+        let block_id = hash(&case["blockId"]);
+        if case["namedBlock"].is_null() {
+            assert_eq!(block_id, NO_BLOCK_ID, "{name}: no block is 32 zero bytes");
+            sign_ins += 1;
+        } else {
+            // An id begins with its block's number, most significant
+            // byte first.
+            assert_eq!(block_id[..4], n32(&case["namedBlock"]).to_be_bytes(), "{name}");
+        }
+        assert_eq!(
+            signed_hash_preimage(&block_id, &id).to_vec(),
+            hex(&case["preimage"]),
+            "{name}: the 86 bytes"
+        );
+        assert_eq!(signed_hash(&block_id, &id), hash(&case["signedHash"]), "{name}");
+        ids.entry(id).or_insert_with(Vec::new).push(signed_hash(&block_id, &id));
+    }
+    assert_eq!(sign_ins, 1, "one case names no block");
+    // The file holds one transaction on two forks: one id, two things to sign.
+    assert!(
+        ids.values().any(|signed| signed.len() == 2 && signed[0] != signed[1]),
+        "no transaction is in the file under two block ids"
+    );
+}
+
+#[test]
+fn the_block_an_index_names_is_as_the_vectors_say() {
+    let file = vectors("signed-transaction.json");
+    let (mut named, mut nothing) = (0, 0);
+    for case in cases(&file, "namedBlock") {
+        let head = n32(&case["head"]);
+        let index = u8::try_from(n32(&case["refBlockIndex"])).unwrap();
+        let expected = (!case["names"].is_null()).then(|| n32(&case["names"]));
+        assert_eq!(named_block(head, index), expected, "head {head}, index {index}");
+        if expected.is_some() {
+            named += 1
+        } else {
+            nothing += 1
+        }
+    }
+    assert!(named > 0 && nothing > 0, "{named} named, {nothing} not");
+}
+
+/// The rule against a record kept slot by slot, as a node keeps it: after
+/// each block becomes the head, every index names what its slot holds.
+#[test]
+fn the_block_an_index_names_is_what_the_record_holds() {
+    let mut record = [None::<u32>; 256];
+    let last = 3 * 8192 + 300;
+    for head in FIRST_BLOCK..=last {
+        let (recent, old) = recent_block_slots(head);
+        record[recent as usize] = Some(head);
+        if let Some(old) = old {
+            record[old as usize] = Some(head);
+        }
+        if head < 400 || head % 8192 < 3 || head % 8192 > 8189 || head == last {
+            for index in 0..=255u8 {
+                assert_eq!(named_block(head, index), record[index as usize], "{head} {index}");
+            }
+        }
+    }
+    // A young chain has an old block to name: its first.
+    assert_eq!(named_block(FIRST_BLOCK, 0x80), Some(FIRST_BLOCK));
+    assert_eq!(named_block(8191, 0x80), Some(FIRST_BLOCK));
+    assert_eq!(named_block((1 << 20) - 1, 0x80), Some(FIRST_BLOCK));
+    assert_eq!(named_block(8191, 0x81), None);
+    // And far along, where the slots of old blocks have come round: the
+    // newest multiple of 8,192 whose quotient has the index's low 7 bits.
+    let head = (1 << 20) + 5 * 8192 + 17;
+    assert_eq!(named_block(head, 0x80), Some(1 << 20));
+    assert_eq!(named_block(head, 0x85), Some((1 << 20) + 5 * 8192));
+    assert_eq!(named_block(head, 0x86), Some(6 * 8192));
+    assert_eq!(named_block(head, 17), Some(head));
+    assert_eq!(named_block(head, 18), Some(head - 127));
+}
+
+#[test]
+fn the_budget_pattern_is_as_the_vectors_say() {
+    let file = vectors("claim-gas.json");
+    assert_eq!(file["top"].as_u64().unwrap(), claim_gas::TOP);
+    assert_eq!(n32(&file["reach"]), claim_gas::REACH);
+    assert_eq!(claim_gas::value(0xffff), claim_gas::TOP);
+    for case in cases(&file, "value") {
+        let pattern = u16::try_from(n32(&case["pattern"])).unwrap();
+        assert_eq!(claim_gas::value(pattern), case["value"].as_u64().unwrap(), "{pattern:#x}");
+    }
+    for case in cases(&file, "gas") {
+        let pattern = u16::try_from(n32(&case["pattern"])).unwrap();
+        let limit = n64(&case["limit"]);
+        assert_eq!(claim_gas::gas(limit, pattern), n64(&case["gas"]), "{limit} {pattern:#x}");
+    }
+    for case in cases(&file, "smallest") {
+        let (limit, needed) = (n64(&case["limit"]), n64(&case["needed"]));
+        let expected = (!case["pattern"].is_null()).then(|| n32(&case["pattern"]) as u16);
+        assert_eq!(claim_gas::smallest(limit, needed), expected, "{limit} {needed}");
+    }
+}
+
+/// Every pattern is a larger value than the one before it, and `smallest`
+/// gives the one pattern that is enough while the one before it is not.
+#[test]
+fn a_larger_pattern_is_never_less_gas_and_the_smallest_is_the_smallest() {
+    for pattern in 0..0xffffu16 {
+        assert!(claim_gas::value(pattern) < claim_gas::value(pattern + 1), "{pattern:#x}");
+    }
+    for limit in [1, 953, claim_gas::TOP, 1_000_000_000, u64::MAX] {
+        assert_eq!(claim_gas::gas(limit, 0xffff), limit);
+        assert_eq!(claim_gas::gas(limit, 0), 0);
+        for needed in [0, 1, limit / 3, limit - 1, limit] {
+            let pattern = claim_gas::smallest(limit, needed).unwrap();
+            assert!(claim_gas::gas(limit, pattern) >= needed, "{limit} {needed}");
+            if pattern > 0 {
+                assert!(claim_gas::gas(limit, pattern - 1) < needed, "{limit} {needed}");
+            }
+        }
+        if limit < u64::MAX {
+            assert_eq!(claim_gas::smallest(limit, limit + 1), None);
+        }
+    }
+}
+
+fn record(case: &Value) -> Record {
+    Record {
+        current: Pair { limit: n64(&case["limit"]), setup: n64(&case["setup"]) },
+        previous: Pair { limit: n64(&case["previousLimit"]), setup: n64(&case["previousSetup"]) },
+        change_block: n32(&case["changeBlock"]),
+    }
+}
+
+#[test]
+fn the_limit_in_force_and_when_it_may_change_are_as_the_vectors_say() {
+    let file = vectors("claim-gas.json");
+    let (mut current, mut previous) = (0, 0);
+    for case in cases(&file, "inForce") {
+        let record = record(case);
+        let named = (!case["namedBlock"].is_null()).then(|| n32(&case["namedBlock"]));
+        let pair = claim_gas::in_force(&record, named);
+        let expected =
+            Pair { limit: n64(&case["limitInForce"]), setup: n64(&case["setupInForce"]) };
+        assert_eq!(pair, expected, "{} named {named:?}", case["record"]);
+        if record.current != record.previous {
+            if pair == record.current {
+                current += 1
+            } else {
+                previous += 1
+            }
+        }
+    }
+    assert!(current > 0 && previous > 0, "both pairs are in force in some case");
+    let (mut accepted, mut refused) = (0, 0);
+    for case in cases(&file, "change") {
+        let may = claim_gas::may_change(&record(case), n32(&case["block"]));
+        match case["outcome"].as_str().unwrap() {
+            "accepted" => {
+                assert!(may, "{}", case["name"]);
+                accepted += 1
+            }
+            "refused" => {
+                assert!(!may, "{}", case["name"]);
+                refused += 1
+            }
+            other => panic!("{other}"),
+        }
+    }
+    assert!(accepted > 0 && refused > 0);
+    // A change keeps what was in force as the previous pair.
+    let first = Record {
+        current: Pair { limit: 10, setup: 1 },
+        previous: Pair { limit: 10, setup: 1 },
+        change_block: 0,
+    };
+    let second = claim_gas::changed(&first, 700, Pair { limit: 20, setup: 2 });
+    assert_eq!(claim_gas::in_force(&second, Some(699)), first.current);
+    assert_eq!(claim_gas::in_force(&second, Some(700)), Pair { limit: 20, setup: 2 });
+    assert_eq!(claim_gas::in_force(&second, None), Pair { limit: 20, setup: 2 });
+}
+
+#[test]
+fn the_sum_over_a_transactions_claims_is_as_the_vectors_say() {
+    let file = vectors("claim-gas.json");
+    let mut outcomes = std::collections::BTreeSet::new();
+    for case in cases(&file, "budget") {
+        let name = case["name"].as_str().unwrap();
+        let pair = Pair { limit: n64(&case["limit"]), setup: n64(&case["setup"]) };
+        let pattern = u16::try_from(n32(&case["claimBudget"])).unwrap();
+        let used: Vec<u64> = case["used"].as_array().unwrap().iter().map(n64).collect();
+        assert_eq!(claim_gas::gas(pair.limit, pattern), n64(&case["gas"]), "{name}");
+        let outcome = match claim_gas::settle(pair, pattern, &used) {
+            Ok(billed) => {
+                assert_eq!(billed, n64(&case["billed"]), "{name}: billed");
+                "accepted".to_string()
+            }
+            Err(refusal) => {
+                assert!(case["billed"].is_null(), "{name}");
+                format!("refused: {refusal}")
+            }
+        };
+        assert_eq!(outcome, case["outcome"].as_str().unwrap(), "{name}");
+        outcomes.insert(outcome);
+    }
+    assert_eq!(outcomes.len(), 5, "accepted and each of the four refusals: {outcomes:?}");
+}
+
+#[test]
+fn the_id_of_code_and_its_binding_are_as_the_vectors_say() {
+    let file = vectors("code-id.json");
+    for case in cases(&file, "ids") {
+        let code_hash = sha256(&hex(&case["code"]));
+        assert_eq!(code_hash, hash(&case["codeHash"]), "{}", case["name"]);
+        assert_eq!(code_id(&code_hash).to_vec(), hex(&case["codeId"]), "{}", case["name"]);
+    }
+    let mut outcomes = std::collections::BTreeSet::new();
+    for case in cases(&file, "binding") {
+        let name = case["name"].as_str().unwrap();
+        let put = hash(&case["put"]);
+        let bound = (!case["bound"].is_null()).then(|| {
+            // The case is about ONE id: what is bound has the id of what is put.
+            assert_eq!(hex(&case["bound"]["codeId"]), code_id(&put).to_vec(), "{name}");
+            hash(&case["bound"]["codeHash"])
+        });
+        let result = bind_code_id(bound.as_ref(), &put);
+        let outcome = if result.is_ok() { "accepted" } else { "refused" };
+        assert_eq!(outcome, case["outcome"].as_str().unwrap(), "{name}: {result:?}");
+        // What the id is bound to afterwards: the code put where it was
+        // accepted, what it was before where it was refused.
+        let after = if result.is_ok() { Some(put) } else { bound };
+        match after {
+            Some(h) => assert_eq!(hash(&case["after"]["codeHash"]), h, "{name}: after"),
+            None => assert!(case["after"].is_null(), "{name}: after"),
+        }
+        outcomes.insert(format!("{result:?}"));
+    }
+    assert_eq!(outcomes.len(), 3, "accepted, taken and zero: {outcomes:?}");
+}

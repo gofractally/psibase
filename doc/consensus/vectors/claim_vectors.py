@@ -94,6 +94,10 @@ def slots_written(number):
     out = [number & 0x7F]
     if number & 0x1FFF == 0:
         out.append(((number >> 13) & 0x7F) | 0x80)
+    if number == FIRST_BLOCK:
+        # no block has the number 0: the chain's first block stands in its slot, so that a
+        # young chain has an old block to name
+        out.append(0x80)
     return out
 
 
@@ -106,13 +110,12 @@ def named_block(head, index):
     k = index & 0x7F
     m = head >> 13                    # the newest multiple of 8,192 is m * 8192
     q = m - ((m - k) & 0x7F)
-    return q << 13 if q >= 1 else None
+    if q >= 1:
+        return q << 13
+    return FIRST_BLOCK if q == 0 and head >= FIRST_BLOCK else None
 
 
 def check_named_block():
-    slots = {}
-    for head in list(range(FIRST_BLOCK, 700)) + [8191, 8192, 8193, 16384, 16385]:
-        pass
     slots = {}
     head = FIRST_BLOCK
     checked = 0
@@ -291,8 +294,8 @@ def signed_transaction_file():
                  "signedHash = SHA-256(tag | blockId | id): 22 + 32 + 32 = 86 bytes",
                  "refBlockIndex under 128 names the newest block whose number has those low 7 "
                  "bits; 128 or more names the newest multiple of 8,192 whose number / 8,192 has "
-                 "those low 7 bits; the first block of a chain is 2, and a slot never written "
-                 "names nothing"],
+                 "those low 7 bits; the first block of a chain is 2, and it stands for the multiple "
+                 "0 until block 1,048,576 takes that slot; a slot never written names nothing"],
         "header": header_cases,
         "transactions": tx,
         "namedBlock": named,
@@ -412,7 +415,9 @@ def code_id_file():
         "about": "gofractally/psibase#3275, change 1: verify code is named by the first 8 bytes "
                  "of its hash, and an id once bound to a hash is bound for good. Bytes are "
                  "lower-case hex.",
-        "rule": ["codeHash = SHA-256(the code's bytes as they are stored)",
+        "rule": ["codeHash = SHA-256(the code's bytes as they are stored: the compressed module); "
+                 "the id does not look inside the bytes, and the `code` of the cases below is "
+                 "not compressed",
                  "codeId = the first 8 bytes of codeHash, in order",
                  "when code is stored: an id not bound yet is bound to the hash; an id bound to "
                  "the same hash is accepted; an id bound to another hash is refused; 8 zero bytes "

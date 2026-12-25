@@ -4,7 +4,7 @@
  "rule": [
   "id = SHA-256(transaction)",
   "signedHash = SHA-256(tag | blockId | id): 22 + 32 + 32 = 86 bytes",
-  "refBlockIndex under 128 names the newest block whose number has those low 7 bits; 128 or more names the newest multiple of 8,192 whose number / 8,192 has those low 7 bits; the first block of a chain is 2, and a slot never written names nothing"
+  "refBlockIndex under 128 names the newest block whose number has those low 7 bits; 128 or more names the newest multiple of 8,192 whose number / 8,192 has those low 7 bits; the first block of a chain is 2, and it stands for the multiple 0 until block 1,048,576 takes that slot; a slot never written names nothing"
  ],
  "header": [
   {
@@ -272,7 +272,7 @@
   {
    "head": 2,
    "refBlockIndex": 128,
-   "names": null
+   "names": 2
   },
   {
    "head": 2,
@@ -317,7 +317,7 @@
   {
    "head": 3,
    "refBlockIndex": 128,
-   "names": null
+   "names": 2
   },
   {
    "head": 3,
@@ -362,7 +362,7 @@
   {
    "head": 128,
    "refBlockIndex": 128,
-   "names": null
+   "names": 2
   },
   {
    "head": 128,
@@ -407,7 +407,7 @@
   {
    "head": 129,
    "refBlockIndex": 128,
-   "names": null
+   "names": 2
   },
   {
    "head": 129,
@@ -452,7 +452,7 @@
   {
    "head": 130,
    "refBlockIndex": 128,
-   "names": null
+   "names": 2
   },
   {
    "head": 130,
@@ -497,7 +497,7 @@
   {
    "head": 386,
    "refBlockIndex": 128,
-   "names": null
+   "names": 2
   },
   {
    "head": 386,
@@ -542,7 +542,7 @@
   {
    "head": 387,
    "refBlockIndex": 128,
-   "names": null
+   "names": 2
   },
   {
    "head": 387,
@@ -587,7 +587,7 @@
   {
    "head": 8191,
    "refBlockIndex": 128,
-   "names": null
+   "names": 2
   },
   {
    "head": 8191,
@@ -632,7 +632,7 @@
   {
    "head": 8192,
    "refBlockIndex": 128,
-   "names": null
+   "names": 2
   },
   {
    "head": 8192,
@@ -677,7 +677,7 @@
   {
    "head": 8193,
    "refBlockIndex": 128,
-   "names": null
+   "names": 2
   },
   {
    "head": 8193,
@@ -722,7 +722,7 @@
   {
    "head": 16384,
    "refBlockIndex": 128,
-   "names": null
+   "names": 2
   },
   {
    "head": 16384,
@@ -767,7 +767,7 @@
   {
    "head": 1048575,
    "refBlockIndex": 128,
-   "names": null
+   "names": 2
   },
   {
    "head": 1048575,

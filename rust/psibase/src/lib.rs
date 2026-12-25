@@ -9,6 +9,7 @@ mod block;
 mod block_id;
 mod block_store;
 mod boot;
+mod claims;
 #[cfg(not(target_family = "wasm"))]
 pub mod cli;
 mod crypto;
@@ -75,6 +76,7 @@ pub use block::*;
 pub use block_id::*;
 pub use block_store::*;
 pub use boot::*;
+pub use claims::*;
 pub use crypto::*;
 pub use db::*;
 pub use depgraph::*;
