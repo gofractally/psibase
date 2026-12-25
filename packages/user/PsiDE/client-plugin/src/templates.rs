@@ -1,16 +1,21 @@
-//! Embed the same UTF-8 files used by the web and standalone hosts. A
+//! Embed the same project files used by the web and standalone hosts. A
 //! command receives one save handle, so a project is one source archive.
 use psibase_client_plugin::{command::Progress, envelope, host, Error, Result};
 use std::io::{Cursor, Write};
 use zip::{write::SimpleFileOptions, CompressionMethod, DateTime, ZipWriter};
 
-type Files = &'static [(&'static str, &'static str)];
+enum Contents {
+    Text(&'static str),
+    Binary(&'static [u8]),
+}
+
+type Files = &'static [(&'static str, Contents)];
 
 macro_rules! source {
     ($name:literal, $path:literal) => {
         (
             $path,
-            include_str!(concat!("../../templates/", $name, "/", $path)),
+            Contents::Text(include_str!(concat!("../../templates/", $name, "/", $path))),
         )
     };
 }
@@ -20,11 +25,19 @@ macro_rules! source {
 macro_rules! starter {
     ($name:literal $(, $module:literal)?) => {
         &[
+            source!($name, "AGENTS.md"),
             source!($name, "README.md"),
             source!($name, "index.html"),
             source!($name, "pside.json"),
             source!($name, "pside.lock"),
+            source!($name, "release/appstore/img/banner.svg"),
             source!($name, "release/appstore/img/icon.svg"),
+            (
+                "release/appstore/img/screenshot-1.jpg",
+                Contents::Binary(include_bytes!(concat!(
+                    "../../templates/", $name, "/release/appstore/img/screenshot-1.jpg"
+                ))),
+            ),
             source!($name, "release/appstore/listing.md"),
             source!($name, "release/profile.json"),
             source!($name, "release/psibase.json"),
@@ -33,7 +46,9 @@ macro_rules! starter {
             $(source!($name, $module),)?
             source!($name, "src/main.tsx"),
             source!($name, "src/style.css"),
+            source!($name, "test/listing.test.mjs"),
             source!($name, "test/project.test.mjs"),
+            source!($name, "test/ui.json"),
         ]
     };
 }
@@ -46,7 +61,10 @@ fn archive(name: &str, files: Files) -> zip::result::ZipResult<Vec<u8>> {
         .unix_permissions(0o644);
     for (path, contents) in files {
         zip.start_file(format!("{name}/{path}"), options)?;
-        zip.write_all(contents.replace("__ACCOUNT__", name).as_bytes())?;
+        match contents {
+            Contents::Text(text) => zip.write_all(text.replace("__ACCOUNT__", name).as_bytes())?,
+            Contents::Binary(bytes) => zip.write_all(bytes)?,
+        }
     }
     Ok(zip.finish()?.into_inner())
 }

@@ -53,3 +53,5 @@ strong { font-size: 1.45rem; }
 }
 .table span { width: .7rem; border-radius: 50%; box-shadow: inset 0 0 0 1px #aec5cc; }
 .table .filled { background: #ffbe6e; box-shadow: none; }
+
+:focus-visible { outline: 3px solid #016ad4; outline-offset: 3px; }

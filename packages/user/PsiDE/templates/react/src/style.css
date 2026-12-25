@@ -38,3 +38,5 @@ button {
   cursor: pointer;
 }
 button:hover { background: #176553; }
+
+:focus-visible { outline: 3px solid #016ad4; outline-offset: 3px; }

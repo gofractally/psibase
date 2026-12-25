@@ -14,8 +14,8 @@ function App() {
   return (
     <main>
       <header>
-        <strong>@__ACCOUNT__</strong>
-        <span aria-live="polite">{count} / {steps.length}</span>
+        <strong>Launch checklist</strong>
+        <span id="progress" aria-live="polite">{count} / {steps.length}</span>
       </header>
       <h1>{count === steps.length ? "Ready to build." : "Your first app"}</h1>
       <progress value={count} max={steps.length} aria-label="Completed steps" />
@@ -29,7 +29,7 @@ function App() {
           <span>{step}</span>
         </label>
       ))}
-      <button onClick={() => setDone(steps.map(() => false))}>Reset checklist</button>
+      <button id="reset" onClick={() => setDone(steps.map(() => false))}>Reset checklist</button>
     </main>
   );
 }

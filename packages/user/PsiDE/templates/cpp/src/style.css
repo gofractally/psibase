@@ -57,3 +57,5 @@ output span { font-size: .9rem; }
   margin-top: 1rem;
 }
 svg { width: 100%; max-width: 4rem; }
+
+:focus-visible { outline: 3px solid #016ad4; outline-offset: 3px; }

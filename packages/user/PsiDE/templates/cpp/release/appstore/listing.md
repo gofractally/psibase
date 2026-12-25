@@ -1,5 +1,7 @@
-# __ACCOUNT__
+# Round tables
 
-Choose your guest count and compare tables for six, eight or ten. The seating plan shows the fewest tables you need and highlights spare seats in gray.
+Plan seating for up to 72 guests. Choose tables for six, eight or ten and compare the layouts as you adjust the guest count.
 
-All calculations run on your device. Reloading the page restores the example settings.
+The diagram shows occupied seats in orange and spare seats in gray. The totals above it give you the same information in words.
+
+Try 37 guests at tables for eight. Five tables leave three spare seats. Switch to tables for six and compare the result.

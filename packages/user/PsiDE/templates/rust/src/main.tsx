@@ -11,7 +11,7 @@ function Planner() {
 
   return (
     <main>
-      <header>@__ACCOUNT__</header>
+      <header>Dinner planner</header>
       <h1>How many tables?</h1>
       <label htmlFor="guests">
         Guests <b>{guests}</b>
@@ -28,7 +28,7 @@ function Planner() {
         <legend>Seats per table</legend>
         {[4, 6, 8].map((size) => (
           <button
-            key={size}
+            id={"size-" + size} key={size}
             aria-pressed={seats === size}
             onClick={() => setSeats(size)}
           >
@@ -37,8 +37,8 @@ function Planner() {
         ))}
       </fieldset>
       <section>
-        <output>
-          <strong>{tables} {tables === 1 ? "table" : "tables"}</strong>
+        <output aria-live="polite">
+          <strong id="tables">{tables} {tables === 1 ? "table" : "tables"}</strong>
           {spare === 0 ? "All seats filled" : spare + (spare === 1 ? " spare seat" : " spare seats")}
         </output>
         <div className="plan" aria-hidden="true">

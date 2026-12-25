@@ -368,7 +368,7 @@ fn project_request(name: &str, template: Option<&str>) -> Vec<u8> {
 fn the_cli_starter_matches_every_web_template_file_and_is_reproducible() {
     use std::{collections::BTreeMap, fs, io::Read, path::Path};
 
-    fn collect(root: &Path, folder: &Path, files: &mut BTreeMap<String, String>) {
+    fn collect(root: &Path, folder: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
         for item in fs::read_dir(folder).unwrap() {
             let file = item.unwrap().path();
             if file.is_dir() {
@@ -380,12 +380,15 @@ fn the_cli_starter_matches_every_web_template_file_and_is_reproducible() {
                     .to_str()
                     .unwrap()
                     .replace('\\', "/");
-                files.insert(
-                    format!("myapp/{path}"),
+                let bytes = if path.ends_with(".jpg") {
+                    fs::read(file).unwrap()
+                } else {
                     fs::read_to_string(file)
                         .unwrap()
-                        .replace("__ACCOUNT__", "myapp"),
-                );
+                        .replace("__ACCOUNT__", "myapp")
+                        .into_bytes()
+                };
+                files.insert(format!("myapp/{path}"), bytes);
             }
         }
     }
@@ -435,9 +438,9 @@ fn the_cli_starter_matches_every_web_template_file_and_is_reproducible() {
             assert_eq!(file.compression(), zip::CompressionMethod::Stored);
             assert_eq!(file.last_modified(), Some(zip::DateTime::DEFAULT));
             assert_eq!(file.unix_mode().unwrap() & 0o777, 0o644);
-            let mut text = String::new();
-            file.read_to_string(&mut text).unwrap();
-            assert_eq!(text, contents, "{name}");
+            let mut actual = Vec::new();
+            file.read_to_end(&mut actual).unwrap();
+            assert!(actual == contents, "archive content mismatch for {name}");
         }
     }
 }

@@ -29,7 +29,7 @@ function App() {
   return (
     <main>
       <header>
-        <strong>@__ACCOUNT__</strong>
+        <strong>Round tables</strong>
         <span>C++ · Wasm</span>
       </header>
       <h1>Table planner</h1>
@@ -49,7 +49,7 @@ function App() {
         <div className="options">
           {[6, 8, 10].map((size) => (
             <button
-              key={size}
+              id={"size-" + size} key={size}
               aria-pressed={seats === size}
               onClick={() => setSeats(size)}
             >
@@ -60,10 +60,10 @@ function App() {
       </fieldset>
       <section>
         <output aria-live="polite">
-          <strong>{count} {count === 1 ? "table" : "tables"}</strong>
+          <strong id="tables">{count} {count === 1 ? "table" : "tables"}</strong>
           <span>{spare} spare {spare === 1 ? "seat" : "seats"}</span>
         </output>
-        <div className="plan">
+        <div className="plan" aria-hidden="true">
           {Array.from({ length: count }, (_, i) => (
             <Table key={i} seats={seats} filled={guests - i * seats} />
           ))}

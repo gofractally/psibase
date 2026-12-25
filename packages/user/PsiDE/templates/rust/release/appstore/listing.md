@@ -1,7 +1,9 @@
-# __ACCOUNT__
+# Dinner planner
 
-Choose how many guests are coming and how many people fit at each table. Try different table sizes to see how many tables you need.
+Find out how many tables to set for a dinner with up to 36 guests.
 
-Each blue bar represents a table. Gold circles show occupied seats. Outlined circles show spare seats.
+- Move the guest slider to change the headcount.
+- Compare tables for four, six or eight.
+- Read the number of tables and spare seats, or count the empty circles in the seating plan.
 
-The calculation runs on your device.
+For example, a party of 21 fits at four tables of six with three seats left. The calculation runs on your device.
